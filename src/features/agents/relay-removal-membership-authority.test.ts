@@ -31,13 +31,14 @@ const authorityRoster = (
   created_at: number,
   signer = authority,
   extra: readonly string[][] = [],
+  channelId = id,
 ) =>
   signed(signer, {
     kind: 39002,
     content: "",
     created_at,
     tags: [
-      ["d", id],
+      ["d", channelId],
       ["t", "stream"],
       ["P", authority.pubkey],
       ["p", authority.pubkey, "", "owner"],
@@ -379,4 +380,82 @@ it("answers from the relay's own list for a channel whose metadata the owner can
   await expect(
     again.session.channelWrites.listsMember(id, agent.pubkey, signal),
   ).resolves.toBe(false);
+});
+
+it("won't skip a channel as unchecked when the shared read that covered it failed, though its own read of another channel succeeded", async () => {
+  const first = "88888888-8888-4888-8888-888888888888";
+  const second = "99999999-9999-4999-8999-999999999999";
+  const lists = [first, second].map((channelId) =>
+    authorityRoster([agent.pubkey], 1_700_000_100, authority, [], channelId),
+  );
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const h = await open(
+    () => lists,
+    false,
+    async (filters) => {
+      const metadataOf = (channelId: string) =>
+        filters.some(
+          (filter) =>
+            filter.kinds?.includes(39000) && filter["#d"]?.includes(channelId),
+        );
+      // Another caller's strong read of the first channel is in flight and
+      // fails once this caller has joined it.
+      if (metadataOf(first)) {
+        await gate;
+        throw new Error("offline");
+      }
+      if (metadataOf(second)) release();
+      return undefined;
+    },
+  );
+  const shared = h.session.channels
+    .settleMembership?.([first], { consistency: "strong" })
+    .catch(() => {});
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/unconfirmed/);
+  await shared;
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it("doesn't dismiss a receipt from a roster the writer's read never asked for when the channel gains an authority during it", async () => {
+  let world: RelayEvent[] = [relayRoster([viewer.pubkey], 1_700_000_010)];
+  let listing = false;
+  const h = await open(
+    () => world,
+    false,
+    async (filters, owner) => {
+      const reading =
+        listing &&
+        filters.length === 1 &&
+        filters[0]?.kinds?.length === 1 &&
+        filters[0].kinds[0] === 39002 &&
+        filters[0].authors?.includes(relay.pubkey) &&
+        filters[0].limit === 1;
+      if (!reading) return undefined;
+      listing = false;
+      // A replica delivers the channel's metadata and an authority's list,
+      // which lists the viewer and omits the agent, while the relay's own list
+      // is being read.
+      world = [channel(), authorityRoster([viewer.pubkey], 1_700_000_100)];
+      owner().session.channels.acceptDiscovery?.(world);
+      return [relayRoster([viewer.pubkey], 1_700_000_010)];
+    },
+  );
+  listing = true;
+  await expect(
+    h.session.channelWrites.listsMember(
+      id,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  expect(listing).toBe(false);
 });

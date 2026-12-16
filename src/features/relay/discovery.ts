@@ -520,7 +520,10 @@ export class DiscoveryState {
    * up). When the last one is, reads of any consistency clear what a follow
    * owes again. */
   endRecheck(id: string) {
-    const left = (this.writerWait.get(id) ?? 1) - 1;
+    const count = this.writerWait.get(id);
+    // No judgment holds it: nothing to release, and another's state to keep.
+    if (count === undefined) return;
+    const left = count - 1;
     if (left > 0) {
       this.writerWait.set(id, left);
       return;

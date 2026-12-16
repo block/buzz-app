@@ -468,11 +468,13 @@ export interface ChannelQueries {
   superseded?(event: RelayEvent): boolean;
   /** NIP-MA: reads until each channel's `membership` is `settled`, or no
    * further read moves it; check `membership` afterwards. Rejects when a read
-   * fails or is cancelled, which leaves the channel in transition. */
+   * fails or is cancelled, which leaves the channel in transition. Resolves
+   * with, per channel a strong read covered, whether it succeeded: a read
+   * another caller started counts, and its failure is reported, not hidden. */
   settleMembership?(
     channelIds: readonly string[],
     options?: ChannelReadOptions,
-  ): Promise<void>;
+  ): Promise<ReadonlyMap<string, "confirmed" | "failed">>;
   /** Lists a Solo chat this device is creating, as `pending`, until the
    * relay's signed metadata and roster for it arrive. It has no history to
    * read meanwhile. Local display and intent only; never saved. */

@@ -316,6 +316,25 @@ describe("a channel's authority chain", () => {
     state.endRecheck(channel);
   });
 
+  it("counts writer judgments exactly: an end nobody holds is ignored and takes nothing from the next holders", () => {
+    const state = discovery();
+    state.accept(metadata(first));
+    state.accept(list(first, T + 10));
+    state.recheck(channel, true);
+    state.endRecheck(channel);
+    // A surplus end, as a judgment that threw before it held the channel would
+    // make, releases nothing and leaves no debt behind.
+    state.endRecheck(channel);
+    state.recheck(channel, true);
+    state.recheck(channel, true);
+    state.endRecheck(channel);
+    state.followed(channel, [first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("transition");
+    state.endRecheck(channel);
+    state.followed(channel, [first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("settled");
+  });
+
   it("clears only the obligations a read started with", () => {
     const state = discovery();
     state.accept(metadata(first));

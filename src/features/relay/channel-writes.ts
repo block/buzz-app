@@ -666,14 +666,16 @@ export function createChannelWrites(
       // A failed read says nothing about the channel: only a completed strong
       // read that came back without metadata means the owner can't read it.
       let settleFailed = false;
+      let read: ReadonlyMap<string, "confirmed" | "failed"> | undefined;
       if (unsettled.length)
-        await channels
+        read = await channels
           .settleMembership?.(unsettled, {
             signal: asked,
             consistency: "strong",
           })
           .catch(() => {
             settleFailed = true;
+            return undefined;
           });
       asked.throwIfAborted();
       const unconfirmed: string[] = [];
@@ -683,7 +685,11 @@ export function createChannelWrites(
         if (answer?.status === "settled") {
           if (!held) unconfirmed.push(id);
           else if (names(held)) list(id, held);
-        } else if (answer?.status === "unknown" && !settleFailed) {
+        } else if (
+          answer?.status === "unknown" &&
+          !settleFailed &&
+          read?.get(id) === "confirmed"
+        ) {
           // Still no metadata after a strong read: a viewer removed from a
           // private channel can't read it. With only the relay's own lists
           // for it, the relay is its signer, as before NIP-MA; otherwise
@@ -757,13 +763,20 @@ export function createChannelWrites(
       if (!membershipAuthority) return relayAuthor;
       // A failed read is never "no metadata": it leaves the channel unconfirmed.
       let failed = false;
-      await channels
+      const read = await channels
         .settleMembership?.([id], { signal: asked, consistency: "strong" })
         .catch(() => {
           failed = true;
+          return undefined;
         });
       const answer = channels.membership?.(id);
-      if (answer?.status === "unknown" && !failed) {
+      // Only a strong read that covered it (its own, or one it joined) and
+      // came back without metadata makes the channel one the relay signs for.
+      if (
+        answer?.status === "unknown" &&
+        !failed &&
+        read?.get(id) === "confirmed"
+      ) {
         unknown = true;
         return relayAuthor;
       }
@@ -811,10 +824,14 @@ export function createChannelWrites(
     // discovery learned meanwhile and settled on a signer: either way, the
     // roster discovery holds from the signer in charge decides. A channel it
     // can't settle is unconfirmed.
+    // A channel that started without metadata and has an authority now was
+    // asked of the relay's own list, not of that signer at writer consistency:
+    // unconfirmed, for the caller to ask again.
     const stays = unknown && answer?.status === "unknown";
     if (
-      !stays &&
-      (answer?.status !== "settled" || (!unknown && answer.signer !== signer))
+      unknown
+        ? !stays
+        : answer?.status !== "settled" || answer.signer !== signer
     )
       throw new Error(
         "Could not refresh channel membership. Retry to continue.",

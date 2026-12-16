@@ -2976,7 +2976,11 @@ export function createChannelStore(
    * readable to them and still moves the chain, and the metadata of a channel
    * whose is unknown or may be stale. Rejects when a read fails or is
    * cancelled; the channel stays in transition, and the next refresh asks
-   * again. A channel still not settled afterwards has no answer yet. */
+   * again. A channel still not settled afterwards has no answer yet.
+   * Resolves with, for each channel a read covered at strong (writer)
+   * consistency, whether that read succeeded: its own or one it joined, whose
+   * failure is not swallowed but reported for the channels it covered. A
+   * channel with no entry had no such read. */
   async function settle(
     ids: readonly string[],
     settings: {
@@ -2986,9 +2990,11 @@ export function createChannelStore(
       /** The caller acts on the answer itself; nobody else is told. */
       quiet?: boolean;
     } = {},
-  ) {
-    if (disposed || !transport || !discovery?.membershipAuthority) return;
-    if (options.cachedOnly) return;
+  ): Promise<Map<string, "confirmed" | "failed">> {
+    const outcome = new Map<string, "confirmed" | "failed">();
+    if (disposed || !transport || !discovery?.membershipAuthority)
+      return outcome;
+    if (options.cachedOnly) return outcome;
     const owner = discovery;
     const progress = (id: string) => {
       const { signer, status } = owner.membership(id);
@@ -2999,7 +3005,7 @@ export function createChannelStore(
     );
     for (let hop = 0; hop < FOLLOW_HOPS; hop++) {
       settings.signal?.throwIfAborted();
-      if (disposed) return;
+      if (disposed) return outcome;
       const open = ids.filter(
         (id) => owner.membership(id).status !== "settled",
       );
@@ -3020,14 +3026,26 @@ export function createChannelStore(
         owner.rosterCapacity(ids),
       ))
         reads.push(follow(group, settings));
-      await until(
-        Promise.all([
-          ...reads,
-          // Another caller's read for these channels: its failure is its own.
-          ...running.map((id) => followReads.get(id)?.run.catch(() => {})),
-        ]),
-        settings.signal,
-      );
+      // Another caller's strong read for these channels: its failure doesn't
+      // fail this caller, but it is reported for each channel it covered, so
+      // a channel it never read isn't taken for one that came back empty.
+      const joined = running.map((id) => {
+        const run = followReads.get(id)?.run;
+        return run?.then(
+          () => {
+            if (wantsStrong && outcome.get(id) !== "failed")
+              outcome.set(id, "confirmed");
+          },
+          () => {
+            if (wantsStrong) outcome.set(id, "failed");
+          },
+        );
+      });
+      await until(Promise.all([...reads, ...joined]), settings.signal);
+      // Its own reads resolved (a rejection ended this call).
+      if (wantsStrong)
+        for (const id of idle)
+          if (outcome.get(id) !== "failed") outcome.set(id, "confirmed");
       if (idle.length && open.every((id) => progress(id) === before.get(id))) {
         for (const id of open) stalledFollows.set(id, performance.now());
         break;
@@ -3041,6 +3059,7 @@ export function createChannelStore(
       if (owner.takeKept().length) void discover(true);
       if (!settings.quiet) transport.rosterComplete?.();
     }
+    return outcome;
   }
   /** `read`, or its rejection once `signal` aborts, whichever comes first. */
   function until<T>(read: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -3240,6 +3259,10 @@ export function createChannelStore(
     if (disposed || options.cachedOnly || !discovery)
       throw new Error("Relay is unavailable");
     const owner = discovery;
+    // Each judgment holds the writer's requirement on a channel from here to
+    // its `finally`, so a check that throws first can't release a count that
+    // belongs to another holder.
+    for (const id of ids) owner.recheck(id, true);
     try {
       return await judgeUnlisted(ids, signal);
     } finally {
@@ -3253,7 +3276,6 @@ export function createChannelStore(
     // asks the writer, so each channel's signer is confirmed there first,
     // from the held signer without `#p`: a lagging replica can leave a settled
     // chain on a handoff, and the writer holds the list that restored the viewer.
-    for (const id of ids) discovery.recheck(id, true);
     await settle(
       ids.filter((id) => discovery?.membership(id).status !== "settled"),
       { signal, consistency: "strong", quiet: true },

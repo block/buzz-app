@@ -339,10 +339,13 @@ export class DiscoveryState {
       list.pubkey === this.relayAuthor
         ? undefined
         : listMembershipAuthority(list);
-    if (named === undefined || named === false || named === chain.authority)
-      return;
+    if (named === undefined || named === false) return;
+    // A handoff or upgrade taken: the next authority's own list may already
+    // be out, so follow it, even when the metadata already named that key
+    // (a first list on a fresh session) and the chain doesn't move.
+    if (named !== list.pubkey) this.moved.add(id);
+    if (named === chain.authority) return;
     chain.authority = named;
-    this.moved.add(id);
     this.invalidateSummary(id);
   }
   /** Channels whose chain a signed list moved since the last call: the next

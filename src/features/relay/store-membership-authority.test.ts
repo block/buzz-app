@@ -461,6 +461,65 @@ it("drops a channel the current authority removed the viewer from, though a past
   }
 });
 
+it("drops a channel on a fresh start when the next authority already removed the viewer", async () => {
+  const next = keypair();
+  const handedOff = metadata(relay, channel, "decided", 1_700_000_300, [
+    ["private"],
+    ["t", "stream"],
+    ["membership_authority", next.pubkey],
+  ]);
+  // The served handoff names the viewer; the next authority's list doesn't,
+  // so a viewer-scoped read never returns it.
+  const handoff = signed(authority, {
+    kind: 39002,
+    content: "",
+    created_at: 1_700_000_200,
+    tags: [
+      ...list.tags.filter(([name]) => name !== "valid_until"),
+      ["membership_authority", next.pubkey],
+    ],
+  });
+  const removed = signed(next, {
+    kind: 39002,
+    content: "",
+    created_at: 1_700_000_400,
+    tags: list.tags.filter(
+      ([name, value]) => name !== "valid_until" && value !== viewer.pubkey,
+    ),
+  });
+  const events = [handedOff, handoff, removed];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        events
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
+    await vi.waitFor(() =>
+      expect(channels.get?.(channel)?.members ?? []).not.toContain(
+        viewer.pubkey,
+      ),
+    );
+    channels.refreshList?.();
+    await vi.waitFor(() =>
+      expect(channels.list().channels.map(({ id }) => id)).not.toContain(
+        channel,
+      ),
+    );
+  } finally {
+    owner.dispose();
+  }
+});
+
 it("finds a channel with many past handoffs by its current authority", async () => {
   const keys = Array.from({ length: 6 }, () => keypair());
   const current = keys.at(-1) ?? authority;

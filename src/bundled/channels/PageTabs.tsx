@@ -186,7 +186,7 @@ function EmbeddedReader({
   const localOnly = !!target.threadId && held;
   const connection = useRelayConnection(host.relay);
   const bound =
-    !target.threadId ||
+    !localOnly ||
     (connection.status === "ready" &&
       connection.session === session &&
       connection.scope === scope &&

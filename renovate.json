@@ -72,6 +72,13 @@
       "matchPackageNames": ["pnpm"],
       "matchDepTypes": ["packageManager"],
       "enabled": false
+    },
+    {
+      "description": "The Linux installers bundle WebKitGTK from their build container, so it stays on Ubuntu 24.04 to keep the AppImage running on 24.04's glibc.",
+      "matchFileNames": [".github/workflows/desktop-build.yml"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["ubuntu"],
+      "allowedVersions": "/^24\\.04$/"
     }
   ]
 }

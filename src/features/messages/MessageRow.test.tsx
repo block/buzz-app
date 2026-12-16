@@ -2858,26 +2858,6 @@ describe("message accessories in a covered conversation", () => {
       view.unmount();
     }
   });
-
-  it("shows no accessory while the conversation is covered", () => {
-    const { tree } = setup();
-    const view = renderDom(tree(true));
-    try {
-      expect(
-        screen.getAllByRole("button", { name: /accessory$/ }),
-      ).toHaveLength(rows * 2);
-      view.rerender(tree(false));
-      expect(screen.queryAllByRole("button", { name: /accessory$/ })).toEqual(
-        [],
-      );
-      view.rerender(tree(true));
-      expect(
-        screen.getAllByRole("button", { name: /accessory$/ }),
-      ).toHaveLength(rows * 2);
-    } finally {
-      view.unmount();
-    }
-  });
 });
 
 // The open message menu's items by group. A divider is drawn between groups

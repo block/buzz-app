@@ -189,6 +189,24 @@ test("a collapsible sidebar yields to narrow drawer styles during resize", async
   await expect(navigation).toBeVisible();
 });
 
+test("category returns to the same place in All and one more Back leaves Plugins", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  await openExplorePlugins(page);
+  const more = button(page, "Show more in Engineering");
+  for (const back of ["Go back", "Back"]) {
+    await more.scrollIntoViewIfNeeded();
+    await more.click();
+    await expect(button(page, "Back")).toBeVisible();
+    await button(page, back).click();
+    await expect(more).toBeInViewport();
+  }
+  await button(page, "Go back").click();
+  await expect(page.getByRole("region", { name: "Plugins" })).toBeHidden();
+});
+
 test.extend({ pluginFixtures: true })(
   "Plugins preserves an unsaved page draft and restores focus after keyboard Back",
   async ({ page, app }) => {

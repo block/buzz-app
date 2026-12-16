@@ -274,6 +274,8 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     variants: [
       "compact (25rem)",
       "default (40rem)",
+      "medium (48rem)",
+      "inline placement",
       "wide (55rem)",
       "expanded (72rem)",
       "motion none",
@@ -509,7 +511,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "A subtle bordered container for related settings rows or form fields, or a stack of individually bordered cards. SettingsGroupExpand reveals rows in place under a choice.",
     behavior:
       "Presentation only; children retain their labels, state, and interactions. Expanded rows mount when first opened; closed again, they are inert and keep their state.",
-    variants: ["rows", "form", "cards", "expand"],
+    variants: ["rows", "form", "cards", "plain", "expand"],
     status: "proposed",
     collection: "components",
     owner: "Buzz Settings",
@@ -794,7 +796,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "Show an object’s available context in a non-modal preview on hover or focus.",
     behavior:
       "Base UI Preview Card; optional destination anchor supports pointer and keyboard activation.",
-    variants: ["default", "destination"],
+    variants: ["default", "destination", "media"],
     status: "proposed",
     collection: "components",
     owner: "desktop-new Messages",
@@ -869,6 +871,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
       "workspace",
       "navigation",
       "capsule",
+      "pills",
       "segmented",
       "segmented-icons",
       "size: sm (32px) | md (40px default), for segmented filters",

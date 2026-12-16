@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { bundledMediaUrl, listingImageUrl } from "./media-url";
 import styles from "./PluginMedia.module.css";
 
 export type PluginMediaSource = {
@@ -15,7 +16,9 @@ export function pluginMediaImages(
   const urls = screenshotsFirst
     ? [...shots, media.artwork]
     : [media.artwork, ...shots];
-  return [...new Set(urls.filter((url): url is string => !!url))];
+  return [
+    ...new Set(urls.map(listingImageUrl).filter((url) => url !== undefined)),
+  ];
 }
 
 function ScreenshotLoop({ images }: { images: string[] }) {
@@ -44,14 +47,19 @@ function ScreenshotLoop({ images }: { images: string[] }) {
 }
 
 export function PluginMedia({
-  images,
-  video,
+  images: sources,
+  video: demo,
   playing,
 }: {
   images: string[];
   video?: string | undefined;
   playing: boolean;
 }) {
+  const images = sources
+    .map(listingImageUrl)
+    .filter((url) => url !== undefined);
+  // A hover preview is not an explicit request to load remote video.
+  const video = bundledMediaUrl(demo);
   return (
     <>
       {images[0] && (

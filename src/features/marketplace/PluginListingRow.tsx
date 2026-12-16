@@ -10,17 +10,19 @@ import { PuzzleIcon } from "../../shared/design-system/icons";
 
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
+import { bundledMediaUrl, listingImageUrl } from "./media-url";
 import { pluginMediaImages, type PluginMediaSource } from "./PluginMedia";
 import { PluginRowPreview } from "./PluginRowPreview";
 import styles from "./PluginListingRow.module.css";
 
 export function PluginListingIcon({
-  logo,
+  logo: source,
   fallback,
 }: {
   logo?: string | undefined;
   fallback?: ReactNode;
 }) {
+  const logo = listingImageUrl(source);
   return (
     <span className={styles.icon} aria-hidden="true">
       {fallback ?? <PuzzleIcon size={20} />}
@@ -68,7 +70,8 @@ function RowPreview({
 }) {
   const [failed, setFailed] = useState<string[]>([]);
   const fail = (url: string) => setFailed((previous) => [...previous, url]);
-  const { demo, artwork } = media;
+  const demo = bundledMediaUrl(media.demo);
+  const artwork = listingImageUrl(media.artwork);
   const poster = artwork && !failed.includes(artwork) ? artwork : undefined;
   const still = demo && !poster && !failed.includes(demo) ? demo : undefined;
   const images = pluginMediaImages(media)
@@ -232,9 +235,9 @@ export function PluginListingRow({
       {control && <div className={styles.action}>{control}</div>}
     </article>
   );
-  return previewMedia?.demo ||
-    previewMedia?.artwork ||
-    previewMedia?.screenshots?.length ? (
+  return previewMedia &&
+    (bundledMediaUrl(previewMedia.demo) ||
+      pluginMediaImages(previewMedia).length) ? (
     <PluginRowPreview row={rowRef} media={previewMedia} trigger={row} />
   ) : (
     row

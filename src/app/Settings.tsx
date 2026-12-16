@@ -383,7 +383,14 @@ function PluginCategoryTiles({
                   <span className={shelfStyles.rowPreviews} aria-hidden="true">
                     {previews.map(({ url }) => (
                       <span key={url} className={shelfStyles.categoryPreview}>
-                        <img src={url} alt="" loading="lazy" />
+                        <img
+                          src={url}
+                          alt=""
+                          loading="lazy"
+                          onError={(event) => {
+                            event.currentTarget.hidden = true;
+                          }}
+                        />
                       </span>
                     ))}
                   </span>
@@ -459,6 +466,7 @@ const noSpeechChoices: readonly RegisteredSpeechProvider[] = [];
 const noSpeechProviders = () => noSpeechChoices;
 /** The plugin whose details a Manage plugins visit shows, for Back/Forward. */
 const PLUGIN_DETAILS = "settings.pluginDetails";
+const PLUGIN_SCROLL = "settings.pluginScroll";
 
 function pluginActionLabel(plugin: PluginInfo, access: AdminAccessState) {
   if (plugin.enabled) return "Disable";
@@ -1723,11 +1731,19 @@ export function Settings({
   const restorePluginFocus = useRef(false);
   const pluginSection = useRef<HTMLElement>(null);
   const pluginTabControl = useRef<HTMLDivElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Reset scroll and focus when opening another plugin destination.
   useLayoutEffect(() => {
-    if (!pluginsPage) return;
-    if (detailElement.current) detailElement.current.scrollTop = 0;
-    if (!pluginTabControl.current?.contains(document.activeElement))
+    if (!pluginsPage || !navigation || !detailElement.current) return;
+    const saved = navigation.traversal
+      ? navigation.position(PLUGIN_SCROLL)
+      : undefined;
+    detailElement.current.scrollTop = typeof saved === "number" ? saved : 0;
+  }, [pluginsPage, navigation]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Focus the destination as soon as it mounts, before its visit is presented.
+  useLayoutEffect(() => {
+    if (
+      pluginsPage &&
+      !pluginTabControl.current?.contains(document.activeElement)
+    )
       pluginSection.current?.focus({ preventScroll: true });
   }, [pluginsPage, activePluginTab, browseCategory]);
   const layout = useRef<HTMLDivElement>(null);
@@ -2268,6 +2284,15 @@ export function Settings({
       )}
       <div
         ref={detailElement}
+        onScroll={
+          pluginsPage
+            ? (event) =>
+                navigation?.savePosition(
+                  PLUGIN_SCROLL,
+                  event.currentTarget.scrollTop,
+                )
+            : undefined
+        }
         className={`${styles.detail} buzz-settings-page`}
         data-integrated={navigationPane || undefined}
       >
@@ -2850,7 +2875,10 @@ export function Settings({
       size="medium"
       chromeSpacing="padded"
       visit={pluginProduct === addressedProduct}
-      initialFocus={() => productContent.current}
+      initialFocus={() => {
+        productContent.current?.focus({ preventScroll: true });
+        return false;
+      }}
       onOpenChange={(open) => {
         if (!open) closePluginProduct();
       }}

@@ -737,6 +737,9 @@ it("opens Plugins and profile settings from the account menu", async () => {
   await user.click(screen.getByRole("button", { name: "Your profile" }));
   await user.click(await screen.findByRole("menuitem", { name: "Plugins" }));
   expect(await screen.findByRole("region", { name: "Plugins" })).toBeVisible();
+  expect(
+    await screen.findByRole("tab", { name: "All", selected: true }),
+  ).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Your profile" }));
   await user.click(await screen.findByRole("menuitem", { name: "Settings" }));
   const settings = await screen.findByRole("dialog", { name: "Settings" });

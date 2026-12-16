@@ -394,14 +394,17 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const openPluginsRoute = useCallback(
     (tab: PluginPageTab, pluginId?: string, category?: string | null) => {
       const tabRoute = pluginPageRoute(tab, category);
-      void services.navigation.open({
-        version: 1,
-        kind: "settings",
-        section: "plugins",
-        ...(tabRoute && { route: tabRoute }),
-        ...(pluginId && { pluginId }),
-        scope: selectedSettingsScope(services),
-      });
+      void services.navigation.open(
+        {
+          version: 1,
+          kind: "settings",
+          section: "plugins",
+          ...(tabRoute && { route: tabRoute }),
+          ...(pluginId && { pluginId }),
+          scope: selectedSettingsScope(services),
+        },
+        { dismiss: category === null },
+      );
     },
     [services],
   );

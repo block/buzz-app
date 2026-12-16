@@ -25,7 +25,7 @@ import {
 import type { SessionSnapshot } from "../features/federated-identity/service";
 import { App } from "./App";
 import { createServices, type AppServices } from "./services";
-import { shellSnapshot } from "./navigation";
+import { pluginPageRoute, pluginPageTab, shellSnapshot } from "./navigation";
 import { createNavigationController } from "../features/navigation/controller";
 import {
   createMemoryHistory,
@@ -1107,6 +1107,47 @@ it("focuses Community sign-ins when a link opens Settings there, and the dialog'
   expect(errors).toEqual([]);
 });
 
+it("defaults plugin links to All when tab parameters are missing or unrecognized", () => {
+  const plugins = { version: 1, kind: "settings", section: "plugins" } as const;
+  expect(pluginPageRoute("all")).toBeUndefined();
+  for (const params of [
+    "installed",
+    { pluginTab: "unknown" },
+    { category: "unknown" },
+  ]) {
+    expect(pluginPageTab({ ...plugins, route: { version: 1, params } })).toBe(
+      "all",
+    );
+  }
+  const route = pluginPageRoute("installed");
+  expect(pluginPageTab({ ...plugins, ...(route && { route }) })).toBe(
+    "installed",
+  );
+});
+
+it("closing an older Settings visit reached from Plugins returns to its workspace", async () => {
+  const { current, beneath, errors } = await startedApp();
+  await openSettings(current, {
+    version: 1,
+    kind: "settings",
+    section: "appearance",
+  });
+  void current.navigation.open({
+    version: 1,
+    kind: "settings",
+    section: "plugins",
+  });
+  await screen.findByRole("region", { name: "Plugins" });
+  current.navigation.back();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Close Settings" }),
+  );
+  await waitFor(() =>
+    expect(current.navigation.snapshot().entry.target).toEqual(beneath),
+  );
+  expect(errors).toEqual([]);
+});
+
 it("closes Settings back to an addressed Plugins page", async () => {
   const { current, errors } = await startedApp();
   const target = {
@@ -1134,5 +1175,17 @@ it("closes Settings back to an addressed Plugins page", async () => {
     expect(current.navigation.snapshot().entry.target).toEqual(target);
   });
   expect(screen.getByRole("region", { name: "Plugins" })).toBeVisible();
+  expect(current.navigation.snapshot().canGoForward).toBe(false);
+  current.navigation.back();
+  await waitFor(() =>
+    expect(current.navigation.snapshot().entry.target.kind).not.toBe(
+      "settings",
+    ),
+  );
+  current.navigation.forward();
+  await waitFor(() =>
+    expect(current.navigation.snapshot().entry.target).toEqual(target),
+  );
+  expect(current.navigation.snapshot().canGoForward).toBe(false);
   expect(errors).toEqual([]);
 });

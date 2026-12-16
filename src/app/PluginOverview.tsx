@@ -59,10 +59,7 @@ export function PluginOverview({
       .replace(/^./, (first) => first.toUpperCase());
   return (
     <section aria-labelledby={titleId} className="flex flex-col gap-4">
-      <div
-        className={settingsStyles.publisherProductHero}
-        data-media={item.screenshots.length ? "" : undefined}
-      >
+      <div className={settingsStyles.publisherProductHero}>
         <div className="grid content-start gap-4 self-end">
           <PluginDetailHeader
             id={titleId}

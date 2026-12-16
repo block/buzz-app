@@ -811,6 +811,27 @@ test("discarding community setup leaves the published profile unchanged", async 
   expect(writes).toEqual([]);
 });
 
+test("failed screenshots leave plugin details usable without a broken lightbox", async ({
+  page,
+  app,
+}) => {
+  const destination = { version: 1, kind: "settings", section: "plugins" };
+  // A corrupt response exercises image failure without a network console error.
+  await page.route("**/*.webp", (route) =>
+    route.fulfill({ contentType: "image/webp", body: "invalid image" }),
+  );
+  await page.goto(
+    `${app.origin}/#buzz=${encodeURIComponent(JSON.stringify(destination))}`,
+  );
+  await searchBrowsePlugins(page, "GitHub");
+  await button(page, "View GitHub details").click();
+  const dialog = page.getByRole("dialog", { name: "Plugin details" });
+  await expect(button(dialog, "Disable")).toBeVisible();
+  await expect(
+    dialog.getByRole("button", { name: /Enlarge screenshot/ }),
+  ).toHaveCount(0);
+});
+
 // Browser-only: container-query hiding must remove covered controls from native Tab navigation.
 test("narrow plugin details moves focus, skips covered rows, and restores the trigger on Escape", async ({
   page,
@@ -831,6 +852,10 @@ test("narrow plugin details moves focus, skips covered rows, and restores the tr
     const pane = page.getByRole("complementary", { name: "GitHub details" });
     const dialog = page.getByRole("dialog", { name: "Plugin details" });
     await expect(dialog.locator(":focus-visible")).toBeVisible();
+    await expect(
+      dialog.getByRole("heading", { name: "GitHub", exact: true }),
+    ).toBeInViewport({ ratio: 1 });
+    await expect(dialog).toHaveJSProperty("scrollTop", 0);
     await expect(trigger).toBeHidden();
     // The covered catalog is hidden from AT; its live feedback must stay exposed.
     await expect(page.getByRole("alert")).toHaveCSS("visibility", "visible");

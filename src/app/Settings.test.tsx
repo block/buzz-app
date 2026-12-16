@@ -64,6 +64,7 @@ vi.mock("../bundled/icons", () => ({
   ]),
 }));
 vi.mock("../bundled/readmes", () => ({
+  bundledPluginLinks: new Map(),
   bundledReadmes: new Map([
     [
       "buzz.channels",
@@ -1090,10 +1091,11 @@ it("confirms rollback in plugin details and retains failures for retry", async (
 });
 
 it("keeps bundled Essentials visible in a shortened Explore category", () => {
+  const onPluginCategory = vi.fn();
   const { snapshot, publish } = reviewPluginFixture({
     pluginsPage: true,
     activePluginTab: "all",
-    onPluginCategory: () => {},
+    onPluginCategory,
   });
   const bundled = snapshot.configuration.catalog.plugins[0];
   if (!bundled) throw new Error("Missing bundled fixture");
@@ -1118,9 +1120,10 @@ it("keeps bundled Essentials visible in a shortened Explore category", () => {
   });
   expect(rows).toHaveLength(5);
   expect(rows[0]).toHaveAccessibleName("View Z details");
-  expect(
+  fireEvent.click(
     within(group).getByRole("button", { name: /Show more.*Agents/ }),
-  ).toBeInTheDocument();
+  );
+  expect(onPluginCategory).toHaveBeenCalledWith("agents");
 });
 
 it("sorts names alphabetically regardless of legacy Essentials tags", () => {
@@ -1652,6 +1655,7 @@ function pluginSectionsFixture(
   decisions?: DecisionsService,
   manager?: object,
   credentials?: Parameters<typeof Settings>[0]["credentials"],
+  pluginsPage = false,
 ) {
   // Two plugins declare the same slot id.
   const secrets = (label: string) => [
@@ -1745,6 +1749,8 @@ function pluginSectionsFixture(
         onPluginDetailsClosed={onPluginDetailsClosed}
         onPluginImportClosed={onPluginImportClosed}
         credentials={credentials}
+        pluginsPage={pluginsPage}
+        activePluginTab="installed"
         identity={readyIdentity}
         navigationPane
       />
@@ -4758,6 +4764,7 @@ it("shows the credential a link names in that plugin's details once, not on Back
     undefined,
     undefined,
     credentials,
+    true,
   );
   const { rerender } = render(
     fixture.view("plugins", undefined, { entryId: "p1" }),
@@ -4766,8 +4773,16 @@ it("shows the credential a link names in that plugin's details once, not on Back
   rerender(fixture.view("plugins", undefined, linked));
   const set = await screen.findByRole("button", { name: "Set Codex API key" });
   // The row takes focus, never one of its actions.
-  const shown = set.closest("[tabindex='-1']");
-  await waitFor(() => expect(shown).toHaveFocus());
+  const dialog = await screen.findByRole("dialog", { name: "Plugin details" });
+  expect(dialog).toContainElement(set);
+  await waitFor(() => {
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toContainElement(set);
+    expect(document.activeElement).not.toContainElement(
+      screen.getByRole("heading", { name: "Credentials" }),
+    );
+  });
+  expect(set).not.toHaveFocus();
   expect(status).toHaveBeenCalledExactlyOnceWith({
     id: "buzz.codex",
     revision: "bundled",
@@ -4784,11 +4799,16 @@ it("shows the credential a link names in that plugin's details once, not on Back
     name: "Set Codex API key",
   });
   expect(again).not.toHaveFocus();
-  // Only the Settings content itself stays focusable, not this row.
-  expect(again.closest("[tabindex='-1']")).toHaveAttribute(
-    "id",
-    "settings-content",
+  await waitFor(() =>
+    expect(document.activeElement).toContainElement(
+      screen.getByRole("heading", { name: "Credentials" }),
+    ),
   );
+  expect(
+    screen
+      .getByRole("dialog", { name: "Plugin details" })
+      .contains(document.activeElement),
+  ).toBe(true);
   expect(credentials.open).not.toHaveBeenCalled();
 });
 

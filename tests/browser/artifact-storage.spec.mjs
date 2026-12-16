@@ -2280,24 +2280,37 @@ test("probes missing index values with one key-only transaction", async ({
 
     const values = Array.from({ length: 1000 }, (_, i) => `missing-${i}`);
     const transactions = [];
-    let keyReads = 0;
+    const entryReads = {};
     const transaction = IDBDatabase.prototype.transaction;
-    const getKey = IDBObjectStore.prototype.getKey;
+    const store = IDBObjectStore.prototype;
+    const originalReads = new Map();
+    for (const method of [
+      "getKey",
+      "get",
+      "getAll",
+      "getAllRecords",
+      "openCursor",
+    ]) {
+      const original = store[method];
+      if (!original) continue;
+      originalReads.set(method, original);
+      store[method] = function (...args) {
+        if (this.name === "entries")
+          entryReads[method] = (entryReads[method] ?? 0) + 1;
+        return original.apply(this, args);
+      };
+    }
     IDBDatabase.prototype.transaction = function (...args) {
       const tx = transaction.apply(this, args);
       transactions.push({ mode: tx.mode, stores: [...tx.objectStoreNames] });
       return tx;
-    };
-    IDBObjectStore.prototype.getKey = function (...args) {
-      if (this.name === "entries") keyReads++;
-      return getKey.apply(this, args);
     };
     let missing;
     try {
       missing = await c.hasEntries("pin", values);
     } finally {
       IDBDatabase.prototype.transaction = transaction;
-      IDBObjectStore.prototype.getKey = getKey;
+      for (const [method, original] of originalReads) store[method] = original;
     }
 
     const pins = ["true", "tru", "false", "true", "TRUE"];
@@ -2313,7 +2326,7 @@ test("probes missing index values with one key-only transaction", async ({
     return {
       missing,
       transactions,
-      keyReads,
+      entryReads,
       found,
       pages,
       archived,
@@ -2329,7 +2342,7 @@ test("probes missing index values with one key-only transaction", async ({
   expect(result.transactions).toEqual([
     { mode: "readonly", stores: ["entries", "metadata"] },
   ]);
-  expect(result.keyReads).toBe(1000);
+  expect(result.entryReads).toEqual({ getKey: 1000 });
   expect(result.found).toEqual(result.pages);
   expect(result.found).toEqual([true, false, true, true, false]);
   expect(result.archived).toEqual([false]);

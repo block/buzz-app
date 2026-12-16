@@ -47,7 +47,10 @@ export function createDirectMessages(
   verifiedAuthority: () => VerifiedProfileAuthority | undefined,
   /** The shared profile cache. A first message reads its 1:1 partner's
    * agent flag from it, and the people directory stays outside it. */
-  profiles?: Pick<ProfileQueries, "ensure" | "snapshot" | "event">,
+  profiles?: Pick<
+    ProfileQueries,
+    "ensure" | "snapshot" | "event" | "verifiedRevision"
+  >,
   /** Identity labels, which tell namesakes apart, for an agent's refusal. */
   names?: Pick<IdentityNameView, "resolve">,
 ) {
@@ -139,6 +142,8 @@ export function createDirectMessages(
       const value = query.trim();
       const browsing = !value;
       const exactKey = typedPublicKey(value);
+      // A shared head from after this read replaces its verified names.
+      const revision = profiles?.verifiedRevision?.() ?? 0;
       const limit = browsing && page === 1 ? 15 : 30;
       const relayPage = browsing && page > 1 ? page - 1 : page;
       const priority = page === 1 ? "foreground" : "background";
@@ -193,6 +198,7 @@ export function createDirectMessages(
                   ? {
                       searchedAs: {
                         authority,
+                        revision,
                         names: [
                           head.displayName,
                           head.username,

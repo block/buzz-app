@@ -1,7 +1,7 @@
 import { viewerMember } from "../../features/relay/membership";
 // Who Share sends an agent to: people by direct message, or a channel the
 // viewer belongs to, found with one search as Share access does.
-import { useMemo, useSyncExternalStore, type Ref } from "react";
+import { useSyncExternalStore, type Ref } from "react";
 import { usePeople } from "../../features/direct-messages/usePeople";
 import {
   useVerifiedNames,
@@ -21,9 +21,30 @@ export type ShareTarget =
   | { kind: "person"; id: string; name: string; picture?: string | undefined }
   | { kind: "channel"; id: string; name: string };
 
-/** A target as a sentence names it: "Bea" or "#design". */
-export const targetName = (target: ShareTarget) =>
-  target.kind === "channel" ? `#${target.name}` : target.name;
+/**
+ * Targets as a sentence names them now: "#design", or a person by their
+ * verified name while it stands, else the name they were found by. A target
+ * keeps that raw name, so a withdrawn verification leaves no stale label.
+ */
+export function useTargetNames(
+  session: RelaySession,
+  targets: readonly ShareTarget[],
+  options?: { key?: string; settled?: boolean },
+) {
+  const people = targets.flatMap((target) =>
+    target.kind === "person" ? [{ pubkey: target.id, name: target.name }] : [],
+  );
+  const verified = useVerifiedNames(session, people, options);
+  const named = new Map(
+    withVerifiedNames(people, verified, session.profiles.snapshot()).map(
+      (person) => [person.pubkey, person.name],
+    ),
+  );
+  return (target: ShareTarget) =>
+    target.kind === "channel"
+      ? `#${target.name}`
+      : (named.get(target.id) ?? target.name);
+}
 
 // The directory is unbounded; browsing offers a few, searching narrows it.
 const BROWSE_PEOPLE = 8;
@@ -49,17 +70,6 @@ export function AgentShareRecipients({
   onChange(targets: ShareTarget[]): void;
 }) {
   const directory = usePeople(session, query);
-  // Searched people the community verified carry their verified names, as in
-  // New message.
-  const verified = useVerifiedNames(session, directory.people, {
-    key: query,
-    settled: !directory.loading,
-  });
-  const profiles = session.profiles.snapshot();
-  const named = useMemo(
-    () => withVerifiedNames(directory.people, verified, profiles),
-    [directory.people, verified, profiles],
-  );
   const list = useSyncExternalStore(
     session.channels.subscribeList,
     session.channels.list,
@@ -71,7 +81,7 @@ export function AgentShareRecipients({
   const atOpen = useCheckedAtOpen(chosen, `${sends}:${needle}`);
   const first = needle ? [] : atOpen;
   const listedFirst = new Set(first.map((target) => target.id));
-  const people: ShareTarget[] = named
+  const people: ShareTarget[] = directory.people
     .filter(
       (person) =>
         !person.isAgent &&
@@ -85,6 +95,11 @@ export function AgentShareRecipients({
       name: person.name,
       picture: person.picture,
     }));
+  // Only the rows shown are named, by their verified names as in New message.
+  const targetName = useTargetNames(session, [...first, ...people], {
+    key: query,
+    settled: !directory.loading,
+  });
   // Channels the viewer can post in, as Share access offers them.
   const channels: ShareTarget[] = list.channels
     .filter(
@@ -120,7 +135,7 @@ export function AgentShareRecipients({
           ) : (
             <Avatar
               alt=""
-              fallback={target.name}
+              fallback={targetName(target)}
               src={avatarMedia(target.picture, session.media)}
               size="small"
             />

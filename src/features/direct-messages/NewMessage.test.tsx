@@ -2528,12 +2528,13 @@ it("labels people by verified identity, never an editable handle, and opens the 
 });
 
 it.each([
-  ["display name", "sco"],
-  ["handle", "rva"],
-  ["full name", "rowan"],
+  ["display name", "sco", 15],
+  ["handle", "rva", 15],
+  ["full name", "rowan", 15],
+  ["full name, after the browse ended", "rowan", 1],
 ])(
   "finds and picks a person found only by their verified %s, on a cold cache",
-  async (_name, text) => {
+  async (_name, text, browsed) => {
     const t = setup();
     const relay = keypair(),
       rowan = keypair();
@@ -2554,8 +2555,8 @@ it.each([
     });
     // The real directory over a relay whose search finds Rowan by the verified
     // head alone: Rowan has no kind:0, and nothing has named Rowan before. The
-    // browse lists a full first page of other people.
-    const others = Array.from({ length: 15 }, (_, index) =>
+    // browse lists other people: a full first page, or all of them.
+    const others = Array.from({ length: browsed }, (_, index) =>
       eventDto(profile(keypair(), { name: `Other ${index}` })),
     );
     const owner = createRelaySession({
@@ -2579,6 +2580,8 @@ it.each([
     });
     t.mount();
     await waitFor(() => expect(recipient()).toBeEnabled());
+    await t.user.click(recipient());
+    await screen.findByRole("option", { name: /Other 0/ });
     await t.user.type(recipient(), text);
     await t.user.click(
       await screen.findByRole("option", { name: /Rowan Vale/ }),

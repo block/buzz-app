@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1073,21 +1075,42 @@ it("names and sends to a person found only by their verified name, on a cold cac
   });
   onTestFinished(() => owner.dispose());
   const real = owner.session.directMessages;
-  Object.assign(session.directMessages, {
-    people: real.people,
-    verified: real.verified,
-  });
+  const verified = vi.fn(real.verified);
+  let authority = owner.session.profiles.verifiedAuthority?.();
+  const listeners = new Set<() => void>();
+  Object.assign(session.directMessages, { people: real.people, verified });
   Object.assign(session.profiles, {
-    verifiedAuthority: owner.session.profiles.verifiedAuthority,
+    verifiedAuthority: () => authority,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
   });
   share(session);
-  await user.type(
-    screen.getByRole("searchbox", { name: "Search people and channels" }),
-    "rowan",
-  );
+  const search = screen.getByRole("searchbox", {
+    name: "Search people and channels",
+  });
+  // Browsing names only the eight people it shows.
+  await choice("Other 0");
+  await waitFor(() => expect(verified).toHaveBeenCalled());
+  for (const [asked] of verified.mock.calls)
+    expect(asked.length).toBeLessThanOrEqual(8);
+  await user.type(search, "rowan");
   await user.click(await choice("Scout"));
+  await user.clear(search);
+  const chosen = screen.getByRole("region", { name: "Chosen" });
+  within(chosen).getByRole("button", { name: "Scout", pressed: true });
+  // Chosen and the result follow the verification, not the name chosen by.
+  act(() => {
+    authority = undefined;
+    for (const listener of listeners) listener();
+  });
+  const fallback = rowan.pubkey.slice(0, 10);
+  within(chosen).getByRole("button", { name: fallback, pressed: true });
   await user.click(screen.getByRole("button", { name: /^Send to \d/ }));
-  expect(await screen.findByText("Sent Ada to Scout.")).toBeInTheDocument();
+  expect(
+    await screen.findByText(`Sent Ada to ${fallback}.`),
+  ).toBeInTheDocument();
   expect(directMessages.open.mock.calls.map(([people]) => people)).toEqual([
     [rowan.pubkey],
   ]);

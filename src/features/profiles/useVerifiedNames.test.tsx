@@ -168,14 +168,14 @@ it("names people by shared, then searched, verified names and keeps what found t
       name: "fname",
       username: "fname",
       fullName: "Fake Name",
-      profileNames: ["Fake", "fak"],
+      profileNames: ["Fake", "fak", "fname"],
     },
     {
       pubkey: key(2),
       name: "bname",
       username: "bname",
       fullName: "Bea Name",
-      profileNames: ["Bea"],
+      profileNames: ["Bea", "bname"],
     },
     people[2],
   ]);
@@ -516,23 +516,33 @@ it("names verified people by full name on a device that prefers it, and refolds 
   }
 });
 
-it("matches a search's verified names only while the authority that signed them stands", () => {
+it("matches a search's verified names only while the authority that signed them stands and no newer shared head replaces them", () => {
   const signer = { pubkey: key(99), multipleIssuers: false };
   let authority: typeof signer | undefined = signer;
+  let accepted = 0;
   const profiles = {
     snapshot: () => new Map(),
     verifiedAuthority: () => authority,
+    verifiedSince: (_pubkey: string, since: number) => accepted > since,
   } as never;
   const person = {
     pubkey: key(1),
     name: key(1).slice(0, 10),
-    searchedAs: { authority: signer, names: ["rvale", "Rowan Vale"] },
+    searchedAs: {
+      authority: signer,
+      revision: 3,
+      names: ["rvale", "Rowan Vale"],
+    },
   };
   expect(searchedNames(profiles, person)).toEqual([
     person.name,
     "rvale",
     "Rowan Vale",
   ]);
+  // A later shared head renamed or deactivated them.
+  accepted = 4;
+  expect(searchedNames(profiles, person)).toEqual([person.name]);
+  accepted = 0;
   for (const next of [undefined, { pubkey: key(98), multipleIssuers: false }]) {
     authority = next;
     expect(searchedNames(profiles, person)).toEqual([person.name]);

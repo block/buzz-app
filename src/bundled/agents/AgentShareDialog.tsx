@@ -42,7 +42,7 @@ import styles from "./AgentShareDialog.module.css";
 import {
   AgentShareRecipients,
   type ShareTarget,
-  targetName,
+  useTargetNames,
 } from "./AgentShareRecipients";
 
 const message = (error: unknown) =>
@@ -191,8 +191,7 @@ async function shareRecovery(agent: Agent, target: ShareTarget, copy: string) {
 }
 
 /** Names in a sentence: "Ana", "Ana and #design", "Ana, Ben and Cy". */
-const names = (targets: readonly ShareTarget[]) => {
-  const all = targets.map(targetName);
+const sentence = (all: string[]) => {
   const last = all.pop() ?? "";
   return all.length ? `${all.join(", ")} and ${last}` : last;
 };
@@ -236,6 +235,9 @@ export function AgentShareDialog({
     | "failed"
   >();
   const [targets, setTargets] = useState<ShareTarget[]>([]);
+  const targetName = useTargetNames(session, targets);
+  const names = (chosen: readonly ShareTarget[]) =>
+    sentence(chosen.map(targetName));
   // Each finished send lists who is still chosen first again.
   const [sends, setSends] = useState(0);
   const [query, setQuery] = useState("");

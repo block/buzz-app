@@ -5180,6 +5180,59 @@ it.each([
     }
   },
 );
+it.each([
+  { case: "alone", namesake: false },
+  { case: "beside a profile namesake", namesake: true },
+])(
+  "the resolver names a person found only by their verified name $case",
+  async ({ namesake }) => {
+    const h = spaceFixture("Member");
+    const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
+    const scout = "d".repeat(64);
+    Object.assign(h.session.profiles, { verifiedAuthority: () => authority });
+    Object.assign(h.session.directMessages, {
+      verified: async (pubkeys: readonly string[]) => ({
+        authority,
+        profiles: new Map(
+          pubkeys.includes(scout)
+            ? [
+                [
+                  scout,
+                  {
+                    displayName: "Jose",
+                    username: "jvale",
+                    issuerLabel: "Example",
+                    verifiedAt: 1,
+                    status: "checked",
+                    multipleIssuers: false,
+                  },
+                ],
+              ]
+            : [],
+        ),
+      }),
+    });
+    try {
+      await waitFor(() => expect(h.people).toHaveBeenCalledTimes(1));
+      const pending = resolver(h);
+      await waitFor(() => expect(h.people).toHaveBeenCalledTimes(2));
+      // Found by the verified head alone, Jose has no profile name.
+      await h.finish({
+        people: [
+          { pubkey: scout, name: scout.slice(0, 10) },
+          ...(namesake ? [{ pubkey: outsideJose, name: "Jose" }] : []),
+        ],
+        hasMore: false,
+      });
+      const outcome = await pending;
+      expect(outcome && "pubkey" in outcome ? outcome.pubkey : outcome).toBe(
+        namesake ? null : scout,
+      );
+    } finally {
+      h.dispose();
+    }
+  },
+);
 it("the resolver leaves a one-character outside name unread and unselected", async () => {
   const h = spaceFixture("Member");
   try {

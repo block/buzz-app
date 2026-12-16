@@ -75,8 +75,12 @@ export function usePeople(session: RelaySession, query: string) {
     // a reopened picker searches again for people added since.
     const exhausted = (entry?: PeopleState) =>
       entry?.hasMore === false && entry.visit === visit;
-    // Text too short to search shows only people already read.
-    const complete = exhausted(cache.get("")) || !searchable(query);
+    // Text too short to search shows only people already read. Browsing reads
+    // profiles only, so where the community verifies people, a person with no
+    // profile is still found only by searching.
+    const complete =
+      !searchable(query) ||
+      (exhausted(cache.get("")) && !session.profiles.verifiedAuthority?.());
     const resumed = cached?.hasMore || exhausted(cached) ? cached : undefined;
     const known = new Map(
       [...cache.values()]

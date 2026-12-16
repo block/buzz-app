@@ -340,6 +340,7 @@ function buildCandidates(
               hosts.has(recipient.pubkey) ? recipient.name : undefined,
               fullName,
               username,
+              shared?.displayName,
               ...(searched?.profileNames ?? []),
             ].filter((name): name is string => !!name),
           ),

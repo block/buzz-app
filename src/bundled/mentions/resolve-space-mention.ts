@@ -17,6 +17,7 @@ import { namedCandidates, spaceMention } from "./use-mention-choices";
 import { teamBlocksSpace } from "./use-team-mentions";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../../features/conversation/completion";
 import { searchable } from "../../shared/search-debounce";
+import { withVerifiedNames } from "../../features/profiles/useVerifiedNames";
 import {
   PROFILE_CACHE_BASE,
   profileRosterRoom,
@@ -239,7 +240,25 @@ async function resolve(
   const page = await fetchMentionDirectoryPage(session, name, signal);
   // A truncated page may hide a namesake, as it does for Space in the chooser.
   if (signal.aborted || page.more) return null;
-  return decide(page.people, true, name);
+  // Namesakes are checked under the verified names the chooser shows.
+  const shared = session.profiles.snapshot();
+  const unverified = page.people.flatMap(({ pubkey, isAgent }) =>
+    isAgent ||
+    shared.get(pubkey)?.verified ||
+    session.profiles.verifiedHeld?.(pubkey)
+      ? []
+      : [pubkey],
+  );
+  const verified = unverified.length
+    ? await session.directMessages.verified?.(unverified, signal)
+    : undefined;
+  if (signal.aborted) return null;
+  const people = withVerifiedNames(
+    page.people,
+    verified?.profiles ?? new Map(),
+    session.profiles.snapshot(),
+  );
+  return decide(people, true, name);
 }
 
 /** Resolves once `done` holds for the store's snapshot; rejects on abort. */

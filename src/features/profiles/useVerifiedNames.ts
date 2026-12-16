@@ -188,9 +188,11 @@ export function searchedNames(
     pubkey: string;
     name: string;
     username?: string | undefined;
-    /** Names a search found them by, kept only while `authority` stands. */
+    /** Names a search found them by at shared `revision`, kept while
+     * `authority` stands and no newer shared head replaces them. */
     searchedAs?: {
       authority: VerifiedProfileAuthority;
+      revision: number;
       names: readonly string[];
     };
   },
@@ -200,8 +202,10 @@ export function searchedNames(
   return [
     person.name,
     person.username,
-    ...(searched?.authority === profiles.verifiedAuthority?.()
-      ? (searched?.names ?? [])
+    ...(searched &&
+    searched.authority === profiles.verifiedAuthority?.() &&
+    !superseded(profiles, person.pubkey, searched.revision)
+      ? searched.names
       : []),
     verified?.displayName,
     verified?.fullName,
@@ -213,7 +217,8 @@ export function searchedNames(
 export type VerifiedPerson<T> = T & {
   /** The verified full name, shown beside the row's detail. */
   fullName?: string | undefined;
-  /** The profile name and handle the search found them by, kept as match keys. */
+  /** The profile name and handle the search found them by, and the verified
+   * display name, kept as match keys whichever name labels them. */
   profileNames?: readonly string[] | undefined;
 };
 
@@ -241,7 +246,7 @@ export function withVerifiedNames<
       name: verifiedLabel(verified, preference),
       username: verified.username,
       ...(verified.fullName ? { fullName: verified.fullName } : {}),
-      profileNames: [person.name, person.username].filter(
+      profileNames: [person.name, person.username, verified.displayName].filter(
         (name): name is string => !!name,
       ),
     };

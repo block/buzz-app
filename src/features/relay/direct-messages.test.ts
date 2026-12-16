@@ -805,6 +805,7 @@ describe("verified names for a search page", () => {
           name: fake.pubkey.slice(0, 10),
           searchedAs: {
             authority: owner.session.profiles.verifiedAuthority?.(),
+            revision: owner.session.profiles.verifiedRevision?.(),
             names: ["fname", "fname", "Fake Name"],
           },
         },

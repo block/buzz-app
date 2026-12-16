@@ -404,14 +404,9 @@ test.describe("mentioned reply priority", () => {
     await expect(
       thread.getByRole("separator", { name: "New messages" }),
     ).toBeVisible();
-    // The thread takes focus from search, so it reads without another gesture.
-    await expect
-      .poll(() =>
-        page.evaluate(
-          () => !!document.activeElement?.closest("[data-reading-surface]"),
-        ),
-      )
-      .toBe(true);
+    await expect(
+      thread.getByRole("textbox", { name: "Reply to thread", exact: true }),
+    ).toBeFocused();
     // Unread replies nested under another reply wait in their branch.
     for (const branch of await thread
       .getByRole("button", { name: /new in available replies/ })
@@ -430,7 +425,7 @@ test.describe("mentioned reply priority", () => {
 test("thread buttons show observed unread independently, clear only after reading, and expose hover/focus affordance", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   // Reading needs a 300ms dwell (use-reading.ts). An installed clock still
   // flows, so pause it wherever an open surface must not earn that dwell, and
   // run the deadline exactly where the test proves reading.
@@ -494,9 +489,6 @@ test("thread buttons show observed unread independently, clear only after readin
   await expect(
     popover.getByText("Activity in Alpha", { exact: true }),
   ).toHaveCount(0);
-  await popover.screenshot({
-    path: testInfo.outputPath("activity-popover.png"),
-  });
   // The viewer's own thread and the peer thread the viewer joined. Channel
   // evidence never returns the viewer's displaced reply, so only the
   // conversation lookup can make the second thread count.
@@ -590,9 +582,6 @@ test("thread buttons show observed unread independently, clear only after readin
   });
   expect(hover.border).toBe("0px");
   expect(hover.radius).not.toBe("0px");
-  await first.screenshot({
-    path: testInfo.outputPath("thread-button-hover.png"),
-  });
   // WebKit's macOS tab policy skips buttons; keyboard input still selects
   // focus-visible modality, then focus the actual control in both engines.
   await page.keyboard.press("Tab");

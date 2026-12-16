@@ -1,3 +1,4 @@
+import { runtimePerformance } from "../developer/runtime-performance";
 import type { JsonValue } from "../navigation/targets";
 import { relayPartition } from "../relay/partition";
 import {
@@ -158,6 +159,16 @@ function sourceBinding(saved: SavedSource | undefined, source: string) {
   throw new Error("Artifact collection query changed");
 }
 
+function readResult<T, K extends keyof T>(source: T, key: K): T[K] {
+  const timing = runtimePerformance.begin("idb.result");
+  try {
+    // The first access can decode the stored value on the main thread.
+    return source[key];
+  } finally {
+    runtimePerformance.end(timing);
+  }
+}
+
 /** Same IndexedDB transaction boundary as the relay journals. No head-cache eviction. */
 export function createArtifactStore(viewer: string, relay: string) {
   if (!viewer || !relay)
@@ -230,7 +241,16 @@ export function createArtifactStore(viewer: string, relay: string) {
         }
       };
       const then: Then = (request, next) => {
-        request.onsuccess = () => guard(() => next(request.result));
+        request.onsuccess = () =>
+          guard(() => {
+            const result = readResult(request, "result");
+            const timing = runtimePerformance.begin("idb.next");
+            try {
+              next(result);
+            } finally {
+              runtimePerformance.end(timing);
+            }
+          });
       };
       tx.oncomplete = () => {
         signal?.removeEventListener("abort", abort);
@@ -246,6 +266,26 @@ export function createArtifactStore(viewer: string, relay: string) {
         work(tx, then, (result) => {
           value = result;
         }),
+      );
+    });
+  }
+  function thenAll<T>(
+    then: Then,
+    requests: readonly IDBRequest<T>[],
+    next: (values: T[]) => void,
+  ) {
+    const last = requests.at(-1);
+    if (!last) {
+      next([]);
+      return;
+    }
+    // IndexedDB runs requests in transaction order. An earlier request error
+    // still aborts the transaction, even without a handler on that request.
+    then(last, (value) => {
+      next(
+        requests.map((request) =>
+          request === last ? value : readResult(request, "result"),
+        ),
       );
     });
   }
@@ -281,13 +321,24 @@ export function createArtifactStore(viewer: string, relay: string) {
       if (scheduled) return;
       scheduled = true;
       queueMicrotask(() => {
-        scheduled = false;
-        const hint = pending.take();
-        if (!hint || disposed) return;
-        for (const listener of changeListeners)
-          queueMicrotask(() => {
-            if (!disposed && changeListeners.has(listener)) listener(hint);
-          });
+        const timing = runtimePerformance.begin("idb.notify");
+        try {
+          scheduled = false;
+          const hint = pending.take();
+          if (!hint || disposed) return;
+          for (const listener of changeListeners)
+            queueMicrotask(() => {
+              if (disposed || !changeListeners.has(listener)) return;
+              const timing = runtimePerformance.begin("idb.notify");
+              try {
+                listener(hint);
+              } finally {
+                runtimePerformance.end(timing);
+              }
+            });
+        } finally {
+          runtimePerformance.end(timing);
+        }
       });
     };
     const channelName = `${DB}:${JSON.stringify(prefix)}`;
@@ -295,12 +346,23 @@ export function createArtifactStore(viewer: string, relay: string) {
     const changed = () => {
       for (const listener of listeners)
         queueMicrotask(() => {
-          if (!disposed && listeners.has(listener)) listener();
+          if (disposed || !listeners.has(listener)) return;
+          const timing = runtimePerformance.begin("idb.notify");
+          try {
+            listener();
+          } finally {
+            runtimePerformance.end(timing);
+          }
         });
     };
     channel.onmessage = (event) => {
-      changed();
-      notifyChanges(receivedChange(event.data));
+      const timing = runtimePerformance.begin("idb.broadcast");
+      try {
+        changed();
+        notifyChanges(receivedChange(event.data));
+      } finally {
+        runtimePerformance.end(timing);
+      }
     };
     const resetChanges = () => notifyChanges({ reset: true });
     channel.onmessageerror = resetChanges;
@@ -403,10 +465,16 @@ export function createArtifactStore(viewer: string, relay: string) {
               return;
             }
             then(
-              tx.objectStore("preferences").get(key(cursor.value.id)),
+              tx
+                .objectStore("preferences")
+                .get(key(readResult(cursor, "value").id)),
               (pref: StoredPreference | undefined) =>
-                reindex(tx, then, cursor.value, pref?.value, () =>
-                  cursor.continue(),
+                reindex(
+                  tx,
+                  then,
+                  readResult(cursor, "value"),
+                  pref?.value,
+                  () => cursor.continue(),
                 ),
             );
           });
@@ -469,27 +537,51 @@ export function createArtifactStore(viewer: string, relay: string) {
         });
       });
     }
-    function readEntry(
+    function readEntries(
       tx: IDBTransaction,
       then: Then,
-      id: string,
-      done: (entry: ArtifactEntry | undefined) => void,
+      ids: readonly string[],
+      done: (entries: (ArtifactEntry | undefined)[]) => void,
     ) {
-      then(tx.objectStore("records").get(key(id)), (row: Row | undefined) => {
-        if (!row) {
-          done(undefined);
-          return;
-        }
-        then(
-          tx.objectStore("preferences").get(key(id)),
-          (pref: StoredPreference | undefined) =>
-            done({
-              record: row.record,
-              ...(pref ? { preference: pref.value } : {}),
-            }),
-        );
-      });
+      const records = tx.objectStore("records");
+      const preferences = tx.objectStore("preferences");
+      thenAll(
+        then,
+        ids.map((id): IDBRequest<Row | undefined> => records.get(key(id))),
+        (rows) => {
+          const found = ids.flatMap((id, index) => {
+            const row = rows[index];
+            return row ? [{ id, index, row }] : [];
+          });
+          thenAll(
+            then,
+            found.map(
+              ({ id }): IDBRequest<StoredPreference | undefined> =>
+                preferences.get(key(id)),
+            ),
+            (prefs) => {
+              const entries: (ArtifactEntry | undefined)[] = rows.map(
+                () => undefined,
+              );
+              for (const [position, { index, row }] of found.entries()) {
+                const pref = prefs[position];
+                entries[index] = {
+                  record: row.record,
+                  ...(pref ? { preference: pref.value } : {}),
+                };
+              }
+              done(entries);
+            },
+          );
+        },
+      );
     }
+    const blankRow = (id: string): Row => ({
+      record: { id, availability: { state: "unknown" } },
+      scope,
+      collection,
+      id,
+    });
     function mutate(
       tx: IDBTransaction,
       then: Then,
@@ -508,26 +600,19 @@ export function createArtifactStore(viewer: string, relay: string) {
           (pref: StoredPreference | undefined) => {
             // A preference callback can edit its input before it returns.
             const previousPreference = structuredClone(pref?.value);
-            const result = change(
-              saved ?? {
-                record: { id, availability: { state: "unknown" } },
-                scope,
-                collection,
-                id,
-              },
-              pref?.value,
-            );
+            const result = change(saved ?? blankRow(id), pref?.value);
             const preference =
               result.preference !== undefined ? result.preference : pref?.value;
+            const recordChanged =
+              !saved || !sameStoredValue(saved.record, result.row.record);
             if (
-              saved &&
-              sameStoredValue(saved.record, result.row.record) &&
+              !recordChanged &&
               sameStoredValue(previousPreference, preference)
             ) {
               next();
               return;
             }
-            tx.objectStore("records").put(result.row);
+            if (recordChanged) tx.objectStore("records").put(result.row);
             changes.add({ ids: [id] });
             if (result.preference !== undefined)
               tx.objectStore("preferences").put({
@@ -537,6 +622,35 @@ export function createArtifactStore(viewer: string, relay: string) {
                 value: result.preference,
               });
             reindex(tx, then, result.row, preference, next);
+          },
+        );
+      });
+    }
+    /**
+     * `mutate` for a change that keeps the preference. An unchanged row
+     * returns before its preference read; a changed one reindexes with it.
+     */
+    function mutateRecord(
+      tx: IDBTransaction,
+      then: Then,
+      id: string,
+      change: (row: Row) => { row: Row },
+      next: () => void,
+      changes: ReturnType<typeof changeBuffer>,
+    ) {
+      if (!id) throw new Error("Artifact identity is empty");
+      then(tx.objectStore("records").get(key(id)), (saved: Row | undefined) => {
+        const { row } = change(saved ?? blankRow(id));
+        if (saved && sameStoredValue(saved.record, row.record)) {
+          next();
+          return;
+        }
+        then(
+          tx.objectStore("preferences").get(key(id)),
+          (pref: StoredPreference | undefined) => {
+            tx.objectStore("records").put(row);
+            changes.add({ ids: [id] });
+            reindex(tx, then, row, pref?.value, next);
           },
         );
       });
@@ -577,7 +691,8 @@ export function createArtifactStore(viewer: string, relay: string) {
         const shown = new Set<string>();
         done({
           entries: rows.map((row, at) => {
-            const entry = saved[at]?.result;
+            const request = saved[at];
+            const entry = request && readResult(request, "result");
             if (!entry) throw new Error("Artifact index has no record");
             if (!values.has(row.id)) return { record: entry.record };
             const value = values.get(row.id) as JsonValue;
@@ -595,19 +710,20 @@ export function createArtifactStore(viewer: string, relay: string) {
         indexedDB.cmp(left, right),
       );
       const readEach = (rest: string[]) => {
-        if (!rest.length) {
-          finish();
-          return;
-        }
-        let remaining = rest.length;
-        for (const id of rest)
-          then(
-            preferences.get(key(id)),
-            (pref: StoredPreference | undefined) => {
+        thenAll(
+          then,
+          rest.map(
+            (id): IDBRequest<StoredPreference | undefined> =>
+              preferences.get(key(id)),
+          ),
+          (found) => {
+            for (const [position, id] of rest.entries()) {
+              const pref = found[position];
               if (pref) values.set(id, pref.value);
-              if (--remaining === 0) finish();
-            },
-          );
+            }
+            finish();
+          },
+        );
       };
       if (densePreferences) {
         readEach(ids);
@@ -703,7 +819,8 @@ export function createArtifactStore(viewer: string, relay: string) {
         run<ArtifactEntry | undefined>(
           "readonly",
           ["metadata", "records", "preferences"],
-          (tx, then, done) => readEntry(tx, then, id, done),
+          (tx, then, done) =>
+            readEntries(tx, then, [id], ([entry]) => done(entry)),
         ),
       getMany(ids) {
         if (!Array.isArray(ids) || ids.length > MAX_LOOKUP_IDS)
@@ -715,16 +832,7 @@ export function createArtifactStore(viewer: string, relay: string) {
         return run<(ArtifactEntry | undefined)[]>(
           "readonly",
           ["metadata", "records", "preferences"],
-          (tx, then, done) => {
-            const entries: (ArtifactEntry | undefined)[] = [];
-            let remaining = lookup.length;
-            if (!remaining) done(entries);
-            for (const [index, id] of lookup.entries())
-              readEntry(tx, then, id, (entry) => {
-                entries[index] = entry;
-                if (--remaining === 0) done(entries);
-              });
-          },
+          (tx, then, done) => readEntries(tx, then, lookup, done),
         );
       },
       page(query: ArtifactPageQuery) {
@@ -740,6 +848,31 @@ export function createArtifactStore(viewer: string, relay: string) {
             new Error("Artifact membership index and value are required"),
           );
         return readPage(query, membership);
+      },
+      hasEntries(index, values) {
+        if (!Array.isArray(values) || values.length > MAX_LOOKUP_IDS)
+          return Promise.reject(
+            new Error(
+              `Artifact index probe takes at most ${MAX_LOOKUP_IDS} values`,
+            ),
+          );
+        // The read starts after the collection is ready; keep the caller's values.
+        const probe = [...values];
+        return run<boolean[]>(
+          "readonly",
+          ["metadata", "entries"],
+          (tx, then, done) => {
+            const entries = tx.objectStore("entries");
+            const found: boolean[] = [];
+            let remaining = probe.length;
+            if (!remaining) done(found);
+            for (const [position, value] of probe.entries())
+              then(entries.getKey(range([...prefix, index, value])), (key) => {
+                found[position] = key !== undefined;
+                if (--remaining === 0) done(found);
+              });
+          },
+        );
       },
       subscribe(listener) {
         if (disposed) throw new Error("Artifact collection closed");
@@ -788,7 +921,7 @@ export function createArtifactStore(viewer: string, relay: string) {
           const next = series(jobs);
           for (const record of batch.records ?? [])
             jobs.push(() =>
-              mutate(
+              mutateRecord(
                 tx,
                 then,
                 record.id,
@@ -904,7 +1037,9 @@ export function createArtifactStore(viewer: string, relay: string) {
                 });
                 return;
               }
-              ids.push(String((cursor.primaryKey as IDBValidKey[])[2]));
+              ids.push(
+                String((readResult(cursor, "primaryKey") as IDBValidKey[])[2]),
+              );
               cursor.continue();
             });
           },
@@ -975,7 +1110,7 @@ export function createArtifactStore(viewer: string, relay: string) {
             jobs.push(() => checkRefresh(tx, then, batch.refresh, next));
             for (const incoming of batch.records ?? [])
               jobs.push(() =>
-                mutate(
+                mutateRecord(
                   tx,
                   then,
                   incoming.id,
@@ -1014,7 +1149,7 @@ export function createArtifactStore(viewer: string, relay: string) {
               );
             for (const availability of batch.availability ?? [])
               jobs.push(() =>
-                mutate(
+                mutateRecord(
                   tx,
                   then,
                   availability.id,
@@ -1077,7 +1212,7 @@ export function createArtifactStore(viewer: string, relay: string) {
               if (--pending === 0) done();
               return;
             }
-            affected.add(cursor.value.collection);
+            affected.add(readResult(cursor, "value").collection);
             cursor.delete();
             cursor.continue();
           });

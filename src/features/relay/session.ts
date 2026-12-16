@@ -432,9 +432,9 @@ export function createRelaySession(
     quiet.immediately(() => notify(listener));
   // Bumps whenever session-owned evidence that find() reads may have changed.
   let localEpoch = 0;
-  const dropBatchLocal = () => {
+  const dropBatchLocal = (evidenceMayHaveChanged = true) => {
     batchLocal = undefined;
-    localEpoch++;
+    if (evidenceMayHaveChanged) localEpoch++;
   };
   const notify = (listener: () => void) => {
     if (revoking) notifications.add(listener);
@@ -1325,8 +1325,8 @@ export function createRelaySession(
           } finally {
             runtimePerformance.end(recentFrame);
           }
-          localEpoch++;
           if (!typingOnly) {
+            localEpoch++;
             const activityFrame = runtimePerformance.begin(
               "events.reconcile.acceptors.activity",
             );
@@ -1419,7 +1419,9 @@ export function createRelaySession(
             "events.reconcile.acceptors.dropLocal",
           );
           try {
-            dropBatchLocal();
+            // Typing reaches the views with an empty batch. Keep their shared
+            // snapshot batch-scoped without invalidating retained evidence.
+            dropBatchLocal(!typingOnly);
           } finally {
             runtimePerformance.end(dropLocalFrame);
           }
@@ -1451,7 +1453,7 @@ export function createRelaySession(
           }
         } finally {
           runtimePerformance.end(viewsFrame);
-          dropBatchLocal();
+          dropBatchLocal(!typingOnly);
         }
       },
       visible.length,
@@ -4369,8 +4371,8 @@ export function createRelaySession(
         } finally {
           runtimePerformance.end(frame);
         }
-        // Retained thread evidence can change without a snapshot notification.
-        dropBatchLocal();
+        // An empty delivery cannot change the thread's retained events.
+        dropBatchLocal(events.length > 0);
       };
       observations.add(receive);
       const unsubscribe = localViews?.subscribe(thread.localChanged);

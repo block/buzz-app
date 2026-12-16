@@ -14,7 +14,19 @@ const files = (items: Record<string, string> = {}) => {
   const saved = new Map(Object.entries(items));
   return {
     saved,
-    load: vi.fn(async () => Object.fromEntries(saved)),
+    load: vi.fn(async (_key?: string, skip: readonly string[] = []) =>
+      Object.fromEntries(
+        [...saved].filter(
+          ([key]) => !skip.some((prefix) => key.startsWith(prefix)),
+        ),
+      ),
+    ),
+    add: vi.fn(async (key: string, value: string) => {
+      const held = saved.get(key);
+      if (held !== undefined) return held;
+      saved.set(key, value);
+      return null;
+    }),
     scan: vi.fn(async (prefix: string) =>
       Object.fromEntries([...saved].filter(([key]) => key.startsWith(prefix))),
     ),
@@ -123,6 +135,23 @@ it("keeps the moved state when a later start without agent storage saves", async
   expect(next.get("buzz.claude-code.sessions.v1")).toBe("all sessions");
   expect(next.get("buzz.agent.v1:bb")).toBe("new agent");
   expect(native.saved.get("buzz.claude-code.sessions.v1")).toBe("all sessions");
+  expect(local.length).toBe(0);
+});
+
+it("leaves request records out of the start copy, and still reads and keeps the saved ones", async () => {
+  const prefix = 'buzz.agents.session-admission.v1:["invocation","aa","codex",';
+  const [first, second] = [`${prefix}"e1"]`, `${prefix}"e2"]`];
+  const local = memoryStorage();
+  local.setItem(second, '"from a start without agent storage"');
+  const saved = { [MOVED_KEY]: "1", [first]: '"saved"', [second]: '"saved"' };
+  const native = files(saved);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const storage = await loadAgentStorage(local, native);
+  warn.mockRestore();
+  expect(storage.get(first)).toBeNull();
+  expect(await storage.read(first)).toBe('"saved"');
+  expect(await storage.add(first, '"other"')).toBe('"saved"');
+  expect(Object.fromEntries(native.saved)).toEqual(saved);
   expect(local.length).toBe(0);
 });
 

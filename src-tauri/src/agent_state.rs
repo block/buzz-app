@@ -345,12 +345,13 @@ pub(crate) fn decode(name: &str) -> Option<String> {
 }
 
 /// Reads `key` alone, or else the keys that start with `prefix`, or else
-/// every key.
+/// every key; in the last two cases, none that starts with one of `skip`.
 #[tauri::command]
 pub(crate) async fn app_agent_state_load(
     state: tauri::State<'_, AgentState>,
     key: Option<String>,
     prefix: Option<String>,
+    skip: Option<Vec<String>>,
 ) -> Result<HashMap<String, String>, String> {
     if let Some(key) = key {
         return Ok(state
@@ -360,7 +361,10 @@ pub(crate) async fn app_agent_state_load(
             .collect());
     }
     let prefix = prefix.unwrap_or_default();
-    state.load_where(|key| key.starts_with(&prefix))
+    let skip = skip.unwrap_or_default();
+    state.load_where(|key| {
+        key.starts_with(&prefix) && !skip.iter().any(|skip| key.starts_with(skip.as_str()))
+    })
 }
 
 /// Saves or removes `value` under `key`. With `absent`, it saves only if no

@@ -421,6 +421,12 @@
     max-height: var(--dialog-available-height);
     translate: none;
   }
+  /* A sticky footer inside the scrollport already provides its own inset. */
+  .buzz-dialog[data-placement="inline"]:has(
+    > .buzz-dialog-content [data-dialog-sticky-footer]
+  ) {
+    padding-block-end: var(--space-3);
+  }
   /* Sectioned settings need a bounded workspace, even inside a large host. */
   .buzz-dialog[data-contained][data-navigation][data-placement="center"] {
     inset: var(--space-4) 0;

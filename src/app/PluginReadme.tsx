@@ -128,6 +128,7 @@ export function PluginReadme({
       {showToggle && (
         <div
           className={styles.more}
+          data-dialog-sticky-footer={expanded || undefined}
           data-collapsed={!expanded || undefined}
           data-overlay={(clipped && !expanded) || undefined}
         >

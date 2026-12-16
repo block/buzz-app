@@ -31,10 +31,6 @@
   background: var(--plugin-readme-surface, var(--surface-panel));
 }
 
-[role="dialog"][data-placement="inline"]:has(.more:not([data-collapsed])) {
-  padding-block-end: var(--space-3);
-}
-
 [role="dialog"] .more:not([data-collapsed]) {
   background: var(--surface-popover);
 }

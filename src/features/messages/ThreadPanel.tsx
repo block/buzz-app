@@ -1472,7 +1472,7 @@ function ThreadMessages({
     id?: string | null;
     failed?: true;
     shown?: string | null | undefined;
-  }>(() => ({ opening }));
+  }>(() => ({ opening, ...(localOnly && { id: null }) }));
   // A route can arrive after its opening already showed a line; keep that line
   // on screen until the new decision replaces it, rather than blinking it out.
   if (opening && opening !== boundary.opening)
@@ -1522,6 +1522,7 @@ function ThreadMessages({
       return;
     }
     if (
+      localOnly ||
       revealSelected ||
       returning ||
       (latestRequest && positionedLatestRequest.current === latestRequest) ||
@@ -1618,6 +1619,7 @@ function ThreadMessages({
   }, [
     boundary,
     active,
+    localOnly,
     unreadRequest,
     revealSelected,
     latestRequest,

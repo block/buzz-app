@@ -49,6 +49,10 @@ async function setup() {
     ["e", oldRoot.id, "", "reply"],
   ]);
   const newRoot = message(author, channelId, "Confirmed root", 3);
+  const relayReply = message(author, channelId, "Reply from relay", 4, [
+    ["e", oldRoot.id, "", "root"],
+    ["e", oldRoot.id, "", "reply"],
+  ]);
   const discovery = [
     roster(relay, channelId, [viewer.pubkey]),
     metadata(relay, channelId, "Example"),
@@ -93,6 +97,7 @@ async function setup() {
     },
     {
       prepared: true,
+      readStateFloor: () => newRoot.created_at,
       persistence: {
         roster: cachedRoster(relay.pubkey, discovery),
         read: async () => [
@@ -166,6 +171,7 @@ async function setup() {
   return {
     oldRoot,
     newRoot,
+    relayReply,
     pending,
     query,
     traffic,
@@ -186,6 +192,9 @@ it.each(["denial", "revocation", "binding change", "unmount"])(
     const page = render(workspace());
     expect(screen.getByText("Saved root")).toBeVisible();
     expect(screen.getByText("Saved reply")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Thread messages", busy: false }),
+    ).toBeInTheDocument();
     await act(flush);
     expect(query).not.toHaveBeenCalled();
     await act(async () => traffic.established(channelId));
@@ -204,8 +213,9 @@ it.each(["denial", "revocation", "binding change", "unmount"])(
   },
 );
 
-it("replaces the saved window after the confirmed thread refreshes", async () => {
-  const { oldRoot, pending, workspace, answerWindow } = await setup();
+it("refreshes the confirmed thread and shows its resumed rows on a held reopening", async () => {
+  const { oldRoot, pending, query, relayReply, workspace, answerWindow } =
+    await setup();
   const page = render(workspace());
   expect(screen.getByText("Saved reply")).toBeVisible();
   page.rerender(workspace(oldRoot, false));
@@ -220,10 +230,22 @@ it("replaces the saved window after the confirmed thread refreshes", async () =>
   const filter = read?.filters[0];
   expect(filter?.["#e"]).toEqual([oldRoot.id]);
   if (!read || !filter) throw new Error("The thread window was not requested");
-  await act(async () => read.answer(await answerWindow(filter, [oldRoot])));
-  expect(await screen.findByText("Saved root")).toBeVisible();
+  await act(async () =>
+    read.answer(await answerWindow(filter, [oldRoot, relayReply])),
+  );
+  expect(await screen.findByText("Reply from relay")).toBeVisible();
   expect(screen.queryByText("Saved reply")).not.toBeInTheDocument();
   expect(pending).toHaveLength(3);
+
+  page.rerender(<p>Closed</p>);
+  await act(flush);
+  query.mockClear();
+  page.rerender(workspace());
+  expect(
+    screen.getByRole("region", { name: "Thread messages", busy: false }),
+  ).toHaveTextContent("Reply from relay");
+  await act(flush);
+  expect(query).not.toHaveBeenCalled();
 });
 
 it.each(["same target", "moved target"])(

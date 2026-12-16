@@ -110,12 +110,9 @@ export function normalizeBuildOptions(options = {}) {
 
 /** Deterministic SHA-256 key over all normalized buildApp options. */
 export function buildBundleKey(options = {}) {
-  const normalized = normalizeBuildOptions(options);
-  const entries = BUILD_OPTION_KEYS.map((key) => [
-    key,
-    normalized[key] === undefined ? "__undefined__" : normalized[key],
-  ]);
-  return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify(normalizeBuildOptions(options)))
+    .digest("hex");
 }
 
 /** Keeps a profiled bundle and its source maps beside the run's profiles. */

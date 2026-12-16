@@ -715,8 +715,25 @@ async fn with_manager<T: Send + 'static>(
         .await
         .map_err(|e| e.to_string())?
 }
+/// The catalog, or `{"status":"unchanged"}` when its key is still `known`.
+/// A read without `known` always gets the whole catalog, with its `key`.
 #[tauri::command]
 async fn plugin_catalog(
+    manager: tauri::State<'_, PluginManager>,
+    in_use: Option<Vec<String>>,
+    known: Option<String>,
+) -> Result<serde_json::Value, String> {
+    use sha2::{Digest, Sha256};
+    let mut value =
+        serde_json::to_value(read_catalog(manager, in_use).await?).map_err(|e| e.to_string())?;
+    let key = hex::encode(Sha256::digest(value.to_string()));
+    if known.as_deref() == Some(key.as_str()) {
+        return Ok(serde_json::json!({ "status": "unchanged" }));
+    }
+    value["key"] = key.into();
+    Ok(value)
+}
+async fn read_catalog(
     manager: tauri::State<'_, PluginManager>,
     in_use: Option<Vec<String>>,
 ) -> Result<InstallationResult, String> {
@@ -743,7 +760,7 @@ async fn plugin_managed_refresh(
     if let Ok(m) = &manager.0 {
         packaged_plugins::refresh(m).await;
     }
-    plugin_catalog(manager, None).await
+    read_catalog(manager, None).await
 }
 #[tauri::command]
 async fn plugin_change(

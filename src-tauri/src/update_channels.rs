@@ -43,18 +43,26 @@ fn replaces_without_elevation() -> bool {
     true
 }
 
-/// The updater renames the bundle out of its folder, which needs write access to the
-/// folder and to the bundle itself (its `..` entry changes).
-#[cfg(any(target_os = "macos", all(unix, test)))]
+/// The updater renames the bundle out of its folder. That needs write access to the
+/// folder and to the bundle itself (its `..` entry changes), and the right to delete
+/// the bundle, which an ACL can deny even where the folder is writable.
+#[cfg(target_os = "macos")]
 pub(crate) fn bundle_writable(bundle: &std::path::Path) -> bool {
-    bundle.parent().is_some_and(writable) && writable(bundle)
+    /// `_DELETE_OK` from `<sys/unistd.h>`, which also checks the folder's
+    /// `delete_child` right.
+    const DELETE_OK: libc::c_int = 1 << 12;
+    bundle
+        .parent()
+        .is_some_and(|folder| allowed(folder, libc::W_OK))
+        && allowed(bundle, libc::W_OK)
+        && allowed(bundle, DELETE_OK)
 }
 
-#[cfg(any(target_os = "macos", all(unix, test)))]
-fn writable(path: &std::path::Path) -> bool {
+#[cfg(target_os = "macos")]
+fn allowed(path: &std::path::Path, mode: libc::c_int) -> bool {
     use std::os::unix::ffi::OsStrExt;
     std::ffi::CString::new(path.as_os_str().as_bytes())
-        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
+        .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), mode) } == 0)
 }
 
 #[tauri::command]

@@ -141,7 +141,11 @@ const TEST_TIMEOUT_MS = 60_000;
 export class GooseSetup {
   private listing: Promise<Providers> | undefined;
   private current:
-    | Readonly<{ read: Promise<string | undefined>; wanted: RoomWanted }>
+    | Readonly<{
+        read: Promise<string | undefined>;
+        wanted: RoomWanted;
+        refused: (error: unknown) => boolean;
+      }>
     | undefined;
   private readonly live = new Map<string, Promise<readonly ModelChoice[]>>();
   private readonly thinking = new Map<string, Promise<Efforts>>();
@@ -322,28 +326,34 @@ export class GooseSetup {
    * pin goose to a provider its owner has since changed. A turn waits on it,
    * so its goose may make room at the host's process limit until no turn
    * reading it waits any more (`signal`). A turn arriving after every reader
-   * left still takes that read's answer, since its goose may already be
-   * running; only if that read fails does it read again, with room of its
-   * own. */
+   * left still takes that read's answer, including its failure, since its
+   * goose may already be running; only if the host refused that read's goose
+   * because they left does it read again, with room of its own. */
   defaultProvider(signal: AbortSignal): Promise<string | undefined> {
     if (signal.aborted) return Promise.reject(signal.reason);
     const current = this.current;
     if (current) {
       current.wanted.join(signal);
       if (current.wanted.makeRoom) return current.read;
-      return current.read.catch(() => {
+      return current.read.catch((error: unknown) => {
+        if (!current.refused(error)) throw error;
         signal.throwIfAborted();
         return this.defaultProvider(signal);
       });
     }
     const wanted = new RoomWanted();
     wanted.join(signal);
+    const room = wanted.makeRoom;
     const read = this.with(
       async (goose) => (await readDefaults(goose)).providerId ?? undefined,
       {},
-      wanted.makeRoom,
+      room,
     );
-    const next = { read, wanted };
+    // The host refuses a start whose room is no longer wanted with that
+    // signal's reason.
+    const refused = (error: unknown) =>
+      !!room?.signal.aborted && error === room.signal.reason;
+    const next = { read, wanted, refused };
     this.current = next;
     const settle = () => {
       if (this.current === next) this.current = undefined;

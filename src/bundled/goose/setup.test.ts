@@ -1218,35 +1218,50 @@ it("reads the default provider again for a turn joining after every reader left 
   expect(geese[0]?.options.makeRoom?.signal.aborted).toBe(false);
 });
 
-it("shares a default provider read whose goose already runs with a turn joining after every reader left", async () => {
-  const { fake, setup: goose } = setup({
-    silent: ["_goose/unstable/defaults/read"],
-  });
-  const before = fake.geese.length;
-  const first = new AbortController();
-  const read = goose.defaultProvider(first.signal);
-  await vi.waitFor(() =>
-    expect(
-      fake.geese
-        .at(-1)
-        ?.received.some((m) => m.method === "_goose/unstable/defaults/read"),
-    ).toBe(true),
-  );
-  first.abort(new Error("Turn 1 stopped"));
-  const second = goose.defaultProvider(turn());
-  await flush();
-  const [running] = fake.geese.slice(before);
-  const request = running?.received.find(
-    (m) => m.method === "_goose/unstable/defaults/read",
-  );
-  // goose answers the read it was already serving.
-  running?.options.onStdout?.(
-    `${JSON.stringify({ jsonrpc: "2.0", id: request?.id, result: { providerId: "databricks" } })}\n`,
-  );
-  await expect(read).resolves.toBe("databricks");
-  await expect(second).resolves.toBe("databricks");
-  expect(fake.geese.length - before).toBe(1);
-});
+it.each([
+  { answer: { result: { providerId: "databricks" } }, outcome: "resolves" },
+  {
+    answer: { error: { code: -32603, message: "config unreadable" } },
+    outcome: "rejects",
+  },
+] as const)(
+  "shares a default provider read whose goose already runs with a turn joining after every reader left ($outcome)",
+  async ({ answer, outcome }) => {
+    const { fake, setup: goose } = setup({
+      silent: ["_goose/unstable/defaults/read"],
+    });
+    const before = fake.geese.length;
+    const first = new AbortController();
+    const read = goose.defaultProvider(first.signal);
+    await vi.waitFor(() =>
+      expect(
+        fake.geese
+          .at(-1)
+          ?.received.some((m) => m.method === "_goose/unstable/defaults/read"),
+      ).toBe(true),
+    );
+    first.abort(new Error("Turn 1 stopped"));
+    const second = goose.defaultProvider(turn());
+    await flush();
+    const [running] = fake.geese.slice(before);
+    const request = running?.received.find(
+      (m) => m.method === "_goose/unstable/defaults/read",
+    );
+    // goose answers the read it was already serving.
+    running?.options.onStdout?.(
+      `${JSON.stringify({ jsonrpc: "2.0", id: request?.id, ...answer })}\n`,
+    );
+    const [a, b] = await Promise.allSettled([read, second]);
+    if (outcome === "resolves") {
+      expect(a).toEqual({ status: "fulfilled", value: "databricks" });
+      expect(b).toEqual(a);
+    } else {
+      expect(a.status).toBe("rejected");
+      expect(b).toEqual(a);
+    }
+    expect(fake.geese.length - before).toBe(1);
+  },
+);
 
 it("starts no default provider read for a turn already stopped", async () => {
   const { fake, setup: goose } = setup();

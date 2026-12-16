@@ -654,11 +654,11 @@ export function createRelaySession(
     | undefined;
   function localEvidence() {
     const raw = rawLocal();
-    if (localIndex?.raw !== raw)
-      localIndex = {
-        raw,
-        byId: new Map(raw.map(({ event }) => [event.id, event])),
-      };
+    if (localIndex?.raw !== raw) {
+      const byId = new Map<string, EventData>();
+      for (const { event } of raw) byId.set(event.id, event);
+      localIndex = { raw, byId };
+    }
     return localIndex.byId;
   }
   /** A referenced event that this session retains, outside any batch. */
@@ -5446,30 +5446,32 @@ export function createRelaySession(
       if (closed) return;
       receiveSidebar(events);
       reminders?.receive(events);
-      const candidates = new Set(
-        provenance?.phase === "live" && provenance.channelId
-          ? events
-              .filter((event) => {
-                const destinations = event.tags.filter(
-                  ([name]) => name === "h",
-                );
-                return (
-                  (event.kind === 9 ||
-                    event.kind === 40002 ||
-                    event.kind === 40008) &&
-                  // The viewer's own messages, except one relaying an agent's
-                  // text: its mention of the viewer may count as the agent's.
-                  (event.pubkey !== transport.viewer ||
-                    !!relayedFromClaim(event)) &&
-                  destinations.length === 1 &&
-                  destinations[0]?.[1] === provenance.channelId &&
-                  recent.peek(event.id)?.incoming !== "live" &&
-                  !rawLocal().some((item) => item.event.id === event.id)
-                );
-              })
-              .map((event) => event.id)
-          : [],
-      );
+      const candidates = new Set<string>();
+      if (provenance?.phase === "live" && provenance.channelId) {
+        for (const event of events) {
+          if (event.kind !== 9 && event.kind !== 40002 && event.kind !== 40008)
+            continue;
+          // A message relaying an agent's text can notify the viewer even if
+          // the viewer signed it on the agent's behalf.
+          if (event.pubkey === transport.viewer && !relayedFromClaim(event))
+            continue;
+          let matchesChannel = false;
+          for (const [name, value] of event.tags) {
+            if (name !== "h") continue;
+            if (matchesChannel || value !== provenance.channelId) {
+              matchesChannel = false;
+              break;
+            }
+            matchesChannel = true;
+          }
+          if (
+            matchesChannel &&
+            recent.peek(event.id)?.incoming !== "live" &&
+            !localEvidence().has(event.id)
+          )
+            candidates.add(event.id);
+        }
+      }
       // Signed membership notifications are hints, not roster authority. Schedule
       // before visibility filtering, because a newly granted channel may be denied locally.
       const hints = events.filter(

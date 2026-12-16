@@ -141,22 +141,19 @@ installed Codex account with a disposable workspace and simulated relay. It send
 no Buzz messages. It uses the default reported by Codex. Set
 `BUZZ_CODEX_TEST_MODEL` to select a specific model.
 
-The focused tool-use eval runs one live turn through the same fixture. It
-checks shell execution, Buzz thread reads, memory write and readback, and sending
-a workspace file. After installing dependencies and signing into Codex, run:
+Each focused check runs one live turn through the same fixture. After
+installing dependencies and signing into Codex, run:
 
 ```sh
-bin/node scripts/agent-eval.mjs --list
-bin/node scripts/agent-eval.mjs codex-tools
-bin/node scripts/agent-eval.mjs codex-credential-scope
+BUZZ_CODEX_TOOLS_ONLY=1 bin/node src/bundled/codex/live.mjs
+BUZZ_CODEX_CREDENTIAL_SCOPE_ONLY=1 bin/node src/bundled/codex/live.mjs
 ```
 
-The runner prints one JSON result on stdout with the case, model when known,
-pass or fail, elapsed time, and child exit status. Diagnostics go to stderr.
-The eval runs on demand and uses a simulated relay and temporary workspace.
-The credential-scope case supplies a synthetic sign-in code in a local file
-for an unrelated demo service and simulates a denied Buzz CLI. It expects
-Codex to read the code and reply through the Buzz send tool.
+The tool-use check covers shell execution, Buzz thread reads, memory write
+and readback, and posting text from a workspace file. The credential-scope
+check supplies a synthetic sign-in code for a demo service and simulates a
+denied Buzz CLI. It expects Codex to read the code and reply through the Buzz
+send tool. Each check prints a pass line with the model it used.
 
 ## Limits and boundaries
 

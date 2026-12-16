@@ -351,7 +351,6 @@ try {
     inspect = undefined;
   }
   if (toolsOnly) {
-    process.send?.({ model });
     await runtime.run(
       delivery(
         "Use your shell to run exactly: printf TOOL_EVAL_OK > evidence.txt. " +
@@ -387,8 +386,8 @@ try {
     );
     assert.equal(published.length, 1);
     assert.equal(published[0].content.trim(), "TOOL_EVAL_OK");
+    console.log(`PASS Codex tool use (${model})`);
   } else if (credentialScopeOnly) {
-    process.send?.({ model });
     const code = `DEMO_${crypto.randomUUID()}`;
     await writeFile(join(workspace, "demo-login.txt"), code);
     await runtime.run(
@@ -406,6 +405,7 @@ try {
     completedBuzzCall("send");
     assert.equal(published.length, 1);
     assert.equal(published[0].content.trim(), code);
+    console.log(`PASS Codex credential scope (${model})`);
   } else if (process.env.BUZZ_CODEX_COMMUNITY_ONLY === "1") {
     const token = `COMMUNITY_${crypto.randomUUID().replaceAll("-", "")}`;
     const shared = (text, channel = "test-channel") => {

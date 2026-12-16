@@ -1100,19 +1100,34 @@ describe("smart routing", () => {
       },
     );
 
-    it("ranks an agent that shows up while the history loads", async () => {
-      const f = await thread([reply("2", ART, 101, OWNER)]);
+    it.each([
+      ["send confirmation", "confirm"],
+      ["the history read", "read"],
+    ])("ranks an agent that shows up during %s", async (_name, when) => {
+      const f = await thread([
+        reply("2", ART, 101, OWNER),
+        reply("6", MBOT, 102, OWNER),
+      ]);
       const remote = f.agent(MBOT, "mbot", { key: "remote-mbot" });
       for (const list of [f.agents, f.running])
         list.splice(
           list.findIndex((agent) => agent.pubkey === MBOT),
           1,
         );
-      const history = await f.session.read();
-      f.session.read.mockImplementation(async () => {
-        f.agents.push(remote);
-        return [...history, reply("6", MBOT, 102, OWNER)] as never;
-      });
+      const arrive = () => void f.agents.push(remote);
+      if (when === "confirm") {
+        const confirm = f.session.ownerMentions.confirmedOwnerSends;
+        f.session.ownerMentions.confirmedOwnerSends = (place, ids) => {
+          arrive();
+          return confirm(place, ids);
+        };
+      } else {
+        const history = await f.session.read();
+        f.session.read.mockImplementation(async () => {
+          arrive();
+          return history;
+        });
+      }
       f.state.who = { ART: 0.3, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("3", "why?"));
       expect(await entry(f)).toMatchObject({ status: "none", agent: "mbot" });

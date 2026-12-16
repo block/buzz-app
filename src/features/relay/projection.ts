@@ -39,6 +39,22 @@ export function matchesEvent(event: EventData, filter: ReadFilter): boolean {
       ),
   );
 }
+
+function newestFirst(a: EventData, b: EventData): number {
+  return b.created_at - a.created_at || a.id.localeCompare(b.id);
+}
+
+function isNewestFirst(values: readonly EventData[]): boolean {
+  let previous: EventData | undefined;
+  for (const current of values) {
+    // With non-finite times, neighboring comparisons cannot establish order.
+    if (!Number.isFinite(current.created_at)) return false;
+    if (previous && newestFirst(previous, current) > 0) return false;
+    previous = current;
+  }
+  return true;
+}
+
 /** A single merge rule for finite reads and subscribed filtered views. */
 export function projectEvents(
   remote: readonly RelayEvent[],
@@ -66,11 +82,10 @@ export function projectEvents(
     filters.every(
       (filter) =>
         filter.search === undefined && filter.feed_types === undefined,
-    )
+    ) &&
+    !isNewestFirst(values)
   )
-    values.sort(
-      (a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id),
-    );
+    values.sort(newestFirst);
   const old = new Map(previous.map((event) => [event.id, event]));
   const next = values.map((event) => {
     const existing = old.get(event.id);
@@ -92,7 +107,7 @@ export function retainEvents(
 ): readonly RelayEvent[] {
   const unique = [
     ...new Map(events.map((event) => [event.id, event])).values(),
-  ].sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
+  ].sort(newestFirst);
   const retained: RelayEvent[] = [];
   let bytes = 0;
   for (const event of unique) {

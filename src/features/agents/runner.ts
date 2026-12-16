@@ -474,6 +474,8 @@ type Runner = {
   recoveringHarness: boolean;
   /** When a harness delayed during restart could first hear live events. */
   recoveredHarnessAt?: number;
+  /** Highest timestamp received before the harness could hear the relay. */
+  missedLiveThrough?: number;
   /** Its membership's key. */
   readonly key: AgentKey;
   /** The agent there, as custody signs and reads in that community. */
@@ -1912,7 +1914,19 @@ export class AgentRunners {
     this.batchCheckpoints(() => {
       for (const runner of this.runners.values()) {
         const agent = this.host.ready(runner.key);
-        if (!agent || !heard(agent) || !runner.type?.run) continue;
+        if (!agent || !heard(agent)) continue;
+        if (!runner.type?.run) {
+          if (this.startupRecovery === "restart" && runner.recoveringHarness) {
+            for (const event of batch.events) {
+              if (!batch.replay || event.created_at >= since)
+                runner.missedLiveThrough = Math.max(
+                  runner.missedLiveThrough ?? 0,
+                  event.created_at,
+                );
+            }
+          }
+          continue;
+        }
         // An earlier slice may have filled the queue before a rate window
         // opened. Give that work room before filling it with this slice.
         if (
@@ -2420,6 +2434,16 @@ export class AgentRunners {
           since,
           runner.recoveredHarnessAt ?? since,
         );
+        const recoveryDue = Math.max(
+          listeningSince,
+          runner.missedLiveThrough ?? listeningSince,
+        );
+        // A frame heard before registration can be dated later than it. Keep
+        // reading that gap without moving the checkpoint beyond this clock.
+        const recoveryRead = Math.max(
+          listeningSince,
+          Math.min(now, recoveryDue),
+        );
         const attention = mentions ? undefined : agent.attention;
         if (
           pass &&
@@ -2432,7 +2456,7 @@ export class AgentRunners {
           const channels = live ?? new Map<string, number>();
           // Read up to the connect, and to when live began to cover it.
           const due = (stream: Stream) =>
-            Math.max(listeningSince, coveredSince(stream, channels) ?? since);
+            Math.max(recoveryDue, coveredSince(stream, channels) ?? since);
           // How far it was read: one read with an overlap keeps its
           // checkpoint behind that.
           const through = (stream: Stream) => {
@@ -2477,7 +2501,12 @@ export class AgentRunners {
             (stream) =>
               Math.max(
                 now - CATCH_UP_POLL_LAG,
-                behind.includes(stream) ? due(stream) : listeningSince,
+                behind.includes(stream)
+                  ? Math.max(
+                      recoveryRead,
+                      coveredSince(stream, channels) ?? since,
+                    )
+                  : recoveryRead,
               ),
             overlapOf(channels),
           );
@@ -2502,8 +2531,8 @@ export class AgentRunners {
           // otherwise keep it from being read.
           (stream) =>
             coveredSince(stream, channels) === undefined
-              ? Math.max(listeningSince, now - CATCH_UP_POLL_LAG)
-              : listeningSince,
+              ? Math.max(recoveryRead, now - CATCH_UP_POLL_LAG)
+              : recoveryRead,
           overlapOf(channels),
         );
       }

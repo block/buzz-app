@@ -20,7 +20,7 @@ dependencies = [
  "bytes",
  "chrono",
  "core-foundation 0.10.1",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "dotenvy",
  "dunce",
  "flate2",
@@ -1119,7 +1119,7 @@ name = "buzz-credential-store"
 version = "0.1.0"
 dependencies = [
  "dbus-secret-service",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "hex",
  "keyring 3.6.3",
  "nix 0.32.0",
@@ -1238,7 +1238,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "crc32fast",
- "dirs 6.0.0",
+ "dirs 7.0.0",
  "dotenvy",
  "flate2",
  "getrandom 0.3.4",

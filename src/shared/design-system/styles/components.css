@@ -1284,6 +1284,10 @@
     border-radius: var(--radius-pill);
   }
 
+  .panel[data-clip] {
+    overflow: clip;
+  }
+
   /* A flat panel has no edge; its fill separates it from the tint. Sidebar
      cards are always flat; the regions of a layout that floats them apart
      each pass `flat`. */

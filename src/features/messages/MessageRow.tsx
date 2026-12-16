@@ -1860,6 +1860,7 @@ function MessageRowContent({
       </div>
     )
   );
+  const hasBubble = bodyShown && !row.huddle && !shownRow;
   const message = (
     <div
       data-message-id={renderMessage ? undefined : row.id}
@@ -1888,12 +1889,18 @@ function MessageRowContent({
           {!renderMessage && overlays}
           <div
             className={styles.messageContent}
-            data-bubble={
-              (!attachmentOnly && !row.huddle && !shownRow) || undefined
+            data-bubble={hasBubble || undefined}
+            data-agent-bubble={
+              (agentAuthor &&
+                hasBubble &&
+                !unboxed &&
+                !flat &&
+                !stackPrevious &&
+                !renderMessage) ||
+              undefined
             }
           >
             {/* A live append must not remove the reader's current focus target. */}
-            {/* Every group starts with its avatar beside the byline. */}
             {!renderMessage && (!stackPrevious || avatarFocused) && (
               // biome-ignore lint/a11y/noStaticElementInteractions: observes focus in the avatar and its preview; the avatar's button is the control.
               <div

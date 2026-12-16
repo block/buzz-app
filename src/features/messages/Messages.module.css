@@ -3730,7 +3730,7 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   width: 100%;
 }
 
-/* Keep sent and received avatars top-aligned beside their byline. */
+/* Avatars start beside the byline by default. */
 .messageAvatar {
   -webkit-user-select: none;
   user-select: none;
@@ -3743,6 +3743,22 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   > .messageBody
   > .messageContent:has(> .messageAvatar) {
   min-block-size: var(--size-message-avatar);
+}
+/* Let the byline wrap without moving the agent avatar away from its bubble. */
+[data-agent-bubble] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto [bubble] auto;
+}
+[data-agent-bubble]:has(> .sentFromThread) {
+  grid-template-rows: auto auto [bubble] auto;
+}
+[data-agent-bubble] > .messageAvatar {
+  grid-row: bubble;
+  top: var(--space-1);
+}
+[data-agent-bubble] > .messagePayload {
+  min-height: calc(var(--size-message-avatar) + var(--space-1));
 }
 /* A flat list's avatar centres on the byline and first message line. A
    picture taller than those two lines starts at the row's top instead, and the

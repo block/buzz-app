@@ -2514,3 +2514,393 @@ it("keeps the next occurrence's deadline when an occurrence is cancelled while i
     await f.ctx.fiber.dispose();
   }
 });
+
+/** Browser storage: no read of the file as saved, so no durable handoff;
+ * record saves fail while `failing()`. */
+function browser(failing: () => boolean) {
+  const files = new Map<string, string>();
+  const storage = fileStore(new Map(), async (key, value) => {
+    if (failing() && key === record) throw new Error("quota exceeded");
+    if (value === null) files.delete(key);
+    else files.set(key, value);
+  });
+  return { files, storage };
+}
+
+it("saves a browser reminder as spent once storage recovers before its turn ends", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = false;
+  const { files, storage } = browser(() => failing);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const f = await setup({ identities: [echo], storage });
+  const turn = gate();
+  f.run.mockImplementation(async () => {
+    await turn.promise;
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    failing = true;
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(f.run).toHaveBeenCalledOnce();
+    failing = false;
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(300_000);
+    // Reopened from the file, it isn't due again.
+    expect(
+      JSON.parse(files.get(record) ?? "{}").attention?.["watch/tick"],
+    ).toBeUndefined();
+    expect(f.run).toHaveBeenCalledOnce();
+  } finally {
+    turn.resolve();
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("keeps a browser reminder's unsaved progress when another Interest's reminder finishes", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = false;
+  const { files, storage } = browser(() => failing);
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const f = await setup({ identities: [echo], storage });
+  const runs: string[] = [];
+  const turn = gate();
+  f.run.mockImplementation(async ({ trigger }) => {
+    if (trigger.type !== "timer") return;
+    runs.push(trigger.slug);
+    if (trigger.slug === "watch/b") await turn.promise;
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/a": {
+          ...timer,
+          interest_id: "a",
+          armed_at: 1_010,
+          max_occurrences: 1,
+        },
+        "watch/b": { ...timer, interest_id: "b", max_occurrences: 1 },
+      } as never,
+    });
+    // B runs from 1060; A runs at 1070 while its progress can't be saved.
+    await vi.advanceTimersByTimeAsync(65_000);
+    failing = true;
+    await vi.advanceTimersByTimeAsync(10_000);
+    failing = false;
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(runs).toEqual(["watch/b", "watch/a"]);
+    expect(JSON.parse(files.get(record) ?? "{}").timers?.["watch/a"]).toEqual({
+      armedAt: 1010,
+      nextDue: 1130,
+      used: 1,
+    });
+  } finally {
+    turn.resolve();
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+const tenMinutes = {
+  type: "timer",
+  interest_id: "default",
+  prompt: "check in",
+  enabled: true,
+  interval_secs: 600,
+  armed_at: 1_000,
+  max_occurrences: 10,
+  expires_at: null,
+} as const;
+
+it("runs a reminder another copy moved earlier after this copy failed to settle it and holds the agent again", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  let failSettleOnce = true;
+  let heldByA = true;
+
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (
+        failSettleOnce &&
+        key === record &&
+        value &&
+        !value.includes('"delivery":"handing-off"') &&
+        files.get(record)?.includes('"delivery":"handing-off"')
+      ) {
+        failSettleOnce = false;
+        throw new Error("transient settle write failure");
+      }
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => files.get(key) ?? null,
+  );
+
+  const a = await setup({ identities: [echo], storage });
+  a.native.claim.mockImplementation(async () => heldByA);
+
+  try {
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": tenMinutes },
+    });
+
+    // t=1601: A runs occurrence 1 (due 1600 -> nextDue 2200), turn succeeds,
+    // settle write fails once -> A's raw record.timers["watch/tick"] stays
+    // delivery: "handing-off" (UI sees "uncertain" because handoffActive is false).
+    await vi.advanceTimersByTimeAsync(601_000);
+    expect(a.run).toHaveBeenCalledTimes(1);
+    expect(a.service.find(bot)?.timers["watch/tick"]?.delivery).toBe(
+      "uncertain",
+    );
+
+    // Custody leaves A (disconnect); B moves the next run earlier (1665 < 2200).
+    heldByA = false;
+    a.connect(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    const disk = JSON.parse(files.get(record) ?? "{}");
+    disk.attention["watch/tick"].value = {
+      ...tenMinutes,
+      interval_secs: 60,
+      armed_at: 1_605,
+    };
+    disk.timers["watch/tick"] = {
+      armedAt: 1_605,
+      nextDue: 1_665,
+      used: 1,
+    };
+    files.set(record, JSON.stringify(disk));
+
+    // Custody returns to A at t=1605; advance to t=1700 (past B's 1665, before A's 2200).
+    heldByA = true;
+    a.connect(true);
+    await vi.advanceTimersByTimeAsync(95_000);
+
+    expect(a.run).toHaveBeenCalledTimes(2);
+  } finally {
+    await a.ctx.fiber.dispose();
+  }
+});
+
+it("settles a reminder after a waiting copy saved its handoff as uncertain and another reminder saved", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  const makeStore = () =>
+    fileStore(
+      new Map(files),
+      async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      },
+      undefined,
+      async (key) => files.get(key) ?? null,
+    );
+
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+
+  const a = await setup({ identities: [echo], storage: makeStore() });
+  a.run.mockImplementation(async ({ trigger }) => {
+    if (trigger.type === "timer" && trigger.slug === "watch/a") {
+      await gateA;
+    }
+  });
+
+  try {
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/b": { type: "interest", instructions: "other lane" },
+        "watch/a": { ...tenMinutes, interval_secs: 60, max_occurrences: 5 },
+        "watch/b": {
+          ...tenMinutes,
+          interest_id: "b",
+          interval_secs: 70,
+          max_occurrences: 5,
+        },
+      },
+    });
+
+    // t=1061: watch/a hands off and starts its turn (paused on gateA).
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(a.run).toHaveBeenCalledTimes(1);
+    expect(files.get(record)).toContain('"delivery":"handing-off"');
+
+    // Waiting window B opens (fresh fileStore reading disk's handing-off -> uncertain)
+    // and saves an unrelated edit, rewriting watch/a on disk to delivery: "uncertain".
+    const b = await setup({ identities: [echo], storage: makeStore() });
+    b.native.claim.mockResolvedValue(false);
+    try {
+      await b.service.save(bot, {
+        attention: {
+          "interest/other": {
+            type: "interest",
+            instructions: "unrelated edit",
+          },
+        },
+      });
+    } finally {
+      await b.ctx.fiber.dispose();
+    }
+    expect(
+      JSON.parse(files.get(record) ?? "{}").timers?.["watch/a"]?.delivery,
+    ).toBe("uncertain");
+
+    // t=1071: watch/b fires and saves via withTimerOnto -> keptRecord.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(a.run).toHaveBeenCalledTimes(2);
+
+    // Now watch/a's turn finishes cleanly; it MUST settle (clear delivery), not stay uncertain.
+    releaseA();
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    const diskA = JSON.parse(files.get(record) ?? "{}").timers?.["watch/a"];
+    const shownA = a.service.find(bot)?.timers["watch/a"];
+    expect(diskA?.delivery).toBeUndefined();
+    expect(shownA?.delivery).toBeUndefined();
+  } finally {
+    releaseA();
+    await a.ctx.fiber.dispose();
+  }
+});
+
+it("puts back a handoff that saved but reported failure after a waiting copy saved it as uncertain", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  let failOnce = true;
+  let unreadable = 0;
+
+  const storageA = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+      if (
+        failOnce &&
+        key === record &&
+        value?.includes('"delivery":"handing-off"')
+      ) {
+        failOnce = false;
+        unreadable = 1;
+        throw new Error("could not remove old file after rename");
+      }
+    },
+    undefined,
+    async (key) => {
+      if (unreadable > 0 && key === record) {
+        unreadable--;
+        throw new Error("record temporarily unreadable");
+      }
+      return files.get(key) ?? null;
+    },
+  );
+
+  const a = await setup({ identities: [echo], storage: storageA });
+  try {
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/tick": { ...tenMinutes, interval_secs: 60, max_occurrences: 1 },
+      },
+    });
+
+    // t=1061: A writes handing-off to disk then throws; first verification read fails (backoff 5s).
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(a.run).not.toHaveBeenCalled();
+
+    // Waiting window B opens (fresh fileStore reading disk's handing-off -> uncertain)
+    // and saves an unrelated edit, turning disk's "handing-off" into "uncertain".
+    const storageB = fileStore(
+      new Map(files),
+      async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      },
+      undefined,
+      async (key) => files.get(key) ?? null,
+    );
+    const b = await setup({ identities: [echo], storage: storageB });
+    b.native.claim.mockResolvedValue(false);
+    try {
+      await b.service.save(bot, {
+        attention: {
+          "interest/other": {
+            type: "interest",
+            instructions: "unrelated edit",
+          },
+        },
+      });
+    } finally {
+      await b.ctx.fiber.dispose();
+    }
+    expect(
+      JSON.parse(files.get(record) ?? "{}").timers?.["watch/tick"]?.delivery,
+    ).toBe("uncertain");
+
+    // Advance past backoff: A's ownHandoffSaved reads disk.
+    await vi.advanceTimersByTimeAsync(120_000);
+
+    expect(a.run).toHaveBeenCalledOnce();
+    expect(
+      JSON.parse(files.get(record) ?? "{}").timers?.["watch/tick"]?.delivery,
+    ).toBeUndefined();
+  } finally {
+    await a.ctx.fiber.dispose();
+  }
+});
+
+it("keeps another copy's uncertain reminder silent when this copy takes the agent", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  const makeStore = () =>
+    fileStore(
+      new Map(files),
+      async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      },
+      undefined,
+      async (key) => files.get(key) ?? null,
+    );
+
+  const a = await setup({ identities: [echo], storage: makeStore() });
+  await a.service.save(bot, {
+    attentionEnabled: true,
+    attention: {
+      "watch/tick": { ...tenMinutes, interval_secs: 60, max_occurrences: 1 },
+    },
+  });
+  await a.ctx.fiber.dispose();
+
+  const disk = JSON.parse(files.get(record) ?? "{}");
+  disk.timers = {
+    "watch/tick": {
+      armedAt: 1_000,
+      nextDue: 1_120,
+      used: 1,
+      delivery: "uncertain",
+    },
+  };
+  files.set(record, JSON.stringify(disk));
+
+  const b = await setup({ identities: [echo], storage: makeStore() });
+  try {
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(b.run).not.toHaveBeenCalled();
+    expect(b.service.find(bot)?.timers["watch/tick"]?.delivery).toBe(
+      "uncertain",
+    );
+  } finally {
+    await b.ctx.fiber.dispose();
+  }
+});

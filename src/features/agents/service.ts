@@ -1549,6 +1549,16 @@ export class AgentsService extends Service implements Agents {
       change: (key, apply, checked, revision) =>
         this.agentChange(key, apply, checked, revision),
       changeTimer: (key, slug, apply, current, revision) => {
+        // Without a durable handoff no other copy shares the file, and saves
+        // this copy couldn't make leave it behind, so this copy's record is
+        // saved as it is.
+        if (!this.storage.durableTimerHandoff)
+          return this.agentChange(
+            key,
+            (record) => (current() ? apply(record) : record),
+            undefined,
+            revision,
+          );
         // The timer as this copy has it when the change applies, which its
         // own earlier writes saved.
         let seen: SavedTimer | undefined;
@@ -8008,7 +8018,8 @@ export class AgentsService extends Service implements Agents {
         !record.attention[slug] ||
         (runMoved(record.timers?.[slug], due) &&
           runMoved(record.timers?.[slug], next)) ||
-        state?.delivery !== "handing-off" ||
+        // A copy that opened meanwhile may have saved it as uncertain.
+        !state?.delivery ||
         state.armedAt !== next.armedAt ||
         state.used !== next.used ||
         state.nextDue !== next.nextDue

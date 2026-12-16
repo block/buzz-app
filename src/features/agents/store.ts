@@ -740,12 +740,24 @@ export function keptRecord(
   if (!saved || !shown) return ours;
   const same = (a: unknown, b: unknown) =>
     JSON.stringify(a) === JSON.stringify(b);
-  const kept = <T extends object>(theirs: T, as: T, mine: T): T => {
+  // A copy that opened during a handoff saves it as uncertain; that is the
+  // same run.
+  const sameRun = (a?: TimerState, b?: TimerState) =>
+    same(a, b) ||
+    (!!a?.delivery &&
+      !!b?.delivery &&
+      same({ ...a, delivery: undefined }, { ...b, delivery: undefined }));
+  const kept = <T extends object>(
+    theirs: T,
+    as: T,
+    mine: T,
+    alike: (a: T[keyof T], b: T[keyof T]) => boolean = same,
+  ): T => {
     const fields = new Set([...Object.keys(theirs), ...Object.keys(mine)]);
     return Object.fromEntries(
       [...fields].flatMap((field) => {
         const value = theirs[field as keyof T];
-        if (same(value, as[field as keyof T]))
+        if (alike(value, as[field as keyof T]))
           return field in mine ? [[field, mine[field as keyof T]]] : [];
         return value === undefined ? [] : [[field, value]];
       }),
@@ -755,7 +767,12 @@ export function keptRecord(
     ...kept(saved, shown, ours),
     attention: kept(saved.attention, shown.attention, ours.attention),
     ...((saved.timers || ours.timers) && {
-      timers: kept(saved.timers ?? {}, shown.timers ?? {}, ours.timers ?? {}),
+      timers: kept(
+        saved.timers ?? {},
+        shown.timers ?? {},
+        ours.timers ?? {},
+        sameRun,
+      ),
     }),
   };
 }

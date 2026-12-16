@@ -3811,7 +3811,13 @@ export class AgentRunners {
       const state = timerState(timer, saved, now);
       if (state !== saved)
         changed = { ...changed, [object.slug]: { seen: saved, next: state } };
-      if (saved?.delivery === "uncertain" || timerSpent(timer, state, now))
+      // A handoff not running here is uncertain, as one this copy couldn't
+      // settle.
+      if (
+        saved?.delivery === "uncertain" ||
+        (saved?.delivery === "handing-off" && !this.handoffActive(saved)) ||
+        timerSpent(timer, state, now)
+      )
         this.readOffAgain(agent.key, object.slug, timer, timers, now);
       else this.offAsSaved.delete(putBackKey(agent.key, object.slug));
       if (

@@ -858,7 +858,10 @@ function gfmTable(cells: string[][]): string {
  * `@Robin**son**`, or hide one, as in `**@Robin**`. */
 function pastedCell(cell: Element | undefined, field = ""): string {
   const markdown = cell ? tableCellMarkdown(cell) : "";
-  const showsField = ink(cell?.textContent) === ink(field);
+  const shown = ink(cell?.textContent);
+  // A web page's plain text can quote a cell literally, which reads as TSV.
+  const showsField =
+    shown === ink(field) || shown === ink(`"${field.replaceAll('"', '""')}"`);
   return showsField && handles(markdown) === handles(field)
     ? markdown
     : cellSource(field);
@@ -899,16 +902,18 @@ function copiedTable(html: string, plain: string, maxLength: number) {
 
 /** Each cell's field of the plain flavor. Rows with text take its nonblank
  * lines in order, since browsers may put a blank line between rows. A cell
- * with a line break spreads its row over several lines; when the flavor still
- * holds exactly the cells' text, each cell is its own field. Otherwise the
- * flavors disagree, as when text sits outside the table, and nothing is
- * converted. */
+ * with a line break spreads its row over several lines, and one with a tab
+ * over extra fields; when the flavor still holds exactly the cells' text, each
+ * cell is its own field. Otherwise the flavors disagree, as when text sits
+ * outside the table, and nothing is converted. */
 function plainFields(rows: TableGrid, plain: string): string[][] | undefined {
   const lines = tsvRows(plain).filter(hasText);
   const filled = rows.map((row) =>
     hasText(row.map((cell) => cell?.textContent ?? "")),
   );
-  if (lines.length === filled.filter(Boolean).length) {
+  const width = rows[0]?.length ?? 0;
+  const grid = lines.every((fields) => fields.length <= width);
+  if (grid && lines.length === filled.filter(Boolean).length) {
     let line = 0;
     return filled.map((has) => (has ? (lines[line++] ?? []) : []));
   }

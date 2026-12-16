@@ -569,6 +569,24 @@ it("matches each pasted table cell to its field of the copied text, loosely", ()
   expect(
     externalTableMarkdown(table("<td>1</td><td>234</td>"), "A\tB\n12\t34"),
   ).toBe(converted("12 | 34"));
+  // Copied text the cells can't hold keeps the plain paste, while a cell's tab
+  // only shifts the fields after it.
+  expect(
+    externalTableMarkdown(table("<td>1</td><td>2</td>"), "A\tB\n1\t2\t3"),
+  ).toBeUndefined();
+  expect(
+    externalTableMarkdown(
+      table("<td><b>a</b>\tb</td><td>c</td>"),
+      "A\tB\na\tb\tc",
+    ),
+  ).toBe(converted("**a** b | c"));
+  // A web page's plain text can quote a cell literally.
+  expect(
+    externalTableMarkdown(
+      table('<td><b>"quoted"</b></td><td>2</td>'),
+      'A\tB\n"quoted"\t2',
+    ),
+  ).toBe(converted('**"quoted"** | 2'));
   // A one-line cell collapses code's spacing.
   expect(
     externalTableMarkdown(

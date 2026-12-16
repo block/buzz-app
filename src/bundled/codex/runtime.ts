@@ -83,7 +83,7 @@ import type {
   TurnResult,
 } from "../../features/agents/service";
 import type { EventData } from "../../features/relay/events";
-import { CREDENTIAL_ENV } from "../../features/host/service";
+import { CREDENTIAL_ENV, PROCESS_LIMIT } from "../../features/host/service";
 import { isRetryableRead } from "../../features/relay/read-retry";
 import { threadReference } from "../../features/relay/thread-reference";
 import type { ChannelLabel } from "../../features/channels/channel-icon";
@@ -730,6 +730,9 @@ export class CodexRuntime {
   /** Counts each time work takes the shared server, so a retirement decision
    * can tell work started and finished while it looked for shells. */
   private sharedTakes = 0;
+  /** Set while the shared server's start was made ahead of need: marks it
+   * wanted once a caller that needs it joins. */
+  private wantShared: (() => void) | undefined;
   /** An agent's own server: a protected one, or an unprotected one for an
    * agent with environment variables of its own, which the shared one can't
    * carry for one agent alone. */
@@ -1727,9 +1730,10 @@ export class CodexRuntime {
     this.stopping.clear();
     this.close();
   }
-  /** Starts the shared server ahead of the first mention. */
+  /** Starts the shared server ahead of the first mention; at the host's
+   * process limit it stops nothing to make room, and the mention starts it. */
   warm() {
-    this.open();
+    this.shared(true);
   }
   /** After Buzz switched its Codex release: the shared server closes once no
    * work uses it, so the next mention starts the release in use and the old
@@ -2075,13 +2079,36 @@ export class CodexRuntime {
     });
     return server;
   }
-  private shared() {
+  private shared(ahead = false) {
     this.sharedTakes++;
-    if (this.server) return this.server;
+    if (this.server) {
+      if (!ahead) this.wantShared?.();
+      return this.server;
+    }
     const rpc = new AppServer((call, tokens) => this.tool(call, tokens));
     watchMcpStartup(rpc);
+    // Started ahead of need, it stops nothing to make room at the host's
+    // process limit, unless a caller that needs it has joined by the time
+    // the host refuses it.
+    let wanted = !ahead;
+    const wantShared = () => {
+      wanted = true;
+    };
+    this.wantShared = ahead ? wantShared : undefined;
+    const spawn = this.spawnOrdinary();
+    const spawnShared: Spawn = async (id, options) => {
+      if (wanted) return spawn(id, options);
+      try {
+        return await spawn(id, { ...options, makeRoom: false });
+      } catch (error) {
+        if (error !== PROCESS_LIMIT || !wanted) throw error;
+        return spawn(id, options);
+      } finally {
+        if (this.wantShared === wantShared) this.wantShared = undefined;
+      }
+    };
     // Threads set their own cwd; the process just needs a directory that exists.
-    const open = () => rpc.open(this.spawnOrdinary(), defaults.workspace);
+    const open = () => rpc.open(spawnShared, defaults.workspace);
     const previous = this.closingSharedServer;
     const server: Server = {
       rpc,

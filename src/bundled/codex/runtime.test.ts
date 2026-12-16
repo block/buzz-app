@@ -1505,9 +1505,34 @@ it("warms the server before a mention, which then reuses it", async () => {
   f.runtime.warm();
   f.runtime.warm();
   expect(servers(f)).toHaveLength(1);
+  // Started ahead of need, so it stops no other process for room.
+  expect(servers(f)[0]?.[1]).toMatchObject({ makeRoom: false });
   await f.runtime.run(f.delivery("@Codex first"));
   await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
   expect(servers(f)).toHaveLength(1);
+});
+it("lets a mention that joined a warm-up refused at the process limit make room", async () => {
+  const f = fixture();
+  const spawn = f.spawn.getMockImplementation();
+  const refused = deferred<void>();
+  f.spawn.mockImplementationOnce(async (id, options) => {
+    if (id !== "app-server") return spawn?.(id, options) as never;
+    await refused.promise;
+    throw "Too many processes are running";
+  });
+  try {
+    f.runtime.warm();
+    await f.runtime.run(f.delivery("@Codex first"));
+    refused.resolve();
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    // The warm-up asked for no room; the mention's retry may.
+    expect(servers(f).map(([, options]) => options?.makeRoom)).toEqual([
+      false,
+      undefined,
+    ]);
+  } finally {
+    f.runtime.dispose();
+  }
 });
 it("stops a removed agent's turn without ending the server the others share", async () => {
   const f = fixture();

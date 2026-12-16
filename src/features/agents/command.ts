@@ -57,6 +57,7 @@ export async function spawnAgentCommand(
     void connection.closed.then(stop);
     const running = await host.spawn({
       ...options,
+      signal: lifetime,
       mcp: { url: connection.url, headers: connection.headers },
     });
     started = process = running;

@@ -240,26 +240,59 @@ export type HostProcessOptions = Readonly<{
    * while one does. `false` fails at once with {@link PROCESS_LIMIT}: for a
    * process started ahead of need, or one whose plugin makes its own room. */
   makeRoom?: false;
+  /** Cancels the start: once aborted, a start still waiting for room asks
+   * for no more and fails with the signal's reason, as it does when its
+   * plugin unloads. A process already started is not killed. */
+  signal?: AbortSignal;
   onStdout?(data: string): void;
   onStderr?(data: string): void;
 }>;
 /** How the host refuses a process when it already runs all it allows, which
  * every plugin's processes share (`MAX_PROCESSES` in `host_process.rs`). */
 export const PROCESS_LIMIT = "Too many processes are running";
-/** Each plugin's way to stop one of its idle processes at the limit. */
-const processRoom = new Set<() => Promise<boolean>>();
+/** How long one plugin may take to stop an idle process before the next is
+ * asked; longer than Claude's own wait for an exit. */
+export const PROCESS_ROOM_WAIT_MS = 10_000;
+/** How many times one start asks for room, and so the most idle processes it
+ * can stop: a concurrent start may take a freed place first, so more than one,
+ * but a plugin that reports a stop without freeing one can't keep a start
+ * asking. */
+export const PROCESS_ROOM_TRIES = 3;
 /** Asks each registered plugin in turn to stop an idle process; false when
- * none had one. */
-async function makeProcessRoom() {
-  for (const stopIdle of [...processRoom])
+ * none had one, or the start was cancelled. */
+async function makeProcessRoom(
+  processRoom: ReadonlySet<() => Promise<boolean>>,
+  cancelled: AbortSignal,
+  timedOut: Set<() => Promise<boolean>>,
+) {
+  for (const stopIdle of [...processRoom]) {
+    // One unloaded while an earlier one was asked is no longer asked, nor is
+    // one that already took too long for this start.
     if (
-      await stopIdle().catch((error: unknown) => {
-        // One plugin's failure doesn't fail another's start.
-        console.error("A plugin could not stop an idle process", error);
-        return false;
-      })
+      cancelled.aborted ||
+      !processRoom.has(stopIdle) ||
+      timedOut.has(stopIdle)
     )
-      return true;
+      continue;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopped = await Promise.race([
+      // One plugin's failure doesn't fail another's start.
+      Promise.resolve()
+        .then(stopIdle)
+        .catch((error: unknown) => {
+          console.error("A plugin could not stop an idle process", error);
+          return false;
+        }),
+      new Promise<false>((done) => {
+        timer = setTimeout(() => {
+          timedOut.add(stopIdle);
+          done(false);
+        }, PROCESS_ROOM_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
+    if (stopped) return true;
+  }
   return false;
 }
 export type HostProcess = Readonly<{
@@ -395,8 +428,11 @@ export interface Host {
    * already runs all the processes it allows, so another plugin's process can
    * start. `stopIdle` resolves true once it has stopped one (and waited for it
    * to exit, or for long enough), false when it has none idle; the host then
-   * asks the next plugin, in registration order. It is asked only by a start
-   * that hit the limit, never to stop a process that is working. Removed by
+   * asks the next plugin, in registration order. One that throws, rejects or
+   * takes longer than {@link PROCESS_ROOM_WAIT_MS} counts as false, and one
+   * that timed out isn't asked again by that start; a start asks at most
+   * {@link PROCESS_ROOM_TRIES} times. It is asked only by a start that hit
+   * the limit, never to stop a process that is working. Removed by
    * the returned function or when the plugin unloads. Desktop only; an older
    * host lacks it, and starts there fail at the limit. */
   onProcessLimit?: (stopIdle: () => Promise<boolean>) => () => void;
@@ -654,6 +690,8 @@ const callContexts = new WeakMap<
 >();
 
 export class HostService extends Service implements Host, HostFileWrites {
+  /** Each plugin's way to stop one of its idle processes at the limit. */
+  private readonly processRoom = new Set<() => Promise<boolean>>();
   constructor(context: Context) {
     super(context, "host");
   }
@@ -740,7 +778,7 @@ export class HostService extends Service implements Host, HostFileWrites {
   // A method, not a field: `this.ctx` is then the calling plugin's scope.
   async spawn(
     id: string,
-    { onStdout, onStderr, ...options }: HostProcessOptions = {},
+    { onStdout, onStderr, signal, ...options }: HostProcessOptions = {},
   ): Promise<HostProcess> {
     const owner = this.ctx.pluginOwner;
     if (!owner || !isTauri())
@@ -749,7 +787,7 @@ export class HostService extends Service implements Host, HostFileWrites {
     const exited = new Promise<number | null>((resolve) => {
       exit = resolve;
     });
-    const onEvent = new Channel<ProcessEvent>((event) => {
+    const onProcessEvent = (event: ProcessEvent) => {
       if (event.type === "exit") return exit(event.code);
       // A throw here would stall the channel, so no later output or exit
       // would arrive.
@@ -759,7 +797,9 @@ export class HostService extends Service implements Host, HostFileWrites {
       } catch (error) {
         console.error(`Process ${id} output handler failed`, error);
       }
-    });
+    };
+    // A fresh channel for each attempt: a refused start drops the one it was
+    // given, which then delivers nothing.
     const start = () =>
       invoke<number>("plugin_host_process_spawn", {
         id: owner.id,
@@ -776,21 +816,59 @@ export class HostService extends Service implements Host, HostFileWrites {
         ...(options.envAgent && { envAgent: options.envAgent }),
         ...(options.version && { version: options.version }),
         ...(options.mcpSlots?.length && { mcpSlots: options.mcpSlots }),
-        onEvent,
+        onEvent: new Channel<ProcessEvent>(onProcessEvent),
       });
     let handle: number;
-    for (;;)
-      try {
-        handle = await start();
-        break;
-      } catch (error) {
-        if (
-          error !== PROCESS_LIMIT ||
-          options.makeRoom === false ||
-          !(await makeProcessRoom())
-        )
-          throw error;
-      }
+    // Set at the first refusal: a start stops asking for room once its caller
+    // cancels it or its plugin unloads.
+    let waiting:
+      | {
+          cancelled: AbortSignal;
+          timedOut: Set<() => Promise<boolean>>;
+          release(): void;
+        }
+      | undefined;
+    let tries = 0;
+    signal?.throwIfAborted();
+    try {
+      for (;;)
+        try {
+          waiting?.cancelled.throwIfAborted();
+          handle = await start();
+          break;
+        } catch (error) {
+          if (error !== PROCESS_LIMIT || options.makeRoom === false)
+            throw error;
+          if (!waiting) {
+            const unloaded = new AbortController();
+            const release = this.ctx.effect(
+              () => () =>
+                unloaded.abort(new Error(`Plugin unloaded starting ${id}`)),
+              `process ${id} start`,
+            );
+            waiting = {
+              cancelled: signal
+                ? AbortSignal.any([signal, unloaded.signal])
+                : unloaded.signal,
+              timedOut: new Set(),
+              release: () => void release(),
+            };
+          }
+          if (
+            ++tries > PROCESS_ROOM_TRIES ||
+            !(await makeProcessRoom(
+              this.processRoom,
+              waiting.cancelled,
+              waiting.timedOut,
+            ))
+          ) {
+            waiting.cancelled.throwIfAborted();
+            throw error;
+          }
+        }
+    } finally {
+      waiting?.release();
+    }
     // The host takes at most 1 MiB a write, so a longer one goes in pieces,
     // queued so no other write lands between them.
     let queue: Promise<unknown> = Promise.resolve();
@@ -882,15 +960,15 @@ export class HostService extends Service implements Host, HostFileWrites {
   onProcessLimit(stopIdle: () => Promise<boolean>): () => void {
     // Its own entry, so a plugin registering one function twice removes each.
     const entry = () => stopIdle();
-    processRoom.add(entry);
+    this.processRoom.add(entry);
     try {
       const release = this.ctx.effect(
-        () => () => void processRoom.delete(entry),
+        () => () => void this.processRoom.delete(entry),
         "process room",
       );
       return () => void release();
     } catch (error) {
-      processRoom.delete(entry);
+      this.processRoom.delete(entry);
       throw error;
     }
   }

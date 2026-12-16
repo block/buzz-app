@@ -8690,6 +8690,25 @@ it("opens a draft mention’s identity actions from the editor keyboard", async 
   );
   await waitFor(() => expect(editor).toHaveFocus());
   expect(editor).toHaveValue("@Honey hello");
+
+  const reference = `[Honey](${profileTarget(first.pubkey)})`;
+  h.fill(`${reference} hello`);
+  expect(
+    within(editor).getByRole("img", { name: "Person Honey" }),
+  ).toBeVisible();
+  act(() => editor.setSelectionRange(0, reference.length));
+  fireEvent.keyDown(editor, { key: "F10", shiftKey: true });
+  await h.user.click(
+    await screen.findByRole("menuitem", { name: "Copy username" }),
+  );
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(run).toHaveBeenLastCalledWith(
+    expect.objectContaining({ pubkey: first.pubkey }),
+  );
+  await waitFor(() => expect(editor).toHaveFocus());
+  expect(editor).toHaveValue(`${reference} hello`);
+  h.submit();
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([]);
 });
 
 it("restores live profile avatars with one removal control per exact recipient", async () => {

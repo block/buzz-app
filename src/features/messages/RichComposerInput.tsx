@@ -450,6 +450,7 @@ export function RichComposerInput({
           start,
           end,
           editAsText: !!editAsText,
+          identityPubkey: identity,
           content: identity ? (
             <TokenChip
               contextActions={extensions?.identityContextActions}

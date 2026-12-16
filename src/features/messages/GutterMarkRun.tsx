@@ -180,7 +180,7 @@ function paintedEdge(
  * messages line. The seam measurement places marks first; this only moves a
  * mark that would overlap, so other placements are unchanged. */
 function clearObstacles(
-  list: HTMLElement,
+  line: DOMRect | undefined,
   node: HTMLElement,
   before: HTMLElement | undefined,
   after: HTMLElement | undefined,
@@ -189,9 +189,6 @@ function clearObstacles(
   gap: Gap,
 ) {
   const clear = 2;
-  const line = list
-    .querySelector("[data-new-messages-boundary]")
-    ?.getBoundingClientRect();
   // Dividers draw their rules with pseudo elements, so they count whole.
   const siblings = [...(node.parentElement?.children ?? [])];
   const dividers = siblings
@@ -421,12 +418,16 @@ export function GutterMarkRun({
     const node = root.current;
     const list = node?.closest("ol");
     if (!node || !list) return;
-    const find = (id: string | undefined) =>
-      id
-        ? [...list.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-            (row) => row.dataset.messageId === id,
-          )
-        : undefined;
+    const find = (id: string | undefined, current: HTMLElement | undefined) => {
+      if (!id) return;
+      if (current?.dataset.messageId === id && list.contains(current))
+        return current;
+      return (
+        list.querySelector<HTMLElement>(
+          `[data-message-id="${CSS.escape(id)}"]`,
+        ) ?? undefined
+      );
+    };
     let before: HTMLElement | undefined, after: HTMLElement | undefined;
     let observer: ResizeObserver | undefined;
     let mutations: MutationObserver | undefined;
@@ -436,10 +437,14 @@ export function GutterMarkRun({
       mutations.observe(list, { childList: true, subtree: true });
       // A text edit can change the seam clearance without resizing the row,
       // such as a one-line bubble or pill growing beside the mark.
-      if (before)
-        mutations.observe(before, { characterData: true, subtree: true });
-      if (after)
-        mutations.observe(after, { characterData: true, subtree: true });
+      for (const local of [before, after, node.parentElement]) {
+        if (local)
+          mutations.observe(local, {
+            characterData: true,
+            subtree: true,
+            attributes: true,
+          });
+      }
     };
     const watch = (
       old: HTMLElement | undefined,
@@ -451,18 +456,52 @@ export function GutterMarkRun({
       }
       return next;
     };
+    let measured: (number | string | undefined)[] | undefined;
     const update = () => {
       if (expanded) return true;
-      const previous = find(previousId);
-      const next = find(nextId);
+      const previous = find(previousId, before);
+      const next = find(nextId, after);
       if (previous !== before || next !== after) {
+        measured = undefined;
         before = watch(before, previous);
         after = watch(after, next);
         observeMutations();
       }
       // Read committed padding: a second measurement can precede React's
       // commit of the result from the first one.
-      const { top: y, height: total } = node.getBoundingClientRect();
+      const {
+        top: y,
+        height: total,
+        width,
+        left,
+      } = node.getBoundingClientRect();
+      const line = list
+        .querySelector("[data-new-messages-boundary]")
+        ?.getBoundingClientRect();
+      // Virtua changes list height and mounts unrelated rows as we scroll.
+      // Only walk painted descendants when something changed at this seam.
+      // Use relative positions so moving the entire group costs no text ranges.
+      const geometry: (number | string | undefined)[] = [
+        width,
+        total,
+        line && line.top - y,
+        line?.height,
+      ];
+      for (const row of [before, after]) {
+        if (!row) continue;
+        const box = row.getBoundingClientRect();
+        // Virtua hides items until measured. Their paint changes on reveal
+        // even if their estimated size was right.
+        geometry.push(
+          box.left - left,
+          box.top - y,
+          box.width,
+          box.height,
+          row.closest("li")?.style.visibility,
+        );
+      }
+      if (measured?.every((value, i) => geometry[i] === value)) return true;
+      measured = geometry;
       const result = { ...emptyGap };
       for (const side of sides.split(",") as ("left" | "right")[]) {
         const faceEdge = (row: HTMLElement | undefined, last: boolean) => {
@@ -500,22 +539,20 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
-      clearObstacles(list, node, before, after, y, total, result);
+      clearObstacles(line, node, before, after, y, total, result);
       const unchanged = Object.keys(result).every(
         (key) =>
           appliedGap.current[key as keyof Gap] === result[key as keyof Gap],
       );
+      if (unchanged) return true;
       appliedGap.current = result;
-      setGap((current) =>
-        Object.keys(result).every(
-          (key) => current[key as keyof Gap] === result[key as keyof Gap],
-        )
-          ? current
-          : result,
-      );
-      return unchanged;
+      setGap(result);
+      return false;
     };
-    refreshGap.current = update;
+    refreshGap.current = () => {
+      measured = undefined;
+      return update();
+    };
     update();
     if (typeof ResizeObserver === "undefined") return;
     let frame: number | undefined;
@@ -527,7 +564,19 @@ export function GutterMarkRun({
       });
     };
     observer = new ResizeObserver(schedule);
-    mutations = new MutationObserver(schedule);
+    mutations = new MutationObserver((records) => {
+      // Same-size text edits, badges and divider changes can alter clearance.
+      if (
+        records.some(
+          ({ target }) =>
+            node.parentElement?.contains(target) ||
+            before?.contains(target) ||
+            after?.contains(target),
+        )
+      )
+        measured = undefined;
+      schedule();
+    });
     observeMutations();
     observer.observe(list);
     if (before) observer.observe(before);

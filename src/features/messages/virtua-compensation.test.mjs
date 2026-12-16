@@ -719,6 +719,28 @@ it("holds the top rows when a removal past the held range lands before a flushed
   c.driver.U();
 });
 
+it("keeps the upward buffer when a message and a gutter gap measure before one scroll event", () => {
+  const c = setup({ offset: 1000 });
+  c.viewport.scrollTop = 900;
+  c.viewport.dispatchEvent(new Event("scroll"));
+  const readingUp = c.store.$(200);
+  // The message grows, then its mark adds a smaller amount of clearance.
+  // The browser reports the two corrections together with the next wheel step.
+  c.store.h(3, [[1, 170]]);
+  c.driver.te();
+  c.store.h(3, [[2, 106]]);
+  c.driver.te();
+  c.viewport.scrollTop -= 30;
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.viewport.scrollTop).toBe(946);
+  expect(c.store.$(200)[0]).toBeLessThanOrEqual(readingUp[0]);
+  // A real reversal still switches the buffer.
+  c.viewport.scrollTop += 30;
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.store.$(200)[0]).toBeGreaterThan(readingUp[0]);
+  c.driver.U();
+});
+
 // A flushed correction holds the mounted range until its own scroll event. A
 // correction that moves nothing, or that another write undoes in the same task,
 // raises none. Idle must still buffer both sides, or a held row just below the

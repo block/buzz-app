@@ -308,7 +308,7 @@ type MessageContentProps = InternalMessageRowProps & {
   /** The thread summary's avatars leave out the message's author. */
   summaryWithoutAuthor?: boolean;
   renderMessage?: (
-    message: ReactNode,
+    message: () => ReactElement,
     trigger: RefObject<HTMLButtonElement | null>,
     parts: Readonly<{
       /** The row's thread summary control, as accessories decorate it, or
@@ -1860,7 +1860,9 @@ function MessageRowContent({
       </div>
     )
   );
-  const message = (
+  // A title line uses the summary, actions and reactions alone. Build the
+  // full message and its own summary only when the renderer includes it.
+  const message = () => (
     <div
       data-message-id={renderMessage ? undefined : row.id}
       aria-current={!renderMessage && threadOpen ? true : undefined}
@@ -2187,9 +2189,9 @@ function MessageRowContent({
       {overlays}
     </>
   ) : row.membership || row.huddle ? (
-    message
+    message()
   ) : (
-    messageActions(message, true)
+    messageActions(message(), true)
   );
 }
 // A mounted row can distinguish a new numeric request from its initial props.
@@ -2550,7 +2552,7 @@ function AgentsMessageRow(
                 )
               }
             >
-              {message}
+              {message()}
             </ActivityDisclosure>
           </div>
         ) : (
@@ -2650,7 +2652,7 @@ function AgentsMessageRow(
                 aria-hidden={!open || undefined}
               >
                 <div className={styles.activityExpansionContent}>
-                  <div className={styles.audienceContent}>{message}</div>
+                  <div className={styles.audienceContent}>{message()}</div>
                 </div>
               </Collapsible.Panel>
             </Collapsible.Root>
@@ -2871,7 +2873,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
               aria-hidden={!open || undefined}
             >
               <div className={styles.relayedBody}>
-                {message}
+                {message()}
                 <p className={styles.relayedFooter}>
                   Sent as{" "}
                   {row.authorId === (props.viewer ?? session?.viewer)

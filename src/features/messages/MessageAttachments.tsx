@@ -95,8 +95,8 @@ export function useReaderAttachments(
 }
 
 /** Files and audio clips go in the message's preview rail, ahead of its link
- * cards, and so does an image a renderer that sets `rail` draws; other images
- * and videos stay in its attachment list, above the rail. */
+ * cards, and so does an image a renderer claims; other images and videos stay
+ * in its attachment list, above the rail. */
 export const inRail = (
   group: readonly Attachment[],
   renderers: readonly Contribution<AttachmentRenderer>[],
@@ -104,7 +104,7 @@ export const inRail = (
   const first = group[0];
   if (!first) return false;
   if (first.kind === "file" || first.kind === "audio") return true;
-  return first.kind === "image" && !!resolveMatch(renderers, first)?.rail;
+  return first.kind === "image" && !!resolveMatch(renderers, first);
 };
 
 const handoffOf = (row: ChannelMessage, reader: boolean) =>

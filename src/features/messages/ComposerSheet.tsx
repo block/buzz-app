@@ -10,7 +10,10 @@ import {
   useState,
 } from "react";
 import { SidebarRightIcon, XIcon } from "../../shared/design-system/icons";
-import { behindModal } from "../../shared/design-system/overlayLayer";
+import {
+  behindModal,
+  hasOpenMenu,
+} from "../../shared/design-system/overlayLayer";
 import { DialogBarMaterial } from "../../shared/design-system/ui/DialogBarMaterial";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
@@ -622,10 +625,12 @@ function SheetRoot({
                 scrollBehind,
                 pressStart.current,
               )) ||
-            (details.reason === "escape-key" && behindModal(popup.current)))
+            (details.reason === "escape-key" &&
+              (behindModal(popup.current) ||
+                hasOpenMenu(popup.current?.ownerDocument))))
         ) {
           details.cancel();
-          // The modal over the sheet owns Escape; let it reach that modal.
+          // Let Escape reach the menu or modal above the sheet.
           if (details.reason === "escape-key") details.allowPropagation();
           return;
         }

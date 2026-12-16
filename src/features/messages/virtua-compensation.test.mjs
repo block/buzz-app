@@ -734,8 +734,13 @@ it("keeps the upward buffer when a message and a gutter gap measure before one s
   c.viewport.dispatchEvent(new Event("scroll"));
   expect(c.viewport.scrollTop).toBe(946);
   expect(c.store.$(200)[0]).toBeLessThanOrEqual(readingUp[0]);
-  // A real reversal still switches the buffer.
-  c.viewport.scrollTop += 30;
+  // The rows shrink back just as the reader wheels down. The net movement
+  // is smaller than the corrections but in the opposite direction.
+  c.store.h(3, [[1, 100]]);
+  c.driver.te();
+  c.store.h(3, [[2, 100]]);
+  c.driver.te();
+  c.viewport.scrollTop += 100;
   c.viewport.dispatchEvent(new Event("scroll"));
   expect(c.store.$(200)[0]).toBeGreaterThan(readingUp[0]);
   c.driver.U();

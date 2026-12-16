@@ -91,7 +91,7 @@ diff --git a/lib/index.js b/lib/index.js
 +                    corrections = 0;
                      if (null != c && (p = c), n === m && 0 === z) break;
 -                    const e = n - m, t = g(e), o = S && t < g(S) + 1;
-+                    const e = n - m, t = g(e), o = correction && t < g(correction) + 1;
++                    const e = n - m, t = g(e), o = e * correction > 0 && t < g(correction) + 1;
 -                    S = 0, o || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 +                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
                      const r = O();

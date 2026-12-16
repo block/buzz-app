@@ -132,7 +132,8 @@ export function useChatLinkSharing(
       const readers =
         (destination?.channelType === "dm" ||
           destination?.visibility === "private") &&
-        !destination.cached
+        !destination.cached &&
+        !destination.metadataCached
           ? (destination.members?.filter((key) => key !== session.viewer) ?? [])
           : [];
       let skipped = false;
@@ -143,6 +144,7 @@ export function useChatLinkSharing(
           readers.length &&
           chat?.visibility === "private" &&
           !chat.cached &&
+          !chat.metadataCached &&
           !chat.pending &&
           readers.every((key) => chat.members?.includes(key))
         ) {

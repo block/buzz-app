@@ -1143,6 +1143,9 @@ describe("smart routing", () => {
 
     it("neither ranks nor wakes a local agent removed during the history read", async () => {
       const f = await thread([reply("2", MBOT, 101, OWNER)]);
+      f.session.profiles
+        .snapshot()
+        .set(MBOT, { name: "mbot", isAgent: true } as never);
       const history = await f.session.read();
       f.session.read.mockImplementation(async () => {
         for (const list of [f.agents, f.running])
@@ -1152,7 +1155,7 @@ describe("smart routing", () => {
           );
         return history;
       });
-      f.state.who = { ART: 0.1, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
+      f.state.who = { ART: 0.3, mbot: 0.85, [EXPECTS_KEY]: 0.9 };
       await f.send(inThread("3", "why?"));
       expect(await entry(f)).not.toMatchObject({ agent: "mbot" });
       expect(Object.keys(f.calls[0]?.questions ?? {})).not.toContain("mbot");

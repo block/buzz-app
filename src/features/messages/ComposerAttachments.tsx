@@ -310,8 +310,9 @@ function AttachmentItem({
       : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   const uploadFailed = item.status === "error";
   const encoderInstall =
-    uploadFailed && item.missingEncoder ? (
+    uploadFailed && item.encoderIssue ? (
       <FfmpegInstall
+        repair={item.encoderIssue === "broken_ffmpeg"}
         file={item.file}
         disabled={disabled || !retry}
         focusAttachment={(button) => {

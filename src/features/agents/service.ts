@@ -3318,7 +3318,8 @@ export class AgentsService extends Service implements Agents {
                 if (access === "denied" || access === "unavailable")
                   return false;
                 const proof = options.current();
-                return access === "unknown" && proof === true
+                return (access === "unknown" || access === "route-loading") &&
+                  proof === true
                   ? "pending"
                   : proof;
               },

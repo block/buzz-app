@@ -86,6 +86,11 @@ async function openDelivery(
       ]);
       let receive;
       let queryCount = 0;
+      let routeReads = 0;
+      let releaseHistory;
+      const history = new Promise((resolve) => {
+        releaseHistory = resolve;
+      });
       let observed;
       let receiptReadUnavailable = false;
       let preparation;
@@ -111,6 +116,18 @@ async function openDelivery(
         relayAuthor: relay.pubkey,
         async query(filters) {
           queryCount++;
+          const route = filters.find(
+            (filter) =>
+              filter.ids?.length &&
+              filter["#h"]?.includes(channel) &&
+              filter.kinds?.includes(40002) &&
+              filter.consistency === "strong",
+          );
+          if (route && !seedHistory) {
+            routeReads++;
+            await history;
+            return [root, parent].filter(({ id }) => route.ids.includes(id));
+          }
           return [...new Set(filters.flatMap(readFixture))];
         },
         media() {},
@@ -212,6 +229,10 @@ async function openDelivery(
         prepared: () => prepared,
         resumeDispatch: () => resumeDispatch(),
         queryCount: () => queryCount,
+        routeReads: () => routeReads,
+        releaseHistory: () => releaseHistory(),
+        routeAccess: () =>
+          session.agentMessageAccess(caller.pubkey, route, true),
         wake: (id, status, crash = false) =>
           delivery.wake(op, id, {
             recipient: recipient.pubkey,
@@ -550,6 +571,45 @@ test("commits while the relay is held and replays the same caller-signed post af
   }
 });
 
+test("recovers a cold thread without saving or posting before proof", async ({
+  page,
+  context,
+  sourceOrigin,
+}) => {
+  const posts = [];
+  await context.route(`${sourceOrigin}${endpoint}`, (request) => {
+    posts.push(request.request().postDataJSON());
+    return request.fulfill({ json: "confirmed" });
+  });
+  const { root, parent } = await openDelivery(page, sourceOrigin, {
+    seedHistory: false,
+  });
+  const send = () =>
+    page.evaluate(() => globalThis.deliveryTest.queue("cold-thread"));
+  const refusal = "Thread history is loading. Retry this send.";
+  await expect(send()).rejects.toThrow(refusal);
+  await expect(send()).rejects.toThrow(refusal);
+  await expect
+    .poll(() => page.evaluate(() => globalThis.deliveryTest.routeReads()))
+    .toBe(1);
+  await expect(
+    page.evaluate(() => globalThis.deliveryTest.status("cold-thread")),
+  ).resolves.toMatchObject({ status: "unknown" });
+  expect(posts).toHaveLength(0);
+  await page.evaluate(() => globalThis.deliveryTest.releaseHistory());
+  await expect
+    .poll(() => page.evaluate(() => globalThis.deliveryTest.routeAccess()))
+    .toBe("allowed");
+  await expect(send()).resolves.toMatchObject({ status: "queued" });
+  await page.evaluate(() => globalThis.deliveryTest.drain());
+  expect(posts).toHaveLength(1);
+  expect(posts[0].tags).toContainEqual(["e", root, "", "root"]);
+  expect(posts[0].tags).toContainEqual(["e", parent, "", "reply"]);
+  expect(await page.evaluate(() => globalThis.deliveryTest.routeReads())).toBe(
+    1,
+  );
+});
+
 test("keeps immutable intent, checks applied caller access and keeps uncertain wakes claimed", async ({
   page,
   context,
@@ -602,7 +662,7 @@ test("keeps immutable intent, checks applied caller access and keeps uncertain w
     };
   }, recipient);
   expect(effects).toMatchObject({
-    badRoute: "Posting access to this exact conversation is unavailable",
+    badRoute: "Thread history is loading. Retry this send.",
     duplicate: { status: "queued", wakeStatus: "pending" },
     changed: "Message operation ID already has a different intent",
     isolated: { status: "unknown" },

@@ -64,7 +64,7 @@ export type MessageDeliveryRow = Readonly<{
   receipt: AgentMessageReceipt;
 }>;
 
-type LocalAccess = "allowed" | "denied" | "unknown";
+type LocalAccess = "allowed" | "denied" | "unknown" | "route-loading";
 type DeliveryHost = Readonly<{
   /** Reserves a wake until the journal settles, or returns null during restart. */
   holdWakeClaim?(): (() => void) | null;
@@ -217,6 +217,7 @@ export class AgentMessageOutbox {
       case "denied":
         return this.refuse(row, eventId);
       case "unknown":
+      case "route-loading":
         return this.defer(row);
       case "allowed":
         return undefined;
@@ -293,7 +294,10 @@ export class AgentMessageOutbox {
     const row = await messageJournal().change(key, (existing) => {
       check();
       if (existing) return existing;
-      if (this.host.access(operation, route, true) !== "allowed")
+      const access = this.host.access(operation, route, true);
+      if (access === "route-loading")
+        throw new Error("Thread history is loading. Retry this send.");
+      if (access !== "allowed")
         throw new Error(
           "Posting access to this exact conversation is unavailable",
         );

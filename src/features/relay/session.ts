@@ -406,6 +406,7 @@ export function createRelaySession(
   let cancelPendingRosterReads: (() => void) | undefined;
   let cacheClearEpoch = 0;
   let cacheClearing = 0;
+  const messageRouteReads = new Set<string>();
   // Access changes update every owned snapshot before invoking subscribers.
   // A subscriber of one projection may synchronously read any other projection.
   let revoking = 0;
@@ -624,6 +625,39 @@ export function createRelaySession(
   }
   function retainedEvent(id: string) {
     return retainedThreadEvent(id) ?? retainedChannelEvent(id);
+  }
+  function refreshMessageRoute(
+    caller: string,
+    channel: string,
+    root: string,
+    ids: string[],
+  ) {
+    const key = JSON.stringify([channel, ids]);
+    if (messageRouteReads.has(key) || messageRouteReads.size >= 16) return;
+    messageRouteReads.add(key);
+    // Admission remains local. Warm only the named history for a later retry.
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (session.agentMessageAccess(caller, { channel, root }) !== "allowed") {
+        messageRouteReads.delete(key);
+        return;
+      }
+      void readVerified(
+        [
+          {
+            kinds: [9, 40002],
+            "#h": [channel],
+            ids,
+            limit: ids.length,
+            consistency: "strong",
+          },
+        ],
+        { signal: lifetime.signal, priority: "background" },
+      )
+        .catch(() => {})
+        .finally(() => messageRouteReads.delete(key));
+    }, 0);
+    timers.add(timer);
   }
   const canReadRemote = (id: string) =>
     !options.cachedOnly && canAccess(id) && !channels.queries.get?.(id)?.cached;
@@ -4218,7 +4252,7 @@ export function createRelaySession(
         replyTo?: string | undefined;
       }>,
       admission?: true,
-    ): "allowed" | "denied" | "unknown" {
+    ): "allowed" | "denied" | "unknown" | "route-loading" {
       if (closed || revoking || cacheClearing || options.cachedOnly)
         return "unknown";
       if (channels.queries.revoked?.(channel)) return "denied";
@@ -4258,14 +4292,19 @@ export function createRelaySession(
         item.tags.filter(([name]) => name === "h").length === 1 &&
         item.tags.some(([name, id]) => name === "h" && id === channel);
       const head = event(root);
-      if (!head) return "unknown";
-      if (!inChannel(head) || threadReference(head)) return "denied";
-      if (!replyTo) return "allowed";
-      const parent = event(replyTo);
-      if (!parent) return "unknown";
-      return inChannel(parent) && threadReference(parent)?.rootId === root
-        ? "allowed"
-        : "denied";
+      if (head && (!inChannel(head) || threadReference(head))) return "denied";
+      const parent = replyTo ? event(replyTo) : undefined;
+      if (
+        parent &&
+        (!inChannel(parent) || threadReference(parent)?.rootId !== root)
+      )
+        return "denied";
+      if (head && (!replyTo || parent)) return "allowed";
+      refreshMessageRoute(caller, channel, root, [
+        ...(!head ? [root] : []),
+        ...(replyTo && !parent ? [replyTo] : []),
+      ]);
+      return "route-loading";
     },
     /** An owned bounded thread reader. Dispose on close; the session retains access/lifetime authority. */
     thread(

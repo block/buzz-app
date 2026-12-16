@@ -176,3 +176,10 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* A plugin tab's content, in place of the list under Activity's tabs. */
+.pluginTab {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}

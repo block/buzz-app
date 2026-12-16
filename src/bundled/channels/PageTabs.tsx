@@ -557,6 +557,11 @@ export function PageTabs({
     (target: PageTabTarget) => closing.current(target),
     [],
   );
+  const openingPanel = useRef<(target: string) => boolean>(() => false);
+  const openPagePanel = useCallback(
+    (target: string) => openingPanel.current(target),
+    [],
+  );
   const focusPage = useRef(false);
   const closeAll = () => {
     if (!secondary.closeAllTabs()) return false;
@@ -832,6 +837,24 @@ export function PageTabs({
     setAsideCloses((count) => count + 1);
     setLayer({ owner: sheetOwner, open, ...(panel && { panel }) });
   };
+  // A page's own panel tab, such as one a row in its list opens, beside no
+  // conversation: the panel's context has no channel.
+  useLayoutEffect(() => {
+    openingPanel.current = (target) => {
+      const connection = host.relay.snapshot();
+      if (
+        !mounted.current ||
+        connection.status !== "ready" ||
+        connection.session !== session
+      )
+        return false;
+      const entry = panelOpening(host.panels, "", target);
+      if (!entry) return false;
+      setLayer(undefined);
+      secondary.open(entry, true);
+      return true;
+    };
+  });
   const openPanel = useRef<(target: string) => boolean>(() => false);
   useLayoutEffect(() => {
     openPanel.current = (target) => {
@@ -1205,7 +1228,7 @@ export function PageTabs({
                             )}
                           </WorkspaceRow>
                         ) : (
-                          children(open, close, isOpen)
+                          children(open, close, isOpen, openPagePanel)
                         ),
                       },
                       ...secondary.mainItems,

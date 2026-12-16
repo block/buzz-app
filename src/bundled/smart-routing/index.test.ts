@@ -1205,8 +1205,17 @@ describe("smart routing", () => {
       // Reads the log; not a channel member, so never ranked.
       const reader = f.agent(hex("9"), "reader");
       f.agents.push(reader);
-      // send() waits for a Jev call, which a skip never makes.
-      void f.send(inThread("3", "why?")).catch(() => {});
+      f.live()?.({
+        events: [
+          {
+            ...inThread("3", "why?"),
+            kind: 9,
+            pubkey: OWNER,
+            created_at: Math.floor(Date.now() / 1000),
+          },
+        ],
+        channelId: CH,
+      });
       await vi.waitFor(async () => {
         const log = JSON.parse(
           await f.tool().call(f.clientFor(reader.pubkey), {}, {}),

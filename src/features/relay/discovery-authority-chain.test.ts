@@ -287,6 +287,35 @@ describe("a channel's authority chain", () => {
     expect(state.membership(channel).status).toBe("settled");
   });
 
+  it("keeps the writer's requirement until the last overlapping judgment of a channel ends", () => {
+    const state = discovery();
+    state.accept(metadata(first));
+    state.accept(list(first, T + 10));
+    // A leave's confirmation and a sweep judge the same channel at once.
+    state.recheck(channel, true);
+    state.recheck(channel, true);
+    state.endRecheck(channel);
+    // The first one ending doesn't release the second: a replica read can't
+    // clear what it still waits on.
+    state.followed(channel, [first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("transition");
+    state.followed(channel, [first.pubkey], false, true);
+    expect(state.membership(channel).status).toBe("settled");
+    // A hop its confirming read's handoff owes is still the writer's to read.
+    state.recheck(channel, true);
+    state.followed(channel, [first.pubkey], false, true);
+    state.accept(list(first, T + 20, next));
+    state.accept(metadata(next, T + 25));
+    state.followed(channel, [next.pubkey, first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("transition");
+    state.endRecheck(channel);
+    state.followed(channel, [next.pubkey, first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("transition");
+    state.followed(channel, [next.pubkey, first.pubkey], false, true);
+    expect(state.membership(channel).status).toBe("settled");
+    state.endRecheck(channel);
+  });
+
   it("clears only the obligations a read started with", () => {
     const state = discovery();
     state.accept(metadata(first));

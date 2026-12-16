@@ -663,13 +663,18 @@ export function createChannelWrites(
       const unsettled = [...named.keys()].filter(
         (id) => channels.membership?.(id)?.status !== "settled",
       );
+      // A failed read says nothing about the channel: only a completed strong
+      // read that came back without metadata means the owner can't read it.
+      let settleFailed = false;
       if (unsettled.length)
         await channels
           .settleMembership?.(unsettled, {
             signal: asked,
             consistency: "strong",
           })
-          .catch(() => {});
+          .catch(() => {
+            settleFailed = true;
+          });
       asked.throwIfAborted();
       const unconfirmed: string[] = [];
       for (const [id, lists] of named) {
@@ -678,7 +683,7 @@ export function createChannelWrites(
         if (answer?.status === "settled") {
           if (!held) unconfirmed.push(id);
           else if (names(held)) list(id, held);
-        } else if (answer?.status === "unknown") {
+        } else if (answer?.status === "unknown" && !settleFailed) {
           // Still no metadata after a strong read: a viewer removed from a
           // private channel can't read it. With only the relay's own lists
           // for it, the relay is its signer, as before NIP-MA; otherwise
@@ -750,11 +755,15 @@ export function createChannelWrites(
     let unknown = false;
     const settledSigner = async () => {
       if (!membershipAuthority) return relayAuthor;
+      // A failed read is never "no metadata": it leaves the channel unconfirmed.
+      let failed = false;
       await channels
         .settleMembership?.([id], { signal: asked, consistency: "strong" })
-        .catch(() => {});
+        .catch(() => {
+          failed = true;
+        });
       const answer = channels.membership?.(id);
-      if (answer?.status === "unknown") {
+      if (answer?.status === "unknown" && !failed) {
         unknown = true;
         return relayAuthor;
       }
@@ -777,16 +786,6 @@ export function createChannelWrites(
       ],
       { signal: asked, fresh: true, priority: "foreground" },
     );
-    if (membershipAuthority && !unknown) {
-      channels.acceptDiscovery?.(
-        events.filter((event) => event.kind === 39000 || event.kind === 39002),
-      );
-      const answer = channels.membership?.(id);
-      if (answer?.status !== "settled" || answer.signer !== signer)
-        throw new Error(
-          "Could not refresh channel membership. Retry to continue.",
-        );
-    }
     const roster = events.find(
       (event) =>
         event.kind === 39002 &&
@@ -797,12 +796,31 @@ export function createChannelWrites(
       throw new Error(
         "Could not refresh channel membership. Retry to continue.",
       );
+    if (!membershipAuthority)
+      return roster.tags.some(
+        ([name, value]) => name === "p" && value === pubkey,
+      );
     // Judged from what discovery holds after taking the read, not from what
     // the read returned: a newer list from the same signer may have reached
     // it meanwhile, and the older response must not outvote it.
-    const held: RelayEvent | undefined =
-      membershipAuthority && !unknown ? channels.appliedRoster?.(id) : roster;
-    if (!held || held.pubkey !== signer)
+    channels.acceptDiscovery?.(
+      events.filter((event) => event.kind === 39000 || event.kind === 39002),
+    );
+    const answer = channels.membership?.(id);
+    // Still no metadata (the relay signs for it, and its own list is held), or
+    // discovery learned meanwhile and settled on a signer: either way, the
+    // roster discovery holds from the signer in charge decides. A channel it
+    // can't settle is unconfirmed.
+    const stays = unknown && answer?.status === "unknown";
+    if (
+      !stays &&
+      (answer?.status !== "settled" || (!unknown && answer.signer !== signer))
+    )
+      throw new Error(
+        "Could not refresh channel membership. Retry to continue.",
+      );
+    const held: RelayEvent | undefined = channels.appliedRoster?.(id);
+    if (!held || held.pubkey !== (stays ? relayAuthor : answer?.signer))
       throw new Error(
         "Could not refresh channel membership. Retry to continue.",
       );

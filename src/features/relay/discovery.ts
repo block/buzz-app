@@ -262,12 +262,14 @@ export class DiscoveryState {
   snapshot(): number {
     return this.clock;
   }
-  /** Channels whose failed sends the writer's cleanup is judging: until it
-   * ends (`endRecheck`), only a read at writer (strong) consistency clears
+  /** Channels the writer's cleanup (a failed send, a confirmed leave) is
+   * judging, with how many judgments are: until the last one ends
+   * (`endRecheck`), only a read at writer (strong) consistency clears
    * anything a follow owes them, hop after hop. The confirming read of the
    * signer can itself return a handoff, and the step it owes (the next
-   * signer's list) is part of the same judgment. */
-  private writerWait = new Set<string>();
+   * signer's list) is part of the same judgment. Judgments overlap (a sweep
+   * and a leave, two sweeps), so one ending must not release another. */
+  private writerWait = new Map<string, number>();
   /** The handoff each channel's confirmation read last verified, and when,
    * so a scan that returns the same retained handoff doesn't owe another read
    * each time. A different handoff, or the same one after
@@ -500,7 +502,11 @@ export class DiscoveryState {
     // A channel nothing is known of yet owes the confirmation as soon as its
     // metadata names an authority (see `accept`): the writer's first answer
     // can be the one that tells whose list to ask for.
-    if (writer) this.writerWait.add(id);
+    if (writer) this.writerWait.set(id, (this.writerWait.get(id) ?? 0) + 1);
+    this.owe(id, writer);
+  }
+  /** The signer's latest list is owed a read without `#p` (see `recheck`). */
+  private owe(id: string, writer: boolean) {
     if (!this.chains.has(id)) return;
     const owed = this.owed.get(id);
     this.owed.set(id, {
@@ -510,9 +516,15 @@ export class DiscoveryState {
       verifyAfter: this.rosters.get(id),
     });
   }
-  /** The writer's cleanup is done with this channel (it judged it, or gave
-   * up): reads of any consistency clear what a follow owes again. */
+  /** One writer judgment is done with this channel (it judged it, or gave
+   * up). When the last one is, reads of any consistency clear what a follow
+   * owes again. */
   endRecheck(id: string) {
+    const left = (this.writerWait.get(id) ?? 1) - 1;
+    if (left > 0) {
+      this.writerWait.set(id, left);
+      return;
+    }
     this.writerWait.delete(id);
     const owed = this.owed.get(id);
     if (owed?.verify === "writer") owed.verify = "scan";
@@ -895,7 +907,7 @@ export class DiscoveryState {
         // The writer's cleanup is judging a channel it knew nothing of: its
         // signer is now known to be a key, whose latest list it must read,
         // unfiltered, before anything is concluded.
-        if (named !== null && this.writerWait.has(id)) this.recheck(id, true);
+        if (named !== null && this.writerWait.has(id)) this.owe(id, true);
         this.invalidateSummary(id);
       }
     }

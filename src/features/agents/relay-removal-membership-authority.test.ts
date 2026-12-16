@@ -279,3 +279,104 @@ it("won't call the agent removed while the channel's move to its next authority 
   expect(h.publish).not.toHaveBeenCalled();
   expect(h.session.channels.membership?.(id)?.status).toBe("transition");
 });
+
+it("won't call the agent removed, or skip the channel, when the read that would settle it fails", async () => {
+  // The list names the agent and the metadata exists, but the strong metadata
+  // read can't complete: that is not "the owner can't read the channel".
+  const held = [channel(), authorityRoster([agent.pubkey], 1_700_000_100)];
+  const h = await open(
+    () => held,
+    false,
+    async (filters) => {
+      if (filters.some((filter) => filter.kinds?.includes(39000)))
+        throw new Error("offline");
+      return undefined;
+    },
+  );
+  await expect(
+    removeAgentFromChannels(
+      h.session,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/unconfirmed/);
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+const relayRoster = (members: readonly string[], created_at: number) =>
+  signed(relay, {
+    kind: 39002,
+    content: "",
+    created_at,
+    tags: [["d", id], ...members.map((key) => ["p", key, "", "member"])],
+  });
+
+it("doesn't answer 'not listed' when the lookup that would settle the channel fails", async () => {
+  const served = [relayRoster([viewer.pubkey], 1_700_000_010)];
+  const h = await open(
+    () => served,
+    false,
+    async (filters) => {
+      if (filters.some((filter) => filter.kinds?.includes(39000)))
+        throw new Error("offline");
+      return undefined;
+    },
+  );
+  await expect(
+    h.session.channelWrites.listsMember(
+      id,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow(/refresh channel membership/);
+});
+
+it("never answers 'not listed' from the relay's list when discovery learns the channel has an authority meanwhile", async () => {
+  let world: RelayEvent[] = [relayRoster([viewer.pubkey], 1_700_000_010)];
+  let listing = false;
+  const h = await open(
+    () => world,
+    false,
+    async (filters, owner) => {
+      // Only the confirmation's own read of the relay's list, not the reads
+      // that settle the channel before it.
+      const reading =
+        listing &&
+        filters.length === 1 &&
+        filters[0]?.kinds?.length === 1 &&
+        filters[0].kinds[0] === 39002 &&
+        filters[0].authors?.includes(relay.pubkey) &&
+        filters[0].limit === 1;
+      if (!reading) return undefined;
+      listing = false;
+      // The channel turns out to have an authority that lists the agent.
+      world = [channel(), authorityRoster([agent.pubkey], 1_700_000_100)];
+      // As a live update would, without retiring this read.
+      owner().session.channels.acceptDiscovery?.([channel()]);
+      return [relayRoster([viewer.pubkey], 1_700_000_010)];
+    },
+  );
+  listing = true;
+  await expect(
+    h.session.channelWrites.listsMember(
+      id,
+      agent.pubkey,
+      new AbortController().signal,
+    ),
+  ).rejects.toThrow();
+  expect(listing).toBe(false);
+});
+
+it("answers from the relay's own list for a channel whose metadata the owner can't read", async () => {
+  let members = [viewer.pubkey, agent.pubkey];
+  const h = await open(() => [relayRoster(members, 1_700_000_010)], false);
+  const signal = new AbortController().signal;
+  await expect(
+    h.session.channelWrites.listsMember(id, agent.pubkey, signal),
+  ).resolves.toBe(true);
+  members = [viewer.pubkey];
+  const again = await open(() => [relayRoster(members, 1_700_000_020)], false);
+  await expect(
+    again.session.channelWrites.listsMember(id, agent.pubkey, signal),
+  ).resolves.toBe(false);
+});

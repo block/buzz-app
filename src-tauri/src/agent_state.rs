@@ -66,14 +66,15 @@ impl AgentState {
             .ok_or_else(|| "Invalid agent storage".into())
     }
 
-    /// Every key and its value. Unreadable or foreign files are skipped.
-    pub(crate) fn load(&self) -> Result<HashMap<String, String>, String> {
+    /// Every key and its value.
+    #[cfg(test)]
+    fn load(&self) -> Result<HashMap<String, String>, String> {
         self.load_where(|_| true)
     }
 
-    /// The keys `wanted` accepts, and their values. A file whose name gives
-    /// its key is read only when its key is wanted; a hashed file is read to
-    /// learn its key.
+    /// The keys `wanted` accepts, and their values. Unreadable or foreign
+    /// files are skipped. A file whose name gives its key is read only when
+    /// its key is wanted; a hashed file is read to learn its key.
     pub(crate) fn load_where(
         &self,
         wanted: impl Fn(&str) -> bool,

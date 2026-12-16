@@ -167,6 +167,19 @@ export function useVerifiedNames(
 
 let lookupVersion = 0;
 const lookupListeners = new Set<() => void>();
+/** Re-renders when any name `searchedNames` reads may have changed: the
+ * authority, a shared head or a lookup. */
+export function useNamesRevision(profiles: ProfileQueries) {
+  const authority = useSyncExternalStore(profiles.subscribe, () =>
+    profiles.verifiedAuthority?.(),
+  );
+  const heads = useSyncExternalStore(
+    profiles.subscribe,
+    () => profiles.verifiedRevision?.() ?? 0,
+  );
+  const landed = useSyncExternalStore(subscribeLookups, () => lookupVersion);
+  return useMemo(() => [authority, heads, landed], [authority, heads, landed]);
+}
 /** Notifies when a lookup lands, for lists filtered by `searchedNames`. */
 export function subscribeLookups(listener: () => void) {
   lookupListeners.add(listener);

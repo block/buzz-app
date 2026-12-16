@@ -5,6 +5,7 @@ import { matchPerson } from "../../features/search/person-match";
 import {
   namesPending,
   searchedNames,
+  useNamesRevision,
 } from "../../features/profiles/useVerifiedNames";
 import {
   prefixSearchable,
@@ -192,12 +193,15 @@ export function useMentionDirectory(
   const exact = active ? cached(session, query) : undefined;
   // Like the refuted shortcut, a prefix page serves only until a retry asks
   // for a fresh read. Its identity keys the derived page, so the result is
-  // stable across renders until another read lands in the cache.
+  // stable across renders until another read lands in the cache or a name it
+  // filtered by changes.
   const source =
     active && !exact && attempt === 0 ? prefixPage(session, query) : undefined;
+  const names = useNamesRevision(session.profiles);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: changed names refilter the page.
   const derived = useMemo(
     () => (source ? derive(session, source, query) : undefined),
-    [session, source, query],
+    [session, source, query, names],
   );
   const hit = active
     ? (exact ?? own?.page ?? derived ?? (refuted ? refutedPage : undefined))

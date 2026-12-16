@@ -197,3 +197,24 @@ async fn explicit_selected_feed_check_can_download_an_older_signed_release() {
         ]
     );
 }
+
+#[test]
+fn package_installs_that_ask_for_a_password_stay_manual() {
+    use super::installs_unattended;
+    use tauri::utils::config::BundleType;
+
+    for (bundle, unattended) in [
+        (Some(BundleType::Deb), false),
+        (Some(BundleType::Rpm), false),
+        (Some(BundleType::AppImage), true),
+        (Some(BundleType::Nsis), true),
+        (Some(BundleType::App), true),
+        (None, true),
+    ] {
+        assert_eq!(
+            installs_unattended(bundle.clone()),
+            unattended,
+            "{bundle:?}"
+        );
+    }
+}

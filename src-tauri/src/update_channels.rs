@@ -1,5 +1,6 @@
 use crate::update_channel_config::{parse, Config, AUTOMATIC_ENV};
 use std::time::Duration;
+use tauri::utils::{config::BundleType, platform::bundle_type};
 use tauri::{Manager, State};
 use tauri_plugin_updater::UpdaterExt;
 
@@ -13,8 +14,17 @@ pub(crate) fn compiled_config() -> Option<Config> {
         option_env!("BUZZ_UPDATER_PUBLIC_KEY").is_some_and(|key| !key.trim().is_empty()),
     )
     .expect("Invalid compiled update channel configuration")?;
-    let automatic = std::env::var(AUTOMATIC_ENV).ok();
+    let automatic = std::env::var(AUTOMATIC_ENV)
+        .ok()
+        .filter(|_| installs_unattended(bundle_type()));
     Some(config.with_automatic(automatic.as_deref()))
+}
+
+/// Whether the updater installs this bundle without asking anyone. It installs Linux deb
+/// and rpm packages through `pkexec` or another password prompt, and an unattended
+/// install would hold terminals and agents until someone answers it.
+pub(crate) fn installs_unattended(bundle: Option<BundleType>) -> bool {
+    !matches!(bundle, Some(BundleType::Deb | BundleType::Rpm))
 }
 
 #[tauri::command]

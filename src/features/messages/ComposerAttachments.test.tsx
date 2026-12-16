@@ -667,7 +667,8 @@ it("shows a returning draft at once and animates only attachments picked later",
   view.rerender(
     <ComposerAttachments {...props} items={[item("picked.txt")]} />,
   );
-  expect(row("picked.txt").style.opacity).toBe("0");
+  // Motion v15 renders initial opacity: 0 as 0.001 on mount for LCP painting.
+  expect(row("picked.txt").style.opacity).toBe("0.001");
   await waitFor(() => expect(row("picked.txt").style.opacity).toBe("1"));
 });
 

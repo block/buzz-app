@@ -859,12 +859,17 @@ function gfmTable(cells: string[][]): string {
 function pastedCell(cell: Element | undefined, field = ""): string {
   const markdown = cell ? tableCellMarkdown(cell) : "";
   const shown = ink(cell?.textContent);
-  // A web page's plain text can quote a cell literally, which reads as TSV.
-  const showsField =
-    shown === ink(field) || shown === ink(`"${field.replaceAll('"', '""')}"`);
-  return showsField && handles(markdown) === handles(field)
+  const text = copiedText(shown, field);
+  return shown === ink(text) && handles(markdown) === handles(text)
     ? markdown
-    : cellSource(field);
+    : cellSource(text);
+}
+
+/** A web page's plain text can quote a cell literally, which reads as TSV, so
+ * the field is quoted again when only that matches what the cell shows. */
+function copiedText(shown: string, field: string): string {
+  const quoted = `"${field.replaceAll('"', '""')}"`;
+  return shown !== ink(field) && shown === ink(quoted) ? quoted : field;
 }
 
 function handles(text: string): string {
@@ -1008,12 +1013,12 @@ function linkTarget(element: Element): string | undefined {
   return safeLinkUrl(element.getAttribute("href") ?? "");
 }
 
-/** Images became their alt text, so `![label](` can only be a `!` before a
- * link, which would read as image syntax. */
+/** Images became their alt text, so outside code `![label](` can only be a
+ * `!` before a link, which would read as image syntax. Code is literal. */
 function tableCellMarkdown(cell: Element): string {
   return cellSource(serializeNode(cell, "markdown")).replace(
-    /!(?=\[[^\]]*\]\()/g,
-    "\\!",
+    /(`+)[\s\S]*?(?<!`)\1(?!`)|!(?=\[[^\]]*\]\()/g,
+    (match) => (match === "!" ? "\\!" : match),
   );
 }
 

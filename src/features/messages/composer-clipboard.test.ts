@@ -627,6 +627,9 @@ it("keeps each visible safe link in a pasted table, never as an image", () => {
   expect(pastedStatus("<code>arr![0]</code>", "arr![0]")).toBe(
     "| Report | `arr![0]` |",
   );
+  expect(pastedStatus("<code>![alt](a.png)</code>", "![alt](a.png)")).toBe(
+    "| Report | `![alt](a.png)` |",
+  );
   // A label is pasted as written, whatever it names.
   expect(
     pastedStatus(

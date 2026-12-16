@@ -5400,6 +5400,11 @@ it("pastes a table cell whose handles differ from its copied text as that text, 
   );
   expect(multiline.markdown()).toBe(spread);
   expect(onPastedMentions).not.toHaveBeenCalled();
+  // Literal quotes keep the handle from mentioning anyone, as copied.
+  const quoted = mount("", { onPastedMentions });
+  paste(quoted.input, 'Owner\tTask\n"@Robin"\tShip', table('"@Robin"'));
+  expect(quoted.markdown()).toBe(converted('"@Robin"'));
+  expect(onPastedMentions).not.toHaveBeenCalled();
   // Bold splitting @Robinson must not offer @Robin for it.
   const chips = vi.fn();
   const split = mount("", { onPastedMentions: chips });

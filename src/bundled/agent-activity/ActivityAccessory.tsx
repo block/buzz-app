@@ -21,6 +21,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type RefObject,
 } from "react";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
@@ -588,6 +589,7 @@ function MessageWork(
           compact={compact}
           interactive={shown.length > 0}
           onRetried={focusAfterRetry}
+          section={section}
         />
       </AgentResponsePreview>
     </section>
@@ -639,12 +641,15 @@ function ActivityBubble({
   compact = false,
   onRetried,
   agents,
+  section,
   ...props
 }: ActivityProps & {
   entries: Entry[];
   interactive: boolean;
   compact?: boolean;
   onRetried: () => void;
+  /** The work's row, which goes inert with this bubble when work ends. */
+  section: RefObject<HTMLElement | null>;
 }) {
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
@@ -799,23 +804,30 @@ function ActivityBubble({
     if (interactive) return;
     const source = popup.current;
     const button = controlsRoot.current ?? trigger.current;
+    // A row of its own also has its agent's portraits and name line, which
+    // go inert with the bubble: work under a reply's branch summary never
+    // rejoins that reply, so no group takes their focus.
+    const row = section.current;
     const document = (source ?? button)?.ownerDocument;
     const active = document?.activeElement;
+    const owns = (node: Node) =>
+      !!(
+        button?.contains(node) ||
+        row?.contains(node) ||
+        source?.contains(node)
+      );
     setExpanded(false);
-    if (active && (button?.contains(active) || source?.contains(active))) {
+    if (active && owns(active)) {
       // Commit closure before handing off: its overlay currently hides the
       // host's target. DOM observers release that target at this checkpoint.
       // Keep the retired nodes so unmount does not erase focus ownership.
       queueMicrotask(() => {
         const current = document?.activeElement;
-        if (
-          current === document?.body ||
-          (current && (button?.contains(current) || source?.contains(current)))
-        )
+        if (current === document?.body || (current && owns(current)))
           props.onFocusedRemoval?.();
       });
     }
-  }, [interactive, props.onFocusedRemoval]);
+  }, [interactive, props.onFocusedRemoval, section]);
   const working = entries.some((entry) => entry.working);
   // Local work breathes until its first step ("Starting"), like the sidebar and thread.
   const starting = (entry: Entry) =>

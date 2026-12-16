@@ -851,10 +851,10 @@ test("narrow plugin details moves focus, skips covered rows, and restores the tr
     await page.keyboard.press("Enter");
     const pane = page.getByRole("complementary", { name: "GitHub details" });
     const dialog = page.getByRole("dialog", { name: "Plugin details" });
+    const title = dialog.getByRole("heading", { name: "GitHub", exact: true });
+    await expect(title).toBeFocused();
     await expect(dialog.locator(":focus-visible")).toBeVisible();
-    await expect(
-      dialog.getByRole("heading", { name: "GitHub", exact: true }),
-    ).toBeInViewport({ ratio: 1 });
+    await expect(title).toBeInViewport({ ratio: 1 });
     await expect(dialog).toHaveJSProperty("scrollTop", 0);
     await expect(trigger).toBeHidden();
     // The covered catalog is hidden from AT; its live feedback must stay exposed.

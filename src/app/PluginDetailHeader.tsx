@@ -22,7 +22,9 @@ export function PluginDetailHeader({
   return (
     <div className={styles.pluginAsideIdentity}>
       {icon}
-      <h2 id={id}>{name}</h2>
+      <h2 id={id} tabIndex={-1}>
+        {name}
+      </h2>
       {provenance && <div className={styles.pluginBadges}>{provenance}</div>}
       {description && (
         <p className={styles.pluginAsideDescription}>{description}</p>

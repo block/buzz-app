@@ -2876,7 +2876,11 @@ export function Settings({
       chromeSpacing="padded"
       visit={pluginProduct === addressedProduct}
       initialFocus={() => {
-        productContent.current?.focus({ preventScroll: true });
+        // WebKit can scroll a tall focus target under the sticky dialog header.
+        const content = productContent.current;
+        (content?.querySelector("h2") ?? content)?.focus({
+          preventScroll: true,
+        });
         return false;
       }}
       onOpenChange={(open) => {

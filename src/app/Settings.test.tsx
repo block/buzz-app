@@ -4800,15 +4800,13 @@ it("shows the credential a link names in that plugin's details once, not on Back
   });
   expect(again).not.toHaveFocus();
   await waitFor(() =>
-    expect(document.activeElement).toContainElement(
-      screen.getByRole("heading", { name: "Credentials" }),
-    ),
+    expect(
+      within(screen.getByRole("dialog", { name: "Plugin details" })).getByRole(
+        "heading",
+        { name: "Codex" },
+      ),
+    ).toHaveFocus(),
   );
-  expect(
-    screen
-      .getByRole("dialog", { name: "Plugin details" })
-      .contains(document.activeElement),
-  ).toBe(true);
   expect(credentials.open).not.toHaveBeenCalled();
 });
 

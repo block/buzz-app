@@ -212,12 +212,17 @@ it("unfollows a participated thread until the viewer explicitly follows it again
     category: "mention",
     unread: true,
   });
+  // The mention keeps its Activity row, but out of the Threads filter.
+  const row = () =>
+    unread.inbox().items.find((item) => item.rootId === authored.id);
+  expect(row()).toMatchObject({ mentioned: true, thread: false });
 
   unread.follow("c0", authored.id, true);
   expect(unread.attention("c0", peerLater.id)).toMatchObject({
     category: "thread",
     unread: true,
   });
+  expect(row()).toMatchObject({ mentioned: true, thread: true });
 });
 
 it("a reply also sent to the channel earns attention only in the viewer's threads, and an explicit unfollow wins", async () => {

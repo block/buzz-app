@@ -164,7 +164,7 @@ const tabTarget = (
 ): PageTabTarget =>
   ((item.target?.kind === "channel" || channel?.channelType === "dm") &&
     !item.threadOnly) ||
-  (channel?.channelType === "solo" && !item.thread)
+  (channel?.channelType === "solo" && !item.thread && !item.rootId)
     ? { channelId: item.channelId }
     : {
         channelId: item.channelId,

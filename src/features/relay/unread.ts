@@ -2306,7 +2306,11 @@ export function createUnread({
                   }),
                 ),
               ),
-              thread: entries.some((entry) => entry.parentId !== undefined),
+              // An unfollowed thread's mention still shows, but not as a thread.
+              thread: entries.some(
+                (entry) =>
+                  entry.parentId !== undefined && chosen(entry) !== false,
+              ),
               unreadCount: unread.length,
               manual:
                 !!reads.localUnread(targetKey(target)) ||

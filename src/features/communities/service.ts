@@ -21,7 +21,10 @@ import {
 } from "./destination";
 import { purgeCommunityDeviceState, type PurgeFailure } from "./device-state";
 import { fetchCommunityPresentation } from "./community-icon";
-import type { ShadowBadgeGates } from "../relay/activity-shadow";
+import type {
+  ShadowBadgeGates,
+  ShadowReportRegistry,
+} from "../relay/activity-shadow";
 import type { QuietAgentRegistry } from "../relay/quiet-agents";
 import {
   emptySync,
@@ -107,6 +110,7 @@ export function createCommunities(
   verifyStored?: ReadTransport["verifyStored"],
   askAgain?: (relay: string) => Promise<void>,
   quietAgents?: QuietAgentRegistry,
+  shadowReports?: ShadowReportRegistry,
   badgeGates?: ShadowBadgeGates,
 ) {
   const connect = live
@@ -243,6 +247,7 @@ export function createCommunities(
         verifyStored,
         askAgain,
         quietAgents,
+        shadowReports,
         badgeGates,
       );
       sessions.set(id, session);

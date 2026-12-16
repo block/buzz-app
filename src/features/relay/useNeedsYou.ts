@@ -1,6 +1,20 @@
-import { useCallback, useSyncExternalStore } from "react";
-import { type NeedsYou, needsYou, nothingNeedsYou } from "./inbox";
+import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { hasUnread, type NeedsYou, needsYou, nothingNeedsYou } from "./inbox";
 import type { RelaySession } from "./session";
+
+const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
+const noSubscribe = () => () => {};
+const alwaysUndefined = () => undefined;
+
+const waitingByCount = new Map<number, NeedsYou>();
+function waitingNeedsYou(count: number): NeedsYou {
+  let entry = waitingByCount.get(count);
+  if (!entry) {
+    entry = Object.freeze({ waiting: true, count });
+    waitingByCount.set(count, entry);
+  }
+  return entry;
+}
 
 /** Observe only confirmed preferences; optimistic menu intents do not quiet unread. */
 export function useConfirmedMute(session: RelaySession, channelId: string) {
@@ -12,19 +26,91 @@ export function useConfirmedMute(session: RelaySession, channelId: string) {
 }
 
 /**
- * Whether a conversation needs you (see `needsYou`), quiet while it is muted.
- * Every sidebar unread cue reads this: counts, dots, ordering and scroll cues.
+ * Whether a conversation (or one thread within it) needs you, quiet while it is
+ * muted. Every sidebar unread cue reads this: counts, dots, ordering and scroll cues.
+ * Thread-scoped lookups derive counts directly from thread and root-message
+ * evidence so DM threads are never conflated into one channel-level inbox item.
  */
 export function useNeedsYou(
   session: RelaySession,
   channelId: string,
   threadRootId?: string,
+  dm = false,
 ): NeedsYou {
   const muted = useConfirmedMute(session, channelId);
-  const get = useCallback(
-    () => needsYou(session.unread.inbox(), channelId, threadRootId),
-    [session, channelId, threadRootId],
+  const validThread = !!threadRootId && HEX_EVENT_ID.test(threadRootId);
+  const threadTarget = useMemo(
+    () =>
+      validThread
+        ? { kind: "thread" as const, channelId, rootId: threadRootId }
+        : undefined,
+    [channelId, threadRootId, validThread],
   );
-  const needs = useSyncExternalStore(session.unread.subscribeInbox, get, get);
-  return muted ? nothingNeedsYou : needs;
+  const rootTarget = useMemo(
+    () =>
+      validThread
+        ? { kind: "message" as const, channelId, messageId: threadRootId }
+        : undefined,
+    [channelId, threadRootId, validThread],
+  );
+  const getInbox = useCallback(() => session.unread.inbox(), [session]);
+  const inbox = useSyncExternalStore(
+    session.unread.subscribeInbox,
+    getInbox,
+    getInbox,
+  );
+  const subscribeThread = useCallback(
+    (listener: () => void) =>
+      threadTarget
+        ? session.unread.subscribe(threadTarget, listener)
+        : () => {},
+    [session, threadTarget],
+  );
+  const getThread = useCallback(
+    () => (threadTarget ? session.unread.snapshot(threadTarget) : undefined),
+    [session, threadTarget],
+  );
+  const subscribeRoot = useCallback(
+    (listener: () => void) =>
+      rootTarget ? session.unread.subscribe(rootTarget, listener) : () => {},
+    [session, rootTarget],
+  );
+  const getRoot = useCallback(
+    () => (rootTarget ? session.unread.snapshot(rootTarget) : undefined),
+    [session, rootTarget],
+  );
+  const threadSnap = useSyncExternalStore(
+    threadTarget ? subscribeThread : noSubscribe,
+    threadTarget ? getThread : alwaysUndefined,
+    alwaysUndefined,
+  );
+  const rootSnap = useSyncExternalStore(
+    rootTarget ? subscribeRoot : noSubscribe,
+    rootTarget ? getRoot : alwaysUndefined,
+    alwaysUndefined,
+  );
+  if (muted) return nothingNeedsYou;
+  if (!threadRootId) return needsYou(inbox, channelId);
+  if (!validThread) return nothingNeedsYou;
+  const attention =
+    (threadSnap?.attentionCount ?? 0) + (rootSnap?.attentionCount ?? 0);
+  if (attention > 0) return waitingNeedsYou(attention);
+  const manual =
+    (threadSnap !== undefined && threadSnap.manual !== "none") ||
+    (rootSnap !== undefined && rootSnap.manual !== "none");
+  if (!manual) return nothingNeedsYou;
+  if (dm) return waitingNeedsYou(1);
+  // Non-DM manual marks on an attention thread/root keep their needs-you cue
+  // without reading aggregated channel-level DM inbox items.
+  const hasManualInboxItem = inbox.items.some(
+    (item) =>
+      item.channelId === channelId &&
+      item.target.kind !== "channel" &&
+      hasUnread(item) &&
+      ((item.target.kind === "thread" && item.target.rootId === threadRootId) ||
+        (item.target.kind === "message" &&
+          item.target.messageId === threadRootId) ||
+        item.rootId === threadRootId),
+  );
+  return hasManualInboxItem ? waitingNeedsYou(1) : nothingNeedsYou;
 }

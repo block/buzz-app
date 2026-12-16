@@ -2389,6 +2389,14 @@ it("scopes unread markers, hover activity, and Next unread to each thread while 
     freshness: "observed" as const,
     manual: "none" as const,
   };
+  const snapshotForMessage = {
+    target: { kind: "message" as const, channelId: "alpha", messageId: rootA },
+    observedCount: 0,
+    attentionCount: 0,
+    coverage: "observed" as const,
+    freshness: "observed" as const,
+    manual: "none" as const,
+  };
   const inboxSnapshot = {
     status: "ready" as const,
     freshness: "observed" as const,
@@ -2436,12 +2444,15 @@ it("scopes unread markers, hover activity, and Next unread to each thread while 
         kind: string;
         channelId: string;
         rootId?: string;
+        messageId?: string;
       }) =>
         target.kind === "thread"
           ? target.rootId === rootB
             ? snapshotForRootB
             : snapshotForRootA
-          : snapshotForChannel,
+          : target.kind === "message"
+            ? snapshotForMessage
+            : snapshotForChannel,
       inbox: () => inboxSnapshot,
       activity: () => activitySnapshot,
     },
@@ -2779,4 +2790,402 @@ it("skips a whole-channel deep-link row whose activation target matches the curr
   expect(adjacentConversation("next", false)).toBe(
     screen.getByRole("button", { name: "beta" }),
   );
+});
+
+it("derives independent per-thread needs-you counts and Next unread targets for multiple unread threads in the same DM", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const alice = keypair();
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer.pubkey);
+  let journal = newReadJournal();
+  let incoming: (events: readonly RelayEvent[]) => void = () => {};
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      query: async () => [],
+      media: () => undefined,
+      readState: {
+        decode: async (events) => decodeReadState(events, viewer.secret),
+        sign: async (intent: ReadStateSigning) =>
+          signReadState(intent, viewer.secret),
+        publish: async () => {},
+      },
+      subscribe(callbacks) {
+        incoming = callbacks.receive;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      readStateFloor: () => 0,
+      readStateStorage: {
+        capture: async () => structuredClone(journal),
+        async update(change) {
+          journal = readJournal(change(journal), viewer.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+      readPublisherLock: async (_signal, work) => work(),
+    },
+  );
+  try {
+    const channelId = "dm-alice";
+    const rootA = message(viewer, channelId, "DM thread A root", 10);
+    const replyA1 = message(alice, channelId, "DM reply A1", 20, [
+      ["e", rootA.id, "", "reply"],
+    ]);
+    const rootB = message(viewer, channelId, "DM thread B root", 15);
+    const replyB1 = message(alice, channelId, "DM reply B1", 25, [
+      ["e", rootB.id, "", "reply"],
+    ]);
+    const replyB2 = message(alice, channelId, "DM reply B2", 30, [
+      ["e", rootB.id, "", "reply"],
+    ]);
+    incoming([
+      roster(relay, channelId, [viewer.pubkey, alice.pubkey], 5),
+      metadata(relay, channelId, "Alice", 5, [["t", "dm"]]),
+      rootA,
+      replyA1,
+      rootB,
+      replyB1,
+      replyB2,
+    ]);
+    await flush();
+
+    // Confirm inbox() still aggregates DM unread evidence into one channel-level item.
+    const dmInboxItems = owner.session.unread
+      .inbox()
+      .items.filter((item) => item.channelId === channelId);
+    expect(dmInboxItems).toHaveLength(1);
+    expect(dmInboxItems[0]?.target.kind).toBe("channel");
+
+    const host: SidebarCardConversationHost = {
+      session: owner.session as unknown as RelaySession,
+      channels: [
+        {
+          id: channelId,
+          name: "Alice",
+          channelType: "dm",
+          participants: [alice.pubkey],
+        },
+      ],
+      dmProfiles: new Map(),
+      dmAgents: new Map(),
+      workingChannels: new Set(),
+    };
+    const entry: RegisteredSidebarCard = {
+      id: "dm-threads",
+      title: "DM threads",
+      key: "fixture/dm-threads",
+      pluginId: "fixture",
+      revision: "one",
+      component: ({ Row }: SidebarCardBodyProps) => (
+        <>
+          <Row
+            label="DM Thread A"
+            conversation={{ channelId, threadRootId: rootA.id }}
+          />
+          <Row
+            label="DM Thread B"
+            conversation={{ channelId, threadRootId: rootB.id }}
+          />
+        </>
+      ),
+    };
+    const current: OpenTarget = { version: 1, kind: "home" };
+    const { rerender } = render(
+      <nav aria-label="Subscribed channels">
+        <ChannelSidebarDnd
+          writable={false}
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          <SidebarCard
+            entry={entry}
+            registry={{ snapshot: () => [entry] }}
+            scope={scope}
+            navigator={navigatorAt(current)}
+            target={current}
+            open
+            onToggle={() => {}}
+            groupIndex={0}
+            reorderable={false}
+            move={{}}
+            conversationHost={host}
+          />
+        </ChannelSidebarDnd>
+      </nav>,
+    );
+
+    const threadAButton = screen.getByRole("button", { name: /^DM Thread A/ });
+    const threadBButton = screen.getByRole("button", { name: /^DM Thread B/ });
+    expect(
+      threadAButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(
+      threadBButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(
+      within(threadAButton).getByRole("img", { name: "1 unread" }),
+    ).toBeInTheDocument();
+    expect(
+      within(threadBButton).getByRole("img", { name: "2 unread" }),
+    ).toBeInTheDocument();
+
+    // Next unread visits Thread A from home, and Thread B when Thread A is current.
+    expect(adjacentConversation("next", true)).toBe(threadAButton);
+    const atThreadA: OpenTarget = {
+      version: 1,
+      kind: "conversation",
+      channelId,
+      messageId: rootA.id,
+      threadRootId: rootA.id,
+      messageLink: "thread",
+      scope: { communityOrigin, viewer: viewer.pubkey },
+    };
+    rerender(
+      <nav aria-label="Subscribed channels">
+        <ChannelSidebarDnd
+          writable={false}
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          <SidebarCard
+            entry={entry}
+            registry={{ snapshot: () => [entry] }}
+            scope={scope}
+            navigator={navigatorAt(atThreadA)}
+            target={atThreadA}
+            open
+            onToggle={() => {}}
+            groupIndex={0}
+            reorderable={false}
+            move={{}}
+            conversationHost={host}
+          />
+        </ChannelSidebarDnd>
+      </nav>,
+    );
+    expect(adjacentConversation("next", true)).toBe(threadBButton);
+
+    // Marking Thread A read clears only Thread A and keeps Thread B's 2 unread.
+    const user = userEvent.setup();
+    await user.click(
+      screen.getByRole("button", { name: "Actions for DM Thread A" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+    await waitFor(() => {
+      expect(
+        threadAButton.querySelector("[data-channel-needs-you]"),
+      ).toBeNull();
+    });
+    expect(
+      threadBButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(
+      within(threadBButton).getByRole("img", { name: "2 unread" }),
+    ).toBeInTheDocument();
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("includes root-message unread state and acknowledgement in thread-only row indicators and Mark as read", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const alice = keypair();
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer.pubkey);
+  let journal = newReadJournal();
+  let incoming: (events: readonly RelayEvent[]) => void = () => {};
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      query: async () => [],
+      media: () => undefined,
+      readState: {
+        decode: async (events) => decodeReadState(events, viewer.secret),
+        sign: async (intent: ReadStateSigning) =>
+          signReadState(intent, viewer.secret),
+        publish: async () => {},
+      },
+      subscribe(callbacks) {
+        incoming = callbacks.receive;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      readStateFloor: () => 0,
+      readStateStorage: {
+        capture: async () => structuredClone(journal),
+        async update(change) {
+          journal = readJournal(change(journal), viewer.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+      readPublisherLock: async (_signal, work) => work(),
+    },
+  );
+  try {
+    const channelId = "alpha";
+    // Thread A: unread root mention, no unread replies.
+    const rootA = message(alice, channelId, "Mentioning you in root A", 10, [
+      ["p", viewer.pubkey],
+    ]);
+    // Thread B: unread root mention plus an unread reply.
+    const rootB = message(alice, channelId, "Mentioning you in root B", 15, [
+      ["p", viewer.pubkey],
+    ]);
+    const replyB = message(alice, channelId, "Follow-up reply in B", 25, [
+      ["e", rootB.id, "", "reply"],
+      ["p", viewer.pubkey],
+    ]);
+    incoming([
+      roster(relay, channelId, [viewer.pubkey, alice.pubkey], 5),
+      metadata(relay, channelId, channelId, 5),
+      rootA,
+      rootB,
+      replyB,
+    ]);
+    await flush();
+
+    const host: SidebarCardConversationHost = {
+      session: owner.session as unknown as RelaySession,
+      channels: [{ id: channelId, name: "alpha", channelType: "stream" }],
+      dmProfiles: new Map(),
+      dmAgents: new Map(),
+      workingChannels: new Set(),
+    };
+    const entry: RegisteredSidebarCard = {
+      id: "root-mentions",
+      title: "Root mentions",
+      key: "fixture/root-mentions",
+      pluginId: "fixture",
+      revision: "one",
+      component: ({ Row }: SidebarCardBodyProps) => (
+        <>
+          <Row
+            label="Root-only Thread A"
+            conversation={{ channelId, threadRootId: rootA.id }}
+          />
+          <Row
+            label="Root+reply Thread B"
+            conversation={{ channelId, threadRootId: rootB.id }}
+          />
+        </>
+      ),
+    };
+    const current: OpenTarget = { version: 1, kind: "home" };
+    render(
+      <nav aria-label="Subscribed channels">
+        <ChannelSidebarDnd
+          writable={false}
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          <SidebarCard
+            entry={entry}
+            registry={{ snapshot: () => [entry] }}
+            scope={scope}
+            navigator={navigatorAt(current)}
+            target={current}
+            open
+            onToggle={() => {}}
+            groupIndex={0}
+            reorderable={false}
+            move={{}}
+            conversationHost={host}
+          />
+        </ChannelSidebarDnd>
+      </nav>,
+    );
+
+    const threadAButton = screen.getByRole("button", {
+      name: /^Root-only Thread A/,
+    });
+    const threadBButton = screen.getByRole("button", {
+      name: /^Root\+reply Thread B/,
+    });
+    expect(
+      threadAButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(
+      within(threadAButton).getByRole("img", { name: "1 unread" }),
+    ).toBeInTheDocument();
+    expect(
+      threadBButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(
+      within(threadBButton).getByRole("img", { name: "2 unread" }),
+    ).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    // Thread A (unread root, 0 unread replies) offers Mark as read and clears the root indicator.
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Root-only Thread A" }),
+    );
+    expect(
+      screen.queryByRole("menuitem", { name: "Mark as unread" }),
+    ).toBeNull();
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+    await waitFor(() => {
+      expect(
+        threadAButton.querySelector("[data-channel-needs-you]"),
+      ).toBeNull();
+    });
+    expect(
+      owner.session.unread.snapshot({
+        kind: "message",
+        channelId,
+        messageId: rootA.id,
+      }).observedCount,
+    ).toBe(0);
+    // Thread B remains untouched.
+    expect(
+      threadBButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(
+      within(threadBButton).getByRole("img", { name: "2 unread" }),
+    ).toBeInTheDocument();
+
+    // Thread B (unread root + unread reply) clears both root and replies on Mark as read.
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Root+reply Thread B" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+    await waitFor(() => {
+      expect(
+        threadBButton.querySelector("[data-channel-needs-you]"),
+      ).toBeNull();
+    });
+    expect(
+      owner.session.unread.snapshot({
+        kind: "thread",
+        channelId,
+        rootId: rootB.id,
+      }).observedCount,
+    ).toBe(0);
+    expect(
+      owner.session.unread.snapshot({
+        kind: "message",
+        channelId,
+        messageId: rootB.id,
+      }).observedCount,
+    ).toBe(0);
+  } finally {
+    owner.dispose();
+  }
 });

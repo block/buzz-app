@@ -18,6 +18,8 @@ import styles from "./Channels.module.css";
 
 type UnreadSnapshot = ReturnType<RelaySession["unread"]["snapshot"]>;
 const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
+const noSubscribe = () => () => {};
+const alwaysUndefined = () => undefined;
 
 /** What the channel's row shows: opening it quiets the row (`row`) while
  * its messages and threads stay unread elsewhere. */
@@ -40,7 +42,7 @@ export function ordinaryUnread(
   );
 }
 
-/** The channel's (or thread's) observed backlog, for bold and its spoken description. */
+/** The channel's (or thread's, including its root message) observed backlog, for bold and its spoken description. */
 export function useUnreadState(
   session: RelaySession,
   channelId: string,
@@ -54,6 +56,13 @@ export function useUnreadState(
         ? { kind: "thread" as const, channelId, rootId: threadRootId }
         : { kind: "channel" as const, channelId },
     [channelId, threadRootId],
+  );
+  const rootTarget: ReadTarget | undefined = useMemo(
+    () =>
+      threadRootId && validThreadTarget
+        ? { kind: "message" as const, channelId, messageId: threadRootId }
+        : undefined,
+    [channelId, threadRootId, validThreadTarget],
   );
   const fallbackSnapshot: UnreadSnapshot = useMemo(
     () => ({
@@ -76,7 +85,43 @@ export function useUnreadState(
       validThreadTarget ? session.unread.snapshot(target) : fallbackSnapshot,
     [session, target, validThreadTarget, fallbackSnapshot],
   );
-  const snapshot = useSyncExternalStore(subscribe, get, get);
+  const subscribeRoot = useCallback(
+    (listener: () => void) =>
+      rootTarget ? session.unread.subscribe(rootTarget, listener) : () => {},
+    [session, rootTarget],
+  );
+  const getRoot = useCallback(
+    () => (rootTarget ? session.unread.snapshot(rootTarget) : undefined),
+    [session, rootTarget],
+  );
+  const primary = useSyncExternalStore(subscribe, get, get);
+  const root = useSyncExternalStore(
+    rootTarget ? subscribeRoot : noSubscribe,
+    rootTarget ? getRoot : alwaysUndefined,
+    alwaysUndefined,
+  );
+  const snapshot: UnreadSnapshot = useMemo(() => {
+    if (!root) return primary;
+    const observed =
+      primary.coverage === "observed" || root.coverage === "observed";
+    return {
+      target: primary.target,
+      observedCount: observed
+        ? (primary.observedCount ?? 0) + (root.observedCount ?? 0)
+        : null,
+      attentionCount: observed
+        ? (primary.attentionCount ?? 0) + (root.attentionCount ?? 0)
+        : null,
+      coverage: observed ? "observed" : "unknown",
+      freshness:
+        primary.freshness === "stale" || root.freshness === "stale"
+          ? "stale"
+          : primary.freshness === "observed" || root.freshness === "observed"
+            ? "observed"
+            : "unknown",
+      manual: primary.manual !== "none" ? primary.manual : root.manual,
+    };
+  }, [primary, root]);
   const muted = useConfirmedMute(session, channelId);
   const { observedCount: count } = shown(snapshot);
   const manual = snapshot.manual !== "none";
@@ -119,7 +164,7 @@ export function UnreadBadge({
     ordinary,
     muted,
   } = useUnreadState(session, channelId, dm, threadRootId);
-  const needs = useNeedsYou(session, channelId, threadRootId);
+  const needs = useNeedsYou(session, channelId, threadRootId, dm);
   // Solo emphasizes every unread message, and needing you is always unread:
   // a reply you follow can need you before any message is counted.
   const unread =

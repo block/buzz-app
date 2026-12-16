@@ -21,7 +21,7 @@ import { DmTypingBadge } from "../../bundled/channels/DmTypingBadge";
 import { SoloChatName } from "../../bundled/channels/SoloChatName";
 import {
   UnreadBadge,
-  ordinaryUnread,
+  useUnreadState,
 } from "../../bundled/channels/UnreadBadge";
 import { WorkingAgentsBadge } from "../../bundled/channels/WorkingAgentsBadge";
 import { useChannelReadAction } from "../../bundled/channels/useChannelReadAction";
@@ -114,36 +114,6 @@ const noAgents: readonly string[] = [];
 const noSubscribe = () => () => {};
 const alwaysFalse = () => false;
 
-function useOrdinaryUnread(
-  session: RelaySession,
-  channelId: string,
-  dm: boolean,
-  muted: boolean,
-  threadRootId?: string,
-) {
-  const validThreadTarget = !threadRootId || HEX_EVENT_ID.test(threadRootId);
-  const target = useMemo(
-    () =>
-      threadRootId
-        ? { kind: "thread" as const, channelId, rootId: threadRootId }
-        : { kind: "channel" as const, channelId },
-    [channelId, threadRootId],
-  );
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      validThreadTarget ? session.unread.subscribe(target, listener) : () => {},
-    [session, target, validThreadTarget],
-  );
-  const get = useCallback(
-    () =>
-      validThreadTarget
-        ? ordinaryUnread(session.unread.snapshot(target), dm, muted)
-        : false,
-    [session, target, dm, muted, validThreadTarget],
-  );
-  return useSyncExternalStore(subscribe, get, get);
-}
-
 /** Matches `ChannelsPage` exact-opening placement so a bare message link to a
  * loaded zero-reply timeline post does not mark a thread-only row current. */
 function useBareMessageOpensThread(
@@ -184,7 +154,12 @@ function ThreadReadMenuItem({
 }: {
   unread: Pick<
     UnreadCapability,
-    "snapshot" | "subscribe" | "prepareThreadRead" | "markUnreadLocal"
+    | "snapshot"
+    | "subscribe"
+    | "prepareThreadRead"
+    | "markThrough"
+    | "markUnreadLocal"
+    | "clearUnreadLocal"
   >;
   channelId: string;
   threadRootId: string;
@@ -192,46 +167,108 @@ function ThreadReadMenuItem({
   run: (action: () => Promise<unknown>) => Promise<void>;
 }) {
   const validThreadTarget = HEX_EVENT_ID.test(threadRootId);
-  const target = useMemo(
+  const threadTarget = useMemo(
     () => ({ kind: "thread" as const, channelId, rootId: threadRootId }),
     [channelId, threadRootId],
   );
-  const fallbackSnapshot = useMemo(
+  const rootTarget = useMemo(
+    () => ({ kind: "message" as const, channelId, messageId: threadRootId }),
+    [channelId, threadRootId],
+  );
+  const fallbackThread = useMemo(
     () => ({
-      target,
+      target: threadTarget,
       observedCount: null,
       attentionCount: null,
       coverage: "unknown" as const,
       freshness: "unknown" as const,
       manual: "none" as const,
     }),
-    [target],
+    [threadTarget],
   );
-  const subscribe = useCallback(
+  const fallbackRoot = useMemo(
+    () => ({
+      target: rootTarget,
+      observedCount: null,
+      attentionCount: null,
+      coverage: "unknown" as const,
+      freshness: "unknown" as const,
+      manual: "none" as const,
+    }),
+    [rootTarget],
+  );
+  const subscribeThread = useCallback(
     (listener: () => void) =>
-      validThreadTarget ? unread.subscribe(target, listener) : () => {},
-    [unread, target, validThreadTarget],
+      validThreadTarget ? unread.subscribe(threadTarget, listener) : () => {},
+    [unread, threadTarget, validThreadTarget],
   );
-  const get = useCallback(
-    () => (validThreadTarget ? unread.snapshot(target) : fallbackSnapshot),
-    [unread, target, validThreadTarget, fallbackSnapshot],
+  const getThread = useCallback(
+    () => (validThreadTarget ? unread.snapshot(threadTarget) : fallbackThread),
+    [unread, threadTarget, validThreadTarget, fallbackThread],
   );
-  const snapshot = useSyncExternalStore(subscribe, get, get);
-  if (snapshot.coverage === "unknown" && snapshot.manual === "none")
+  const subscribeRoot = useCallback(
+    (listener: () => void) =>
+      validThreadTarget ? unread.subscribe(rootTarget, listener) : () => {},
+    [unread, rootTarget, validThreadTarget],
+  );
+  const getRoot = useCallback(
+    () => (validThreadTarget ? unread.snapshot(rootTarget) : fallbackRoot),
+    [unread, rootTarget, validThreadTarget, fallbackRoot],
+  );
+  const threadSnap = useSyncExternalStore(
+    subscribeThread,
+    getThread,
+    getThread,
+  );
+  const rootSnap = useSyncExternalStore(subscribeRoot, getRoot, getRoot);
+  if (
+    threadSnap.coverage === "unknown" &&
+    threadSnap.manual === "none" &&
+    rootSnap.coverage === "unknown" &&
+    rootSnap.manual === "none"
+  )
     return null;
-  const hasUnread =
-    snapshot.manual !== "none" || (snapshot.observedCount ?? 0) > 0;
+  const threadHasUnread =
+    threadSnap.manual !== "none" || (threadSnap.observedCount ?? 0) > 0;
+  const rootHasUnread =
+    rootSnap.manual !== "none" || (rootSnap.observedCount ?? 0) > 0;
+  const hasUnread = threadHasUnread || rootHasUnread;
   return (
     <MenuItem
       closeOnClick={false}
       disabled={pending}
       title={hasUnread ? undefined : "Mark as unread"}
       onClick={() =>
-        void run(() =>
-          hasUnread
-            ? unread.prepareThreadRead(channelId, threadRootId)()
-            : unread.markUnreadLocal(target),
-        )
+        void run(async () => {
+          if (!hasUnread) {
+            await unread.markUnreadLocal(threadTarget);
+            return;
+          }
+          if (threadHasUnread) {
+            if (
+              threadSnap.coverage === "observed" &&
+              (threadSnap.observedCount ?? 0) > 0
+            )
+              await unread.prepareThreadRead(channelId, threadRootId)();
+            else if (
+              threadSnap.coverage === "observed" &&
+              threadSnap.manual === "remote"
+            )
+              await unread.markThrough(threadTarget, threadRootId);
+            else if (threadSnap.manual === "local-only")
+              await unread.clearUnreadLocal(threadTarget);
+          }
+          if (rootHasUnread) {
+            if (
+              rootSnap.coverage === "observed" &&
+              ((rootSnap.observedCount ?? 0) > 0 ||
+                rootSnap.manual === "remote")
+            )
+              await unread.markThrough(rootTarget, threadRootId);
+            else if (rootSnap.manual === "local-only")
+              await unread.clearUnreadLocal(rootTarget);
+          }
+        })
       }
     >
       <MenuIcon>
@@ -375,14 +412,18 @@ export function SidebarCardConversationRow({
   const agents = isThreadRow ? noAgents : channelAgents;
   const waiting = isThreadRow ? false : channelWaiting;
   const solo = channel.channelType === "solo";
-  const backlog = useOrdinaryUnread(
+  const { ordinary: backlog } = useUnreadState(
     session,
     channel.id,
     channel.channelType === "dm" || solo,
-    muted,
     threadRootId,
   );
-  const needs = useNeedsYou(session, channel.id, threadRootId);
+  const needs = useNeedsYou(
+    session,
+    channel.id,
+    threadRootId,
+    channel.channelType === "dm",
+  );
   const ordinary = backlog || (solo && needs.waiting);
 
   const parts = scope ? splitPartition(scope) : undefined;

@@ -462,10 +462,10 @@ async fn plugin_import_git(
     check_only: Option<bool>,
     commit: Option<String>,
     path: Option<String>,
+    follow: Option<bool>,
 ) -> Result<Option<Preview>, String> {
-    if let Some(commit) = &commit {
-        buzzodz_plugins::imports::RequiredCommit::parse(commit)?;
-    }
+    let follow = follow == Some(true);
+    required_commit(commit.as_deref(), follow)?;
     if let Some(path) = &path {
         buzzodz_plugins::imports::repository_folder(path)?;
     }
@@ -496,10 +496,7 @@ async fn plugin_import_git(
     let result = if check_only == Some(true) {
         // Checks own only their clone; they must never lock or replace Add's preview.
         tauri::async_runtime::spawn_blocking(move || {
-            let required = commit
-                .as_deref()
-                .map(buzzodz_plugins::imports::RequiredCommit::parse)
-                .transpose()?;
+            let required = required_commit(commit.as_deref(), follow)?;
             buzzodz_plugins::imports::prepare_git_authorized(
                 &repository,
                 &reference,
@@ -525,10 +522,7 @@ async fn plugin_import_git(
                 Box::new(move || !guard.authorization_session_current(&authorization))
                     as Box<dyn Fn() -> bool + Send>
             });
-            let required = commit
-                .as_deref()
-                .map(buzzodz_plugins::imports::RequiredCommit::parse)
-                .transpose()?;
+            let required = required_commit(commit.as_deref(), follow)?;
             buzzodz_plugins::imports::prepare_git_authorized(
                 &repository,
                 &reference,
@@ -554,6 +548,23 @@ async fn plugin_import_git(
         result,
     )
     .await
+}
+
+/// With `follow`, the reference must be at `commit`, and the saved source follows the
+/// reference instead of keeping the commit.
+fn required_commit(
+    commit: Option<&str>,
+    follow: bool,
+) -> Result<Option<buzzodz_plugins::imports::RequiredCommit<'_>>, String> {
+    use buzzodz_plugins::imports::RequiredCommit;
+    match (commit, follow) {
+        (None, true) => Err("A followed reference needs the commit to verify".into()),
+        (None, false) => Ok(None),
+        (Some(commit), follow) => {
+            let required = RequiredCommit::parse(commit)?;
+            Ok(Some(if follow { required.verify_only() } else { required }))
+        }
+    }
 }
 
 #[tauri::command]

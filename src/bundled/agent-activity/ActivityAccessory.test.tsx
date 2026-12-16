@@ -2797,6 +2797,15 @@ it("shows an agent's running work under the message its thread places it at, onc
       "View agent activity: Blossom, Reading file.ts",
     );
     expect(cue()).toBeNull();
+    // A thread may give every row its whole list of later posters. Bubbles
+    // has no place named for the request, so its work still stays there.
+    view.rerender(ui([A, B], "first"));
+    expect(under("request")).toHaveAccessibleName(
+      "View agent activity: Bubbles, working",
+    );
+    expect(under("first")).toHaveAccessibleName(
+      "View agent activity: Blossom, Reading file.ts",
+    );
     // Under Blossom's own message the work is the next row of that message's
     // group: it joins the group, has no name of its own, and leaves the
     // group's avatar on the message itself. Bubbles' work, under the request,

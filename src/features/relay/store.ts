@@ -3170,7 +3170,6 @@ export function createChannelStore(
         settings.consistency === "strong",
         since,
         rosters.filter((event) => tag(event, "d") === id),
-        named.filter((event) => tag(event, "d") === id),
       );
   }
   /** The viewer's signed rosters among `batch`, at most DISCOVERY_CONFIRM_LIMIT
@@ -3962,33 +3961,7 @@ export function createChannelStore(
     // Capture access immediately before applying the response. A preview can
     // become readable again through new metadata as well as a CLOSED recovery.
     const unreadable = ids.filter((id) => !authorized(id));
-    // Successful verified lookup may restore the same public version after CLOSED.
-    // Missing/failed evidence leaves a suspension recoverable rather than granting access.
     const resumed: string[] = [];
-    for (const id of ids) {
-      if (
-        events.some(
-          (event) =>
-            (event.kind === 39000 &&
-              event.pubkey === transport.relayAuthor &&
-              tag(event, "d") === id) ||
-            (rosterFrom(event, id) && hasTag(event, "p", transport.viewer)),
-        )
-      ) {
-        if (
-          discovery.resume(
-            id,
-            events.find(
-              (event) =>
-                event.kind === 39000 &&
-                event.pubkey === transport.relayAuthor &&
-                tag(event, "d") === id,
-            ),
-          )
-        )
-          resumed.push(id);
-      }
-    }
     for (const id of ids) checkedMetadata.add(id);
     // A bounded exact roster fills omissions from capped discovery. Apply grants
     // before private metadata so a newly resolved member never transiently loses access.
@@ -4005,6 +3978,11 @@ export function createChannelStore(
         follow: "retry",
       },
     );
+    // Successful verified lookup may restore the same public version after
+    // CLOSED, but only from what discovery took from it, read after applying:
+    // a refused or older answer leaves the suspension recoverable instead.
+    for (const id of ids)
+      if (discovery.resumeAccepted(id, events)) resumed.push(id);
     if (resumed.length) setList(list, true);
     // Exact viewer-scoped omission is complete for this ID, unlike a capped
     // global roster. Cached membership cannot fall back to public metadata.
@@ -4028,7 +4006,11 @@ export function createChannelStore(
             tag(event, "d") === id,
         )
       ) {
-        if (omittedPreview(id, events, started))
+        // An omission is no denial while discovery refused newer evidence.
+        if (
+          discovery.membership(id).status !== "transition" &&
+          omittedPreview(id, events, started)
+        )
           denyChannel(id, new Error("Conversation is unavailable"), observedAt);
       } else if (!discovery.named(id))
         throw new Error("Channel metadata capacity unavailable");
@@ -5288,8 +5270,6 @@ export function createChannelStore(
       : { refer: referChannel }),
     refreshRoster,
     membership: (channelId: string) => discovery?.membership(channelId),
-    heldRoster: (channelId: string) => discovery?.rosterVersion(channelId),
-    heldMetadata: (channelId: string) => discovery?.metadataVersion(channelId),
     settleMembership: (
       channelIds: readonly string[],
       options?: ChannelReadOptions,

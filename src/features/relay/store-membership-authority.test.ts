@@ -2972,3 +2972,116 @@ it("won't send a mention on a roster discovery rejected, though an older held on
     owner.dispose();
   }
 });
+
+// Round 9: a refusal is state. When discovery won't take newer metadata or a
+// newer roster, the channel is in transition, whatever else is known of it.
+
+it("keeps a restored send when the first writer answer's metadata is refused for room, though no chain was known", async () => {
+  const promoted = keypair();
+  const outbox = outboxOf(strandedSend());
+  // The metadata naming an authority is bigger than discovery has room for.
+  const big = metadata(relay, channel, "decided", 1_700_000_300, [
+    ["private"],
+    ["t", "stream"],
+    ["membership_authority", promoted.pubkey],
+    ...Array.from({ length: 80 }, (_, index) => [
+      "x",
+      `${index}`.padEnd(80, "y"),
+    ]),
+  ]);
+  // The authority's list restores the viewer, but only the relay's lists were
+  // asked for.
+  const restored = stepped(promoted, 1_700_000_400);
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) => {
+        const strong = filters.some(
+          (filter) => filter.consistency === "strong",
+        );
+        return readerOf(() => (strong ? [big, restored] : []))(filters);
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    { outboxStorage: outbox.storage, maxDiscoveryBytes: 3000 },
+  );
+  try {
+    owner.session.channels.ensureList();
+    for (let tick = 0; tick < 40; tick++) await flush();
+    expect(owner.session.channels.membership?.(channel)?.status).toBe(
+      "transition",
+    );
+    expect(owner.session.outbox?.snapshot()).toMatchObject([
+      { delivery: "failed" },
+    ]);
+    expect(outbox.records()).toHaveLength(1);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("keeps a saved channel when an exact lookup's metadata is refused for room, though no list came back", async () => {
+  const promoted = keypair();
+  const meta = communityMetadata(1_700_000_050);
+  const saved = writableRoster(relay.pubkey, [
+    inCommunity(authority, 1_700_000_100, COMMUNITY),
+    meta,
+  ]);
+  const big = metadata(relay, channel, "decided", 1_700_000_300, [
+    ["private"],
+    ["t", "stream"],
+    ["membership_authority", promoted.pubkey],
+    ["community", COMMUNITY],
+    ...Array.from({ length: 80 }, (_, index) => [
+      "x",
+      `${index}`.padEnd(80, "y"),
+    ]),
+  ]);
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: readerOf(() => [big]),
+    },
+    {
+      persistence: {
+        read: async () => [],
+        roster: saved,
+        writeStartup: async () => {},
+        write: async () => {},
+        remove: async () => {},
+        retain: async () => {},
+        clear: async () => {},
+        close: () => {},
+      },
+      prepared: true,
+      maxDiscoveryBytes: 3000,
+    },
+  );
+  try {
+    await owner.restore();
+    expect(owner.session.channels.get?.(channel)).toMatchObject({
+      cached: true,
+    });
+    await owner.session.channels
+      .resolve?.([channel], { consistency: "strong" })
+      .catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    // The lookup returned metadata discovery wouldn't take and no list: that
+    // is not the viewer's removal.
+    expect(owner.session.channels.get?.(channel)).toBeDefined();
+    const row = (await saved.read(relay.pubkey, 0)) as RelayEvent[] | undefined;
+    expect(row?.some((event) => event.kind === 39002)).toBe(true);
+  } finally {
+    owner.dispose();
+  }
+});

@@ -103,15 +103,16 @@ it("keeps stale public resolution behind rejected private metadata and permits f
       metadata(relay, "a", "A longer private name", 2, [["private"]]),
     ),
   ).toBe(false);
-  expect(state.resume("a", first)).toBe(false);
+  expect(state.resumeAccepted("a", [first])).toBe(false);
   expect(state.accept(first)).toBe(false);
   expect(state.canAccess("a")).toBe(false);
   expect(state.get("a")).toBeUndefined();
   const current = metadata(relay, "a", "A", 3, [["public"]]);
-  expect(state.resume("a", current)).toBe(true);
+  // Taking the fresh public version is itself what restores reading.
   expect(state.accept(current)).toBe(true);
+  expect(state.resumeAccepted("a", [current])).toBe(false);
   expect(state.get("a")).toMatchObject({ readOnly: true });
   state.deny("a");
-  expect(state.resume("a", current)).toBe(true);
+  expect(state.resumeAccepted("a", [current])).toBe(true);
   expect(state.get("a")).toMatchObject({ readOnly: true });
 });

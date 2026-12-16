@@ -17,7 +17,7 @@ import { withdraw } from "./withdraw";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import { RELAY_READ_TIMEOUT_MS, type RelayReader } from "./reader";
 import { ReadError, RelayReadTooLarge } from "./errors";
-import { newer, type EventData, type RelayEvent } from "./events";
+import type { EventData, RelayEvent } from "./events";
 import type { ProfileQueries } from "./profile-directory";
 
 export const DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -568,23 +568,15 @@ export function createChannelWrites(
         "Could not refresh channel membership. Retry to continue.",
       );
     const channel = known();
-    // Proof of freshness is a roster and metadata this response gave and
-    // discovery took (or older than what it holds): one it rejected, for the
-    // wrong community or the byte budget, proves nothing, and the members held
-    // are from an older list.
-    const fresh = (kind: number, held: RelayEvent | undefined) =>
-      events.some(
-        (event) =>
-          event.kind === kind &&
-          event.pubkey === (kind === 39002 ? signer : relayAuthor) &&
-          event.tags.some(([name, value]) => name === "d" && value === id) &&
-          (!channels.heldRoster ||
-            (held?.pubkey === event.pubkey &&
-              (held.id === event.id || newer(held, event) === held))),
-      );
     if (
-      !fresh(39000, channels.heldMetadata?.(id)) ||
-      !fresh(39002, channels.heldRoster?.(id)) ||
+      ![39000, 39002].every((kind) =>
+        events.some(
+          (event) =>
+            event.kind === kind &&
+            event.pubkey === (kind === 39002 ? signer : relayAuthor) &&
+            event.tags.some(([name, value]) => name === "d" && value === id),
+        ),
+      ) ||
       !channel?.members ||
       channel.archived
     )

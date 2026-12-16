@@ -149,7 +149,6 @@ import type {
 } from "./live";
 import {
   hasTag,
-  newer,
   type ReadFilter,
   type RelayEvent,
   type EventData,
@@ -2555,15 +2554,10 @@ export function createRelaySession(
       }
       validateMentionEvent(event); // A newer live removal beats an older read result.
       // The recipients are judged by the roster discovery holds after applying
-      // this response, and only if that is the response's (or a newer one from
-      // the same signer): a list discovery rejected proves nothing about who
-      // is a member now.
+      // this response, never the raw one: a list discovery refused already put
+      // the channel in transition above.
       const held = channels.appliedRoster(channelId);
-      if (
-        !held ||
-        held.pubkey !== signer ||
-        (held.id !== roster.id && newer(held, roster) !== held)
-      )
+      if (!held || held.pubkey !== signer)
         throw new PublishDeferred(
           "Could not verify current channel membership; refresh and retry",
         );

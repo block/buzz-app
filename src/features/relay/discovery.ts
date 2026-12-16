@@ -242,6 +242,17 @@ export class DiscoveryState {
       verifyAfter?: RelayEvent | undefined;
     }
   >();
+  /** NIP-MA: per channel, the newest roster and metadata discovery refused for
+   * any reason (its byte budget, the chain's rules, the community check). A
+   * refusal is state, not a return value: while one is recorded the channel is
+   * in transition, never `unknown` and never `settled`, so every decider that
+   * asks `membership` treats what the relay said and discovery wouldn't take
+   * as unknown, not as absence. Only a later list or metadata that discovery
+   * takes, at least as new, clears it. */
+  private refused = new Map<
+    string,
+    { roster?: RelayEvent; metadata?: RelayEvent }
+  >();
   private clock = 0;
   /** What a read records when it starts, to pass to `followed`. */
   snapshot(): number {
@@ -322,10 +333,18 @@ export class DiscoveryState {
     const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
     if (!this.membershipAuthority)
       return { signer: this.relayAuthor, status: "settled" };
-    if (!chain) return { signer: this.relayAuthor, status: "unknown" };
+    const refused = this.refused.has(id);
+    if (!chain)
+      return {
+        signer: this.relayAuthor,
+        status: refused ? "transition" : "unknown",
+      };
     return {
       signer: chain.authority ?? this.relayAuthor,
-      status: this.behind(id) || this.owed.has(id) ? "transition" : "settled",
+      status:
+        this.behind(id) || this.owed.has(id) || refused
+          ? "transition"
+          : "settled",
     };
   }
   /** Who signs this channel's roster now. Callers that act on membership
@@ -384,52 +403,27 @@ export class DiscoveryState {
     /** The lists for this channel the response itself carries. Call this
      * after applying the response: only a list discovery took counts. */
     returned: readonly RelayEvent[] = [],
-    /** The channel's kind:39000 the response itself carries. */
-    returnedMetadata: readonly RelayEvent[] = [],
   ) {
     const owed = this.owed.get(id);
-    // Newer metadata the response carried and discovery rejected (its byte
-    // budget): what it says, such as an authority named after an upgrade, is
-    // unknown to the session, so nothing this read found is conclusive.
-    const heldMetadata = this.metadata.get(id);
-    const metadataRefused = returnedMetadata.some(
-      (event) =>
-        event.id !== heldMetadata?.id &&
-        (!heldMetadata || newer(heldMetadata, event) === event),
-    );
-    // A list the response carried that discovery now holds. One it rejected (a
-    // byte budget, the chain) is no evidence of anything.
+    // A list the response carried that discovery now holds. One it rejected is
+    // no evidence of anything (and is recorded as a refusal: see `refused`).
     const held = this.rosters.get(id);
     const supplied = returned.filter((event) => event.id === held?.id);
-    // A newer list of a signer that the response carried and discovery did not
-    // take: whatever the read asked of that signer, it got an answer nobody
-    // applied.
-    const refused = (signer: string | null | undefined) =>
-      returned.some(
-        (event) =>
-          event.pubkey === (signer ?? this.relayAuthor) &&
-          event.id !== held?.id &&
-          (!held || newer(held, event) === event),
-      );
     // Obligations created while the read was in flight stay, unless the
     // response carries a list newer than the one they follow, from the signer
-    // they are about. So does one whose signer's list the read returned and
-    // discovery rejected.
+    // they are about.
     const started = (
       at: number | undefined,
       signer: string | null | undefined,
       after: RelayEvent | undefined,
     ) =>
-      metadataRefused
-        ? false
-        : at === undefined || at <= since
-          ? !refused(signer)
-          : supplied.some(
-              (event) =>
-                event.pubkey === (signer ?? this.relayAuthor) &&
-                (!after ||
-                  (event.id !== after.id && newer(after, event) === event)),
-            );
+      at === undefined ||
+      at <= since ||
+      supplied.some(
+        (event) =>
+          event.pubkey === (signer ?? this.relayAuthor) &&
+          (!after || (event.id !== after.id && newer(after, event) === event)),
+      );
     // A read that asked the signer verified the handoff held, if it is one:
     // unless the held list was taken after the read began.
     const roster = this.rosters.get(id);
@@ -461,7 +455,6 @@ export class DiscoveryState {
     if (
       metadata &&
       !replica &&
-      !metadataRefused &&
       owed.doubt !== undefined &&
       ((owed.doubtAt ?? 0) <= since ||
         // The same list came back with the fresh metadata, and is still
@@ -746,6 +739,31 @@ export class DiscoveryState {
     this.invalidateSummary(id);
     return true;
   }
+  /** Records newer evidence discovery refused (see `refused`). A roster only
+   * counts if its signer is one the chain could take lists from. */
+  private refuse(id: string, event: RelayEvent) {
+    const key = event.kind === 39000 ? "metadata" : "roster";
+    const held =
+      key === "metadata" ? this.metadata.get(id) : this.rosters.get(id);
+    if (held && newer(held, event) !== event) return;
+    if (key === "roster" && !this.rosterAuthors(id).includes(event.pubkey))
+      return;
+    const entry = this.refused.get(id) ?? {};
+    const before = entry[key];
+    if (before && newer(before, event) === before) return;
+    entry[key] = event;
+    this.refused.set(id, entry);
+  }
+  /** Discovery took `event`: a refusal at least as old is over. */
+  private accepted(id: string, event: RelayEvent) {
+    const entry = this.refused.get(id);
+    if (!entry) return;
+    const key = event.kind === 39000 ? "metadata" : "roster";
+    const refused = entry[key];
+    if (refused && (refused.id === event.id || newer(refused, event) === event))
+      delete entry[key];
+    if (!entry.metadata && !entry.roster) this.refused.delete(id);
+  }
   /** Whether a 39000/39002 comes from the key that speaks for it: metadata
    * from the relay; a roster from the channel's membership authority when
    * its metadata names one, else from the relay. A roster from another key
@@ -761,7 +779,10 @@ export class DiscoveryState {
     if (this.metadata.has(id)) {
       if (cached && this.restores(id, event)) return true;
       const counts = this.counts(id, event);
-      if (!counts) this.doubt(id, event);
+      if (!counts) {
+        this.doubt(id, event);
+        this.refuse(id, event);
+      }
       return counts;
     }
     if (event.pubkey === this.relayAuthor) return true;
@@ -934,6 +955,7 @@ export class DiscoveryState {
     const next = newer(previous, event);
     const accessible = this.canAccess(id);
     if (next !== previous && !this.store(map, id, next)) {
+      this.refuse(id, event);
       // Keep the version when its full body cannot fit. Older evidence cannot regrant access.
       if (previous)
         this.rejectedVersions.set(coordinate, {
@@ -948,6 +970,7 @@ export class DiscoveryState {
       return false;
     }
     if (next !== previous) this.rejectedVersions.delete(coordinate);
+    if (next.id === event.id) this.accepted(id, event);
     // Only this version or a newer one confirms saved membership. An older
     // response must not promote a newer disk roster into write authority.
     const confirmed =
@@ -1056,17 +1079,28 @@ export class DiscoveryState {
   suspendedChannels(): string[] {
     return [...this.suspended];
   }
-  resume(id: string, metadata?: RelayEvent): boolean {
-    const resumed = this.suspended.delete(id);
-    if (
-      this.denied.has(id) &&
-      metadata?.kind === 39000 &&
-      metadata.pubkey === this.relayAuthor &&
-      tag(metadata, "d") === id &&
-      !this.olderThanRejected(metadata, id) &&
+  /** A CLOSED preview comes back only on evidence discovery took from this
+   * response, read after applying it: the public metadata it now holds (not
+   * an older version a lagging replica returned, and only if it is public), or
+   * a roster it holds that lists the viewer. Anything else leaves it
+   * suspended. */
+  resumeAccepted(id: string, returned: readonly RelayEvent[]): boolean {
+    // Newer evidence refused for this channel (a private version that didn't
+    // fit) makes what is held stale, however public it says it is.
+    if (this.refused.has(id)) return false;
+    const metadata = this.metadata.get(id);
+    const roster = this.rosters.get(id);
+    const publicNow =
+      !!metadata &&
       openMetadata(metadata) &&
-      newer(this.metadata.get(id), metadata)?.id === metadata.id
-    ) {
+      returned.some((event) => event.id === metadata.id);
+    const granted =
+      !!roster &&
+      this.authorized(id) &&
+      returned.some((event) => event.id === roster.id);
+    if (!publicNow && !granted) return false;
+    const resumed = this.suspended.delete(id);
+    if (publicNow && this.denied.has(id)) {
       const changed = !this.confirmedPreviews.has(id);
       this.confirmedPreviews.add(id);
       return resumed || changed;
@@ -1391,6 +1425,7 @@ export class DiscoveryState {
       // Clearing must allow a fresh identical signed roster to regrant access.
       this.chains.delete(id);
       this.owed.delete(id);
+      this.refused.delete(id);
       this.examined.delete(id);
       this.verifiedHandoffs.delete(id);
       this.kept.delete(id);

@@ -82,7 +82,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "agent-card",
     title: "Agent card",
     matches: isAgentCard,
-    rail: true,
     sizes: agentCardSizes,
     component: (props) => (
       <AgentCardAttachment

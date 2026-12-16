@@ -29,7 +29,7 @@ import type { RelayEvent } from "../../features/relay/events";
 import { PublishRejected } from "../../features/relay/outbox";
 import { ChatSharedMark, soloSharedMarkId } from "./ChatSharedMark";
 import { ChannelMembersDialog } from "./ChannelMembersDialog";
-import { useRef, useState, useSyncExternalStore } from "react";
+import { Profiler, useRef, useState, useSyncExternalStore } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import {
   formatPublicKey,
@@ -1422,6 +1422,28 @@ it("shows Shared on cold render from verified members and cached human evidence 
   expect(t.session.memberAdministration.snapshot(source)?.status).not.toBe(
     "ready",
   );
+});
+
+it("renders a Shared mark only when its own answer changes, not on every profile update", async () => {
+  const t = fixture();
+  t.members.set(source, [t.viewer.pubkey, t.aria.pubkey]);
+  await t.ready();
+  const channel = t.channel();
+  let renders = 0;
+  render(
+    <Profiler id="mark" onRender={() => renders++}>
+      <ChatSharedMark session={t.session} channel={channel} />
+    </Profiler>,
+  );
+  expect(document.querySelector("[data-solo-shared]")).toBeNull();
+  const before = t.session.profiles.snapshot();
+  renders = 0;
+  await act(() => t.session.profiles.ensure([t.dev.pubkey], "foreground"));
+  expect(t.session.profiles.snapshot()).not.toBe(before);
+  expect(renders).toBe(0);
+  await act(() => t.session.profiles.ensure([t.aria.pubkey], "foreground"));
+  expect(document.querySelector("[data-solo-shared]")).not.toBeNull();
+  expect(renders).toBe(1);
 });
 
 it("offers matching people and channels as labelled results without public keys", async () => {

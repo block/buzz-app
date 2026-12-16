@@ -18,7 +18,11 @@ for (const fullName of [true, false]) {
     });
     await expect(name).toBeVisible();
     await expect(name.locator("svg")).toHaveCount(0);
-    await expect(panel.getByText("@viewer", { exact: true })).toBeVisible();
+    await expect(
+      panel
+        .getByRole("button", { name: "Copy username" })
+        .getByText("viewer", { exact: true }),
+    ).toBeVisible();
     await expect(panel.getByText(/Name verified by/)).toHaveCount(0);
     for (const theme of ["light", "dark"]) {
       await page.emulateMedia({ colorScheme: theme });

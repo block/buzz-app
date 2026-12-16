@@ -1,6 +1,6 @@
 import type { Navigation } from "../../features/navigation/controller";
 import { retainTabVisits } from "../../features/messages/tab-visit-lifetime";
-import { threadPlacementPreference } from "../../features/messages/thread-preferences";
+import { threadTabPane } from "../../features/messages/thread-preferences";
 import {
   useCallback,
   useLayoutEffect,
@@ -154,6 +154,43 @@ const sideEntries = (state: State) =>
   state.entries.filter(
     (entry) => entryPane(state.mainEntries, entry) === "side",
   );
+// A side pane with nothing in it stays closed when a tab lands there unasked;
+// its toggle offers the new tab.
+const sideEmpty = (state: State) =>
+  !state.sidePanel &&
+  !state.sideDrawer &&
+  !state.settings &&
+  !sideEntries(state).length &&
+  !state.tabs.some((tab) => tabPane(tab) === "side");
+/** What the person has chosen to see in a channel's panes. */
+export type TabSelection = Readonly<{
+  side: string;
+  /** The side tab shown, which may stand in for a selection that is gone. */
+  sideShown: string;
+  main: string | undefined;
+  /** Whether the side pane shows anything: open, and with something in it. */
+  paneShown: boolean;
+  sidePanel: boolean;
+  sideDrawer: ChannelDrawerOpening | undefined;
+}>;
+const selectionOf = (state: State): TabSelection => ({
+  side: state.selected,
+  sideShown: sideSelection(state) || state.selected,
+  main: state.mainSelected,
+  paneShown: state.paneOpen && !sideEmpty(state),
+  sidePanel: !!state.sidePanel,
+  sideDrawer: state.sideDrawer,
+});
+/** Whether the person chose something else to see since `from`: another
+ * tab, the side pane shown or hidden, or a side launcher. A selection that
+ * settles on the tab already shown in its place, as when a tab opens into a
+ * pane whose selection was gone, is no choice. */
+export const choseSince = (from: TabSelection, now: TabSelection) =>
+  (now.side !== from.side && now.side !== from.sideShown) ||
+  now.main !== from.main ||
+  now.paneShown !== from.paneShown ||
+  now.sidePanel !== from.sidePanel ||
+  now.sideDrawer !== from.sideDrawer;
 export const selectedTabId = (selected: string, ids: readonly string[]) =>
   ids.includes(selected) ? selected : (ids[0] ?? "");
 const sideSelection = (state: State) =>
@@ -522,8 +559,7 @@ export function channelTabs(session: RelaySession, navigation?: Navigation) {
         return false;
       store.update(keyOf("messages", channelId), (state) => {
         // Solo chats have no main tab workspace.
-        const pane =
-          channel.channelType === "solo" ? "side" : threadPlacementPreference();
+        const pane = channel.channelType === "solo" ? "side" : threadTabPane();
         const opened = withThread(
           state,
           channelId,
@@ -532,18 +568,12 @@ export function channelTabs(session: RelaySession, navigation?: Navigation) {
           undefined,
           pane,
         );
-        // An empty side pane stays closed; its toggle offers the new tab.
-        const sideEmpty =
-          !state.sidePanel &&
-          !state.sideDrawer &&
-          !state.settings &&
-          !sideEntries(state).length &&
-          !state.tabs.some((tab) => tabPane(tab) === "side");
         return {
           ...opened,
           selected: sideSelection(state) || state.selected,
           mainSelected: state.mainSelected,
-          paneOpen: pane === "side" && sideEmpty ? false : state.paneOpen,
+          paneOpen:
+            pane === "side" && sideEmpty(state) ? false : state.paneOpen,
         };
       });
       return true;
@@ -640,7 +670,7 @@ export function useChannelTabState(
       messageId: string,
       rootId: string,
       intent?: ThreadIntent,
-      pane: TabPane = threadPlacementPreference(),
+      pane: TabPane = threadTabPane(),
       unreadSince?: number,
     ) =>
       update((state) =>
@@ -701,7 +731,10 @@ export function useChannelTabState(
     [update],
   );
   // Apply one history visit once. Thread visits select their thread; other
-  // visits restore the tabs they last had. Nothing is ever closed.
+  // visits restore the tabs they last had. Nothing is ever closed. A layer
+  // read over a thread tab the visit doesn't name selects that `host` last,
+  // in the pane it is in, reopening it if gone. The host is never recorded
+  // as the visit's thread, so closing its tab retires no visit.
   const enterVisit = useCallback(
     (
       visit: string,
@@ -710,10 +743,13 @@ export function useChannelTabState(
         messageId: string;
         rootId: string;
         pane?: TabPane | undefined;
+        /** Open its tab behind the selection the person has since chosen. */
+        behind?: boolean | undefined;
       },
       /** A new visit keeps the current selection instead of the conversation. */
       keep = false,
       detail?: { channelId: string; target: string },
+      host?: { channelId: string; messageId: string; rootId: string },
     ) =>
       update((state) => {
         if (state.visit === visit) return state;
@@ -751,23 +787,45 @@ export function useChannelTabState(
                 }
               : state.routedVisits,
         };
-        if (thread)
-          return withThread(
-            next,
-            thread.channelId,
-            thread.messageId,
-            thread.rootId,
-            "select",
-            thread.pane ?? threadPlacementPreference(),
-            false,
-            !!detail && thread.pane === "main",
-          );
         const saved = visits?.[visit];
-        return saved
-          ? { ...next, ...saved }
-          : keep
-            ? next
-            : { ...next, mainSelected: undefined };
+        const entered = thread
+          ? withThread(
+              next,
+              thread.channelId,
+              thread.messageId,
+              thread.rootId,
+              "select",
+              thread.pane ?? threadTabPane(),
+              false,
+              !!detail && thread.pane === "main",
+            )
+          : saved
+            ? { ...next, ...saved }
+            : keep || host
+              ? next
+              : { ...next, mainSelected: undefined };
+        if (routed?.behind)
+          return {
+            ...entered,
+            // The side tab shown now, which may be a fallback for a selection
+            // that is gone.
+            selected: sideSelection(state) || state.selected,
+            mainSelected: state.mainSelected,
+            paneOpen:
+              (thread?.pane ?? threadTabPane()) === "side" && sideEmpty(state)
+                ? false
+                : state.paneOpen,
+          };
+        return host
+          ? withThread(
+              entered,
+              host.channelId,
+              host.messageId,
+              host.rootId,
+              "select",
+              threadTabPane(),
+            )
+          : entered;
       }),
     [update],
   );
@@ -1002,6 +1060,18 @@ export function useChannelTabState(
     (paneOpen: boolean) => update((s) => ({ ...s, paneOpen })),
     [update],
   );
+  // Select an open thread's tab in the pane it is in, asking nothing of it.
+  const selectThread = useCallback(
+    (channelId: string, rootId: string) =>
+      update((s) => {
+        const tab = threadTab(s.tabs, channelId, rootId);
+        if (!tab) return s;
+        return tabPane(tab) === "main"
+          ? { ...s, mainSelected: tab.id }
+          : { ...s, selected: tab.id, paneOpen: true };
+      }),
+    [update],
+  );
   // Only visits whose address selected this thread are retired. A channel
   // visit that happened to keep its tab visible remains a real destination.
   const threadVisits = useCallback(
@@ -1062,15 +1132,21 @@ export function useChannelTabState(
     () => snapshot()[key]?.mainSelected,
     [key, snapshot],
   );
+  const getSelection = useCallback(
+    () => selectionOf(snapshot()[key] ?? empty),
+    [key, snapshot],
+  );
   // Workspace callbacks list this object as a dependency; a fresh object per
   // render would recreate them and re-render every memoized message row.
   return useMemo(
     () => ({
       ...state,
+      selection: selectionOf(state),
       // Synchronous actions need the selection before React rerenders.
       getEntries,
       getSelected,
       getMainSelected,
+      getSelection,
       threadVisits,
       detailVisits,
       setEntries,
@@ -1087,6 +1163,7 @@ export function useChannelTabState(
       setThread,
       setSettings,
       setPaneOpen,
+      selectThread,
       setSidePanel,
       setSideDrawer,
       renameTab,
@@ -1097,6 +1174,7 @@ export function useChannelTabState(
       getEntries,
       getSelected,
       getMainSelected,
+      getSelection,
       threadVisits,
       detailVisits,
       setEntries,
@@ -1113,6 +1191,7 @@ export function useChannelTabState(
       setThread,
       setSettings,
       setPaneOpen,
+      selectThread,
       setSidePanel,
       setSideDrawer,
       renameTab,

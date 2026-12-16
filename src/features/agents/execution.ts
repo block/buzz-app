@@ -4,6 +4,7 @@ import type { HostProcess, HostProcessOptions } from "../host/service";
 import type { JsonValue } from "../navigation/targets";
 import { AGENT_KEY, type AgentKey } from "./membership";
 import type { AgentStore } from "./store";
+import { freezeArray } from "../../shared/freeze-array.ts";
 
 export type AgentExecutionBinding = Readonly<{
   provider: string;
@@ -152,6 +153,14 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
   return {
     read,
     bindingChanges: () => bindingChanges,
+    /** The plugins whose execution providers have open sessions. */
+    inUse: () => [
+      ...new Set(
+        [...opened.values()].map(({ provider }) =>
+          provider.slice(0, provider.indexOf("/")),
+        ),
+      ),
+    ],
     inspect,
     register(ctx: Context, provider: AgentExecutionProvider) {
       if (
@@ -167,7 +176,7 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
           throw new Error(`Declare host.agentExecution access for ${harness}`);
       providers.register(ctx, {
         ...provider,
-        harnesses: Object.freeze([...provider.harnesses]),
+        harnesses: freezeArray([...provider.harnesses]),
       });
     },
     async bind(

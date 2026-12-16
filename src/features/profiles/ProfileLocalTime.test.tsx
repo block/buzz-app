@@ -88,7 +88,12 @@ it("keeps the time difference in the full profile row without duplicating its la
       inlineDetails
     />,
   );
-  expect(screen.getByText(/5:41 AM.* · .*ahead/)).toBeTruthy();
+  expect(screen.getByText(/5:41 AM/).textContent).toMatch(
+    /5:41 AM.* · .*ahead/,
+  );
+  expect(screen.getByText(/ahead/).classList.contains("text-secondary")).toBe(
+    true,
+  );
   expect(screen.queryByText(/local time|Pacific\/Kiritimati/)).toBeNull();
 });
 

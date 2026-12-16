@@ -9,7 +9,7 @@ import type {
   SessionUsage,
   UsageObservation,
 } from "../../features/agents/service";
-import { withRevision } from "../../features/agents/session-usage";
+import { limited, withRevision } from "../../features/agents/session-usage";
 import type { Pi } from "./pi";
 import type { PiEntry } from "./transcript";
 
@@ -19,7 +19,10 @@ type Place = Readonly<{
   conversation: number;
   /** Absent for a standalone turn's conversation. */
   channelId?: string;
+  community?: true;
   root?: string;
+  /** The gateway/launcher session id saved beside this conversation, when present. */
+  launcherSessionId?: string;
   /** When it was last active; absent for a standalone turn's conversation,
    * which is read whatever its age. */
   at?: number;
@@ -128,10 +131,23 @@ export function conversationUsage(
     });
   }
   const asked = title(entries);
+  const first = entries.find((entry) => entry.kind === "pi.user")?.model?.[0];
+  const context = promptSections(text(first?.content)).find(
+    (section) => section.tag === "context",
+  )?.body;
+  const community =
+    place.community || /^Session scope: community$/m.test(context ?? "");
+  const channel = context?.match(/^Channel: (.*)$/m)?.[1]?.trim();
+  const origin = community
+    ? (channel?.match(/\(#([^)]+)\)$/)?.[1] ?? channel)
+    : place.channelId;
   return {
     id: String(place.conversation),
-    ...(place.channelId ? { channelId: place.channelId } : {}),
-    ...(place.root ? { root: place.root } : {}),
+    ...(place.launcherSessionId
+      ? { launcherSessionId: place.launcherSessionId }
+      : {}),
+    ...(origin ? { channelId: origin } : {}),
+    ...(!community && place.root ? { root: place.root } : {}),
     ...(asked ? { title: asked } : {}),
     startedAt: Math.min(...times),
     lastAt,
@@ -161,6 +177,9 @@ async function entries(
   return found.reverse();
 }
 
+/** Conversations read at once. */
+const READS = 4;
+
 /** The agent's Buzz conversations, and conversations of its standalone turns,
  * used since `since`. A conversation's
  * requests follow the newest message it was shown. */
@@ -172,19 +191,24 @@ export async function readUsage(
   signal: AbortSignal,
 ): Promise<SessionUsage[]> {
   const found: SessionUsage[] = [];
-  for (const place of places) {
-    if (place.at !== undefined && place.at < since) continue;
-    // Totals first: an answer recorded between the reads is then in the
-    // entries, not counted as a request without one.
-    const { models } = await pi.request<{ models: Record<string, unknown> }>(
-      "recorded",
-      { agent, conversation: place.conversation },
-    );
-    signal.throwIfAborted();
-    const read = await entries(pi, agent, place.conversation, signal);
-    const session = conversationUsage(read, place, models);
-    if (session && session.lastAt >= since)
-      found.push(await withRevision(session));
-  }
+  const reading = limited(READS);
+  await Promise.all(
+    places.map((place) =>
+      reading(async () => {
+        if (place.at !== undefined && place.at < since) return;
+        signal.throwIfAborted();
+        // Totals first: an answer recorded between the reads is then in the
+        // entries, not counted as a request without one.
+        const { models } = await pi.request<{
+          models: Record<string, unknown>;
+        }>("recorded", { agent, conversation: place.conversation });
+        signal.throwIfAborted();
+        const read = await entries(pi, agent, place.conversation, signal);
+        const session = conversationUsage(read, place, models);
+        if (session && session.lastAt >= since)
+          found.push(await withRevision(session));
+      }),
+    ),
+  );
   return found.sort((a, b) => b.lastAt - a.lastAt);
 }

@@ -44,21 +44,40 @@ const NO_ADD_EMOJI = {
   subscribe: () => () => {},
 };
 
-// Slack-sized: inline-emoji glyphs in small-control cells, resolved from the
-// tokens so text-size preferences scale them. Fallbacks are their 1rem values.
-const EMOJI_SIZE = "--size-emoji-inline";
-const EMOJI_SLOT = "--size-control-sm";
-const MAX_PER_LINE = 9;
+// Picker-sized glyphs in control-sized cells, resolved from the tokens so
+// text-size preferences scale them. Fallbacks are their 1rem values.
+const EMOJI_SIZE = "--size-emoji-picker";
+const EMOJI_SLOT = "--size-control";
+const MAX_PER_LINE = 8;
 const PICKER_COLUMN_CHROME = 44;
 // Two balanced scrollbar lanes plus the gaps between fixed-size slots.
 const PICKER_CHROME = 72;
-function tokenPx(document: Document, token: string, fallback: number) {
+const tokenPxCache = new WeakMap<
+  Document,
+  { fontSize: number; values: Map<string, number> }
+>();
+function tokenPx(
+  document: Document,
+  token: string,
+  fallback: number,
+  fontSize?: number,
+) {
+  const rootSize = fontSize ?? rootFontSize(document);
+  let entry = tokenPxCache.get(document);
+  if (!entry || entry.fontSize !== rootSize) {
+    entry = { fontSize: rootSize, values: new Map() };
+    tokenPxCache.set(document, entry);
+  }
+  const cached = entry.values.get(token);
+  if (cached !== undefined) return cached;
   const probe = document.createElement("div");
   probe.style.cssText = `position:absolute;visibility:hidden;width:var(${token})`;
   document.body.appendChild(probe);
   const width = probe.getBoundingClientRect().width;
   probe.remove();
-  return width || fallback;
+  const resolved = width || fallback;
+  if (width > 0) entry.values.set(token, resolved);
+  return resolved;
 }
 const NO_ENTRIES: readonly CustomEmoji[] = [];
 
@@ -79,7 +98,8 @@ export function EmojiPicker({
   addEmoji?: Pick<AddEmoji, "snapshot" | "subscribe"> | undefined;
   scope: string;
   disabled: boolean;
-  insert(value: string): void;
+  /** Return false when the choice is rejected or must not count as a use. */
+  insert(value: string): unknown;
   reaction?: boolean;
   gifRequests?: GifRequests | undefined;
   externalTrigger?: {
@@ -108,9 +128,19 @@ export function EmojiPicker({
       perLine: 0,
       availableWidth: 0,
       scale: 1,
-      emojiSize: 22,
-      slot: 32,
+      emojiSize: 28,
+      slot: 40,
     });
+  // The category bar spans the popup, so its room is the popup's width, not
+  // the grid's: wider cells must not hide it in a pane where it still fits.
+  const popupWidth = Math.min(
+    availableWidth,
+    perLine * slot + PICKER_CHROME * scale + 2,
+  );
+  const spacious = spaciousGrid(
+    popupWidth - PICKER_COLUMN_CHROME * scale,
+    scale * 16,
+  );
   const [error, setError] = useState<string>();
   const [attempt, retry] = useState(0);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -168,9 +198,10 @@ export function EmojiPicker({
     if (!open || disabled || !(container instanceof HTMLElement)) return;
     const root = document.documentElement;
     const resize = () => {
-      const scale = rootFontSize(document) / 16;
-      const emojiSize = tokenPx(document, EMOJI_SIZE, 22 * scale);
-      const slot = tokenPx(document, EMOJI_SLOT, 32 * scale);
+      const rootSize = rootFontSize(document);
+      const scale = rootSize / 16;
+      const emojiSize = tokenPx(document, EMOJI_SIZE, 28 * scale, rootSize);
+      const slot = tokenPx(document, EMOJI_SLOT, 40 * scale, rootSize);
       setLayout({
         scale,
         emojiSize,
@@ -287,6 +318,7 @@ export function EmojiPicker({
           perLine,
           emojiSize,
           emojiButtonSize: slot,
+          navigation: spacious,
           search: search.current,
           searchSelection,
           searchChange: (value) => {
@@ -295,9 +327,10 @@ export function EmojiPicker({
           entries,
           media: session.media,
           select: (value) => {
-            onInsert.current(value);
+            const inserted = onInsert.current(value);
             accepted.current = true;
             setOpen(false);
+            return inserted;
           },
           close: () => setOpen(false),
           skinToneChange: (tone, menuOpen) =>
@@ -337,6 +370,7 @@ export function EmojiPicker({
     perLine,
     emojiSize,
     slot,
+    spacious,
     tab,
     host,
     colorMode,
@@ -346,7 +380,7 @@ export function EmojiPicker({
     openAddEmoji &&
     createPortal(
       <span slot={PREVIEW_ACTION_SLOT}>
-        {!spaciousGrid(perLine * slot, scale * 16) ? (
+        {!spacious ? (
           <IconButton
             size="sm"
             variant="ghost"
@@ -562,10 +596,7 @@ export function EmojiPicker({
         id={externalTrigger?.id}
         aria-label="Emoji picker"
         style={{
-          width: Math.min(
-            availableWidth,
-            perLine * slot + PICKER_CHROME * scale + 2,
-          ),
+          width: popupWidth,
           overflow: "hidden",
         }}
         finalFocus={

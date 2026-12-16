@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { DndContext } from "@dnd-kit/core";
 import {
   act,
   cleanup,
@@ -10,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { useState } from "react";
+import { createPortal } from "react-dom";
 import {
   WorkspaceCompositionContext,
   RegionWorkspace,
@@ -34,6 +36,7 @@ import {
 } from "./SoloWorkspaces";
 import { createSoloRegionFixture } from "../../features/channel-navigation/solo-navigation-testing";
 import { readView } from "../../shared/view-state";
+import type { WorkspaceSidebarComposition } from "./sidebar-environment";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
 afterEach(() => {
@@ -101,9 +104,8 @@ function fixture(projectName = "Work") {
       write,
       writeStar: async () => [],
       removeSection: remove,
+      writeSort: async () => ({}),
       writeOrder: order,
-      // Groups-only chats have no Messages sort coordinate.
-      groupsOnly: true,
     });
   const order = vi.fn(async (ids: readonly string[]) => {
     saved = {
@@ -132,15 +134,17 @@ function fixture(projectName = "Work") {
       { id: "other", title: "Existing chat" },
     ],
     compose?: ComposeWorkspaces,
+    workspaceComposition?: WorkspaceSidebarComposition,
   ) => (
     <SoloWorkspaces
       compose={compose}
+      workspaceComposition={workspaceComposition}
       onNew={onNew}
       session={
         {
           ...owner.session,
           channelDetails: details,
-          soloPreferences: preferences,
+          sidebarPreferences: preferences,
           unread,
           canvas: { available: false },
           channels: { list: () => channels, subscribeList: () => () => {} },
@@ -237,6 +241,45 @@ it("moves workspaces with the section menu, keeps collapse and filing, and retri
   first.dispose();
 });
 
+it("returns focus to the workspace title after a failed order save", async () => {
+  const h = fixture();
+  h.setSaved({
+    ...h.saved(),
+    sections: [
+      { id: "work", name: "Work", order: 0 },
+      { id: "home", name: "Home", order: 1 },
+    ],
+  });
+  const store = h.store();
+  const user = userEvent.setup();
+  await store.queries.ensure();
+  h.order.mockRejectedValueOnce(new Error("Order was refused"));
+  render(
+    h.view(store.queries, undefined, undefined, undefined, (parts) => (
+      <WorkspaceCompositionContext value={parts}>
+        <RegionWorkspace id="work" />
+        <RegionWorkspace
+          id="home"
+          headerLeading={{
+            icon: "H",
+            label: "Open Home summary",
+            onActivate() {},
+          }}
+        />
+      </WorkspaceCompositionContext>
+    )),
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Actions for Home" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Move up" }));
+    const error = await screen.findByRole("alert");
+    await user.click(within(error).getByRole("button", { name: "Dismiss" }));
+    expect(screen.getByRole("button", { name: /^Home$/ })).toHaveFocus();
+  } finally {
+    store.dispose();
+  }
+});
+
 it("creates and moves through the relay service, then restores in a fresh store", async () => {
   const h = fixture();
   const first = h.store();
@@ -256,12 +299,9 @@ it("creates and moves through the relay service, then restores in a fresh store"
   (await screen.findByRole("menuitem", { name: "Move to" })).focus();
   await user.keyboard("{ArrowRight}");
   await user.click(
-    await screen.findByRole("menuitem", { name: "New workspace" }),
+    await screen.findByRole("menuitem", { name: "Create new…" }),
   );
-  await user.type(
-    screen.getByRole("textbox", { name: "Workspace name" }),
-    "Projects",
-  );
+  await user.type(screen.getByRole("textbox", { name: "Name" }), "Projects");
   await user.click(screen.getByRole("button", { name: "Create and move" }));
   await waitFor(() =>
     expect(h.write).toHaveBeenCalledWith(
@@ -304,7 +344,7 @@ it("rolls back a rejected move and keeps retry available", async () => {
   );
   (await screen.findByRole("menuitem", { name: "Move to" })).focus();
   await user.keyboard("{ArrowRight}");
-  await user.click(await screen.findByRole("menuitem", { name: "Work" }));
+  await user.click(await screen.findByRole("menuitemradio", { name: "Work" }));
   expect(await screen.findByText("Relay unavailable")).toBeVisible();
   expect(
     projectOf(screen.getByRole("button", { name: "Chats" })),
@@ -393,25 +433,27 @@ it("reports a clipboard failure without claiming success", async () => {
   expect(await screen.findByText("Couldn’t copy the link.")).toBeVisible();
 });
 
-it("only offers Chats as a destination from a project", async () => {
+it("moves a chat into a workspace and removes it, with no home row", async () => {
   const h = fixture();
   const user = userEvent.setup();
   const store = h.store();
   render(h.view(store.queries));
-  const openProjectMenu = async () => {
+  const openMoveTo = async () => {
     await user.click(
       await screen.findByRole("button", { name: "Actions for Planning" }),
     );
     (await screen.findByRole("menuitem", { name: "Move to" })).focus();
     await user.keyboard("{ArrowRight}");
-    await screen.findByRole("menuitem", { name: "New workspace" });
+    await screen.findByRole("menuitem", { name: "Create new…" });
   };
-  await openProjectMenu();
-  expect(screen.queryByRole("menuitem", { name: "Chats" })).toBeNull();
-  await user.click(screen.getByRole("menuitem", { name: "Work" }));
+  await openMoveTo();
+  expect(screen.queryByRole("menuitemradio", { name: "Chats" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: /^Remove from/ })).toBeNull();
+  await user.click(screen.getByRole("menuitemradio", { name: "Work" }));
   await waitFor(() => expect(h.saved().assignments.chat).toBe("work"));
-  await openProjectMenu();
-  await user.click(screen.getByRole("menuitem", { name: "Chats" }));
+  await openMoveTo();
+  expect(screen.getByRole("menuitemradio", { name: "Work" })).toBeChecked();
+  await user.click(screen.getByRole("menuitem", { name: "Remove from Work" }));
   await waitFor(() => expect(h.saved().assignments.chat).toBeUndefined());
   store.dispose();
 });
@@ -475,11 +517,17 @@ it("shares a workspace frame while keeping selection, disclosure and chat creati
           <RegionWorkspace
             id="work"
             selected={selected}
+            {...(selected ? { reveal: "chat" } : {})}
             onSelect={() => {
               onSelect();
               select(true);
             }}
-            onNewTask={onTask}
+            headerCreateAction={{ label: "New doc", onActivate: onTask }}
+            contentLabel="docs"
+            headerAccessory={createPortal(
+              <button type="button">Accessory popup action</button>,
+              document.body,
+            )}
           >
             <button type="button">Workspace task</button>
           </RegionWorkspace>
@@ -494,7 +542,7 @@ it("shares a workspace frame while keeping selection, disclosure and chat creati
     const title = await screen.findByRole("button", { name: "Work" });
     expect(screen.getAllByRole("button", { name: "Work" })).toHaveLength(1);
     await user.click(
-      screen.getByRole("button", { name: "Hide tasks and chats in Work" }),
+      screen.getByRole("button", { name: "Hide docs and chats in Work" }),
     );
     expect(screen.queryByRole("button", { name: "Workspace task" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Planning" })).toBeNull();
@@ -503,12 +551,12 @@ it("shares a workspace frame while keeping selection, disclosure and chat creati
     expect(onSelect).toHaveBeenCalledOnce();
     expect(title).toHaveAttribute("aria-current", "page");
     expect(
-      screen.getByRole("button", { name: "Show tasks and chats in Work" }),
+      screen.getByRole("button", { name: "Show docs and chats in Work" }),
     ).toHaveAttribute("aria-expanded", "false");
     const card = title.closest("[data-navigation-card]");
     expect(card).toHaveAttribute("data-tone", "tonal");
     await user.click(
-      screen.getByRole("button", { name: "Show tasks and chats in Work" }),
+      screen.getByRole("button", { name: "Show docs and chats in Work" }),
     );
     expect(card).toContainElement(
       screen.getByRole("button", { name: "Workspace task" }),
@@ -516,11 +564,22 @@ it("shares a workspace frame while keeping selection, disclosure and chat creati
     expect(card).toContainElement(
       screen.getByRole("button", { name: "Planning" }),
     );
-    await user.click(screen.getByRole("button", { name: "New task in Work" }));
+    await user.click(screen.getByRole("button", { name: "New doc in Work" }));
     expect(onTask).toHaveBeenCalledOnce();
+    const popupAction = screen.getByRole("button", {
+      name: "Accessory popup action",
+    });
+    popupAction.focus();
+    expect(popupAction).toHaveFocus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    expect(screen.queryByRole("menu", { name: "Actions for Work" })).toBeNull();
+    fireEvent.contextMenu(popupAction);
+    expect(screen.queryByRole("menu", { name: "Actions for Work" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Actions for Work" }));
-    expect(screen.queryByRole("menuitem", { name: "New task" })).toBeNull();
-    await user.keyboard("{Escape}");
+    await user.click(
+      await screen.findByRole("menuitem", { name: /^New doc$/ }),
+    );
+    expect(onTask).toHaveBeenCalledTimes(2);
     expect(onSelect).toHaveBeenCalledOnce();
     expect(
       screen.queryByRole("button", { name: "New chat in Work" }),
@@ -530,6 +589,65 @@ it("shares a workspace frame while keeping selection, disclosure and chat creati
     expect(create[0]).toHaveAccessibleName("New chat in Chats");
     await user.click(screen.getByRole("button", { name: "New chat in Chats" }));
     expect(h.onNew).toHaveBeenCalledExactlyOnceWith(undefined);
+  } finally {
+    store.dispose();
+  }
+});
+
+it("uses task creation in a composed workspace within the unified sidebar", async () => {
+  const h = fixture();
+  const store = h.store();
+  const onTask = vi.fn();
+  await store.queries.ensure();
+  const user = userEvent.setup();
+  render(
+    <DndContext>
+      {h.view(
+        store.queries,
+        "workspace-composition",
+        undefined,
+        undefined,
+        (parts) => (
+          <WorkspaceCompositionContext value={parts}>
+            <RegionWorkspace
+              id="work"
+              headerCreateAction={{ label: "New doc", onActivate: onTask }}
+            />
+          </WorkspaceCompositionContext>
+        ),
+        {
+          sections: new Set(["group:work"]),
+          pendingChatClick: { current: undefined },
+          collapsed: [],
+          toggle: () => {},
+          registerFrame: () => () => {},
+          newAction: (_, name) => (
+            <>
+              <button type="button" aria-label={`New chat in ${name}`} />
+              <button type="button" aria-label={`New options in ${name}`} />
+            </>
+          ),
+        },
+      )}
+    </DndContext>,
+  );
+  try {
+    const create = await screen.findByRole("button", {
+      name: "New doc in Work",
+    });
+    expect(
+      screen.queryByRole("button", { name: "New chat in Work" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "New options in Work" }),
+    ).toBeNull();
+    create.focus();
+    await user.keyboard("{Enter}");
+    expect(onTask).toHaveBeenCalledOnce();
+    await user.click(screen.getByRole("button", { name: "Actions for Work" }));
+    expect(
+      await screen.findByRole("menuitem", { name: "Workspace settings" }),
+    ).toBeEnabled();
   } finally {
     store.dispose();
   }
@@ -629,6 +747,11 @@ it("marks a chat read from its row menu and reports a failed save", async () => 
   });
   const unreadChat = snapshot("chat", 3);
   const readChat = snapshot("other", 0);
+  const emptyInbox = {
+    status: "ready" as const,
+    items: [],
+    freshness: "observed" as const,
+  };
   const unread = {
     sync: () => ({ capability: "frontier-sync" }),
     snapshot: (target: { channelId: string }) =>
@@ -636,6 +759,8 @@ it("marks a chat read from its row menu and reports a failed save", async () => 
     subscribe: () => () => {},
     markChannelRead,
     markUnreadLocal: vi.fn(),
+    inbox: () => emptyInbox,
+    subscribeInbox: () => () => {},
   };
   render(h.view(store.queries, "viewer:community", unread));
   try {
@@ -978,49 +1103,65 @@ it("keeps a chat listed after it loses its pin until the workspace folds", async
   ).toHaveFocus();
 });
 
-it("lists and focuses a chat moved into a full workspace", async () => {
-  const h = fixture();
-  const owner = h.store();
-  const user = userEvent.setup();
-  const chats = [
-    ...Array.from({ length: SOLO_CHAT_CAP }, (_, index) => ({
-      id: `c${index}`,
-      title: `Chat ${index}`,
-    })),
-    { id: "chat", title: "Planning" },
-  ];
-  await owner.queries.ensure();
-  for (const chat of chats.slice(0, SOLO_CHAT_CAP))
-    await owner.queries.assign(chat.id, "work");
-  const view = render(h.view(owner.queries, undefined, undefined, chats));
-  // A leaving presence copy can precede the active destination in DOM order.
-  const leaving = document.createElement("div");
-  leaving.setAttribute("inert", "");
-  leaving.setAttribute("aria-hidden", "true");
-  const old = view.container.querySelector('[data-solo-menu-id="chat"]');
-  if (!old) throw new Error("Missing source chat row");
-  leaving.append(old.cloneNode(true));
-  view.container.prepend(leaving);
-  await waitFor(() =>
-    expect(
+it.each([false, true])(
+  "focuses a move into a full workspace (collapsed=%s)",
+  async (collapsed) => {
+    const h = fixture();
+    const owner = h.store();
+    const user = userEvent.setup();
+    const chats = [
+      ...Array.from({ length: SOLO_CHAT_CAP }, (_, index) => ({
+        id: `c${index}`,
+        title: `Chat ${index}`,
+      })),
+      { id: "chat", title: "Planning" },
+    ];
+    await owner.queries.ensure();
+    for (const chat of chats.slice(0, SOLO_CHAT_CAP))
+      await owner.queries.assign(chat.id, "work");
+    const view = render(h.view(owner.queries, undefined, undefined, chats));
+    const heading = screen.getByRole("button", { name: "Work" });
+    if (collapsed) await user.click(heading);
+    // A leaving presence copy can precede the active destination in DOM order.
+    const leaving = document.createElement("div");
+    leaving.setAttribute("inert", "");
+    leaving.setAttribute("aria-hidden", "true");
+    const old = view.container.querySelector('[data-solo-menu-id="chat"]');
+    if (!old) throw new Error("Missing source chat row");
+    leaving.append(old.cloneNode(true));
+    view.container.prepend(leaving);
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Actions for Planning" }),
+      ).toBeEnabled(),
+    );
+    await user.click(
       screen.getByRole("button", { name: "Actions for Planning" }),
-    ).toBeEnabled(),
-  );
-  await user.click(
-    screen.getByRole("button", { name: "Actions for Planning" }),
-  );
-  (await screen.findByRole("menuitem", { name: "Move to" })).focus();
-  await user.keyboard("{ArrowRight}");
-  await user.click(await screen.findByRole("menuitem", { name: "Work" }));
-  await waitFor(() => expect(h.saved().assignments.chat).toBe("work"));
-  const work = projectOf(screen.getByRole("button", { name: "Work" }));
-  await waitFor(() =>
-    expect(
-      within(work).getByRole("button", { name: "Planning" }),
-    ).toHaveFocus(),
-  );
-  owner.dispose();
-});
+    );
+    (await screen.findByRole("menuitem", { name: "Move to" })).focus();
+    await user.keyboard("{ArrowRight}");
+    await user.click(
+      await screen.findByRole("menuitemradio", { name: "Work" }),
+    );
+    await waitFor(() => expect(h.saved().assignments.chat).toBe("work"));
+    if (collapsed) {
+      expect(heading).toHaveAttribute("aria-expanded", "false");
+      expect(heading).toHaveFocus();
+      await user.click(heading);
+    }
+    const work = projectOf(heading);
+    await waitFor(() =>
+      expect(
+        within(work).getByRole("button", { name: "Planning" }),
+      ).toBeVisible(),
+    );
+    if (!collapsed)
+      expect(
+        within(work).getByRole("button", { name: "Planning" }),
+      ).toHaveFocus();
+    owner.dispose();
+  },
+);
 
 it("keeps a pinned chat past the expanded limit held after a partial fold", async () => {
   const h = fixture();
@@ -1089,12 +1230,12 @@ it("rejects a late personal move through the same owner used by menu selections 
       muted: [],
     }),
     available: true,
-    groupsOnly: true,
+    writeStar: async () => [],
     write,
   });
   try {
     await preferences.queries.ensure();
-    Object.assign(h.session, { soloPreferences: preferences.queries });
+    Object.assign(h.session, { sidebarPreferences: preferences.queries });
     const channel = h.session.channels
       .list()
       .channels.find((item) => item.id === "owned");
@@ -1112,7 +1253,7 @@ it("rejects a late personal move through the same owner used by menu selections 
     await user.click(screen.getByRole("button", { name: "Actions for Owned" }));
     (await screen.findByRole("menuitem", { name: "Move to" })).focus();
     await user.keyboard("{ArrowRight}");
-    const target = await screen.findByRole("menuitem", { name: "Work" });
+    const target = await screen.findByRole("menuitemradio", { name: "Work" });
     await act(async () => {
       h.roster([channel]);
       fireEvent.click(target);

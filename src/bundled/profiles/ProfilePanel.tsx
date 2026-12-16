@@ -1,13 +1,9 @@
 import { ProfileHeaderTime } from "../../features/profiles/ProfileHeaderTime";
 import { createPortal } from "react-dom";
 import { ProfileInfoBento } from "./ProfileInfoBento";
-import {
-  ProfileLocationPreview,
-  ProfileTimeRows,
-} from "./ProfileLocationPreview";
+import { ProfileLocationPreview } from "./ProfileLocationPreview";
 import type { ManagedProfile } from "../../features/profiles/managed-profile";
 import { ProviderProfileRow } from "./ProviderProfileRow";
-import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { historyPresentation } from "../../features/agents/history-presentation";
 import {
@@ -40,6 +36,7 @@ import { ProfileChannels } from "./ProfileChannels";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
 import { usePresenceStatus } from "../../features/presence/react";
 import {
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -49,12 +46,8 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import {
-  CheckIcon,
-  CopyIcon,
-  RobotIcon,
-  XIcon,
-} from "../../shared/design-system/icons/index";
+import { openFromPanel, PanelPane } from "../../features/panels/opening-pane";
+import { RobotIcon, XIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AgentAvatar } from "../../features/agents/AgentAvatar";
 import { TranscriptFocus } from "../../features/agents/ActivityTranscript";
@@ -66,17 +59,16 @@ import {
   claimProfileTranscript,
   claimTranscriptFocus,
   profileActivityViewKey,
+  profileTranscriptInvocation,
   profileTranscriptRequest,
   readerInputs,
   subscribeProfileTranscripts,
   profileAgentHint,
   profilePanelKey,
   profileTarget,
+  type TranscriptInvocation,
 } from "../../features/profiles/target";
-import {
-  abbreviatedPublicKey,
-  formatPublicKey,
-} from "../../shared/identity/public-key";
+import { formatPublicKey } from "../../shared/identity/public-key";
 import { selectProfiles } from "../../features/relay/profile-selection";
 import {
   useProfileGeneration,
@@ -85,6 +77,7 @@ import {
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import { ProfileAgentIdentity } from "./ProfileAgentIdentity";
+import { ProfileArchiveNotice } from "./ProfileArchiveNotice";
 import styles from "./Profiles.module.css";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import hero from "../../features/profiles/ProfileHero.module.css";
@@ -105,7 +98,6 @@ import { conversationOpener } from "../agents/routes";
 import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { NavigationScope } from "../../features/navigation/targets";
 import { avatarMedia, avatarSource } from "../../shared/avatar-source";
-import { writeClipboardText } from "../../shared/clipboard";
 
 const noSubscribe = () => () => {};
 const emptyAgentTypes = Object.freeze([]);
@@ -125,8 +117,14 @@ function panelCommunity(scope: string | undefined, viewer: string | undefined) {
 
 /** The conversation the profile was opened from. Agents keep a Solo chat or
  * a DM as one conversation, so a message's thread there is not its own. */
-function openedFrom(session: RelaySession, context: PanelProps["context"]) {
+function openedFrom(
+  session: RelaySession,
+  context: PanelProps["context"],
+  invocation?: TranscriptInvocation,
+): AgentViewProps["conversation"] {
   if (!context) return undefined;
+  if (invocation?.channelId === context.channelId)
+    return { ...invocation, invocation: true };
   const kind = session.channels
     .list()
     .channels.find((item) => item.id === context.channelId)?.channelType;
@@ -191,7 +189,15 @@ export function ProfilePanel({
   const asked = useSyncExternalStore(subscribeProfileTranscripts, () =>
     activityKey ? profileTranscriptRequest(target) : undefined,
   );
-  const [held, setHeld] = useState<number>();
+  const contextPlace = context
+    ? JSON.stringify([context.channelId, context.rootId])
+    : undefined;
+  const [held, setHeld] = useState<{
+    opening: number;
+    activityKey: string | undefined;
+    contextPlace: string | undefined;
+    invocation: TranscriptInvocation | undefined;
+  }>();
   const [offered, setOffered] = useState(0);
   // The latest opening's message, until its transcript has shown it.
   const [focus, setFocus] = useState<{
@@ -201,9 +207,10 @@ export function ProfilePanel({
   }>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: each new opening is claimed.
   useEffect(() => {
+    const invocation = profileTranscriptInvocation(target);
     const claimed = claimProfileTranscript(target);
     if (claimed === undefined) return;
-    setHeld(claimed);
+    setHeld({ opening: claimed, activityKey, contextPlace, invocation });
     const events = claimTranscriptFocus(claimed);
     // Claimed as it opens: presses and keys from here on are the reader's own.
     setFocus(events && { opening: claimed, events, inputs: readerInputs() });
@@ -220,7 +227,7 @@ export function ProfilePanel({
       },
     [focus],
   );
-  const pending = asked ?? held;
+  const pending = asked ?? held?.opening;
   const request =
     pending !== undefined && pending > offered ? pending : undefined;
   const initialTranscript = useMemo(
@@ -235,13 +242,23 @@ export function ProfilePanel({
   );
   const pubkey = profilePanelKey(target) ?? activityKey;
   const owned = useAgent(agents, pubkey ?? "");
+  const pane = useContext(PanelPane);
   if (!pubkey) return <p>Unsupported profile.</p>;
   if (connection.status !== "ready")
     return <p>Connect to a community to view this profile.</p>;
-  // An agent's activity opens a turn's conversation in this community.
+  const invocation =
+    asked !== undefined
+      ? profileTranscriptInvocation(target)
+      : held?.activityKey === activityKey && held?.contextPlace === contextPlace
+        ? held?.invocation
+        : undefined;
+  const conversation = openedFrom(connection.session, context, invocation);
+  // An agent's activity opens a turn's conversation in this community, as a
+  // link in this panel does: beside it when it sits in a pane.
   const openConversation = conversationOpener(
     navigation,
     panelCommunity(connection.scope, connection.viewer),
+    (navigator, opening) => openFromPanel(navigator, opening, pane),
   );
   const owner =
     agents &&
@@ -266,6 +283,7 @@ export function ProfilePanel({
           scope={panelCommunity(connection.scope, connection.viewer)}
           navigation={navigation}
           context={context}
+          conversation={conversation}
           openConversation={openConversation}
           close={close}
         />
@@ -282,6 +300,7 @@ export function ProfilePanel({
           pubkey={pubkey}
           agentHint={profileAgentHint(target) || !!activityKey}
           context={context}
+          conversation={conversation}
           navigation={navigation}
           agents={agents}
           communities={communities}
@@ -307,6 +326,7 @@ function OwnedAgentProfile({
   scope,
   navigation,
   context,
+  conversation,
   openConversation,
   close,
 }: {
@@ -322,6 +342,7 @@ function OwnedAgentProfile({
   scope: NavigationScope | undefined;
   navigation: Navigation | undefined;
   context: PanelProps["context"];
+  conversation: AgentViewProps["conversation"];
   openConversation: AgentViewProps["openConversation"];
   close(): void;
 }) {
@@ -331,7 +352,15 @@ function OwnedAgentProfile({
   // Unsaved edits are asked about before a link replaces this profile.
   const [unsaved, reportUnsaved] = useAgentSaveReports();
   const [leaving, setLeaving] = useState<string>();
+  const pane = useContext(PanelPane);
+  // Follow the entry: the panel renders for its own changes, not its host's.
+  useSyncExternalStore(navigation?.subscribe ?? noSubscribe, () =>
+    JSON.stringify(navigation?.snapshot().entry),
+  );
   if (leaving && !unsaved.dirty) setLeaving(undefined);
+  // A host that opens the link as a new tab keeps this one, so discarded
+  // edits are reset here rather than by leaving.
+  const [discards, setDiscards] = useState(0);
   if (!owned) return null;
   const address = navigation?.snapshot().entry.target;
   const conversationTarget = (link: string) => {
@@ -341,7 +370,7 @@ function OwnedAgentProfile({
   const go = (link: string) => {
     const target = conversationTarget(link);
     if (target && navigation) {
-      void navigation.open(target);
+      openFromPanel(navigation, target, pane);
       return true;
     }
     return (context?.push ?? context?.open)?.(link);
@@ -356,6 +385,7 @@ function OwnedAgentProfile({
   return (
     <AgentSaveState value={reportUnsaved}>
       <AgentDetails
+        key={discards}
         historyPresentation={
           navigation &&
           address?.kind === "conversation" &&
@@ -389,7 +419,16 @@ function OwnedAgentProfile({
         openConversation={openConversation}
         openLink={context && openLink}
         canOpenLink={context && ((link) => context.canOpen(link))}
-        conversation={openedFrom(session, context)}
+        conversation={conversation}
+        notice={(hidden) => (
+          <ProfileArchiveNotice
+            session={session}
+            pubkey={pubkey}
+            canOpen={context && ((link) => context.canOpen(link))}
+            open={openLink}
+            hidden={hidden}
+          />
+        )}
         messageAction={(variant) => (
           <AgentMessageButton
             variant={variant}
@@ -411,6 +450,7 @@ function OwnedAgentProfile({
           onKeep={() => setLeaving(undefined)}
           onDiscard={() => {
             setLeaving(undefined);
+            setDiscards((count) => count + 1);
             go(leaving);
           }}
         />
@@ -427,6 +467,7 @@ function ProfileDetails({
   session,
   pubkey,
   context,
+  conversation,
   navigation,
   agents,
   communities,
@@ -447,6 +488,7 @@ function ProfileDetails({
   session: RelaySession;
   pubkey: string;
   context: PanelProps["context"];
+  conversation: AgentViewProps["conversation"];
   navigation: Navigation | undefined;
   scope: string | undefined;
   viewer: string | undefined;
@@ -470,16 +512,12 @@ function ProfileDetails({
   // Retry stays mounted and focusable while its own read is pending.
   const [retrying, setRetrying] = useState(false);
   const retryButton = useRef<HTMLButtonElement>(null);
-  const notify = useToastNotification();
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
+  const [retryFocused, setRetryFocused] = useState(false);
   const [tab, setTab] = useState<
     "info" | "activity" | "channels" | `agent:${string}`
   >(initialTab);
+  const versionHistoryPanel = useRef<HTMLDivElement>(null);
+  const [focusVersionHistory, setFocusVersionHistory] = useState(false);
   // A new transcript request shows Activity, as choosing its tab would.
   const opening = initialTranscript?.opening;
   const [asked, setAsked] = useState(opening);
@@ -513,9 +551,16 @@ function ProfileDetails({
             open: (url) => !!context?.open(url),
           },
           communities,
-          conversation: openedFrom(session, context),
+          conversation,
           initialTranscript,
           close,
+          openVersionHistory:
+            tab === "agent:settings"
+              ? undefined
+              : () => {
+                  setTab("agent:settings");
+                  setFocusVersionHistory(true);
+                },
           ...(openConversation && { openConversation }),
           ...(settings.settingsHost
             ? { settingsHost: settings.settingsHost }
@@ -546,9 +591,6 @@ function ProfileDetails({
     void session.profiles.ensure([pubkey]).then(
       () => {
         if (!active) return;
-        // Retry unmounts on success; hand its focus to the stable region.
-        if (document.activeElement === retryButton.current)
-          region.current?.focus();
         setStatus("ready");
         setRetrying(false);
       },
@@ -573,8 +615,46 @@ function ProfileDetails({
     attempt,
   );
   const verifiedOwner = ownership.owner;
+  // A read that finds no profile is an answer, not a failure: it shows no
+  // notice and no retry. A failed read is reported unless kind-0 metadata is
+  // already shown; a verified overlay can exist while its kind-0 read failed.
+  const reportsFailure = !profile || !!profile.verified;
+  const readFailed = status === "error" && reportsFailure;
+  const readPending = status === "loading" && reportsFailure;
+  // The owner check reads the agent's signed profile on its own, so it can
+  // fail beside a profile that loaded or was never set. Its alert and Retry
+  // wait for a profile read whose failure would be reported, so only one of
+  // the two alerts is ever announced, and never beside "Loading profile…".
+  // A pending retry states no reason.
+  const ownerUnconfirmed =
+    ownership.failed && !readPending && !readFailed && !retrying;
+  // The owner check rereads on its own, as after a reconnect, and an explicit
+  // retry rereads it too. A focused Retry stays mounted and busy until that
+  // read settles, so the reread cannot take its focus away.
+  const ownerRechecking =
+    retryFocused && !readFailed && ownership.status === "loading";
+  const offerRetry =
+    readFailed || retrying || ownerUnconfirmed || ownerRechecking;
+  // Retry unmounts once nothing is left to retry; hand its focus to the
+  // stable region rather than the document body.
+  useLayoutEffect(() => {
+    if (offerRetry || !retryFocused) return;
+    setRetryFocused(false);
+    const active = document.activeElement;
+    if (!active || active === document.body) region.current?.focus();
+  }, [offerRetry, retryFocused]);
   const selectedTab =
     requestedTab.startsWith("agent:") && !section ? "info" : requestedTab;
+  useEffect(() => {
+    if (!focusVersionHistory) return;
+    if (selectedTab === "agent:settings")
+      versionHistoryPanel.current
+        ?.querySelector<HTMLButtonElement>(
+          'button[aria-label="Previous versions"]',
+        )
+        ?.focus();
+    setFocusVersionHistory(false);
+  }, [focusVersionHistory, selectedTab]);
   const community = panelCommunity(scope, viewer);
   const communityOrigin = community?.communityOrigin;
   const npub = profileTarget(pubkey)?.slice(6) ?? pubkey;
@@ -786,6 +866,8 @@ function ProfileDetails({
       aria-label="Profile details"
       tabIndex={-1}
       className={styles.root}
+      data-profile-npub={npub}
+      data-full-bleed=""
       onKeyDownCapture={(event) => {
         if (photoOpen && event.key === "Escape") {
           event.preventDefault();
@@ -800,8 +882,11 @@ function ProfileDetails({
         data-photo-instant={keyboardPhoto || undefined}
         inert={photoOpen}
       >
-        <div data-profile-hero="" className={`${hero.hero} ${hero.panelHero}`}>
-          <ProfileBackdrop src={picture} />
+        <div
+          data-profile-hero=""
+          className={`${hero.hero} ${hero.panelHero} ${styles.hero}`}
+        >
+          <ProfileBackdrop src={picture} panelArtwork />
           <ProfileStatusBubble session={session} pubkey={pubkey} />
           <motion.button
             layoutId={photoId}
@@ -840,6 +925,12 @@ function ProfileDetails({
               {displayAgent && <RobotIcon className={styles.agentIcon} />}
               {headingName}
             </h2>
+            <ProfileArchiveNotice
+              session={session}
+              pubkey={pubkey}
+              canOpen={context && ((link) => context.canOpen(link))}
+              open={context && (context.push ?? context.open)}
+            />
             <ProfileHeaderTime
               session={session}
               pubkey={pubkey}
@@ -897,22 +988,31 @@ function ProfileDetails({
           label="Profile sections"
           variant="panel"
           renderPanel={(selected) => (
-            <div className={styles.tabContent}>
+            <div
+              ref={
+                selected === "agent:settings" ? versionHistoryPanel : undefined
+              }
+              className={styles.tabContent}
+            >
               {selected.startsWith("agent:") ? (
                 sections.find((item) => item.value === selected)?.render()
               ) : selected === "info" ? (
                 (displayAgent ? plainInfo : renderPersonInfo)(
                   <>
-                    {!displayAgent && managed ? (
+                    {!displayAgent && (
                       <ProfileInfoBento
                         picture={picture ?? undefined}
                         managed={managed}
-                        npub={npub}
                         username={
                           profile?.verified?.username ?? profile?.username
                         }
                         about={profile?.about}
-                        timeZone={profile?.tz}
+                        timeZone={
+                          providerLocation && !managed ? undefined : profile?.tz
+                        }
+                        personalFields={
+                          !managed ? providerFields("personal") : null
+                        }
                         session={session}
                         open={
                           context
@@ -920,51 +1020,9 @@ function ProfileDetails({
                             : undefined
                         }
                       />
-                    ) : (
+                    )}
+                    {(displayAgent || !managed) && (
                       <>
-                        {!displayAgent && (
-                          <section
-                            className="grid gap-3"
-                            aria-label={
-                              profile?.tz && !providerLocation
-                                ? "About"
-                                : "Personal info"
-                            }
-                          >
-                            <h3 className="m-0 text-label">
-                              {profile?.tz && !providerLocation
-                                ? "About"
-                                : "Personal info"}
-                            </h3>
-                            <SettingsGroup>
-                              {(profile?.verified?.username ||
-                                profile?.username) && (
-                                <PreferenceRow
-                                  title="Username"
-                                  subtitle={
-                                    <span className="text-body-sm text-secondary">
-                                      {`@${profile?.verified?.username ?? profile?.username}`}
-                                    </span>
-                                  }
-                                />
-                              )}
-                              {providerFields("personal")}
-                              {!providerLocation && (
-                                <ProfileTimeRows timeZone={profile?.tz} />
-                              )}
-                              {profile?.about && (
-                                <PreferenceRow
-                                  title="About"
-                                  subtitle={
-                                    <span className="text-body-sm text-secondary">
-                                      {profile.about}
-                                    </span>
-                                  }
-                                />
-                              )}
-                            </SettingsGroup>
-                          </section>
-                        )}
                         {providerTeam && (
                           <section className="grid gap-3" aria-label="Team">
                             <h3 className="m-0 text-label">Team</h3>
@@ -1003,52 +1061,6 @@ function ProfileDetails({
                         />
                       </div>
                     )}
-                    {(displayAgent || !managed) && (
-                      <div hidden>
-                        <SettingsGroup>
-                          <PreferenceRow
-                            title="Public key"
-                            subtitle={
-                              <code
-                                className={`${styles.keyValue} text-body-sm text-secondary`}
-                                title={npub}
-                              >
-                                {abbreviatedPublicKey(pubkey, 5) ?? npub}
-                              </code>
-                            }
-                            trailing={
-                              <Button
-                                size="compact"
-                                variant="subtle"
-                                aria-label="Copy npub"
-                                onClick={() => {
-                                  setCopied(false);
-                                  void Promise.resolve()
-                                    .then(() => writeClipboardText(npub))
-                                    .then(
-                                      () => setCopied(true),
-                                      () =>
-                                        notify(
-                                          "Could not copy the public key. Try again.",
-                                          "error",
-                                        ),
-                                    );
-                                }}
-                              >
-                                {copied ? (
-                                  <CheckIcon size={16} aria-hidden="true" />
-                                ) : (
-                                  <CopyIcon size={16} aria-hidden="true" />
-                                )}
-                                <span aria-live="polite">
-                                  {copied ? "Copied" : "Copy"}
-                                </span>
-                              </Button>
-                            }
-                          />
-                        </SettingsGroup>
-                      </div>
-                    )}
                     {knownAgent && verifiedOwner && (
                       <ProfileAgentIdentity
                         session={session}
@@ -1058,26 +1070,25 @@ function ProfileDetails({
                       />
                     )}
                     <ProfilePublicMetadata nip05={profile?.nip05} />
-                    {/* A verified overlay can exist while its kind-0 read failed. */}
-                    {(!profile ||
-                      (profile.verified && (status === "error" || retrying))) &&
-                      (status === "loading" ? (
-                        <p role="status">Loading profile…</p>
-                      ) : (
-                        <p role={status === "error" ? "alert" : undefined}>
-                          {status === "error"
-                            ? "Could not load this profile."
-                            : "No profile metadata is available in this community."}
-                        </p>
-                      ))}
-                    {((!profile && status !== "loading") ||
-                      (profile?.verified && status === "error") ||
-                      retrying ||
-                      ownership.failed) && (
+                    {status === "loading"
+                      ? (!profile || (profile.verified && retrying)) && (
+                          <p role="status">Loading profile…</p>
+                        )
+                      : readFailed && (
+                          <p role="alert">Could not load this profile.</p>
+                        )}
+                    {ownerUnconfirmed && (
+                      <p role="alert">
+                        Could not confirm who manages this agent.
+                      </p>
+                    )}
+                    {offerRetry && (
                       <Button
                         ref={retryButton}
                         size="compact"
-                        loading={retrying}
+                        loading={retrying || ownerRechecking}
+                        onFocus={() => setRetryFocused(true)}
+                        onBlur={() => setRetryFocused(false)}
                         onClick={() => {
                           setRetrying(true);
                           retry((value) => value + 1);

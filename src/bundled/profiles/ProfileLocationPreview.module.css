@@ -73,6 +73,7 @@
   margin-top: var(--space-half);
 }
 .worldMap {
+  display: block;
   position: relative;
   grid-column: 1 / -1;
   grid-row: 3;
@@ -100,13 +101,23 @@
   fill: var(--bg-scrim);
   opacity: 0.5;
 }
+/* Keep the light map’s land distinct under the softer night overlay. */
+.nightLand:not([class~="dark"] *) {
+  opacity: 0.16;
+}
+.dayLand:not([class~="dark"] *) {
+  opacity: 0.3;
+}
+.nightShade:not([class~="dark"] *) {
+  opacity: 0.4;
+}
 .daylightBoundary {
   fill: none;
   stroke: var(--text-secondary);
   stroke-width: 0.5;
   stroke-linejoin: round;
   stroke-linecap: round;
-  opacity: 0.55;
+  opacity: 0.38;
 }
 .dayMarker {
   color: var(--text-primary);
@@ -117,15 +128,7 @@
 .card > .worldMap {
   margin-inline: 0;
 }
-.mapLink {
-  position: absolute;
-  width: 24px;
-  height: 24px;
-  transform: translate(-50%, -50%);
-  border-radius: 50%;
-  display: block;
-}
-.mapLink:focus-visible {
+.worldMap:focus-visible {
   outline: 2px solid var(--text-primary);
   outline-offset: -2px;
 }
@@ -136,6 +139,7 @@
 }
 
 .photoPin {
+  position: absolute;
   width: 56px;
   height: 64px;
   transform: translate(-50%, -100%);
@@ -197,19 +201,16 @@
   padding-bottom: var(--space-1);
 }
 .captionMap::after {
+  pointer-events: none;
   content: "";
   position: absolute;
   inset: 0;
-  pointer-events: none;
   background: radial-gradient(
     ellipse at bottom left,
-    color-mix(in srgb, var(--surface-panel) 86%, transparent),
-    transparent 62%
+    var(--surface-panel),
+    color-mix(in srgb, var(--surface-panel) 90%, transparent) 28%,
+    transparent 80%
   );
-}
-.mapCaption strong {
-  --map-city-text-size: calc((var(--text-heading) + var(--text-body-lg)) / 2);
-  font-size: var(--map-city-text-size);
 }
 .mapTime {
   grid-row: 3;

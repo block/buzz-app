@@ -23,9 +23,35 @@ export async function attestedOwner(
   return authTagOwner(event.pubkey, tag);
 }
 
+// The same agents' tags arrive on every profile, message and archive read, and
+// the check is pure: keep each settled result, bounded, instead of verifying again.
+// A real tag's key is ~300 characters; longer ones are verified but not kept, so
+// the cache holds at most ~4 MB.
+const verified = new Map<string, string | undefined>();
+const MAX_KEY = 512;
+
 /** NIP-IA ownership: exact tag shape, clause syntax, target binding and signature.
  * Clauses are not evaluated here; archive requests check time bounds separately. */
 export async function authTagOwner(
+  target: string,
+  tag: readonly string[],
+): Promise<string | undefined> {
+  const key = JSON.stringify([target, ...tag]);
+  if (verified.has(key)) return verified.get(key);
+  let owner: string | undefined;
+  try {
+    owner = await verifyAuthTag(target, tag);
+  } catch {
+    // A failed check is not a verdict: keep it out so the next call retries.
+    return undefined;
+  }
+  if (key.length > MAX_KEY) return owner;
+  if (verified.size >= 4096) verified.clear();
+  verified.set(key, owner);
+  return owner;
+}
+
+async function verifyAuthTag(
   target: string,
   tag: readonly string[],
 ): Promise<string | undefined> {
@@ -42,21 +68,17 @@ export async function authTagOwner(
     !validConditions(conditions)
   )
     return undefined;
-  try {
-    const digest = await crypto.subtle.digest(
-      "SHA-256",
-      new TextEncoder().encode(`nostr:agent-auth:${target}:${conditions}`),
-    );
-    return schnorr.verify(
-      hexToBytes(sig),
-      new Uint8Array(digest),
-      hexToBytes(owner),
-    )
-      ? owner
-      : undefined;
-  } catch {
-    return undefined;
-  }
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`nostr:agent-auth:${target}:${conditions}`),
+  );
+  return schnorr.verify(
+    hexToBytes(sig),
+    new Uint8Array(digest),
+    hexToBytes(owner),
+  )
+    ? owner
+    : undefined;
 }
 
 /** NIP-IA request bounds: only created_at clauses apply to the request time. */
@@ -89,6 +111,65 @@ function satisfied(
     return name === "created_at<"
       ? event.created_at < value
       : event.created_at > value;
+  });
+}
+
+type Tagged = Readonly<{ tags: readonly (readonly string[])[] }>;
+
+/** Whether `tags` carry exactly one `auth` tag, naming `owner`; its signature
+ * and clauses are not checked. */
+function claimsOwnerAuth(tags: Tagged["tags"], owner: string) {
+  const auth = tags.filter((tag) => tag[0] === "auth");
+  return auth.length === 1 && auth[0]?.[1] === owner;
+}
+
+/** Whether `event` could direct `owner`'s `agent`, from its tags and the
+ * profiles already read (`profile`), with no signature check or new read: the
+ * owner wrote it, it has one `auth` tag naming the owner, or it says a
+ * workflow posted it that names this agent as a step's mention, that the
+ * owner created, or that an agent created whose read profile has one `auth`
+ * tag naming the owner. Every mention a harness acts on, or notes as refused
+ * for a workflow the owner or a sibling created, passes it, so a tagged event
+ * that doesn't is heard as if it were untagged: watches may take it, as
+ * information, with no more authority than the same message untagged.
+ * `mentionAuthority` still decides what passes. Change both together. */
+export function mayDirect(
+  event: Pick<EventData, "pubkey"> & Tagged,
+  owner: string,
+  agent: string,
+  profile?: (
+    pubkey: string,
+  ) =>
+    | (Pick<EventData, "pubkey"> & Partial<Pick<EventData, "kind">> & Tagged)
+    | undefined,
+): boolean {
+  if (event.pubkey === owner || claimsOwnerAuth(event.tags, owner)) return true;
+  if (
+    !event.tags.some(
+      ([name, value]) => name === "buzz:workflow" && value === "true",
+    )
+  )
+    return false;
+  const creators = event.tags.flatMap(([name, value]) =>
+    name === "buzz:workflow-owner" && value ? [value] : [],
+  );
+  if (
+    creators.includes(owner) ||
+    event.tags.some(
+      ([name, value]) => name === "buzz:workflow-mention" && value === agent,
+    )
+  )
+    return true;
+  // `mentionAuthority` names a sibling's workflow only from a profile already
+  // read, so the same profile decides here.
+  return creators.some((creator) => {
+    const read = profile?.(creator);
+    return (
+      !!read &&
+      read.pubkey === creator &&
+      (read.kind === undefined || read.kind === 0) &&
+      claimsOwnerAuth(read.tags, owner)
+    );
   });
 }
 

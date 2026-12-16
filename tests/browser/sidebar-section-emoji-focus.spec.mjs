@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { openPage } from "./navigation.mjs";
+import { clickSidebarHeadingAction, openPage } from "./navigation.mjs";
 
 // A picked section emoji returns focus to the trigger, which shows the shared
 // dialog-button ring however focus got there.
@@ -11,14 +11,14 @@ test("picked section emoji returns focus to the ringed trigger", async ({
 }) => {
   await page.goto(app.origin);
   await openPage(page, "Messages");
+  await clickSidebarHeadingAction(
+    page.getByRole("button", { name: "More actions for Team", exact: true }),
+  );
+  const create = page.getByRole("dialog", { name: "New workspace" });
   await page
-    .getByRole("button", { name: "More actions for Channels", exact: true })
+    .getByRole("menuitem", { name: "Create workspace", exact: true })
     .click();
-  const create = page.getByRole("dialog", { name: "Create new section" });
-  await page
-    .getByRole("menuitem", { name: "Create section", exact: true })
-    .click();
-  const name = create.getByRole("textbox", { name: "Section name" });
+  const name = create.getByRole("textbox", { name: "Name" });
   await expect(name).toBeFocused();
   const choose = create.getByRole("button", { name: "Choose section emoji" });
   await expect(choose).toBeVisible();

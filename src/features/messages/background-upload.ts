@@ -1,10 +1,11 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
-import type { UploadedAttachment } from "../relay/attachments";
+import { UploadError, type UploadedAttachment } from "../relay/attachments";
 import type { ComposerSession } from "./composer-session";
 import {
   attachmentDraft,
   clearAttachmentDraft,
   transferAttachmentDraft,
+  unsupportedTypes,
   type AttachmentDraft,
   type DraftAttachment,
 } from "./attachment-draft";
@@ -123,7 +124,14 @@ function update(queue: Queue) {
   for (const listener of queue.listeners) listener();
 }
 
-function reason(error: unknown) {
+function reason(error: unknown, files: readonly DraftAttachment[]) {
+  // The notice is the only one for a type the relay refused after Send.
+  const refused =
+    error instanceof UploadError && error.code === "type"
+      ? files.filter((file) => file.unsupported)
+      : [];
+  if (refused.length)
+    return unsupportedTypes(refused.map((item) => item.file.name));
   return error instanceof Error && error.message
     ? error.message
     : "Unknown error";
@@ -171,7 +179,7 @@ export function sendInBackground(
           title: uploaded
             ? `Message to ${destination.name} failed to send`
             : `Upload to ${destination.name} failed`,
-          description: reason(error),
+          description: reason(error, store.snapshot()),
         };
       }
     } finally {
@@ -241,6 +249,16 @@ export function cancelBackgroundUpload(session: ComposerSession) {
   // the job then restores its draft as if cancelled. The pill leaves it
   // uncounted either way.
   update(queue);
+}
+
+/** Whether an app restart would lose a send: one still uploading or
+ * publishing, or a failed send's files kept only here until a recovery retry
+ * succeeds or its notice is dismissed. */
+export function backgroundSendAtRisk(session: ComposerSession) {
+  const queue = queueFor(session);
+  return (
+    queue.jobs.length > 0 || queue.notices.some((notice) => !!notice.retry)
+  );
 }
 
 /** Like Desktop, a conversation cannot send again until its upload settles. */

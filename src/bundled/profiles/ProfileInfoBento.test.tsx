@@ -65,8 +65,7 @@ it("preserves provider labels and additional fields in each declared section", (
           source_url: "https://example.org/directory",
           fields,
         }}
-        npub="npub1example"
-        username="person"
+        username="@person"
         about={undefined}
         timeZone={undefined}
         session={owner.session}
@@ -77,6 +76,7 @@ it("preserves provider labels and additional fields in each declared section", (
     expect(
       personal.getByRole("button", { name: "Copy username" }),
     ).toBeVisible();
+    expect(personal.getByText("person")).toBeVisible();
     expect(personal.queryByText("LDAP")).toBeNull();
     expect(personal.getByText("Pronouns")).toBeVisible();
     expect(personal.getByText("they/them")).toBeVisible();
@@ -173,7 +173,6 @@ it("updates the lead photo from the shared profile and respects photo removal an
             },
           ],
         }}
-        npub="npub1example"
         username="person"
         about={undefined}
         timeZone={undefined}
@@ -219,34 +218,37 @@ it("updates the lead photo from the shared profile and respects photo removal an
   }
 });
 
-it.each(["", "Remote, Tennessee, US"])(
+it.each([undefined, "", "Remote, Tennessee, US"])(
   "shows zone and clock in About for a profile without an office (%s)",
   (location) => {
     const owner = createRelaySession(null);
     try {
       render(
         <ProfileInfoBento
-          managed={{
-            version: 1,
-            source_label: "Directory",
-            source_url: "",
-            timezone: "Europe/London",
-            fields: location
-              ? [
-                  {
-                    key: "location",
-                    section: "location",
-                    label: "Office location",
-                    value: location,
-                  },
-                ]
-              : [],
-          }}
+          managed={
+            location === undefined
+              ? undefined
+              : {
+                  version: 1,
+                  source_label: "Directory",
+                  source_url: "",
+                  timezone: "Europe/London",
+                  fields: location
+                    ? [
+                        {
+                          key: "location",
+                          section: "location",
+                          label: "Office location",
+                          value: location,
+                        },
+                      ]
+                    : [],
+                }
+          }
           picture={undefined}
           username={undefined}
           about={undefined}
-          timeZone={undefined}
-          npub="npub1example"
+          timeZone={location === undefined ? "Europe/London" : undefined}
           session={owner.session}
           open={undefined}
         />,
@@ -287,7 +289,6 @@ it.each(["Southern CA (Remote), US", "Southern California, US"])(
           username={undefined}
           about={undefined}
           timeZone={undefined}
-          npub="npub1example"
           session={owner.session}
           open={undefined}
         />,

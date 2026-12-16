@@ -12,16 +12,26 @@ import { copyEmoji } from "../../bundled/emoji/copy-emoji";
 import { setClockPreference } from "../../shared/clock-preference";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { profileTarget } from "../profiles/target";
+import type { FileCardAction } from "../conversation/contracts";
+import { FileAttachment } from "./FileAttachment";
 import { MessageMarkdown } from "./MessageMarkdown";
 import { MessageRow } from "./MessageRow";
 import {
   type CopyFormat,
+  containMessageSelection,
   copyDocument,
   serializeNode,
   serializeSelection,
   spoilerDelimiter,
   useMessageSelectionCopy,
 } from "./selection-copy";
+
+// The desktop host: it has saved no file, and every download fails.
+vi.mock("./native-download", () => ({
+  downloadNativeMedia: () => Promise.reject(new Error("offline")),
+  savedDownloadStatus: () => Promise.resolve(false),
+  subscribeSavedDownloads: () => () => {},
+}));
 
 const person = "a".repeat(64);
 const target = `nostr:${npubEncode(person)}`;
@@ -378,12 +388,17 @@ describe("serializeNode", () => {
     });
     const text = (text: string, marks?: object[]) =>
       marks ? { type: "text", text, marks } : { type: "text", text };
-    const item = (...content: object[]) => ({ type: "list_item", content });
+    const item = (...content: object[]) => ({
+      type: "list_item",
+      attrs: { spread: false, checked: null },
+      content,
+    });
     expect(copyDocument(query("[data-message-id]", body)).toJSON()).toEqual({
       type: "doc",
       content: [
         {
           type: "bullet_list",
+          attrs: { spread: false },
           content: [
             item(paragraph(text("one"))),
             item(paragraph(text("two "), text("b", [{ type: "bold" }]))),
@@ -391,10 +406,11 @@ describe("serializeNode", () => {
         },
         {
           type: "ordered_list",
-          attrs: { order: 3 },
+          attrs: { order: 3, spread: false },
           content: [
             item(paragraph(text("first")), {
               type: "bullet_list",
+              attrs: { spread: false },
               content: [item(paragraph(text("sub")))],
             }),
           ],
@@ -738,6 +754,49 @@ describe("serializeNode", () => {
     }
   });
 
+  it("copies an unselectable reaction row as its stated counts", () => {
+    const body = mount(
+      row(
+        '<p>hello</p><div role="group" aria-label="Reactions" data-copy-text="👍 2, :party: 1"><button>👍<span>2</span></button></div>',
+      ) + row("<p>next</p>", "m2"),
+    );
+    const { range } = select(
+      query("p", body).firstChild as Text,
+      0,
+      lastText(query('[data-message-id="m2"] p', body)),
+      4,
+    );
+    expect(each(body, range)).toEqual({
+      text: "hello\n👍 2, :party: 1\nnext",
+      markdown: "hello\n👍 2, :party: 1\nnext",
+      html: "<p>hello</p><p>👍 2, :party: 1</p><p>next</p>",
+    });
+    // A selection that ends before the row leaves it out.
+    const before = select(
+      query("p", body).firstChild as Text,
+      0,
+      query("p", body).firstChild as Text,
+      5,
+    ).range;
+    expect(serializeNode(body, "text", before)).toBe("hello");
+  });
+
+  it("spaces a byline's name and time, which only a flex gap separates", () => {
+    const body = mount(
+      row(
+        '<div style="display: flex; column-gap: 8px"><strong>Morgan</strong><time>2:31 PM</time></div><p>hello</p>',
+      ),
+    );
+    expect(each(body)).toEqual({
+      text: "Morgan 2:31 PM\nhello",
+      markdown: "**Morgan** 2:31 PM\nhello",
+      html: "<p><strong>Morgan</strong> 2:31 PM</p><p>hello</p>",
+    });
+    // Without a gap, flex items abut as they render.
+    query("div[style]", body).setAttribute("style", "display: flex");
+    expect(serializeNode(body, "text")).toBe("Morgan2:31 PM\nhello");
+  });
+
   it("numbers a list from its first item a selection holds, keeping a whole empty item", () => {
     const body = mount(
       row('<ol start="3">\n<li>one</li>\n<li></li>\n<li>three</li>\n</ol>'),
@@ -806,6 +865,161 @@ describe("serializeNode", () => {
     });
   });
 
+  describe("a file card under a caption", () => {
+    const caption = "Notes from the review";
+    const hosted = `https://relay.test/media/${"a".repeat(64)}.pdf`;
+    const external = "https://example.org/media/report.pdf";
+    const link = `/api/relay/primary/media?url=${encodeURIComponent(hosted)}`;
+    const button = `buzz-media://localhost/${encodeURIComponent(hosted)}`;
+    const name = {
+      text: `${caption}\nreport.pdf`,
+      markdown: `${caption}\nreport.pdf`,
+      html: `<p>${caption}</p><p>report.pdf</p>`,
+    };
+    // A preview card copies nothing.
+    const preview = {
+      text: caption,
+      markdown: caption,
+      html: `<p>${caption}</p>`,
+    };
+
+    // The card in a message row's markup, and what the selections a drag
+    // leaves there copy as.
+    function card(
+      source?: string,
+      size?: number,
+      onPreview?: () => void,
+      action?: FileCardAction,
+    ) {
+      const view = render(
+        <div data-message-id="m1">
+          <p>{caption}</p>
+          <div data-message-attachments>
+            <FileAttachment
+              attachment={{
+                url: hosted,
+                kind: "file",
+                name: "report.pdf",
+                ...(size === undefined ? {} : { size }),
+              }}
+              source={source}
+              onOpenLink={() => false}
+              onPreview={onPreview}
+              action={action}
+            />
+          </div>
+          <p>Next</p>
+        </div>,
+      );
+      const copy = (start: Node, from: number, end: Node, to: number) => {
+        const { selection } = select(start, from, end, to);
+        return Object.fromEntries(
+          formats.map((format) => [
+            format,
+            serializeSelection(selection, format),
+          ]),
+        );
+      };
+      const start = query("p", view.container).firstChild as Node;
+      return {
+        view,
+        // From the caption's start to past the card, where a drag released
+        // on the card's arrow ends.
+        past: () => copy(start, 0, query("p:last-child", view.container), 0),
+        // From the caption's start into the second line: to its end, where a
+        // drag released right of the card ends, or to an offset.
+        to(line: string, offset?: number) {
+          const second = lastText(view.getByText(line));
+          return copy(start, 0, second, offset ?? second.data.length);
+        },
+        // From an offset in the second line to its end.
+        within(line: string, offset: number) {
+          const second = lastText(view.getByText(line));
+          return copy(second, offset, second, second.data.length);
+        },
+        // From the second line's start to the next block's start, where a
+        // triple-click on the line ends.
+        from(line: string) {
+          const second = lastText(view.getByText(line));
+          return copy(second, 0, query("p:last-child", view.container), 0);
+        },
+      };
+    }
+
+    it.each([
+      ["download link", link, 2516582, "2 MB"],
+      ["sizeless download link", link, undefined, "Download file"],
+      ["download button", button, 2516582, "2 MB"],
+      ["unavailable", undefined, undefined, "File unavailable"],
+    ])(
+      "copies the %s card as its file name alone",
+      (_card, source, size, line) => {
+        const { past, to } = card(source, size);
+        expect(past()).toEqual(name);
+        expect(to(line)).toEqual(name);
+        expect(to(line, 1)).toEqual(name);
+      },
+    );
+
+    it.each([
+      ["2 MB", 2516582],
+      ["Open file", undefined],
+    ])(
+      "links a whole external card by its file name, over “%s”",
+      (line, size) => {
+        const { past, to } = card(external, size);
+        const linked = {
+          text: `${caption}\nreport.pdf (${external})`,
+          markdown: `${caption}\n[report.pdf](${external})`,
+          html: `<p>${caption}</p><p><a href="${external}">report.pdf</a></p>`,
+        };
+        expect(past()).toEqual(linked);
+        expect(to(line)).toEqual(linked);
+        // Cut short on the second line, the card is its name, not a link.
+        expect(to(line, 1)).toEqual(name);
+      },
+    );
+
+    it("copies a selection inside the second line as its text", () => {
+      expect(card(link, 2516582).within("2 MB", 2)).toEqual({
+        text: "MB",
+        markdown: "MB",
+        html: "MB",
+      });
+    });
+
+    it("copies a triple-clicked second line as its text", () => {
+      expect(card().from("File unavailable")).toEqual({
+        text: "File unavailable",
+        markdown: "File unavailable",
+        html: "<p>File unavailable</p>",
+      });
+    });
+
+    // jsdom applies no style sheet, as the macOS app's engine reports no
+    // `user-select` for the card's unselectable row.
+    it("copies nothing for a preview card whose style is not computed", () => {
+      expect(card(link, 2516582, () => {}).past()).toEqual(preview);
+      // Nor the text of a renderer's action icon.
+      const action = { label: "Copy", icon: <span>✓</span>, onClick() {} };
+      expect(card(link, 2516582, () => {}, action).past()).toEqual(preview);
+    });
+
+    // Each desktop card announces its download in text that is not shown.
+    it.each([
+      ["download button", undefined, name],
+      ["preview", () => {}, preview],
+    ] as const)(
+      "leaves out the %s card's announcement of a failed download",
+      async (_card, onPreview, copied) => {
+        const { view, past } = card(button, 2516582, onPreview);
+        fireEvent.click(view.getByRole("button", { name: /^Download/ }));
+        await view.findByText("Couldn’t download report.pdf. Try again.");
+        expect(past()).toEqual(copied);
+      },
+    );
+  });
+
   it("emits unsafe or unverifiable destinations as text only", () => {
     const paragraph = query(
       "p",
@@ -820,6 +1034,71 @@ describe("serializeNode", () => {
       markdown: "x plain example.com #bad Spoof Agent",
       html: "<p>x plain example.com #bad Spoof Agent</p>",
     });
+  });
+});
+
+describe("containMessageSelection", () => {
+  function layout() {
+    return mount(
+      `<nav><p>Sidebar</p></nav><section data-message-scroller><p>first</p><p>last</p></section><section data-message-scroller><p>thread</p></section><div contenteditable="true"><p>draft</p></div>`,
+    );
+  }
+  function extend(
+    anchor: Node,
+    anchorOffset: number,
+    focus: Node,
+    offset: number,
+  ) {
+    const selection = document.getSelection();
+    if (!selection) throw new Error("No selection");
+    selection.setBaseAndExtent(anchor, anchorOffset, focus, offset);
+    containMessageSelection();
+    return selection;
+  }
+
+  it("stops a drag from a message history at that history's edges", () => {
+    const body = layout();
+    const timeline = query("[data-message-scroller]", body);
+    const thread = query(
+      "[data-message-scroller] + [data-message-scroller]",
+      body,
+    );
+    const last = lastText(query("p:last-child", timeline));
+    const up = extend(last, 2, lastText(query("nav p", body)), 3);
+    expect([
+      up.anchorNode,
+      up.anchorOffset,
+      up.focusNode,
+      up.focusOffset,
+    ]).toEqual([last, 2, timeline, 0]);
+    expect(up.toString()).toBe("firstla");
+    const first = lastText(query("p", timeline));
+    const across = extend(first, 1, lastText(query("p", thread)), 2);
+    expect([across.focusNode, across.focusOffset]).toEqual([
+      timeline,
+      timeline.childNodes.length,
+    ]);
+    expect(across.toString()).toBe("irstlast");
+  });
+
+  it("leaves selections inside one history, outside histories and in editors alone", () => {
+    const body = layout();
+    const timeline = query("[data-message-scroller]", body);
+    const first = lastText(query("p", timeline));
+    const last = lastText(query("p:last-child", timeline));
+    const sidebar = lastText(query("nav p", body));
+    const draft = lastText(query("[contenteditable] p", body));
+    for (const [anchor, focus] of [
+      [first, last],
+      [sidebar, last],
+      [draft, sidebar],
+    ] satisfies [Text, Text][]) {
+      const selection = extend(anchor, 1, focus, 2);
+      expect([selection.anchorNode, selection.focusNode]).toEqual([
+        anchor,
+        focus,
+      ]);
+    }
   });
 });
 
@@ -906,6 +1185,48 @@ describe("useMessageSelectionCopy", () => {
     expect(copy(draft, draft, 0, draft, 1)).toEqual({
       prevented: false,
       data: [],
+    });
+  });
+
+  it("copies a scheme-less host as authored, in both flavors", () => {
+    const view = render(
+      <StrictMode>
+        <Surface />
+        <div data-message-id="m1">
+          <MessageMarkdown
+            row={{
+              id: "m1",
+              channelId: "general",
+              authorId: mic,
+              content: "see example.com/a & bun.sh now",
+              createdAt: 1,
+              mentions: [],
+              participants: [],
+              attachments: [],
+              reactions: [],
+              replyCount: 0,
+            }}
+            media={() => undefined}
+            onOpenLink={() => false}
+          />
+        </div>
+      </StrictMode>,
+    );
+    expect(
+      view.getByRole("link", { name: "example.com/a" }).getAttribute("href"),
+    ).toBe("https://example.com/a");
+    const paragraph = query("[data-message-id] p", view.container);
+    expect(
+      copy(paragraph, paragraph, 0, paragraph, paragraph.childNodes.length),
+    ).toEqual({
+      prevented: true,
+      data: [
+        ["text/plain", "see example.com/a & bun.sh now"],
+        [
+          "text/html",
+          '<div data-buzz-copy="timeline"><p>see example.com/a &amp; bun.sh now</p></div>',
+        ],
+      ],
     });
   });
 

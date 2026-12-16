@@ -15,7 +15,11 @@ function setup(options: Parameters<typeof createRelayReader>[1] = {}) {
     () => new Promise<void>((resolve) => turns.push(resolve)),
   );
   const wire = scriptedTransport("viewer", "relay");
-  const owner = createRelayReader(wire.transport, options);
+  // One background read at a time, so a second one is queued work.
+  const owner = createRelayReader(wire.transport, {
+    backgroundReads: 1,
+    ...options,
+  });
   owners.push(owner);
   return { ...wire, ...owner, read: owner.reader.read };
 }
@@ -84,7 +88,7 @@ it.each(["dispose", "invalidate"] as const)(
 
 it("retains queued deadlines during recovery and ignores late transport rejection", async () => {
   vi.useFakeTimers();
-  const h = setup({ timeoutMs: 100 });
+  const h = setup({ timeoutMs: 100, queueMs: 100 });
   const first = h
     .read(filter("first"), { priority: "background" })
     .catch((e) => e);
@@ -108,25 +112,23 @@ it("retains queued deadlines during recovery and ignores late transport rejectio
   expect(turns).toHaveLength(0);
 });
 
-it("coalesces simultaneous failures into one turn and recovers normal capacity", async () => {
+it("coalesces simultaneous failures into one recovery turn", async () => {
   const h = setup();
-  const reads = ["one", "two", "three", "four"].map((id) =>
-    h.read(filter(id)).catch((e) => e),
+  const reads = Array.from({ length: 3 }, (_, i) =>
+    h.read(filter(`r${i}`)).catch((e) => e),
   );
-  const active = [h.next(), h.next(), h.next()];
+  const active = Array.from({ length: 3 }, () => h.next());
   for (const request of active) request.fail(new Error("offline"));
   await flush();
   expect(h.pending).toHaveLength(0);
   await nextTurn();
-  expect(h.pending).toHaveLength(1);
-  h.next().respond([]);
   await Promise.all(reads);
-  // Success still releases queued capacity without imposing a task boundary.
-  const more = ["a", "b", "c", "d"].map((id) => h.read(filter(id)));
+  // Success starts later reads without imposing a task boundary.
+  const more = Array.from({ length: 3 }, (_, i) => h.read(filter(`m${i}`)));
   h.next().respond([]);
   await flush();
-  expect(h.pending).toHaveLength(3);
-  for (let i = 0; i < 3; i++) h.next().respond([]);
+  expect(h.pending).toHaveLength(2);
+  for (let i = 0; i < 2; i++) h.next().respond([]);
   await Promise.all(more);
   expect(turns).toHaveLength(0);
 });

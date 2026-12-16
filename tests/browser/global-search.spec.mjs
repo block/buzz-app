@@ -82,17 +82,13 @@ test("search arrows traverse the conversation action and recent activity, Enter 
   await expect(input).toHaveAttribute("autocapitalize", "off");
   await expect(input).toHaveAttribute("autocomplete", "off");
   await expect(input).toBeFocused();
-  const first = dialog
+  const recents = dialog
     .locator(
-      '[role="group"][aria-label="This conversation"], [role="rowgroup"][aria-label="This conversation"]',
+      '[role="group"][aria-label="Recents"], [role="rowgroup"][aria-label="Recents"]',
     )
     .locator("[data-search-result]");
-  const second = dialog
-    .locator(
-      '[role="group"][aria-label="Recent activity"], [role="rowgroup"][aria-label="Recent activity"]',
-    )
-    .locator("[data-search-result]")
-    .first();
+  const first = recents.first();
+  const second = recents.nth(1);
   await expect(second).toBeVisible();
   for (const [key, result] of [
     ["ArrowDown", first],
@@ -144,23 +140,26 @@ test("changing search scope returns focus to the input without clearing the quer
   page,
   app,
 }) => {
+  const query = "primary alpha message";
   await page.goto(app.origin);
   await button(page, "Search Buzz").click();
-  const scopeAction = page
+  const hint = page
     .getByRole("dialog", { name: "Search Buzz" })
-    .locator(
-      '[role="group"][aria-label="This conversation"], [role="rowgroup"][aria-label="This conversation"]',
-    )
-    .locator("[data-search-result]");
-  await scopeAction.click();
+    .locator(".search-peek-keys")
+    .getByText("This conversation");
+  await expect(hint).toBeVisible();
+  const modifier = await page.evaluate(() =>
+    /Mac|iPhone|iPad/.test(navigator.platform) ? "Meta" : "Control",
+  );
+  await page.keyboard.press(`${modifier}+f`);
 
   const scoped = page.getByRole("dialog", { name: "Search this conversation" });
   const scopedInput = scoped.getByRole("combobox", {
     name: "Search this conversation",
   });
   await expect(scopedInput).toBeFocused();
-  await page.keyboard.type("hello");
-  await expect(scopedInput).toHaveValue("hello");
+  await page.keyboard.type(query);
+  await expect(scopedInput).toHaveValue(query);
 
   const chip = scoped.getByRole("button", {
     name: /Remove .* search scope/,
@@ -170,15 +169,14 @@ test("changing search scope returns focus to the input without clearing the quer
   const global = page.getByRole("dialog", { name: "Search Buzz" });
   const input = global.getByRole("combobox", { name: "Search Buzz" });
   await expect(input).toBeFocused();
-  await expect(input).toHaveValue("hello");
-  // Relevance can put an inline setting or plugin ahead of the scope action.
-  const first = global
-    .locator("[data-search-result], .search-control-row")
-    .first();
-  await expect(first).toHaveAttribute("aria-selected", "true");
+  await expect(input).toHaveValue(query);
+  const result = global
+    .locator("[data-search-result]")
+    .filter({ hasText: query });
+  await expect(result).toHaveAttribute("aria-selected", "true");
   await expect(input).toHaveAttribute(
     "aria-activedescendant",
-    await first.getAttribute("id"),
+    await result.getAttribute("id"),
   );
 });
 
@@ -602,18 +600,15 @@ test("a resting pointer does not steal the typed selection when results move und
   await button(page, "Search Buzz").click();
   const dialog = page.getByRole("dialog", { name: "Search Buzz" });
   const input = dialog.getByRole("combobox", { name: "Search Buzz" });
-  const rows = dialog.locator("[data-search-result]");
   // Measure where the row stays: after the entrance and recent activity load.
-  await expect(
-    dialog
-      .locator(
-        '[role="group"][aria-label="Recent activity"], [role="rowgroup"][aria-label="Recent activity"]',
-      )
-      .locator("[data-search-result]")
-      .filter({ hasText: /Beta/ }),
-  ).toBeVisible();
+  const row = dialog
+    .locator(
+      '[role="group"][aria-label="Recents"], [role="rowgroup"][aria-label="Recents"]',
+    )
+    .locator("[data-search-result]")
+    .filter({ hasText: /Beta/ });
+  await expect(row).toBeVisible();
   await entered(dialog);
-  const row = rows.nth(2);
   // The first move inside the palette only records the pointer; the next
   // one is a real move and selects.
   await row.hover({ position: { x: 20, y: 10 } });
@@ -666,10 +661,22 @@ test.describe("message search operators", () => {
     await expect(page.locator("[data-message-id]").first()).toBeVisible();
     await button(page, "Search Buzz").click();
     const input = page.getByRole("combobox", { name: "Search Buzz" });
-    const query = `crew-search in:${app.openChannelId} from:${app.searchTarget.pubkey} after:2023-11-14 before:2023-11-15`;
-    await input.fill(query);
-    // Attribute a missing result to the typed query or to the search.
-    await expect(input).toHaveValue(query);
+    // A finished filter becomes its chip, so each query removes them first.
+    const chips = page.getByRole("button", {
+      name: /^Remove (author|channel|conversation|date) /,
+    });
+    const search = async (/** @type {string} */ text) => {
+      while (await chips.count()) await chips.first().click();
+      await input.fill(text);
+    };
+    await input.fill(
+      `crew-search in:${app.openChannelId} from:${app.searchTarget.pubkey} after:2023-11-14 before:2023-11-15`,
+    );
+    // Attribute a missing result to the typed query or to the search. The
+    // finished author and date are chips now.
+    await expect(input).toHaveValue(
+      `crew-search in:${app.openChannelId} before:2023-11-15`,
+    );
     await expect(
       page
         .locator("[data-search-result]")
@@ -684,7 +691,7 @@ test.describe("message search operators", () => {
       since: Date.UTC(2023, 10, 14) / 1000,
       until: Date.UTC(2023, 10, 15) / 1000 - 1,
     });
-    await input.fill(
+    await search(
       `crew-search in:${app.openChannelId} from:${app.searchTarget.pubkey} before:2023-11-14`,
     );
     await expect(
@@ -702,7 +709,7 @@ test.describe("message search operators", () => {
       )
       .toBe(true);
     // `me`, a named channel and a month resolve in the same rendered flow.
-    await input.fill("crew-search from:me in:#open during:2023-11");
+    await search("crew-search from:me in:#open during:2023-11");
     await expect(
       page
         .locator("[data-search-result]")
@@ -721,7 +728,7 @@ test.describe("message search operators", () => {
     });
     // Quoted operators are phrase text, sent whole as a full-text search.
     const phrase = '"crew-search during:2023-11 from:me"';
-    await input.fill(phrase);
+    await search(phrase);
     await expect
       .poll(
         () =>
@@ -748,7 +755,7 @@ test("inline search exposes selected grid rows and hands focus to the destinatio
   await input.fill("color mode");
   const grid = dialog.getByRole("grid", { name: "Search results" });
   const row = grid.getByRole("row", {
-    name: "Appearance — Color mode",
+    name: "Color mode — Appearance",
     exact: true,
   });
   await expect(row).toHaveAttribute("aria-selected", "true");
@@ -758,7 +765,7 @@ test("inline search exposes selected grid rows and hands focus to the destinatio
   );
   const snapshot = await grid.ariaSnapshot();
   expect(snapshot).toContain('rowgroup "Settings"');
-  expect(snapshot).toContain('row "Appearance — Color mode" [selected]');
+  expect(snapshot).toContain('row "Color mode — Appearance" [selected]');
   const mode = row.getByRole("combobox", { name: "Color mode" });
   await mode.click();
   await page.getByRole("option", { name: "Dark", exact: true }).click();
@@ -822,17 +829,13 @@ test("search result keys follow a saved rebind alongside the arrows and update t
     apple ? "⌃K" : `Ctrl+${previousKey.toUpperCase()}`,
   );
   await expect(hints.nth(1)).toHaveText(apple ? "⌃J" : "Ctrl+J");
-  const first = dialog
+  const recents = dialog
     .locator(
-      '[role="group"][aria-label="This conversation"], [role="rowgroup"][aria-label="This conversation"]',
+      '[role="group"][aria-label="Recents"], [role="rowgroup"][aria-label="Recents"]',
     )
     .locator("[data-search-result]");
-  const second = dialog
-    .locator(
-      '[role="group"][aria-label="Recent activity"], [role="rowgroup"][aria-label="Recent activity"]',
-    )
-    .locator("[data-search-result]")
-    .first();
+  const first = recents.first();
+  const second = recents.nth(1);
   await expect(second).toBeVisible();
   // Up and Down still move, as a combobox's arrows do.
   for (const [chord, result] of [
@@ -849,7 +852,6 @@ test("search result keys follow a saved rebind alongside the arrows and update t
       await result.getAttribute("id"),
     );
   }
-  await page.screenshot({ path: test.info().outputPath("rebound.png") });
   // Unmatched keys still edit: Left moves the caret.
   await input.fill("alpa");
   await input.press("ArrowLeft");

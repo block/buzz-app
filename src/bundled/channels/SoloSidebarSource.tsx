@@ -1,13 +1,30 @@
-import { useContext } from "react";
+import { useContext, useSyncExternalStore } from "react";
+import { soloNavigationFor } from "../../features/channel-navigation/solo-navigation";
+import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import {
   MessagesSidebarEnvironment,
   type MessagesSidebarState,
 } from "./sidebar-environment";
 import type { SidebarSectionSource } from "../../features/channel-navigation/sidebar-section-components";
 import { SoloInventory } from "./SoloInventory";
-import { SoloRegions } from "./SoloRegions";
+import { SoloRegions, visibleSoloRegions } from "./SoloRegions";
+import { SidebarCardOrder } from "./TeamSidebarSource";
 
-function SoloSidebarContents(props: MessagesSidebarState) {
+function SoloSidebarContents(
+  props: MessagesSidebarState & { regionKey: string; composing: boolean },
+) {
+  if (!props.composing || !props.workspaceComposition.sections.size)
+    return (
+      <SoloRegions
+        session={props.session}
+        regionKey={props.regionKey}
+        scope={props.scope}
+        navigator={props.navigator}
+        target={props.target}
+        sidebar={props.sidebar}
+        pendingClick={props.workspaceComposition.pendingChatClick}
+      />
+    );
   return (
     <SoloInventory
       session={props.session}
@@ -17,33 +34,17 @@ function SoloSidebarContents(props: MessagesSidebarState) {
       chatIcons={props.chatIcons}
       chatMenus={props.chatMenus}
       sidebarRows={props.sidebarRows}
-      renderContents={(ordinary, header, pendingClick, composeOrdinary) => (
+      workspaceComposition={props.workspaceComposition}
+      renderContents={(_ordinary, _header, pendingClick, composeOrdinary) => (
         <SoloRegions
           session={props.session}
+          regionKey={props.regionKey}
           scope={props.scope}
           navigator={props.navigator}
           target={props.target}
           sidebar={props.sidebar}
-          ordinary={ordinary}
           composeOrdinary={composeOrdinary}
           pendingClick={pendingClick}
-          groupDisclosure={
-            props.filter === "all"
-              ? {
-                  sectionKey: "scope:solo",
-                  title: props.soloTitle,
-                  open: !props.sidebar.collapsed.includes("scope:solo"),
-                  onToggle: (open) => props.sidebar.toggle("scope:solo", open),
-                }
-              : undefined
-          }
-          hidePrimaryHeading={props.filter === "solo"}
-          fallback={
-            <>
-              {header}
-              {ordinary}
-            </>
-          }
         />
       )}
     />
@@ -58,12 +59,48 @@ export const soloSidebarSource: SidebarSectionSource = {
     const environment = useContext(MessagesSidebarEnvironment);
     if (!environment)
       throw new Error("Solo navigation requires its Messages context");
-    return render([
-      {
-        id: "solo",
-        defaultPosition: 0,
-        element: <SoloSidebarContents {...environment} />,
-      },
-    ]);
+    const order = useContext(SidebarCardOrder);
+    const snapshot = useSoloNavigation(environment.session);
+    const service = soloNavigationFor(environment.session);
+    useSyncExternalStore(
+      service?.subscribeCards ?? (() => () => {}),
+      () =>
+        snapshot.regions
+          .map((region) =>
+            service?.hostedCardKey(region.source?.identity) ? "1" : "0",
+          )
+          .join(""),
+      () => "",
+    );
+    const regions = visibleSoloRegions(
+      snapshot.regions,
+      environment.sidebar.contributionOrder,
+      (identity) => !!service?.hostedCardKey(identity),
+    );
+    const primary = visibleSoloRegions(
+      snapshot.regions,
+      environment.sidebar.soloRegionOrder ??
+        environment.sidebar.contributionOrder,
+      (identity) => !!service?.hostedCardKey(identity),
+    ).find((region) => region.source);
+    return render(
+      regions.map((region, index) => {
+        const key = `solo-region:${region.key}`;
+        return {
+          id: key,
+          title: region.title,
+          defaultPosition: order?.position(key) ?? index,
+          element: (
+            <SoloSidebarContents
+              {...environment}
+              regionKey={region.key}
+              composing={
+                region === primary && !!region.source?.composeWorkspaces
+              }
+            />
+          ),
+        };
+      }),
+    );
   },
 };

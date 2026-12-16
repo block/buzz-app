@@ -6,7 +6,15 @@ import {
   flush,
   sessionState,
 } from "./claude-testing";
-import type { Spawn, ToolServer } from "./claude";
+import type { ClaudeProcess, Spawn, ToolServer } from "./claude";
+import {
+  type McpList,
+  mcpFailureNote,
+} from "../../features/agents/mcp-servers";
+import {
+  VECTOR_BINDING,
+  VECTOR_PROFILE,
+} from "../../features/agents/gateway/vectors";
 import {
   AgentSessions,
   IDLE_MS,
@@ -42,19 +50,29 @@ function sessions(
     launched: Promise<void>;
     /** Holds each process's `initialize` write, as a stalled pipe would. */
     initialized: Promise<void>;
+    /** Holds each process's kill, as a slow exit would. */
+    killing: Promise<void>;
     /** The shared spare its new conversations look for. */
     spare: Spare;
     tools: ToolServer;
     started: (sessionId: string, systemPrompt: string) => void;
+    /** Each process's own settings env. */
+    env: Record<string, string>;
+    resumed: (sessionId: string, systemPrompt: string) => void;
     agent: Readonly<{ pubkey: string; relay: string }>;
     /** The host refuses every process, as at its process limit. */
     full: boolean;
     room: () => Promise<boolean>;
+    nativeMcp: NonNullable<
+      Parameters<typeof ClaudeProcess.start>[1]["nativeMcp"]
+    >;
+    mcp: { list: McpList; statuses: Record<string, unknown>[] };
   }> = {},
 ) {
-  const fake = fakeSpawn(options.known);
+  const fake = fakeSpawn(options.known, options.env);
   const store = options.store ?? memoryStore();
   let model = "opus";
+  let sections = "default";
   let ids = 0;
   const spawn = (id: string, spawnOptions?: object) => {
     if (options.full) return Promise.reject(PROCESS_LIMIT);
@@ -62,13 +80,19 @@ function sessions(
     const process = fake.spawn(id, spawnOptions);
     const started = fake.processes.at(-1);
     if (options.hold && started) started.hold = true;
-    const { initialized } = options;
-    if (!initialized) return process;
+    if (options.mcp && started) started.mcpServers = options.mcp.statuses;
+    const { initialized, killing } = options;
+    if (!initialized && !killing) return process;
     return process.then((host) => ({
       ...host,
       write: async (data: string) => {
-        if (data.includes('"subtype":"initialize"')) await initialized;
+        if (initialized && data.includes('"subtype":"initialize"'))
+          await initialized;
         return host.write(data);
+      },
+      kill: async () => {
+        await killing;
+        return host.kill();
       },
     }));
   };
@@ -87,11 +111,15 @@ function sessions(
         model: current,
         ...(options.tools ? { tools: options.tools } : {}),
         ...(options.agent ? { agent: options.agent } : {}),
+        ...(options.nativeMcp ? { nativeMcp: options.nativeMcp } : {}),
+        ...(options.mcp ? { mcp: options.mcp.list } : {}),
       };
     },
     fingerprint: () => model,
+    sections: () => sections,
     newId: () => `new-${++ids}`,
     ...(options.started ? { started: options.started } : {}),
+    ...(options.resumed ? { resumed: options.resumed } : {}),
   });
   const claudes = () =>
     fake.processes.filter((process) => process.id === "claude");
@@ -103,6 +131,9 @@ function sessions(
     live: () => claudes().filter((process) => !process.killed),
     setModel: (next: string) => {
       model = next;
+    },
+    setSections: (next: string) => {
+      sections = next;
     },
   };
 }
@@ -147,6 +178,36 @@ const answered = (
       (message.response as { request_id?: string }).request_id === id,
   )?.response;
 
+it("keeps the MCP config a process read at spawn, a spare's too, and lists only running ones", async () => {
+  let config = "spare-time";
+  const nativeMcp = async () => {
+    const read = config;
+    return { servers: [], definitions: {}, print: () => read };
+  };
+  const { pool, spare, live } = withSpare({ nativeMcp });
+  spare.warm({ cwd: "/work", model: "opus", nativeMcp });
+  await flush();
+  config = "turn-time";
+  await pool.deliver("c/root", "hello", 10);
+  await pool.deliver("d/root", "hi", 10);
+  await flush();
+  const prints = async () =>
+    Promise.all(
+      pool
+        .processes()
+        .map(async (p) => [p.nativeMcp?.folder, await p.nativeMcp?.print]),
+    );
+  // The first adopted the spare, read before the change; the next one the
+  // spare warmed again.
+  expect(await prints()).toEqual([
+    ["/work", "spare-time"],
+    ["/work", "turn-time"],
+  ]);
+  live()[0]?.exit(0);
+  await flush();
+  expect(pool.processes()).toHaveLength(1);
+});
+
 it("starts a new conversation on the shared spare and warms another", async () => {
   const { pool, spare, store, claudes } = withSpare();
   spare.warm({ cwd: "/work", model: "opus" });
@@ -167,6 +228,20 @@ it("starts a new conversation on the shared spare and warms another", async () =
   expect(used?.prompts).toEqual(["hello"]);
   expect(store.get("c/root")).toMatchObject({ id: "spare-1", seen: 10 });
   expect(pool.snapshot()).toEqual([{ key: "c/root", busy: false }]);
+});
+
+it("hands over no spare started with another compaction threshold", async () => {
+  const { spare, claudes } = withSpare();
+  spare.warm({ cwd: "/work", model: "opus" });
+  await flush();
+  await expect(
+    spare.take({ cwd: "/work", model: "opus", compactAt: 200000 }),
+  ).resolves.toBeUndefined();
+  spare.warm({ cwd: "/work", model: "opus", compactAt: 200000 });
+  await flush();
+  expect(claudes().at(-1)?.options.env?.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe(
+    "200000",
+  );
 });
 
 it("hands the spare's tools to the agent that takes it", async () => {
@@ -434,6 +509,36 @@ it("starts no spare again after one dies, until a conversation starts", async ()
   expect(claudes()).toHaveLength(3);
 });
 
+it("starts each message with the servers that failed to start", async () => {
+  const list: McpList = {
+    servers: [
+      {
+        name: "docs",
+        enabled: true,
+        slot: "00000000000000a1",
+        transport: "http",
+        url: "https://docs.test/mcp",
+        headers: [],
+      },
+    ],
+    enabledInherited: [],
+  };
+  const statuses = [{ name: "docs", status: "failed", error: "refused" }];
+  const agent = { pubkey: "cd".repeat(32), relay: "wss://relay" };
+  const { pool, claudes } = sessions({
+    tools: async () => ({}),
+    agent,
+    mcp: { list, statuses },
+  });
+  await pool.deliver("c/one", "hello", 1);
+  await pool.deliver("c/one", "again", 2);
+  const note = mcpFailureNote({ docs: "refused" });
+  expect(claudes()[0]?.prompts).toEqual([
+    `${note}\n\nhello`,
+    `${note}\n\nagain`,
+  ]);
+});
+
 it("continues a conversation in its own process, apart from others", async () => {
   const { pool, claudes } = sessions();
   await pool.deliver("c/one", "first", 1);
@@ -518,7 +623,8 @@ it("resumes a saved conversation after its process stops", async () => {
   vi.useFakeTimers();
   const store = memoryStore();
   const started = vi.fn();
-  const { pool, claudes } = sessions({ store, started });
+  const again = vi.fn();
+  const { pool, claudes } = sessions({ store, started, resumed: again });
   await pool.deliver("c/root", "first", 1);
   const first = claudes()[0];
   vi.advanceTimersByTime(IDLE_MS + 1);
@@ -530,8 +636,10 @@ it("resumes a saved conversation after its process stops", async () => {
   expect(resumed?.options.args).toContain("new-1");
   expect(resumed?.prompts).toEqual(["later"]);
   expect(store.get("c/root")).toMatchObject({ id: "new-1", seen: 5 });
-  // Only the new session tells what it started with; the resume does not.
+  // Only the new session tells what it started with; the resume tells what
+  // it was resumed with.
   expect(started.mock.calls).toEqual([["new-1", "prompt", undefined]]);
+  expect(again.mock.calls).toEqual([["new-1", "prompt"]]);
 });
 
 it("offers the conversation used longest ago that is doing nothing, to stop", async () => {
@@ -722,6 +830,45 @@ it("applies new settings over background work once no reply is running", async (
   );
 });
 
+it("keeps background work through a section change until a new turn needs the new prompt", async () => {
+  const { pool, claudes, setSections } = sessions({ hold: true });
+  const first = pool.deliver("c/root", "start a build", 1);
+  await flush();
+  const [process] = claudes();
+  backgroundTasks(process, {});
+  // A plugin changes the conversation's sections while the reply runs.
+  setSections("plugin");
+  process?.finish();
+  await first;
+  pool.reconfigure();
+  await flush();
+  expect(process?.killed).toBe(false);
+  // Once the work ends, the process waits for the next turn.
+  backgroundTasks(process);
+  await flush();
+  expect(process?.killed).toBe(false);
+  const again = pool.deliver("c/root", "again", 2);
+  await flush();
+  expect(process?.killed).toBe(true);
+  expect(claudes().at(-1)?.options.args).toEqual(
+    expect.arrayContaining(["--resume", "new-1"]),
+  );
+  claudes().at(-1)?.finish();
+  await again;
+});
+
+it("gives an idle session new sections as its reply ends", async () => {
+  const { pool, claudes, setSections } = sessions({ hold: true });
+  const first = pool.deliver("c/root", "hello", 1);
+  await flush();
+  const [process] = claudes();
+  setSections("plugin");
+  process?.finish();
+  await first;
+  await flush();
+  expect(process?.killed).toBe(true);
+});
+
 it("starts over when a saved session no longer loads", async () => {
   const store = memoryStore();
   store.set("c/root", { id: "lost", seen: 4, at: 1 });
@@ -813,6 +960,36 @@ it("runs a turn with the model and effort it was delivered with, starting over i
   expect(fresh?.prompts).toEqual(["hello again", "next"]);
   expect(fresh?.models).toEqual(["haiku", "opus"]);
   expect(fresh?.efforts).toEqual(["low", "high"]);
+});
+
+it("asks a model route for a new turn's pick, and not for a steer", async () => {
+  const { pool, claudes } = sessions({ hold: true });
+  const route = vi.fn(async () => ({ model: "haiku", effort: "low" }));
+  const first = pool.deliver("c/root", "first", 1, { route });
+  await flush();
+  const process = claudes()[0];
+  if (!process) throw new Error("no process");
+  const steer = vi.fn(async () => ({ model: "sonnet" }));
+  const second = pool.deliver("c/root", "plain", 2, {
+    steer: "steer",
+    route: steer,
+  });
+  await flush();
+  expect(process.prompts).toEqual(["first", "steer"]);
+  expect(process.models).toEqual(["haiku", "haiku"]);
+  expect(route).toHaveBeenCalledTimes(1);
+  expect(steer).not.toHaveBeenCalled();
+  process.finish();
+  await expect(first).resolves.toEqual({ ok: true });
+  await expect(second).resolves.toEqual({ ok: true });
+});
+
+it("sends nothing when a model route's choice was stopped", async () => {
+  const { pool, claudes } = sessions();
+  await expect(
+    pool.deliver("c/root", "hello", 1, { route: async () => undefined }),
+  ).resolves.toEqual({ ok: true, undelivered: true });
+  expect(claudes().flatMap((process) => process.prompts)).toEqual([]);
 });
 
 it("runs any number of conversations at once", async () => {
@@ -1218,6 +1395,119 @@ it("shares a temporary metadata lookup, releases its process, and refreshes afte
   pool.dispose();
 });
 
+it("reads metadata again when settings change before Claude lists its models", async () => {
+  let release!: () => void;
+  const initialized = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { pool, claudes, setModel } = sessions({ initialized });
+  const result = pool.metadata();
+  await flush();
+  const [first] = claudes();
+  if (!first) throw new Error("no discovery process");
+  first.withhold = "initialize";
+  release();
+  await flush();
+  setModel("haiku");
+  pool.reconfigure();
+  const metadata = await result;
+  expect(first.killed).toBe(true);
+  expect(metadata.models).not.toHaveLength(0);
+  expect(claudes()).toHaveLength(2);
+  expect(metadata.model).toBe("claude-haiku-5-5");
+  pool.dispose();
+});
+
+it("reads a live process's metadata when the lookup it shares is stopped", async () => {
+  let release!: () => void;
+  const initialized = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { pool, claudes } = sessions({ initialized });
+  const first = pool.metadata();
+  await flush();
+  const [discovery] = claudes();
+  if (!discovery) throw new Error("no discovery process");
+  discovery.withhold = "initialize";
+  release();
+  await flush();
+  await pool.deliver("c/root", "hello", 1);
+  const second = pool.metadata();
+  const results = Promise.allSettled([first, second]);
+  await flush();
+  pool.reconfigure();
+  await results;
+  pool.dispose();
+  await expect(first).resolves.toMatchObject({ model: "claude-opus-5-5" });
+  await expect(second).resolves.toMatchObject({ model: "claude-opus-5-5" });
+});
+
+it("reopens a conversation whose admission check settings changed under", async () => {
+  let release!: () => void;
+  const initialized = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { pool, claudes, setModel } = sessions({ initialized });
+  const checks: (string | undefined)[] = [];
+  const admit = async () => {
+    const reading = pool.metadata();
+    if (!checks.length) {
+      await flush();
+      setModel("haiku");
+      pool.reconfigure();
+    }
+    const { models, model } = await reading;
+    checks.push(model);
+    if (!models.length) throw new Error("Couldn't check the effort");
+  };
+  const delivered = pool.deliver("c/root", "hello", 1, { admit });
+  await flush();
+  const [first] = claudes();
+  if (!first) throw new Error("no conversation process");
+  first.withhold = "initialize";
+  release();
+  await expect(delivered).resolves.toMatchObject({ ok: true });
+  expect(first.killed).toBe(true);
+  expect(first.prompts).toHaveLength(0);
+  expect(claudes().at(-1)?.prompts).toEqual(["hello"]);
+  expect(checks.at(-1)).toBe("claude-haiku-5-5");
+  pool.dispose();
+});
+
+it("settles an admission whose process keeps exiting before Claude lists its models", async () => {
+  const { pool, claudes } = sessions();
+  const admit = async () => {
+    const process = claudes().at(-1);
+    process?.exit(1, "bad flag\n");
+    const { models } = await pool.metadata();
+    if (!models.length) throw new Error("Couldn't check the effort");
+  };
+  await expect(
+    pool.deliver("c/root", "hello", 1, { admit }),
+  ).resolves.toMatchObject({ ok: false, undelivered: true });
+  expect(claudes().length).toBeLessThan(10);
+  pool.dispose();
+});
+
+it("reads metadata again when settings change while its lookup stops", async () => {
+  let release!: () => void;
+  const killing = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { pool, claudes, setModel } = sessions({ killing });
+  const result = pool.metadata();
+  await flush(10);
+  const [first] = claudes();
+  if (!first) throw new Error("no discovery process");
+  expect(first.killed).toBe(false);
+  setModel("haiku");
+  pool.reconfigure();
+  release();
+  await expect(result).resolves.toMatchObject({ model: "claude-haiku-5-5" });
+  expect(claudes()).toHaveLength(2);
+  pool.dispose();
+});
+
 it("does not start metadata discovery after its agent is disposed during launch", async () => {
   let release!: () => void;
   const launched = new Promise<void>((resolve) => {
@@ -1433,6 +1723,60 @@ it("releases a conversation handover when its refresh fails", async () => {
   } finally {
     f.pool.dispose();
   }
+});
+
+it("attributes a new conversation on the adopted spare and saves its binding beside the session", async () => {
+  const { pool, spare, store, claudes } = withSpare({
+    env: {
+      ANTHROPIC_BASE_URL: "https://gateway.example/ai-gateway/anthropic",
+      ANTHROPIC_CUSTOM_HEADERS: "x-keep: configured",
+    },
+  });
+  spare.warm({ cwd: "/work", model: "opus" });
+  await flush();
+  const seen: unknown[] = [];
+  const attribute = vi.fn(async (process: ClaudeProcess, saved: unknown) => {
+    seen.push(saved);
+    await process.attribute({
+      origin: "https://gateway.example",
+      profile: VECTOR_PROFILE,
+      headers: { [VECTOR_PROFILE.headers.launcher_client]: "client-a" },
+    });
+    return VECTOR_BINDING;
+  });
+  await pool.deliver("c/root", "hello", 10, { attribute });
+  const [used] = claudes();
+  // The spare was warmed before any agent; its own headers are read at the
+  // first attribution, so nothing of another conversation carries over.
+  expect(used?.headers).toEqual([
+    "x-keep: configured\nx-gw-launcher-client: client-a",
+  ]);
+  expect(store.get("c/root")).toMatchObject({
+    id: "spare-1",
+    gateway: VECTOR_BINDING,
+  });
+  // The next turn is given the binding saved beside its session.
+  await pool.deliver("c/root", "again", 11, { attribute });
+  expect(seen).toEqual([undefined, VECTOR_BINDING]);
+});
+
+it("gives a resumed session only the binding saved beside it", async () => {
+  const store = memoryStore();
+  store.set("c/root", {
+    id: "old",
+    seen: 1,
+    gateway: VECTOR_BINDING,
+    at: 1,
+  });
+  const { pool } = sessions({ known: new Set(["old"]), store });
+  const attribute = vi.fn(async () => undefined);
+  await pool.deliver("c/root", "hello", 10, { attribute });
+  expect(attribute).toHaveBeenCalledWith(expect.anything(), VECTOR_BINDING);
+  // New session forgets it with the harness session.
+  await pool.forget("c/root");
+  await pool.deliver("c/root", "fresh", 11, { attribute });
+  expect(attribute).toHaveBeenLastCalledWith(expect.anything(), undefined);
+  expect(store.get("c/root")?.gateway).toBeUndefined();
 });
 
 it("retains a missing remote session until the owner starts a new session", async () => {

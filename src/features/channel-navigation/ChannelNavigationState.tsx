@@ -1,12 +1,8 @@
 import {
   ChannelLifecycleDialog,
+  lifecycleFocusFallback,
   lifecycleNoun,
 } from "../../bundled/channels/ChannelLifecycleDialog";
-import {
-  ArchiveInactiveChats,
-  inactiveChat,
-  type InactiveChatsRun,
-} from "../../bundled/channels/ArchiveInactiveChats";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useOptimisticMute } from "../../bundled/channels/useOptimisticMute";
@@ -59,8 +55,64 @@ function createMenuActions() {
     },
   };
 }
+/** A panel's button on the selected channel's sidebar row. */
+export type ChannelRowButton = Readonly<{
+  key: string;
+  /** Visible text after the host's plus. */
+  text: string;
+  /** Accessible name: the panel's channel menu label. */
+  label: string;
+  activate(trigger: HTMLElement | null): void;
+}>;
+type RowButtons = Readonly<{
+  channelId: string;
+  /** Read when the row renders, so eligibility is current as it is shown. */
+  buttons(channel: ChannelSummary): readonly ChannelRowButton[];
+}>;
+/** The open conversation lends its row the channel menu's row buttons. */
+function createRowButtons() {
+  let current: RowButtons | undefined;
+  const listeners = new Set<() => void>();
+  const notify = () => {
+    for (const listener of [...listeners]) listener();
+  };
+  return {
+    snapshot: () => current,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    publish(buttons: RowButtons) {
+      current = buttons;
+      notify();
+      return () => {
+        if (current !== buttons) return;
+        current = undefined;
+        notify();
+      };
+    },
+  };
+}
 const noActions = () => undefined;
 const noSubscribe = () => () => {};
+const noRowButtons: readonly ChannelRowButton[] = [];
+/**
+ * The row buttons of the channel the conversation shows, if this is its row.
+ * `lent` holds whenever the row is lent buttons, even if none is eligible now,
+ * so the row knows to read their eligibility again.
+ */
+export function useChannelRowButtons(channel: ChannelSummary, shown: boolean) {
+  const handoff = useChannelNavigation();
+  const lent = useSyncExternalStore(
+    handoff?.rowButtons.subscribe ?? noSubscribe,
+    handoff?.rowButtons.snapshot ?? noActions,
+  );
+  return shown && lent?.channelId === channel.id
+    ? { lent: true, buttons: lent.buttons(channel) }
+    : { lent: false, buttons: noRowButtons };
+}
 export function useChannelMenuActions() {
   const handoff = useChannelNavigation();
   return useSyncExternalStore(
@@ -75,6 +127,18 @@ type LifecycleCallbacks = {
    * current destination, including a reopened visit to the deleted chat. */
   depart(visit: "origin" | "current"): void;
 };
+
+type FocusOrigin = {
+  trigger?: HTMLElement | undefined;
+  focusFallback?: HTMLElement | undefined;
+};
+/** The action's trigger, or the pane's fallback once the trigger is retired. */
+const focusOrigin = (origin: FocusOrigin | undefined) =>
+  origin?.trigger?.isConnected
+    ? origin.trigger
+    : origin?.focusFallback?.isConnected
+      ? origin.focusFallback
+      : undefined;
 
 type PreparingDm = { existing: Set<string>; members: Set<string | undefined> };
 type State = {
@@ -97,12 +161,6 @@ type State = {
     | undefined;
   /** Undos chosen while another lifecycle action held the gate, oldest first. */
   queuedUndos: readonly ChannelSummary[];
-  /** The bulk archive of a workspace's inactive chats, or its Undo, now
-   * holding the lifecycle gate. The session owns it, so a sidebar remount
-   * cannot drop it. */
-  inactiveRun: InactiveChatsRun | undefined;
-  /** Bulk runs waiting for the gate, oldest first. */
-  inactiveRuns: readonly InactiveChatsRun[];
   /** The viewer's own Leave or Delete that completed, or failed unconfirmed
    * so the relay may still apply it; its loss of access is then not someone
    * else's doing. Each is kept until the relay answers for its channel (see
@@ -131,9 +189,16 @@ type ActivityAgent = {
 };
 type Handoff = State & {
   menuActions: ReturnType<typeof createMenuActions>;
+  rowButtons: ReturnType<typeof createRowButtons>;
   mute: ReturnType<typeof useOptimisticMute>;
   muteRecovery: RefObject<
-    { focus(channelId: string): void; closeMenu(): void } | undefined
+    | {
+        focus(channelId: string): void;
+        /** Reveals, holds and focuses the row where a move placed the channel. */
+        focusPlacement(channelId: string, saving: Promise<unknown>): void;
+        closeMenu(): void;
+      }
+    | undefined
   >;
   lifecycleCallbacks: RefObject<LifecycleCallbacks | undefined>;
   /** The Solo sidebar's shown chats nearest one, nearest first. */
@@ -156,13 +221,6 @@ type Handoff = State & {
   closeLifecycle(): void;
   /** Unarchives through the same gate as every lifecycle action. */
   undoArchive(channel: ChannelSummary): void;
-  /** Queues a workspace's inactive-chat archive, or its Undo. */
-  archiveInactive(run: Omit<InactiveChatsRun, "key">): void;
-  /** The Solo sidebar's check that a chat is still inactive in its workspace,
-   * including chat placement and the open chat. Published by the sidebar. */
-  inactiveIn: RefObject<
-    ((workspaceId: string, channelId: string) => boolean) | undefined
-  >;
 };
 const ChannelNavigationContext = createContext<Handoff | undefined>(undefined);
 export const useChannelNavigation = () => useContext(ChannelNavigationContext);
@@ -180,10 +238,17 @@ export function ChannelNavigationProvider({
   const scope = connection.scope ?? "disconnected";
   const mute = useOptimisticMute(connection.session.sidebarPreferences.setMute);
   const muteRecovery = useRef<
-    { focus(channelId: string): void; closeMenu(): void } | undefined
+    | {
+        focus(channelId: string): void;
+        focusPlacement(channelId: string, saving: Promise<unknown>): void;
+        closeMenu(): void;
+      }
+    | undefined
   >(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: retire all sidebar callbacks when the relay session or scope changes.
   const menuActions = useMemo(createMenuActions, [connection.session, scope]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retire the row's buttons when the relay session or scope changes.
+  const rowButtons = useMemo(createRowButtons, [connection.session, scope]);
   const lifecycleCallbacks = useRef<LifecycleCallbacks | undefined>(undefined);
   const soloNeighbors = useRef<((channelId: string) => string[]) | undefined>(
     undefined,
@@ -191,14 +256,13 @@ export function ChannelNavigationProvider({
   const openSuccessor = useRef<((channelId: string) => void) | undefined>(
     undefined,
   );
-  const inactiveIn = useRef<
-    ((workspaceId: string, channelId: string) => boolean) | undefined
-  >(undefined);
-  const inactiveRunKey = useRef(0);
   const [failure, setFailure] = useState<{
     session: RelaySession;
     title: string;
     message: string;
+    refresh: boolean;
+    action: ChannelLifecycleAction | undefined;
+    origin: FocusOrigin | undefined;
   }>();
   const activityThread = useRef<ActivityThread | undefined>(undefined);
   const activityAgent = useRef<ActivityAgent | undefined>(undefined);
@@ -227,16 +291,11 @@ export function ChannelNavigationProvider({
   }, [update]);
   // The relay runs one lifecycle action per session, so an Undo waits for the
   // action holding the gate instead of colliding with it.
-  const queuedUndo =
-    !state.lifecycleDialog && !state.inactiveRun
-      ? state.queuedUndos[0]
-      : undefined;
+  const queuedUndo = !state.lifecycleDialog ? state.queuedUndos[0] : undefined;
   useLayoutEffect(() => {
     if (!queuedUndo) return;
     update((previous) =>
-      previous.lifecycleDialog ||
-      previous.inactiveRun ||
-      previous.queuedUndos[0] !== queuedUndo
+      previous.lifecycleDialog || previous.queuedUndos[0] !== queuedUndo
         ? previous
         : {
             ...previous,
@@ -249,25 +308,6 @@ export function ChannelNavigationProvider({
           },
     );
   }, [queuedUndo, update]);
-  // A bulk run takes the gate once no single-chat action holds it.
-  const queuedRun =
-    !state.lifecycleDialog && !state.inactiveRun
-      ? state.inactiveRuns[0]
-      : undefined;
-  useLayoutEffect(() => {
-    if (!queuedRun) return;
-    update((previous) =>
-      previous.lifecycleDialog ||
-      previous.inactiveRun ||
-      previous.inactiveRuns[0] !== queuedRun
-        ? previous
-        : {
-            ...previous,
-            inactiveRun: queuedRun,
-            inactiveRuns: previous.inactiveRuns.slice(1),
-          },
-    );
-  }, [queuedRun, update]);
   const lifecycleOrigin = state.lifecycleDialog?.origin;
   // Navigation is presentation, not evidence of deletion. Keep the session's
   // write owner and listed chat until the relay confirms removal.
@@ -312,21 +352,14 @@ export function ChannelNavigationProvider({
     () => ({
       ...state,
       menuActions,
+      rowButtons,
       mute,
       muteRecovery,
       lifecycleCallbacks,
       soloNeighbors,
       openSuccessor,
-      inactiveIn,
       activityThread,
       activityAgent,
-      archiveInactive(run) {
-        const key = ++inactiveRunKey.current;
-        update((previous) => ({
-          ...previous,
-          inactiveRuns: [...previous.inactiveRuns, { ...run, key }],
-        }));
-      },
       prepareDm(members) {
         // Capture before the caller starts opening the DM, not in a deferred updater.
         const existing = new Set(
@@ -353,18 +386,7 @@ export function ChannelNavigationProvider({
                   action,
                   callbacks,
                   ...(trigger ? { trigger } : {}),
-                  // Settings actions can remount after an archive-state change;
-                  // the tab header lives outside the settings aside.
-                  focusFallback:
-                    trigger
-                      ?.closest("[data-panel-workspace]")
-                      ?.querySelector<HTMLElement>(
-                        'button[aria-label="Close Channel settings tab"]',
-                      ) ??
-                    trigger
-                      ?.closest("aside")
-                      ?.querySelector<HTMLElement>("button") ??
-                    undefined,
+                  focusFallback: trigger && lifecycleFocusFallback(trigger),
                   ...(origin ? { origin } : {}),
                 },
               },
@@ -395,7 +417,7 @@ export function ChannelNavigationProvider({
       },
       undoArchive(channel) {
         update((previous) =>
-          previous.lifecycleDialog || previous.inactiveRun
+          previous.lifecycleDialog
             ? {
                 ...previous,
                 queuedUndos: [
@@ -418,6 +440,7 @@ export function ChannelNavigationProvider({
     [
       state,
       menuActions,
+      rowButtons,
       mute,
       connection.session,
       connection.viewer,
@@ -502,6 +525,12 @@ export function ChannelNavigationProvider({
             action={state.lifecycleDialog.action}
             confirmed={state.lifecycleDialog.confirmed ?? false}
             autoJoin={state.lifecycleDialog.channel.autoJoin ?? false}
+            visibility={
+              state.lifecycleDialog.channel.archived ||
+              state.lifecycleDialog.channel.metadataCached
+                ? undefined
+                : state.lifecycleDialog.channel.visibility
+            }
             undo={() => {
               // The toast outlives this dialog: Undo restores the channel it archived.
               if (archived) value.undoArchive(archived);
@@ -510,14 +539,7 @@ export function ChannelNavigationProvider({
             onSubmit={value.beginLifecycle}
             // Submission closes asynchronously; use the same captured origin
             // as cancellation instead of Base UI's older focus-history entry.
-            finalFocus={() => {
-              const { trigger, focusFallback } = state.lifecycleDialog ?? {};
-              return trigger?.isConnected
-                ? trigger
-                : focusFallback?.isConnected
-                  ? focusFallback
-                  : true;
-            }}
+            finalFocus={() => focusOrigin(state.lifecycleDialog) ?? true}
             close={() => {
               (
                 state.lifecycleDialog?.callbacks ?? lifecycleCallbacks.current
@@ -530,48 +552,55 @@ export function ChannelNavigationProvider({
               )?.depart(departOnSubmit ? "current" : "origin");
               endLifecycle(state.lifecycleDialog, true);
             }}
-            failed={(title, message, unconfirmed) => {
+            failed={(title, message, unconfirmed, refresh) => {
               setFailure({
                 session: connection.session,
                 title,
                 message: departOnSubmit
                   ? `${state.lifecycleDialog?.channel.name}: ${message}`
                   : message,
+                refresh,
+                action: state.lifecycleDialog?.action,
+                origin: state.lifecycleDialog,
               });
               endLifecycle(state.lifecycleDialog, unconfirmed);
             }}
           />
         )}
-      {state.session === connection.session && state.inactiveRun && (
-        <ArchiveInactiveChats
-          key={state.inactiveRun.key}
-          session={connection.session}
-          run={state.inactiveRun}
-          eligible={(id) => {
-            const run = state.inactiveRun;
-            const channel = connection.session.channels
-              .list()
-              .channels.find((channel) => channel.id === id);
-            // Between sidebar mounts, the session's own evidence still applies.
-            return (
-              !!run &&
-              !!channel &&
-              (inactiveIn.current?.(run.workspaceId, id) ??
-                inactiveChat(connection.session, channel, Date.now() / 1000))
-            );
-          }}
-          undo={value.archiveInactive}
-          close={() =>
-            update((previous) => ({ ...previous, inactiveRun: undefined }))
-          }
-        />
-      )}
       {failure?.session === connection.session && (
         <ToastNotice
           title={failure.title}
           description={failure.message}
           onDismiss={() => setFailure(undefined)}
-        />
+        >
+          {failure.refresh && (
+            <Button
+              type="button"
+              size="sm"
+              onClick={(event) => {
+                // Read the writer, not a replica that may predate the change.
+                connection.session.channels.refreshList?.({
+                  consistency: "strong",
+                });
+                // Hide's effect is DM visibility, which the list does not read.
+                if (failure.action === "hide")
+                  void connection.session.channelLifecycle.refreshVisibility(
+                    undefined,
+                    { consistency: "strong" },
+                  );
+                // Removing the toast drops its focus. Return it to the failed
+                // action unless the person is already elsewhere; Settings
+                // hands it on if the refresh retires that action.
+                const active = document.activeElement;
+                if (active === event.currentTarget || active === document.body)
+                  focusOrigin(failure.origin)?.focus({ preventScroll: true });
+                setFailure(undefined);
+              }}
+            >
+              Refresh channels
+            </Button>
+          )}
+        </ToastNotice>
       )}
     </ChannelNavigationContext>
   );
@@ -592,8 +621,6 @@ function restore(session: RelaySession, scope: string): State {
     preparingDm: undefined,
     lifecycleDialog: undefined,
     queuedUndos: [],
-    inactiveRun: undefined,
-    inactiveRuns: [],
     ownLosses: [],
   };
 }

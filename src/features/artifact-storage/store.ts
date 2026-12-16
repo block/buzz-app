@@ -1,5 +1,11 @@
+import { runtimePerformance } from "../developer/runtime-performance";
 import type { JsonValue } from "../navigation/targets";
 import { relayPartition } from "../relay/partition";
+import {
+  ARTIFACT_DATABASE as DB,
+  ARTIFACT_STORES as STORES,
+  openArtifactDatabase,
+} from "./database";
 import type {
   ArtifactBatch,
   ArtifactCollectionChange,
@@ -7,6 +13,7 @@ import type {
   ArtifactEntry,
   ArtifactImport,
   ArtifactIndex,
+  ArtifactMatchingPageQuery,
   ArtifactPage,
   ArtifactPageQuery,
   HostArtifactCollection,
@@ -14,8 +21,6 @@ import type {
   SavedArtifact,
 } from "./types";
 
-const DB = "buzz-artifacts-v1";
-const STORES = ["records", "preferences", "entries", "metadata"];
 type Row = {
   record: SavedArtifact;
   scope: string;
@@ -23,10 +28,22 @@ type Row = {
   id: string;
 };
 type StoredPreference = { value: JsonValue };
+type PageRow = { id: string; order: string };
+type IndexKey = [
+  scope: string,
+  collection: string,
+  index: string,
+  value: string,
+  order: string,
+  id: string,
+];
+const INDEX_BATCH_SIZE = 256;
 
 // Bound both transaction hints and queued delivery, including unusually long IDs.
 const MAX_CHANGE_IDS = 512;
 const MAX_CHANGE_CHARACTERS = 16_384;
+// Bound one read transaction like a page.
+const MAX_LOOKUP_IDS = 1000;
 function changeBuffer() {
   let ids = new Set<string>();
   let characters = 0;
@@ -129,6 +146,29 @@ function sameRefresh(
   return left?.source === right.source && left.generation === right.generation;
 }
 
+type SavedSource = { value: string; unconfirmed?: true };
+/**
+ * A version change keeps relay progress but leaves its source unconfirmed.
+ * The next refresh confirms it, or binds a different query and drops the
+ * progress saved for the old one.
+ */
+function sourceBinding(saved: SavedSource | undefined, source: string) {
+  if (saved?.value === source) return saved.unconfirmed ? "confirm" : "bound";
+  if (!saved) return "bind";
+  if (saved.unconfirmed) return "rebind";
+  throw new Error("Artifact collection query changed");
+}
+
+function readResult<T, K extends keyof T>(source: T, key: K): T[K] {
+  const timing = runtimePerformance.begin("idb.result");
+  try {
+    // The first access can decode the stored value on the main thread.
+    return source[key];
+  } finally {
+    runtimePerformance.end(timing);
+  }
+}
+
 /** Same IndexedDB transaction boundary as the relay journals. No head-cache eviction. */
 export function createArtifactStore(viewer: string, relay: string) {
   if (!viewer || !relay)
@@ -140,67 +180,16 @@ export function createArtifactStore(viewer: string, relay: string) {
   function database() {
     if (closed) throw new Error("Artifact storage closed");
     if (!opening) {
-      const attempt = new Promise<IDBDatabase>((resolve, reject) => {
-        const request = indexedDB.open(DB, 3);
-        let blocked = false;
-        request.onupgradeneeded = () => {
-          const db = request.result;
-          if (db.objectStoreNames.contains("members"))
-            db.deleteObjectStore("members");
-          if (db.objectStoreNames.contains("records")) {
-            const transaction = request.transaction;
-            if (!transaction)
-              throw new Error("Artifact database upgrade has no transaction");
-            const records = transaction.objectStore("records");
-            if (!records.indexNames.contains("channel"))
-              records.createIndex("channel", [
-                "scope",
-                "collection",
-                "record.channelId",
-                "id",
-              ]);
-          }
-          for (const name of STORES) {
-            if (db.objectStoreNames.contains(name)) continue;
-            const store = db.createObjectStore(name, {
-              keyPath:
-                name === "entries"
-                  ? ["scope", "collection", "index", "value", "order", "id"]
-                  : name === "metadata"
-                    ? ["scope", "collection", "key"]
-                    : ["scope", "collection", "id"],
-            });
-            if (name === "entries")
-              store.createIndex("record", ["scope", "collection", "id"]);
-            if (name === "records")
-              store.createIndex("channel", [
-                "scope",
-                "collection",
-                "record.channelId",
-                "id",
-              ]);
-          }
+      const attempt = openArtifactDatabase(indexedDB).then((db) => {
+        if (closed) {
+          db.close();
+          throw new Error("Artifact storage closed");
+        }
+        db.onversionchange = () => {
+          db.close();
+          opening = undefined;
         };
-        request.onerror = () => reject(request.error);
-        request.onblocked = () => {
-          blocked = true;
-          reject(
-            new Error("Close other Buzz windows to open artifact storage"),
-          );
-        };
-        request.onsuccess = () => {
-          const db = request.result;
-          if (closed || blocked) {
-            db.close();
-            reject(new Error("Artifact storage closed"));
-            return;
-          }
-          db.onversionchange = () => {
-            db.close();
-            opening = undefined;
-          };
-          resolve(db);
-        };
+        return db;
       });
       opening = attempt;
       void attempt.catch(() => {
@@ -252,7 +241,16 @@ export function createArtifactStore(viewer: string, relay: string) {
         }
       };
       const then: Then = (request, next) => {
-        request.onsuccess = () => guard(() => next(request.result));
+        request.onsuccess = () =>
+          guard(() => {
+            const result = readResult(request, "result");
+            const timing = runtimePerformance.begin("idb.next");
+            try {
+              next(result);
+            } finally {
+              runtimePerformance.end(timing);
+            }
+          });
       };
       tx.oncomplete = () => {
         signal?.removeEventListener("abort", abort);
@@ -268,6 +266,26 @@ export function createArtifactStore(viewer: string, relay: string) {
         work(tx, then, (result) => {
           value = result;
         }),
+      );
+    });
+  }
+  function thenAll<T>(
+    then: Then,
+    requests: readonly IDBRequest<T>[],
+    next: (values: T[]) => void,
+  ) {
+    const last = requests.at(-1);
+    if (!last) {
+      next([]);
+      return;
+    }
+    // IndexedDB runs requests in transaction order. An earlier request error
+    // still aborts the transaction, even without a handler on that request.
+    then(last, (value) => {
+      next(
+        requests.map((request) =>
+          request === last ? value : readResult(request, "result"),
+        ),
       );
     });
   }
@@ -303,13 +321,24 @@ export function createArtifactStore(viewer: string, relay: string) {
       if (scheduled) return;
       scheduled = true;
       queueMicrotask(() => {
-        scheduled = false;
-        const hint = pending.take();
-        if (!hint || disposed) return;
-        for (const listener of changeListeners)
-          queueMicrotask(() => {
-            if (!disposed && changeListeners.has(listener)) listener(hint);
-          });
+        const timing = runtimePerformance.begin("idb.notify");
+        try {
+          scheduled = false;
+          const hint = pending.take();
+          if (!hint || disposed) return;
+          for (const listener of changeListeners)
+            queueMicrotask(() => {
+              if (disposed || !changeListeners.has(listener)) return;
+              const timing = runtimePerformance.begin("idb.notify");
+              try {
+                listener(hint);
+              } finally {
+                runtimePerformance.end(timing);
+              }
+            });
+        } finally {
+          runtimePerformance.end(timing);
+        }
       });
     };
     const channelName = `${DB}:${JSON.stringify(prefix)}`;
@@ -317,12 +346,23 @@ export function createArtifactStore(viewer: string, relay: string) {
     const changed = () => {
       for (const listener of listeners)
         queueMicrotask(() => {
-          if (!disposed && listeners.has(listener)) listener();
+          if (disposed || !listeners.has(listener)) return;
+          const timing = runtimePerformance.begin("idb.notify");
+          try {
+            listener();
+          } finally {
+            runtimePerformance.end(timing);
+          }
         });
     };
     channel.onmessage = (event) => {
-      changed();
-      notifyChanges(receivedChange(event.data));
+      const timing = runtimePerformance.begin("idb.broadcast");
+      try {
+        changed();
+        notifyChanges(receivedChange(event.data));
+      } finally {
+        runtimePerformance.end(timing);
+      }
     };
     const resetChanges = () => notifyChanges({ reset: true });
     channel.onmessageerror = resetChanges;
@@ -405,9 +445,12 @@ export function createArtifactStore(viewer: string, relay: string) {
           if (schema?.version > definition.version)
             throw new Error("Artifact collection requires a newer plugin");
           upgraded = !!schema;
-          metadata.delete(key("source"));
           metadata.delete(key("refresh"));
-          metadata.delete(key("checkpoint"));
+          // Saved records do not depend on the projection, so relay progress
+          // stays valid for the same query. See sourceBinding.
+          then(metadata.get(key("source")), (source) => {
+            if (source) metadata.put({ ...source, unconfirmed: true });
+          });
           const request = tx.objectStore("records").openCursor(range(prefix));
           then(request, (cursor) => {
             if (!cursor) {
@@ -422,10 +465,16 @@ export function createArtifactStore(viewer: string, relay: string) {
               return;
             }
             then(
-              tx.objectStore("preferences").get(key(cursor.value.id)),
+              tx
+                .objectStore("preferences")
+                .get(key(readResult(cursor, "value").id)),
               (pref: StoredPreference | undefined) =>
-                reindex(tx, then, cursor.value, pref?.value, () =>
-                  cursor.continue(),
+                reindex(
+                  tx,
+                  then,
+                  readResult(cursor, "value"),
+                  pref?.value,
+                  () => cursor.continue(),
                 ),
             );
           });
@@ -467,9 +516,9 @@ export function createArtifactStore(viewer: string, relay: string) {
       if (!source) throw new Error("Artifact source is empty");
       const metadata = tx.objectStore("metadata");
       then(metadata.get(key("source")), (saved) => {
-        if (saved && saved.value !== source)
-          throw new Error("Artifact collection query changed");
-        if (!saved)
+        const binding = sourceBinding(saved, source);
+        if (binding === "rebind") metadata.delete(key("checkpoint"));
+        if (binding !== "bound")
           metadata.put({ scope, collection, key: "source", value: source });
         next();
       });
@@ -488,26 +537,44 @@ export function createArtifactStore(viewer: string, relay: string) {
         });
       });
     }
-    function readEntry(
+    function readEntries(
       tx: IDBTransaction,
       then: Then,
-      id: string,
-      done: (entry: ArtifactEntry | undefined) => void,
+      ids: readonly string[],
+      done: (entries: (ArtifactEntry | undefined)[]) => void,
     ) {
-      then(tx.objectStore("records").get(key(id)), (row: Row | undefined) => {
-        if (!row) {
-          done(undefined);
-          return;
-        }
-        then(
-          tx.objectStore("preferences").get(key(id)),
-          (pref: StoredPreference | undefined) =>
-            done({
-              record: row.record,
-              ...(pref ? { preference: pref.value } : {}),
-            }),
-        );
-      });
+      const records = tx.objectStore("records");
+      const preferences = tx.objectStore("preferences");
+      thenAll(
+        then,
+        ids.map((id): IDBRequest<Row | undefined> => records.get(key(id))),
+        (rows) => {
+          const found = ids.flatMap((id, index) => {
+            const row = rows[index];
+            return row ? [{ id, index, row }] : [];
+          });
+          thenAll(
+            then,
+            found.map(
+              ({ id }): IDBRequest<StoredPreference | undefined> =>
+                preferences.get(key(id)),
+            ),
+            (prefs) => {
+              const entries: (ArtifactEntry | undefined)[] = rows.map(
+                () => undefined,
+              );
+              for (const [position, { index, row }] of found.entries()) {
+                const pref = prefs[position];
+                entries[index] = {
+                  record: row.record,
+                  ...(pref ? { preference: pref.value } : {}),
+                };
+              }
+              done(entries);
+            },
+          );
+        },
+      );
     }
     function mutate(
       tx: IDBTransaction,
@@ -538,15 +605,16 @@ export function createArtifactStore(viewer: string, relay: string) {
             );
             const preference =
               result.preference !== undefined ? result.preference : pref?.value;
+            const recordChanged =
+              !saved || !sameStoredValue(saved.record, result.row.record);
             if (
-              saved &&
-              sameStoredValue(saved.record, result.row.record) &&
+              !recordChanged &&
               sameStoredValue(previousPreference, preference)
             ) {
               next();
               return;
             }
-            tx.objectStore("records").put(result.row);
+            if (recordChanged) tx.objectStore("records").put(result.row);
             changes.add({ ids: [id] });
             if (result.preference !== undefined)
               tx.objectStore("preferences").put({
@@ -566,46 +634,217 @@ export function createArtifactStore(viewer: string, relay: string) {
         items[at++]?.();
       };
     }
+    // Chooses only how a page reads its preferences. Every read still
+    // fetches them all in its own transaction.
+    let densePreferences = false;
+    function hydratePage(
+      tx: IDBTransaction,
+      then: Then,
+      rows: PageRow[],
+      limit: number,
+      done: (page: ArtifactPage) => void,
+    ) {
+      const hasMore = rows.length > limit;
+      if (hasMore) rows.pop();
+      const last = rows.at(-1);
+      if (!last) {
+        done({ entries: [] });
+        return;
+      }
+      const next = { id: last.id, order: last.order };
+      const records = tx.objectStore("records");
+      const preferences = tx.objectStore("preferences");
+      // Requests in one transaction return in queue order, so every record
+      // result is ready when a later preference callback runs.
+      const saved = rows.map(
+        (row): IDBRequest<Row | undefined> => records.get(key(row.id)),
+      );
+      const values = new Map<string, JsonValue>();
+      const finish = () => {
+        const shown = new Set<string>();
+        done({
+          entries: rows.map((row, at) => {
+            const request = saved[at];
+            const entry = request && readResult(request, "result");
+            if (!entry) throw new Error("Artifact index has no record");
+            if (!values.has(row.id)) return { record: entry.record };
+            const value = values.get(row.id) as JsonValue;
+            // An entry listed twice still gets its own copy, as from a get.
+            const preference = shown.has(row.id)
+              ? structuredClone(value)
+              : value;
+            shown.add(row.id);
+            return { record: entry.record, preference };
+          }),
+          ...(hasMore ? { next } : {}),
+        });
+      };
+      const ids = [...new Set(rows.map((row) => row.id))].sort((left, right) =>
+        indexedDB.cmp(left, right),
+      );
+      const readEach = (rest: string[]) => {
+        if (!rest.length) {
+          finish();
+          return;
+        }
+        let remaining = rest.length;
+        for (const id of rest)
+          then(
+            preferences.get(key(id)),
+            (pref: StoredPreference | undefined) => {
+              if (pref) values.set(id, pref.value);
+              if (--remaining === 0) finish();
+            },
+          );
+      };
+      if (densePreferences) {
+        readEach(ids);
+        return;
+      }
+      // Most entries have no preference. One bounded read of the preferences
+      // between the page's lowest and highest ID usually finds all of them.
+      const lowest = ids[0] as string;
+      const highest = ids.at(-1) as string;
+      // A full batch includes at least one unselected ID. Bound the values
+      // we decode by the page size even when the selected IDs are far apart.
+      const batch = ids.length + 1;
+      then(
+        preferences.getAll(IDBKeyRange.bound(key(lowest), key(highest)), batch),
+        (found: (StoredPreference & { id: string })[]) => {
+          for (const pref of found) values.set(pref.id, pref.value);
+          const end = found.at(-1)?.id;
+          if (found.length < batch || end === undefined) {
+            finish();
+            return;
+          }
+          // A full batch proves presence only up to its last ID. Decoding
+          // full batches costs more than it saves, so later pages read
+          // each preference.
+          densePreferences = true;
+          readEach(ids.filter((id) => indexedDB.cmp(id, end) > 0));
+        },
+      );
+    }
+    function readPage(
+      query: ArtifactPageQuery,
+      membership?: ArtifactMatchingPageQuery["membership"],
+    ) {
+      const limit = query.limit ?? 100;
+      if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+        return Promise.reject(
+          new Error("Artifact page limit must be 1 to 1000"),
+        );
+      return run<ArtifactPage>("readonly", STORES, (tx, then, done) => {
+        const pagePrefix = [...prefix, query.index, query.value];
+        const pageRange = (after?: PageRow) =>
+          IDBKeyRange.bound(
+            after ? [...pagePrefix, after.order, after.id] : pagePrefix,
+            [...pagePrefix, []],
+            !!after,
+          );
+        const entries = tx.objectStore("entries");
+        const firstRange = pageRange(query.after);
+        const hydrate = (rows: PageRow[]) =>
+          hydratePage(tx, then, rows, limit, done);
+        if (!membership) {
+          then(entries.getAll(firstRange, limit + 1), hydrate);
+          return;
+        }
+        then(
+          entries.getAllKeys(
+            range([...prefix, membership.index, membership.value]),
+          ),
+          (keys) => {
+            if (!keys.length) {
+              hydrate([]);
+              return;
+            }
+            const memberIds = new Set(
+              (keys as IndexKey[]).map((key) => key[5]),
+            );
+            const matches: PageRow[] = [];
+            // Fetch ordered index rows in batches. Stop at the first extra
+            // match so only the requested page needs records and preferences.
+            const scan = (bounds: IDBKeyRange, size: number) => {
+              then(entries.getAll(bounds, size), (rows: PageRow[]) => {
+                for (const row of rows) {
+                  if (!memberIds.has(row.id)) continue;
+                  matches.push(row);
+                  if (matches.length > limit) {
+                    hydrate(matches);
+                    return;
+                  }
+                }
+                if (rows.length < size) hydrate(matches);
+                else scan(pageRange(rows.at(-1)), INDEX_BATCH_SIZE);
+              });
+            };
+            // Leave room for nonmembers in the first batch.
+            scan(firstRange, Math.min((limit + 1) * 2, INDEX_BATCH_SIZE));
+          },
+        );
+      });
+    }
     const handle: HostArtifactCollection = {
       scope: Object.freeze({ viewer, relay, partition: scope }),
       get: (id) =>
         run<ArtifactEntry | undefined>(
           "readonly",
           ["metadata", "records", "preferences"],
-          (tx, then, done) => readEntry(tx, then, id, done),
+          (tx, then, done) =>
+            readEntries(tx, then, [id], ([entry]) => done(entry)),
         ),
-      page(query: ArtifactPageQuery) {
-        const limit = query.limit ?? 100;
-        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 1000)
+      getMany(ids) {
+        if (!Array.isArray(ids) || ids.length > MAX_LOOKUP_IDS)
           return Promise.reject(
-            new Error("Artifact page limit must be 1 to 1000"),
+            new Error(`Artifact lookup takes at most ${MAX_LOOKUP_IDS} IDs`),
           );
-        return run<ArtifactPage>("readonly", STORES, (tx, then, done) => {
-          const pagePrefix = [...prefix, query.index, query.value];
-          const lower = query.after
-            ? [...pagePrefix, query.after.order, query.after.id]
-            : pagePrefix;
-          const request = tx
-            .objectStore("entries")
-            .openCursor(
-              IDBKeyRange.bound(lower, [...pagePrefix, []], !!query.after),
-            );
-          const entries: ArtifactEntry[] = [];
-          let last: { order: string; id: string } | undefined;
-          then(request, function visit(cursor) {
-            if (!cursor || entries.length === limit) {
-              done({ entries, ...(cursor && last ? { next: last } : {}) });
-              return;
-            }
-            const { id, order } = cursor.value;
-            readEntry(tx, then, id, (entry) => {
-              if (!entry) throw new Error("Artifact index has no record");
-              entries.push(entry);
-              last = { id, order };
-              cursor.continue();
-            });
-          });
-        });
+        // The read starts after the collection is ready; keep the caller's IDs.
+        const lookup = [...ids];
+        return run<(ArtifactEntry | undefined)[]>(
+          "readonly",
+          ["metadata", "records", "preferences"],
+          (tx, then, done) => readEntries(tx, then, lookup, done),
+        );
+      },
+      page(query: ArtifactPageQuery) {
+        return readPage(query);
+      },
+      pageMatching(query) {
+        const membership = query.membership;
+        if (
+          typeof membership?.index !== "string" ||
+          typeof membership.value !== "string"
+        )
+          return Promise.reject(
+            new Error("Artifact membership index and value are required"),
+          );
+        return readPage(query, membership);
+      },
+      hasEntries(index, values) {
+        if (!Array.isArray(values) || values.length > MAX_LOOKUP_IDS)
+          return Promise.reject(
+            new Error(
+              `Artifact index probe takes at most ${MAX_LOOKUP_IDS} values`,
+            ),
+          );
+        // The read starts after the collection is ready; keep the caller's values.
+        const probe = [...values];
+        return run<boolean[]>(
+          "readonly",
+          ["metadata", "entries"],
+          (tx, then, done) => {
+            const entries = tx.objectStore("entries");
+            const found: boolean[] = [];
+            let remaining = probe.length;
+            if (!remaining) done(found);
+            for (const [position, value] of probe.entries())
+              then(entries.getKey(range([...prefix, index, value])), (key) => {
+                found[position] = key !== undefined;
+                if (--remaining === 0) done(found);
+              });
+          },
+        );
       },
       subscribe(listener) {
         if (disposed) throw new Error("Artifact collection closed");
@@ -770,7 +1009,9 @@ export function createArtifactStore(viewer: string, relay: string) {
                 });
                 return;
               }
-              ids.push(String((cursor.primaryKey as IDBValidKey[])[2]));
+              ids.push(
+                String((readResult(cursor, "primaryKey") as IDBValidKey[])[2]),
+              );
               cursor.continue();
             });
           },
@@ -943,7 +1184,7 @@ export function createArtifactStore(viewer: string, relay: string) {
               if (--pending === 0) done();
               return;
             }
-            affected.add(cursor.value.collection);
+            affected.add(readResult(cursor, "value").collection);
             cursor.delete();
             cursor.continue();
           });

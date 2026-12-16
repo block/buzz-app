@@ -1,5 +1,8 @@
 //! One create-only human identity. Never consult legacy, agent, file or environment keys.
-use base64::{engine::general_purpose::STANDARD, Engine as _};
+use base64::{
+    engine::general_purpose::{STANDARD, STANDARD_NO_PAD},
+    Engine as _,
+};
 use bech32::{primitives::decode::CheckedHrpstring, Bech32, Hrp};
 use buzz_agent_controller::LegacyHumanError;
 use buzz_credential_store as credentials;
@@ -8,7 +11,7 @@ use nostr::{
     key::{Keys, SecretKey as NostrSecretKey},
     nips::nip44,
 };
-use secp256k1::{Keypair, PublicKey, Secp256k1, SecretKey};
+use secp256k1::{schnorr, Keypair, PublicKey, SecretKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -81,7 +84,7 @@ impl Key {
         let hash = Sha256::digest(serialized);
         let signature = self.schnorr(&hash).ok_or("Could not sign relay event")?;
         Ok(serde_json::json!({
-            "id": format!("{hash:x}"), "pubkey": pubkey,
+            "id": hex::encode(hash), "pubkey": pubkey,
             "created_at": event.created_at, "kind": event.kind,
             "tags": event.tags, "content": event.content, "sig": signature
         }))
@@ -100,16 +103,15 @@ impl Key {
         ])
     }
     fn schnorr(&self, digest: &[u8]) -> Option<String> {
-        let secp = Secp256k1::signing_only();
-        let mut secret = SecretKey::from_byte_array(*self.0).ok()?;
-        let mut pair = Keypair::from_secret_key(&secp, &secret);
+        let mut secret = SecretKey::from_secret_bytes(*self.0).ok()?;
+        let mut pair = Keypair::from_secret_key(&secret);
         secret.non_secure_erase();
         let mut random = Zeroizing::new([0; 32]);
         if getrandom::fill(random.as_mut()).is_err() {
             pair.non_secure_erase();
             return None;
         }
-        let signature = secp.sign_schnorr_with_aux_rand(digest, &pair, &random);
+        let signature = schnorr::sign_with_aux_rand(digest, &pair, &random);
         pair.non_secure_erase();
         Some(signature.to_string())
     }
@@ -148,8 +150,8 @@ impl Key {
         if let Some(public) = self.1.get() {
             return Ok(public.clone());
         }
-        let mut key = SecretKey::from_byte_array(*self.0).map_err(|_| INVALID)?;
-        let public = PublicKey::from_secret_key(&Secp256k1::signing_only(), &key)
+        let mut key = SecretKey::from_secret_bytes(*self.0).map_err(|_| INVALID)?;
+        let public = PublicKey::from_secret_key(&key)
             .x_only_public_key()
             .0
             .to_string();
@@ -378,7 +380,7 @@ struct Identity {
 impl Identity {
     fn restore(&mut self) -> Result<Option<String>> {
         if matches!(self.state, State::Closed) {
-            return Err("Buzz is signing out".into());
+            return Err(SIGNING_OUT.into());
         }
         if matches!(self.state, State::Unread) {
             self.state = match self.store.read()? {
@@ -488,6 +490,25 @@ impl Identity {
     }
 }
 
+fn valid_compact_workspace_id(row: &str) -> bool {
+    if let Some(escaped) = row.strip_prefix("~~") {
+        escaped.encode_utf16().count() < 256
+    } else if let Some(packed) = row.strip_prefix('~') {
+        packed.len() == 43
+            && STANDARD_NO_PAD
+                .decode(packed)
+                .is_ok_and(|bytes| bytes.len() == 32)
+    } else {
+        row != "__proto__"
+            && !row.trim().is_empty()
+            && row.encode_utf16().count() <= 256
+            && !(row.len() == 64
+                && row
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f')))
+    }
+}
+
 // Reject renderer-supplied arbitrary ciphertext/plaintext at the purpose-bound signer.
 fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Result<()> {
     let invalid = || "Invalid sidebar payload".to_owned();
@@ -499,18 +520,120 @@ fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Resu
         v.as_str()
             .is_some_and(|s| !s.trim().is_empty() && s.encode_utf16().count() <= max)
     };
+    let workspace_choices = matches!(
+        coordinate,
+        "channel-workspace-sort" | "channel-workspace-filter"
+    );
+    let choice_limit = if workspace_choices { 205 } else { 104 };
+    let coordinate = match coordinate {
+        "channel-workspace-sort" => "channel-sort",
+        "channel-workspace-filter" => "channel-filter",
+        _ => coordinate,
+    };
     match coordinate {
-        "channel-sections" => {
+        "channel-sections" | "channel-workspaces" => {
+            let workspaces = coordinate == "channel-workspaces";
             let sections = data
                 .get("sections")
                 .and_then(|v| v.as_array())
                 .ok_or_else(invalid)?;
-            let assignments = data
-                .get("assignments")
-                .and_then(|v| v.as_object())
-                .ok_or_else(invalid)?;
-            if sections.len() > 100 || assignments.len() > 1000 {
+            let (section_limit, assignment_limit) =
+                if workspaces { (200, 2000) } else { (100, 1000) };
+            if sections.len() > section_limit {
                 return Err(invalid());
+            }
+            if workspaces {
+                if data.keys().any(|key| {
+                    !matches!(
+                        key.as_str(),
+                        "version"
+                            | "sections"
+                            | "assignments"
+                            | "filings"
+                            | "sectionOrder"
+                            | "legacyTemplates"
+                            | "removedSections"
+                            | "unfiled"
+                            | "packedUnfiled"
+                            | "unifiedOnly"
+                            | "legacyImportClosed"
+                    )
+                }) {
+                    return Err(invalid());
+                }
+                let order = data
+                    .get("sectionOrder")
+                    .and_then(|order| order.as_array())
+                    .ok_or_else(invalid)?;
+                let mut keys = std::collections::HashSet::new();
+                if order.len() > section_limit + 6
+                    || order.iter().any(|key| {
+                        let Some(key) = key.as_str() else {
+                            return true;
+                        };
+                        !keys.insert(key)
+                            || (!matches!(
+                                key,
+                                "pages" | "starred" | "solo" | "channels" | "forums" | "dms"
+                            ) && !key.strip_prefix("group:").is_some_and(|id| {
+                                !id.trim().is_empty() && id.encode_utf16().count() <= 256
+                            }))
+                    })
+                {
+                    return Err(invalid());
+                }
+                for key in ["removedSections", "unfiled"] {
+                    if let Some(value) = data.get(key) {
+                        let list = value.as_array().ok_or_else(invalid)?;
+                        let mut unique = std::collections::HashSet::new();
+                        if list.iter().any(|id| {
+                            !text(id, 256) || id == "__proto__" || !unique.insert(id.as_str())
+                        }) {
+                            return Err(invalid());
+                        }
+                    }
+                }
+                if let Some(value) = data.get("legacyImportClosed") {
+                    if value.as_bool() != Some(true)
+                        || ["removedSections", "unfiled", "packedUnfiled", "unifiedOnly"]
+                            .iter()
+                            .any(|key| data.contains_key(*key))
+                    {
+                        return Err(invalid());
+                    }
+                }
+                if let Some(value) = data.get("packedUnfiled") {
+                    if !data.contains_key("filings") || data.contains_key("unfiled") {
+                        return Err(invalid());
+                    }
+                    let list = value.as_array().ok_or_else(invalid)?;
+                    let mut unique = std::collections::HashSet::new();
+                    if list.iter().any(|id| {
+                        !id.as_str()
+                            .is_some_and(|id| valid_compact_workspace_id(id) && unique.insert(id))
+                    }) {
+                        return Err(invalid());
+                    }
+                }
+                if let Some(templates) = data.get("legacyTemplates") {
+                    let templates = templates.as_object().ok_or_else(invalid)?;
+                    if templates.len() > section_limit
+                        || templates.iter().any(|(id, template)| {
+                            id.trim().is_empty()
+                                || id.encode_utf16().count() > 256
+                                || !template.as_str().is_some_and(|template| {
+                                    !template.is_empty()
+                                        && template.len() <= 128
+                                        && template.bytes().all(|byte| {
+                                            byte.is_ascii_alphanumeric()
+                                                || matches!(byte, b'_' | b'-')
+                                        })
+                                })
+                        })
+                    {
+                        return Err(invalid());
+                    }
+                }
             }
             let mut ids = std::collections::HashSet::new();
             for section in sections {
@@ -528,14 +651,50 @@ fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Resu
                     return Err(invalid());
                 }
             }
-            if assignments.iter().any(|(id, section)| {
-                id.trim().is_empty()
-                    || id.encode_utf16().count() > 256
-                    || !section
-                        .as_str()
-                        .is_some_and(|v| !v.trim().is_empty() && v.encode_utf16().count() <= 256)
-            }) {
-                return Err(invalid());
+            let assignment_count = if workspaces && data.contains_key("filings") {
+                let filings = data["filings"].as_object().ok_or_else(invalid)?;
+                if data.contains_key("assignments") {
+                    return Err(invalid());
+                }
+                let mut conversations = std::collections::HashSet::new();
+                for (workspace, rows) in filings {
+                    let rows = rows.as_array().ok_or_else(invalid)?;
+                    if rows.is_empty() || !ids.contains(workspace.as_str()) {
+                        return Err(invalid());
+                    }
+                    for row in rows {
+                        let row = row.as_str().ok_or_else(invalid)?;
+                        if !valid_compact_workspace_id(row)
+                            || !conversations.insert(row)
+                            || conversations.len() > assignment_limit
+                        {
+                            return Err(invalid());
+                        }
+                    }
+                }
+                conversations.len()
+            } else {
+                let assignments = data["assignments"].as_object().ok_or_else(invalid)?;
+                if assignments.len() > assignment_limit
+                    || assignments.iter().any(|(id, section)| {
+                        id.trim().is_empty()
+                            || id.encode_utf16().count() > 256
+                            || !text(section, 256)
+                    })
+                {
+                    return Err(invalid());
+                }
+                assignments.len()
+            };
+            if let Some(value) = data.get("unifiedOnly").filter(|_| workspaces) {
+                let count = sections.len() + assignment_count;
+                let bits = value.as_str().ok_or_else(invalid)?;
+                let bytes = STANDARD_NO_PAD.decode(bits).map_err(|_| invalid())?;
+                if bytes.len() != count.div_ceil(8)
+                    || (count % 8 != 0 && bytes.last().is_some_and(|last| last >> (count % 8) != 0))
+                {
+                    return Err(invalid());
+                }
             }
         }
         "channel-stars" | "channel-mutes" => {
@@ -571,9 +730,13 @@ fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Resu
                 .and_then(|v| v.as_object())
                 .ok_or_else(invalid)?;
             if coordinate == "channel-filter" {
-                if let Some(windows) = data.get("activeWindowSeconds") {
+                // Active's and Unreads' windows share one shape.
+                for windows in ["activeWindowSeconds", "unreadsWindowSeconds"]
+                    .iter()
+                    .filter_map(|field| data.get(*field))
+                {
                     let windows = windows.as_object().ok_or_else(invalid)?;
-                    if windows.len() > 104
+                    if windows.len() > choice_limit
                         || windows.iter().any(|(group, value)| {
                             group.trim().is_empty()
                                 || group.encode_utf16().count() > 264
@@ -586,7 +749,7 @@ fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Resu
                     }
                 }
             }
-            if groups.len() > 104
+            if groups.len() > choice_limit
                 || groups.iter().any(|(group, mode)| {
                     group.encode_utf16().count() > 264
                         || !mode.is_string()
@@ -634,7 +797,7 @@ fn validate_sidebar_payload(coordinate: &str, value: &serde_json::Value) -> Resu
             if !choices
                 .get("g")
                 .and_then(|v| v.as_object())
-                .is_some_and(|g| g.len() <= 104)
+                .is_some_and(|g| g.len() <= choice_limit)
             {
                 return Err(invalid());
             }
@@ -798,31 +961,54 @@ pub(crate) fn sidebar_coordinate(value: &str) -> bool {
     matches!(
         value,
         "channel-sections"
+            | "channel-workspaces"
             | "channel-stars"
             | "channel-mutes"
             | "channel-sort"
             | "channel-filter"
+            | "channel-workspace-sort"
+            | "channel-workspace-filter"
             | "main-agent"
     )
 }
 
-fn valid_read_coordinate(value: &str) -> bool {
-    value.strip_prefix("read-state:").is_some_and(|slot| {
-        slot.len() == 32
-            && slot
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+/// The two exact read-state shapes: version 1 read positions and the version 2
+/// expiring unread record. Each pairs its d prefix with its own t tag.
+fn read_namespace(version: u64) -> &'static str {
+    if version == 2 {
+        "read-state-unread-v2"
+    } else {
+        "read-state"
+    }
+}
+
+/// The blob version a coordinate holds, or None when it is neither shape.
+fn read_coordinate_version(value: &str) -> Option<u64> {
+    [1, 2].into_iter().find(|&version| {
+        value
+            .strip_prefix(read_namespace(version))
+            .and_then(|rest| rest.strip_prefix(':'))
+            .is_some_and(valid_read_slot)
     })
 }
 
-fn validate_read_blob(blob: &serde_json::Value) -> Result<()> {
+fn valid_read_slot(slot: &str) -> bool {
+    slot.len() == 32
+        && slot
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Returns the blob's version, 1 or 2.
+fn validate_read_blob(blob: &serde_json::Value) -> Result<u64> {
     let contexts = blob["contexts"]
         .as_object()
         .ok_or("Unsupported read-state blob")?;
     let client = blob["client_id"]
         .as_str()
         .ok_or("Unsupported read-state blob")?;
-    if blob["v"] != 1
+    let version = blob["v"].as_u64().filter(|v| *v == 1 || *v == 2);
+    if version.is_none()
         || client.is_empty()
         || client.chars().count() > 64
         || contexts.len() > 10_000
@@ -833,12 +1019,105 @@ fn validate_read_blob(blob: &serde_json::Value) -> Result<()> {
     {
         return Err("Unsupported read-state blob".into());
     }
+    Ok(version.unwrap_or(1))
+}
+
+// Buzz Thread Follow Choices: a second exact own-slot shape, checked on its own
+// so the read-state checks above stay as strict as they were.
+fn valid_follow_coordinate(value: &str) -> bool {
+    value.strip_prefix("thread-follows:").is_some_and(|slot| {
+        slot.len() == 32
+            && slot
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn valid_follow_key(key: &str) -> bool {
+    key.split_once(':').is_some_and(|(channel, root)| {
+        (1..=128).contains(&channel.len())
+            && channel
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && root.len() == 64
+            && root
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+fn validate_follow_payload(payload: &serde_json::Value) -> Result<()> {
+    let threads = payload["threads"]
+        .as_object()
+        .ok_or("Unsupported thread-follows payload")?;
+    let valid = payload["v"] == 1
+        && payload["client_id"]
+            .as_str()
+            .is_some_and(|id| (1..=64).contains(&id.chars().count()))
+        && threads.iter().all(|(key, entry)| {
+            valid_follow_key(key)
+                && entry["follow"].is_boolean()
+                && entry["at"].as_u64().is_some_and(|at| at <= u32::MAX as u64)
+        });
+    if !valid {
+        return Err("Unsupported thread-follows payload".into());
+    }
     Ok(())
 }
 
+/// Who is signed in, as last committed by an identity operation. Kept apart
+/// from the signing state so it can be read without waiting for one.
+#[derive(Clone, Default)]
+enum View {
+    #[default]
+    Unread,
+    Missing,
+    Ready(String),
+    Closed,
+}
+impl View {
+    fn of(state: &State) -> Self {
+        match state {
+            State::Unread => Self::Unread,
+            State::Missing => Self::Missing,
+            State::Ready(key) => key.viewer().map_or(Self::Unread, Self::Ready),
+            State::Closed => Self::Closed,
+        }
+    }
+}
+
+/// Sign-out can fence new work without waiting for a signature in progress.
+struct Admission {
+    view: View,
+    preparing: bool,
+}
+
+/// The signing state, then its view. Every change to the state publishes the
+/// view while still holding the state's lock, so the view never goes back to
+/// an older state; readers of the view never take the state's lock.
 #[derive(Clone)]
-pub struct IdentityHost(Arc<Mutex<Identity>>);
+pub struct IdentityHost(Arc<Mutex<Identity>>, Arc<Mutex<Admission>>);
 impl IdentityHost {
+    fn new(identity: Identity) -> Self {
+        let admission = Admission {
+            view: View::of(&identity.state),
+            preparing: false,
+        };
+        Self(
+            Arc::new(Mutex::new(identity)),
+            Arc::new(Mutex::new(admission)),
+        )
+    }
+    fn publish(&self, identity: &Identity) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).view = View::of(&identity.state);
+    }
+    fn admit(&self) -> Result<std::sync::MutexGuard<'_, Admission>> {
+        let admission = self.1.lock().map_err(|_| "Identity is unavailable")?;
+        if admission.preparing {
+            return Err(SIGNING_OUT.into());
+        }
+        Ok(admission)
+    }
     #[cfg(test)]
     pub(crate) fn fixture() -> Self {
         Self::fixture_in(State::Ready(Key::new(Zeroizing::new([1; 32]))))
@@ -854,11 +1133,32 @@ impl IdentityHost {
     }
     #[cfg(test)]
     fn fixture_in(state: State) -> Self {
-        Self(Arc::new(Mutex::new(Identity {
+        Self::new(Identity {
             state,
             store: Box::new(OsStore),
             legacy: None,
-        })))
+        })
+    }
+
+    /// Holds this identity's lock on another thread until the returned
+    /// sender sends or drops, so a test can stop `viewer()` partway.
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let (held, holding) = std::sync::mpsc::channel();
+        let identity = self.0.clone();
+        std::thread::spawn(move || {
+            let _held = identity.lock().unwrap();
+            held.send(()).unwrap();
+            let _ = released.recv();
+        });
+        holding.recv().unwrap();
+        release
+    }
+    /// How many handles share this identity: `viewer()` takes one while it waits.
+    #[cfg(test)]
+    pub(crate) fn handles(&self) -> usize {
+        Arc::strong_count(&self.0)
     }
 
     /// The saved key's public key, or `None` when secure storage confirms none.
@@ -869,6 +1169,24 @@ impl IdentityHost {
         self.saved_viewer()
             .await?
             .ok_or_else(|| "Set up your identity first".into())
+    }
+
+    /// Short creation-time consent fence. Never restores secure storage or waits.
+    /// Close uses this same mutex; callers must not perform I/O in `commit`.
+    pub(crate) fn try_commit_managed_consent<T>(
+        &self,
+        expected: &str,
+        commit: impl FnOnce() -> Result<T>,
+    ) -> Result<T> {
+        let identity = self
+            .0
+            .try_lock()
+            .map_err(|_| "Managed save identity is busy")?;
+        let _admission = self.admit()?;
+        match &identity.state {
+            State::Ready(key) if key.viewer()? == expected => commit(),
+            _ => Err("Managed save identity is unavailable or changed".into()),
+        }
     }
 
     pub(crate) async fn require_missing(&self) -> Result<()> {
@@ -1058,14 +1376,16 @@ impl IdentityHost {
                 // Inspect raw tag arrays before deserialization; normalization must not discard duplicate selectors.
                 let tags = raw["tags"].as_array().ok_or("Invalid read-state event")?;
                 let ds: Vec<_> = tags.iter().filter(|tag| tag[0] == "d").collect();
+                let version = match ds.as_slice() {
+                    [d] => d[1].as_str().and_then(read_coordinate_version),
+                    _ => None,
+                }
+                .ok_or("Invalid read-state event")?;
                 let ts: Vec<_> = tags
                     .iter()
-                    .filter(|tag| tag[0] == "t" && tag[1] == "read-state")
+                    .filter(|tag| tag[0] == "t" && tag[1] == read_namespace(version))
                     .collect();
-                if ds.len() != 1
-                    || ts.len() != 1
-                    || !ds[0][1].as_str().is_some_and(valid_read_coordinate)
-                {
+                if ts.len() != 1 {
                     return Err("Invalid read-state event".into());
                 }
                 let event: Event =
@@ -1081,7 +1401,9 @@ impl IdentityHost {
                 }
                 let blob: serde_json::Value =
                     serde_json::from_str(&plaintext).map_err(|_| "Invalid read-state event")?;
-                validate_read_blob(&blob)?;
+                if validate_read_blob(&blob)? != version {
+                    return Err("Invalid read-state event".into());
+                }
                 result.push(serde_json::json!({"eventId": event.id.to_hex(), "blob": blob}));
             }
             Ok(serde_json::Value::Array(result))
@@ -1105,13 +1427,13 @@ impl IdentityHost {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| "System clock is unavailable")?
                 .as_secs();
-            if !valid_read_coordinate(&format!("read-state:{slot}"))
+            if !valid_read_slot(&slot)
                 || created_at > u32::MAX as u64
                 || now.abs_diff(created_at) > 60
             {
                 return Err("Invalid read-state signing intent".into());
             }
-            validate_read_blob(&blob)?;
+            let namespace = read_namespace(validate_read_blob(&blob)?);
             let plaintext =
                 serde_json::to_string(&blob).map_err(|_| "Invalid read-state signing intent")?;
             if plaintext.len() > 40 * 1024 {
@@ -1132,8 +1454,143 @@ impl IdentityHost {
                 kind: 30078,
                 content,
                 tags: vec![
-                    vec!["d".into(), format!("read-state:{slot}")],
-                    vec!["t".into(), "read-state".into()],
+                    vec!["d".into(), format!("{namespace}:{slot}")],
+                    vec!["t".into(), namespace.into()],
+                ],
+            })
+        })
+        .await
+    }
+
+    /// Decrypt only verified, self-authored thread-follows slots. An own event
+    /// whose payload can't be read decodes to `payload: null`: unknown, not absent.
+    pub(crate) async fn decode_thread_follows(
+        &self,
+        events: Vec<serde_json::Value>,
+    ) -> Result<serde_json::Value> {
+        with_identity(self.clone(), move |identity| {
+            identity.restore()?;
+            let State::Ready(key) = &identity.state else {
+                return Err("Set up your identity first".into());
+            };
+            if events.len() > 16
+                || serde_json::to_vec(&events)
+                    .map_err(|_| "Thread-follows decode capacity exceeded")?
+                    .len()
+                    > 512 * 1024
+            {
+                return Err("Thread-follows decode capacity exceeded".into());
+            }
+            let secret = NostrSecretKey::from_slice(key.0.as_ref())
+                .map_err(|_| "Invalid thread-follows event")?;
+            let public = Keys::new(secret.clone()).public_key();
+            let conversation = nip44::v2::ConversationKey::derive(&secret, &public)
+                .map_err(|_| "Invalid thread-follows event")?;
+            let mut result = Vec::new();
+            for raw in events {
+                if serde_json::to_vec(&raw)
+                    .map_err(|_| "Invalid thread-follows event")?
+                    .len()
+                    > 96 * 1024
+                {
+                    return Err("Invalid thread-follows event".into());
+                }
+                let tags = raw["tags"]
+                    .as_array()
+                    .ok_or("Invalid thread-follows event")?;
+                let ds: Vec<_> = tags.iter().filter(|tag| tag[0] == "d").collect();
+                let ts: Vec<_> = tags
+                    .iter()
+                    .filter(|tag| tag[0] == "t" && tag[1] == "thread-follows")
+                    .collect();
+                if ds.len() != 1
+                    || ts.len() != 1
+                    || !ds[0][1].as_str().is_some_and(valid_follow_coordinate)
+                {
+                    return Err("Invalid thread-follows event".into());
+                }
+                let event: Event =
+                    serde_json::from_value(raw).map_err(|_| "Invalid thread-follows event")?;
+                event.verify().map_err(|_| "Invalid thread-follows event")?;
+                if event.kind.as_u16() != 30078 || event.pubkey != public {
+                    return Err("Invalid thread-follows event".into());
+                }
+                let payload = decrypt_with_conversation(&conversation, &event.content)
+                    .ok()
+                    .filter(|plaintext| plaintext.len() <= 40 * 1024)
+                    .and_then(|plaintext| {
+                        serde_json::from_str::<serde_json::Value>(&plaintext).ok()
+                    })
+                    .filter(|payload| validate_follow_payload(payload).is_ok())
+                    .unwrap_or(serde_json::Value::Null);
+                result.push(serde_json::json!({"eventId": event.id.to_hex(), "payload": payload}));
+            }
+            Ok(serde_json::Value::Array(result))
+        })
+        .await
+    }
+
+    /// Sign only bounded thread-follows intent, never caller-supplied ciphertext.
+    pub(crate) async fn sign_thread_follows(
+        &self,
+        slot: String,
+        created_at: u64,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        let system_clock: fn() -> Result<u64> = || {
+            Ok(std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| "System clock is unavailable")?
+                .as_secs())
+        };
+        self.sign_thread_follows_at(slot, created_at, payload, system_clock)
+            .await
+    }
+
+    /// `sign_thread_follows` against `clock`, so a test can hold the instant
+    /// the 60-second window is measured from.
+    pub(crate) async fn sign_thread_follows_at(
+        &self,
+        slot: String,
+        created_at: u64,
+        payload: serde_json::Value,
+        clock: fn() -> Result<u64>,
+    ) -> Result<serde_json::Value> {
+        with_identity(self.clone(), move |identity| {
+            identity.restore()?;
+            let State::Ready(key) = &identity.state else {
+                return Err("Set up your identity first".into());
+            };
+            let now = clock()?;
+            if !valid_follow_coordinate(&format!("thread-follows:{slot}"))
+                || created_at > u32::MAX as u64
+                || now.abs_diff(created_at) > 60
+            {
+                return Err("Invalid thread-follows signing intent".into());
+            }
+            validate_follow_payload(&payload)?;
+            let plaintext = serde_json::to_string(&payload)
+                .map_err(|_| "Invalid thread-follows signing intent")?;
+            if plaintext.len() > 40 * 1024 {
+                return Err("Thread-follows publication capacity exceeded".into());
+            }
+            let secret = NostrSecretKey::from_slice(key.0.as_ref())
+                .map_err(|_| "Invalid thread-follows signing intent")?;
+            let public = Keys::new(secret.clone()).public_key();
+            let content = nostr::nips::nip44::encrypt(
+                &secret,
+                &public,
+                plaintext,
+                nostr::nips::nip44::Version::V2,
+            )
+            .map_err(|_| "Thread-follows signing failed")?;
+            key.sign(EventTemplate {
+                created_at,
+                kind: 30078,
+                content,
+                tags: vec![
+                    vec!["d".into(), format!("thread-follows:{slot}")],
+                    vec!["t".into(), "thread-follows".into()],
                 ],
             })
         })
@@ -1192,16 +1649,53 @@ impl IdentityHost {
     /// Close signing for the rest of this process. Taken under the same lock
     /// every operation holds while it runs, so jobs already queued refuse too.
     pub(crate) fn close(&self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).close();
+        let mut identity = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        identity.close();
+        self.publish(&identity);
+    }
+    /// A ready identity is create-only. A running signature can't replace it.
+    /// With no key, an admitted import could still be at the OS prompt, so
+    /// only accept Missing with the signer idle. Never wait on that prompt.
+    pub(crate) fn prepare_sign_out(&self) -> Result<(Option<String>, SignOutFence)> {
+        let signer = self.0.try_lock();
+        let mut admission = self.admit()?;
+        if self.0.is_poisoned() || (signer.is_err() && !matches!(admission.view, View::Ready(_))) {
+            return Err("Identity is unavailable".into());
+        }
+        admission.preparing = true;
+        drop(admission);
+        let fence = SignOutFence(self.1.clone());
+        Ok((self.current_viewer()?, fence))
+    }
+    /// Who is signed in now, without reading secure storage or waiting for
+    /// an identity operation: `None` only when storage already confirmed no
+    /// key. Unread, closed or poisoned is unknown, an error.
+    pub(crate) fn current_viewer(&self) -> Result<Option<String>> {
+        let admission = self.1.lock().map_err(|_| "Identity is unavailable")?;
+        match &admission.view {
+            View::Ready(viewer) => Ok(Some(viewer.clone())),
+            View::Missing => Ok(None),
+            View::Unread | View::Closed => Err("Identity is unavailable".into()),
+        }
     }
 }
+const SIGNING_OUT: &str = "Buzz is signing out";
+
+/// Blocks new identity operations from owner capture through commit or withdrawal.
+pub(crate) struct SignOutFence(Arc<Mutex<Admission>>);
+impl Drop for SignOutFence {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).preparing = false;
+    }
+}
+
 impl Default for IdentityHost {
     fn default() -> Self {
-        Self(Arc::new(Mutex::new(Identity {
+        Self::new(Identity {
             state: State::Unread,
             store: Box::new(OsStore),
             legacy: None,
-        })))
+        })
     }
 }
 async fn with_identity<T: Send + 'static>(
@@ -1213,7 +1707,13 @@ async fn with_identity<T: Send + 'static>(
             .0
             .lock()
             .map_err(|_| "Identity is unavailable; restart the app")?;
-        action(&mut identity)
+        // Hold only the signer during the job. The published view stays
+        // available to readers and sign-out throughout a signature.
+        drop(host.admit()?);
+        // Published on every exit: an action can change the state, then fail.
+        let result = action(&mut identity);
+        host.publish(&identity);
+        result
     })
     .await
     .map_err(|_| "Identity operation could not complete")?

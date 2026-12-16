@@ -33,6 +33,10 @@ it("grants only folders the owner referenced that their repositories folder list
   expect(list).toHaveBeenCalledExactlyOnceWith("/example/repos");
   expect(granted.directories).toEqual([listed.path]);
   expect(granted.section).toContain(JSON.stringify(listed.path));
+  // A chip is context: it names no place to work.
+  expect(granted.section).toContain(
+    "They do not choose where you work; your working-location rule does.",
+  );
   expect(granted.section).not.toContain("/example/elsewhere");
 
   // Anyone in a chat can sign a folder chip; only the owner's count.
@@ -44,6 +48,12 @@ it("grants only folders the owner referenced that their repositories folder list
     list,
   );
   expect(other).toEqual({ section: "", directories: [] });
+  // Nor does a chip in another agent's text the owner's account relayed.
+  const relayed = event(owner, listed.path);
+  relayed.tags.push(["relayed-from", "b".repeat(64)]);
+  expect(
+    (await referencedFolders(relayed, owner, scope, list)).directories,
+  ).toEqual([]);
   expect(list).not.toHaveBeenCalled();
 
   // A folder the listing no longer has is never granted.
@@ -159,6 +169,9 @@ it("names only skills the owner chose for this agent, quoted", () => {
   expect(
     referencedSkills(signed("b".repeat(64), skill(agent)), owner, agent),
   ).toBe("");
+  const relayed = signed(owner, skill(agent));
+  relayed.tags.push(["relayed-from", "b".repeat(64)]);
+  expect(referencedSkills(relayed, owner, agent)).toBe("");
   // A chip for another agent, a folder, no owner or a malformed tag name nothing.
   expect(
     referencedSkills(signed(owner, skill("d".repeat(64))), owner, agent),

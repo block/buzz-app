@@ -1,17 +1,29 @@
 import {
+  type CollisionDetection,
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  pointerWithin,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import {
   createContext,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   GlobeIcon,
   PlusIcon,
+  UserCircleIcon,
   UsersPlusIcon,
 } from "../../shared/design-system/icons/index";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -43,8 +55,8 @@ import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import styles from "./Communities.module.css";
 import {
   communityName,
-  communityDefaultName,
   communityActionLabel,
+  communitySwitcherLabels,
 } from "./names";
 import { useCommunityRole } from "./useCommunityRole";
 import type {
@@ -55,6 +67,10 @@ import type {
 const noUnreads: ReadonlyMap<string, CommunityUnread> = new Map();
 
 const noSubscription = () => () => {};
+
+// A click must still select the row; only a deliberate pull starts a move.
+// useSensor memoizes on this object, so it is not an inline literal.
+const pointerSensorOptions = { activationConstraint: { distance: 6 } };
 
 /** Opens the shell's community switcher from a page. Absent where the shell
  * doesn't mount the switcher. */
@@ -86,7 +102,9 @@ export function CommunityPicker({
 }: {
   communities: Communities;
   /** Badges communities other than the selected one; absent shows none. */
-  unreads?: Pick<CommunityUnreads, "snapshot" | "subscribe"> | undefined;
+  unreads?:
+    | Pick<CommunityUnreads, "snapshot" | "subscribe" | "session">
+    | undefined;
   federatedIdentity?: FederatedIdentity | undefined;
   invite?: (JoinRequest & { requestId: string }) | undefined;
   /** An open join visit with no address yet: the manual Join a community. */
@@ -170,6 +188,23 @@ export function CommunityPicker({
     if (onSelect) onSelect(id);
     else communities.select(id);
   };
+  const sensors = useSensors(useSensor(PointerSensor, pointerSensorOptions));
+  const popupRef = useRef<HTMLDivElement>(null);
+  // A row scrolled out of the switcher keeps its bounds past the edge. Only a
+  // pointer inside the switcher is over a row that shows.
+  const shownRows = useCallback<CollisionDetection>((args) => {
+    const pointer = args.pointerCoordinates;
+    const shown = popupRef.current?.getBoundingClientRect();
+    return pointer &&
+      shown &&
+      pointer.x >= shown.left &&
+      pointer.x <= shown.right &&
+      pointer.y >= shown.top &&
+      pointer.y <= shown.bottom
+      ? pointerWithin(args)
+      : [];
+  }, []);
+  const [draggingId, setDragging] = useState<string>();
   const cancelRef = useRef<HTMLButtonElement>(null);
   const offeringRemoval = leaving?.intent === "remove" && !leaving.pending;
   useLayoutEffect(() => {
@@ -224,10 +259,16 @@ export function CommunityPicker({
   const active = client.memberships.find(
     (membership) => membership.id === client.selected,
   );
+  const dragging = client.memberships.find(
+    (membership) => membership.id === draggingId,
+  );
   const unread = useSyncExternalStore(
     unreads?.subscribe ?? noSubscription,
     () => unreads?.snapshot() ?? noUnreads,
   );
+  const labels = communitySwitcherLabels(client.memberships);
+  const label = (membership: Membership) =>
+    labels.get(membership.id) ?? communityName(membership);
   const elsewhere = client.memberships.some(
     (membership) =>
       membership.id !== client.selected && unread.get(membership.id)?.unread,
@@ -235,7 +276,15 @@ export function CommunityPicker({
   return (
     <>
       <nav aria-label="Communities" className={styles.picker}>
-        <PopoverRoot open={switcherOpen} onOpenChange={setSwitcherOpen}>
+        <PopoverRoot
+          open={switcherOpen}
+          onOpenChange={(next, details) => {
+            // Mid-pull, Escape belongs to the move: it reaches the sensor,
+            // which cancels, and the switcher stays open under the pointer.
+            if (draggingId && !next) details.allowPropagation();
+            else setSwitcherOpen(next);
+          }}
+        >
           <PopoverTrigger
             render={
               <IconButton
@@ -243,10 +292,10 @@ export function CommunityPicker({
                 size="md"
                 variant="avatar"
                 shape="round"
-                aria-label={`Community switcher: ${active ? communityName(active) : client.memberships.length === 0 ? "Communities" : "Personal space"}${elsewhere ? ", unread in other communities" : ""}`}
+                aria-label={`Community switcher: ${active ? label(active) : client.memberships.length === 0 ? "Communities" : "Personal space"}${elsewhere ? ", unread in other communities" : ""}`}
                 title={
                   active
-                    ? communityName(active)
+                    ? label(active)
                     : client.memberships.length === 0
                       ? "Communities"
                       : "Personal space"
@@ -258,7 +307,7 @@ export function CommunityPicker({
                         size="small"
                         shape="squircle"
                         alt=""
-                        fallback={communityName(active)}
+                        fallback={label(active)}
                         src={active.publishedIcon ?? active.icon}
                       />
                     ) : (
@@ -273,6 +322,7 @@ export function CommunityPicker({
             }
           />
           <PopoverPopup
+            ref={popupRef}
             aria-label="Switch community"
             onKeyDown={(event) => {
               if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(event.key))
@@ -299,6 +349,7 @@ export function CommunityPicker({
             }}
             side="right"
             align="end"
+            size="fit"
             padding="list"
             finalFocus={() =>
               joining || leaving
@@ -315,45 +366,127 @@ export function CommunityPicker({
               icon={<GlobeIcon size={20} />}
               onClick={() => select(null)}
             />
-            {client.memberships.map((membership) => {
-              const selected = client.selected === membership.id;
-              return (
-                <CommunityPickerItem
-                  key={membership.id}
-                  membership={membership}
-                  icon={membership.publishedIcon ?? membership.icon}
-                  selected={selected}
-                  viewer={client.viewer}
-                  session={selected ? session : undefined}
-                  unread={selected ? undefined : unread.get(membership.id)}
-                  manager={selected && invites && role.manager}
-                  leaving={
-                    leaving?.membership.id === membership.id && leaving.pending
-                  }
-                  onSelect={select}
-                  onOpenTarget={
-                    onOpenTarget
-                      ? (target) => {
-                          navigated.current = true;
-                          setSwitcherOpen(false);
-                          onOpenTarget(target);
-                        }
-                      : undefined
-                  }
-                  // Roles can change while the app runs; opening the selected
-                  // community's menu re-reads the roster it gates on.
-                  onMenuOpen={selected && invites ? role.refresh : undefined}
-                  onLeave={(target) => {
+            <DndContext
+              sensors={sensors}
+              collisionDetection={shownRows}
+              // Drag announcements live outside the switcher, as the sidebar's do.
+              accessibility={{ container: document.body }}
+              onDragStart={({ active }) => setDragging(String(active.id))}
+              onDragCancel={() => setDragging(undefined)}
+              onDragEnd={({ active, over }) => {
+                setDragging(undefined);
+                if (over)
+                  communities.reorder(String(active.id), String(over.id));
+              }}
+            >
+              {client.memberships.map((membership, index, all) => {
+                const selected = client.selected === membership.id;
+                const previous = all[index - 1];
+                const next = all[index + 1];
+                return (
+                  <CommunityPickerItem
+                    key={membership.id}
+                    membership={membership}
+                    label={label(membership)}
+                    index={index}
+                    move={
+                      all.length > 1
+                        ? {
+                            up:
+                              previous &&
+                              (() =>
+                                communities.reorder(
+                                  membership.id,
+                                  previous.id,
+                                )),
+                            down:
+                              next &&
+                              (() =>
+                                communities.reorder(membership.id, next.id)),
+                          }
+                        : undefined
+                    }
+                    icon={membership.publishedIcon ?? membership.icon}
+                    selected={selected}
+                    viewer={client.viewer}
+                    session={
+                      selected ? session : unreads?.session(membership.id)
+                    }
+                    unread={selected ? undefined : unread.get(membership.id)}
+                    manager={selected && invites && role.manager}
+                    leaving={
+                      leaving?.membership.id === membership.id &&
+                      leaving.pending
+                    }
+                    onSelect={select}
+                    onOpenTarget={
+                      onOpenTarget
+                        ? (target) => {
+                            navigated.current = true;
+                            setSwitcherOpen(false);
+                            onOpenTarget(target);
+                          }
+                        : undefined
+                    }
+                    // Roles can change while the app runs; opening the selected
+                    // community's menu re-reads the roster it gates on.
+                    onMenuOpen={selected && invites ? role.refresh : undefined}
+                    onLeave={(target) => {
+                      setSwitcherOpen(false);
+                      setLeaving({
+                        membership: target,
+                        intent: "leave",
+                        pending: false,
+                      });
+                    }}
+                  />
+                );
+              })}
+              {createPortal(
+                // The popover is transformed, which would anchor a fixed
+                // preview to it, so the preview sits on the body, above it.
+                // The move relocates the row; nothing remains to settle onto.
+                <DragOverlay
+                  dropAnimation={null}
+                  style={{ zIndex: "var(--layer-tooltip)" }}
+                >
+                  {dragging && (
+                    <div className={styles.dragOverlay}>
+                      <Avatar
+                        size="small"
+                        shape="squircle"
+                        alt=""
+                        fallback={label(dragging)}
+                        src={dragging.publishedIcon ?? dragging.icon}
+                      />
+                      <span>{label(dragging)}</span>
+                    </div>
+                  )}
+                </DragOverlay>,
+                document.body,
+              )}
+            </DndContext>
+            {client.memberships.length === 0 && onOpenTarget && (
+              <>
+                <p className="m-0 px-3 py-2 text-caption text-subtle">
+                  Don’t see your communities? You might be signed in with a
+                  different identity.
+                </p>
+                <NavigationItem
+                  label="Check your identity"
+                  icon={<UserCircleIcon size={20} />}
+                  onClick={() => {
+                    navigated.current = true;
                     setSwitcherOpen(false);
-                    setLeaving({
-                      membership: target,
-                      intent: "leave",
-                      pending: false,
+                    onOpenTarget({
+                      version: 1,
+                      kind: "settings",
+                      section: "identity",
                     });
                   }}
                 />
-              );
-            })}
+              </>
+            )}
             <NavigationItem
               label="Join a community"
               icon={<UsersPlusIcon size={20} />}
@@ -392,6 +525,20 @@ export function CommunityPicker({
           {...joinReports}
           submittedDestination={invite?.submitted === true}
           onJoined={(id) => select(id)}
+          onIdentity={
+            onOpenTarget
+              ? () => {
+                  setJoining(false);
+                  const visit = invite?.requestId ?? joinVisit;
+                  if (visit) onInviteClose?.(visit);
+                  onOpenTarget({
+                    version: 1,
+                    kind: "settings",
+                    section: "identity",
+                  });
+                }
+              : undefined
+          }
           close={() => {
             setJoining(false);
             const visit = invite?.requestId ?? joinVisit;
@@ -403,13 +550,13 @@ export function CommunityPicker({
         <AlertDialog
           title={
             leaving.intent === "leave"
-              ? `Leave ${communityDefaultName(leaving.membership)}?`
-              : `Couldn’t leave ${communityDefaultName(leaving.membership)}`
+              ? `Leave ${communityName(leaving.membership)}?`
+              : `Couldn’t leave ${communityName(leaving.membership)}`
           }
           description={
             leaving.intent === "leave"
-              ? `This sends a leave request to the community’s relay, then removes ${communityDefaultName(leaving.membership)} from this device along with its saved drafts and reading positions. Rejoining may need a new invite.`
-              : `Its relay didn’t confirm the leave, so you may still be a member. You can remove ${communityDefaultName(leaving.membership)} from this device instead, along with its saved drafts and reading positions. This doesn’t change your membership.`
+              ? `This sends a leave request to the community’s relay, then removes ${communityName(leaving.membership)} from this device along with its saved drafts and reading positions. Rejoining may need a new invite.`
+              : `Its relay didn’t confirm the leave, so you may still be a member. You can remove ${communityName(leaving.membership)} from this device instead, along with its saved drafts and reading positions. This doesn’t change your membership.`
           }
           pending={leaving.pending}
           onClose={() => setLeaving(null)}
@@ -438,18 +585,9 @@ export function CommunityPicker({
             </>
           }
         >
-          <div className="min-w-0 space-y-2 text-body-sm">
-            {leaving.membership.localName &&
-              leaving.membership.localName !==
-                communityDefaultName(leaving.membership) && (
-                <p className="text-muted">
-                  Shown as {leaving.membership.localName} on this device
-                </p>
-              )}
-            <p className="break-all">
-              {communityDestination(leaving.membership.id).url}
-            </p>
-          </div>
+          <p className="min-w-0 break-all text-body-sm">
+            {communityDestination(leaving.membership.id).url}
+          </p>
         </AlertDialog>
       )}
     </>

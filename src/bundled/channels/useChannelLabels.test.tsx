@@ -354,3 +354,41 @@ it("names group DMs with participants in alphabetical order", async () => {
     await act(async () => root.unmount());
   }
 });
+
+it("leaves agents out of DM names unless no other person is in it, and lists them for the row", async () => {
+  const ana = "a".repeat(64),
+    bot = "b".repeat(64);
+  const profiles = new Map<string, { name: string; isAgent?: true }>([
+    [ana, { name: "Ana" }],
+    [bot, { name: "Bot", isAgent: true }],
+  ]);
+  const queries = {
+    snapshot: () => profiles,
+    subscribe: () => () => {},
+    ensure: async () => {},
+  } as unknown as Parameters<typeof useChannelLabels>[1];
+  let labels: (string | undefined)[] = [];
+  let agents: (string | undefined)[] = [];
+  function Probe() {
+    const { channels, dmAgents } = useChannelLabels(
+      [
+        { id: "both", name: "", channelType: "dm", participants: [bot, ana] },
+        { id: "agent", name: "", channelType: "dm", participants: [bot] },
+        { id: "person", name: "", channelType: "dm", participants: [ana] },
+      ],
+      queries,
+    );
+    labels = channels.map((channel) => channel.name);
+    agents = channels.map((channel) => dmAgents.get(channel.id));
+    return null;
+  }
+  const root = createRoot(container());
+  try {
+    await act(async () => root.render(createElement(Probe)));
+    expect(labels).toEqual(["Ana", "Bot", "Ana"]);
+    // Only the DM with a person and an agent lists the agent beside its name.
+    expect(agents).toEqual(["Bot", undefined, undefined]);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

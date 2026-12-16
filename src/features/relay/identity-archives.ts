@@ -1,4 +1,5 @@
-import { retryRead } from "./read-retry";
+import { isRetryableRead, retryRead } from "./read-retry";
+import { ReadError } from "./errors";
 import { getEventHash } from "nostr-tools";
 import { authTagOwner, withinTimeBounds } from "../agents/owner-attestation";
 import { byteSize } from "./budget";
@@ -10,14 +11,20 @@ import {
 import { PublishRejected } from "./outbox";
 import type { RelayReader } from "./reader";
 import type { RelayWriter } from "./transport";
+import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
 
 export type IdentityArchiveSnapshot = Readonly<{
   status: "unavailable" | "idle" | "loading" | "ready" | "error";
   archived: readonly string[];
+  /** The replacement key each archived key's snapshot entry names, if any. */
+  replacements?: Readonly<Record<string, string>>;
   eventId?: string;
   createdAt?: number;
   readAt?: number;
   error?: string;
+  transient?: true;
+  /** Earliest automatic retry after the relay's admission delay. */
+  retryAt?: number;
 }>;
 export type IdentityArchives = ReturnType<
   typeof createIdentityArchives
@@ -30,7 +37,8 @@ export type IdentityArchives = ReturnType<
 /** The relay archives an owned identity only when its latest profile names
  * its owner, and the caller can't publish that profile. */
 export class UnattestedProfile extends Error {
-  constructor() {
+  /** The relay has no profile of it at all, not just one without its owner. */
+  constructor(readonly missingProfile = false) {
     super("Its profile doesn't name you as its owner");
   }
 }
@@ -48,16 +56,42 @@ export function archiveHides(
   const archived = archives.snapshot().archived;
   let lookup = archivedSets.get(archived);
   if (!lookup) {
+    if (!isStableArray(archived)) return archived.includes(pubkey);
     lookup = new Set(archived);
     archivedSets.set(archived, lookup);
   }
   return lookup.has(pubkey);
 }
-// Search and choosers ask once per candidate; snapshots freeze their list.
+// Search and choosers ask once per candidate; snapshots publish a stable list.
 const archivedSets = new WeakMap<readonly string[], ReadonlySet<string>>();
 const empty: readonly string[] = Object.freeze([]);
 const HEX = /^[0-9a-f]{64}$/;
 const MAX_BYTES = 2 * 1024 * 1024;
+const noReplacements: Readonly<Record<string, string>> = Object.freeze({});
+
+/** NIP-IA: an archived key's snapshot entry may name its replacement as a
+ * third element. One that is not another valid key names none, and so does a
+ * key whose entries disagree. */
+function replacements(event: RelayEvent): Readonly<Record<string, string>> {
+  const named = new Map<string, string | undefined>();
+  for (const [name, key, next] of event.tags) {
+    if (name !== "p" || !key || !HEX.test(key)) continue;
+    const replacement =
+      next && HEX.test(next) && next !== key ? next : undefined;
+    named.set(
+      key,
+      named.has(key) && named.get(key) !== replacement
+        ? undefined
+        : replacement,
+    );
+  }
+  const found = [...named].filter(
+    (entry): entry is [string, string] => !!entry[1],
+  );
+  return found.length
+    ? Object.freeze(Object.fromEntries(found))
+    : noReplacements;
+}
 
 /** Relay-scoped NIP-IA visibility, never access, membership or liveness evidence.
  * The caller supplies only explicit NIP-11 self, never the contact-key fallback.
@@ -75,8 +109,18 @@ export function createIdentityArchives(
   const requests = new Set<AbortController>();
   const listeners = new Set<() => void>();
   let closed = false;
+  // Recovery may defer sidebar work; active consumers can claim the same read.
+  let backgroundRead = false;
+  // A read in flight across a reconnect may predate a change; retire its result.
+  let retire = false;
+  // The current read's own result, kept even when retired; only confirmation
+  // uses it. Each read has its own, so a later read can't erase an earlier one.
+  let currentRead: { archived?: readonly string[] } | undefined;
   let controller: AbortController | undefined;
   let pending: Promise<void> | undefined;
+  // One shared read after the pending one, for callers that need a read
+  // started after their call (see `refresh({ fresh: true })`).
+  let followUp: Promise<void> | undefined;
   // Keep only the ordering fence across cache clears; never revive old contents.
   // This is session-local rollback resistance, not a cross-device durable fence.
   let head: Pick<RelayEvent, "id" | "created_at"> | undefined;
@@ -88,9 +132,27 @@ export function createIdentityArchives(
     snapshot = Object.freeze(next);
     for (const listener of listeners) notify(listener);
   }
-  function refresh(): Promise<void> {
+  /** Settled evidence the next demand rereads; visibility is retained. */
+  function retired(from: IdentityArchiveSnapshot): IdentityArchiveSnapshot {
+    const { error: _, transient: __, retryAt: ___, ...known } = from;
+    return { ...known, status: closed || !available ? "unavailable" : "idle" };
+  }
+  /** A transient failure keeps its recovery deadline even when retired. */
+  function settle(next: IdentityArchiveSnapshot) {
+    const stale = retire && !next.transient;
+    retire = false;
+    if (next.status === "ready" && currentRead)
+      currentRead.archived = next.archived;
+    publish(stale ? retired(next) : next);
+  }
+  function refresh(background = false): Promise<void> {
     if (closed || !available || !authority) return Promise.resolve();
+    // An active consumer also claims recovery of an already failed read.
+    if (!background) backgroundRead = false;
     if (pending) return pending;
+    retire = false;
+    currentRead = {};
+    backgroundRead = background;
     const owned = new AbortController();
     controller = owned;
     let finish!: () => void;
@@ -100,7 +162,7 @@ export function createIdentityArchives(
     pending = completion;
     // Rereads keep the last known archives until the new snapshot replaces
     // them, so a known-archived identity never briefly looks live.
-    const { error: _, ...known } = snapshot;
+    const { error: _, transient: __, retryAt: ___, ...known } = snapshot;
     publish({ ...known, status: "loading" });
     void (async () => {
       try {
@@ -118,7 +180,7 @@ export function createIdentityArchives(
         // The relay publishes its first snapshot with its first archive, so
         // none means no one is archived, unless this session read one.
         if (!events.length && !head) {
-          publish({ status: "ready", archived: empty, readAt: Date.now() });
+          settle({ status: "ready", archived: empty, readAt: Date.now() });
           return;
         }
         const event = events[0];
@@ -150,20 +212,30 @@ export function createIdentityArchives(
           ),
         ].sort();
         head = { id: event.id, created_at: event.created_at };
-        publish({
+        settle({
           status: "ready",
-          archived: Object.freeze(archived),
+          archived: publishStable(archived),
+          replacements: replacements(event),
           eventId: event.id,
           createdAt: event.created_at,
           readAt: Date.now(),
         });
-      } catch {
+      } catch (error) {
         if (!closed && !owned.signal.aborted)
-          publish({
+          settle({
             ...snapshot,
             status: "error",
             error:
               "Archive visibility is unknown. Retry to obtain a valid current relay snapshot (2 MiB limit).",
+            ...(isRetryableRead(error)
+              ? {
+                  transient: true as const,
+                  ...(error instanceof ReadError &&
+                  error.retryAfterMs !== undefined
+                    ? { retryAt: Date.now() + error.retryAfterMs }
+                    : {}),
+                }
+              : {}),
           });
       } finally {
         if (controller === owned) {
@@ -175,16 +247,34 @@ export function createIdentityArchives(
     })();
     return completion;
   }
+  /** A read that starts after this call. One already in flight may predate a
+   * change, so callers share one more read after it. */
+  function refreshFresh(): Promise<void> {
+    if (!pending) return refresh();
+    backgroundRead = false;
+    followUp ??= pending.then(() => {
+      followUp = undefined;
+      return refresh();
+    });
+    return followUp;
+  }
   /** Render and submit guard: self, relay owner/admin from the relay-signed
    * 13534 roster, or verified NIP-OA owner. `auth` is ownership evidence even
    * when `admin` is the path used to sign. Null means no path. */
-  async function consent(
+  async function consent(target: string, signal: AbortSignal) {
+    return (await inspect(target, signal)).path;
+  }
+  /** `consent()`'s path, and whether the read found a profile at all. */
+  async function inspect(
     target: string,
     signal: AbortSignal,
-  ): Promise<{ auth?: readonly string[]; admin?: true } | null> {
+  ): Promise<{
+    path: { auth?: readonly string[]; admin?: true } | null;
+    hasProfile: boolean;
+  }> {
     if (closed || !writer || !viewer || !authority || !HEX.test(target))
-      return null;
-    if (target === viewer) return {};
+      return { path: null, hasProfile: true };
+    if (target === viewer) return { path: {}, hasProfile: true };
     const events = await reader.read(
       [
         { kinds: [0], authors: [target], limit: 1 },
@@ -211,8 +301,12 @@ export function createIdentityArchives(
       ([name, key]) => name === "member" && key === viewer,
     )?.[2];
     const admin = role === "owner" || role === "admin";
-    if (!auth && !admin) return null;
-    return { ...(auth && { auth }), ...(admin && { admin: true as const }) };
+    const hasProfile = !!profile;
+    if (!auth && !admin) return { path: null, hasProfile };
+    return {
+      path: { ...(auth && { auth }), ...(admin && { admin: true as const }) },
+      hasProfile,
+    };
   }
   async function request(
     action: IdentityArchiveAction,
@@ -236,7 +330,7 @@ export function createIdentityArchives(
       ...(caller ? [caller] : []),
     ]);
     try {
-      const path = await consent(target, signal);
+      const { path, hasProfile } = await inspect(target, signal);
       // Relay order: role authority stands alone, so never attach a credential
       // whose time bounds could fail it.
       let auth = path?.admin ? undefined : path?.auth;
@@ -247,7 +341,7 @@ export function createIdentityArchives(
       ) {
         if (!issue) throw new Error("You can no longer archive this identity");
         // The relay ignores a profile proof's time bounds, not its absence.
-        if (!path && !attest) throw new UnattestedProfile();
+        if (!path && !attest) throw new UnattestedProfile(!hasProfile);
         auth = await issue(target, signal);
         signal.throwIfAborted();
         template = archiveRequestTemplate(action, target, auth);
@@ -294,10 +388,13 @@ export function createIdentityArchives(
     }
     // A read started before acceptance cannot confirm it; a failed re-read stays unknown.
     await pending;
-    await refresh();
+    const confirming = refresh();
+    const read = currentRead;
+    await confirming;
     if (closed) throw new Error("Archive request was interrupted");
-    const expected = action === "archive" ? "archived" : "not-archived";
-    if (state(target) !== expected)
+    // This read's result, even if a reconnect retired it for other consumers
+    // or another read started after it.
+    if (read?.archived?.includes(target) !== (action === "archive"))
       throw (
         uncertain ?? new Error("The relay did not confirm the change. Retry.")
       );
@@ -310,20 +407,30 @@ export function createIdentityArchives(
   }
   function stop() {
     for (const owned of requests) owned.abort();
+    stopRead();
+    return closed || !available ? "unavailable" : "idle";
+  }
+  function stopRead() {
+    retire = false;
+    currentRead = undefined;
+    followUp = undefined;
     controller?.abort();
     controller = undefined;
     pending = undefined;
-    return closed || !available ? "unavailable" : "idle";
   }
-  /** Forgets everything known, for a new identity or access. */
+  /** Forgets known visibility on full cache clear or session retirement. */
   function clear() {
     publish({ status: stop(), archived: empty });
   }
-  /** After a reconnect: the next ensure() rereads, and until it replaces them
-   * the last known archives stay known. */
+  /** Reconnect retires settled evidence, retaining visibility. A finite HTTP
+   * read already in flight may finish and is retired when it settles.
+   * Failures retain their recovery deadline. */
   function stale() {
-    const { error: _, ...known } = snapshot;
-    publish({ ...known, status: stop() });
+    if (pending) {
+      retire = true;
+      return;
+    }
+    if (!snapshot.transient) publish(retired(snapshot));
   }
   return {
     queries: Object.freeze({
@@ -336,9 +443,16 @@ export function createIdentityArchives(
         };
       },
       state,
-      ensure: () =>
-        snapshot.status === "idle" ? refresh() : (pending ?? Promise.resolve()),
-      refresh,
+      ensure: ({ background = false }: { background?: boolean } = {}) => {
+        if (!background) backgroundRead = false;
+        if (pending) return pending;
+        if (snapshot.status !== "idle") return Promise.resolve();
+        return refresh(background);
+      },
+      /** With `fresh`, the read starts after this call: one already in flight
+       * is followed by one more, shared. */
+      refresh: ({ fresh = false }: { fresh?: boolean } = {}) =>
+        fresh ? refreshFresh() : refresh(),
       /** Whether this community advertises an archive authority; fixed per session. */
       supported: available,
       writable: !!writer,
@@ -347,6 +461,11 @@ export function createIdentityArchives(
     }),
     clear,
     stale,
+    // The session owns socket readiness and admission timing for new retries.
+    retry: (connected: boolean) =>
+      !backgroundRead || connected
+        ? refresh(backgroundRead)
+        : Promise.resolve(),
     dispose() {
       closed = true;
       clear();

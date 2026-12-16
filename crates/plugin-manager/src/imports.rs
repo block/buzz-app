@@ -3,8 +3,8 @@ use crate::{
     access::{AccessRules, Transport},
     artifact_from_parts, err, hash, icon_revision,
     managed::{canonical_path, valid_commit, valid_reference},
-    Catalog, GitSource, InstallSource, Manager, Manifest, Release, ReloadSource, Result, UrlSource,
-    BASE64, LIMIT, MAX_ICON_BYTES, MAX_README_BYTES,
+    prepare_reload_artifact, Catalog, GitSource, InstallSource, Manager, Manifest, Release,
+    ReloadSource, Result, UrlSource, BASE64, LIMIT, MAX_ICON_BYTES, MAX_README_BYTES,
 };
 use base64::Engine as _;
 use nostr::event::Event;
@@ -25,7 +25,7 @@ const MAX_PREVIEW_BYTES: usize = 32 * 1024 * 1024;
 const MAX_REPO_BYTES: u64 = 256 * 1024 * 1024;
 const BLOBS_REFUSED: &str = "The repository host would not send the plugin files by object ID";
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub path: String,
@@ -46,11 +46,21 @@ pub struct Preview {
     pub warnings: Vec<String>,
 }
 
+/// An update must replace the exact unsigned URL installation the user reviewed.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewedUrlUpdate {
+    pub id: String,
+    pub installed: UrlSource,
+    pub sha256: String,
+}
+
 pub struct PreparedImport {
     pub preview: Preview,
     folder_root: Option<PathBuf>,
     git_source: Option<GitSource>,
     url_source: Option<UrlSource>,
+    reviewed_url_update: Option<ReviewedUrlUpdate>,
     artifacts: BTreeMap<String, Release>,
     unbuilt: Vec<(String, Option<String>, String)>,
 }
@@ -69,6 +79,7 @@ impl PreparedImport {
             folder_root,
             git_source: None,
             url_source: None,
+            reviewed_url_update: None,
             artifacts: BTreeMap::new(),
             unbuilt: vec![],
         })
@@ -148,11 +159,106 @@ impl PreparedImport {
         if token != self.preview.token {
             return Err("This import preview expired. Choose the source again.".into());
         }
+        if let Some(review) = &self.reviewed_url_update {
+            let target = self.reviewed_url_target(review)?;
+            self.install_if(
+                manager,
+                path,
+                |registry| {
+                    self.check_url_baseline(manager, registry, target, review)?;
+                    Ok(Some(false)) // Preserve enabled and update-check choices.
+                },
+                || Ok(()),
+            )?;
+            return manager.catalog();
+        }
         let release = self
             .artifacts
             .get(path)
             .ok_or("Choose a listed plugin folder")?;
-        let source = self
+        manager.install_artifact(release, self.source(path)?)
+    }
+    /// Bind an update-only precondition to this preview token. A successful
+    /// preview is not permission to install and does not reserve a registry row.
+    pub fn review_url_update(
+        mut self,
+        manager: &Manager,
+        review: ReviewedUrlUpdate,
+    ) -> Result<Self> {
+        let target = self.reviewed_url_target(&review)?;
+        self.preview.candidates[0]
+            .manifest
+            .check_buzz_version(manager.buzz_version)?;
+        manager.trust().check(None, crate::trust::own_publisher)?;
+        let _lock = manager.lock()?;
+        self.check_url_baseline(manager, &manager.read()?, target, &review)?;
+        self.reviewed_url_update = Some(review);
+        Ok(self)
+    }
+    fn reviewed_url_target(&self, review: &ReviewedUrlUpdate) -> Result<&UrlSource> {
+        let [candidate] = self.preview.candidates.as_slice() else {
+            return Err("The download isn't the plugin update you selected.".into());
+        };
+        self.url_source
+            .as_ref()
+            .filter(|target| {
+                candidate.manifest.id == review.id
+                    && candidate.path == "."
+                    && candidate.publisher.is_none()
+                    && target.sha256 == review.sha256
+                    && candidate.revision == review.sha256
+                    && review.installed.sha256 != review.sha256
+            })
+            .ok_or_else(|| "The download isn't the plugin update you selected.".into())
+    }
+    fn check_url_baseline(
+        &self,
+        manager: &Manager,
+        registry: &crate::Registry,
+        target: &UrlSource,
+        review: &ReviewedUrlUpdate,
+    ) -> Result<()> {
+        let Some(old) = registry.installed.get(&review.id) else {
+            return Err("This plugin is no longer installed. Check for updates again.".into());
+        };
+        if old.current != review.installed.sha256
+            || !matches!(&old.current_source, Some(InstallSource::Url(source)) if source == &review.installed)
+        {
+            return Err("The installed plugin changed. Check for updates again.".into());
+        }
+        if old.current_signature.is_some() {
+            return Err("This download is unsigned and can't replace a signed plugin.".into());
+        }
+        // Advisory entries are recommendations, not restrictions. An effective
+        // automatic pin wins over a different release, including a changed policy.
+        if manager.managed_entry(&review.id).is_some_and(|entry| {
+            entry.update == crate::managed::Update::Automatic
+                && !matches!(entry.source, crate::managed::ManagedSource::Url { url, sha256 }
+                    if url == target.url && sha256 == target.sha256)
+        }) {
+            return Err(
+                "The managed policy pins a different version. Review it in Manage plugins.".into(),
+            );
+        }
+        Ok(())
+    }
+    /// Installs the plugin at `path` only if `check` allows it under the registry
+    /// lock; see `Manager::install_artifact_if`.
+    pub(crate) fn install_if(
+        &self,
+        manager: &Manager,
+        path: &str,
+        check: impl FnOnce(&crate::Registry) -> Result<Option<bool>>,
+        committed: impl FnOnce() -> Result<()>,
+    ) -> Result<bool> {
+        let release = self
+            .artifacts
+            .get(path)
+            .ok_or("Choose a listed plugin folder")?;
+        manager.install_artifact_if(release, self.source(path)?, check, committed)
+    }
+    fn source(&self, path: &str) -> Result<Option<InstallSource>> {
+        Ok(self
             .folder_root
             .clone()
             .map(|root| ReloadSource::folder(root, path.to_owned()).map(InstallSource::Folder))
@@ -163,8 +269,7 @@ impl PreparedImport {
                     InstallSource::Git(source)
                 })
             })
-            .or_else(|| self.url_source.clone().map(InstallSource::Url));
-        manager.install_artifact(release, source)
+            .or_else(|| self.url_source.clone().map(InstallSource::Url)))
     }
 }
 
@@ -262,63 +367,50 @@ pub fn prepare_upload(upload: FolderUpload) -> Result<PreparedImport> {
 
 /// Resolve the installed source natively; callers cannot supply an arbitrary path.
 pub fn prepare_saved_folder(manager: &Manager, id: &str) -> Result<PreparedImport> {
+    let (source, release) = read_saved_folder(manager, id)?;
+    let mut prepared =
+        PreparedImport::new(source.root.display().to_string(), None, Some(source.root))?;
+    prepared.add(source.path, Ok(release))?;
+    Ok(prepared)
+}
+
+/// The saved folder's candidate, as a review would show it. No preview is
+/// retained, installed, or published to the native import slot.
+pub fn check_saved_folder(manager: &Manager, id: &str) -> Result<Candidate> {
+    let mut prepared = prepare_saved_folder(manager, id)?;
+    match prepared.preview.candidates.pop() {
+        Some(candidate) => Ok(candidate),
+        None => Err(prepared
+            .preview
+            .warnings
+            .pop()
+            .unwrap_or_else(|| "The saved folder has no plugin to check".into())),
+    }
+}
+
+fn read_saved_folder(manager: &Manager, id: &str) -> Result<(ReloadSource, Release)> {
     let plugin = manager
         .catalog()?
         .plugins
         .into_iter()
         .find(|plugin| plugin.manifest.id == id)
         .ok_or("Plugin is not installed")?;
-    let Some(InstallSource::Folder(source)) = plugin.update_source else {
+    let source = plugin
+        .update_source
+        .ok_or("Plugin has no saved folder source")?;
+    let InstallSource::Folder(folder) = &source else {
         return Err("Plugin has no saved folder source".into());
     };
-    let mut prepared = prepare_folder(&source.root)?;
-    if !prepared
-        .preview
-        .candidates
-        .iter()
-        .any(|candidate| candidate.path == source.path && candidate.manifest.id == id)
-    {
-        let prefix = if source.path == "." {
-            "Selected folder"
-        } else {
-            &source.path
-        };
-        return Err(prepared
-            .preview
-            .warnings
-            .iter()
-            .find(|warning| warning.starts_with(&format!("{prefix}:")))
-            .cloned()
-            .unwrap_or_else(|| {
-                "The saved folder no longer contains this plugin at its installed path.".into()
-            }));
+    let release = prepare_reload_artifact(&source)?;
+    let manifest = release
+        .validate()
+        .map_err(|reason| folder.read_error(reason))?;
+    if manifest.id != id {
+        return Err(folder.read_error(
+            "The saved folder no longer contains this plugin at its installed path.".into(),
+        ));
     }
-    prepared
-        .preview
-        .candidates
-        .retain(|candidate| candidate.path == source.path && candidate.manifest.id == id);
-    prepared.artifacts.retain(|path, _| path == &source.path);
-    Ok(prepared)
-}
-
-#[derive(Debug, Serialize)]
-pub struct UpdateCheck {
-    pub revision: String,
-    pub publisher: Option<String>,
-}
-
-/// No preview is retained, installed, or published to the native import slot.
-pub fn check_saved_folder(manager: &Manager, id: &str) -> Result<UpdateCheck> {
-    let prepared = prepare_saved_folder(manager, id)?;
-    prepared
-        .preview
-        .candidates
-        .first()
-        .map(|candidate| UpdateCheck {
-            revision: candidate.revision.clone(),
-            publisher: candidate.publisher.clone(),
-        })
-        .ok_or_else(|| "Saved source has no candidate".into())
+    Ok((folder.clone(), release))
 }
 
 pub fn prepare_folder(directory: &Path) -> Result<PreparedImport> {
@@ -639,6 +731,38 @@ pub fn valid_sha256(digest: &str) -> bool {
             .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Downloads a URL import's artifact over HTTPS. The bytes are untrusted until
+/// [`prepare_url`] matches them to the pinned SHA-256. Blocks; never call it on an
+/// async runtime thread.
+pub fn download(url: &str) -> Result<Vec<u8>> {
+    let url = plugin_url(url)?;
+    let failed = |e: reqwest::Error| format!("Could not download the plugin: {e}");
+    let mut response = reqwest::blocking::Client::builder()
+        .https_only(true)
+        .connect_timeout(Duration::from_secs(30))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .map_err(failed)?
+        .get(&url)
+        .send()
+        .map_err(failed)?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Could not download the plugin: HTTP {}",
+            response.status()
+        ));
+    }
+    let mut body = vec![];
+    (&mut response)
+        .take(LIMIT + 1)
+        .read_to_end(&mut body)
+        .map_err(|e| format!("Could not download the plugin: {e}"))?;
+    if body.len() as u64 > LIMIT {
+        return Err("Plugin artifact exceeds 8 MiB".into());
+    }
+    Ok(body)
+}
+
 /// Previews a downloaded artifact. The caller fetches `bytes` from `url`; nothing is
 /// accepted unless it hashes to `sha256`, so the download itself needs no trust.
 pub fn prepare_url(url: &str, sha256: &str, bytes: Vec<u8>) -> Result<PreparedImport> {
@@ -688,6 +812,9 @@ struct Git {
     /// Blobs may be absent and are fetched on demand by Git's own follow-up fetches, which
     /// inherit this command's configuration and environment.
     promisor: bool,
+    /// Reads only a branch that no tag shares a name with, and follows no HTTPS redirects:
+    /// the read for an update with no review.
+    branch_only: bool,
     #[cfg(test)]
     config: Vec<(&'static str, &'static str)>,
 }
@@ -710,6 +837,7 @@ impl Git {
             federated_header: None,
             retired: None,
             promisor: false,
+            branch_only: false,
             #[cfg(test)]
             config: vec![],
         })
@@ -758,22 +886,26 @@ impl Git {
         for (key, value) in &self.config {
             command.args(["-c", &format!("{key}={value}")]);
         }
+        // Environment, not argv: other processes cannot read the token from `ps`.
+        let mut settings = vec![];
         if let Some((url, token)) = &self.authorization {
-            // Environment, not argv: other processes cannot read the token from `ps`.
-            // No redirects, so the header never follows the request to another URL.
-            let mut settings = vec![
-                (
-                    format!("http.{url}.extraHeader"),
-                    format!("Authorization: Nostr {token}"),
-                ),
-                ("http.followRedirects".into(), "false".into()),
-            ];
+            settings.push((
+                format!("http.{url}.extraHeader"),
+                format!("Authorization: Nostr {token}"),
+            ));
             if let Some(header) = &self.federated_header {
                 settings.push((
                     format!("http.{url}.extraHeader"),
                     format!("Nostr-Federated-Identity: {header}"),
                 ));
             }
+        }
+        // No redirects, so a header never follows the request to another URL, and a read
+        // with no review comes only from the address the person installed from.
+        if self.authorization.is_some() || self.branch_only {
+            settings.push(("http.followRedirects".into(), "false".into()));
+        }
+        if !settings.is_empty() {
             command.env("GIT_CONFIG_COUNT", settings.len().to_string());
             for (index, (key, value)) in settings.into_iter().enumerate() {
                 command
@@ -831,6 +963,7 @@ impl Git {
         let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start Git: {e}. Install Git to load repositories."))?;
+        let mut poll = Duration::from_millis(5);
         let result = (|| loop {
             if self.retired.as_ref().is_some_and(|retired| retired()) {
                 return Err("Repository authorization retired".into());
@@ -859,7 +992,8 @@ impl Git {
                 }
                 return read_output(output, limit).map(|output| (true, output));
             }
-            thread::sleep(Duration::from_millis(50));
+            thread::sleep(poll);
+            poll = (poll * 2).min(Duration::from_millis(50));
         })();
         if result.is_err() {
             // Stop the complete Git/SSH transport group, not just its parent, before cleanup.
@@ -885,6 +1019,35 @@ impl Git {
                 .trim()
                 .to_string(),
         )
+    }
+    /// Refuses `tip` unless `name` is a branch on the remote at `tip` and no tag has the same
+    /// name, so the read can't have resolved to anything else.
+    fn require_branch(&self, clone_url: &str, name: &str, tip: &str) -> Result<()> {
+        if name.is_empty() {
+            return Err("Only a named branch is followed with no review".into());
+        }
+        let head = format!("refs/heads/{name}");
+        let tag = format!("refs/tags/{name}");
+        let listing = self.run(&["ls-remote", "--", clone_url, &head, &tag], 64 * 1024)?;
+        let mut branch = None;
+        for line in String::from_utf8_lossy(&listing).lines() {
+            match line.split_once('\t') {
+                Some((_, reference)) if reference == tag => {
+                    return Err(format!(
+                        "{name} is also a tag, so it isn't followed with no review"
+                    ))
+                }
+                Some((oid, reference)) if reference == head => branch = Some(oid.to_owned()),
+                _ => {}
+            }
+        }
+        match branch {
+            Some(oid) if oid.eq_ignore_ascii_case(tip) => Ok(()),
+            Some(_) => Err(format!("Branch {name} moved while Buzz read it")),
+            None => Err(format!(
+                "{name} is not a branch, so it isn't followed with no review"
+            )),
+        }
     }
     fn initialize_partial(&self, clone_url: &str, commit: &str) -> Result<()> {
         let format = if commit.len() == 64 { "sha256" } else { "sha1" };
@@ -1017,6 +1180,8 @@ impl Git {
         let mut args = vec![
             "-C",
             "repository",
+            "-c",
+            "fetch.negotiationAlgorithm=noop",
             "fetch",
             "--no-tags",
             "--no-write-fetch-head",
@@ -1026,8 +1191,9 @@ impl Git {
             "origin",
         ];
         args.extend(oids);
-        // One request instead of one per file. Reading falls back to fetching each blob on
-        // demand, so only the reads themselves report a refusal.
+        // One request instead of one per file. Skip negotiation so Git does not advertise
+        // the already-cloned commit as `have`, which causes remotes to omit its missing
+        // blobs and fail connectivity checks. Reading still falls back to on-demand fetches.
         self.run(&args, LIMIT).is_ok()
     }
     fn read_plugins(
@@ -1279,6 +1445,52 @@ pub fn prepare_git_authorized(
     retired: Option<Box<dyn Fn() -> bool + Send>>,
     access: &AccessRules,
 ) -> Result<PreparedImport> {
+    prepare_git_with(
+        repository,
+        reference,
+        path,
+        required,
+        authorization,
+        federated_header,
+        retired,
+        access,
+        false,
+    )
+}
+
+/// Reads `branch` at its tip for an update with no review. `branch` must be a branch on the
+/// remote that no tag shares a name with, and HTTPS redirects aren't followed.
+pub fn prepare_git_branch(
+    repository: &str,
+    branch: &str,
+    path: &str,
+    access: &AccessRules,
+) -> Result<PreparedImport> {
+    prepare_git_with(
+        repository,
+        branch,
+        Some(path),
+        None,
+        None,
+        None,
+        None,
+        access,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_git_with(
+    repository: &str,
+    reference: &str,
+    path: Option<&str>,
+    required: Option<RequiredCommit<'_>>,
+    authorization: Option<&str>,
+    federated_header: Option<&str>,
+    retired: Option<Box<dyn Fn() -> bool + Send>>,
+    access: &AccessRules,
+    branch_only: bool,
+) -> Result<PreparedImport> {
     let url = repository_url(repository)?;
     let reference = reference.trim();
     if !reference.is_empty() && !valid_reference(reference) {
@@ -1286,6 +1498,7 @@ pub fn prepare_git_authorized(
     }
     let scope = path.map(repository_folder).transpose()?.flatten();
     let mut git = Git::new()?;
+    git.branch_only = branch_only;
     if let Some(token) = authorization {
         if token.is_empty()
             || token.len() > 8192
@@ -1344,6 +1557,46 @@ pub fn prepare_git_authorized(
         return Err("Repository authorization retired".into());
     }
     Ok(prepared)
+}
+/// An unpinned read from a local `file://` repository, which imports otherwise refuse; with
+/// `branch_only`, as [`prepare_git_branch`] reads.
+#[cfg(test)]
+pub(crate) fn prepare_local_git(
+    url: &str,
+    reference: &str,
+    path: &str,
+    branch_only: bool,
+) -> Result<PreparedImport> {
+    let mut git = Git::new()?;
+    git.config = vec![("protocol.file.allow", "always")];
+    git.branch_only = branch_only;
+    acquire(
+        &mut git,
+        url,
+        url,
+        reference,
+        repository_folder(path)?,
+        None,
+    )
+}
+/// A local `file://` read at `commit`, saved as a pinned import saves it.
+#[cfg(test)]
+pub(crate) fn prepare_local_git_at(
+    url: &str,
+    reference: &str,
+    path: &str,
+    commit: &str,
+) -> Result<PreparedImport> {
+    let mut git = Git::new()?;
+    git.config = vec![("protocol.file.allow", "always")];
+    acquire(
+        &mut git,
+        url,
+        url,
+        reference,
+        repository_folder(path)?,
+        Some(RequiredCommit::parse(commit)?),
+    )
 }
 fn acquire(
     git: &mut Git,
@@ -1408,6 +1661,9 @@ fn read_tip(
     loop {
         git.clone_tip(clone_url, reference, blobs)?;
         let tip = git.tip()?;
+        if git.branch_only {
+            git.require_branch(clone_url, reference, &tip)?;
+        }
         if let Some((pinned, refusal)) = pin.filter(|(pinned, _)| *pinned != tip) {
             return Err(format!(
                 "The required commit {pinned} could not be fetched directly ({refusal}), so the reference was read at its tip, commit {tip}, which does not match. The reference has moved; ask whoever manages this recommendation to update it."
@@ -1483,7 +1739,7 @@ fn directory_size(root: &Path) -> Result<u64> {
 }
 
 #[cfg(test)]
-mod partial;
+pub(crate) mod partial;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1627,6 +1883,97 @@ mod tests {
                 .find(|p| p.manifest.id == "example.url")
                 .and_then(|p| p.update_source.clone()),
             plugin.update_source
+        );
+    }
+
+    #[test]
+    fn a_reviewed_url_update_cannot_replace_or_recreate_a_changed_installation() {
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false)
+            .unwrap()
+            .with_buzz_version("1.0.0");
+        let id = "example.url";
+        let prepare = |url: &str, code: &str, min_version: &str| {
+            let bytes = crate::artifact_from_text(
+                &format!(r#"{{"id":"{id}","name":"Example URL","apiVersion":1,"minBuzzVersion":"{min_version}"}}"#),
+                code.into(),
+            ).unwrap();
+            let digest = hash(&bytes);
+            prepare_url(url, &digest, bytes).unwrap()
+        };
+        let first = prepare(
+            "https://cdn.example.com/old.json",
+            "export function apply() {}",
+            "1.0.0",
+        );
+        let other_source = prepare(
+            "https://mirror.example.com/old.json",
+            "export function apply() {}",
+            "1.0.0",
+        );
+        let install_first = || first.install(&manager, &first.preview.token, ".").unwrap();
+        let find = || {
+            manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .into_iter()
+                .find(|p| p.manifest.id == id)
+        };
+        let next = |min_version| {
+            prepare(
+                "https://cdn.example.com/next.json",
+                "export const revision = 2",
+                min_version,
+            )
+        };
+        let for_review = |min_version| {
+            let prepared = next(min_version);
+            let target = prepared.url_source.as_ref().unwrap().sha256.clone();
+            prepared.review_url_update(
+                &manager,
+                ReviewedUrlUpdate {
+                    id: id.into(),
+                    installed: first.url_source.clone().unwrap(),
+                    sha256: target,
+                },
+            )
+        };
+        install_first();
+        assert!(for_review("1.1.0")
+            .err()
+            .unwrap()
+            .contains("needs Buzz 1.1.0"));
+        let reviewed = for_review("1.0.0").unwrap();
+        let apply = || reviewed.install(&manager, &reviewed.preview.token, ".");
+        other_source
+            .install(&manager, &other_source.preview.token, ".")
+            .unwrap();
+        assert!(apply().err().unwrap().contains("installed plugin changed"));
+        assert_eq!(
+            find().unwrap().update_source,
+            other_source.source(".").unwrap()
+        );
+
+        manager.change("remove", id).unwrap();
+        assert!(apply().err().unwrap().contains("no longer installed"));
+        assert!(find().is_none());
+        install_first();
+        manager.change("enable", id).unwrap();
+        assert!(reviewed
+            .install(&manager, &first.preview.token, ".")
+            .is_err());
+        apply().unwrap();
+        let updated = find().unwrap();
+        assert!(updated.enabled);
+        assert_eq!(updated.revision, reviewed.preview.candidates[0].revision);
+        assert_eq!(
+            updated.previous,
+            Some(first.preview.candidates[0].revision.clone())
+        );
+        assert!(
+            apply().is_err(),
+            "an update review only applies to its original revision"
         );
     }
 
@@ -2017,6 +2364,23 @@ mod tests {
             commit: None,
         }));
         assert_eq!(next.update_source, git_source);
+        // Changing the tracked branch with identical code must persist without
+        // replacing the real rollback target or changing the enabled state.
+        git.git_source.as_mut().unwrap().reference = "release/two".into();
+        let same = git.install(&manager, &git.preview.token, "dist").unwrap();
+        let same = same
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.remembered")
+            .unwrap();
+        assert_eq!(same.revision, next.revision);
+        assert_eq!(same.previous, next.previous);
+        assert_eq!(same.enabled, next.enabled);
+        let git_source = Some(InstallSource::Git(GitSource {
+            path: "dist".into(),
+            ..git.git_source.clone().unwrap()
+        }));
+        assert_eq!(same.update_source, git_source);
         let reopened = Manager::open(Some(home.path().into()), "test", false).unwrap();
         let catalog = reopened.catalog().unwrap();
         assert_eq!(
@@ -2468,12 +2832,11 @@ mod tests {
         )
         .unwrap();
         sign(&source);
-        assert_ne!(
-            check_saved_folder(&manager, "example.checked")
-                .unwrap()
-                .revision,
-            original
-        );
+        // The check carries what a review needs: the plugin's manifest at its saved path.
+        let checked = check_saved_folder(&manager, "example.checked").unwrap();
+        assert_ne!(checked.revision, original);
+        assert_eq!(checked.manifest.id, "example.checked");
+        assert_eq!(checked.path, "dist");
         // A read never installs bytes or invalidates an unrelated captured preview.
         let current = manager.catalog().unwrap();
         assert_eq!(
@@ -2508,13 +2871,223 @@ mod tests {
         assert!(bound
             .install(&manager, &bound.preview.token, "other")
             .is_err());
+        fs::remove_file(source.join("plugin.signature.json")).unwrap();
+        let expected = "dist: Incomplete signed plugin release pair";
+        assert_eq!(
+            check_saved_folder(&manager, "example.checked").unwrap_err(),
+            expected
+        );
+        assert_eq!(
+            prepare_saved_folder(&manager, "example.checked")
+                .err()
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            manager.reload_live("example.checked").err().unwrap(),
+            expected
+        );
+
         fs::remove_file(source.join("plugin.js")).unwrap();
-        for name in ["plugin.artifact.json", "plugin.signature.json"] {
-            fs::remove_file(source.join(name)).unwrap();
-        }
+        fs::remove_file(source.join("plugin.artifact.json")).unwrap();
         let error = check_saved_folder(&manager, "example.checked").unwrap_err();
         assert!(error.contains("dist:"), "{error}");
         assert!(error.contains("plugin.js"), "{error}");
+    }
+
+    #[test]
+    fn saved_folder_checks_ignore_sibling_discovery_limits() {
+        let root = tempfile::tempdir().unwrap();
+        plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        let installed = pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        let original = installed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap()
+            .revision
+            .clone();
+        for index in 0..MAX_PLUGINS {
+            plugin(
+                root.path(),
+                &format!("sibling-{index}"),
+                &format!("example.sibling{index}"),
+            );
+        }
+        assert!(prepare_folder(root.path()).is_err());
+        assert_eq!(
+            check_saved_folder(&manager, "example.checked")
+                .unwrap()
+                .revision,
+            original
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saved_folder_updates_require_the_original_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        assert!(check_saved_folder(&manager, "example.checked").is_ok());
+
+        let moved = root.path().join("moved");
+        fs::rename(&source, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &source).unwrap();
+
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+        assert!(prepare_saved_folder(&manager, "example.checked").is_err());
+    }
+
+    #[test]
+    fn saved_folder_update_preview_ignores_siblings_and_installs_captured_bytes() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let initial = prepare_folder(root.path()).unwrap();
+        initial
+            .install(&manager, &initial.preview.token, "dist")
+            .unwrap();
+        for index in 0..MAX_PLUGINS {
+            plugin(
+                root.path(),
+                &format!("sibling-{index}"),
+                &format!("example.sibling{index}"),
+            );
+        }
+        fs::write(
+            source.join("plugin.js"),
+            "export function activate() { /* changed */ }",
+        )
+        .unwrap();
+        sign(&source);
+        let revision = check_saved_folder(&manager, "example.checked")
+            .unwrap()
+            .revision;
+        let preview = prepare_saved_folder(&manager, "example.checked").unwrap();
+        assert_eq!(preview.preview.candidates.len(), 1);
+        assert_eq!(preview.preview.candidates[0].path, "dist");
+        assert_eq!(preview.preview.candidates[0].revision, revision);
+        fs::write(
+            source.join("plugin.js"),
+            "export function activate() { /* later */ }",
+        )
+        .unwrap();
+        sign(&source);
+        assert_ne!(
+            check_saved_folder(&manager, "example.checked")
+                .unwrap()
+                .revision,
+            revision
+        );
+        let installed = preview
+            .install(&manager, &preview.preview.token, "dist")
+            .unwrap();
+        let plugin = installed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap();
+        assert_eq!(plugin.revision, revision);
+        let Some(InstallSource::Folder(saved)) = &plugin.update_source else {
+            panic!("saved folder missing")
+        };
+        assert_eq!(saved.path, "dist");
+        assert_eq!(saved.root, root.path().canonicalize().unwrap());
+    }
+
+    #[test]
+    fn saved_folder_check_reports_signature_only_repair_without_scanning_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        // A legacy install may lack metadata even when its source is now signed.
+        let mut registry = manager.read().unwrap();
+        registry
+            .installed
+            .get_mut("example.checked")
+            .unwrap()
+            .current_signature = None;
+        manager.save(&registry).unwrap();
+        let installed = manager.catalog().unwrap();
+        let unsigned = installed
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap();
+        assert!(unsigned.publisher.is_none());
+        let publisher = crate::sign_release(&source, TEST_SIGNING_KEY).unwrap();
+        for index in 0..MAX_PLUGINS {
+            plugin(
+                root.path(),
+                &format!("sibling-{index}"),
+                &format!("example.sibling{index}"),
+            );
+        }
+        let checked = check_saved_folder(&manager, "example.checked").unwrap();
+        assert_eq!(checked.revision, unsigned.revision);
+        assert_eq!(checked.publisher.as_deref(), Some(publisher.as_str()));
+        let captured = prepare_saved_folder(&manager, "example.checked").unwrap();
+        assert_eq!(captured.preview.candidates[0].publisher, checked.publisher);
+        assert!(manager
+            .catalog()
+            .unwrap()
+            .plugins
+            .iter()
+            .find(|p| p.manifest.id == "example.checked")
+            .unwrap()
+            .publisher
+            .is_none());
+        fs::write(source.join("plugin.signature.json"), "{}").unwrap();
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+    }
+
+    #[test]
+    fn saved_folder_checks_confine_replaced_paths_and_validate_package_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let source = plugin(root.path(), "dist", "example.checked");
+        let home = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(home.path().into()), "test", false).unwrap();
+        let pending = prepare_folder(root.path()).unwrap();
+        pending
+            .install(&manager, &pending.preview.token, "dist")
+            .unwrap();
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let escaped = plugin(outside.path(), "dist", "example.checked");
+            fs::remove_dir_all(&source).unwrap();
+            std::os::unix::fs::symlink(&escaped, &source).unwrap();
+            assert!(check_saved_folder(&manager, "example.checked").is_err());
+            assert!(prepare_saved_folder(&manager, "example.checked").is_err());
+            fs::remove_file(&source).unwrap();
+        }
+        plugin(root.path(), "dist", "example.changed");
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+        assert!(prepare_saved_folder(&manager, "example.checked").is_err());
+        // A signature is verified even during discovery, before owner review.
+        plugin(root.path(), "dist", "example.checked");
+        let key = nostr::key::SecretKey::generate().to_secret_hex();
+        crate::sign_release(&source, &key).unwrap();
+        fs::write(source.join("plugin.signature.json"), "{}").unwrap();
+        assert!(check_saved_folder(&manager, "example.checked").is_err());
+        assert!(prepare_saved_folder(&manager, "example.checked").is_err());
     }
 
     #[test]
@@ -2852,6 +3425,49 @@ mod tests {
         assert!(!seen[1]
             .iter()
             .any(|line| line.starts_with("Nostr-Federated-Identity:")));
+    }
+    #[test]
+    fn a_branch_read_never_follows_a_redirect() {
+        use std::io::{BufRead, BufReader, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = server.local_addr().unwrap();
+        let requests = thread::spawn(move || {
+            let mut paths = vec![];
+            for stream in server.incoming() {
+                let mut stream = stream.unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                if path == "/done" {
+                    return paths;
+                }
+                let response = if path.starts_with("/elsewhere") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 302 Found\r\nLocation: /elsewhere/info/refs?service=git-upload-pack\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                };
+                stream.write_all(response.as_bytes()).unwrap();
+                paths.push(path);
+            }
+            paths
+        });
+        let mut git = Git::new().unwrap();
+        git.branch_only = true;
+        let url = format!("http://{address}/plugin");
+        assert!(git
+            .run(
+                &["-c", "protocol.http.allow=always", "ls-remote", "--", &url],
+                LIMIT
+            )
+            .is_err());
+        std::net::TcpStream::connect(address)
+            .unwrap()
+            .write_all(b"GET /done HTTP/1.1\r\n\r\n")
+            .unwrap();
+        assert_eq!(
+            requests.join().unwrap(),
+            ["/plugin/info/refs?service=git-upload-pack"]
+        );
     }
     #[test]
     fn rejects_malformed_authorization_before_running_git() {

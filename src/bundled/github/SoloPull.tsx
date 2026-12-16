@@ -9,12 +9,13 @@ import { useRelayConnection } from "../../features/relay/react";
 import type { ChatIconProps } from "../../features/conversation/service";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
-import { useChannelList } from "../../features/relay/react";
-import { ownSolo } from "../../features/solo/labels";
-import { writeLink, type SoloPulls } from "./solo-pull";
+import { useChannelRoster } from "../../features/relay/react";
+import { useAgentOwnerEvidence } from "../../features/profiles/useAgentOwnerEvidence";
+import { linksSolo, writeLink, type SoloPulls } from "./solo-pull";
 import { describePull, pullTone, stateIcons } from "./pull-state-view";
 import styles from "./GitHub.module.css";
 import { useOpenGitHubLinksInBuzz } from "./link-preference";
+import { useOpenLinksInBrowser } from "../../features/browser/link-preference";
 
 /** A Solo chat's linked pull request in place of its chat icon. */
 export function SoloPullIcon({
@@ -45,7 +46,7 @@ export function SoloPullLauncher({
   pullsFor(session: RelaySession): SoloPulls;
 }) {
   const connection = useRelayConnection(relay);
-  const list = useChannelList(connection.session.channels);
+  const list = useChannelRoster(connection.session.channels);
   if (
     list.channels.find((channel) => channel.id === context.channelId)
       ?.channelType !== "solo" ||
@@ -74,7 +75,9 @@ export function SessionPullLauncher({
   open(target: string): boolean;
   canOpen(target: string): boolean;
 }) {
-  const inBuzz = useOpenGitHubLinksInBuzz();
+  const githubInBuzz = useOpenGitHubLinksInBuzz();
+  const browser = useOpenLinksInBrowser().enabled;
+  const inBuzz = githubInBuzz && !browser;
   const pull = useSoloPull(pulls, channelId);
   if (!pull) return null;
   const label = `Open linked ${describePull(pull).toLowerCase()}`;
@@ -105,12 +108,35 @@ export function SessionPullLauncher({
   );
 }
 
-function useSoloPull(pulls: SoloPulls, channelId: string) {
+export function useSoloPull(pulls: SoloPulls, channelId: string) {
   const subscribe = useCallback(
     (listener: () => void) => pulls.watch(channelId, listener),
     [pulls, channelId],
   );
   return useSyncExternalStore(subscribe, () => pulls.get(channelId));
+}
+
+/** Whether the viewer manages the chat's link: their own Solo chat, or one an
+ * agent attested as theirs started for them. `check` false reads nothing. */
+function useLinksSolo(
+  session: RelaySession,
+  channel: Parameters<typeof linksSolo>[0],
+  check = true,
+) {
+  const creator =
+    check &&
+    channel?.channelType === "solo" &&
+    channel.creator !== session.viewer
+      ? channel.creator
+      : undefined;
+  const ownership = useAgentOwnerEvidence(session, creator);
+  return linksSolo(
+    channel,
+    session.viewer,
+    ownership.status === "ready" && ownership.owner === session.viewer
+      ? creator
+      : undefined,
+  );
 }
 
 /** Links the pull request in the panel to the Solo chat it was opened from,
@@ -149,12 +175,13 @@ function SessionPullLink({
   channelId: string;
   url: string;
 }) {
-  const list = useChannelList(session.channels);
+  const list = useChannelRoster(session.channels);
   const linked = useSoloPull(pulls, channelId)?.url === url;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const channel = list.channels.find((item) => item.id === channelId);
-  if (!ownSolo(channel, session.viewer)) return null;
+  const manages = useLinksSolo(session, channel);
+  if (!manages) return null;
   const change = async (next: string | null) => {
     setBusy(true);
     setError(undefined);
@@ -200,17 +227,12 @@ export function SoloPullMenu({
   channelId: string;
 }) {
   const pull = useSoloPull(pulls, channelId);
-  const list = useChannelList(session.channels);
+  const list = useChannelRoster(session.channels);
   const [busy, setBusy] = useState(false);
   const notify = useToastNotification();
   const channel = list.channels.find((item) => item.id === channelId);
-  if (
-    !pull ||
-    !ownSolo(channel, session.viewer) ||
-    channel?.archived ||
-    channel?.readOnly
-  )
-    return null;
+  const manages = useLinksSolo(session, channel, !!pull);
+  if (!pull || !manages || channel?.archived || channel?.readOnly) return null;
   return (
     <MenuItem
       disabled={busy || !session.configArtifactWriter || !session.snapshotRead}

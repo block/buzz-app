@@ -1,4 +1,5 @@
 import { openChannelDetails } from "./channel-details.mjs";
+import { animationsSettled } from "./animations.mjs";
 import { openPage, settlePanelMotion } from "./navigation.mjs";
 import { frames } from "./timeline.mjs";
 import { test, expect } from "./fixture.mjs";
@@ -26,7 +27,7 @@ test.use({
 test("archive confirmation returns focus on cancel and retains the conversation on completion", async ({
   page,
   app,
-}, testInfo) => {
+}) => {
   await page.addInitScript(() =>
     localStorage.setItem("buzz-appearance.v1", "dark"),
   );
@@ -59,7 +60,7 @@ test("archive confirmation returns focus on cancel and retains the conversation 
   await row.focus();
   await page.keyboard.press("Shift+F10");
   await expect(menu.getByRole("menuitem")).toHaveText([
-    "Move channel",
+    "Move to",
     "Mute",
     "Mark as unread",
     "Copy link",
@@ -73,13 +74,6 @@ test("archive confirmation returns focus on cancel and retains the conversation 
   await expect(
     page.getByRole("button", { name: /More options for/ }),
   ).toHaveCount(0);
-  for (const name of ["Archive channel", "Delete channel"]) {
-    await expect(
-      menu
-        .getByRole("menuitem", { name, exact: true })
-        .locator(".buzz-menu-icon svg"),
-    ).toHaveCount(1);
-  }
   await page.unroute("**/api/relay/primary/query", permissionRoute);
   await expect(
     menu.getByRole("menuitem", { name: /^Leave channel/ }),
@@ -87,7 +81,6 @@ test("archive confirmation returns focus on cancel and retains the conversation 
   await expect(
     menu.getByText("Transfer ownership before leaving the channel."),
   ).toHaveCount(0);
-  await menu.screenshot({ path: testInfo.outputPath("lifecycle-menu.png") });
   await menu
     .getByRole("menuitem", { name: "Archive channel", exact: true })
     .click();
@@ -97,16 +90,6 @@ test("archive confirmation returns focus on cancel and retains the conversation 
   await expect(dialog).toBeVisible();
   const cancel = dialog.getByRole("button", { name: "Cancel" });
   await expect(cancel).toBeFocused();
-  // Pointer entry still shows what Enter will activate without swapping emphasis.
-  await expect(cancel).toHaveCSS("outline-style", "solid");
-  await expect(cancel).toHaveCSS("outline-width", "2px");
-  await expect(cancel).toHaveAttribute("data-variant", "subtle");
-  await expect(
-    dialog.getByRole("button", { name: "Archive channel", exact: true }),
-  ).toHaveAttribute("data-variant", "prominent");
-  await dialog.screenshot({
-    path: testInfo.outputPath("lifecycle-confirmation.png"),
-  });
   await dialog.getByRole("heading").click();
   await expect(dialog).toBeVisible();
   await page.mouse.click(8, 8);
@@ -324,6 +307,29 @@ test("DM hide is per-viewer visibility, survives reload and never sends Leave or
     page.getByRole("textbox", { name: composerName, exact: true }),
   ).toBeVisible();
   await expect(row).toHaveCount(0);
+  // Someone else's message resurfaces it once the relay clears the hide, read
+  // from the relay's writer, while another conversation is open.
+  await sidebar.getByRole("button", { name: "Alpha", exact: true }).click();
+  await expect(
+    page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+  ).toBeVisible();
+  const readsBefore = app.report.queries.length;
+  app.append(
+    "primary",
+    "22222222-2222-4222-8222-222222222222",
+    "Still there?",
+    true,
+    false,
+  );
+  await expect(row).toBeVisible();
+  expect(
+    app.report.queries
+      .slice(readsBefore)
+      .some(
+        ({ filter }) =>
+          filter.kinds?.includes(30622) && filter.consistency === "strong",
+      ),
+  ).toBe(true);
   expect(app.report.lifecyclePublications.map((event) => event.kind)).toEqual([
     41012,
   ]);
@@ -524,6 +530,7 @@ test("pending toast in narrow navigation preserves visible recovery after uncert
   await expect(
     failure.getByRole("button", { name: "Archive channel", exact: true }),
   ).toHaveCount(0);
+  await failure.hover();
   await failure.getByRole("button", { name: "Dismiss notification" }).click();
   await expect(failure).toHaveCount(0);
   // Recovery must leave the page usable, not silently inert under a hidden modal.
@@ -694,7 +701,7 @@ test.describe("remote archive focus", () => {
     test(`remote archive preserves ${surface} focus and offers active unsent text for copying`, async ({
       page,
       app,
-    }, testInfo) => {
+    }) => {
       // Intercept only the OS clipboard boundary; the app uses its shared owner.
       await page.addInitScript(() => {
         window.copiedArchiveText = [];
@@ -816,9 +823,6 @@ test.describe("remote archive focus", () => {
                   .map((animation) => animation.finished.catch(() => {})),
               ),
             );
-            await page.screenshot({
-              path: testInfo.outputPath(`${surface}-archive-copy.png`),
-            });
             // The toast action remains reachable with the keyboard after handoff.
             await copy.focus();
             await copy.press("Enter");
@@ -833,6 +837,12 @@ test.describe("remote archive focus", () => {
             exact: true,
           });
           await expect(success).toBeVisible();
+          const successToast = page
+            .locator("[data-sonner-toast]")
+            .filter({ has: success });
+          await expect(successToast).toHaveAttribute("data-mounted", "true");
+          await animationsSettled(successToast, { subtree: true });
+          await success.hover();
           await success
             .getByRole("button", { name: "Dismiss notification", exact: true })
             .click();

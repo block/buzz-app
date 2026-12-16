@@ -1,10 +1,19 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 import { setClockPreference } from "../../shared/clock-preference";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
+import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { RelaySession } from "../../features/relay/session";
 import { type PeekFollow, SearchPreview } from "./SearchPreview";
 
@@ -68,6 +77,7 @@ it("holds room for a message's earlier neighbours, so the hit stays put as they 
           createdAt: 1000,
           authorId: "author",
           text: "the hit",
+          mentioned: { content: "the hit", mentions: [] },
         },
       }}
       tone="message"
@@ -125,6 +135,7 @@ function messagePreview(session: RelaySession, cache = new Map()) {
           createdAt: 1000,
           authorId: "author",
           text: "the hit",
+          mentioned: { content: "the hit", mentions: [] },
         },
       }}
       tone="message"
@@ -343,17 +354,33 @@ it("reads for a highlight nobody moved only once typing pauses and results settl
 });
 
 it.each([
-  ["ordinary prose", "Find the needle here", "needle"],
-  ["a Solo link", "buzz://channel/channel", "buzz"],
+  [
+    "ordinary prose",
+    "Find the needle here",
+    "needle",
+    "Find the needle here",
+    "needle",
+  ],
+  // A joined Solo chat's link reads as its title, with no channel "#"; a hit
+  // inside it marks the title.
+  ["a Solo link", "buzz://channel/channel", "buzz", "Solo", "Solo"],
   [
     "prose with a Solo link",
     "See buzz://channel/channel for release notes",
     "release",
+    "See Solo for release notes",
+    "release",
   ],
-  ["a time-prefixed comment", "⏱ 0:42 — Check the release", "release"],
+  [
+    "a time-prefixed comment",
+    "⏱ 0:42 — Check the release",
+    "release",
+    "⏱ 0:42 — Check the release",
+    "release",
+  ],
 ])(
   "keeps %s and highlights intact with live timestamp preferences",
-  async (_case, content, term) => {
+  async (_case, content, term, shown, marked) => {
     vi.useFakeTimers();
     const noon = new Date(2026, 10, 13, 12, 0, 0);
     vi.setSystemTime(noon);
@@ -413,9 +440,11 @@ it.each([
         await vi.advanceTimersByTimeAsync(150);
       });
       expect(screen.getByText(/^12:00\s?PM$/)).toBeVisible();
-      expect(screen.getByText(term, { selector: "mark" })).toBeVisible();
+      expect(
+        [...document.querySelectorAll("mark")].map((mark) => mark.textContent),
+      ).toEqual([marked]);
       expect(document.querySelector(".search-peek-text")?.textContent).toBe(
-        content,
+        shown,
       );
       expect(screen.queryByRole("link")).not.toBeInTheDocument();
       if (content.startsWith("⏱")) {
@@ -439,3 +468,206 @@ it.each([
     }
   },
 );
+
+it("shows each line's resolved mentions as chips, keeping the hit's highlight", async () => {
+  vi.useFakeTimers();
+  const tomb = "c".repeat(64);
+  const profiles = new Map([[tomb, { name: "tomb" }]]);
+  const pages = [
+    [
+      {
+        ...event("a", 900, "ping @tomb"),
+        tags: [
+          ["h", "channel"],
+          ["p", tomb],
+        ],
+      },
+    ],
+    [],
+  ];
+  const session = {
+    readPage: vi.fn(async () => ({ events: pages.shift() ?? [] })),
+    profiles: {
+      subscribe: () => () => {},
+      snapshot: () => profiles,
+      ensure: vi.fn(() => Promise.resolve()),
+    },
+    channels: {
+      get: () => ({}),
+      list: () => list,
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+  render(
+    <SearchPreview
+      session={session}
+      cache={new Map()}
+      row={{
+        key: "m:hit",
+        label: "@tomb the hit",
+        icon: ChatCircleIcon,
+        run: () => {},
+        peek: {
+          kind: "message",
+          channelId: "channel",
+          messageId: "hit",
+          createdAt: 1000,
+          authorId: "author",
+          text: "@tomb the hit",
+          mentioned: { content: "@tomb the hit", mentions: [tomb] },
+        },
+      }}
+      tone="message"
+      terms={["hit"]}
+      nameOf={() => "Author"}
+      whereOf={() => "#channel"}
+    />,
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(150);
+  });
+  const lines = [...document.querySelectorAll(".search-peek-text")];
+  expect(lines.map((line) => line.textContent)).toEqual([
+    "ping tomb",
+    "tomb the hit",
+  ]);
+  expect(
+    lines.map((line) => line.querySelector("[data-mention-kind]")?.textContent),
+  ).toEqual(["tomb", "tomb"]);
+  expect(lines[1]?.querySelector("mark.search-match")).toHaveTextContent("hit");
+  expect(session.profiles.ensure).toHaveBeenCalledWith(
+    expect.arrayContaining(["author", tomb]),
+    "background",
+  );
+});
+
+const ROOT = "a".repeat(64);
+const HIT = "b".repeat(64);
+const REPLY = "c".repeat(64);
+const VIEWER = "d".repeat(64);
+const ORIGIN = "https://relay.example";
+
+function linkSession(events: unknown[]) {
+  return {
+    scope: `${ORIGIN}:${VIEWER}`,
+    viewer: VIEWER,
+    media: () => undefined,
+    readPage: vi.fn(async () => ({ events })),
+    profiles: {
+      subscribe: () => () => {},
+      snapshot: () => noProfiles,
+      ensure: () => Promise.resolve(),
+    },
+    channels: {
+      get: () => ({}),
+      list: () => list,
+      subscribeList: () => () => {},
+    },
+  } as unknown as RelaySession;
+}
+
+function linkPreview(session: RelaySession, threadRootId?: string) {
+  return (
+    <ToastProvider>
+      <SearchPreview
+        session={session}
+        cache={new Map()}
+        row={{
+          key: `m:${HIT}`,
+          label: "the hit",
+          icon: ChatCircleIcon,
+          run: () => {},
+          peek: {
+            kind: "message",
+            channelId: "channel",
+            messageId: HIT,
+            createdAt: 1000,
+            authorId: "author",
+            text: "the hit",
+            mentioned: { content: "the hit", mentions: [] },
+            threadRootId,
+          },
+        }}
+        tone="message"
+        terms={[]}
+        nameOf={() => "Author"}
+        whereOf={() => "#channel"}
+      />
+    </ToastProvider>
+  );
+}
+
+const lineOf = (text: string) =>
+  [...document.querySelectorAll<HTMLElement>(".search-peek-line")].find(
+    (line) => line.textContent?.includes(text),
+  );
+
+it.each([
+  ["a top-level message", undefined, `channel=channel&id=${HIT}`],
+  ["a thread reply", ROOT, `channel=channel&id=${HIT}&thread=${ROOT}`],
+])(
+  "copies the community link to %s from the hit's toolbar",
+  async (_, threadRootId, query) => {
+    const write = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", {
+      ...navigator,
+      clipboard: { writeText: write },
+    });
+    try {
+      render(linkPreview(linkSession([]), threadRootId));
+      const hit = lineOf("the hit");
+      if (!hit) throw new Error("missing hit line");
+      fireEvent.pointerEnter(hit.querySelector("[data-message-id]") ?? hit);
+      const button = await within(hit).findByRole("button", {
+        name: "Copy link",
+      });
+      await act(async () => fireEvent.click(button));
+      expect(write).toHaveBeenCalledExactlyOnceWith(
+        `${ORIGIN}/open/message?${query}`,
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
+
+it("copies a neighbouring thread reply's link from its message menu", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const write = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText: write } });
+  try {
+    render(
+      linkPreview(
+        linkSession([
+          {
+            ...event(REPLY, 1010, "a reply"),
+            tags: [
+              ["h", "channel"],
+              ["e", ROOT, "", "root"],
+              ["e", ROOT, "", "reply"],
+            ],
+          },
+        ]),
+      ),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+    });
+    const reply = lineOf("a reply");
+    if (!reply) throw new Error("missing reply line");
+    fireEvent.contextMenu(reply.querySelector("[data-message-id]") ?? reply, {
+      clientX: 20,
+      clientY: 20,
+      button: 2,
+    });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Copy link" }));
+    await waitFor(() =>
+      expect(write).toHaveBeenCalledExactlyOnceWith(
+        `${ORIGIN}/open/message?channel=channel&id=${REPLY}&thread=${ROOT}`,
+      ),
+    );
+    expect(await screen.findByText("Link copied")).toBeInTheDocument();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

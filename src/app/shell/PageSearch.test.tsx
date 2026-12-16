@@ -25,6 +25,7 @@ import { createRelaySession } from "../../features/relay/session";
 import type { ChannelList } from "../../features/relay/contracts";
 import type { RelaySnapshot } from "../../features/relay/service";
 import {
+  cachedRoster,
   keypair,
   metadata,
   profile,
@@ -382,11 +383,22 @@ it("opens conversation-scoped search with Command F and returns to overall searc
   try {
     render(<PageSearch pages={[]} onSelect={vi.fn()} services={services} />);
     const apple = isApplePlatform(navigator.platform);
-    fireEvent.keyDown(window, {
-      key: "f",
-      metaKey: apple,
-      ctrlKey: !apple,
-    });
+    const commandF = () =>
+      fireEvent.keyDown(window, {
+        key: "f",
+        metaKey: apple,
+        ctrlKey: !apple,
+      });
+    // Another dialog, even one animating closed, keeps Command F.
+    const other = document.createElement("div");
+    other.setAttribute("role", "alertdialog");
+    other.setAttribute("aria-modal", "true");
+    other.setAttribute("data-ending-style", "");
+    document.body.append(other);
+    commandF();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    other.remove();
+    commandF();
     const scoped = await screen.findByRole("dialog", {
       name: "Search this conversation",
     });
@@ -406,6 +418,16 @@ it("opens conversation-scoped search with Command F and returns to overall searc
       }),
     );
     expect(screen.getByRole("dialog", { name: "Search Buzz" })).toBeVisible();
+    // Search narrows from its own dialog, but not from under a higher one.
+    other.removeAttribute("data-ending-style");
+    document.body.append(other);
+    commandF();
+    expect(screen.getByRole("dialog", { name: "Search Buzz" })).toBeVisible();
+    other.remove();
+    commandF();
+    expect(
+      await screen.findByRole("dialog", { name: "Search this conversation" }),
+    ).toBeVisible();
   } finally {
     cleanup();
     bindings.dispose();
@@ -531,7 +553,7 @@ async function bestieSearch() {
   };
 }
 
-it("scopes Command F and Command K's conversation row to the Bestie page's DM", async () => {
+it("scopes Command F to the Bestie page's DM, from outside search and inside it, keeping the typed text", async () => {
   const f = await bestieSearch();
   try {
     f.press("f");
@@ -551,16 +573,22 @@ it("scopes Command F and Command K's conversation row to the Bestie page's DM", 
     );
     f.press("k");
     const search = await screen.findByRole("dialog", { name: "Search Buzz" });
-    fireEvent.click(
-      await within(search).findByRole("option", {
-        name: /Search conversation with Pollen/,
-      }),
-    );
+    const field = within(search).getByRole("combobox", { name: "Search Buzz" });
+    fireEvent.change(field, { target: { value: "deploy" } });
+    expect(
+      within(search).queryByRole("option", { name: /Search conversation/ }),
+    ).toBeNull();
+    f.press("f");
     expect(
       await within(search).findByRole("button", {
         name: "Remove Pollen search scope",
       }),
     ).toBeVisible();
+    expect(
+      within(search).getByRole("combobox", {
+        name: "Search this conversation",
+      }),
+    ).toHaveValue("deploy");
   } finally {
     await f.dispose();
   }
@@ -828,8 +856,8 @@ it("ranks pages by match when no community is connected", async () => {
     );
     await user.click(screen.getByRole("button", { name: "Search Buzz" }));
     const input = await screen.findByRole("combobox", { name: "Search Buzz" });
-    // "ses" starts Sessions, appears inside Processes, and only fuzzily
-    // matches Settings.
+    // "ses" starts Sessions and appears inside Processes. Settings only holds
+    // its letters in order, so it comes last.
     await user.type(input, "ses");
     expect(
       screen.getAllByRole("option").map((option) => option.textContent),
@@ -1038,18 +1066,12 @@ it("finds and opens saved conversations while the community is unreachable or st
       cachedOnly: true,
       prepared: true,
       persistence: {
-        readStartup: async () => ({
-          discovery: {
-            savedAt: Date.now(),
-            relayAuthor: relay.pubkey,
-            events: [
-              roster(relay, "alpha", [viewer.pubkey]),
-              metadata(relay, "alpha", "Alpha", 1_700_000_000),
-              roster(relay, "beta", [viewer.pubkey]),
-              metadata(relay, "beta", "Beta", 1_700_000_100),
-            ],
-          },
-        }),
+        roster: cachedRoster(relay.pubkey, [
+          roster(relay, "alpha", [viewer.pubkey]),
+          metadata(relay, "alpha", "Alpha", 1_700_000_000),
+          roster(relay, "beta", [viewer.pubkey]),
+          metadata(relay, "beta", "Beta", 1_700_000_100),
+        ]),
         read: async () => [],
         write: async () => {},
         remove: async () => {},
@@ -1125,9 +1147,9 @@ it("finds and opens saved conversations while the community is unreachable or st
     fireEvent.click(screen.getByRole("button", { name: "Search Buzz" }));
     const dialog = screen.getByRole("dialog", { name: "Search Buzz" });
     const field = within(dialog).getByRole("combobox", { name: "Search Buzz" });
-    // Recent activity lists the saved conversations.
+    // Recents lists the saved conversations.
     const recent = within(dialog).getByRole("group", {
-      name: "Recent activity",
+      name: "Recents",
     });
     expect(
       within(recent)
@@ -1150,6 +1172,10 @@ it("finds and opens saved conversations while the community is unreachable or st
       ).toBeVisible();
     }
     expect(query).not.toHaveBeenCalled();
+    // The finished `in:beta` became its chip.
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Remove channel Beta" }),
+    );
     fireEvent.change(field, { target: { value: "beta" } });
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
     expect(within(dialog).getByRole("option", { name: /^Beta/ })).toBeVisible();
@@ -1511,6 +1537,7 @@ function memorySearch() {
     );
   return {
     bindings,
+    shortcuts,
     navigate,
     field,
     closed,
@@ -1523,7 +1550,7 @@ function memorySearch() {
     /** The empty view's rows, once the joined channels have loaded. */
     async recentRows() {
       const recent = await screen.findByRole("group", {
-        name: "Recent activity",
+        name: "Recents",
       });
       await waitFor(() =>
         expect(within(recent).getAllByRole("option")).not.toHaveLength(0),
@@ -1642,6 +1669,51 @@ it("moves through results with the person's own keys, saved, alongside the arrow
     await userEvent.keyboard("j");
     expect(t.field()).toHaveValue("j");
   } finally {
+    localStorage.removeItem(SHORTCUT_BINDINGS_KEY);
+    Reflect.deleteProperty(navigator, "platform");
+    await t.dispose();
+  }
+});
+
+it("lets an app shortcut that runs inside search keep a chord the field's Control keys use", async () => {
+  // Not a Mac, so Mod is Control and a rebind can land on Control+P.
+  Object.defineProperty(navigator, "platform", {
+    configurable: true,
+    value: "Linux x86_64",
+  });
+  const t = memorySearch();
+  const find = vi.fn();
+  const remove = t.shortcuts.registerHost({
+    id: "test-find",
+    title: "Find on screen",
+    binding: { key: "f", mod: true, shift: true },
+    allowInEditable: true,
+    allowInModal: true,
+    run: find,
+  });
+  try {
+    await t.open();
+    const rows = await t.recentRows();
+    // Control+N and Control+P step while no shortcut claims them.
+    await userEvent.keyboard("{Control>}n{/Control}{Control>}n{/Control}");
+    expect(t.field()).toHaveAttribute("aria-activedescendant", rows[1]?.id);
+    await userEvent.keyboard("{Control>}p{/Control}");
+    expect(t.field()).toHaveAttribute("aria-activedescendant", rows[0]?.id);
+    // From a row that could step back, the rebound Control+P only finds.
+    await userEvent.keyboard("{Control>}n{/Control}");
+    expect(t.field()).toHaveAttribute("aria-activedescendant", rows[1]?.id);
+    act(() => t.bindings.set("test-find", { key: "p", mod: true }));
+    expect(fireEvent.keyDown(t.field(), { key: "p", ctrlKey: true })).toBe(
+      false,
+    );
+    expect(find).toHaveBeenCalledOnce();
+    expect(t.field()).toHaveAttribute("aria-activedescendant", rows[1]?.id);
+    // Search Buzz's own Control+K runs nothing inside search, so it steps.
+    await userEvent.keyboard("{Control>}k{/Control}");
+    expect(t.field()).toHaveAttribute("aria-activedescendant", rows[0]?.id);
+    expect(find).toHaveBeenCalledOnce();
+  } finally {
+    remove();
     localStorage.removeItem(SHORTCUT_BINDINGS_KEY);
     Reflect.deleteProperty(navigator, "platform");
     await t.dispose();

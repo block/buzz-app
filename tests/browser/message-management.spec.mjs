@@ -17,7 +17,7 @@ test("discarding an orphan already removed by another window closes confirmation
   page,
   context,
   app,
-}, testInfo) => {
+}) => {
   const message = app.sign({
     kind: 9,
     created_at: Math.floor(Date.now() / 1000) - 3600,
@@ -75,9 +75,6 @@ test("discarding an orphan already removed by another window closes confirmation
         [5, 9].includes(event.kind),
       ),
     ).toEqual([]);
-    await page.screenshot({
-      path: testInfo.outputPath("discarded-in-both-windows.png"),
-    });
   } finally {
     await other.close();
   }
@@ -177,10 +174,7 @@ test("manage a channel message, peer unread state, and its thread", async ({
   // toggle happens to occupy the same menu row when the click is dispatched.
   await peerRow.click();
   await expect
-    .poll(
-      async () =>
-        (await readJournal(page))?.state.frontiers["activity:alpha"] ?? 0,
-    )
+    .poll(async () => (await readJournal(page))?.state.frontiers["alpha"] ?? 0)
     .toBeGreaterThanOrEqual(peer.created_at);
   const toggle = page.getByRole("menuitem", {
     name: /^Mark as (read|unread)$/,

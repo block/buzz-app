@@ -72,10 +72,6 @@
   text-align: start;
   cursor: pointer;
 }
-:where(.aboutFacts .copyTile .icon) > svg {
-  width: 20px;
-  height: 20px;
-}
 .copyAction {
   display: flex;
   align-items: center;
@@ -83,6 +79,17 @@
 }
 
 .roster {
+  --roster-gutter: var(--space-5);
+  margin-inline: calc(-1 * var(--roster-gutter));
+  padding-inline: var(--roster-gutter);
+  scroll-padding-inline: var(--roster-gutter);
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black var(--roster-gutter),
+    black calc(100% - var(--roster-gutter)),
+    transparent
+  );
   display: flex;
   gap: var(--space-3);
   overflow-x: auto;
@@ -90,6 +97,7 @@
 }
 .person {
   display: flex;
+  flex-shrink: 0;
   width: 116px;
   flex-direction: column;
   align-items: center;
@@ -119,20 +127,20 @@
 }
 .aboutFacts .tile {
   padding-inline: 0;
+  padding-block: calc(var(--space-panel-inset) - var(--space-half));
+  column-gap: calc(var(--space-4) - var(--space-half));
 }
-/* Keep the field icon gap and place the copy affordance beside its value. */
+.aboutFacts .icon {
+  justify-items: start;
+}
 .aboutFacts .copyTile {
   column-gap: var(--space-2);
 }
-.aboutFacts .copyTile .content {
-  flex: 0 1 auto;
+.aboutFacts .copyAction {
+  margin-inline-start: auto;
 }
 .aboutFacts .copyTile .icon {
-  margin-inline-end: var(--space-2);
-}
-.aboutFacts .copyTile .icon {
-  width: 20px;
-  height: 20px;
+  margin-inline-end: var(--space-1h);
 }
 .aboutFacts .label {
   position: absolute;
@@ -172,12 +180,25 @@
   }
 }
 
+.teamFacts {
+  margin-inline-end: calc(-1 * var(--space-half));
+}
 .teamFacts .tile {
   padding-inline: 0;
+}
+.teamFacts > .tile:not(:last-child),
+.teamFacts > :not(:last-child) > .tile {
+  padding-block-end: calc(var(--space-panel-inset) - var(--space-half));
+}
+.teamFacts > .tile:not(:first-child),
+.teamFacts > :not(:first-child) > .tile {
+  padding-block-start: calc(var(--space-panel-inset) - var(--space-1));
 }
 .teamFacts > * + * {
   border-top: 1px solid var(--border-standard);
 }
+:where(:not(p)) + .aboutFacts > .tile:first-child,
+:where(:not(p)) + .aboutFacts > :first-child > .tile,
 .teamFacts > .tile:first-child,
 .teamFacts > :first-child > .tile {
   padding-block-start: 0;

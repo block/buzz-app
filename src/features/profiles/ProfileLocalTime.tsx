@@ -60,10 +60,14 @@ export function ProfileLocalTime({
   );
   if (!label) return null;
   if (inlineDetails) {
+    const [clock, offset] = label.split(" local time");
     return (
       <>
         {zone && visual?.(now, zone)}
-        <span className={className}>{label.replace(" local time", "")}</span>
+        <span className={className}>
+          {clock}
+          {offset && <span className="text-secondary">{offset}</span>}
+        </span>
       </>
     );
   }

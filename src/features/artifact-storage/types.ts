@@ -33,7 +33,10 @@ export type ArtifactCollectionDefinition = Readonly<{
   name: string;
   /** The shared artifact type admitted by this collection. */
   type: string;
-  /** Increase when the projection changes. Saved rows are reindexed atomically. */
+  /**
+   * Increase when the projection changes. Saved rows are reindexed atomically
+   * and relay sync continues from its saved progress.
+   */
   version: number;
   project(entry: ArtifactEntry): readonly ArtifactIndex[];
 }>;
@@ -43,6 +46,10 @@ export type ArtifactPageQuery = Readonly<{
   limit?: number;
   after?: Readonly<{ order: string; id: string }>;
 }>;
+export type ArtifactMatchingPageQuery = ArtifactPageQuery &
+  Readonly<{
+    membership: Readonly<{ index: string; value: string }>;
+  }>;
 export type ArtifactPage = Readonly<{
   entries: readonly ArtifactEntry[];
   next?: Readonly<{ order: string; id: string }>;
@@ -63,15 +70,31 @@ export type ArtifactCollection = {
     partition: string;
   }>;
   get(id: string): Promise<ArtifactEntry | undefined>;
+  /**
+   * Read up to 1000 IDs in one transaction, with get() results in input order.
+   * A missing ID is undefined in its place. Optional on older hosts.
+   */
+  getMany?(ids: readonly string[]): Promise<(ArtifactEntry | undefined)[]>;
   refreshError(): Promise<string | null>;
   page(query: ArtifactPageQuery): Promise<ArtifactPage>;
+  /**
+   * Page the ordering index after matching record IDs in the exact membership
+   * index and value. Order and cursors follow page(). Optional on older hosts.
+   */
+  pageMatching?(query: ArtifactMatchingPageQuery): Promise<ArtifactPage>;
+  /**
+   * Check up to 1000 exact values of one index using keys in a single read
+   * transaction. Results follow input order, including duplicates. A later
+   * page() reads separately and can differ. Optional on older hosts.
+   */
+  hasEntries?(index: string, values: readonly string[]): Promise<boolean[]>;
   /** Subscribe before the first read. Each notification requires a fresh read. */
   subscribe(listener: () => void): () => void;
   /**
    * Post-commit local invalidation hints, without content or access authority.
    * Subscribe before scanning; buffer IDs during the scan, then re-read with get.
    * Reset discards the scan/index. Rebuild after reopening or any delivery gap.
-   * Optional on older hosts. See docs/local-artifact-storage.md for recovery.
+   * Optional on older hosts.
    */
   subscribeChanges?(
     listener: (change: ArtifactCollectionChange) => void,
@@ -112,6 +135,9 @@ export type ArtifactBatch = Readonly<{
 }>;
 /** Host-only writes. Plugins submit shared changes through the delivery service. */
 export type HostArtifactCollection = ArtifactCollection & {
+  getMany: NonNullable<ArtifactCollection["getMany"]>;
+  pageMatching: NonNullable<ArtifactCollection["pageMatching"]>;
+  hasEntries: NonNullable<ArtifactCollection["hasEntries"]>;
   subscribeChanges: NonNullable<ArtifactCollection["subscribeChanges"]>;
   applyBatch(batch: ArtifactBatch, signal?: AbortSignal): Promise<void>;
   checkpoint(): Promise<string | null>;

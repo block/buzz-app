@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { EventWatch, TimerWatch } from "./attention";
+import type { EventWatch, IntervalTimer } from "./attention";
 import {
   AGENT_BYTES,
   ABSENT,
@@ -24,7 +24,7 @@ const watch = (patch: Partial<EventWatch> = {}): EventWatch => ({
   kinds: [9],
   ...patch,
 });
-const timer = (patch: Partial<TimerWatch> = {}): TimerWatch => ({
+const timer = (patch: Partial<IntervalTimer> = {}): IntervalTimer => ({
   type: "timer",
   interest_id: "triage",
   prompt: "check",
@@ -136,6 +136,49 @@ describe("checked writes", () => {
     await expect(write(start, "watch/asks", interest("x"))).rejects.toThrow(
       /^invalid:/,
     );
+  });
+
+  it("lets an internal helper move a watch with its current owner's token", async () => {
+    const start = record();
+    const expected = (await show(start, "watch/asks", now)).expected_state;
+    const next = watch({ interest_id: "other" });
+    const options = { expected, interest: "triage", move: true };
+    const moved = await checkedWrite(start, "watch/asks", next, options, now);
+    expect(moved.attention["watch/asks"]?.value).toEqual(next);
+    await expect(
+      checkedWrite(
+        start,
+        "watch/asks",
+        next,
+        { ...options, interest: "other" },
+        now,
+      ),
+    ).rejects.toThrow(/^wrong-scope:/);
+    await expect(
+      checkedWrite(moved, "watch/asks", next, options, now),
+    ).rejects.toThrow(/^wrong-scope:/);
+    const edited = await write(start, "watch/asks", watch({ name: "Edited" }));
+    await expect(
+      checkedWrite(edited, "watch/asks", next, options, now),
+    ).rejects.toThrow(/^conflict:/);
+    await expect(
+      checkedWrite(
+        start,
+        "watch/asks",
+        watch({ interest_id: "missing" }),
+        options,
+        now,
+      ),
+    ).rejects.toThrow(/^not-found:/);
+    await expect(
+      checkedWrite(
+        start,
+        "watch/asks",
+        timer({ interest_id: "other" }),
+        options,
+        now,
+      ),
+    ).rejects.toThrow(/^invalid-operation:.*type/);
   });
 
   it("remove an Interest only after its watches", async () => {
@@ -296,6 +339,39 @@ describe("summaries", () => {
       status: "armed",
       used: 0,
       next_due: now + 60,
+    });
+  });
+});
+
+describe("calendar time zones from an agent's tools", () => {
+  it("refuses a new non-IANA zone, but keeps a stored one editable", async () => {
+    const scheduled = (time_zone: string, enabled = true) =>
+      ({
+        ...timer(),
+        interval_secs: undefined,
+        schedule: { time: "09:00", time_zone },
+        enabled,
+      }) as unknown as IntervalTimer;
+    await expect(
+      write(record(), "watch/cal", scheduled("+05:30")),
+    ).rejects.toThrow(/IANA time zone name/);
+    // As Stable may have stored it locally.
+    const stored = setAttention(
+      record(),
+      "watch/cal",
+      scheduled("+05:30"),
+      now,
+    );
+    const paused = await write(stored, "watch/cal", scheduled("+05:30", false));
+    expect(paused.attention["watch/cal"]?.value).toMatchObject({
+      enabled: false,
+    });
+    await expect(
+      write(stored, "watch/cal", scheduled("america/new_york")),
+    ).rejects.toThrow(/IANA time zone name/);
+    const named = await write(stored, "watch/cal", scheduled("Asia/Kolkata"));
+    expect(named.attention["watch/cal"]?.value).toMatchObject({
+      schedule: { time_zone: "Asia/Kolkata" },
     });
   });
 });

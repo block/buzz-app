@@ -8,6 +8,22 @@
   .buzz-dialog {
     @apply interaction-floating;
     --dialog-padding: var(--space-8);
+    --dialog-radius: var(--radius-panel);
+    /* Room a scrollport keeps inside its edge for a 2px ring at a 2px offset. */
+    --dialog-ring-room: max(var(--space-1), 4px);
+    /* A scrollport flush with a rounded edge stops this far short of it. */
+    --dialog-scroll-inset: min(
+      var(--dialog-radius),
+      var(--dialog-padding) -
+      var(--dialog-ring-room)
+    );
+    /* The block padding that keeps the content box in place inside that inset. */
+    --dialog-scroll-padding: calc(
+      var(--dialog-padding) +
+      1px -
+      var(--dialog-scroll-inset)
+    );
+    --scroll-inset: var(--dialog-scroll-inset);
     --dialog-top: 8rem;
     --dialog-available-height: calc(100dvh - var(--dialog-top) - 1rem);
     position: fixed;
@@ -26,7 +42,7 @@
   .buzz-dialog,
   .buzz-dialog-step {
     border: 1px solid var(--border-standard);
-    border-radius: var(--radius-panel);
+    border-radius: var(--dialog-radius);
     padding: var(--dialog-padding);
     color: var(--text-standard);
     box-shadow: var(--shadow-sm);
@@ -36,6 +52,29 @@
   .buzz-dialog-step {
     /* Opaque modal fill keeps inset fields distinct from the dimmed page. */
     background: var(--surface-popover);
+  }
+  /* A popup that scrolls itself keeps its scrollbar inside the rounded corners;
+     the outline draws the 1px edge its transparent borders give up. Alert, stepped
+     and stable-height dialogs scroll only when their chrome overflows, which
+     the full padding hides, and expanded dialogs never scroll, so they keep it. */
+  .buzz-dialog:not(
+    [data-stepped],
+    [data-navigation],
+    [data-presentation="search"],
+    [data-placement="right"],
+    [data-height^="stable"],
+    [data-size="expanded"],
+    [role="alertdialog"]
+  ) {
+    --scroll-edge: calc(var(--dialog-padding) + 1px);
+    @apply scroll-inset;
+    border-inline-color: transparent;
+    outline: 1px solid var(--border-standard);
+    outline-offset: -1px;
+
+    @media (forced-colors: active) {
+      border-inline-color: Canvas;
+    }
   }
   /* Steps share one centered popup/backdrop; overlap only for the crossfade. */
   .buzz-dialog[data-stepped] {
@@ -71,6 +110,10 @@
     top: 50%;
     translate: 0 -50%;
     width: min(25rem, calc(100% - 2rem));
+  }
+  /* The width of the first-run cards (IdentitySetup.module.css .step .content). */
+  .buzz-dialog[data-size="compact"][data-width="onboarding"] {
+    width: min(490px, calc(100% - 2rem));
   }
   .buzz-dialog[data-size="wide"] {
     width: min(55rem, calc(100% - 2rem));
@@ -143,6 +186,13 @@
   .buzz-dialog-backdrop[data-placement="right"],
   .buzz-dialog-backdrop[data-outside-dismissal],
   .buzz-dialog-backdrop[data-alert-dialog] {
+    z-index: var(--layer-dialog);
+  }
+  /* A feature's own modal on the dialog layer, such as fullscreen media, marks
+     itself with data-dialog-layer. A dialog opened from it comes later in the
+     page, so on the same layer its backdrop covers that modal. A dialog the
+     modal opened over comes earlier and keeps its backdrop below. */
+  [data-dialog-layer] ~ * .buzz-dialog-backdrop {
     z-index: var(--layer-dialog);
   }
   .buzz-dialog[data-placement="right"] {
@@ -222,6 +272,7 @@
   :is(.buzz-dialog, .buzz-dialog-step):has(
     > .buzz-dialog-content[data-footer-gap="none"]:last-child
   ) {
+    border-bottom-width: 1px;
     padding-bottom: 0;
   }
   .buzz-dialog-content[data-footer-gap="none"]:last-child {
@@ -409,6 +460,9 @@
   }
   .buzz-dialog-navigation-detail {
     padding: var(--dialog-padding);
+    /* Keep the scrollbar above the popup's rounded bottom corner. */
+    --scroll-edge: var(--dialog-padding);
+    @apply scroll-inset-bottom;
     overflow-wrap: anywhere;
   }
   @container (max-width: 36rem) {
@@ -416,6 +470,12 @@
       display: block;
       overflow-y: auto;
       scroll-padding-block: var(--dialog-padding);
+      /* No padding of its own: the detail inside keeps the reduced one. */
+      --scroll-edge: var(--scroll-inset);
+      @apply scroll-inset-bottom;
+    }
+    .buzz-dialog-navigation-detail {
+      border-bottom-width: 0;
     }
     .buzz-dialog-navigation,
     .buzz-dialog-navigation-detail {
@@ -554,6 +614,8 @@
   @media (max-width: 30rem) {
     .buzz-dialog {
       --dialog-padding: var(--space-4);
+      /* Corners stay within the padding, so the scrollbar inset clears them. */
+      --dialog-radius: var(--dialog-padding);
     }
     :is(.buzz-dialog-actions, .buzz-dialog-action-row) > .buzz-button {
       flex: 1 0 auto;
@@ -564,59 +626,154 @@
 /* Shared paint for anchored popups. Features retain layout and interaction. */
 @utility popover-surface {
   @apply floating-surface;
+  box-shadow: var(--shadow-popover);
   /* Selection must remain visible on the raised dark surface. */
   --affordance-selected: var(--affordance-popover-selected);
   color: var(--text-standard);
   z-index: var(--layer-popover);
 }
 
-/* Sonner injects unlayered positioning CSS. Keep its integration unlayered too.
-   Use normal flow for the expanded recovery stack so every action remains
-   scrollable, including after text-size changes. Sonner still owns placement,
-   announcements, expiry and swipe dismissal. */
+/* Sonner injects unlayered positioning CSS. Keep its stack geometry and motion
+   intact; the expanded viewport scrolls so every recovery remains reachable. */
 .buzz-toast-viewport[data-sonner-toaster] {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  width: min(24rem, calc(100vw - 2 * var(--space-4)));
-  max-height: min(40dvh, calc(100dvh - 2 * var(--space-6)));
-  overflow-y: auto;
-  /* Leave room for floating-surface elevation inside the scroll boundary. */
-  padding: var(--space-3);
+  --buzz-toast-inset: var(--space-2);
+  /* Gutter keeps the floating close button and focus ring inside the scrollport. */
+  width: min(calc(26.25rem + 2 * var(--buzz-toast-inset)), 100vw);
+  padding: var(--buzz-toast-inset);
   z-index: var(--layer-toast);
   font-family: inherit;
   pointer-events: none;
 }
 .buzz-toast-viewport[data-sonner-toaster][data-x-position="right"] {
   left: auto;
-  right: max(var(--space-4), env(safe-area-inset-right));
+  right: env(safe-area-inset-right, 0px);
 }
-/* Above any docked composer (useToastClearance), never over its controls. */
-.buzz-toast-viewport[data-sonner-toaster][data-y-position="bottom"] {
-  bottom: max(var(--offset-bottom), var(--buzz-toast-clearance, 0px));
-}
-@media (max-width: 600px) {
-  .buzz-toast-viewport[data-sonner-toaster][data-y-position="bottom"] {
-    bottom: max(var(--mobile-offset-bottom), var(--buzz-toast-clearance, 0px));
-  }
+.buzz-toast-viewport[data-sonner-toaster][data-y-position="top"] {
+  top: calc(env(safe-area-inset-top, 0px) + var(--buzz-toast-top-offset, 0px));
 }
 .buzz-toast-viewport[data-sonner-toaster] [data-sonner-toast] {
-  position: relative;
-  flex-shrink: 0;
-  width: 100%;
+  top: var(--buzz-toast-inset);
+  left: var(--buzz-toast-inset);
+  width: calc(100% - 2 * var(--buzz-toast-inset));
   pointer-events: auto;
   touch-action: pan-y;
-  transition:
-    transform var(--duration-state) var(--easing-state),
-    opacity var(--duration-state) var(--easing-state);
 }
 .buzz-toast-viewport
-  [data-sonner-toast][data-mounted="true"][data-expanded="true"] {
-  --y: translateY(0);
+  [data-sonner-toast][data-removed="true"][data-swipe-out="false"] {
+  transition-duration: 180ms;
+  transition-timing-function: ease-out;
+}
+@media (hover: hover) and (pointer: fine) and (
+    prefers-reduced-motion: no-preference
+  ) {
+  .buzz-toast-no-blur {
+    --toast-motion-filter: none;
+  }
+
+  .buzz-toast-viewport
+    [data-sonner-toast][data-front="true"][data-swiping="false"][data-swipe-out="false"] {
+    transition-property: transform, opacity;
+    transition-duration: var(--toast-motion-duration, 350ms);
+    transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .buzz-toast-viewport [data-sonner-toast][data-front="true"] .buzz-toast {
+    transform-origin: top center;
+    transition:
+      transform var(--toast-motion-duration, 350ms)
+      cubic-bezier(0.22, 1, 0.36, 1),
+      filter var(--toast-motion-duration, 350ms) cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .buzz-toast-viewport
+    [data-sonner-toast][data-front="true"]:is(
+      [data-mounted="false"],
+      [data-removed="true"][data-swipe-out="false"]
+    ) {
+    transform: translateY(-16px);
+    opacity: 0;
+    --toast-motion-duration: 175ms;
+  }
+
+  .buzz-toast-viewport
+    [data-sonner-toast][data-front="true"]:is(
+      [data-mounted="false"],
+      [data-removed="true"][data-swipe-out="false"]
+    )
+    .buzz-toast {
+    transform: scale(0.97);
+    filter: var(--toast-motion-filter, blur(2px));
+  }
+}
+/* Keep every recovery reachable when expanded, including short windows. */
+@media (hover: hover) and (pointer: fine) {
+  .buzz-toast-viewport[data-sonner-toaster]:has([data-expanded="true"]) {
+    height: calc(
+      100dvh -
+      var(--buzz-toast-top-offset, 0px) -
+      2 *
+      var(--buzz-toast-inset)
+    );
+    overflow-y: auto;
+  }
+}
+.buzz-toast-viewport
+  [data-sonner-toast][data-expanded="false"]:nth-child(n + 4) {
+  opacity: 0;
+  pointer-events: none;
+}
+.buzz-toast-viewport
+  [data-sonner-toast][data-expanded="false"][data-front="false"]
+  .buzz-toast
+  > * {
+  opacity: 0;
+}
+/* Touch has no hover expansion: retain a directly scrollable recovery list. */
+@media (hover: none) and (pointer: coarse) {
+  .buzz-toast-viewport[data-sonner-toaster] {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    height: auto;
+    max-height: calc(
+      100dvh -
+      var(--buzz-toast-top-offset, 0px) -
+      2 *
+      var(--buzz-toast-inset)
+    );
+    overflow-y: auto;
+    pointer-events: none;
+  }
+  .buzz-toast-viewport[data-sonner-toaster]
+    [data-sonner-toast][data-mounted="true"] {
+    position: relative;
+    top: 0;
+    left: 0;
+    width: 100%;
+    flex-shrink: 0;
+    --y: translateY(0);
+    height: auto;
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .buzz-toast-viewport
+    [data-sonner-toast][data-expanded="false"][data-front="false"]
+    .buzz-toast
+    > * {
+    opacity: 1;
+  }
 }
 .buzz-toast-viewport [data-sonner-toast][data-removed="true"] {
-  visibility: hidden;
   pointer-events: none;
+}
+/* Pressing inside a notice, for example on an action's label, starts a Sonner
+   swipe whose ::before hit area is three notices wide. It overflows the
+   expanded, scrolling stack and shows a horizontal scrollbar while held.
+   Pointer capture already keeps a swipe on its notice. data-y-position
+   outranks every Sonner ::before rule. */
+.buzz-toast-viewport[data-sonner-toaster]
+[data-sonner-toast][data-y-position]::before {
+  content: none;
 }
 .buzz-toast-viewport [data-sonner-toast]:focus-visible {
   box-shadow: none;
@@ -628,10 +785,15 @@ html[data-keyboard-navigation]
   outline-offset: 2px;
 }
 .buzz-toast.floating-surface {
-  --floating-inset: var(--space-3);
-  display: grid;
+  /* Approximate native window corner minus the toast's window inset. */
+  --floating-radius: calc(var(--radius-container) - var(--space-2));
+  --floating-inset: var(--space-4);
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3);
+  padding: var(--space-4);
   overflow-wrap: anywhere;
 }
 @layer components {
@@ -655,9 +817,14 @@ html[data-keyboard-navigation]
     outline-offset: 2px;
   }
   .buzz-toast-heading {
+    flex: 1 1 12rem;
+    min-width: 0;
     display: flex;
     align-items: start;
     gap: var(--space-2);
+  }
+  .buzz-toast:has(.buzz-toast-open) .buzz-toast-heading {
+    pointer-events: none;
   }
   .buzz-toast-message {
     display: grid;
@@ -667,17 +834,24 @@ html[data-keyboard-navigation]
     gap: var(--space-1);
   }
   .buzz-toast-dismiss {
-    flex-shrink: 0;
-    margin-block: calc(-1 * var(--space-1));
-    margin-inline-end: calc(-1 * var(--space-2));
+    position: absolute;
+    top: calc(-1 * var(--space-2));
+    left: calc(-1 * var(--space-2));
+    border-radius: var(--radius-pill);
+    background: var(--surface-popover);
+    pointer-events: auto;
+    z-index: 2;
   }
-  .buzz-toast
-    > .buzz-toast-open
-    ~ :where(.buzz-toast-heading)
-    > .buzz-toast-dismiss,
-  .buzz-toast > .buzz-toast-open ~ .buzz-toast-actions > * {
-    position: relative;
-    z-index: 1;
+  @media (hover: hover) and (pointer: fine) {
+    .buzz-toast-dismiss {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .buzz-toast:hover .buzz-toast-dismiss,
+    .buzz-toast:focus-within .buzz-toast-dismiss {
+      opacity: 1;
+      pointer-events: auto;
+    }
   }
   .buzz-toast-message > p {
     margin: 0;
@@ -689,10 +863,31 @@ html[data-keyboard-navigation]
   .buzz-toast[data-type="warning"] .buzz-toast-title {
     color: var(--text-warning);
   }
+  .buzz-toast-details {
+    flex-basis: 100%;
+    order: 3;
+  }
   .buzz-toast-actions {
+    order: 2;
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: flex-end;
     gap: var(--space-2);
+    max-width: 100%;
+  }
+  .buzz-toast-actions > .buzz-button {
+    max-width: 100%;
+    white-space: normal;
+  }
+  .buzz-toast > .buzz-toast-open ~ .buzz-toast-details,
+  .buzz-toast > .buzz-toast-open ~ .buzz-toast-actions > * {
+    position: relative;
+    z-index: 1;
+  }
+  .buzz-toast-actions {
+    --interaction-fill: var(--affordance-toast);
+    --interaction-hover: var(--affordance-toast-hover);
+    --interaction-pressed: var(--affordance-toast-pressed);
   }
 }
 
@@ -733,7 +928,7 @@ html[data-keyboard-navigation]
     overflow-x: hidden;
     overflow-y: auto;
     /* Focus scrolling now belongs to the popup, not its unbounded body. */
-    scroll-padding-block: var(--dialog-padding);
+    scroll-padding-block: var(--dialog-scroll-padding);
     /* Clip composited scrolling/blur layers to the rounded popup, retaining
        its outer shadow and the sticky chrome inside the scrollport. */
     contain: paint;
@@ -760,6 +955,11 @@ html[data-keyboard-navigation]
     }
 
     > .buzz-dialog-header {
+      --scroll-edge-fill: linear-gradient(
+        to bottom,
+        var(--surface-popover) calc(100% - var(--space-6)),
+        transparent
+      );
       top: calc(-1 * var(--dialog-padding));
       margin-top: calc(-1 * var(--dialog-padding));
       padding-top: var(--dialog-padding);
@@ -767,10 +967,15 @@ html[data-keyboard-navigation]
     }
 
     > .buzz-dialog-header:has(+ .buzz-dialog-content[data-header-gap]) {
-      padding-bottom: 0;
+      --scroll-edge-fill: linear-gradient(
+        to bottom,
+        var(--surface-popover) calc(100% - var(--space-3)),
+        transparent
+      );
+      padding-bottom: var(--space-3);
 
-      &[data-chrome-spacing="padded"] {
-        padding-bottom: var(--space-3);
+      + .buzz-dialog-content {
+        padding-top: 0;
       }
     }
 
@@ -779,8 +984,9 @@ html[data-keyboard-navigation]
       display: block;
       pointer-events: none;
       padding-inline: 0;
-      bottom: calc(-1 * var(--dialog-padding));
-      margin-bottom: calc(-1 * var(--dialog-padding));
+      /* End at the scrollport edge: anything lower would add scroll range. */
+      bottom: calc(-1 * var(--dialog-scroll-padding));
+      margin-bottom: calc(-1 * var(--dialog-scroll-padding));
       padding-bottom: 0;
 
       @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
@@ -798,7 +1004,8 @@ html[data-keyboard-navigation]
         /* Keep ring space, the opaque bottom band and overflow input in this row. */
         overflow-x: auto;
         margin-top: calc(-1 * var(--space-1));
-        padding: var(--space-1) var(--dialog-padding) var(--dialog-padding);
+        padding: var(--space-1) var(--dialog-padding)
+          var(--dialog-scroll-padding);
       }
     }
   }

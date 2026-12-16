@@ -14,13 +14,11 @@ import {
   screen,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { EmbeddedThread } from "./EmbeddedThread";
-import { ConversationChannel, ConversationComposer } from "./Conversation";
+import { EmbeddedConversation, EmbeddedThread } from "./EmbeddedThread";
+import { ConversationChannel, ConversationThread } from "./Conversation";
 import type { Context } from "@deepseek-ai/cordis";
-import type { ComponentProps } from "react";
+import { memo, type ComponentProps } from "react";
 import { createAgentLibrary } from "../agents/library";
-import { useMessageDeletion } from "../messages/MessageManagement";
-import type { MessageComposerProps } from "../messages/MessageComposer";
 import type { MessageRowProps } from "../messages/MessageRow";
 import type { PanelProps, RegisteredPanel } from "../panels/service";
 import type { ChannelMessage } from "../relay/contracts";
@@ -53,12 +51,8 @@ vi.mock("../messages/MessageRow", () => ({
   ),
 }));
 vi.mock("../messages/MessageComposer", () => ({
-  MessageComposer: ({ soloConversation }: MessageComposerProps) => (
-    <section
-      aria-label="Composer"
-      data-solo-conversation={String(!!soloConversation)}
-      data-deletion={String(!!useMessageDeletion())}
-    />
+  MessageComposer: ({ channelName }: { channelName: string }) => (
+    <section aria-label="Composer">{channelName}</section>
   ),
 }));
 vi.mock("../messages/MediaReviewViewer", () => ({
@@ -136,7 +130,7 @@ function fixture(
   };
   const viewer = "a".repeat(64);
   const profiles = new Map();
-  const channels = {
+  let channels = {
     channels: [
       { id: "c", name: "Channel", channelType, members: [viewer], creator },
       { id: "d", name: "Other", channelType, members: [viewer] },
@@ -148,10 +142,12 @@ function fixture(
     snapshot: () => undefined,
     subscribe: () => () => {},
     attention: () => ({ unread: false }),
+    threadReadThrough: () => -1,
     enterChannel: vi.fn(async () => {}),
     leaveChannel: vi.fn(),
     setChannelActive: vi.fn(),
   };
+  const listListeners = new Set<() => void>();
   const outbox = {
     subscribe: () => () => {},
     observeSend: () => () => {},
@@ -170,7 +166,12 @@ function fixture(
       dispose() {},
     }),
     channels: {
-      subscribeList: () => () => {},
+      subscribeList: (fn: () => void) => {
+        listListeners.add(fn);
+        return () => {
+          listListeners.delete(fn);
+        };
+      },
       list: () => channels,
       window: () => ({ rows: [] }),
     },
@@ -216,6 +217,17 @@ function fixture(
     outbox,
     listeners,
     panelProps: () => captured,
+    /** Replaces the list and every summary, as each message does. */
+    publishList(change: { id: string; name: string }) {
+      act(() => {
+        channels = {
+          channels: channels.channels.map((item) =>
+            item.id === change.id ? { ...item, ...change } : { ...item },
+          ),
+        };
+        for (const fn of listListeners) fn();
+      });
+    },
     removePanels() {
       act(() => {
         panels = [];
@@ -294,14 +306,6 @@ it("a panel opened from media review replaces the viewer, and media review repla
   expect(screen.queryByText("Linked content")).not.toBeInTheDocument();
 });
 
-it("the channel reply composer gets message management", () => {
-  render(<EmbeddedThread {...fixture("stream").props} />);
-  expect(screen.getByLabelText("Composer")).toHaveAttribute(
-    "data-deletion",
-    "true",
-  );
-});
-
 it("a Solo thread opens without a reply composer", () => {
   render(<EmbeddedThread {...fixture("solo").props} />);
   expect(screen.getByRole("article")).toBeVisible();
@@ -328,7 +332,6 @@ it("selecting a channel supplies its readers without remounting the page below",
       interactions={interactions}
     >
       <input aria-label="Page state" />
-      {channel && <ConversationComposer />}
     </ConversationChannel>
   );
   const view = render(page());
@@ -337,30 +340,27 @@ it("selecting a channel supplies its readers without remounting the page below",
   view.rerender(page({ id: "c", name: "Channel", channelType: "solo" }));
   expect(screen.getByLabelText("Page state")).toBe(input);
   expect(input).toHaveValue("kept");
-  const composer = screen.getByLabelText("Composer");
-  expect(composer).toHaveAttribute("data-solo-conversation", "true");
-  expect(composer).toHaveAttribute("data-deletion", "true");
   view.rerender(page());
   expect(screen.getByLabelText("Page state")).toBe(input);
 });
 
-it("keeps one channel visit while the thread is retargeted within a channel", () => {
+it("a hosted thread shows its listed channel name unless its page names it", () => {
   const h = fixture();
-  const view = render(<EmbeddedThread {...h.props} />);
-  expect(h.unread.enterChannel).toHaveBeenCalledExactlyOnceWith(
-    "c",
-    document.hasFocus(),
+  const { channelName, messageId, ...props } = h.props;
+  const page = (name?: string) => (
+    <EmbeddedConversation {...props} channelName={name} threadId={messageId}>
+      {() => <ConversationThread messageId={messageId} />}
+    </EmbeddedConversation>
   );
-  view.rerender(<EmbeddedThread {...h.props} messageId={"c".repeat(64)} />);
-  expect(h.unread.enterChannel).toHaveBeenCalledOnce();
-  expect(h.unread.leaveChannel).not.toHaveBeenCalled();
-  // Leaving the channel is the barrier: the visit does follow the channel.
-  view.rerender(<EmbeddedThread {...h.props} channelId="d" />);
-  expect(h.unread.leaveChannel).toHaveBeenCalledExactlyOnceWith("c");
-  expect(h.unread.enterChannel).toHaveBeenLastCalledWith(
-    "d",
-    document.hasFocus(),
-  );
+  const view = render(page());
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Channel$/);
+  h.publishList({ id: "d", name: "Other channel" });
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Channel$/);
+  h.publishList({ id: "c", name: "Renamed" });
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Renamed$/);
+  view.rerender(page(channelName));
+  h.publishList({ id: "c", name: "Another name" });
+  expect(screen.getByLabelText("Composer")).toHaveTextContent(/^Channel$/);
 });
 
 it("offers recovery for a failed edit left in the outbox", () => {
@@ -429,42 +429,36 @@ it("the shared conversation host supplies live actions and retires them while it
   expect(screen.getByText("Linked content")).toBeVisible();
 });
 
-it("an open channel reserves profile room for its roster and returns it when it closes", () => {
-  const { props } = fixture();
-  const release = vi.fn();
-  const reserve = vi.fn(() => release);
-  const session = {
-    ...props.session,
-    profiles: { ...props.session.profiles, reserve },
-  } as RelaySession;
-  const interactions: ConversationInteractions = {
-    onOpenLink: () => true,
-    canOpenLink: () => false,
-    onOpenMediaReview: () => {},
-  };
-  const page = (id?: string, active?: boolean) => (
-    <ConversationChannel
-      session={session}
-      scope={props.scope}
-      extensions={props.extensions}
-      channel={id ? { id, name: "Channel" } : undefined}
-      active={active}
-      interactions={interactions}
-    >
-      <input aria-label="Page state" />
-    </ConversationChannel>
+it("removes the link action from an embedded reader when its panel becomes unavailable", () => {
+  const h = fixture();
+  // Like a plugin context, every service read returns a new proxy.
+  const host = new Proxy(h.props.host, {
+    get(target, key) {
+      const value = Reflect.get(target, key);
+      return value && typeof value === "object" ? new Proxy(value, {}) : value;
+    },
+  });
+  const PanelAction = memo(function PanelAction({
+    onOpenLink,
+    canOpenLink,
+  }: Pick<ConversationInteractions, "onOpenLink" | "canOpenLink">) {
+    return canOpenLink?.("fixture:one") ? (
+      <button type="button" onClick={() => onOpenLink("fixture:one")}>
+        Open profile
+      </button>
+    ) : null;
+  });
+  const mount = () => (
+    <ConversationHost {...h.props} host={host} threadId={h.props.messageId}>
+      {({ onOpenLink, canOpenLink }) => (
+        <PanelAction onOpenLink={onOpenLink} canOpenLink={canOpenLink} />
+      )}
+    </ConversationHost>
   );
-  const view = render(page("c"));
-  expect(reserve).toHaveBeenCalledExactlyOnceWith(1);
-  view.rerender(page());
-  expect(release).toHaveBeenCalledOnce();
-  view.rerender(page("d"));
-  expect(reserve).toHaveBeenCalledTimes(2);
-  // A retained tab in the background gives the room back until it is shown.
-  view.rerender(page("d", false));
-  expect(release).toHaveBeenCalledTimes(2);
-  view.rerender(page("d", true));
-  expect(reserve).toHaveBeenCalledTimes(3);
-  view.unmount();
-  expect(release).toHaveBeenCalledTimes(3);
+  const view = render(mount());
+  expect(screen.getByRole("button", { name: "Open profile" })).toBeVisible();
+  view.rerender(mount());
+  expect(screen.getByRole("button", { name: "Open profile" })).toBeVisible();
+  h.removePanels();
+  expect(screen.queryByRole("button", { name: "Open profile" })).toBeNull();
 });

@@ -1,4 +1,6 @@
-import type { ActivityTurn } from "./activity";
+import { isStableArray } from "../../shared/freeze-array.ts";
+import type { ActivitySnapshot, ActivityTurn } from "./activity";
+import type { LocalWork } from "./local-activity";
 import { activityRecords, type ActivityRecord } from "./activity-records";
 import { terminalOutcome } from "./observer";
 import { freshTurnTriggers, turnTriggerIds } from "./turn-triggers";
@@ -18,7 +20,10 @@ type Parsed = Readonly<{
 // snapshots, and a record's projection depends on no other record, so parse each
 // record once per scope and assemble each array from those results.
 const parsedRecords = new WeakMap<object, Map<string, readonly Parsed[]>>();
-const parsedArrays = new WeakMap<object, Map<string, readonly Parsed[]>>();
+const parsedArrays = new WeakMap<
+  object,
+  Map<string, Map<string, readonly Parsed[]>>
+>();
 
 function parseRecord(
   record: Omit<ActivityRecord, "envelopeId">,
@@ -65,19 +70,206 @@ function parseRecords(
   agent: string,
   channelId: string,
 ): readonly Parsed[] {
-  let byScope = parsedArrays.get(records);
-  if (!byScope) {
-    byScope = new Map();
-    parsedArrays.set(records, byScope);
+  let byAgent = parsedArrays.get(records);
+  if (!byAgent) {
+    byAgent = new Map();
+    parsedArrays.set(records, byAgent);
   }
-  const scope = `${agent}\n${channelId}`;
-  const cached = byScope.get(scope);
+  let byChannel = byAgent.get(agent);
+  if (!byChannel) {
+    byChannel = new Map();
+    byAgent.set(agent, byChannel);
+  }
+  const cached = byChannel.get(channelId);
   if (cached) return cached;
-  const parsed = records.flatMap((record) =>
-    parseRecord(record, agent, channelId, scope),
-  );
-  byScope.set(scope, parsed);
+  const scope = `${agent}\n${channelId}`;
+  const parsed: Parsed[] = [];
+  for (const record of records)
+    if (record.agent === agent)
+      parsed.push(...parseRecord(record, agent, channelId, scope));
+  byChannel.set(channelId, parsed);
   return parsed;
+}
+
+// Most mounted rows have no agent work: index which triggers each snapshot can
+// associate so those rows answer without replaying every turn.
+const turnTriggers = new WeakMap<
+  object,
+  ReadonlyMap<string, ReadonlySet<string>>
+>();
+const anchorTriggers = new WeakMap<object, ReadonlySet<string>>();
+
+/** Agents whose turns name each trigger, keyed by channel and trigger ID. */
+export function triggeredAgents(
+  turns: readonly Pick<
+    ActivityTurn,
+    "agent" | "channelId" | "triggeringEventIds"
+  >[],
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const cached = turnTriggers.get(turns);
+  if (cached) return cached;
+  const index = new Map<string, Set<string>>();
+  for (const turn of turns)
+    for (const id of turn.triggeringEventIds ?? []) {
+      const key = `${turn.channelId}\n${id}`;
+      const agents = index.get(key);
+      if (agents) agents.add(turn.agent);
+      else index.set(key, new Set([turn.agent]));
+    }
+  if (isStableArray(turns)) turnTriggers.set(turns, index);
+  return index;
+}
+
+function anchoredTriggers(parsed: readonly Parsed[]) {
+  const cached = anchorTriggers.get(parsed);
+  if (cached) return cached;
+  const ids = new Set<string>();
+  for (const { value } of parsed)
+    if (value.kind === "turn_started" || value.kind === "turn_steered")
+      for (const id of turnTriggerIds(value.payload?.triggeringEventIds) ?? [])
+        ids.add(id);
+  anchorTriggers.set(parsed, ids);
+  return ids;
+}
+
+const isTerminal = (kind: string) =>
+  kind === "turn_completed" || kind === "turn_error" || kind === "agent_panic";
+
+type Records = ActivitySnapshot["records"];
+const noAnchors: Records = [];
+const requestEvidence = new WeakMap<
+  Records,
+  { channelId: string; records: Records }
+>();
+
+// Only anchors and terminal records determine request status, unless a
+// malformed or duplicate sequence makes a turn uncertain. In that case
+// compare all records. Inspect the same batch children as requestActivity.
+function statusRecords(records: Records, channelId: string): Records {
+  const cached = requestEvidence.get(records);
+  if (cached?.channelId === channelId) return cached.records;
+  // Once the raw starts have aged out, only the retained turns can
+  // associate a message. A batch may contain starts for several channels.
+  if (
+    !records.some(
+      ({ kind }) =>
+        kind === "turn_started" || kind === "turn_steered" || kind === "batch",
+    )
+  )
+    return noAnchors;
+  const status: Records[number][] = [];
+  const sequences = new Map<string, Set<number>>();
+  for (const record of records) {
+    const { agent } = record;
+    const parsed = parseRecord(
+      record,
+      agent,
+      channelId,
+      `${agent}\n${channelId}`,
+    );
+    let relevant = false;
+    for (const { value } of parsed) {
+      const { kind, turnId, seq } = value;
+      const key = `${agent}\n${turnId}`;
+      let seen = sequences.get(key);
+      if (!seen) {
+        seen = new Set();
+        sequences.set(key, seen);
+      }
+      if (!Number.isSafeInteger(seq) || seq < 0 || seen.has(seq))
+        return records;
+      seen.add(seq);
+      if (
+        kind === "turn_started" ||
+        kind === "turn_steered" ||
+        isTerminal(kind)
+      )
+        relevant = true;
+    }
+    if (relevant) status.push(record);
+  }
+  if (isStableArray(records))
+    requestEvidence.set(records, { channelId, records: status });
+  return status;
+}
+
+function sameEntries<T>(
+  before: readonly T[] = [],
+  after: readonly T[] = [],
+  matches?: (a: T, b: T) => boolean,
+) {
+  return (
+    before === after ||
+    (before.length === after.length &&
+      before.every((value, i) => {
+        const next = after[i];
+        return value === next || (next !== undefined && matches?.(value, next));
+      }))
+  );
+}
+
+// A heartbeat can advance a timestamp without changing request state.
+// The live preview and Stop controls still follow every step and route.
+const sameTurn = (a: ActivityTurn, b: ActivityTurn) =>
+  a.agent === b.agent &&
+  a.turnId === b.turnId &&
+  a.channelId === b.channelId &&
+  a.triggeringEventIds === b.triggeringEventIds &&
+  sameEntries(a.requests, b.requests) &&
+  a.ambiguous === b.ambiguous &&
+  a.state === b.state &&
+  a.outcome === b.outcome;
+
+// Local tool steps and action timestamps update the live preview. Publication
+// changes also affect which row owns a reply and when its transcript is ready.
+const sameLocalRequest = (a: LocalWork, b: LocalWork) =>
+  a.agent === b.agent &&
+  a.channelId === b.channelId &&
+  a.messageId === b.messageId &&
+  a.threadRootId === b.threadRootId &&
+  a.state === b.state &&
+  a.error === b.error &&
+  a.notice === b.notice &&
+  a.dismissed === b.dismissed &&
+  a.publishing === b.publishing &&
+  a.publishedMessageIds === b.publishedMessageIds;
+
+/** Only the evidence used by history groups and message-level request
+ * indicators. Readers of live steps, transcripts or controls need all changes. */
+export function sameRequestState(
+  before: ActivitySnapshot,
+  after: ActivitySnapshot,
+  channelId: string,
+) {
+  return (
+    before === after ||
+    (before.status === after.status &&
+      before.trimmed === after.trimmed &&
+      !!before.turnsTrimmed === !!after.turnsTrimmed &&
+      sameEntries(before.declined, after.declined) &&
+      sameEntries(before.local, after.local, sameLocalRequest) &&
+      sameEntries(before.turns, after.turns, sameTurn) &&
+      (before.records === after.records ||
+        sameEntries(
+          statusRecords(before.records, channelId),
+          statusRecords(after.records, channelId),
+        )))
+  );
+}
+
+// requestWork asks every agent about the same request, and never mutates it.
+let lastRequest:
+  | { id: string | readonly string[]; wanted: ReadonlySet<string> }
+  | undefined;
+function wantedTriggers(requestId: string | readonly string[]) {
+  if (lastRequest?.id === requestId) return lastRequest.wanted;
+  const wanted = new Set(
+    (typeof requestId === "string" ? [requestId] : requestId).filter((id) =>
+      /^[0-9a-f]{64}$/.test(id),
+    ),
+  );
+  lastRequest = { id: requestId, wanted };
+  return wanted;
 }
 
 /** Live request association from explicit captured trigger IDs only. No time/name
@@ -89,7 +281,6 @@ export function requestActivity(
   requestId: string | readonly string[],
   turns: readonly ActivityTurn[] = [],
 ) {
-  const parsed = parseRecords(records, agent, channelId);
   const turnIds = new Set<string>();
   const selected: ActivityRecord[] = [];
   const terminal = new Map<
@@ -98,12 +289,18 @@ export function requestActivity(
   >();
   let uncertain = false;
   const result = () => ({ records: selected, turnIds, terminal, uncertain });
-  const triggersWanted = new Set(
-    (typeof requestId === "string" ? [requestId] : requestId).filter((id) =>
-      /^[0-9a-f]{64}$/.test(id),
-    ),
-  );
+  const triggersWanted = wantedTriggers(requestId);
   if (!triggersWanted.size) return result();
+  const parsed = parseRecords(records, agent, channelId);
+  const anchored = anchoredTriggers(parsed);
+  const triggered = triggeredAgents(turns);
+  let wanted = false;
+  for (const id of triggersWanted)
+    if (anchored.has(id) || triggered.get(`${channelId}\n${id}`)?.has(agent)) {
+      wanted = true;
+      break;
+    }
+  if (!wanted) return result();
   const ambiguous = new Set(
     turns
       .filter(
@@ -192,10 +389,7 @@ export function requestActivity(
     // The lifecycle owner latches the first admitted terminal frame in receipt
     // order, not the largest seq. A later error must not rewrite an earlier end.
     const end = turn.find(
-      (item) =>
-        ["turn_completed", "turn_error", "agent_panic"].includes(
-          item.value.kind,
-        ) && admitted(item),
+      (item) => isTerminal(item.value.kind) && admitted(item),
     );
     if (end && end.value.seq >= start.value.seq)
       terminal.set(

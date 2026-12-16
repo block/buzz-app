@@ -7,7 +7,6 @@ import {
 } from "./service";
 import { createCommunityUnreads } from "../notifications/community-unread";
 import { communityDestination } from "./destination";
-import { localCommunityNameKey } from "./names";
 import * as destinations from "./destination";
 import { flush } from "../relay/testing";
 import type { ReadTransport } from "../relay/transport";
@@ -98,6 +97,23 @@ it("retains separate sessions on A→B→A, and personal space does not reset th
   expect(client.relay.snapshot()).toBe(b);
   expect(client.snapshot().profile.name).toBe("Local");
   expect(requests.filter((url) => url.endsWith("/session"))).toHaveLength(2);
+});
+it("lists every held session, so a switch leaves the first community's session in the list", async () => {
+  const client = setup();
+  await flush();
+  client.joined(
+    { id: "primary", name: "Primary" },
+    { name: "Local", picture: "" },
+  );
+  await flush();
+  const a = client.relay.snapshot().session;
+  client.joined(
+    { id: "secondary", name: "Secondary" },
+    { name: "Different", picture: "" },
+  );
+  await flush();
+  const b = client.relay.snapshot().session;
+  expect(client.heldSessions()).toEqual([a, b]);
 });
 it("does not reuse another identity's memberships; draft and view keys include community and identity", async () => {
   const client = setup(
@@ -234,8 +250,17 @@ it("closes the oldest badge-only session, never selected or agent work, when the
   const agent = client.open(id(SESSION_LIMIT - 1));
   await flush();
   expect(held.size).toBe(SESSION_LIMIT);
+  // Followers of the held sessions see every kind, whoever opened it.
+  expect(client.held()).toEqual(
+    expect.arrayContaining([id(0), id(1), id(SESSION_LIMIT - 1)]),
+  );
+  const heldChanged = vi.fn();
+  client.subscribeHeld(heldChanged);
   const last = id(SESSION_LIMIT);
   client.select(last);
+  expect(heldChanged).toHaveBeenCalled();
+  expect(client.held()).toContain(last);
+  expect(client.held()).not.toContain(id(1));
   await flush();
   await flush();
   expect(refused).toEqual([]);
@@ -887,12 +912,14 @@ it("leave of an inactive community keeps the selection and its session; unknown 
   );
   await flush();
   const active = client.relay.snapshot();
+  expect(client.held()).toEqual(["primary", "secondary"]);
   await client.leave("primary");
   expect(client.snapshot()).toMatchObject({
     selected: "secondary",
     memberships: [{ id: "secondary" }],
   });
   expect(client.relay.snapshot()).toBe(active);
+  expect(client.held()).toEqual(["secondary"]);
   const state = client.snapshot();
   const persisted = localStorage.getItem(`buzz-client.v1:${viewer}`);
   expect(await client.leave("https://unknown.example")).toEqual([]);
@@ -1141,6 +1168,61 @@ it("join and leave each save the membership change and its upload intent in one 
   expect(restored.pendingSync()).toEqual(left.sync.outbox);
 });
 
+it("reorder moves a community to another's place, keeps the selection and saves an order that joins, leaves and restarts keep", async () => {
+  const [a, b, c, d] = ["a", "b", "c", "d"].map(
+    (name) => `https://${name}.example`,
+  ) as [string, string, string, string];
+  const client = setup({
+    profile: { name: "Local", picture: "" },
+    memberships: [a, b, c].map((id) => ({ id, name: id })),
+    selected: b,
+  });
+  await flush();
+  const ids = () => client.snapshot().memberships.map((m) => m.id);
+  const writes = vi.spyOn(localStorage, "setItem");
+  const saved = () =>
+    JSON.parse(
+      writes.mock.calls
+        .filter(([key]) => key === `buzz-client.v1:${viewer}`)
+        .at(-1)?.[1] ?? "null",
+    );
+  // Upwards and downwards both land on the place the other community held.
+  client.reorder(c, a);
+  expect(ids()).toEqual([c, a, b]);
+  client.reorder(c, a);
+  expect(ids()).toEqual([a, c, b]);
+  expect(client.snapshot().selected).toBe(b);
+  expect(saved()).toMatchObject({
+    memberships: [a, c, b].map((id) => ({ id })),
+    selected: b,
+  });
+  // Its own place or a community that is not joined changes and saves nothing.
+  writes.mockClear();
+  client.reorder(a, a);
+  client.reorder("https://gone.example", a);
+  client.reorder(a, "https://gone.example");
+  expect(ids()).toEqual([a, c, b]);
+  expect(writes).not.toHaveBeenCalled();
+  // A join goes last and a leave closes its gap; the rest keep their order.
+  client.joined({ id: d, name: d }, { name: "Local", picture: "" });
+  expect(ids()).toEqual([a, c, b, d]);
+  // Claiming a community already held, as an invite for it does, refreshes
+  // the entry where it is.
+  client.joined({ id: c, name: "Renamed" }, { name: "Local", picture: "" });
+  expect(ids()).toEqual([a, c, b, d]);
+  expect(saved().memberships).toMatchObject([
+    { id: a },
+    { id: c, name: "Renamed" },
+    { id: b },
+    { id: d },
+  ]);
+  await client.leave(c);
+  expect(ids()).toEqual([a, b, d]);
+  const restored = setup(saved());
+  await flush();
+  expect(restored.snapshot().memberships.map((m) => m.id)).toEqual([a, b, d]);
+});
+
 it("re-running a join the service already holds queues nothing; a join it does not hold queues an add", async () => {
   const client = setup({
     profile: { name: "Local", picture: "" },
@@ -1202,19 +1284,15 @@ it("applies a server list in one record write: adds under the host name, forgets
   expect(requests.filter((url) => url.endsWith("/session"))).toHaveLength(2);
 });
 
-it("a synced-in community shows the viewer's local name and reads its presentation", async () => {
+it("a synced-in community reads its presentation", async () => {
   const client = setup();
   await flush();
-  localStorage.setItem(
-    localCommunityNameKey("https://new.example", viewer),
-    "Mine",
-  );
   const release = client.retainPresentation();
   await client.applySync({ known: ["wss://new.example"], outbox: [] }, [
     "wss://new.example",
   ]);
   expect(client.snapshot().memberships).toEqual([
-    { id: "https://new.example", name: "new.example", localName: "Mine" },
+    { id: "https://new.example", name: "new.example" },
   ]);
   await flush();
   expect(requests).toContain(
@@ -1321,4 +1399,35 @@ it("hydrates native public identity without contacting the development broker", 
   await flush();
   expect(fetch).not.toHaveBeenCalled();
   expect(client.relay.snapshot().status).not.toBe("ready");
+});
+it("reloads every open community in place, as new sessions", async () => {
+  const client = setup({
+    profile: { name: "Local", picture: "" },
+    memberships: [
+      { id: "primary", name: "Primary" },
+      { id: "secondary", name: "Secondary" },
+    ],
+    selected: "secondary",
+  });
+  await flush();
+  await flush();
+  const primary = client.open("primary");
+  const secondary = client.open("secondary");
+  await flush();
+  const before = [primary?.snapshot(), secondary?.snapshot()];
+  expect(before.map((each) => each?.status)).toEqual(["ready", "ready"]);
+  requests.length = 0;
+  client.reload();
+  await flush();
+  await flush();
+  for (const [index, relay] of [primary, secondary].entries()) {
+    expect(relay?.snapshot().status).toBe("ready");
+    expect(relay?.snapshot().session).not.toBe(before[index]?.session);
+  }
+  // The same owners, reconnected: nothing was opened again.
+  expect(client.open("primary")).toBe(primary);
+  expect(requests.filter((url) => url.endsWith("/session")).sort()).toEqual([
+    "/api/relay/primary/session",
+    "/api/relay/secondary/session",
+  ]);
 });

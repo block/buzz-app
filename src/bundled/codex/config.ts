@@ -1,3 +1,9 @@
+import {
+  sessionScope,
+  type SessionScope,
+} from "../../features/agent-harness/session-scope";
+import { compactAt } from "../../features/agents/compact-at";
+import { launchModel } from "../../features/agents/model-routes";
 import { PRESET } from "../../features/agents/recommended";
 
 export type Config = {
@@ -7,13 +13,20 @@ export type Config = {
   effort: string;
   instructions: string;
   workspace: string;
-  scope: "thread" | "channel";
+  scope: SessionScope;
   /** Leaves Codex's Apps and plugins features to its own configuration
    * instead of turning them off. This device's only, as Apps follow its
    * Codex sign-in; never for protected agents. */
   apps?: true;
+  /** The context size, in tokens, its threads compact at, when below
+   * Codex's own; unset is Codex's default. This device's only. */
+  compactAt?: string;
   /** On Recommended, whose model and thinking level runs replace these. */
   preset?: typeof PRESET;
+  /** The MCP server list, from a revision the owner published. */
+  mcpServers?: unknown;
+  /** Why the list doesn't start: someone other than the owner wrote it. */
+  mcpPaused?: string;
 };
 export type Model = {
   model: string;
@@ -23,9 +36,12 @@ export type Model = {
   defaultReasoningEffort: string;
   supportedReasoningEfforts: { reasoningEffort: string; description: string }[];
 };
-/** Buzz owns model preferences; an unset choice follows Codex's recommendation. */
+/** Buzz owns model preferences; an unset choice follows Codex's
+ * recommendation, as does a saved model route outside the turn it picks. */
 export function resolveModel(selected: string, models: readonly Model[]) {
-  return selected || models.find((model) => model.isDefault)?.model;
+  return (
+    launchModel(selected) || models.find((model) => model.isDefault)?.model
+  );
 }
 /** A turn uses the first supported choice, then the selected model's default. */
 export function resolveEffort(
@@ -64,9 +80,17 @@ export function config(raw: unknown): Config {
       typeof value.workspace === "string" && value.workspace.trim()
         ? value.workspace.trim()
         : defaults.workspace,
-    scope: value.scope === "channel" ? "channel" : "thread",
+    scope: sessionScope(value.scope),
     ...(value.apps === true ? { apps: true as const } : {}),
+    ...(compactAt(value.compactAt)
+      ? { compactAt: value.compactAt as string }
+      : {}),
     ...(value.preset === PRESET ? { preset: PRESET } : {}),
+    // The list, from a revision the owner published.
+    ...(value.mcpServers !== undefined ? { mcpServers: value.mcpServers } : {}),
+    ...(typeof value.mcpPaused === "string"
+      ? { mcpPaused: value.mcpPaused }
+      : {}),
   };
 }
 export const effortName = (effort: string) =>

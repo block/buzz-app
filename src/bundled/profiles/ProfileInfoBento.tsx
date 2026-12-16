@@ -15,12 +15,7 @@ import {
   InfoIcon,
   AtIcon,
   EnvelopeIcon,
-  HashIcon,
 } from "../../shared/design-system/icons";
-import {
-  abbreviatedPublicKey,
-  typedPublicKey,
-} from "../../shared/identity/public-key";
 import { avatarMedia } from "../../shared/avatar-source";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { resolveProviderProfile } from "./provider-profile";
@@ -120,12 +115,10 @@ function LeadPhoto({
 function CopyTile({
   label,
   value,
-  displayValue = value,
   icon,
 }: {
   label: string;
   value: string;
-  displayValue?: string;
   icon: ReactNode;
 }) {
   const notify = useToastNotification();
@@ -156,7 +149,7 @@ function CopyTile({
         <span className={styles.label}>
           <span className="text-body">{label}</span>
         </span>
-        <span className={`${styles.value} text-body-sm`}>{displayValue}</span>
+        <span className={`${styles.value} text-body-sm`}>{value}</span>
       </span>
       <span className={styles.copyAction}>
         <span
@@ -185,7 +178,7 @@ function CopyTile({
 export function ProfileInfoBento({
   picture,
   managed,
-  npub,
+  personalFields,
   username,
   about,
   timeZone,
@@ -193,15 +186,15 @@ export function ProfileInfoBento({
   open,
 }: {
   picture: string | undefined;
-  managed: ManagedProfile;
-  npub: string;
+  managed: ManagedProfile | undefined;
+  personalFields?: ReactNode;
   username: string | undefined;
   about: string | undefined;
   timeZone: string | undefined;
   session: RelaySession;
   open: ((target: string) => unknown) | undefined;
 }) {
-  const fields = managed.fields;
+  const fields = managed?.fields ?? [];
   const isRosterField = (key: string) =>
     key === "lead" || key.startsWith("peer-") || key.startsWith("report-");
   const seenPeople = new Set<string>();
@@ -270,24 +263,24 @@ export function ProfileInfoBento({
       );
   const location =
     fields.find((field) => field.key === "location")?.value?.trim() ||
-    managed.city?.trim();
+    managed?.city?.trim();
   const locationFacts = extraFields("location");
   const coordinates =
-    managed.coordinates ??
+    managed?.coordinates ??
     directoryCentre(location) ??
-    managed.region_coordinates;
+    managed?.region_coordinates;
   const remoteOnly =
     !coordinates &&
-    [location, managed.city].some((value) =>
+    [location, managed?.city].some((value) =>
       value?.split(",").some((part) => part.trim().toLowerCase() === "remote"),
     );
   const hasOffice = !remoteOnly && Boolean(location || locationFacts.length);
-  const zone = managed.timezone || timeZone;
+  const zone = managed?.timezone || timeZone;
   return (
     <section className={styles.grid} aria-label="Profile information">
       <section aria-label="About">
         <InlineHeader title="About" />
-        {about && <p className="text-body">{about}</p>}
+        {about?.trim() && <p className="text-body">{about}</p>}
         <div className={styles.aboutFacts}>
           {email?.value && (
             <CopyTile
@@ -303,11 +296,12 @@ export function ProfileInfoBento({
                 fields.find((field) => field.key === "username")?.label ||
                 "Username"
               }
-              value={username}
+              value={username.replace(/^@/, "")}
               icon={<AtIcon size={24} />}
             />
           )}
           {extraFields("personal")}
+          {personalFields}
           {!hasOffice && <ProfileTimeRows timeZone={zone} />}
         </div>
       </section>
@@ -320,7 +314,7 @@ export function ProfileInfoBento({
           <ProfileLocationPreview
             picture={picture}
             mapCaption
-            city={managed.city}
+            city={managed?.city}
             coordinates={coordinates}
             location={location}
             timeZone={zone}
@@ -378,17 +372,6 @@ export function ProfileInfoBento({
           )}
         </section>
       )}
-      <section hidden className={styles.group} aria-label="Public key">
-        <CopyTile
-          key={npub}
-          label="Public key"
-          value={npub}
-          displayValue={
-            abbreviatedPublicKey(typedPublicKey(npub) ?? "", 5) ?? npub
-          }
-          icon={<HashIcon size={24} />}
-        />
-      </section>
     </section>
   );
 }

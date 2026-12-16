@@ -54,19 +54,26 @@ function fakeSession() {
   };
   let channels: {
     id: string;
-    members: string[];
+    members?: string[];
+    viewerMembership?: { pubkey: string; joined: boolean };
     huddle?: true;
     cached?: true;
     channelType?: string;
   }[] = [];
   let listStatus = "loading";
   const unread = new Map<string, Partial<UnreadSnapshot>>();
+  const snapshots: string[] = [];
   let liveStatus = "connected";
   const ensure = vi.fn(async () => {});
   const prefs = signal(),
     list = signal(),
-    rows = signal(),
     live = signal();
+  const watchers = new Map<string, Set<() => void>>();
+  const rows = {
+    get size() {
+      return [...watchers.values()].reduce((sum, set) => sum + set.size, 0);
+    },
+  };
   const session = {
     live: {
       snapshot: () => ({ status: liveStatus, routes: [] }),
@@ -81,17 +88,30 @@ function fakeSession() {
       subscribeList: list.subscribe,
     },
     unread: {
-      snapshot: ({ channelId }: { channelId: string }) => ({
-        manual: "none",
-        observedCount: 0,
-        attentionCount: 0,
-        coverage: "observed",
-        freshness: "observed",
-        ...unread.get(channelId),
-      }),
-      // One listener per channel, as the real capability holds them.
-      subscribe: (_target: unknown, listener: () => void) =>
-        rows.subscribe(() => listener()),
+      snapshot: ({ channelId }: { channelId: string }) => {
+        snapshots.push(channelId);
+        return {
+          manual: "none",
+          observedCount: 0,
+          attentionCount: 0,
+          coverage: "observed",
+          freshness: "observed",
+          ...unread.get(channelId),
+        };
+      },
+      // Each channel's listeners hear only that channel's changes, as in the
+      // real capability.
+      subscribe: (
+        { channelId }: { channelId: string },
+        listener: () => void,
+      ) => {
+        const set = watchers.get(channelId) ?? new Set<() => void>();
+        watchers.set(channelId, set);
+        set.add(listener);
+        return () => {
+          set.delete(listener);
+        };
+      },
       ensure,
     },
   } as unknown as RelaySession;
@@ -114,6 +134,11 @@ function fakeSession() {
       channels = [channel];
       list.emit();
     },
+    /** Explicit viewer evidence overrides a roster retained for its peers. */
+    membership(channel: (typeof channels)[number]) {
+      channels = [channel];
+      list.emit();
+    },
     /** Adds a joined channel of `type` to the roster. */
     channelType(id: string, type: string) {
       channels = [...channels, { id, members: [viewer], channelType: type }];
@@ -126,7 +151,11 @@ function fakeSession() {
     },
     set(id: string, snapshot: Partial<UnreadSnapshot>) {
       unread.set(id, snapshot);
-      rows.emit();
+      for (const listener of [...(watchers.get(id) ?? [])]) listener();
+    },
+    /** The channels whose unread was read since the last call. */
+    reads() {
+      return snapshots.splice(0);
     },
     preferences(next: typeof preferences) {
       preferences = next;
@@ -167,6 +196,34 @@ it("counts items that need you and reports ordinary unread as a dot", () => {
   expect(state()).toEqual({ unread: true, attention: 2 });
 });
 
+it("keeps the totals right as channels change, leave and are muted, without rereading the others", () => {
+  const fake = fakeSession();
+  const state = observe(fake);
+  const ids = Array.from({ length: 50 }, (_, i) => `c${i}`);
+  fake.join(...ids);
+  fake.reads();
+  fake.set("c7", { observedCount: 2, attentionCount: 2 });
+  fake.set("c9", { observedCount: 1, attentionCount: 1 });
+  expect(state()).toEqual({ unread: true, attention: 3 });
+  expect(fake.reads()).toEqual(["c7", "c9"]);
+  fake.join(...ids);
+  expect(fake.reads()).toEqual([]);
+  fake.set("c7", { observedCount: 0, attentionCount: 0 });
+  expect(state()).toEqual({ unread: true, attention: 1 });
+  fake.join(...ids.filter((id) => id !== "c9"));
+  expect(state()).toEqual({ unread: false, attention: 0 });
+  fake.set("c9", { observedCount: 4, attentionCount: 4 });
+  expect(state()).toEqual({ unread: false, attention: 0 });
+  fake.set("c3", { observedCount: 5, attentionCount: 0 });
+  expect(state()).toEqual({ unread: true, attention: 0 });
+  fake.preferences({ status: "ready", data: { muted: ["c3"] } });
+  expect(state()).toEqual({ unread: false, attention: 0 });
+  fake.set("c3", { observedCount: 6, attentionCount: 0 });
+  expect(state()).toEqual({ unread: false, attention: 0 });
+  fake.set("c3", { observedCount: 6, attentionCount: 1 });
+  expect(state()).toEqual({ unread: true, attention: 1 });
+});
+
 it("follows the sidebar row a visit quieted, and keeps manual unread", () => {
   const fake = fakeSession();
   const state = observe(fake);
@@ -174,10 +231,39 @@ it("follows the sidebar row a visit quieted, and keeps manual unread", () => {
   fake.set("a", {
     observedCount: 4,
     attentionCount: 1,
-    row: { observedCount: 0, attentionCount: 0, threadCount: 0 },
+    row: {
+      observedCount: 0,
+      attentionCount: 0,
+      threadCount: 0,
+      markedCount: 0,
+    },
   });
   expect(state()).toEqual({ unread: false, attention: 0 });
   fake.set("a", { observedCount: 0, manual: "local-only" });
+  expect(state()).toEqual({ unread: true, attention: 0 });
+});
+
+it("viewer membership excludes a removed viewer even when peer rosters remain", () => {
+  const fake = fakeSession();
+  const state = observe(fake);
+  fake.membership({
+    id: "a",
+    members: [viewer, "peer"],
+    viewerMembership: { pubkey: viewer, joined: false },
+  });
+  fake.set("a", { observedCount: 3 });
+  expect(state()).toEqual({ unread: false, attention: 0 });
+});
+
+it("viewer membership includes a joined viewer without a peer-roster entry", () => {
+  const fake = fakeSession();
+  const state = observe(fake);
+  fake.membership({
+    id: "a",
+    members: ["peer"],
+    viewerMembership: { pubkey: viewer, joined: true },
+  });
+  fake.set("a", { observedCount: 3 });
   expect(state()).toEqual({ unread: true, attention: 0 });
 });
 
@@ -201,6 +287,21 @@ it("counts muted channels as their sidebar rows do, and leaves out channels noti
   fake.set("dm", { observedCount: 0 });
   fake.set("open", { observedCount: 1 });
   expect(state()).toEqual({ unread: true, attention: 0 });
+});
+
+it("asks a gate again on each roster publish, even for an unchanged row", () => {
+  const fake = fakeSession();
+  const blocked = new Set<string>();
+  const state = observe(fake, (id) => !blocked.has(id));
+  fake.join("open");
+  fake.set("open", { observedCount: 1, attentionCount: 1 });
+  expect(state()).toEqual({ unread: true, attention: 1 });
+  blocked.add("open");
+  fake.channelType("dm", "dm");
+  expect(state()).toEqual({ unread: false, attention: 0 });
+  blocked.delete("open");
+  fake.channelType("other", "dm");
+  expect(state()).toEqual({ unread: true, attention: 1 });
 });
 
 it("is unknown, never all read, until confirmed mutes are known", () => {
@@ -271,7 +372,16 @@ it("keys every joined community's unread, opening its session and repair once", 
   expect(first.ensure).not.toHaveBeenCalled();
   first.loadUnreadable({ id: "a", members: ["someone-else"] });
   expect(first.ensure).not.toHaveBeenCalled();
-  first.load("a");
+  first.membership({
+    id: "a",
+    members: [viewer],
+    viewerMembership: { pubkey: viewer, joined: false },
+  });
+  expect(first.ensure).not.toHaveBeenCalled();
+  first.membership({
+    id: "a",
+    viewerMembership: { pubkey: viewer, joined: true },
+  });
   expect(first.ensure).toHaveBeenCalledTimes(1);
   expect(opened).not.toHaveBeenCalledWith(two, true);
   await vi.waitFor(() => expect(opened).toHaveBeenCalledWith(two, true));
@@ -289,10 +399,21 @@ it("keys every joined community's unread, opening its session and repair once", 
   second.join("b");
   second.set("b", { observedCount: 2 });
   expect(unreads.snapshot().get(two)).toEqual({ unread: true, attention: 0 });
+  // Its session acts on it only once a repair has sampled what it counts: a
+  // live arrival alone leaves older unread still on its way.
+  expect(unreads.session(two)).toBeUndefined();
+  second.set("b", { observedCount: 2, sampled: true });
+  expect(unreads.snapshot().get(two)).toEqual({ unread: true, attention: 0 });
+  expect(unreads.session(two)).toBe(second.session);
+  second.set("b", { observedCount: 2, sampled: true, freshness: "stale" });
+  expect(unreads.session(two)).toBeUndefined();
+  second.set("b", { observedCount: 2, sampled: true });
+  expect(unreads.session(two)).toBe(second.session);
   // Leaving drops it.
   snapshot = { ...snapshot, selected: one, memberships: [{ id: one }] };
   client.emit();
   expect([...unreads.snapshot().keys()]).toEqual([one]);
+  expect(unreads.session(two)).toBeUndefined();
   expect(first.ensure).toHaveBeenCalledTimes(1);
   expect(second.rows.size).toBe(0);
 });
@@ -368,7 +489,9 @@ it("Focus judges each community's conversations in that community, whatever is s
 function observeKnown(fake: ReturnType<typeof fakeSession>) {
   const publish = vi.fn<(state: CommunityUnread | undefined) => void>();
   cleanups.push(
-    observeCommunityUnread(fake.session, viewer, one, publish, undefined, true),
+    observeCommunityUnread(fake.session, viewer, one, publish, undefined, {
+      known: true,
+    }),
   );
   return () => publish.mock.lastCall?.[0];
 }
@@ -432,7 +555,7 @@ it("stops listening to the live connection when disposed", () => {
     one,
     () => {},
     undefined,
-    true,
+    { known: true },
   );
   expect(fake.live.size).toBe(1);
   stop();

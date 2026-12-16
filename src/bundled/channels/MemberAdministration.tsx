@@ -14,7 +14,7 @@ import {
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import {
-  canManageMember,
+  canSetMemberRole,
   canRemoveMember,
   canTransferOwnership,
   editableMemberRoles,
@@ -46,6 +46,7 @@ export function memberAccessLabel(role: MemberChange["expectedRole"]) {
     member: "Participating",
     bot: "Participating",
     guest: "Viewing only",
+    writer: "Posting only",
     unknown: "Unconfirmed access",
     none: "No access",
     absent: "No access",
@@ -269,6 +270,7 @@ export function MemberRow({
   onSendMessage,
   messagePending,
   place,
+  canGrantWriter = false,
   invitationAction,
   highlight,
   children,
@@ -289,6 +291,8 @@ export function MemberRow({
   messagePending?: boolean | undefined;
   /** Names the conversation in actions: Remove from chat or channel. */
   place: "chat" | "channel" | "DM";
+  /** Writer is for integrations: offered only to agents, and never by hosts that manage their own roles. */
+  canGrantWriter?: boolean | undefined;
   invitationAction?: ReactNode;
   /** The search highlight, for rows a picker can choose with Enter. */
   highlight?:
@@ -316,8 +320,22 @@ export function MemberRow({
   const role = state.authority.roles[pubkey] ?? "unknown";
   const permitted =
     !invitationAction && capability.available && state.status === "ready";
-  const canEdit =
-    permitted && canManageMember(state.authority, session.viewer ?? "", pubkey);
+  const currentAccess = role === "bot" ? "member" : role;
+  const roleChanges = permitted
+    ? editableMemberRoles.filter(
+        (next) =>
+          next !== currentAccess &&
+          (next !== "writer" || canGrantWriter) &&
+          canSetMemberRole(
+            state.authority,
+            session.viewer ?? "",
+            pubkey,
+            next,
+            verifiedOwner,
+          ),
+      )
+    : [];
+  const canEdit = roleChanges.length > 0;
   const canTransfer =
     permitted &&
     canTransferOwnership(state.authority, session.viewer ?? "", pubkey, agent);
@@ -371,23 +389,26 @@ export function MemberRow({
           <MenuSeparator />
           {canEdit && (
             <MenuRadioGroup
-              value={role === "bot" ? "member" : role}
+              value={currentAccess}
               onValueChange={(next) => {
-                const target = editableMemberRoles.find(
-                  (value) => value === next,
-                );
-                if (target && target !== role) {
+                const target = roleChanges.find((value) => value === next);
+                if (target) {
                   // The shared popup outlives the choice; the confirmation takes over.
                   menus.close();
                   choose(target);
                 }
               }}
             >
-              {editableMemberRoles.map((next) => (
-                <MenuRadioItem key={next} value={next}>
-                  {memberAccessLabel(next)}
-                </MenuRadioItem>
-              ))}
+              {editableMemberRoles
+                .filter(
+                  (next) =>
+                    next === currentAccess || roleChanges.includes(next),
+                )
+                .map((next) => (
+                  <MenuRadioItem key={next} value={next}>
+                    {memberAccessLabel(next)}
+                  </MenuRadioItem>
+                ))}
             </MenuRadioGroup>
           )}
           {canEdit && <MenuSeparator />}

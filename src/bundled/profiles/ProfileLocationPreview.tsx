@@ -87,7 +87,7 @@ export function ProfileLocationPreview({
     return (
       <section className={styles.captionMap} aria-label="Location and time">
         <div className={styles.mapCaption}>
-          <strong className="text-title">{city || parts[0]}</strong>
+          <strong className="text-label">{city || parts[0]}</strong>
           {country && <span className="text-body">{country}</span>}
         </div>
         {profileTimeZone(timeZone) ? (
@@ -215,7 +215,13 @@ function DaylightMap({
     </g>
   ));
   return (
-    <div className={styles.worldMap}>
+    <a
+      className={styles.worldMap}
+      href={mapUrl}
+      target="_blank"
+      rel="noreferrer"
+      aria-label={`Open ${location} in Apple Maps`}
+    >
       <svg
         viewBox="0 20 160 60"
         role="img"
@@ -245,35 +251,24 @@ function DaylightMap({
           </g>
         )}
       </svg>
-      <a
-        className={`${styles.mapLink} ${showPhoto ? styles.photoPin : ""}`}
-        style={{
-          left: `${(marker.x / 160) * 100}%`,
-          top: `${((marker.y - 20) / 60) * 100}%`,
-        }}
-        href={mapUrl}
-        target="_blank"
-        rel="noreferrer"
-        aria-label={`Open ${location} in Apple Maps`}
-      >
-        {showPhoto && (
-          <>
-            <svg
-              className={styles.pinShape}
-              viewBox="0 0 56 64"
-              aria-hidden="true"
-            >
-              <path d="M28 0 A28 28 0 0 1 40 53.3 Q36 55 30 62.5 Q28 65 26 62.5 Q20 55 16 53.3 A28 28 0 0 1 28 0Z" />
-            </svg>
-            <img
-              src={picture}
-              alt=""
-              onError={() => setFailedPicture(picture)}
-            />
-          </>
-        )}
-        <span className="sr-only">{location}</span>
-      </a>
-    </div>
+      {showPhoto && (
+        <span
+          className={styles.photoPin}
+          style={{
+            left: `${(marker.x / 160) * 100}%`,
+            top: `${((marker.y - 20) / 60) * 100}%`,
+          }}
+        >
+          <svg
+            className={styles.pinShape}
+            viewBox="0 0 56 64"
+            aria-hidden="true"
+          >
+            <path d="M28 0 A28 28 0 0 1 40 53.3 Q36 55 30 62.5 Q28 65 26 62.5 Q20 55 16 53.3 A28 28 0 0 1 28 0Z" />
+          </svg>
+          <img src={picture} alt="" onError={() => setFailedPicture(picture)} />
+        </span>
+      )}
+    </a>
   );
 }

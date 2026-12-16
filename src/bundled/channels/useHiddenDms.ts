@@ -59,7 +59,8 @@ function restore(scope: string): HiddenDm[] {
  * the row, and this follows that saved state while mounted. */
 export function useSavedHiddenDmIds(scope: string | undefined) {
   const subscribe = useCallback(
-    (notify: () => void) => (scope ? subscribeView(scope, notify) : () => {}),
+    (notify: () => void) =>
+      scope ? subscribeView(scope, notify, key) : () => {},
     [scope],
   );
   const revision = useSyncExternalStore(subscribe, () =>
@@ -161,7 +162,12 @@ export function useHiddenDms(
       session.unread.subscribe({ kind: "channel", channelId: entry.id }, check),
     );
     const stopIncoming = session.subscribeIncoming((messages) =>
-      show(messages.map((message) => message.channelId)),
+      show(
+        messages
+          // The viewer's relay of an agent's text is the viewer's own send.
+          .filter((message) => !message.own)
+          .map((message) => message.channelId),
+      ),
     );
     const stopOutgoing = session.outbox?.observeSend((event) => {
       if (event.kind !== 9 && event.kind !== 40002 && event.kind !== 40008)

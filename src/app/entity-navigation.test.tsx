@@ -21,7 +21,13 @@ import {
 } from "../features/navigation/targets";
 import { bindDeepLinks } from "../features/navigation/deep-links";
 import { matchesEvent } from "../features/relay/projection";
-import { bounds, message, metadata, roster } from "../features/relay/testing";
+import {
+  bounds,
+  message,
+  metadata,
+  nativeSignatureChecks,
+  roster,
+} from "../features/relay/testing";
 import type { ReadFilter } from "../features/relay/events";
 import type { StorageResult } from "../plugins/types";
 
@@ -72,15 +78,17 @@ vi.mock("../plugins/modules", async (original) => {
   };
 });
 // Counts the sidebar inventory's renders.
-const soloRenders = vi.hoisted(() => ({ count: 0 }));
-vi.mock("../bundled/channels/SoloInventory", async (original) => {
+const inventoryRenders = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../bundled/channels/ChannelInventory", async (original) => {
   const actual =
-    await original<typeof import("../bundled/channels/SoloInventory")>();
+    await original<typeof import("../bundled/channels/ChannelInventory")>();
   return {
     ...actual,
-    SoloInventory: (props: Parameters<typeof actual.SoloInventory>[0]) => {
-      soloRenders.count++;
-      return <actual.SoloInventory {...props} />;
+    ChannelInventory: (
+      props: Parameters<typeof actual.ChannelInventory>[0],
+    ) => {
+      inventoryRenders.count++;
+      return <actual.ChannelInventory {...props} />;
     },
   };
 });
@@ -195,6 +203,10 @@ it("keeps an OS entity intent through real community selection and Retry in App"
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -691,6 +703,10 @@ it("keeps Messages on screen when only the linked message fails to open", async 
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -766,6 +782,10 @@ it("keeps a failed message read in place until its own Retry succeeds", async ()
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -870,6 +890,10 @@ it("opens and closes a thread without rendering the sidebar", async () => {
     "fetch",
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url.endsWith("/identity")) return Response.json({ viewer });
+      if (url.endsWith("/verify-signatures"))
+        return Response.json(
+          nativeSignatureChecks(JSON.parse(String(options?.body))),
+        );
       if (url.endsWith("/session"))
         return Response.json({ viewer, relayAuthor: viewer, relayUrl: origin });
       if (url.endsWith("/query")) {
@@ -902,7 +926,7 @@ it("opens and closes a thread without rendering the sidebar", async () => {
   await waitFor(() =>
     expect(current.navigation.snapshot().status).toBe("opened"),
   );
-  await waitFor(() => expect(soloRenders.count).toBeGreaterThan(0));
+  await waitFor(() => expect(inventoryRenders.count).toBeGreaterThan(0));
   const opened = (entry: string) =>
     waitFor(() =>
       expect(current.navigation.snapshot()).toMatchObject({
@@ -912,7 +936,7 @@ it("opens and closes a thread without rendering the sidebar", async () => {
     );
   // Let the sidebar settle before counting.
   await act(async () => {});
-  const settled = soloRenders.count;
+  const settled = inventoryRenders.count;
   const start = current.navigation.snapshot().entry.id;
   act(() => {
     void current.navigation.open({
@@ -927,12 +951,12 @@ it("opens and closes a thread without rendering the sidebar", async () => {
   await opened(thread);
   act(() => current.navigation.back());
   await opened(start);
-  expect(soloRenders.count).toBe(settled);
+  expect(inventoryRenders.count).toBe(settled);
   // Another conversation is a destination, which the sidebar shows.
   act(() => {
     void current.navigation.open({ ...alpha, channelId: "beta" });
   });
-  await waitFor(() => expect(soloRenders.count).toBeGreaterThan(settled));
+  await waitFor(() => expect(inventoryRenders.count).toBeGreaterThan(settled));
 });
 it("offers to join a code-less link's community, or opens it once joined", async () => {
   const queue = [
@@ -1034,17 +1058,23 @@ it("lists active primary pages in the app dock", async () => {
   services = createServices();
   const current = services;
   render(<App services={current} />);
-  // Activity is a row in the Messages sidebar; the others are dock apps.
+  // Every active primary page is a row in the Messages sidebar; there is no
+  // app dock, so none of them is a tab.
+  const pagesNav = () => screen.getByRole("navigation", { name: "Pages" });
   await within(
     await screen.findByRole("navigation", { name: "Pages" }),
   ).findByRole("button", { name: "Activity" });
-  expect(screen.queryByRole("tab", { name: "Activity" })).toBeNull();
-  expect(screen.getByRole("tab", { name: "Bestie" })).toBeInTheDocument();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+  ).toBeInTheDocument();
 
   expect(
-    screen.queryByRole("tab", { name: "Repository" }),
+    within(pagesNav()).queryByRole("button", { name: "Repository" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Agents" })).toBeInTheDocument();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Agents" }),
+  ).toBeInTheDocument();
 
   // The fixture page is active and searchable but never a sidebar row.
   expect(current.pages.snapshot().map((page) => page.key)).toContain(
@@ -1088,9 +1118,13 @@ it("lists active primary pages in the app dock", async () => {
       { name: "Activity" },
     ),
   ).toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Bestie" })).toBeInTheDocument();
+  expect(
+    within(pagesNav()).getByRole("button", { name: "Bestie" }),
+  ).toBeInTheDocument();
 
-  expect(screen.queryByRole("tab", { name: "Agents" })).not.toBeInTheDocument();
+  expect(
+    within(pagesNav()).queryByRole("button", { name: "Agents" }),
+  ).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Search Buzz" }));
   const search = await screen.findByRole("dialog", { name: "Search Buzz" });
   expect(
@@ -1111,14 +1145,13 @@ it("lists active primary pages in the app dock", async () => {
   // Disabling optional pages removes their entries without hiding Messages.
   for (const id of ["buzz.inbox", "buzz.bestie", "buzz.repos"])
     await act(() => current.plugins.change("disable", id));
+  // Without sidebar pages, the Plugins card keeps only its All plugins row.
   expect(
-    within(screen.getByRole("navigation", { name: "Pages" })).queryByRole(
-      "button",
-      { name: "Activity" },
-    ),
-  ).not.toBeInTheDocument();
-  expect(screen.queryByRole("tab", { name: "Bestie" })).not.toBeInTheDocument();
-  expect(screen.getByRole("tab", { name: "Messages" })).toBeInTheDocument();
+    within(pagesNav())
+      .getAllByRole("button")
+      .map((button) => button.textContent),
+  ).toEqual(["All plugins"]);
+  expect(screen.queryByRole("tab")).not.toBeInTheDocument();
   expect(
     screen.getByRole("complementary", { name: "Sidebar" }),
   ).toBeInTheDocument();
@@ -1172,13 +1205,12 @@ function legacyPageFixture(
   return current;
 }
 
-it.each(
-  ["Inbox", "Bestie"].flatMap((name) => [
-    { name, scope: undefined },
-    { name, scope: null },
-    { name, scope: { viewer, communityOrigin: origin } },
-  ]),
-)(
+// The scope is copied whatever the name, so each name and scope appears once.
+it.each([
+  { name: "Inbox", scope: undefined },
+  { name: "Inbox", scope: null },
+  { name: "Bestie", scope: { viewer, communityOrigin: origin } },
+])(
   "normalizes old $name links in the same visit and caller, retaining $scope scope",
   async ({ name, scope }) => {
     if (name === "Bestie")

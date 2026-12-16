@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { Context } from "../../plugins/author";
 import { createTab, describe } from "./Tab";
+import { apply } from "./index";
 import { AttentionSonar } from "./AttentionSonar";
 
 afterEach(cleanup);
@@ -50,7 +51,7 @@ it("keeps listening channels distinct from destinations and respects rearmed tim
         expires_at: null,
       },
       110,
-      2,
+      { armedAt: 100, nextDue: 220, used: 2 },
     ).spent,
   ).toBe(true);
 });
@@ -114,6 +115,7 @@ it("shows one agent's watches, reacts to changes and surfaces save errors", asyn
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
       save,
     },
@@ -198,6 +200,9 @@ it.each(["source", "event", "timer"] as const)(
               expires_at: null,
             };
     const value = { ...watch, enabled: true, interest_id: "release", channel };
+    // A timer's controls also name its schedule.
+    const named = (prefix: string) =>
+      type === "timer" ? new RegExp(`^${prefix}, Every 1m`) : prefix;
     let agent = {
       key: "membership-a",
       pubkey: "a",
@@ -277,6 +282,7 @@ it.each(["source", "event", "timer"] as const)(
       agents: {
         presentWatch: () => undefined,
         snapshot: () => snapshot,
+        classifier: () => "unavailable" as const,
         subscribe: (listener: () => void) => {
           changed = listener;
           return () => {};
@@ -324,15 +330,17 @@ it.each(["source", "event", "timer"] as const)(
     });
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(
-      screen.getByRole("button", { name: "Watch status for release" }),
+      screen.getByRole("button", { name: named("Watch status for release") }),
     ).toBeTruthy();
     save.mockClear();
     expect(screen.queryByRole("menuitem", { name: "Pause" })).toBeNull();
     fireEvent.click(
-      screen.getByRole("button", { name: "Watch status for release" }),
+      screen.getByRole("button", { name: named("Watch status for release") }),
     );
     fireEvent.click(screen.getByRole("menuitem", { name: "Pause" }));
-    const remove = screen.getByRole("menuitem", { name: "Delete release" });
+    const remove = screen.getByRole("menuitem", {
+      name: named("Delete release"),
+    });
     try {
       await waitFor(() =>
         expect(
@@ -368,7 +376,9 @@ it.each(["source", "event", "timer"] as const)(
         screen.getByText("Ask Ada to set this timer’s next run."),
       ).toBeTruthy();
     }
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete release" }));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: named("Delete release") }),
+    );
     // Deleting a watch asks first, like deleting its Interest does. This watch
     // has no name of its own, so the title names its kind rather than echoing
     // the Interest's "Delete release?".
@@ -378,7 +388,7 @@ it.each(["source", "event", "timer"] as const)(
     expect(
       within(confirm).getByText(
         type === "timer"
-          ? /^This deletes the timer\./
+          ? /^This deletes the “Every 1m.*” timer\./
           : /^This deletes the watch\./,
       ),
     ).toBeTruthy();
@@ -391,11 +401,13 @@ it.each(["source", "event", "timer"] as const)(
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(save).toHaveBeenCalledTimes(1);
     const pill = screen.getByRole("button", {
-      name: "Watch status for release",
+      name: named("Watch status for release"),
     });
     await waitFor(() => expect(document.activeElement).toBe(pill));
     fireEvent.click(pill);
-    fireEvent.click(screen.getByRole("menuitem", { name: "Delete release" }));
+    fireEvent.click(
+      screen.getByRole("menuitem", { name: named("Delete release") }),
+    );
     fireEvent.click(
       within(screen.getByRole("alertdialog")).getByRole("button", {
         name: "Delete",
@@ -404,7 +416,7 @@ it.each(["source", "event", "timer"] as const)(
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
     expect(screen.queryByRole("menuitem", { name: "Pause" })).toBeNull();
     expect(
-      screen.queryByRole("button", { name: "Watch status for release" }),
+      screen.queryByRole("button", { name: named("Watch status for release") }),
     ).toBeNull();
     // The dialog deletes the watch as paused above, not as first rendered.
     expect(save).toHaveBeenLastCalledWith("membership-a", {
@@ -491,6 +503,7 @@ it("keeps subscription controls disabled and the tab open while saving, and pres
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
       save,
     },
@@ -593,6 +606,7 @@ function renderRefusedSave() {
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
       save,
     },
@@ -713,6 +727,7 @@ it("deletes the watch the dialog showed, not one revised while it was open", asy
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: (listener: () => void) => {
         changed = listener;
         return () => {};
@@ -790,6 +805,7 @@ it("explains Attention to a new agent with no switch to turn on", () => {
     react: React,
     agents: {
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
       save: vi.fn(),
     },
@@ -819,6 +835,7 @@ it("says why an agent's watches are not shown", async () => {
   const ctx = {
     agents: {
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
       save: vi.fn(),
     },
@@ -889,7 +906,12 @@ it.each([undefined, "missing"])(
     const disconnected = { status: "disconnected", ...community };
     const ctx = {
       react: React,
-      agents: { snapshot: () => snapshot, subscribe: () => () => {}, save },
+      agents: {
+        snapshot: () => snapshot,
+        classifier: () => "unavailable" as const,
+        subscribe: () => () => {},
+        save,
+      },
       relay: { snapshot: () => disconnected, subscribe: () => () => {} },
     } as unknown as Context;
     render(
@@ -937,7 +959,12 @@ it("keeps unreadable legacy watches visible and removes only the selected object
   const disconnected = { status: "disconnected", ...community };
   const ctx = {
     react: React,
-    agents: { snapshot: () => snapshot, subscribe: () => () => {}, save },
+    agents: {
+      snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
+      subscribe: () => () => {},
+      save,
+    },
     relay: { snapshot: () => disconnected, subscribe: () => () => {} },
   } as unknown as Context;
   render(
@@ -1055,6 +1082,7 @@ it.each([false, true])(
               }
             : undefined,
         snapshot: () => snapshot,
+        classifier: () => snapshot.classifier,
         subscribe: (listener: () => void) => {
           changed = listener;
           return () => {};
@@ -1132,6 +1160,24 @@ it.each([false, true])(
       changed();
     });
     expect(screen.queryByText(/can't run message filters/)).toBeNull();
+    // While relay attention is still being read nothing runs, and says why.
+    const reading = "Reading this agent's attention from its community";
+    act(() => {
+      snapshot = {
+        ...snapshot,
+        running: snapshot.running.map((agent) => ({
+          ...agent,
+          attentionEnabled: false,
+          attentionProblem: reading,
+        })),
+      };
+      changed();
+    });
+    expect(
+      screen.getByRole("button", { name: "Watch status for Release checks" })
+        .textContent,
+    ).toBe("Paused");
+    expect(screen.getByText(reading)).toBeTruthy();
   },
 );
 
@@ -1202,6 +1248,7 @@ it("keeps overview and destination navigation in the selected community", async 
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
       save,
     },
@@ -1299,7 +1346,11 @@ it("keeps technical data out of message summaries and avoids repeating the desti
     session: { channels: queries },
   };
   const ctx = {
-    agents: { snapshot: () => snapshot, subscribe: () => () => {} },
+    agents: {
+      snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
+      subscribe: () => () => {},
+    },
     relay: { snapshot: () => connection, subscribe: () => () => {} },
   } as unknown as Context;
   render(
@@ -1454,6 +1505,7 @@ it("shows a minimal activity timeline with full message and output previews", ()
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: (listener: () => void) => {
         changed = listener;
         return () => {};
@@ -1603,6 +1655,7 @@ it("keeps spoilers hidden in activity summaries", () => {
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
     },
     relay: { snapshot: () => connection, subscribe: () => () => {} },
@@ -1672,21 +1725,34 @@ it("shows a fired timer's wake as activity", () => {
     },
   };
   const ctx = {
-    agents: { snapshot: () => snapshot, subscribe: () => () => {} },
+    agents: {
+      snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
+      subscribe: () => () => {},
+    },
     relay: { snapshot: () => connection, subscribe: () => () => {} },
   } as unknown as Context;
   render(
     React.createElement(createTab(ctx), { agent: { key: "membership-a" } }),
   );
-  fireEvent.click(screen.getByRole("button", { name: "Details for release" }));
-  const activity = screen.getByLabelText("Show activity for release");
+  // A timer's button names its schedule, so timers under one Interest differ.
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /^Details for release, Every 1h · next /,
+    }),
+  );
+  const activity = screen.getByLabelText(
+    /^Show activity for release, Every 1h · next /,
+  );
   expect(activity.querySelector(".attention-detail-preview")?.textContent).toBe(
     "1 event",
   );
   fireEvent.click(activity);
   expect(
     within(
-      screen.getByRole("list", { name: "Activity for release" }),
+      screen.getByRole("list", {
+        name: /^Activity for release, Every 1h · next /,
+      }),
     ).getByLabelText("Open activity: Check the release."),
   ).toBeTruthy();
 });
@@ -1730,7 +1796,11 @@ it("shows an Interest's title and summary, and no summary when it has none", () 
     },
   };
   const ctx = {
-    agents: { snapshot: () => snapshot, subscribe: () => () => {} },
+    agents: {
+      snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
+      subscribe: () => () => {},
+    },
     relay: { snapshot: () => connection, subscribe: () => () => {} },
   } as unknown as Context;
   render(
@@ -1807,6 +1877,7 @@ it("confirms deleting an Interest whose only watch was skipped", () => {
     agents: {
       presentWatch: () => undefined,
       snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
       subscribe: () => () => {},
       save,
     },
@@ -1824,4 +1895,247 @@ it("confirms deleting an Interest whose only watch was skipped", () => {
   fireEvent.click(screen.getByRole("menuitem", { name: "Delete" }));
   expect(screen.getByRole("alertdialog")).toBeTruthy();
   expect(save).not.toHaveBeenCalled();
+});
+const hostedAgent = {
+  key: "membership-h",
+  pubkey: "h",
+  owner: viewer,
+  relay: "wss://example.com",
+  name: "Hal",
+  place: "hosted",
+  attention: {},
+  skipped: {},
+  timers: {},
+  attentionEnabled: false,
+};
+const hostedAnswer = {
+  shown: true,
+  timers: {},
+  attention: {
+    "interest/digest": {
+      slug: "interest/digest",
+      modifiedAt: 0,
+      value: { type: "interest", instructions: "Post the daily digest." },
+    },
+    "watch/daily": {
+      slug: "watch/daily",
+      modifiedAt: 0,
+      value: {
+        type: "timer",
+        interest_id: "digest",
+        enabled: true,
+        prompt: "Post it.",
+        armed_at: Math.floor(Date.now() / 1000),
+        interval_secs: 86_400,
+        max_occurrences: null,
+        expires_at: null,
+      },
+    },
+  },
+};
+function renderHosted(read: () => Promise<unknown>) {
+  const hostedAttention = vi.fn(read);
+  const snapshot = { status: "ready", running: [] };
+  const disconnected = { status: "disconnected", ...community };
+  const ctx = {
+    react: React,
+    agents: {
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      save: vi.fn(),
+      classifier: () => "unavailable" as const,
+      hostedAttention: () => ({ key: "k", read: hostedAttention }),
+    },
+    relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+  } as unknown as Context;
+  render(React.createElement(createTab(ctx), { agent: hostedAgent as never }));
+  return { ctx, hostedAttention };
+}
+
+it("shows a hosted agent's attention from its provider, without controls", async () => {
+  const { ctx, hostedAttention } = renderHosted(async () => hostedAnswer);
+  const page = screen.getByRole("region", { name: "Attention" });
+  expect(within(page).getByText("Loading watches…")).toBeTruthy();
+  expect(
+    await within(page).findByRole("heading", { name: "digest" }),
+  ).toBeTruthy();
+  expect(within(page).getByText(/runs on its host/)).toBeTruthy();
+  expect(within(page).getAllByText("Active")).toHaveLength(2);
+  // Its provider runs it: nothing here pauses or deletes it.
+  expect(within(page).queryByRole("button", { name: /status for/ })).toBeNull();
+  // And it keeps no history to show for a watch.
+  fireEvent.click(
+    within(page).getAllByRole("button", {
+      name: /^Details for/,
+    })[0] as HTMLElement,
+  );
+  expect(within(page).queryByLabelText(/Show activity for/)).toBeNull();
+  expect(ctx.agents.save).not.toHaveBeenCalled();
+  expect(hostedAttention).toHaveBeenCalledTimes(1);
+});
+
+it("reads a hosted agent's attention again on Retry after a failure", async () => {
+  const { hostedAttention } = renderHosted(async () => {
+    throw new Error("Builderlab is unavailable.");
+  });
+  expect(await screen.findByText("Builderlab is unavailable.")).toBeTruthy();
+  hostedAttention.mockResolvedValue(hostedAnswer);
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+  expect(hostedAttention).toHaveBeenCalledTimes(2);
+});
+
+it("drops a hosted read from a stale handle and reads again with no error", async () => {
+  const read = vi
+    .fn<() => Promise<unknown>>()
+    .mockRejectedValueOnce(new DOMException("Stale", "AbortError"))
+    .mockResolvedValue(hostedAnswer);
+  renderHosted(read);
+  expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("settles a hosted read that throws at once as an error to retry", async () => {
+  renderHosted(() => {
+    throw new Error("Finish the agent's setup first");
+  });
+  expect(
+    await screen.findByText("Finish the agent's setup first"),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  expect(screen.queryByText("Loading watches…")).toBeNull();
+});
+
+it("lists what its provider's attention holds that can't be read", async () => {
+  renderHosted(async () => ({
+    shown: true,
+    attention: {},
+    timers: {},
+    skipped: {
+      "interest/digest": {
+        slug: "interest/digest",
+        value: {},
+        modifiedAt: 0,
+        problem: "Unknown schema agent-attention/v2",
+      },
+    },
+  }));
+  expect(
+    await screen.findByText("Unknown schema agent-attention/v2"),
+  ).toBeTruthy();
+  expect(screen.queryByText("Stray watches")).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: /Remove unreadable/ }),
+  ).toBeNull();
+});
+
+it("keeps a hosted agent's Attention selected through a failed read and Retry", async () => {
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const registerTab = vi.fn();
+    const read = vi.fn(async (_signal?: AbortSignal) => hostedAnswer);
+    const snapshot = { status: "ready", running: [] };
+    const disconnected = { status: "disconnected", ...community };
+    apply({
+      effect: () => {},
+      agents: {
+        controlAttention: vi.fn(),
+        registerTab,
+        presentWatch: () => undefined,
+        snapshot: () => snapshot,
+        subscribe: () => () => {},
+        save: vi.fn(),
+        classifier: () => "unavailable" as const,
+        hostedAttention: () => ({ key: "k", read }),
+      },
+      relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+      navigation: {},
+    } as never);
+    const tab = registerTab.mock.calls[0]?.[0];
+    const Tab = tab.component;
+    const selected = () => tab.when(hostedAgent);
+    render(React.createElement(Tab, { agent: hostedAgent as never }));
+    expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+    expect(selected()).toBe(true);
+    // A minute on, the refresh fails: its answer and a Retry both show.
+    now.mockReturnValue(start + 60_000);
+    read.mockRejectedValueOnce(new Error("Builderlab is unavailable."));
+    expect(selected()).toBe(true);
+    expect(await screen.findByText("Builderlab is unavailable.")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "digest" })).toBeTruthy();
+    expect(selected()).toBe(true);
+    // The tab stays selected while Retry reads.
+    let answer: (value: typeof hostedAnswer) => void = () => {};
+    read.mockReturnValueOnce(
+      new Promise<typeof hostedAnswer>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    fireEvent.click(retry);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(3));
+    expect(selected()).toBe(true);
+    // Retry stays, busy and focused, over the old answer while it reads.
+    const busy = screen.getByRole("button", { name: "Retry" });
+    expect(busy.getAttribute("aria-busy")).toBe("true");
+    expect(busy).toBe(document.activeElement);
+    expect(screen.getByRole("heading", { name: "digest" })).toBeTruthy();
+    await act(async () => answer(hostedAnswer));
+    expect(screen.queryByText("Builderlab is unavailable.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    // Focus lands on the page, not the document.
+    expect(document.activeElement).toBe(
+      screen.getByRole("region", { name: "Attention" }),
+    );
+    expect(selected()).toBe(true);
+  } finally {
+    now.mockRestore();
+  }
+});
+
+function registerHosted(read: () => Promise<unknown>) {
+  const registerTab = vi.fn();
+  const snapshot = { status: "ready", running: [] };
+  const disconnected = { status: "disconnected", ...community };
+  apply({
+    effect: () => {},
+    agents: {
+      controlAttention: vi.fn(),
+      registerTab,
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      subscribe: () => () => {},
+      save: vi.fn(),
+      classifier: () => "unavailable" as const,
+      hostedAttention: () => ({ key: "k", read }),
+    },
+    relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+    navigation: {},
+  } as never);
+  return registerTab.mock.calls[0]?.[0];
+}
+
+it("hides a hosted agent's tab once its provider stops showing its attention", async () => {
+  const start = Date.now();
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const read = vi
+      .fn<() => Promise<unknown>>()
+      .mockResolvedValueOnce(hostedAnswer)
+      .mockResolvedValue({ shown: false });
+    const tab = registerHosted(read);
+    render(React.createElement(tab.component, { agent: hostedAgent as never }));
+    expect(await screen.findByRole("heading", { name: "digest" })).toBeTruthy();
+    expect(tab.when(hostedAgent)).toBe(true);
+    now.mockReturnValue(start + 60_000);
+    tab.when(hostedAgent);
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(tab.when(hostedAgent)).toBe(false));
+  } finally {
+    now.mockRestore();
+  }
 });

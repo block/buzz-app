@@ -1,9 +1,17 @@
 import { assert, afterEach, expect, it, vi } from "vitest";
 import type { EventTemplate } from "nostr-tools";
-import type { RelayEvent } from "./events";
+import { eventDto, type RelayEvent } from "./events";
+import { foldMessages } from "./fold";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession } from "./session";
+import {
+  createOwnerMentionStore,
+  sendWithOwnerMentions,
+} from "./owner-mentions";
 import { localAgentsFixture } from "../agents/local-testing";
+import type { AgentInvocationIntent } from "../agents/session-admission";
+import { replyInvocationIntents } from "./messages";
+import { PublishRejected } from "./outbox";
 import { mentionConformance } from "../../bundled/mentions/mention-rules.conformance";
 import {
   flush,
@@ -19,10 +27,19 @@ const viewer = keypair(),
   honey = keypair(),
   namesake = keypair();
 const owners: ReturnType<typeof createRelaySession>[] = [];
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function setup(
   soloMode = false,
   withLive = false,
   agents?: ReturnType<typeof localAgentsFixture>,
+  ownerMentionStore?: ReturnType<typeof createOwnerMentionStore>,
 ) {
   const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
   let live: LiveCallbacks | undefined;
@@ -38,6 +55,7 @@ function setup(
   });
   let currentRoster: RelayEvent | undefined;
   let replicaRoster: RelayEvent | undefined;
+  let holdRoster = false;
   const profileEvents: RelayEvent[] = [];
   const owner = createRelaySession(
     {
@@ -45,6 +63,7 @@ function setup(
       ...(agents ? { scope: "https://relay.example.test" } : {}),
       query: (filters, ...args) => {
         if (
+          !holdRoster &&
           filters[0]?.authors?.[0] === relay.pubkey &&
           filters[0]?.kinds?.[0] === 39002 &&
           filters[0]?.limit === 1
@@ -78,6 +97,7 @@ function setup(
     {
       outboxStorage: { load: () => [], save: () => {} },
       ...(agents ? { agentChoices: agents } : {}),
+      ...(ownerMentionStore ? { ownerMentionStore } : {}),
     },
   );
   owners.push(owner);
@@ -127,11 +147,14 @@ function setup(
       assert(live, "setup(_, true) subscribes a live stream");
       return live;
     },
-    setRoster: (keys: readonly string[]) => {
-      currentRoster = roster(relay, "c", keys, 1700000001);
+    setRoster: (keys: readonly string[], time = 1700000001) => {
+      currentRoster = roster(relay, "c", keys, time);
     },
     lagReplica: () => {
       replicaRoster = currentRoster;
+    },
+    holdRoster: () => {
+      holdRoster = true;
     },
     async agentProfile(key: typeof honey) {
       profileEvents.push(
@@ -153,6 +176,316 @@ function setup(
 }
 afterEach(() => {
   for (const owner of owners.splice(0)) owner.dispose();
+});
+
+it("withholds owner proof while an open channel's metadata awaits revalidation after a disconnect", async () => {
+  const h = setup(false, true);
+  h.live().state({ status: "connected", routes: [] });
+  await h.members(
+    undefined,
+    1700000000,
+    relay,
+    metadata(relay, "c", "General", 1700000000, [["public"]]),
+  );
+  const source = { channelId: "c", rootId: null };
+  const { ownerMentions, channels, messages } = h.session;
+  assert(ownerMentions);
+  const id = sendWithOwnerMentions(h.session, [honey.pubkey], () =>
+    messages.send("c", "@Honey hello", [honey.pubkey]),
+  );
+  await vi.waitFor(() =>
+    expect(ownerMentions.latest(source)?.eventId).toBe(id),
+  );
+
+  h.live().receive([roster(relay, "c", [honey.pubkey], 1700000001)]);
+  const lookup = channels.resolve?.(["c"]);
+  assert(lookup);
+  const pendingLookup = () =>
+    h.pending.findIndex((entry) =>
+      entry.filters.some(
+        (filter) =>
+          filter.kinds?.includes(39000) && filter["#d"]?.includes("c"),
+      ),
+    );
+  await vi.waitFor(() => expect(pendingLookup()).not.toBe(-1));
+  const [request] = h.pending.splice(pendingLookup(), 1);
+  assert(request);
+  request.respond([metadata(relay, "c", "General", 1700000000, [["public"]])]);
+  await lookup;
+  expect(channels.get?.("c")?.viewerRole).toBeUndefined();
+  expect(channels.get?.("c")?.visibility).toBe("public");
+  expect(ownerMentions.confirmedOwnerSends(source, [id])).toEqual([id]);
+
+  h.live().state({ status: "retrying", routes: [] });
+  expect(channels.get?.("c")?.metadataCached).toBe(true);
+  expect(ownerMentions.latest(source)).toBeNull();
+  expect(ownerMentions.confirmedOwnerSends(source, [id])).toEqual([]);
+
+  h.live().state({ status: "connected", routes: [] });
+  h.live().receive([
+    metadata(relay, "c", "General", 1700000002, [["private"]]),
+  ]);
+  expect(channels.get?.("c")).toBeUndefined();
+  expect(ownerMentions.latest(source)).toBeNull();
+  expect(ownerMentions.confirmedOwnerSends(source, [id])).toEqual([]);
+});
+
+it("retains a send acknowledged during a disconnect until channel metadata is fresh", async () => {
+  const h = setup(false, true);
+  h.live().state({ status: "connected", routes: [] });
+  await h.members();
+  const { ownerMentions, channels, messages, outbox } = h.session;
+  assert(ownerMentions && outbox);
+  const source = { channelId: "c", rootId: null };
+  const acknowledgement = deferred<void>();
+  h.publish.mockReturnValueOnce(acknowledgement.promise);
+  const id = sendWithOwnerMentions(h.session, [honey.pubkey], () =>
+    messages.send("c", "@Honey hello", [honey.pubkey]),
+  );
+  try {
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    h.live().state({ status: "retrying", routes: [] });
+    expect(channels.get?.("c")?.metadataCached).toBe(true);
+  } finally {
+    acknowledgement.resolve();
+  }
+  await vi.waitFor(() =>
+    expect(outbox.snapshot()[0]?.delivery).toBe("accepted"),
+  );
+  expect(ownerMentions.latest(source)).toBeNull();
+  expect(ownerMentions.confirmedOwnerSends(source, [id])).toEqual([]);
+
+  h.live().state({ status: "connected", routes: [] });
+  h.live().receive([metadata(relay, "c", "General", 1700000002)]);
+  expect(channels.get?.("c")?.metadataCached).toBeUndefined();
+  expect(ownerMentions.latest(source)?.eventId).toBe(id);
+  expect(ownerMentions.confirmedOwnerSends(source, [id])).toEqual([id]);
+});
+
+it("advances owner mention evidence A to B to A only on confirmed human sends in the exact source", async () => {
+  const h = setup(true, true);
+  h.live().state({ status: "connected", routes: [] });
+  await h.members();
+  const { ownerMentions, outbox, messages } = h.session;
+  assert(ownerMentions && outbox);
+  const channel = { channelId: "c", rootId: null };
+  const rootId = "1".repeat(64);
+  const parentId = "2".repeat(64);
+  const thread = { channelId: "c", rootId };
+  const invocation = { channelId: "c", rootId: parentId };
+  const observed = vi.fn(() => ownerMentions.latest(channel)?.eventId);
+  const stop = ownerMentions.subscribe(observed);
+  expect(ownerMentions.version).toBe(1);
+
+  const a = sendWithOwnerMentions(h.session, [honey.pubkey], () =>
+    messages.send("c", "@Honey first", [honey.pubkey]),
+  );
+  expect(ownerMentions.latest(channel)).toBeNull();
+  await vi.waitFor(() =>
+    expect(ownerMentions.latest(channel)).toMatchObject({
+      eventId: a,
+      recipientIds: [honey.pubkey],
+    }),
+  );
+
+  // Automatic Solo routes and owner-signed raw posts use the same p tag.
+  const inherited = messages.send("c", "continue", [namesake.pubkey]);
+  const automation = outbox.send({
+    kind: 9,
+    content: "@Namesake automated",
+    tags: [
+      ["h", "c"],
+      ["p", namesake.pubkey],
+    ],
+  });
+  await vi.waitFor(() =>
+    expect(h.publish.mock.calls.map(([event]) => event.id)).toEqual(
+      expect.arrayContaining([inherited, automation]),
+    ),
+  );
+  h.live().receive([
+    signed(namesake, {
+      kind: 9,
+      content: "@Namesake agent relay",
+      tags: [
+        ["h", "c"],
+        ["p", namesake.pubkey],
+      ],
+    }),
+    signed(viewer, {
+      kind: 9,
+      content: "@Namesake older client",
+      tags: [
+        ["h", "c"],
+        ["p", namesake.pubkey],
+      ],
+    }),
+  ]);
+  expect(ownerMentions.latest(channel)?.eventId).toBe(a);
+  expect(observed).toHaveReturnedWith(a);
+  expect(
+    new Set(
+      observed.mock.results.flatMap(({ value }) => (value ? [value] : [])),
+    ),
+  ).toEqual(new Set([a]));
+
+  const plain = sendWithOwnerMentions(h.session, [], () =>
+    messages.send("c", "An ordinary owner update"),
+  );
+  const candidates = [automation, plain, inherited, a];
+  await vi.waitFor(() =>
+    expect(ownerMentions.confirmedOwnerSends(channel, candidates)).toEqual([
+      plain,
+      a,
+    ]),
+  );
+  expect(ownerMentions.confirmedOwnerSends(thread, candidates)).toEqual([]);
+  expect(
+    ownerMentions.confirmedOwnerSends(
+      { channelId: "c", rootId: plain },
+      candidates,
+    ),
+  ).toEqual([plain]);
+  expect(
+    ownerMentions.confirmedOwnerSends(channel, Array(129).fill(plain)),
+  ).toEqual([]);
+  expect(ownerMentions.latest(channel)?.eventId).toBe(a);
+
+  const b = sendWithOwnerMentions(h.session, [namesake.pubkey], () =>
+    messages.send("c", "@Namesake second", [namesake.pubkey]),
+  );
+  await vi.waitFor(() =>
+    expect(ownerMentions.latest(channel)).toMatchObject({
+      eventId: b,
+      recipientIds: [namesake.pubkey],
+    }),
+  );
+  expect(ownerMentions.latest(channel, [honey.pubkey])).toMatchObject({
+    eventId: a,
+    recipientIds: [honey.pubkey],
+  });
+  expect(ownerMentions.latest(channel, [viewer.pubkey])).toBeNull();
+  await vi.waitFor(() => expect(observed).toHaveReturnedWith(b));
+  const reply = sendWithOwnerMentions(h.session, [honey.pubkey], () =>
+    messages.reply("c", rootId, "@Honey thread", [honey.pubkey]),
+  );
+  await vi.waitFor(() =>
+    expect(ownerMentions.latest(thread)?.eventId).toBe(reply),
+  );
+  const nested = sendWithOwnerMentions(h.session, [namesake.pubkey], () =>
+    messages.reply(
+      "c",
+      rootId,
+      "@Namesake invocation",
+      [namesake.pubkey],
+      [],
+      parentId,
+    ),
+  );
+  await vi.waitFor(() =>
+    expect(ownerMentions.latest(invocation)?.eventId).toBe(nested),
+  );
+  expect(ownerMentions.latest(thread)?.eventId).toBe(reply);
+  expect(
+    ownerMentions.latest({ channelId: "other", rootId: parentId }),
+  ).toBeNull();
+  expect(ownerMentions.latest(channel)?.eventId).toBe(b);
+  const back = sendWithOwnerMentions(h.session, [honey.pubkey], () =>
+    messages.send("c", "@Honey third", [honey.pubkey]),
+  );
+  await vi.waitFor(() =>
+    expect(ownerMentions.latest(channel)).toMatchObject({
+      eventId: back,
+      recipientIds: [honey.pubkey],
+    }),
+  );
+  expect(ownerMentions.latest(channel)?.createdAtMs).toBeGreaterThan(
+    ownerMentions.latest({ channelId: "c", rootId: a })?.createdAtMs ??
+      Infinity,
+  );
+  stop();
+});
+
+it("keeps a confirmed owner mention through session replacement and ignores older replay", async () => {
+  const store = createOwnerMentionStore(viewer.pubkey);
+  const source = { channelId: "c", rootId: null };
+  const first = setup(false, true, undefined, store);
+  const dm = metadata(relay, "c", "Honey", 1700000000, [
+    ["t", "dm"],
+    ["private"],
+  ]);
+  await first.members([viewer.pubkey, honey.pubkey], 1700000000, relay, dm);
+  await first.agentProfile(honey);
+  const automatic = first.session.messages.send("c", "no explicit mention");
+  await vi.waitFor(() =>
+    expect(first.publish.mock.calls[0]?.[0]).toMatchObject({
+      id: automatic,
+      tags: expect.arrayContaining([["p", honey.pubkey]]),
+    }),
+  );
+  expect(first.session.ownerMentions?.latest(source)).toBeNull();
+  const explicit = sendWithOwnerMentions(first.session, [honey.pubkey], () =>
+    first.session.messages.send("c", "@Honey next", [honey.pubkey]),
+  );
+  await vi.waitFor(() =>
+    expect(first.session.ownerMentions?.latest(source)?.eventId).toBe(explicit),
+  );
+  const received = deferred<RelayEvent>();
+  const acknowledgement = deferred<void>();
+  first.publish.mockImplementationOnce(async (event) => {
+    received.resolve(event);
+    await acknowledgement.promise;
+  });
+  const interrupted = sendWithOwnerMentions(first.session, [honey.pubkey], () =>
+    first.session.messages.send("c", "@Honey while reconnecting", [
+      honey.pubkey,
+    ]),
+  );
+  let replayed: RelayEvent;
+  try {
+    replayed = await received.promise;
+    expect(first.session.ownerMentions?.latest(source)?.eventId).toBe(explicit);
+  } finally {
+    first.dispose();
+    acknowledgement.resolve();
+  }
+  expect(first.session.ownerMentions?.latest(source)).toBeNull();
+
+  const second = setup(false, true, undefined, store);
+  expect(second.session.ownerMentions?.latest(source)).toBeNull();
+  const observed = vi.fn(
+    () => second.session.ownerMentions?.latest(source)?.eventId,
+  );
+  second.session.ownerMentions?.subscribe(observed);
+  await second.members([viewer.pubkey, honey.pubkey], 1700000000, relay, dm);
+  await vi.waitFor(() => expect(observed).toHaveReturnedWith(explicit));
+  observed.mockClear();
+  second.live().receive([
+    replayed,
+    ...first.publish.mock.calls
+      .slice(0, 2)
+      .map(([event]) => event)
+      .reverse(),
+  ]);
+  expect(second.session.ownerMentions?.latest(source)?.eventId).toBe(
+    interrupted,
+  );
+  await vi.waitFor(() => expect(observed).toHaveReturnedWith(interrupted));
+  expect(
+    second.session.ownerMentions?.confirmedOwnerSends(source, [
+      explicit,
+      automatic,
+      interrupted,
+    ]),
+  ).toEqual([explicit, interrupted]);
+  await second.members([honey.pubkey], 1700000001, relay, dm);
+  expect(second.session.ownerMentions?.latest(source)).toBeNull();
+  expect(
+    second.session.ownerMentions?.confirmedOwnerSends(source, [
+      explicit,
+      interrupted,
+    ]),
+  ).toEqual([]);
 });
 
 it.each([false, true])(
@@ -180,6 +513,128 @@ it.each([false, true])(
     expect(h.session.outbox?.snapshot()[0]?.delivery).toBe("accepted");
   },
 );
+
+it.each([
+  ["reply", 9, 9],
+  ["forward", 9, 9],
+  ["reply", 40002, 9],
+  ["forward", 9, 40002],
+] as const)(
+  "signs invocation intent for an opted-in owned recipient in a %s to kinds %i/%i and keeps it on retry",
+  async (kind, rootKind, parentKind) => {
+    const origin = "https://relay.example.test";
+    const local = localAgentsFixture([
+      {
+        pubkey: honey.pubkey,
+        name: "Honey",
+        relayUrl: origin,
+        owner: viewer.pubkey,
+      },
+    ]);
+    const invocationIntent = vi.fn<(input: AgentInvocationIntent) => boolean>(
+      () => true,
+    );
+    const h = setup(false, true, local);
+    replyInvocationIntents.set(h.session, invocationIntent);
+    await h.members(
+      undefined,
+      undefined,
+      undefined,
+      metadata(relay, "c", "General", undefined, [["t", "stream"]]),
+    );
+    h.live().state({ status: "connected", routes: [] });
+    const root = eventDto(
+      signed(viewer, {
+        kind: rootKind,
+        content: "Discussion",
+        created_at: 1700000001,
+        tags: [["h", "c"]],
+      }),
+    );
+    const parent = eventDto(
+      signed(namesake, {
+        kind: parentKind,
+        content: "Earlier reply",
+        created_at: 1700000002,
+        tags: [
+          ["h", "c"],
+          ["e", root.id, "", "reply"],
+        ],
+      }),
+    );
+    h.live().receive([root, parent], { phase: "live", channelId: "c" });
+    h.publish.mockRejectedValueOnce(new PublishRejected("try again"));
+    const tags = ["buzz:invocation-intent", "1", honey.pubkey];
+    const send = (content: string, mentions: readonly string[]) => {
+      if (kind === "reply")
+        return h.session.messages.reply(
+          "c",
+          root.id,
+          content,
+          mentions,
+          [],
+          parent.id,
+        );
+      const row = foldMessages("c", viewer.pubkey, [root])[0];
+      assert.exists(row);
+      return h.session.messages.forward(
+        "c",
+        row,
+        "Author",
+        content,
+        undefined,
+        {
+          rootId: root.id,
+          parentId: parent.id,
+          mentions,
+        },
+      );
+    };
+    const id = send("Please take this", [honey.pubkey, namesake.pubkey]);
+    await vi.waitFor(() =>
+      expect(
+        h.session.outbox?.snapshot().find((item) => item.event.id === id)
+          ?.delivery,
+      ).toBe("failed"),
+    );
+    const first = eventDto(structuredClone(h.publish.mock.calls[0]?.[0]));
+    expect(first).toMatchObject({ id, pubkey: viewer.pubkey, kind: 9 });
+    expect(first.tags).toEqual(
+      expect.arrayContaining([
+        ["h", "c"],
+        ["e", root.id, "", "root"],
+        ["e", parent.id, "", "reply"],
+        ["p", honey.pubkey],
+        ["p", namesake.pubkey],
+        tags,
+      ]),
+    );
+    expect(
+      first.tags.filter(([name]) => name === "buzz:invocation-intent"),
+    ).toEqual([tags]);
+    expect(invocationIntent).toHaveBeenCalledExactlyOnceWith({
+      communityOrigin: origin,
+      owner: viewer.pubkey,
+      source: { channelId: "c", root: root.id },
+      agentPubkey: honey.pubkey,
+    });
+
+    replyInvocationIntents.delete(h.session);
+    h.session.messages.retry(id);
+    await vi.waitFor(() =>
+      expect(
+        h.session.outbox?.snapshot().find((item) => item.event.id === id)
+          ?.delivery,
+      ).toBe("accepted"),
+    );
+    expect(h.publish.mock.calls[1]?.[0]).toEqual(first);
+    expect(h.sign).toHaveBeenCalledTimes(1);
+
+    send("Legacy reply", [honey.pubkey]);
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledTimes(3));
+    expect(h.publish.mock.calls[2]?.[0].tags).not.toContainEqual(tags);
+  },
+);
 it("mentions a just-added member despite an older replica roster", async () => {
   const h = setup();
   await h.members([viewer.pubkey]);
@@ -190,6 +645,71 @@ it("mentions a just-added member despite an older replica roster", async () => {
   expect(h.publish.mock.calls[0]?.[0].id).toBe(id);
   expect(h.publish.mock.calls[0]?.[0].tags).toContainEqual(["p", honey.pubkey]);
 });
+
+it.each([true, false])(
+  "checks a fresh roster with 128 pending reads (recipient is still a member: %s)",
+  async (isMember) => {
+    const h = setup();
+    await h.members();
+    h.holdRoster();
+    const controller = new AbortController();
+    const reads = Promise.allSettled(
+      Array.from({ length: 128 }, (_, i) =>
+        h.session.read([{ kinds: [0], limit: i + 1 }], {
+          fresh: true,
+          priority: "background",
+          signal: controller.signal,
+        }),
+      ),
+    );
+    try {
+      const stalled = [...h.pending];
+      expect(stalled).toHaveLength(4);
+      const id = h.session.messages.send("c", "@Honey help", [honey.pubkey]);
+      const result = () =>
+        h.session.outbox?.snapshot().find((item) => item.event.id === id);
+      const rosterRead = () =>
+        h.pending.find(({ filters }) => filters[0]?.kinds?.includes(39002));
+      await vi.waitFor(() => {
+        expect(result()?.error).toBeUndefined();
+        expect(rosterRead()?.filters).toEqual([
+          {
+            kinds: [39002],
+            consistency: "strong",
+            authors: [relay.pubkey],
+            "#d": ["c"],
+            limit: 1,
+          },
+        ]);
+      });
+      expect(h.publish).not.toHaveBeenCalled();
+      const request = rosterRead();
+      assert(request);
+      const members = isMember
+        ? [viewer.pubkey, honey.pubkey]
+        : [viewer.pubkey];
+      request.respond([roster(relay, "c", members, 1700000001)]);
+
+      await vi.waitFor(() =>
+        expect(result()?.delivery).toBe(isMember ? "accepted" : "failed"),
+      );
+      if (isMember) {
+        expect(h.publish).toHaveBeenCalledOnce();
+        expect(h.publish.mock.calls[0]?.[0]).toMatchObject({
+          id,
+          tags: expect.arrayContaining([["p", honey.pubkey]]),
+        });
+        expect(stalled.every(({ signal }) => !signal?.aborted)).toBe(true);
+      } else {
+        expect(result()?.error).toMatch(/no longer a channel member/);
+        expect(h.publish).not.toHaveBeenCalled();
+      }
+    } finally {
+      controller.abort();
+      await reads;
+    }
+  },
+);
 
 it("typed names create no recipient tags; unconfirmed or forged membership cannot grant mention permission", async () => {
   const h = setup();
@@ -232,6 +752,67 @@ it("publishes roster changes even when channel names/previews are unchanged and 
   ).toThrow(/no longer/);
   expect(h.sign).not.toHaveBeenCalled();
 });
+it.each(["stream", "system"])(
+  "addresses members in a %s without navigation discovery and fences revocation at publication and retry",
+  async (channelType) => {
+    const h = setup(false, true);
+    h.live().state({ status: "connected", routes: [] });
+    const meta = metadata(relay, "c", "Work", undefined, [
+      ["t", channelType],
+      ["private"],
+    ]);
+    const members = (keys: string[], time: number) => {
+      h.setRoster(keys, time);
+      h.live().receive([roster(relay, "c", keys, time)]);
+    };
+    const everyone = [viewer.pubkey, honey.pubkey];
+    await h.members(everyone, 1700000000, relay, meta);
+    expect(h.session.channels.get?.("c")?.members).toEqual(
+      [...everyone].sort(),
+    );
+    expect(
+      h.session.channels.list().channels.some(({ id }) => id === "c"),
+    ).toBe(channelType !== "system");
+    const id = h.session.messages.send("c", "@Honey help", [honey.pubkey]);
+    await vi.waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    expect(h.publish.mock.calls[0]?.[0]).toMatchObject({
+      id,
+      kind: 9,
+      tags: expect.arrayContaining([
+        ["h", "c"],
+        ["p", honey.pubkey],
+      ]),
+    });
+
+    // Both viewer and recipient revocation must still fence an admitted send.
+    for (const [index, removed] of [honey.pubkey, viewer.pubkey].entries()) {
+      const remaining = everyone.filter((key) => key !== removed);
+      h.hold();
+      const pending = h.session.messages.send("c", "@Honey follow up", [
+        honey.pubkey,
+      ]);
+      await vi.waitFor(() => expect(h.sign).toHaveBeenCalledTimes(2 + index));
+      try {
+        members(remaining, 1700000001 + index * 2);
+      } finally {
+        h.release();
+      }
+      const delivery = () =>
+        h.session.outbox?.snapshot().find((item) => item.event.id === pending);
+      await vi.waitFor(() => expect(delivery()?.delivery).toBe("failed"));
+      expect(h.publish).toHaveBeenCalledOnce();
+      expect(() =>
+        h.session.messages.send("c", "@Honey", [honey.pubkey]),
+      ).toThrow();
+      h.session.messages.retry(pending);
+      await flush();
+      expect(delivery()?.delivery).toBe("failed");
+      expect(h.publish).toHaveBeenCalledOnce();
+      members(everyone, 1700000002 + index * 2);
+    }
+  },
+);
+
 it("membership loss while signing blocks publication; retry checks again without silently replacing the recipient", async () => {
   const h = setup();
   await h.members();

@@ -1,12 +1,5 @@
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
-import {
-  type ComponentProps,
-  type ReactNode,
-  useId,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import type { ReactNode } from "react";
 import { conversionLabel } from "../../features/solo/conversion";
 import { canConvertToChannel } from "../../features/solo/ConvertToChannel";
 import { canShareConversation } from "../../features/solo/share";
@@ -14,28 +7,23 @@ import { canEditLifetime } from "../../features/solo/Lifetime";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
-import { Button } from "../../shared/design-system/ui/Button";
-import { Dialog } from "../../shared/design-system/ui/Dialog";
-import { Input } from "../../shared/design-system/ui/Input";
 import {
   MenuIcon,
   MenuItem,
   MenuSeparator,
-  MenuSubmenu,
-  MenuSubmenuPopup,
-  MenuSubmenuTrigger,
 } from "../../shared/design-system/ui/Menu";
 import {
-  FolderSimpleIcon,
   HashArrowInIcon,
   GearIcon,
   PencilSimpleIcon,
   ShareIcon,
 } from "../../shared/design-system/icons";
+import { splitPartition } from "../../features/relay/partition";
 import { useChannelNavigation } from "../../features/channel-navigation/ChannelNavigationState";
 import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
+import { MoveToSubmenu } from "./MoveToSubmenu";
 
 /** The one action list for a Solo chat. Its hosts own the dialogs it opens. */
 export function SoloChatMenuItems({
@@ -44,11 +32,13 @@ export function SoloChatMenuItems({
   onShare,
   onConvert,
   onMove,
+  onStar,
   onNewWorkspace,
   onSettings,
   onRename,
   onLifecycle,
   onReadResult,
+  includeChannelControls = true,
   children,
 }: {
   /** Additional actions at the end of the first menu group. */
@@ -59,6 +49,7 @@ export function SoloChatMenuItems({
   /** Absent where no host can finish a conversion. */
   onConvert?: (() => void) | undefined;
   onMove?(projectId?: string): void;
+  onStar?(starred: boolean): void;
   onNewWorkspace?(): void;
   onSettings(): void;
   /** Absent where the chat can't be renamed in place. */
@@ -66,42 +57,35 @@ export function SoloChatMenuItems({
   /** Absent where no owner can confirm lifecycle actions. */
   onLifecycle?: ((action: ChannelLifecycleAction) => void) | undefined;
   /** The menu closes at once; its host reports a failed read change. */
-  onReadResult(error?: string): void;
+  onReadResult?(error?: string): void;
+  includeChannelControls?: boolean;
 }) {
   const handoff = useChannelNavigation();
   const regions = useSoloNavigation(session);
-  const preferences = session.soloPreferences;
-  const snapshot = useSyncExternalStore(
-    preferences.subscribe,
-    preferences.snapshot,
-    preferences.snapshot,
-  );
-  const groups = snapshot.data?.sections ?? [];
-  const assigned = snapshot.data?.assignments?.[channel.id];
-  const grouped = groups.some((group) => group.id === assigned);
   // Archived chats keep only what still applies, including Unarchive.
   const active = !channel.archived;
   return (
     <>
-      {session.unread.sync().capability === "frontier-sync" && (
-        <ChannelReadMenuItem
-          unread={session.unread}
-          channelId={channel.id}
-          pending={false}
-          closeOnClick
-          run={(action) =>
-            action().then(
-              () => onReadResult(),
-              (error: unknown) =>
-                onReadResult(
-                  error instanceof Error
-                    ? error.message
-                    : "Read state couldn’t be saved. Try again.",
-                ),
-            )
-          }
-        />
-      )}
+      {includeChannelControls &&
+        session.unread.sync().capability === "frontier-sync" && (
+          <ChannelReadMenuItem
+            unread={session.unread}
+            channelId={channel.id}
+            pending={false}
+            closeOnClick
+            run={(action) =>
+              action().then(
+                () => onReadResult?.(),
+                (error: unknown) =>
+                  onReadResult?.(
+                    error instanceof Error
+                      ? error.message
+                      : "Read state couldn’t be saved. Try again.",
+                  ),
+              )
+            }
+          />
+        )}
       {onRename && (
         <MenuItem onClick={onRename}>
           <MenuIcon>
@@ -125,24 +109,16 @@ export function SoloChatMenuItems({
       {active &&
         !regions.managed.has(channel.id) &&
         onMove &&
+        onStar &&
         onNewWorkspace && (
-          <MenuSubmenu>
-            <MenuSubmenuTrigger disabled={!preferences.writable}>
-              <MenuIcon>
-                <FolderSimpleIcon size={14} />
-              </MenuIcon>
-              Move to
-            </MenuSubmenuTrigger>
-            <MenuSubmenuPopup aria-label="Workspace">
-              {grouped && <MenuItem onClick={() => onMove()}>Chats</MenuItem>}
-              {groups.map((group) => (
-                <MenuItem key={group.id} onClick={() => onMove(group.id)}>
-                  {group.name}
-                </MenuItem>
-              ))}
-              <MenuItem onClick={onNewWorkspace}>New workspace</MenuItem>
-            </MenuSubmenuPopup>
-          </MenuSubmenu>
+          <MoveToSubmenu
+            session={session}
+            channelId={channel.id}
+            channelName={channel.name}
+            onStar={onStar}
+            onAssign={onMove}
+            onCreate={onNewWorkspace}
+          />
         )}
       {active && children}
       <MenuSeparator />
@@ -157,7 +133,12 @@ export function SoloChatMenuItems({
           Share access
         </MenuItem>
       )}
-      <ChannelCopyLinkMenuItem channelId={channel.id} />
+      {includeChannelControls && (
+        <ChannelCopyLinkMenuItem
+          channelId={channel.id}
+          communityOrigin={splitPartition(session.scope)?.communityOrigin}
+        />
+      )}
       {active &&
         !regions.managed.has(channel.id) &&
         onConvert &&
@@ -182,71 +163,5 @@ export function SoloChatMenuItems({
           />
         )}
     </>
-  );
-}
-
-export function NewWorkspaceDialog({
-  name,
-  create,
-  close,
-  finalFocus,
-}: {
-  name: string;
-  create: (name: string) => boolean;
-  close: () => void;
-  finalFocus?: ComponentProps<typeof Dialog>["finalFocus"];
-}) {
-  const [value, setValue] = useState("");
-  const [blocked, setBlocked] = useState(false);
-  const form = useId();
-  const input = useRef<HTMLInputElement>(null);
-  return (
-    <Dialog
-      size="compact"
-      open
-      onOpenChange={(open) => {
-        if (!open) close();
-      }}
-      title="Create new workspace"
-      description={`Move ${name} into a personal workspace that syncs across Buzz.`}
-      initialFocus={input}
-      finalFocus={finalFocus}
-      actions={
-        <>
-          <Button onClick={close}>Cancel</Button>
-          <Button
-            form={form}
-            type="submit"
-            variant="prominent"
-            disabled={!value.trim()}
-          >
-            Create and move
-          </Button>
-        </>
-      }
-    >
-      <form
-        id={form}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (value.trim()) setBlocked(!create(value.trim()));
-        }}
-      >
-        <Input
-          ref={input}
-          aria-label="Workspace name"
-          placeholder="Workspace name"
-          required
-          maxLength={80}
-          value={value}
-          onChange={(event) => setValue(event.target.value)}
-        />
-      </form>
-      {blocked && (
-        <p role="alert">
-          Workspaces are unavailable. Close this dialog and retry.
-        </p>
-      )}
-    </Dialog>
   );
 }

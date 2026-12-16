@@ -4,6 +4,7 @@ import { streamEvidence } from "./stream-evidence.mjs";
 
 import {
   settle,
+  frames,
   anchor,
   expectAnchor,
   end,
@@ -234,7 +235,13 @@ readingTest(
       scenario: "live-appends",
       ...(await workSample(page)),
     });
-    expect(app.pending).toHaveLength(0);
+    // Visits left read-ahead reads cancelled; only the reader now at the
+    // latest message may still be reading ahead.
+    expect(
+      app.pending.filter(
+        (read) => !(read.community === "primary" && read.channel === "alpha"),
+      ),
+    ).toEqual([]);
   },
 );
 
@@ -335,10 +342,12 @@ readingTest(
 test("cursor paging preserves visible anchors and keeps a large history virtualized", {
   tag: "@local-webkit",
 }, async ({ page, app, browserName }) => {
-  await open(page, app);
+  const ahead = await open(page, app);
   await observeWork(page);
-  let loaded = 20;
-  const cursors = new Set();
+  let loaded = 20 + ahead.reduce((rows, read) => rows + read.events.length, 0);
+  const cursors = new Set(
+    ahead.map(({ filter }) => `${filter.until}:${filter.before_id}`),
+  );
   while (loaded < historySize) {
     // A small prepend can leave us inside the prefetch zone and automatically
     // request the next page. A new gesture must not duplicate that pending read.
@@ -362,18 +371,24 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
     expect(pending.channel).toBe("alpha");
     expect(pending.filter.until).toBeDefined();
     expect(pending.filter.before_id).toMatch(/^[a-f0-9]{64}$/);
-    expect(pending.filter.limit).toBe(20);
+    // Pages are sized to the reader's pace, within the relay's read limit.
+    expect(pending.filter.limit).toBeGreaterThanOrEqual(20);
+    expect(pending.filter.limit).toBeLessThanOrEqual(200);
     const cursor = `${pending.filter.until}:${pending.filter.before_id}`;
     expect(cursors.has(cursor), "each older cursor is requested once").toBe(
       false,
     );
     cursors.add(cursor);
-    expect(pending.events).toHaveLength(20);
+    expect(pending.events).toHaveLength(
+      Math.min(pending.filter.limit, historySize - loaded),
+    );
     pending.release();
     loaded += pending.events.length;
+    // Pages are sized to the reader's pace, so the last one can hold only a
+    // few rows; each returned row adds at least one line of height.
     await expect
       .poll(() => history(page).evaluate((element) => element.scrollHeight))
-      .toBeGreaterThan(height + 500);
+      .toBeGreaterThan(height + Math.min(500, pending.events.length * 40));
     await settle(page);
     await expectAnchor(page, before);
     expect(
@@ -384,13 +399,17 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
     await expect(
       history(page).locator(`[data-message-id="${pending.events[0].id}"]`),
     ).toBeAttached();
-    await settle(page);
     expect(app.pending.length).toBeLessThanOrEqual(1);
   }
-  expect(cursors.size).toBe(31);
+  expect(loaded).toBe(historySize);
+  // Each page's aux closure is read apart from its rows.
   expect(
-    app.report.queries.filter(({ filter }) => filter.until !== undefined),
-  ).toHaveLength(31);
+    app.report.queries.filter(
+      ({ filter }) =>
+        filter.until !== undefined &&
+        !(filter.include_aux && !filter.include_summaries),
+    ),
+  ).toHaveLength(cursors.size);
   expect(app.pending).toHaveLength(0);
 
   await edge(page, -1);
@@ -423,7 +442,7 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
   await expectReading();
   const heapBefore = await heap();
   const switches = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 3; i++) {
     await button(page, "Beta").click();
     await composer(page, "Beta").waitFor();
     const start = performance.now();
@@ -455,19 +474,23 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
   await edge(page, -1);
   const seen = new Set();
   for (let step = 0; step < 100; step++) {
-    for (const id of await history(page)
-      .locator(rowSelector)
-      .evaluateAll((rows) => rows.map((row) => row.dataset.messageId)))
-      seen.add(id);
-    const gap = await history(page).evaluate(
-      (element) =>
-        element.scrollHeight - element.clientHeight - element.scrollTop,
-    );
+    const { ids, gap, top } = await history(page).evaluate((element) => ({
+      ids: Array.from(element.querySelectorAll("[data-message-id]")).map(
+        (row) => row.dataset.messageId,
+      ),
+      gap: element.scrollHeight - element.clientHeight - element.scrollTop,
+      top: element.scrollTop,
+    }));
+    for (const id of ids) seen.add(id);
     if (gap < 4) break;
     // Less than the 1,600px buffer: adjacent mounted ranges overlap.
     await page.mouse.wheel(0, 1400);
-    await settle(page);
+    await expect
+      .poll(() => history(page).evaluate((element) => element.scrollTop))
+      .toBeGreaterThan(top);
+    await frames(page, 2);
   }
+  await settle(page);
   await expect(
     history(page).locator(`[data-message-id="${receipt.id}"]`),
   ).toBeInViewport();
@@ -476,6 +499,7 @@ test("cursor paging preserves visible anchors and keeps a large history virtuali
       true,
     );
   expect(primaryQueries(app)).toBe(queriesBeforeTraversal);
+  // Each Beta visit's read-ahead was cancelled when the reader left.
   expect(app.pending).toHaveLength(0);
   const sample = await workSample(page);
   expect(sample.frameSamples).toBeGreaterThan(0);

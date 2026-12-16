@@ -21,12 +21,23 @@ afterEach(() => {
   for (const owner of owners.splice(0)) owner.dispose();
   localStorage.clear();
   vi.resetAllMocks();
+  vi.unstubAllGlobals();
 });
 
 /** A protected community whose transport was handed back before NIP-FI
  * admission, as native discovery and local-key restore do: the relay's
  * refusal arrives later, on the live socket. */
 async function refusedLive(refusal: string) {
+  // HTTP reads still reach the relay while its live socket is refused. With
+  // no answer, the visibility read fails and raises its own alert.
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = input instanceof Request ? input.url : String(input);
+      if (url === "https://relay.test/query") return Response.json([]);
+      throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
   let connects = 0;
   vi.mocked(invoke).mockImplementation((command) => {
     if (command !== "relay_socket_connect") return Promise.resolve();
@@ -59,7 +70,7 @@ async function refusedLive(refusal: string) {
 it("offers explicit sign-in when the live socket refuses a protected community", async () => {
   const h = await refusedLive("Federated sign-in is required");
   // The cached channel list stays; nothing signs in on its own.
-  expect(screen.getByRole("button", { name: "Chats" })).toBeVisible();
+  expect(screen.getByLabelText("Solo", { selector: "summary" })).toBeVisible();
   expect(
     await screen.findByText(
       "This community requires builderlab.example sign-in.",
@@ -105,14 +116,23 @@ it.each([
   await tryAgainReconnects(h);
 });
 
-it.each(["adapter-refused", "grant-refused", "invalid-response"])(
+it.each([
+  "adapter-refused",
+  "grant-refused",
+  "invalid-response",
+  "sign-in-again",
+  "invalid-dpop-proof",
+  "fresh-authentication-required",
+])(
   "explains a %s issuer refusal and offers Try again, not sign-in",
   async (refusal) => {
     const h = await refusedLive(refusal);
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Buzz couldn’t confirm your organization sign-in for this community. Try again. If it keeps happening, contact your administrator.",
     );
-    expect(screen.getByRole("button", { name: "Chats" })).toBeVisible();
+    expect(
+      screen.getByLabelText("Solo", { selector: "summary" }),
+    ).toBeVisible();
     expect(
       screen.queryByRole("button", { name: "Sign in with builderlab.example" }),
     ).toBeNull();

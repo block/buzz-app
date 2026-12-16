@@ -281,7 +281,11 @@ function useGrowth(mounted: boolean) {
     return () => releaseAnimation(last.current?.animation);
   }, [mounted]);
   return (element: HTMLElement, open: boolean, mounting = false) => {
-    if (mounting) last.current = undefined;
+    if (mounting) {
+      // A new surface replaces the old one, whose motion goes with it.
+      releaseAnimation(last.current?.animation);
+      last.current = undefined;
+    }
     const previous = last.current;
     if (previous?.open === open) return;
     const { clipPath, borderRadius, transform, opacity } =

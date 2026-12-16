@@ -10,6 +10,7 @@ let listeners: Set<Listener>;
 type FakeAnimation = {
   options: KeyframeAnimationOptions;
   playState: AnimationPlayState;
+  timeline: AnimationTimeline | null;
   cancel: () => void;
   pause: () => void;
   play: () => void;
@@ -60,6 +61,7 @@ beforeEach(() => {
       const animation: FakeAnimation = {
         options,
         playState: "running",
+        timeline: document.timeline,
         cancel: vi.fn(() => {
           animation.playState = "idle";
         }),
@@ -154,4 +156,23 @@ it("pauses while its dots are out of view and resumes when they are seen", () =>
   ]);
   view.unmount();
   expect(observer.disconnected).toBe(true);
+  // Without a timeline, WebKit can free each animation and its dot.
+  expect(running.every(({ timeline }) => timeline === null)).toBe(true);
+  // A delivery queued before teardown must not restart released dots.
+  report(true);
+  expect(running.map(({ playState }) => playState)).toEqual([
+    "idle",
+    "idle",
+    "idle",
+  ]);
+});
+
+it("keeps pulsing where IntersectionObserver is missing", () => {
+  vi.stubGlobal("IntersectionObserver", undefined);
+  render(<TypingDots />);
+  expect(running.map(({ playState }) => playState)).toEqual([
+    "running",
+    "running",
+    "running",
+  ]);
 });

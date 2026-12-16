@@ -109,7 +109,7 @@ export function ProfileMention({
   agents: AgentLibrary["identities"];
   viewer: string | undefined;
   resolveName: (pubkey: string, fallback: string) => string;
-  onOpen?: ((target: string) => unknown) | undefined;
+  onOpen?: ((target: string) => boolean) | undefined;
   /** Without it the chip keeps its icon. */
   media?: ((url: string, size: "small") => string | undefined) | undefined;
   contextActions?: ConversationExtensions["identityContextActions"];
@@ -120,6 +120,7 @@ export function ProfileMention({
     contextActions,
     key,
     actionProfiles,
+    onOpen && { open: onOpen, destination: target },
   );
   const agent =
     !!key &&

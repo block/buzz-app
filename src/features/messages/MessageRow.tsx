@@ -535,6 +535,7 @@ function MessageRowContent({
   const [continued, setContinued] = useState(0);
   const stackNext = stacksNext || continued > 0;
   const ownAvatar = useRef<HTMLDivElement>(null);
+  const openAvatarProfile = useRef<(() => boolean) | null>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   // The control last focused in this row's own avatar or in its profile
   // preview. The preview is drawn outside the avatar, but is inside it in
@@ -921,6 +922,15 @@ function MessageRowContent({
         : undefined,
       row.authorId,
       session?.profiles,
+      active && clickable && target && !row.workflowOwnerId
+        ? {
+            open: (destination, trigger) =>
+              ownAvatar.current?.contains(trigger) && openAvatarProfile.current
+                ? openAvatarProfile.current()
+                : openLink(destination),
+            destination: target,
+          }
+        : undefined,
     );
   const forward = useForwardMessage();
   const replyHeld = useReplyHold().held;
@@ -1405,6 +1415,7 @@ function MessageRowContent({
       channelId={row.channelId}
       target={target}
       onOpen={openLink}
+      openProfileRef={openAvatarProfile}
       // Retain a focused avatar until focus leaves, even if regrouping flips
       // stackPrevious on this row while the reader is interacting with it.
       onFocusChange={(focused) => {

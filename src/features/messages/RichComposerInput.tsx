@@ -26,7 +26,10 @@ import { parseBuzzLink } from "../navigation/buzz-links";
 import { splitPartition } from "../relay/partition";
 import { messageReferences } from "./message-references";
 import { EditableInput, type EditableInputProps } from "./EditableInput";
-import { useIdentityContextMenu } from "./IdentityContextMenu";
+import {
+  type IdentityProfileNavigation,
+  useIdentityContextMenu,
+} from "./IdentityContextMenu";
 
 /** Token artwork with props that hold across keystrokes, so typing prose does
  * not re-render every link chip in a long draft. */
@@ -88,6 +91,7 @@ const TokenChip = memo(function TokenChip({
   muted,
   contextActions,
   actionProfiles,
+  profileNavigation,
   onRemove,
 }: {
   kind: "agent" | "person";
@@ -100,13 +104,19 @@ const TokenChip = memo(function TokenChip({
   muted: string | undefined;
   contextActions: ConversationExtensions["identityContextActions"];
   actionProfiles: ComposerSession["profiles"];
+  profileNavigation: IdentityProfileNavigation | undefined;
   /** Removes this recipient's mentions; absent for a chip that names no recipient. */
   onRemove: ((pubkey: string) => void) | undefined;
 }) {
   const {
     popup,
     events: { onContextMenu, onPointerDown },
-  } = useIdentityContextMenu(contextActions, id, actionProfiles);
+  } = useIdentityContextMenu(
+    contextActions,
+    id,
+    actionProfiles,
+    profileNavigation,
+  );
   return (
     <>
       <InlineChip
@@ -147,6 +157,7 @@ export function RichComposerInput({
   muted,
   mutedPlace = "channel",
   onRemoveMention,
+  profileNavigation,
   ...input
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -161,11 +172,13 @@ export function RichComposerInput({
   mutedPlace?: "channel" | "DM" | "chat" | undefined;
   /** A stable callback; each recipient chip offers it while editable. */
   onRemoveMention?: ((pubkey: string) => void) | undefined;
+  profileNavigation?: IdentityProfileNavigation | undefined;
 }) {
   const { popup, openAt } = useIdentityContextMenu(
     extensions?.identityContextActions,
     null,
     session.profiles,
+    profileNavigation,
   );
   const gifDraftPreview = useGifDraftPreview(extensions?.tools);
   const directory = useReferenceDirectory(session);
@@ -441,6 +454,7 @@ export function RichComposerInput({
             <TokenChip
               contextActions={extensions?.identityContextActions}
               actionProfiles={session.profiles}
+              profileNavigation={profileNavigation}
               kind={
                 directory.profiles.get(identity)?.isAgent ||
                 directory.agents.some((agent) => agent.pubkey === identity)
@@ -487,7 +501,7 @@ export function RichComposerInput({
         draft={draft}
         decorationsFor={decorationsFor}
         onMentionContextMenu={
-          extensions?.identityContextActions &&
+          (profileNavigation || extensions?.identityContextActions) &&
           ((pubkey, chip, editor) => {
             const bounds = chip.getBoundingClientRect();
             return openAt(

@@ -18,6 +18,13 @@ import type {
   IdentityContextAction,
   IdentityContextTarget,
 } from "../conversation/contracts";
+import { profileTarget } from "../profiles/target";
+
+export type IdentityProfileNavigation = {
+  open(target: string, trigger: HTMLElement): boolean;
+  canOpen?: ((target: string) => boolean) | undefined;
+  destination?: string;
+};
 
 const empty: readonly Contribution<IdentityContextAction>[] = [];
 const emptySnapshot = () => empty;
@@ -38,9 +45,11 @@ export function useIdentityContextMenu(
   registry: ContributionReader<IdentityContextAction> | undefined,
   pubkey: string | null | undefined,
   profiles: IdentityContextTarget["profiles"] | undefined,
+  navigation?: IdentityProfileNavigation,
 ) {
   const notify = useToastNotification();
   const hadSelection = useRef<boolean | undefined>(undefined);
+  const openedProfile = useRef(false);
   const [target, setTarget] = useState<{
     anchor: { getBoundingClientRect: () => DOMRect };
     focus: HTMLElement;
@@ -53,12 +62,23 @@ export function useIdentityContextMenu(
     (target && registry?.snapshot) || emptySnapshot,
     emptySnapshot,
   );
-  const actions =
+  const identity =
     target &&
     target.identity.profiles === profiles &&
     (pubkey === null || target.identity.pubkey === pubkey)
-      ? entries.filter((action) => matches(action, target.identity))
-      : [];
+      ? target.identity
+      : undefined;
+  const profileDestination = (identityKey: string) => {
+    if (!navigation) return undefined;
+    const destination = navigation.destination ?? profileTarget(identityKey);
+    if (destination && (!navigation.canOpen || navigation.canOpen(destination)))
+      return destination;
+    return undefined;
+  };
+  const destination = identity && profileDestination(identity.pubkey);
+  const actions = identity
+    ? entries.filter((action) => matches(action, identity))
+    : [];
   const selected = () => {
     const selection = window.getSelection();
     return !!selection && !selection.isCollapsed && !!selection.toString();
@@ -70,8 +90,12 @@ export function useIdentityContextMenu(
   ) => {
     if (!identityKey || !profiles) return false;
     const identity = { pubkey: identityKey, profiles };
-    if (!registry?.snapshot().some((action) => matches(action, identity)))
+    if (
+      !profileDestination(identityKey) &&
+      !registry?.snapshot().some((action) => matches(action, identity))
+    )
       return false;
+    openedProfile.current = false;
     setTarget({
       anchor: { getBoundingClientRect: () => rect },
       focus,
@@ -126,7 +150,7 @@ export function useIdentityContextMenu(
   };
   const popup = target && (
     <ContextMenuRoot
-      open={open && actions.length > 0}
+      open={open && (!!destination || actions.length > 0)}
       onOpenChange={setOpen}
       onOpenChangeComplete={(next) => {
         if (!next) setTarget(undefined);
@@ -135,8 +159,25 @@ export function useIdentityContextMenu(
       <MenuPopup
         size="compact"
         anchor={target.anchor}
-        finalFocus={() => (target.focus.isConnected ? target.focus : false)}
+        finalFocus={() =>
+          !openedProfile.current && target.focus.isConnected
+            ? target.focus
+            : false
+        }
       >
+        {destination && (
+          <MenuItem
+            onClick={() => {
+              if (!target.focus.isConnected) return;
+              // The profile reader uses the focused opener as its return point.
+              target.focus.focus({ preventScroll: true });
+              openedProfile.current =
+                navigation?.open(destination, target.focus) === true;
+            }}
+          >
+            Open profile
+          </MenuItem>
+        )}
         {actions.map((action) => (
           <MenuItem
             key={action.key}

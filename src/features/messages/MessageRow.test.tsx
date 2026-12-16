@@ -2752,6 +2752,11 @@ it("offers author actions from the message byline and the avatar keyboard menu",
   try {
     const name = screen.getByRole("button", { name: /^Ana$/ });
     fireEvent.contextMenu(name, { button: 2 });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("menuitem", { name: "Open profile" }),
+      ).toBeVisible(),
+    );
     fireEvent.click(screen.getByRole("menuitem", { name: "Identify author" }));
     expect(await screen.findByText("Author identified")).toBeVisible();
     await waitFor(() =>

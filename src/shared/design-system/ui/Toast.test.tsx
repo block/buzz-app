@@ -489,6 +489,10 @@ it("tells an action's source when its feedback closes without the action", async
   fireEvent.keyDown(card, { key: "Escape" });
   await waitFor(() => expect(gaveUp).toHaveBeenCalledOnce());
   expect(retry).toHaveBeenCalledOnce();
+  // The closed card stays through its exit, so the next lookup could find it.
+  await waitFor(() =>
+    expect(screen.queryByText("Couldn't restore")).toBeNull(),
+  );
 
   fireEvent.click(screen.getByRole("button", { name: "Fail" }));
   const last = await screen.findByRole("dialog", { name: "Couldn't restore" });

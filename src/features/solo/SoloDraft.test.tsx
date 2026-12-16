@@ -753,47 +753,61 @@ it("a retry given up after a failed restore releases the automatic restart", asy
   act(() => onFailed.mock.calls[0]?.[3]());
   expect(unsavedEditsHeld()).toBe(false);
 });
-it("a refused prompt holds the automatic restart while its first restore waits", async () => {
-  const test = setup(),
-    onStarted = vi.fn(),
-    onFailed = vi.fn(),
-    user = userEvent.setup();
-  const refuse = refusedStart(test);
-  writeView("test", "solo:new-draft", taggedDraft("Audit the flow"));
-  render(
-    <SoloDraft
-      session={test.session}
-      scope="test"
-      onStarted={onStarted}
-      onFailed={onFailed}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
-  let unlock!: () => void;
-  const locked = new Promise<void>((resolve) => {
-    unlock = resolve;
-  });
-  Object.defineProperty(navigator, "locks", {
-    configurable: true,
-    value: {
-      request: async (_name: string, run: () => unknown) => {
-        await locked;
-        return run();
-      },
-    },
-  });
-  await refuse();
-  // The withdrawn send and the cleared draft leave only the closure's copy.
-  expect(onFailed).not.toHaveBeenCalled();
-  expect(unsavedEditsHeld()).toBe(true);
-  await act(async () => unlock());
-  await waitFor(() => expect(onFailed).toHaveBeenCalledOnce());
-  expect(onFailed.mock.calls[0]?.[1]).toContain(
-    "Your message is back in New chat",
-  );
-  expect(unsavedEditsHeld()).toBe(false);
-});
+it.each(["start", "restore"])(
+  "a refused prompt holds the automatic restart while its %s waits for the model lock",
+  async (waiting) => {
+    const test = setup(),
+      onStarted = vi.fn(),
+      onFailed = vi.fn(),
+      user = userEvent.setup();
+    const refuse = refusedStart(test);
+    writeView("test", "solo:new-draft", taggedDraft("Audit the flow"));
+    render(
+      <SoloDraft
+        session={test.session}
+        scope="test"
+        onStarted={onStarted}
+        onFailed={onFailed}
+      />,
+    );
+    let unlock!: () => void;
+    const locked = new Promise<void>((resolve) => {
+      unlock = resolve;
+    });
+    let entered!: () => void;
+    const requested = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const lock = () =>
+      Object.defineProperty(navigator, "locks", {
+        configurable: true,
+        value: {
+          request: async (_name: string, run: () => unknown) => {
+            entered();
+            await locked;
+            return run();
+          },
+        },
+      });
+    if (waiting === "start") lock();
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    if (waiting === "start") await requested;
+    else {
+      await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+      lock();
+    }
+    await refuse();
+    // The withdrawn send and the cleared draft leave only this start's copy.
+    expect(onFailed).not.toHaveBeenCalled();
+    expect(unsavedEditsHeld()).toBe(true);
+    await act(async () => unlock());
+    await waitFor(() => expect(onFailed).toHaveBeenCalledOnce());
+    expect(onFailed.mock.calls[0]?.[1]).toContain(
+      "Your message is back in New chat",
+    );
+    expect(unsavedEditsHeld()).toBe(false);
+  },
+);
 it("a newer draft the composer couldn't save still keeps a refused prompt out of New chat", async () => {
   const test = setup(),
     onStarted = vi.fn(),

@@ -679,7 +679,12 @@ function SoloDraftEditor({
         );
       }
       // Observe admission immediately, even while local persistence awaits ownership.
-      void ready.catch(() => {});
+      // A refusal can withdraw the send while this start still waits for the
+      // model lock below, so the restart hold starts with the refusal itself.
+      let refusalHold: (() => void) | undefined;
+      void ready.catch((reason: unknown) => {
+        if (reason instanceof ChatNotStarted) refusalHold = holdUnsavedEdits();
+      });
       const firstPicks: MentionPicks = Object.fromEntries(
         Object.entries(picks ?? {}).filter(([pubkey]) =>
           recipients.includes(pubkey),
@@ -801,7 +806,7 @@ function SoloDraftEditor({
         let prepared: { before: string | null; written: string } | undefined;
         // Until the message is back in New chat or given up, this closure
         // holds its only copy, so the automatic restart waits.
-        let releaseHold: (() => void) | undefined = holdUnsavedEdits();
+        let releaseHold = refusalHold;
         const release = () => {
           releaseHold?.();
           releaseHold = undefined;

@@ -799,8 +799,9 @@ function SoloDraftEditor({
         let restoring = false;
         let restored = false;
         let prepared: { before: string | null; written: string } | undefined;
-        // While a retry is offered, it holds the only copy of the message.
-        let releaseHold: (() => void) | undefined;
+        // Until the message is back in New chat or given up, this closure
+        // holds its only copy, so the automatic restart waits.
+        let releaseHold: (() => void) | undefined = holdUnsavedEdits();
         const release = () => {
           releaseHold?.();
           releaseHold = undefined;
@@ -949,7 +950,6 @@ function SoloDraftEditor({
             const unavailable = failedPromptWrite
               ? "Your message could not be saved on this device."
               : "Window ownership or saved choices are unavailable.";
-            releaseHold ??= holdUnsavedEdits();
             onFailed?.(
               channelId,
               `Couldn't start "${name}": ${reason.message}. ${unavailable} Retry to restore your message.`,

@@ -88,8 +88,8 @@ uploaded or not saved, a failed send keeps files that its draft could not take
 back, a composer is editing a sent or scheduled message or shows edits it could not
 save, or a terminal session is open. Typed text that waits to be saved is saved
 first, and its composer holds the restart if that save fails. A refused New chat
-whose message waits behind Retry holds it until the retry succeeds or the notice
-is dismissed. The file checks cover every community
+holds it from the refusal until its message is back in New chat, or until its
+Retry notice is dismissed. The file checks cover every community
 that holds a session, not only the open one. Unlike the daily
 install schedule, it never stops a working agent, because the restart loses work
 an agent started for a watch, timer or plugin; only turns started by a mention

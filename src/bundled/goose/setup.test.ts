@@ -713,6 +713,63 @@ describe("GooseSetup", () => {
     });
   });
 
+  it("repairs only an inherited model its provider no longer lists", async () => {
+    const { setup: goose } = setup({
+      defaults: { providerId: "ollama", modelId: "retired-model" },
+      supported: ["qwen3", "llama4"],
+    });
+    await expect(
+      goose.resolveDefault({ provider: "", model: "", effort: "high" }),
+    ).resolves.toEqual({ provider: "", model: "qwen3", effort: "" });
+    const valid = { provider: "ollama", model: "", effort: "high" };
+    await expect(goose.resolveDefault(valid)).resolves.toBe(valid);
+    const explicit = { provider: "", model: "custom-model", effort: "high" };
+    await expect(goose.resolveDefault(explicit)).resolves.toBe(explicit);
+  });
+
+  it("uses the first available model when the provider's default is retired too", async () => {
+    const { setup: goose } = setup({
+      providers: [
+        {
+          providerId: "ollama",
+          providerName: "Ollama",
+          defaultModel: "retired-model",
+          configured: true,
+          visibleInSetup: true,
+          configKeys: [],
+        },
+      ],
+      defaults: { providerId: "ollama", modelId: "retired-model" },
+      supported: ["llama4", "qwen3"],
+    });
+    await expect(
+      goose.resolveDefault({ provider: "", model: "" }),
+    ).resolves.toMatchObject({ model: "llama4" });
+  });
+
+  it("does not mistake an inherited model hidden by a filter for a retired one", async () => {
+    const { setup: goose } = setup({
+      providers: [
+        {
+          providerId: "databricks_v2",
+          providerName: "Databricks AI Gateway",
+          defaultModel: "goose-current",
+          configured: true,
+          visibleInSetup: true,
+          configKeys: [],
+        },
+      ],
+      defaults: {
+        providerId: "databricks_v2",
+        modelId: "system.ai.filtered-but-valid",
+      },
+      supported: ["goose-current"],
+      modelFilter: "goose-*",
+    });
+    const inherited = { provider: "", model: "" };
+    await expect(goose.resolveDefault(inherited)).resolves.toBe(inherited);
+  });
+
   it("offers an agent on a model route its provider's own models", async () => {
     const { setup: configured } = setup({
       saved: new Map([["anthropic", new Set(["ANTHROPIC_API_KEY"])]]),

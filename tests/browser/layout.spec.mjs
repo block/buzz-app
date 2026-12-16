@@ -936,6 +936,12 @@ companionTest(
       viewport.y + viewport.height / 2,
     );
     await settle(page, settingsPage);
+    const visibleBottom = Math.min(
+      await settingsPage.evaluate(
+        (el) => el.getBoundingClientRect().top + el.clientTop + el.clientHeight,
+      ),
+      400,
+    );
     const before = await settingsPage.evaluate((el) => el.scrollTop);
     await expect
       .poll(
@@ -943,8 +949,7 @@ companionTest(
           const toggle = await box(enabled);
           if (
             toggle.y >= viewport.y &&
-            toggle.y + toggle.height <=
-              Math.min(400, viewport.y + viewport.height)
+            toggle.y + toggle.height <= visibleBottom
           ) {
             return true;
           }

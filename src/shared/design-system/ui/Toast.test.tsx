@@ -8,6 +8,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -487,5 +488,13 @@ it("tells an action's source when its feedback closes without the action", async
   const card = await screen.findByRole("dialog", { name: "Couldn't restore" });
   fireEvent.keyDown(card, { key: "Escape" });
   await waitFor(() => expect(gaveUp).toHaveBeenCalledOnce());
+  expect(retry).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("button", { name: "Fail" }));
+  const last = await screen.findByRole("dialog", { name: "Couldn't restore" });
+  fireEvent.click(
+    within(last).getByRole("button", { name: "Dismiss notification" }),
+  );
+  await waitFor(() => expect(gaveUp).toHaveBeenCalledTimes(2));
   expect(retry).toHaveBeenCalledOnce();
 });

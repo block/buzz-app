@@ -1146,3 +1146,173 @@ it("batches the write check's roster reads per signer, each channel with its set
     owner.dispose();
   }
 });
+
+it("keeps a channel in transition when a handoff lands while the read that follows it is in flight", async () => {
+  const next = keypair(),
+    added = keypair();
+  const handoff = stepped(authority, 1_700_000_200, {
+    extra: [["membership_authority", next.pubkey]],
+  });
+  let handoffServed = false;
+  let moved = false;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let gated = false;
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: readerOf(
+      () =>
+        !moved
+          ? [list, decided]
+          : [
+              naming(next, 1_700_000_300),
+              stepped(next, 1_700_000_400, {
+                members: [viewer.pubkey, added.pubkey],
+              }),
+              ...(handoffServed ? [handoff] : []),
+            ],
+      async (filters) => {
+        const asked = filters as readonly import("./events").ReadFilter[];
+        // The follow read for the old authority, which a live handoff passes.
+        if (
+          gated &&
+          asked.some(
+            (filter) =>
+              filter.kinds?.includes(39002) &&
+              !filter["#p"] &&
+              filter.consistency !== "strong",
+          )
+        )
+          await gate;
+      },
+    ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    // Metadata names the next authority: the app follows the old one.
+    moved = true;
+    gated = true;
+    await channels.resolve?.([channel], { consistency: "strong" });
+    expect(channels.membership?.(channel)?.status).toBe("transition");
+    // The handoff arrives by another read while that follow is out. The
+    // follow asked only the old authority, so the next authority's own list
+    // is still owed.
+    handoffServed = true;
+    await channels.resolve?.([channel], { consistency: "strong" });
+    expect(channels.membership?.(channel)).toEqual({
+      signer: next.pubkey,
+      status: "transition",
+    });
+    release();
+    await vi.waitFor(() =>
+      expect(channels.get?.(channel)).toMatchObject({
+        membershipAuthority: next.pubkey,
+        members: expect.arrayContaining([added.pubkey]),
+      }),
+    );
+    expect(channels.membership?.(channel)?.status).toBe("settled");
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("drops a failed send for a channel the viewer can no longer read at all, as an ordinary relay channel", async () => {
+  const stranded: OutgoingEvent = {
+    event: message(viewer, channel, "Never sent", 1_700_000_000),
+    delivery: "failed",
+    error: "restricted: slow down",
+  };
+  let records: readonly OutgoingEvent[] = [stranded];
+  // Removed while offline from a private channel: the relay serves the
+  // viewer neither its metadata nor a list that names them.
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async () => [],
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    {
+      outboxStorage: {
+        load: () => records,
+        save: (next) => {
+          records = structuredClone(next);
+        },
+      },
+    },
+  );
+  try {
+    owner.session.channels.ensureList();
+    await vi.waitFor(() =>
+      expect(owner.session.outbox?.snapshot()).toEqual([]),
+    );
+    expect(records).toHaveLength(0);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("retries a follow read that failed on the next scan, which then drops a channel the next authority removed the viewer from", async () => {
+  const next = keypair();
+  let events: RelayEvent[] = [list, decided];
+  let fail = false;
+  let failures = 0;
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: readerOf(
+      () => events,
+      (filters) => {
+        const asked = filters as readonly import("./events").ReadFilter[];
+        if (
+          fail &&
+          asked.some((filter) => filter.kinds?.includes(39002) && !filter["#p"])
+        ) {
+          failures++;
+          fail = false;
+          throw new Error("connection lost");
+        }
+      },
+    ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    // The metadata already names the next authority, whose list removed the
+    // viewer; the old authority's handoff, still serving, names them.
+    events = [
+      naming(next, 1_700_000_300),
+      stepped(authority, 1_700_000_200, {
+        extra: [["membership_authority", next.pubkey]],
+      }),
+      stepped(next, 1_700_000_400, { members: [] }),
+    ];
+    fail = true;
+    await channels.resolve?.([channel], { consistency: "strong" });
+    await vi.waitFor(() => expect(failures).toBe(1));
+    for (let tick = 0; tick < 10; tick++) await flush();
+    // Viewer-scoped reads keep returning the handoff: still listed, in transition.
+    expect(channels.list().channels.map(({ id }) => id)).toEqual([channel]);
+    expect(channels.membership?.(channel)?.status).toBe("transition");
+    channels.refreshList?.();
+    await vi.waitFor(() => expect(channels.list().channels).toEqual([]));
+  } finally {
+    owner.dispose();
+  }
+});

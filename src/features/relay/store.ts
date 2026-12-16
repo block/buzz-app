@@ -3025,12 +3025,10 @@ export function createChannelStore(
         "invalid-response",
         "Channel chain follow exceeded its read budget",
       );
+    // What the read asked, as sent: a step a live list took while it was in
+    // flight owes a signer it never asked, and stays owed.
     for (const id of ids)
-      discovery.followed(
-        id,
-        discovery.rosterAuthors(id),
-        metadataIds.includes(id),
-      );
+      discovery.followed(id, authors, metadataIds.includes(id));
     applyDiscovery(
       [
         ...named.filter(
@@ -3093,8 +3091,9 @@ export function createChannelStore(
   /** Of `ids`, those the writer's signed rosters do not list the viewer in.
    * Reads only: it confirms an omission before irreversible cleanup. A channel
    * whose signer isn't known, or is in transition, is first followed to its
-   * current signer (`settle`); one that stays so has no answer, and is never
-   * unlisted: a read would ask a key that may no longer sign its roster. */
+   * current signer (`settle`); one that stays in transition has no answer, and
+   * is never unlisted: a read would ask a key that may no longer sign its
+   * roster. */
   async function unlisted(ids: readonly string[], signal: AbortSignal) {
     if (disposed || options.cachedOnly || !discovery)
       throw new Error("Relay is unavailable");
@@ -3102,10 +3101,19 @@ export function createChannelStore(
       ids.filter((id) => discovery?.membership(id).status !== "settled"),
       { signal, consistency: "strong", quiet: true },
     );
-    const settled = ids.filter(
-      (id) =>
-        discovery?.membership(id).status === "settled" && !discovery.holds(id),
-    );
+    // A channel still `unknown` after the strong metadata read, which came
+    // back empty (a viewer removed from a private channel can't read it), with
+    // no other key's list held for it, has no authority anyone can show: the
+    // relay is its signer, as before NIP-MA. A list in `rosters` before the
+    // metadata is the relay's own.
+    const answerable = (id: string) => {
+      const answer = discovery?.membership(id);
+      return (
+        !discovery?.holds(id) &&
+        (answer?.status === "settled" || answer?.status === "unknown")
+      );
+    };
+    const settled = ids.filter(answerable);
     const signers = new Map(
       settled.map((id) => [id, discovery?.membership(id).signer]),
     );
@@ -3122,14 +3130,12 @@ export function createChannelStore(
       ))
         listed.add(tag(event, "d") ?? "");
     // What a read omitted says nothing once its signer moved meanwhile.
-    return settled.filter((id) => {
-      const now = discovery?.membership(id);
-      return (
+    return settled.filter(
+      (id) =>
         !listed.has(id) &&
-        now?.status === "settled" &&
-        now.signer === signers.get(id)
-      );
-    });
+        answerable(id) &&
+        discovery?.membership(id).signer === signers.get(id),
+    );
   }
   /** Apply roster authority as soon as it succeeds; names are a separate,
    * optional read and cannot delay revocation or overwrite newer live grants. */

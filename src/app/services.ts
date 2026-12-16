@@ -23,6 +23,7 @@ import {
   createCommunityUnreads,
   type UnreadGates,
 } from "../features/notifications/community-unread";
+import { NavigationToolbarService } from "../features/navigation/toolbar";
 import { provideNavigation } from "../features/navigation/service";
 import { openPluginsForRequest } from "./plugin-request-settings";
 import {
@@ -154,6 +155,7 @@ export function createServices() {
   const localActivity = createLocalAgentActivity();
   const navigationHost = provideNavigation(ctx);
   const navigation = navigationHost.navigation;
+  const navigationToolbar = new NavigationToolbarService(ctx);
   const browser = new BrowserService(ctx);
   const shortcuts = new ShortcutsService(ctx, undefined, shortcutBindings);
   const commands = new CommandsService(ctx);
@@ -545,6 +547,7 @@ export function createServices() {
     agentActivity: localActivity.reader,
     navigation,
     navigationHost,
+    navigationToolbar,
     shortcuts,
     commands,
     uiContext,

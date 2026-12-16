@@ -67,6 +67,7 @@ function sameMentionFields(a: ChannelSummary, b: ChannelSummary) {
   return true;
 }
 const none: readonly Person[] = [];
+const subscribeNone = () => () => {};
 // Derived once per cached candidate list (see mentionCandidates), so a
 // keystroke reuses labels and keys instead of renaming every member.
 const labeled = new WeakMap<
@@ -326,13 +327,16 @@ export function useMentionChoices(
       fixed,
       query,
     );
+  // A closed chooser shows no names, so it must not re-render for every
+  // profile the community loads; each render still reads the current ones.
+  const watchProfiles = open ? session.profiles.subscribe : subscribeNone;
   const profiles = useSyncExternalStore(
-    session.profiles.subscribe,
+    watchProfiles,
     session.profiles.snapshot,
     session.profiles.snapshot,
   );
   const unnamed = useSyncExternalStore(
-    session.profiles.subscribe,
+    watchProfiles,
     () => session.profiles.unnamed?.(),
     () => session.profiles.unnamed?.(),
   );

@@ -68,7 +68,6 @@ import {
   useAppNavigation,
   type PendingSettingsDeparture,
 } from "./navigation";
-import { NavigationControls } from "./shell/NavigationControls";
 import { registerNavigationShortcuts } from "./shortcuts";
 import { AppShell } from "./shell/AppShell";
 import {
@@ -1156,9 +1155,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           )}
           workspaceRef={setWorkspaceElement}
           sidebar={sidebar}
-          navigationControls={
-            <NavigationControls navigation={services.navigation} />
-          }
+          navigation={services.navigation}
+          navigationToolbar={services.navigationToolbar}
           onCommunitySelect={selectCommunity}
           // A scoped Settings target selects its community on the way.
           onOpenTarget={(target) => void services.navigation.open(target)}

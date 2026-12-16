@@ -316,6 +316,23 @@ function messageLinkFixture(
 }
 
 export const fixturePlugins: readonly BundledPlugin[] = [
+  {
+    manifest: { id: "fixture.toolbar", name: "Toolbar fixture", apiVersion: 1 },
+    enabledByDefault: false,
+    module: {
+      inject: ["navigationToolbar"],
+      apply(ctx) {
+        for (let index = 1; index <= 24; index++) {
+          ctx.navigationToolbar?.register({
+            id: `tool-${index}`,
+            title: `Tool ${index}`,
+            icon: <FolderOpenIcon />,
+            content: () => <p>Plugin panel {index}</p>,
+          });
+        }
+      },
+    },
+  },
   messageLinkFixture("fixture.message-link", "Message link fixture", true),
   messageLinkFixture(
     "fixture.message-link-only",

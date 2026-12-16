@@ -226,6 +226,8 @@ export function createDirectMessages(
       | {
           authority: VerifiedProfileAuthority;
           profiles: ReadonlyMap<string, VerifiedProfile>;
+          /** When the oldest evidence used was obtained. */
+          at?: number;
         }
       | undefined
     > {
@@ -236,6 +238,12 @@ export function createDirectMessages(
       // taken only once every read succeeds, so a failed one leaves them
       // newer than any earlier lookup.
       const answered = searchProfiles.verifiedHeads(pubkeys, authority, true);
+      // When the oldest evidence used was obtained, so it cannot replace a
+      // newer lookup's answer.
+      const at = Math.min(
+        Date.now(),
+        searchProfiles.answeredAt([...answered.keys()]),
+      );
       const unasked = pubkeys.filter((pubkey) => !answered.has(pubkey));
       const active = AbortSignal.any([lifetime, signal]);
       const events = unasked.length
@@ -262,7 +270,7 @@ export function createDirectMessages(
           return profile ? [[subject, profile] as const] : [];
         }),
       );
-      return { authority, profiles };
+      return { authority, profiles, at };
     },
     /** Whether a search has answered for `pubkey` since `verified` last read
      * it: a lookup that read nothing earlier is out of date. */

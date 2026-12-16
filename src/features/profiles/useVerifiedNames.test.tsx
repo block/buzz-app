@@ -546,10 +546,16 @@ it("matches a search's verified names only while the authority that signed them 
   accepted = 4;
   expect(searchedNames(profiles, person)).toEqual([person.name]);
   accepted = 0;
-  // A later lookup found them renamed.
+  // A later lookup found them renamed; one that began earlier cannot undo it.
   rememberVerified(
     profiles,
-    { authority: signer, profiles: new Map([[key(1), name("rsmith")]]) },
+    { authority: signer, profiles: new Map([[key(1), name("rsmith")]]), at: 3 },
+    [key(1)],
+    3,
+  );
+  rememberVerified(
+    profiles,
+    { authority: signer, profiles: new Map([[key(1), name("rvale")]]), at: 2 },
     [key(1)],
     3,
   );

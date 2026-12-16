@@ -109,6 +109,12 @@ export function createProfileSearch(
     }
     return taken;
   }
+  /** When the oldest answer held for `pubkeys` was given, or Infinity. */
+  function answeredAt(pubkeys: readonly string[]) {
+    return Math.min(
+      ...pubkeys.map((pubkey) => answers.get(pubkey)?.at ?? Infinity),
+    );
+  }
   /** Takes the kept answers in `used` that no newer search replaced. */
   function take(used: ReadonlyMap<string, RelayEvent | undefined>) {
     for (const [pubkey, head] of used)
@@ -187,7 +193,12 @@ export function createProfileSearch(
     );
     return events.filter((event) => event.kind === 0);
   }
-  return Object.assign(searchProfiles, { verifiedHeads, take, answered });
+  return Object.assign(searchProfiles, {
+    verifiedHeads,
+    take,
+    answered,
+    answeredAt,
+  });
 }
 export type ProfileSearch = ReturnType<typeof createProfileSearch>;
 

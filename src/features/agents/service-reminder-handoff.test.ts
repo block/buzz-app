@@ -1967,3 +1967,43 @@ it("shows a repeating reminder as delivered once the copy that held it settles i
     await b?.ctx.fiber.dispose();
   }
 });
+
+it("puts back a one-time reminder whose handoff saved but reported failure while the file is briefly unreadable", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let broken = true;
+  let unreadable = 0;
+  const { files, storage } = disk(async (value) => {
+    if (broken && value?.includes('"delivery":"handing-off"')) {
+      files.set(record, value);
+      // The next reads of the file fail too.
+      unreadable = 2;
+      throw new Error("could not remove the old file");
+    }
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    }),
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 1 } },
+    });
+    await vi.advanceTimersByTimeAsync(61_000);
+    broken = false;
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(unreadable).toBe(0);
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(files.get(record)).not.toContain("handing-off");
+  } finally {
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});

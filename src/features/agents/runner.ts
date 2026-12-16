@@ -3914,6 +3914,41 @@ export class AgentRunners {
       },
     );
   }
+  /** The record once the file shows `next`, a handoff whose save reported
+   * failure, saved; undefined when it doesn't. While the file can't be read
+   * it is read again with backoff, as long as this runner lasts and this
+   * copy may still write the reminder it saved under `custody`. */
+  private async handoffSaved(
+    runner: Runner,
+    key: AgentKey,
+    custody: number,
+    slug: string,
+    next: TimerState,
+  ): Promise<AgentRecord | undefined> {
+    for (let delay = 5; ; delay = Math.min(300, delay * 2)) {
+      try {
+        return await this.host.ownHandoffSaved?.(key, slug, next);
+      } catch (error) {
+        console.warn("Reminder handoff was not read", error);
+      }
+      const { signal } = runner.controller;
+      if (
+        this.runners.get(runner.key) !== runner ||
+        signal.aborted ||
+        !this.mayWrite(key, custody, true)
+      )
+        return undefined;
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(wait);
+          signal.removeEventListener("abort", done);
+          resolve();
+        };
+        const wait = setTimeout(done, delay * 1000);
+        signal.addEventListener("abort", done);
+      });
+    }
+  }
   /** Takes the timer as saved once another copy moved it on, retrying with
    * backoff while the record can't be read and this runner lasts. */
   private followSaved(runner: Runner, key: AgentKey, slug: string, delay = 5) {
@@ -5141,9 +5176,13 @@ export class AgentRunners {
           const saved = await timerHandoffWrite?.catch(() =>
             attempted
               ? undefined
-              : this.host
-                  .ownHandoffSaved?.(agent.key, slug, timerHandoff.next)
-                  .catch(() => undefined),
+              : this.handoffSaved(
+                  runner,
+                  agent.key,
+                  custody,
+                  slug,
+                  timerHandoff.next,
+                ),
           );
           const pending = { due: timerHandoff.due, skipped: false };
           // Once another copy has held the agent, this copy's record may be

@@ -676,7 +676,13 @@ it("charges repeated cursor refusals to the collection retry budget", async () =
   expect(complete).not.toHaveBeenCalled();
 });
 
-it("resumes committed full-capture pages and revalidates every saved ID", async () => {
+it.each([
+  { name: "resumes committed full-capture pages", dirtyWhileQueued: false },
+  {
+    name: "restarts a queued capture after a current read",
+    dirtyWhileQueued: true,
+  },
+])("$name and revalidates every saved ID", async ({ dirtyWhileQueued }) => {
   // Keep real signature checks and control the scheduling of page parsing.
   vi.spyOn(yielding, "yieldToHost").mockResolvedValue(undefined);
   const actual = await vi.importActual<typeof import("./artifact-reconcile")>(
@@ -684,6 +690,9 @@ it("resumes committed full-capture pages and revalidates every saved ID", async 
   );
   vi.mocked(reconcileArtifactDelta).mockImplementation(
     actual.reconcileArtifactDelta,
+  );
+  vi.mocked(reconcileArtifactCurrent).mockImplementation(
+    actual.reconcileArtifactCurrent,
   );
   const taskId = (i: number) =>
     `11111111-1111-4111-8111-${String(i).padStart(12, "0")}`;
@@ -726,7 +735,19 @@ it("resumes committed full-capture pages and revalidates every saved ID", async 
   const revalidated: (readonly string[])[] = [];
   let busy = 4;
   const startedAt = "2026-10-21T22:00:01Z";
+  const otherCapture = Promise.withResolvers<void>();
   const request = async (filter: ArtifactIncrementalRequest) => {
+    if (filter.query["#type"][0] === "test.other") {
+      await otherCapture.promise;
+      return Response.json({
+        version: 1,
+        startedAt,
+        overlapSeconds: 120,
+        changes: [],
+        nextCursor: null,
+        checkpoint: "other",
+      });
+    }
     if ("action" in filter) {
       revalidated.push(filter.artifactIds);
       return Response.json({
@@ -780,9 +801,13 @@ it("resumes committed full-capture pages and revalidates every saved ID", async 
     checkpoint: "old",
   });
   const initial = checkpoint;
+  let generation = 0;
   h.add(1, {
     checkpoint: async () => checkpoint,
-    beginRefresh: async (source: string) => ({ source, generation: "test" }),
+    beginRefresh: async (source: string) => ({
+      source,
+      generation: String(++generation),
+    }),
     get: async (id: string) => ({
       record: { current: { id: revisions.get(id) ?? "saved" } },
     }),
@@ -794,6 +819,8 @@ it("resumes committed full-capture pages and revalidates every saved ID", async 
       };
     },
     applyBatch: async (batch: ArtifactBatch) => {
+      if (batch.refresh?.generation !== String(generation))
+        throw new Error("Artifact refresh changed");
       for (const row of batch.records ?? [])
         revisions.set(row.id, row.revision.id);
       for (const update of batch.availability ?? []) {
@@ -812,16 +839,41 @@ it("resumes committed full-capture pages and revalidates every saved ID", async 
       checkpoint = write.next;
     },
   });
-  await vi.advanceTimersByTimeAsync(7_000);
-  expect(checkpoint).toBe(initial);
-  expect(revalidated).toEqual([]);
-  await vi.advanceTimersByTimeAsync(60_000);
-  expect(pages).toEqual([
-    "old",
-    "start",
-    "second",
-    ...Array<string>(5).fill("third"),
-  ]);
+  if (dirtyWhileQueued) {
+    await vi.advanceTimersByTimeAsync(3_000);
+    h.add(
+      1,
+      {
+        checkpoint: async () => null,
+        beginRefresh: async (source: string) => ({
+          source,
+          generation: "other",
+        }),
+        knownIds: async () => ({ ids: [] }),
+        completeRefresh: async () => {},
+      },
+      "other",
+      "test.other",
+    );
+    h.confirmed(eventDto(original.event));
+    await vi.advanceTimersByTimeAsync(4_000);
+    otherCapture.resolve();
+    expect(checkpoint).toBe(initial);
+    expect(revalidated.splice(0)).toEqual([[revised]]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(pages.slice(6)).toEqual(["start", "second", "third", "third"]);
+  } else {
+    await vi.advanceTimersByTimeAsync(7_000);
+    expect(checkpoint).toBe(initial);
+    expect(revalidated).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pages).toEqual([
+      "old",
+      "start",
+      "second",
+      ...Array<string>(5).fill("third"),
+    ]);
+  }
   expect(ids.filter((id) => !available.get(id))).toEqual([revoked, ...missing]);
   expect(revisions.get(revised)).toBe(replacement.id);
   expect(revalidated).toEqual([

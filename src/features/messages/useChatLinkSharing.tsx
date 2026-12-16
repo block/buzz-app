@@ -16,6 +16,7 @@ type Pending = {
   finish(send: boolean): void;
   attempts: Map<string, ChannelDetailsDraft>;
   destination: string;
+  named: boolean;
   busy: boolean;
   error?: string;
   checkRequired?: boolean;
@@ -143,7 +144,27 @@ export function useChatLinkSharing(
       };
       const attempts = new Map<string, ChannelDetailsDraft>();
       const confirmingChats: ChannelDetails[] = [];
+      const readers =
+        (destination?.channelType === "dm" ||
+          destination?.visibility === "private") &&
+        !destination.cached &&
+        !destination.metadataCached
+          ? (destination.members?.filter((key) => key !== session.viewer) ?? [])
+          : [];
+      let skipped = false;
       for (const id of new Set(shared)) {
+        const chat = list.find((channel) => channel.id === id);
+        if (
+          readers.length &&
+          chat?.visibility === "private" &&
+          !chat.cached &&
+          !chat.metadataCached &&
+          !chat.pending &&
+          readers.every((key) => chat.members?.includes(key))
+        ) {
+          skipped = true;
+          continue;
+        }
         const base = await shareSoloChatAccess(session, id, {
           signal,
           attempts,
@@ -175,6 +196,7 @@ export function useChatLinkSharing(
             destination?.channelType === "dm"
               ? "this DM"
               : `#${destination?.name ?? "channel"}`,
+          named: skipped || rest.length > 0,
           busy: false,
         });
       });
@@ -192,7 +214,7 @@ export function useChatLinkSharing(
               : `${privateCount ? "Private chats will change to View only; the other chats will stay View only." : pending.sources.length > 1 ? "These chats are already View only." : "This chat is already View only."} Your message and chat ${pending.sources.length > 1 ? "links" : "link"} will be sent to ${pending.destination}. `}
             <span className="mt-3 block">
               {soloShareDisclosure(pending.sources.length > 1)}
-              {pending.sources.length > 1
+              {pending.named
                 ? ` This applies to: ${pending.sources.map((base) => base.name).join(", ")}.`
                 : ""}
             </span>

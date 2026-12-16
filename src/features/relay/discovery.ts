@@ -1,4 +1,4 @@
-import { byteSize } from "./budget";
+import { cachedByteSize } from "./budget";
 import type { ConfirmedRoster } from "./channel-roster-persistence";
 import {
   channelJoinRole,
@@ -54,13 +54,19 @@ export function soloChannelMetadata(event: RelayEvent): boolean {
   );
 }
 
+// Per signed metadata event: every access check of a public channel asks.
+const opens = new WeakMap<RelayEvent, boolean>();
 /** Explicit signed public metadata: readable and joinable by any viewer. */
 export function openMetadata(event: RelayEvent): boolean {
-  return (
-    event.tags.some(([name]) => name === "public") &&
-    !event.tags.some(([name]) => name === "private" || name === "hidden") &&
-    !event.tags.some(([name, value]) => name === "t" && value === "dm")
-  );
+  let open = opens.get(event);
+  if (open === undefined) {
+    open =
+      event.tags.some(([name]) => name === "public") &&
+      !event.tags.some(([name]) => name === "private" || name === "hidden") &&
+      !event.tags.some(([name, value]) => name === "t" && value === "dm");
+    opens.set(event, open);
+  }
+  return open;
 }
 
 /** A Set that reports each change it takes. */
@@ -105,9 +111,8 @@ class CountedMap<K, V> extends Map<K, V> {
 
 /** NIP-29 discovery: relay-authored replaceable metadata (39000) and rosters (39002). */
 export class DiscoveryState {
-  /** Counts changes to the state `get` reads, so `readable` can reuse its
-   * last result: catch-up repeats lookups that change nothing. Every field
-   * `get` reads must be counted. */
+  /** Counts changes to every field `get` and `canAccess` read. An unchanged
+   * revision lets callers reuse their results. */
   private changes = 0;
   get revision() {
     return this.changes;
@@ -168,8 +173,8 @@ export class DiscoveryState {
     const previous = map.get(id);
     const bytes =
       this.retainedBytes +
-      byteSize(event) -
-      (previous ? byteSize(previous) : 0);
+      cachedByteSize(event) -
+      (previous ? cachedByteSize(previous) : 0);
     if (bytes > this.maxBytes) {
       this.overflowRevision++;
       return false;
@@ -647,7 +652,7 @@ export class DiscoveryState {
       // Clearing must allow a fresh identical signed roster to regrant access.
       for (const map of [this.rosters, this.metadata, this.creations]) {
         const event = map.get(id);
-        if (event) this.retainedBytes -= byteSize(event);
+        if (event) this.retainedBytes -= cachedByteSize(event);
         map.delete(id);
       }
     }

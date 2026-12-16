@@ -1570,6 +1570,54 @@ async fn a_registered_child_is_admitted_under_its_own_session() {
 }
 
 #[tokio::test]
+async fn a_child_names_its_parents_buzz_session_and_the_parent_names_none() {
+    let mut gateway = fake_gateway().await;
+    let mut config = config(gateway.origin).unwrap();
+    config
+        .headers
+        .insert("parent_session".into(), "x-gw-parent-session".into());
+    let forward = HostForward::new(Some(config));
+    forward
+        .push(forward.page(), PLUGIN, "route-a", 1, true)
+        .unwrap();
+    let generation = goose(&forward);
+    register(&forward, generation.id, "call-1", CHILD);
+    // A forged parent from the harness never reaches the gateway.
+    let child = invoke(&generation.url, CHILD)
+        .header("x-gw-parent-session", "forged")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(child.status(), StatusCode::OK);
+    let seen = recv(&mut gateway.seen).await;
+    let parent = &inference()["x-gw-launcher-session"];
+    assert_eq!(&seen.headers["x-gw-parent-session"], parent);
+    assert_eq!(&seen.headers["x-gw-launcher-session"], parent);
+    invoke(&generation.url, PARENT)
+        .header("x-gw-parent-session", "forged")
+        .send()
+        .await
+        .unwrap();
+    let seen = recv(&mut gateway.seen).await;
+    assert!(!seen.headers.contains_key("x-gw-parent-session"));
+}
+
+#[tokio::test]
+async fn a_child_names_no_parent_when_the_descriptor_has_no_header_for_it() {
+    let mut gateway = fake_gateway().await;
+    let forward = ready(gateway.origin);
+    let generation = goose(&forward);
+    register(&forward, generation.id, "call-1", CHILD);
+    invoke(&generation.url, CHILD).send().await.unwrap();
+    let seen = recv(&mut gateway.seen).await;
+    assert_eq!(seen.headers["agent-session-id"], CHILD);
+    assert!(!seen
+        .headers
+        .keys()
+        .any(|name| name.as_str().contains("parent")));
+}
+
+#[tokio::test]
 async fn a_request_first_child_waits_dispatching_nothing_until_registered() {
     let mut gateway = fake_gateway().await;
     let forward = patient(gateway.origin);

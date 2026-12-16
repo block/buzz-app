@@ -4162,7 +4162,6 @@ it("puts photos first, then files, and link cards last", () => {
     pluginId: "frames",
     revision: "1",
     matches: (url: string) => url.startsWith("https://frames.example/"),
-    rail: true,
     component: () => <span>Frame card</span>,
   };
   const html = renderToStaticMarkup(
@@ -4217,7 +4216,6 @@ it("draws a plugin's large file card in the large rail, ahead of large link card
     pluginId: id,
     revision: "1",
     matches,
-    rail: true,
     sizes,
     component: ({ size }: { size?: string }) => (
       <span>
@@ -4366,7 +4364,6 @@ it("reveals message actions over a captionless message's only card when it draws
     pluginId: "reader",
     revision: "1",
     matches: () => true,
-    rail: true,
     sizes: () => ({ large: { aspect: 1 } }),
     component: ({ size }: { size?: string }) => <span>reader {size}</span>,
   };

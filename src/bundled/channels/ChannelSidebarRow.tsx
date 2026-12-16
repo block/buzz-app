@@ -36,6 +36,7 @@ import {
   useReducer,
   useRef,
   type CSSProperties,
+  type FocusEvent,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -102,6 +103,7 @@ export function ChannelSidebarRow({
     | Readonly<{
         sidebarRowId: string;
         sidebarChannelId?: string | undefined;
+        sidebarTarget?: string | undefined;
       }>
     | undefined;
   /** Just moved here: its card keeps it in view past the edge. */
@@ -121,7 +123,9 @@ export function ChannelSidebarRow({
   onPrepare: (id: string) => void;
   onHideDm?: (id: string) => void;
 }) {
+  const rowRef = useRef<HTMLDivElement>(null);
   const selectRef = useRef<HTMLButtonElement>(null);
+  const hadFocusWithin = useRef(false);
   const present = useIsPresent();
   const rowSelected = isSelected ?? selected === channel.id;
   const hasSubtitle = subtitle != null && subtitle !== false && subtitle !== "";
@@ -145,12 +149,59 @@ export function ChannelSidebarRow({
     [],
   );
   useLayoutEffect(() => {
+    const rowEl = rowRef.current;
     const button = selectRef.current;
-    if (!button || !present) return;
+    if (!button || !rowEl || !present) return;
     const document = button.ownerDocument;
     const section = button.closest("[data-sidebar-section]");
+    const container =
+      button.closest<HTMLElement>("nav") ?? section?.parentElement ?? null;
     return () => {
-      if (document.activeElement !== button) return;
+      const active = document.activeElement;
+      const focusedInside =
+        (active instanceof HTMLElement && rowEl.contains(active)) ||
+        (hadFocusWithin.current &&
+          (active === document.body || active === null));
+      if (!focusedInside) return;
+      const departing =
+        active instanceof HTMLElement && rowEl.contains(active)
+          ? active
+          : button;
+      const allSections = [
+        ...(container?.querySelectorAll<HTMLElement>(
+          "[data-sidebar-section]",
+        ) ?? []),
+      ];
+      const sectionIndex = section
+        ? allSections.indexOf(section as HTMLElement)
+        : -1;
+      const nextSections =
+        sectionIndex >= 0
+          ? allSections.slice(sectionIndex + 1)
+          : allSections.filter((candidate) => candidate !== section);
+      const prevSections =
+        sectionIndex >= 0 ? allSections.slice(0, sectionIndex).reverse() : [];
+      const sectionHeading = (node: Element | null | undefined) =>
+        node?.isConnected
+          ? (node.querySelector<HTMLElement>("details > summary") ??
+            node.querySelector<HTMLElement>("[data-sidebar-static-heading]"))
+          : null;
+      const sectionFallback = (node: Element, fromEnd: boolean) => {
+        if (!node.isConnected) return [];
+        const live = [
+          ...node.querySelectorAll<HTMLElement>(
+            "button[data-sidebar-row-id], button[data-channel-id], button[data-solo-destination-id]",
+          ),
+        ].filter((row) => !row.closest("[inert], [hidden]"));
+        return [fromEnd ? live.at(-1) : live[0], sectionHeading(node)];
+      };
+      const sidebarFallbacks = (liveRoot: HTMLElement) => [
+        ...nextSections.flatMap((other) => sectionFallback(other, false)),
+        ...prevSections.flatMap((other) => sectionFallback(other, true)),
+        liveRoot.querySelector<HTMLElement>(
+          "button[data-sidebar-row-id], button[data-channel-id], button[data-solo-destination-id], details > summary, [data-sidebar-static-heading]",
+        ),
+      ];
       if (rowIdentity) {
         const rows = [
           ...(section?.querySelectorAll<HTMLElement>(
@@ -162,18 +213,28 @@ export function ChannelSidebarRow({
           ...rows.slice(index + 1),
           ...rows.slice(0, index).reverse(),
         ].map((row) => row.dataset.sidebarRowId ?? "");
-        recoverSidebarFocus(captureSidebarDeparture(button), (sidebar) => {
+        recoverSidebarFocus(captureSidebarDeparture(departing), (sidebar) => {
+          const liveRoot = sidebar?.isConnected
+            ? sidebar
+            : container?.isConnected
+              ? container
+              : null;
+          const currentActive = document.activeElement;
           if (
-            (document.activeElement !== document.body &&
-              document.activeElement !== button) ||
-            (button.isConnected && !button.closest("[inert]")) ||
-            !sidebar?.isConnected
+            (currentActive !== document.body &&
+              currentActive !== null &&
+              currentActive !== departing &&
+              !rowEl.contains(currentActive)) ||
+            (rowEl.isConnected && !rowEl.closest("[inert]")) ||
+            !liveRoot
           )
             return;
           const sectionRows = [
-            ...(section?.querySelectorAll<HTMLElement>(
-              "button[data-sidebar-row-id]",
-            ) ?? []),
+            ...(section?.isConnected
+              ? section.querySelectorAll<HTMLElement>(
+                  "button[data-sidebar-row-id]",
+                )
+              : []),
           ].filter((row) => !row.closest("[inert]"));
           return [
             sectionRows.find(
@@ -182,7 +243,8 @@ export function ChannelSidebarRow({
             ...neighborIds.map((id) =>
               sectionRows.find((row) => row.dataset.sidebarRowId === id),
             ),
-            section?.querySelector<HTMLElement>("details > summary"),
+            sectionHeading(section),
+            ...sidebarFallbacks(liveRoot),
           ];
         });
         return;
@@ -198,16 +260,26 @@ export function ChannelSidebarRow({
       ].map((row) => row.dataset.channelId ?? "");
       // A plugin wrapper can remount this row and its neighbors. Resolve them
       // after the commit, excluding retained exits and focus moved elsewhere.
-      recoverSidebarFocus(captureSidebarDeparture(button), (sidebar) => {
+      recoverSidebarFocus(captureSidebarDeparture(departing), (sidebar) => {
+        const liveRoot = sidebar?.isConnected
+          ? sidebar
+          : container?.isConnected
+            ? container
+            : null;
+        const currentActive = document.activeElement;
         if (
-          (document.activeElement !== document.body &&
-            document.activeElement !== button) ||
-          (button.isConnected && !button.closest("[inert]")) ||
-          !sidebar?.isConnected
+          (currentActive !== document.body &&
+            currentActive !== null &&
+            currentActive !== departing &&
+            !rowEl.contains(currentActive)) ||
+          (rowEl.isConnected && !rowEl.closest("[inert]")) ||
+          !liveRoot
         )
           return;
-        const liveRows = activeChannelRows(sidebar);
-        const sectionRows = activeChannelRows(section);
+        const liveRows = activeChannelRows(liveRoot);
+        const sectionRows = section?.isConnected
+          ? activeChannelRows(section)
+          : [];
         return [
           liveRows.find(
             (row) =>
@@ -218,7 +290,8 @@ export function ChannelSidebarRow({
           ...neighborIds.map((id) =>
             sectionRows.find((row) => row.dataset.channelId === id),
           ),
-          section?.querySelector<HTMLElement>("details > summary"),
+          sectionHeading(section),
+          ...sidebarFallbacks(liveRoot),
         ];
       });
     };
@@ -288,6 +361,7 @@ export function ChannelSidebarRow({
       }
       data-sidebar-row-id={rowIdentity?.sidebarRowId}
       data-sidebar-channel-id={rowIdentity?.sidebarChannelId}
+      data-sidebar-target={rowIdentity?.sidebarTarget}
       data-working={working || undefined}
       aria-current={rowSelected ? "page" : undefined}
       data-card-held={held || undefined}
@@ -346,14 +420,25 @@ export function ChannelSidebarRow({
       }
     />
   );
+  const trackRowFocus = {
+    onFocusCapture: () => {
+      hadFocusWithin.current = true;
+    },
+    onBlurCapture: (event: FocusEvent<HTMLDivElement>) => {
+      if (!rowRef.current?.contains(event.relatedTarget as Node | null))
+        hadFocusWithin.current = false;
+    },
+  };
   if (tile) {
     const name = tooltip ?? (typeof title === "string" ? title : channel.name);
     return (
       <div
+        ref={rowRef}
         className={styles.tileRow}
         data-channel-sidebar-row=""
         data-ordinary={ordinary || undefined}
         data-selected={rowSelected || undefined}
+        {...trackRowFocus}
       >
         {/* The activity popover owns the button, so the name hint sits around it. */}
         <Tooltip
@@ -390,6 +475,7 @@ export function ChannelSidebarRow({
       : undefined;
   return (
     <div
+      ref={rowRef}
       className={styles.row}
       style={rowStyle}
       data-channel-sidebar-row=""
@@ -400,6 +486,7 @@ export function ChannelSidebarRow({
       data-row-action={rowActionKind}
       data-action-menu-open={actionMenuOpen || undefined}
       onPointerEnter={rowButtonsLent ? refresh : undefined}
+      {...trackRowFocus}
     >
       <div className={styles.select}>
         {wrapSelect ? wrapSelect(selectButton) : selectButton}

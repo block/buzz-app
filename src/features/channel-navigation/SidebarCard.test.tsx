@@ -13,10 +13,21 @@ import "@testing-library/jest-dom/vitest";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { MenuItem } from "../../shared/design-system/ui/Menu";
+import { ChannelActivityPopoverHost } from "../../bundled/channels/ChannelActivityPopover";
 import type { Navigation } from "../navigation/controller";
 import type { OpenTarget } from "../navigation/targets";
 import type { ChannelSummary } from "../relay/contracts";
-import type { RelaySession } from "../relay/session";
+import type { RelayEvent } from "../relay/events";
+import type { InboxItem } from "../relay/inbox";
+import type { ReadStateSigning } from "../relay/read-state-host";
+import { newReadJournal, readJournal } from "../relay/read-state-storage";
+import { createRelaySession, type RelaySession } from "../relay/session";
+import { flush, keypair, message, metadata, roster } from "../relay/testing";
+import {
+  decodeReadState,
+  signReadState,
+  // @ts-expect-error Test the production Node codec with disposable identities.
+} from "../../../browser-host/read-state.mjs";
 import type {
   RegisteredSidebarCard,
   SidebarCardBodyProps,
@@ -1756,13 +1767,16 @@ it("renders host-drawn conversation rows with subtitle, trailing slot, deep-link
   );
   expect(nativeAction).toHaveBeenCalledOnce();
 
-  // Thread-only row menu does not include "Open channel".
+  // Thread-only row menu uses thread-scoped actions instead of channel-wide menu items.
   await user.click(
     screen.getByRole("button", { name: "Actions for Release checklist" }),
   );
   expect(
-    await screen.findByRole("menuitem", { name: "Native action beta" }),
+    await screen.findByRole("menuitem", { name: "Copy link" }),
   ).toBeVisible();
+  expect(
+    screen.queryByRole("menuitem", { name: "Native action beta" }),
+  ).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Open channel" })).toBeNull();
 });
 
@@ -2030,4 +2044,739 @@ it("surfaces read-action pending and failure states inside the card row menu", a
   await user.keyboard("{Escape}");
   await user.click(screen.getByRole("button", { name: "Actions for alpha" }));
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("keeps a bare message link on the channel row when exact placement stays in the timeline, and selects the thread row when it opens a thread", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const rootId = "b".repeat(64);
+  const baseHost = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "beta", name: "beta", channelType: "stream" },
+  ]);
+  let windowSnap: {
+    status: "idle" | "loading" | "ready";
+    freshness: "live" | "cached";
+    rows: readonly { id: string; replyCount: number; threadRootId?: string }[];
+  } = {
+    status: "ready",
+    freshness: "live",
+    rows: [{ id: rootId, replyCount: 0 }],
+  };
+  const windowListeners = new Set<() => void>();
+  const session = {
+    ...baseHost.session,
+    channels: {
+      ...baseHost.session.channels,
+      window: () => windowSnap,
+      subscribeWindow: (_channelId: string, listener: () => void) => {
+        windowListeners.add(listener);
+        return () => windowListeners.delete(listener);
+      },
+    },
+  } as unknown as RelaySession;
+  const host: SidebarCardConversationHost = { ...baseHost, session };
+  const entry: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Queue",
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+    component: ({ Row }: SidebarCardBodyProps) => (
+      <>
+        <Row
+          label="alpha"
+          conversation={{ channelId: "alpha", open: { messageId: rootId } }}
+        />
+        <Row
+          label="Thread R"
+          conversation={{ channelId: "alpha", threadRootId: rootId }}
+        />
+        <Row label="beta" conversation={{ channelId: "beta" }} />
+      </>
+    ),
+  };
+  const bareTarget: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    scope: { viewer, communityOrigin },
+    messageId: rootId,
+  };
+
+  render(
+    <nav aria-label="Subscribed channels">
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={entry}
+          registry={{ snapshot: () => [entry] }}
+          scope={scope}
+          navigator={navigatorAt(bareTarget)}
+          target={bareTarget}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+          conversationHost={host}
+        />
+      </ChannelSidebarDnd>
+    </nav>,
+  );
+
+  // Loaded zero-reply top-level post stays in the timeline: channel row is current,
+  // thread row is not, and Next steps from the channel row to the thread row.
+  const channelButton = screen.getByRole("button", { name: "alpha" });
+  const threadButton = screen.getByRole("button", { name: "Thread R" });
+  expect(channelButton).toHaveAttribute("aria-current", "page");
+  expect(threadButton).not.toHaveAttribute("aria-current");
+  expect(adjacentConversation("next", false)).toBe(threadButton);
+
+  // Once the post has replies, exact opening opens the thread and the thread row is selected.
+  await act(async () => {
+    windowSnap = {
+      status: "ready",
+      freshness: "live",
+      rows: [{ id: rootId, replyCount: 2 }],
+    };
+    for (const listener of windowListeners) listener();
+  });
+  expect(threadButton).toHaveAttribute("aria-current", "page");
+  expect(adjacentConversation("next", false)).toBe(
+    screen.getByRole("button", { name: "beta" }),
+  );
+});
+
+it("keeps thread-only row Mark as read and Copy link scoped to their thread when another thread in the same channel is unread", async () => {
+  const viewer = keypair();
+  const relay = keypair();
+  const alice = keypair();
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer.pubkey);
+  let journal = newReadJournal();
+  let incoming: (events: readonly RelayEvent[]) => void = () => {};
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      query: async () => [],
+      media: () => undefined,
+      readState: {
+        decode: async (events) => decodeReadState(events, viewer.secret),
+        sign: async (intent: ReadStateSigning) =>
+          signReadState(intent, viewer.secret),
+        publish: async () => {},
+      },
+      subscribe(callbacks) {
+        incoming = callbacks.receive;
+        return { update() {}, retry() {}, dispose() {} };
+      },
+    },
+    {
+      readStateFloor: () => 0,
+      readStateStorage: {
+        capture: async () => structuredClone(journal),
+        async update(change) {
+          journal = readJournal(change(journal), viewer.pubkey);
+          return journal;
+        },
+        close() {},
+      },
+      readPublisherLock: async (_signal, work) => work(),
+    },
+  );
+  try {
+    const channelId = "alpha";
+    const rootA = message(viewer, channelId, "Thread A root", 10);
+    const replyA = message(alice, channelId, "Reply in thread A", 20, [
+      ["e", rootA.id, "", "reply"],
+    ]);
+    const rootB = message(viewer, channelId, "Thread B root", 15);
+    const replyB = message(alice, channelId, "Reply in thread B", 25, [
+      ["e", rootB.id, "", "reply"],
+    ]);
+    incoming([
+      roster(relay, channelId, [viewer.pubkey, alice.pubkey], 5),
+      metadata(relay, channelId, channelId, 5),
+      rootA,
+      replyA,
+      rootB,
+      replyB,
+    ]);
+    await flush();
+
+    const markChannelReadSpy = vi.fn(owner.session.unread.markChannelRead);
+    const session = {
+      ...owner.session,
+      unread: {
+        ...owner.session.unread,
+        markChannelRead: markChannelReadSpy,
+      },
+    } as unknown as RelaySession;
+    const host: SidebarCardConversationHost = {
+      session,
+      channels: [{ id: channelId, name: "alpha", channelType: "stream" }],
+      dmProfiles: new Map(),
+      dmAgents: new Map(),
+      workingChannels: new Set(),
+      menuItems: () => [
+        <MenuItem key="channel-wide">Channel-wide action</MenuItem>,
+      ],
+    };
+    const entry: RegisteredSidebarCard = {
+      id: "threads",
+      title: "Threads",
+      key: "fixture/threads",
+      pluginId: "fixture",
+      revision: "one",
+      component: ({ Row }: SidebarCardBodyProps) => (
+        <>
+          <Row
+            label="Thread A"
+            conversation={{ channelId, threadRootId: rootA.id }}
+          />
+          <Row
+            label="Thread B"
+            conversation={{ channelId, threadRootId: rootB.id }}
+          />
+        </>
+      ),
+    };
+    const current: OpenTarget = { version: 1, kind: "home" };
+    render(
+      <nav aria-label="Subscribed channels">
+        <ChannelSidebarDnd
+          writable={false}
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          <SidebarCard
+            entry={entry}
+            registry={{ snapshot: () => [entry] }}
+            scope={scope}
+            navigator={navigatorAt(current)}
+            target={current}
+            open
+            onToggle={() => {}}
+            groupIndex={0}
+            reorderable={false}
+            move={{}}
+            conversationHost={host}
+          />
+        </ChannelSidebarDnd>
+      </nav>,
+    );
+
+    const threadAButton = screen.getByRole("button", { name: /^Thread A/ });
+    const threadBButton = screen.getByRole("button", { name: /^Thread B/ });
+    expect(
+      threadAButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+    expect(
+      threadBButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+
+    // Copy link on Thread A copies the thread URL rather than the channel URL.
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Thread A" }),
+    );
+    expect(
+      screen.queryByRole("menuitem", { name: "Channel-wide action" }),
+    ).toBeNull();
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Copy link" }),
+    );
+    expect(writeText).toHaveBeenCalledWith(
+      `${communityOrigin}/open/message?channel=${channelId}&id=${rootA.id}&thread=${rootA.id}`,
+    );
+
+    // Mark as read on Thread A clears only Thread A and leaves Thread B unread.
+    await user.click(
+      screen.getByRole("button", { name: "Actions for Thread A" }),
+    );
+    await user.click(
+      await screen.findByRole("menuitem", { name: "Mark as read" }),
+    );
+    await waitFor(() => {
+      expect(
+        threadAButton.querySelector("[data-channel-needs-you]"),
+      ).toBeNull();
+    });
+    expect(markChannelReadSpy).not.toHaveBeenCalled();
+    expect(
+      owner.session.unread.snapshot({
+        kind: "thread",
+        channelId,
+        rootId: rootA.id,
+      }).observedCount,
+    ).toBe(0);
+    expect(
+      owner.session.unread.snapshot({
+        kind: "thread",
+        channelId,
+        rootId: rootB.id,
+      }).observedCount,
+    ).toBe(1);
+    expect(
+      threadBButton.querySelector("[data-channel-needs-you]"),
+    ).not.toBeNull();
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("scopes unread markers, hover activity, and Next unread to each thread while keeping whole-channel deep-link rows channel-wide", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const rootA = "1".repeat(64);
+  const rootB = "2".repeat(64);
+  const replyB = "3".repeat(64);
+  const mentionTop = "4".repeat(64);
+  const baseHost = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+  ]);
+  const inboxItemB = {
+    id: `alpha:${rootB}`,
+    channelId: "alpha",
+    target: { kind: "thread" as const, channelId: "alpha", rootId: rootB },
+    messageId: replyB,
+    latestMessageId: replyB,
+    messageIds: [replyB],
+    rootId: rootB,
+    authorId: "peer",
+    preview: "Reply in thread B",
+    previewMentions: { content: "Reply in thread B", mentions: [] },
+    createdAt: 20,
+    mentioned: false,
+    messages: [{ id: replyB, createdAt: 20, mentioned: false }],
+    thread: true,
+    unreadCount: 1,
+    manual: false,
+    readThrough: [],
+  } as InboxItem;
+  const snapshotForRootA = {
+    target: { kind: "thread" as const, channelId: "alpha", rootId: rootA },
+    observedCount: 0,
+    attentionCount: 0,
+    coverage: "observed" as const,
+    freshness: "observed" as const,
+    manual: "none" as const,
+  };
+  const snapshotForRootB = {
+    target: { kind: "thread" as const, channelId: "alpha", rootId: rootB },
+    observedCount: 1,
+    attentionCount: 1,
+    coverage: "observed" as const,
+    freshness: "observed" as const,
+    manual: "none" as const,
+  };
+  const snapshotForChannel = {
+    target: { kind: "channel" as const, channelId: "alpha" },
+    observedCount: 1,
+    attentionCount: 1,
+    coverage: "observed" as const,
+    freshness: "observed" as const,
+    manual: "none" as const,
+  };
+  const inboxSnapshot = {
+    status: "ready" as const,
+    freshness: "observed" as const,
+    items: [inboxItemB],
+  };
+  const activitySnapshot = {
+    channelId: "alpha",
+    items: [
+      {
+        channelId: "alpha",
+        rootId: rootB,
+        latestMessageId: replyB,
+        authorId: "peer",
+        createdAt: 20,
+        preview: "Reply in thread B",
+        unreadCount: 1,
+      },
+    ],
+    mentions: [
+      {
+        channelId: "alpha",
+        messageId: mentionTop,
+        authorId: "peer",
+        createdAt: 30,
+        preview: "Channel mention",
+      },
+    ],
+    coverage: "observed" as const,
+    freshness: "observed" as const,
+  };
+  const settledInboxFeed = { status: "ready" as const, incomplete: [] };
+  const session = {
+    ...baseHost.session,
+    inboxFeed: {
+      snapshot: () => settledInboxFeed,
+      subscribe: () => () => {},
+    },
+    profiles: {
+      ...baseHost.session.profiles,
+      ensure: async () => new Map(),
+    },
+    unread: {
+      ...baseHost.session.unread,
+      snapshot: (target: {
+        kind: string;
+        channelId: string;
+        rootId?: string;
+      }) =>
+        target.kind === "thread"
+          ? target.rootId === rootB
+            ? snapshotForRootB
+            : snapshotForRootA
+          : snapshotForChannel,
+      inbox: () => inboxSnapshot,
+      activity: () => activitySnapshot,
+    },
+  } as unknown as RelaySession;
+  const host: SidebarCardConversationHost = { ...baseHost, session };
+  const entry: RegisteredSidebarCard = {
+    id: "threads",
+    title: "Threads",
+    key: "fixture/threads",
+    pluginId: "fixture",
+    revision: "one",
+    component: ({ Row }: SidebarCardBodyProps) => (
+      <>
+        <Row
+          label="Thread A"
+          conversation={{ channelId: "alpha", threadRootId: rootA }}
+        />
+        <Row
+          label="Thread B"
+          conversation={{ channelId: "alpha", threadRootId: rootB }}
+        />
+        <Row
+          label="alpha"
+          conversation={{ channelId: "alpha", open: { threadRootId: rootA } }}
+        />
+      </>
+    ),
+  };
+  const current: OpenTarget = { version: 1, kind: "home" };
+  render(
+    <ChannelActivityPopoverHost>
+      <nav aria-label="Subscribed channels">
+        <ChannelSidebarDnd
+          writable={false}
+          onMove={() => {}}
+          onReorder={() => {}}
+          overlay={() => null}
+        >
+          <SidebarCard
+            entry={entry}
+            registry={{ snapshot: () => [entry] }}
+            scope={scope}
+            navigator={navigatorAt(current)}
+            target={current}
+            open
+            onToggle={() => {}}
+            groupIndex={0}
+            reorderable={false}
+            move={{}}
+            conversationHost={host}
+          />
+        </ChannelSidebarDnd>
+      </nav>
+    </ChannelActivityPopoverHost>,
+  );
+
+  const threadAButton = screen.getByRole("button", { name: "Thread A" });
+  const threadBButton = screen.getByRole("button", { name: /^Thread B/ });
+  const channelDeepButton = screen.getByRole("button", { name: /^alpha/ });
+
+  // Thread A is read and gets no needs-you marker; Thread B and the whole-channel deep-link row do.
+  expect(threadAButton.querySelector("[data-channel-needs-you]")).toBeNull();
+  expect(
+    threadBButton.querySelector("[data-channel-needs-you]"),
+  ).not.toBeNull();
+  expect(
+    channelDeepButton.querySelector("[data-channel-needs-you]"),
+  ).not.toBeNull();
+
+  // Next unread skips read Thread A and lands on unread Thread B.
+  expect(adjacentConversation("next", true)).toBe(threadBButton);
+
+  // Hovering Thread A shows no activity dialog; hovering Thread B shows only Thread B's activity.
+  const user = userEvent.setup();
+  await user.hover(threadAButton);
+  expect(
+    screen.queryByRole("dialog", { name: "Activity in alpha" }),
+  ).toBeNull();
+  await user.hover(threadBButton);
+  const dialog = await screen.findByRole("dialog", {
+    name: "Activity in alpha",
+  });
+  expect(within(dialog).getByText("Reply in thread B")).toBeVisible();
+  expect(within(dialog).queryByText("Channel mention")).toBeNull();
+});
+
+it("restores focus when dismissing a card row by keyboard to a neighbor, a static heading, or another section when the card hides itself", async () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const host = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "beta", name: "beta", channelType: "stream" },
+  ]);
+  const current: OpenTarget = { version: 1, kind: "home" };
+  const flushFocus = async () => {
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+  };
+
+  // 1) Dismissing the first row via its sibling action button moves focus to the next row.
+  // 2) Dismissing the last row in a non-collapsible card moves focus to its static heading.
+  let rows = ["alpha", "beta"];
+  const listeners = new Set<() => void>();
+  const dismiss = (id: string) => {
+    rows = rows.filter((item) => item !== id);
+    for (const listener of listeners) listener();
+  };
+  const staticEntry: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Queue",
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+    collapsible: false,
+    component: ({ Row }: SidebarCardBodyProps) => {
+      const items = useSyncExternalStore(
+        (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        () => rows,
+      );
+      return (
+        <>
+          {items.map((id) => (
+            <Row
+              key={id}
+              label={id}
+              conversation={{
+                channelId: id,
+                actions: [
+                  {
+                    id: "dismiss",
+                    label: `Dismiss ${id}`,
+                    icon: <span>×</span>,
+                    onSelect: () => dismiss(id),
+                  },
+                ],
+              }}
+            />
+          ))}
+        </>
+      );
+    },
+  };
+
+  const user = userEvent.setup();
+  const { unmount } = render(
+    <nav aria-label="Subscribed channels">
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={staticEntry}
+          registry={{ snapshot: () => [staticEntry] }}
+          scope={scope}
+          navigator={navigatorAt(current)}
+          target={current}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+          conversationHost={host}
+        />
+      </ChannelSidebarDnd>
+    </nav>,
+  );
+
+  const dismissAlpha = screen.getByRole("button", { name: "Dismiss alpha" });
+  dismissAlpha.focus();
+  await user.keyboard("{Enter}");
+  await flushFocus();
+  expect(screen.getByRole("button", { name: "beta" })).toHaveFocus();
+
+  const dismissBeta = screen.getByRole("button", { name: "Dismiss beta" });
+  dismissBeta.focus();
+  await user.keyboard("{Enter}");
+  await flushFocus();
+  const staticHeading = document.querySelector<HTMLElement>(
+    "[data-sidebar-static-heading]",
+  );
+  expect(staticHeading).not.toBeNull();
+  expect(staticHeading).toHaveFocus();
+  unmount();
+
+  // 3) Dismissing the last row when the card hides itself moves focus to a surviving sidebar section.
+  let hidden = false;
+  const stateListeners = new Set<() => void>();
+  const hidingEntry: RegisteredSidebarCard = {
+    id: "ephemeral",
+    title: "Ephemeral",
+    key: "fixture/ephemeral",
+    pluginId: "fixture",
+    revision: "one",
+    collapsible: false,
+    state: {
+      snapshot: () => ({ hidden }),
+      subscribe: (listener) => {
+        stateListeners.add(listener);
+        return () => stateListeners.delete(listener);
+      },
+    },
+    component: ({ Row }: SidebarCardBodyProps) => (
+      <Row
+        label="alpha"
+        conversation={{
+          channelId: "alpha",
+          actions: [
+            {
+              id: "dismiss",
+              label: "Dismiss alpha",
+              icon: <span>×</span>,
+              onSelect: () => {
+                hidden = true;
+                for (const listener of stateListeners) listener();
+              },
+            },
+          ],
+        }}
+      />
+    ),
+  };
+
+  render(
+    <nav aria-label="Subscribed channels">
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={hidingEntry}
+          registry={{ snapshot: () => [hidingEntry] }}
+          scope={scope}
+          navigator={navigatorAt(current)}
+          target={current}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+          conversationHost={host}
+        />
+      </ChannelSidebarDnd>
+      <div data-sidebar-section="channels">
+        <details open>
+          <summary>Channels</summary>
+          <button type="button" data-channel-id="beta">
+            beta
+          </button>
+        </details>
+      </div>
+    </nav>,
+  );
+
+  const dismissOnly = screen.getByRole("button", { name: "Dismiss alpha" });
+  dismissOnly.focus();
+  await user.keyboard("{Enter}");
+  await flushFocus();
+  expect(screen.queryByText("Ephemeral")).toBeNull();
+  expect(screen.getByRole("button", { name: "beta" })).toHaveFocus();
+});
+
+it("skips a whole-channel deep-link row whose activation target matches the current thread row when stepping Next", () => {
+  const viewer = "a".repeat(64);
+  const communityOrigin = "https://relay.example";
+  const scope = relayPartition(communityOrigin, viewer);
+  const rootId = "e".repeat(64);
+  const host = conversationHostFixture([
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    { id: "beta", name: "beta", channelType: "stream" },
+  ]);
+  const entry: RegisteredSidebarCard = {
+    id: "queue",
+    title: "Queue",
+    key: "fixture/queue",
+    pluginId: "fixture",
+    revision: "one",
+    component: ({ Row }: SidebarCardBodyProps) => (
+      <>
+        <Row
+          label="Thread R"
+          conversation={{ channelId: "alpha", threadRootId: rootId }}
+        />
+        <Row
+          label="alpha"
+          conversation={{ channelId: "alpha", open: { threadRootId: rootId } }}
+        />
+        <Row label="beta" conversation={{ channelId: "beta" }} />
+      </>
+    ),
+  };
+  const threadOpen: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    scope: { viewer, communityOrigin },
+    messageId: rootId,
+    threadRootId: rootId,
+    messageLink: "thread",
+  };
+  render(
+    <nav aria-label="Subscribed channels">
+      <ChannelSidebarDnd
+        writable={false}
+        onMove={() => {}}
+        onReorder={() => {}}
+        overlay={() => null}
+      >
+        <SidebarCard
+          entry={entry}
+          registry={{ snapshot: () => [entry] }}
+          scope={scope}
+          navigator={navigatorAt(threadOpen)}
+          target={threadOpen}
+          open
+          onToggle={() => {}}
+          groupIndex={0}
+          reorderable={false}
+          move={{}}
+          conversationHost={host}
+        />
+      </ChannelSidebarDnd>
+    </nav>,
+  );
+
+  expect(adjacentConversation("next", false)).toBe(
+    screen.getByRole("button", { name: "beta" }),
+  );
 });

@@ -18,11 +18,12 @@ export function useConfirmedMute(session: RelaySession, channelId: string) {
 export function useNeedsYou(
   session: RelaySession,
   channelId: string,
+  threadRootId?: string,
 ): NeedsYou {
   const muted = useConfirmedMute(session, channelId);
   const get = useCallback(
-    () => needsYou(session.unread.inbox(), channelId),
-    [session, channelId],
+    () => needsYou(session.unread.inbox(), channelId, threadRootId),
+    [session, channelId, threadRootId],
   );
   const needs = useSyncExternalStore(session.unread.subscribeInbox, get, get);
   return muted ? nothingNeedsYou : needs;

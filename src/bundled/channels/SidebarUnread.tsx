@@ -61,6 +61,15 @@ function unreadScrollport(list: HTMLElement) {
   return list.querySelector<HTMLElement>("[data-sidebar-page-rows]") ?? list;
 }
 
+/** A scrollable contribution card body that clips rows independently of the outer sidebar list. */
+function cardScrollContainer(
+  anchor: HTMLElement,
+  list: HTMLElement,
+): HTMLElement | null {
+  const body = anchor.closest<HTMLElement>("[data-contribution-body]");
+  return body && body !== list && list.contains(body) ? body : null;
+}
+
 /** Geometry over rendered unread destinations, not another unread store. */
 function unreadEdges(list: HTMLElement): Edges {
   const edges: Edges = { above: [], below: [] };
@@ -68,6 +77,8 @@ function unreadEdges(list: HTMLElement): Edges {
   const viewport = list.getBoundingClientRect();
   const isCardPage = list.hasAttribute("data-sidebar-page-rows");
   if (!list.clientHeight || !viewport.width) return edges;
+  const outerTop = viewport.top;
+  const outerBottom = viewport.top + list.clientHeight;
   const rows = new Set<HTMLButtonElement>();
   // Only conversations that need you earn a cue; ordinary backlog stays bold.
   for (const marker of list.querySelectorAll(NEEDS_YOU)) {
@@ -78,6 +89,7 @@ function unreadEdges(list: HTMLElement): Edges {
     const channelId =
       row.dataset.channelId ??
       row.dataset.sidebarChannelId ??
+      row.dataset.sidebarRowId ??
       (isCardPage ? row.dataset.soloChannelId : undefined);
     if (!channelId) continue;
     // A collapsed section represents its hidden rows at the summary.
@@ -96,11 +108,23 @@ function unreadEdges(list: HTMLElement): Edges {
     const anchor = closed?.querySelector("summary") ?? unreadRow ?? row;
     const rect = anchor.getBoundingClientRect();
     if (!rect.height || !rect.width) continue;
+    const cardBody = closed ? null : cardScrollContainer(anchor, list);
+    const bodyRect = cardBody?.getBoundingClientRect();
+    if (cardBody && (!bodyRect?.height || !bodyRect.width)) continue;
     const target = { row: unreadRow ?? row, channelId };
-    if (rect.bottom <= viewport.top) edges.above.push(target);
-    else if (rect.top >= viewport.top + list.clientHeight)
+    if (bodyRect && bodyRect.bottom <= outerTop) {
+      edges.above.push(target);
+    } else if (bodyRect && bodyRect.top >= outerBottom) {
       edges.below.push(target);
-    else visible.add(channelId);
+    } else {
+      const clipTop = bodyRect ? Math.max(outerTop, bodyRect.top) : outerTop;
+      const clipBottom = bodyRect
+        ? Math.min(outerBottom, bodyRect.bottom)
+        : outerBottom;
+      if (rect.bottom <= clipTop) edges.above.push(target);
+      else if (rect.top >= clipBottom) edges.below.push(target);
+      else visible.add(channelId);
+    }
   }
   // Count destinations, not repeated rows. Any visible copy wins; otherwise
   // keep the nearest copy for reveal and for the avatar ordering.
@@ -401,6 +425,22 @@ export function SidebarUnread({
         row.closest("[data-card-leaving]")
       )
         return;
+      const cardBody = cardScrollContainer(row, viewport);
+      if (cardBody) {
+        const rowRect = row.getBoundingClientRect();
+        const bodyRect = cardBody.getBoundingClientRect();
+        const bodyHeight = cardBody.clientHeight || bodyRect.height;
+        if (
+          rowRect.top < bodyRect.top ||
+          rowRect.bottom > bodyRect.top + bodyHeight
+        ) {
+          cardBody.scrollTop = Math.max(
+            0,
+            cardBody.scrollTop +
+              (rowRect.top - bodyRect.top - (bodyHeight - rowRect.height) / 2),
+          );
+        }
+      }
       const rect = row.getBoundingClientRect();
       viewport.scrollTop +=
         rect.top -

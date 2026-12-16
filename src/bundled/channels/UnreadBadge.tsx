@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import type { ReadTarget } from "../../features/relay/read-state-model";
 import type { RelaySession } from "../../features/relay/session";
 import { rowUnread } from "../../features/relay/unread";
 import {
@@ -16,6 +17,7 @@ import {
 import styles from "./Channels.module.css";
 
 type UnreadSnapshot = ReturnType<RelaySession["unread"]["snapshot"]>;
+const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
 
 /** What the channel's row shows: opening it quiets the row (`row`) while
  * its messages and threads stay unread elsewhere. */
@@ -38,23 +40,41 @@ export function ordinaryUnread(
   );
 }
 
-/** The channel's observed backlog, for bold and its spoken description. */
+/** The channel's (or thread's) observed backlog, for bold and its spoken description. */
 export function useUnreadState(
   session: RelaySession,
   channelId: string,
   dm: boolean,
+  threadRootId?: string,
 ) {
-  const target = useMemo(
-    () => ({ kind: "channel" as const, channelId }),
-    [channelId],
+  const validThreadTarget = !threadRootId || HEX_EVENT_ID.test(threadRootId);
+  const target: ReadTarget = useMemo(
+    () =>
+      threadRootId
+        ? { kind: "thread" as const, channelId, rootId: threadRootId }
+        : { kind: "channel" as const, channelId },
+    [channelId, threadRootId],
+  );
+  const fallbackSnapshot: UnreadSnapshot = useMemo(
+    () => ({
+      target,
+      observedCount: null,
+      attentionCount: null,
+      coverage: "unknown",
+      freshness: "unknown",
+      manual: "none",
+    }),
+    [target],
   );
   const subscribe = useCallback(
-    (listener: () => void) => session.unread.subscribe(target, listener),
-    [session, target],
+    (listener: () => void) =>
+      validThreadTarget ? session.unread.subscribe(target, listener) : () => {},
+    [session, target, validThreadTarget],
   );
   const get = useCallback(
-    () => session.unread.snapshot(target),
-    [session, target],
+    () =>
+      validThreadTarget ? session.unread.snapshot(target) : fallbackSnapshot,
+    [session, target, validThreadTarget, fallbackSnapshot],
   );
   const snapshot = useSyncExternalStore(subscribe, get, get);
   const muted = useConfirmedMute(session, channelId);
@@ -70,6 +90,7 @@ const needsYouLabel = (count: number) => `${count} unread`;
 export function UnreadBadge({
   session,
   channelId,
+  threadRootId,
   dm = false,
   label,
   labelUnread = "ordinary",
@@ -78,6 +99,8 @@ export function UnreadBadge({
 }: {
   session: RelaySession;
   channelId: string;
+  /** Scope unread and needs-you indicators to this thread instead of the whole channel. */
+  threadRootId?: string | undefined;
   dm?: boolean;
   label?: ReactNode;
   /** Solo labels emphasize every unread message, so needing you adds no dot. */
@@ -95,8 +118,8 @@ export function UnreadBadge({
     unread: quietUnread,
     ordinary,
     muted,
-  } = useUnreadState(session, channelId, dm);
-  const needs = useNeedsYou(session, channelId);
+  } = useUnreadState(session, channelId, dm, threadRootId);
+  const needs = useNeedsYou(session, channelId, threadRootId);
   // Solo emphasizes every unread message, and needing you is always unread:
   // a reply you follow can need you before any message is counted.
   const unread =

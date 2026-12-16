@@ -137,9 +137,53 @@ function needsYouByChannel(inbox: InboxSnapshot) {
   return channels;
 }
 
-/** Whether one conversation needs you, and its count. Don't recount. */
-export function needsYou(inbox: InboxSnapshot, channelId: string): NeedsYou {
-  return needsYouByChannel(inbox).get(channelId) ?? nothingNeedsYou;
+const needsYouThreadCache = new WeakMap<
+  InboxSnapshot,
+  ReadonlyMap<string, NeedsYou>
+>();
+
+const threadKey = (channelId: string, rootId: string) =>
+  `${channelId}\0${rootId}`;
+
+function inboxItemThreadRoot(item: InboxItem): string | undefined {
+  if (item.target?.kind === "thread") return item.target.rootId;
+  if (item.rootId) return item.rootId;
+  if (item.target?.kind === "message" && !item.rootUnknown)
+    return item.target.messageId;
+  return undefined;
+}
+
+/** Each thread that needs you, keyed by channel and root message. */
+function needsYouByThread(inbox: InboxSnapshot) {
+  let threads = needsYouThreadCache.get(inbox);
+  if (!threads) {
+    const counts = new Map<string, number>();
+    for (const item of inbox.items) {
+      if (!hasUnread(item)) continue;
+      const rootId = inboxItemThreadRoot(item);
+      if (!rootId) continue;
+      const key = threadKey(item.channelId, rootId);
+      counts.set(key, (counts.get(key) ?? 0) + Math.max(item.unreadCount, 1));
+    }
+    threads = new Map(
+      [...counts].map(([key, count]) => [key, waitingNeedsYou(count)]),
+    );
+    needsYouThreadCache.set(inbox, threads);
+  }
+  return threads;
+}
+
+/** Whether one conversation (or one thread within it) needs you, and its count. Don't recount. */
+export function needsYou(
+  inbox: InboxSnapshot,
+  channelId: string,
+  threadRootId?: string,
+): NeedsYou {
+  return (
+    (threadRootId
+      ? needsYouByThread(inbox).get(threadKey(channelId, threadRootId))
+      : needsYouByChannel(inbox).get(channelId)) ?? nothingNeedsYou
+  );
 }
 
 const needsYouChannelCache = new WeakMap<InboxSnapshot, ReadonlySet<string>>();

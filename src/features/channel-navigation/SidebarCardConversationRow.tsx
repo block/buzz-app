@@ -28,25 +28,33 @@ import { useChannelReadAction } from "../../bundled/channels/useChannelReadActio
 import { useWorkingAgents } from "../../bundled/channels/useWorkingAgents";
 import { channelIcon } from "../channels/channel-icon";
 import { ContributionBoundary } from "../conversation/ContributionBoundary";
+import { placeExactOpening } from "../conversation/exact-opening";
 import type { ChatIcon } from "../conversation/service";
 import { dmIdentity } from "../identity-names/participant-order";
+import { buzzOpenUrl } from "../navigation/buzz-links";
 import type { Navigation } from "../navigation/controller";
 import { targetKey, type OpenTarget } from "../navigation/targets";
 import { usePresenceStatus } from "../presence/react";
 import type { ChannelSummary, Profile } from "../relay/contracts";
 import { relayPartition, splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
+import type { UnreadCapability } from "../relay/unread";
 import { useConfirmedMute, useNeedsYou } from "../relay/useNeedsYou";
 import { canEditLifetime } from "../solo/Lifetime";
 import { SoloChatTitle } from "../solo/SoloChatTitle";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
 import { avatarMedia } from "../../shared/avatar-source";
+import { writeClipboardText } from "../../shared/clipboard";
 import {
   ClockIcon,
   DotsThreeIcon,
+  EnvelopeIcon,
+  EnvelopeOpenIcon,
+  LinkIcon,
 } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
+import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
   ContextMenuRoot,
   ContextMenuTrigger,
@@ -101,26 +109,177 @@ export type SidebarCardConversationHost = Readonly<{
 
 const MAX_ROW_ACTIONS = 4;
 const MAX_ACTION_MENU_ITEMS = 32;
+const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
+const noAgents: readonly string[] = [];
+const noSubscribe = () => () => {};
+const alwaysFalse = () => false;
 
 function useOrdinaryUnread(
   session: RelaySession,
   channelId: string,
   dm: boolean,
   muted: boolean,
+  threadRootId?: string,
 ) {
+  const validThreadTarget = !threadRootId || HEX_EVENT_ID.test(threadRootId);
   const target = useMemo(
-    () => ({ kind: "channel" as const, channelId }),
-    [channelId],
+    () =>
+      threadRootId
+        ? { kind: "thread" as const, channelId, rootId: threadRootId }
+        : { kind: "channel" as const, channelId },
+    [channelId, threadRootId],
   );
   const subscribe = useCallback(
-    (listener: () => void) => session.unread.subscribe(target, listener),
-    [session, target],
+    (listener: () => void) =>
+      validThreadTarget ? session.unread.subscribe(target, listener) : () => {},
+    [session, target, validThreadTarget],
   );
   const get = useCallback(
-    () => ordinaryUnread(session.unread.snapshot(target), dm, muted),
-    [session, target, dm, muted],
+    () =>
+      validThreadTarget
+        ? ordinaryUnread(session.unread.snapshot(target), dm, muted)
+        : false,
+    [session, target, dm, muted, validThreadTarget],
   );
   return useSyncExternalStore(subscribe, get, get);
+}
+
+/** Matches `ChannelsPage` exact-opening placement so a bare message link to a
+ * loaded zero-reply timeline post does not mark a thread-only row current. */
+function useBareMessageOpensThread(
+  session: RelaySession,
+  channelId: string,
+  messageId: string | undefined,
+  active: boolean,
+) {
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      active && session.channels.subscribeWindow
+        ? session.channels.subscribeWindow(channelId, listener)
+        : () => {},
+    [active, session, channelId],
+  );
+  const get = useCallback(() => {
+    if (!active || !messageId || !session.channels.window) return false;
+    const window = session.channels.window(channelId);
+    if (window.status === "idle" || window.status === "loading") return false;
+    const placement = placeExactOpening(window, messageId);
+    return (
+      !placement.inTimeline && (placement.rootId ?? messageId) === messageId
+    );
+  }, [active, session, channelId, messageId]);
+  return useSyncExternalStore(
+    active ? subscribe : noSubscribe,
+    active ? get : alwaysFalse,
+    alwaysFalse,
+  );
+}
+
+function ThreadReadMenuItem({
+  unread,
+  channelId,
+  threadRootId,
+  pending,
+  run,
+}: {
+  unread: Pick<
+    UnreadCapability,
+    "snapshot" | "subscribe" | "prepareThreadRead" | "markUnreadLocal"
+  >;
+  channelId: string;
+  threadRootId: string;
+  pending: boolean;
+  run: (action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const validThreadTarget = HEX_EVENT_ID.test(threadRootId);
+  const target = useMemo(
+    () => ({ kind: "thread" as const, channelId, rootId: threadRootId }),
+    [channelId, threadRootId],
+  );
+  const fallbackSnapshot = useMemo(
+    () => ({
+      target,
+      observedCount: null,
+      attentionCount: null,
+      coverage: "unknown" as const,
+      freshness: "unknown" as const,
+      manual: "none" as const,
+    }),
+    [target],
+  );
+  const subscribe = useCallback(
+    (listener: () => void) =>
+      validThreadTarget ? unread.subscribe(target, listener) : () => {},
+    [unread, target, validThreadTarget],
+  );
+  const get = useCallback(
+    () => (validThreadTarget ? unread.snapshot(target) : fallbackSnapshot),
+    [unread, target, validThreadTarget, fallbackSnapshot],
+  );
+  const snapshot = useSyncExternalStore(subscribe, get, get);
+  if (snapshot.coverage === "unknown" && snapshot.manual === "none")
+    return null;
+  const hasUnread =
+    snapshot.manual !== "none" || (snapshot.observedCount ?? 0) > 0;
+  return (
+    <MenuItem
+      closeOnClick={false}
+      disabled={pending}
+      title={hasUnread ? undefined : "Mark as unread"}
+      onClick={() =>
+        void run(() =>
+          hasUnread
+            ? unread.prepareThreadRead(channelId, threadRootId)()
+            : unread.markUnreadLocal(target),
+        )
+      }
+    >
+      <MenuIcon>
+        {hasUnread ? (
+          <EnvelopeOpenIcon size={14} />
+        ) : (
+          <EnvelopeIcon size={14} />
+        )}
+      </MenuIcon>
+      {hasUnread ? "Mark as read" : "Mark as unread"}
+    </MenuItem>
+  );
+}
+
+function ThreadCopyLinkMenuItem({
+  channelId,
+  threadRootId,
+  messageId,
+  communityOrigin,
+}: {
+  channelId: string;
+  threadRootId: string;
+  messageId?: string | undefined;
+  communityOrigin?: string | undefined;
+}) {
+  const notify = useToastNotification();
+  const params = new URLSearchParams({
+    channel: channelId,
+    id: messageId ?? threadRootId,
+    thread: threadRootId,
+  });
+  const buzz = `buzz://message?${params}`;
+  const link = buzzOpenUrl(buzz, communityOrigin) ?? buzz;
+  return (
+    <MenuItem
+      onClick={() =>
+        writeClipboardText(link).then(
+          () => notify("Link copied.", "success"),
+          () => notify("Couldn’t copy the link.", "error"),
+        )
+      }
+    >
+      <MenuIcon>
+        <LinkIcon size={14} />
+      </MenuIcon>
+      Copy link
+    </MenuItem>
+  );
 }
 
 function safeTargetKey(target: OpenTarget | undefined, fallback: string) {
@@ -201,20 +360,29 @@ export function SidebarCardConversationRow({
     undefined,
   );
 
+  const isThreadRow = !!conversation.threadRootId;
+  const threadRootId = isThreadRow ? conversation.threadRootId : undefined;
   const muted = useConfirmedMute(session, channel.id);
-  const { agents, agentProfiles, waiting } = useWorkingAgents(
+  const {
+    agents: channelAgents,
+    agentProfiles,
+    waiting: channelWaiting,
+  } = useWorkingAgents(
     session,
     channel.id,
-    host.workingChannels.has(channel.id),
+    !isThreadRow && host.workingChannels.has(channel.id),
   );
+  const agents = isThreadRow ? noAgents : channelAgents;
+  const waiting = isThreadRow ? false : channelWaiting;
   const solo = channel.channelType === "solo";
   const backlog = useOrdinaryUnread(
     session,
     channel.id,
     channel.channelType === "dm" || solo,
     muted,
+    threadRootId,
   );
-  const needs = useNeedsYou(session, channel.id);
+  const needs = useNeedsYou(session, channel.id, threadRootId);
   const ordinary = backlog || (solo && needs.waiting);
 
   const parts = scope ? splitPartition(scope) : undefined;
@@ -228,7 +396,6 @@ export function SidebarCardConversationRow({
         scope: navScope,
       }
     : undefined;
-  const isThreadRow = !!conversation.threadRootId;
   const deepLink =
     !isThreadRow &&
     (conversation.open?.threadRootId || conversation.open?.messageId)
@@ -236,8 +403,7 @@ export function SidebarCardConversationRow({
       : undefined;
   const clickTarget: OpenTarget | undefined = (() => {
     if (!navScope) return destination;
-    if (isThreadRow && conversation.threadRootId) {
-      const threadRootId = conversation.threadRootId;
+    if (isThreadRow && threadRootId) {
       const messageId = conversation.open?.messageId ?? threadRootId;
       return {
         version: 1,
@@ -250,35 +416,74 @@ export function SidebarCardConversationRow({
       };
     }
     if (deepLink) {
-      const threadRootId = deepLink.threadRootId;
-      const messageId = deepLink.messageId ?? threadRootId;
+      const deepThreadRootId = deepLink.threadRootId;
+      const messageId = deepLink.messageId ?? deepThreadRootId;
       return {
         version: 1,
         kind: "conversation",
         channelId: channel.id,
         scope: navScope,
         ...(messageId ? { messageId } : {}),
-        ...(messageId && threadRootId
-          ? { threadRootId, messageLink: "thread" as const }
+        ...(messageId && deepThreadRootId
+          ? { threadRootId: deepThreadRootId, messageLink: "thread" as const }
           : {}),
       };
     }
     return wholeChannelTarget;
   })();
 
-  const selected =
+  const scopeMatches =
     current.kind === "conversation" &&
     (scope === undefined ||
       relayPartition(current.scope.communityOrigin, current.scope.viewer) ===
-        scope) &&
+        scope);
+  const bareCurrentMatchesThread =
+    isThreadRow &&
+    !channel.cached &&
+    scopeMatches &&
+    current.kind === "conversation" &&
+    current.channelId === channel.id &&
+    !current.threadRootId &&
+    current.context !== "channel" &&
+    current.messageId === threadRootId;
+  const bareMessageOpensThread = useBareMessageOpensThread(
+    session,
+    channel.id,
+    threadRootId,
+    bareCurrentMatchesThread,
+  );
+  const deepLinkBareMessageOpensThread = useBareMessageOpensThread(
+    session,
+    channel.id,
+    deepLink && !deepLink.threadRootId ? deepLink.messageId : undefined,
+    !channel.cached &&
+      !!deepLink &&
+      !deepLink.threadRootId &&
+      !!deepLink.messageId,
+  );
+
+  const selected =
+    scopeMatches &&
     (isThreadRow
-      ? (current.inline === conversation.threadRootId &&
+      ? (current.inline === threadRootId &&
           (current.inlineChannel ?? current.channelId) === channel.id) ||
         (current.channelId === channel.id &&
-          (current.threadRootId === conversation.threadRootId ||
-            (current.context !== "channel" &&
-              current.messageId === conversation.threadRootId)))
+          current.context !== "channel" &&
+          (current.threadRootId === threadRootId || bareMessageOpensThread))
       : current.channelId === channel.id);
+
+  const sidebarTarget = (() => {
+    const scopePrefix = scope ? `${scope}:` : "";
+    if (isThreadRow && threadRootId)
+      return `${scopePrefix}thread:${channel.id}:${threadRootId}`;
+    if (deepLink?.threadRootId)
+      return `${scopePrefix}thread:${channel.id}:${deepLink.threadRootId}`;
+    if (deepLink?.messageId)
+      return deepLinkBareMessageOpensThread
+        ? `${scopePrefix}thread:${channel.id}:${deepLink.messageId}`
+        : `${scopePrefix}message:${channel.id}:${deepLink.messageId}`;
+    return undefined;
+  })();
 
   const rowIdentity = useMemo(
     () =>
@@ -286,15 +491,17 @@ export function SidebarCardConversationRow({
         ? {
             sidebarRowId: safeTargetKey(
               clickTarget,
-              `${channel.id}:thread:${conversation.threadRootId}`,
+              `${channel.id}:thread:${threadRootId}`,
             ),
             sidebarChannelId: undefined,
+            sidebarTarget,
           }
         : {
             sidebarRowId: channel.id,
             sidebarChannelId: channel.id,
+            sidebarTarget,
           },
-    [channel.id, clickTarget, conversation.threadRootId, isThreadRow],
+    [channel.id, clickTarget, isThreadRow, sidebarTarget, threadRootId],
   );
 
   const focusRow = useCallback(
@@ -339,7 +546,7 @@ export function SidebarCardConversationRow({
   const actions = validRowActions(conversation.actions);
   const hasHostMenu =
     !channel.cached &&
-    (!!host.menuItems || (!!deepLink && !!wholeChannelTarget));
+    (isThreadRow || !!host.menuItems || (!!deepLink && !!wholeChannelTarget));
   const trailingActionCount = actions.length + (hasHostMenu ? 1 : 0);
 
   if (renaming) {
@@ -384,16 +591,6 @@ export function SidebarCardConversationRow({
     close: (finalFocus?: () => HTMLElement | false) => void,
   ) => {
     const surface = makeSurface(close);
-    const nativeItems =
-      host.menuItems?.(channel, {
-        onRename: canRename
-          ? () => {
-              close(() => false);
-              if (active()) setRenaming(true);
-            }
-          : undefined,
-        surface,
-      }) ?? [];
     const statusItems = [
       ...(readWrite?.pending
         ? [
@@ -410,6 +607,43 @@ export function SidebarCardConversationRow({
           ]
         : []),
     ];
+    if (isThreadRow && threadRootId) {
+      const readable =
+        !(channel.readOnly && channel.viewerRole !== "guest") &&
+        session.unread.sync?.().capability === "frontier-sync";
+      return [
+        ...(readable
+          ? [
+              <ThreadReadMenuItem
+                key="thread-read"
+                unread={session.unread}
+                channelId={channel.id}
+                threadRootId={threadRootId}
+                pending={surface.pending}
+                run={surface.runRead}
+              />,
+            ]
+          : []),
+        <ThreadCopyLinkMenuItem
+          key="thread-copy-link"
+          channelId={channel.id}
+          threadRootId={threadRootId}
+          messageId={conversation.open?.messageId}
+          communityOrigin={navScope?.communityOrigin}
+        />,
+        ...statusItems,
+      ];
+    }
+    const nativeItems =
+      host.menuItems?.(channel, {
+        onRename: canRename
+          ? () => {
+              close(() => false);
+              if (active()) setRenaming(true);
+            }
+          : undefined,
+        surface,
+      }) ?? [];
     if (!deepLink || !wholeChannelTarget)
       return [...nativeItems, ...statusItems];
     return [
@@ -621,22 +855,26 @@ export function SidebarCardConversationRow({
                   <UnreadBadge
                     session={session}
                     channelId={channel.id}
+                    threadRootId={threadRootId}
                     labelUnread="all"
                   />
                 ) : (
                   <UnreadBadge
                     session={session}
                     channelId={channel.id}
+                    threadRootId={threadRootId}
                     dm={channel.channelType === "dm"}
                   />
                 )}
               </span>
-              <WorkingAgentsBadge
-                agents={agents}
-                profiles={agentProfiles}
-                channelName={channel.name}
-                waiting={waiting}
-              />
+              {!isThreadRow && (
+                <WorkingAgentsBadge
+                  agents={agents}
+                  profiles={agentProfiles}
+                  channelName={channel.name}
+                  waiting={waiting}
+                />
+              )}
             </span>
             {trimmedTrailing && (
               <span
@@ -659,8 +897,9 @@ export function SidebarCardConversationRow({
               session={session}
               channelId={channel.id}
               channelName={channel.name}
-              agents={agents}
-              agentProfiles={agentProfiles}
+              threadRootId={threadRootId}
+              agents={isThreadRow ? undefined : agents}
+              agentProfiles={isThreadRow ? undefined : agentProfiles}
               {...(host.onOpenWorkingAgent
                 ? { onOpenWorkingAgent: host.onOpenWorkingAgent }
                 : {})}

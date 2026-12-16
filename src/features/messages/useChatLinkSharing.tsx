@@ -128,12 +128,14 @@ export function useChatLinkSharing(
       };
       const attempts = new Map<string, ChannelDetailsDraft>();
       const confirmingChats: ChannelDetails[] = [];
+      const readers =
+        destination?.members?.filter((key) => key !== session.viewer) ?? [];
       for (const id of new Set(sources)) {
+        const chat = list.find((channel) => channel.id === id);
         if (
-          !ownSolo(
-            list.find((channel) => channel.id === id),
-            session.viewer,
-          )
+          !ownSolo(chat, session.viewer) ||
+          (readers.length &&
+            readers.every((key) => chat?.members?.includes(key)))
         )
           continue;
         const base = await shareSoloChatAccess(session, id, {

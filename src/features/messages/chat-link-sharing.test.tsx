@@ -414,7 +414,20 @@ it("does not send after leaving while an already-dispatched access save finishes
   expect(f.published.map((event) => event.kind)).toEqual([9002]);
 });
 
-it("a private chat still needs community consent when destination members already have access or it is empty", async () => {
+it.each(["dm", "stream"])(
+  "sends a private chat link without consent when everyone in the %s already has access",
+  async (destinationType) => {
+    const f = await fixture(false, { destinationType, shared: true });
+    await send();
+    await waitFor(() =>
+      expect(f.published.map((event) => event.kind)).toEqual([9]),
+    );
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+    expect(f.members.get(source)).toEqual([f.viewer.pubkey, f.person.pubkey]);
+  },
+);
+
+it("a private chat still needs community consent when the destination is empty", async () => {
   const f = await fixture(false, { shared: true, alone: true });
   await send();
   await screen.findByRole("alertdialog");

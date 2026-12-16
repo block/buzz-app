@@ -16411,8 +16411,15 @@ it.each(["relaunch", "cancel"])(
       // Attention is already shown, but this agent's harness is still loading.
       await vi.advanceTimersByTimeAsync(2_000);
       const duringStartup = posted("watch before harness", nowSeconds());
-      next.history.push(duringStartup);
-      next.emit({ channelId: channel, events: [duringStartup] });
+      const aheadDuringStartup = posted(
+        "watch with clock skew",
+        nowSeconds() + 4,
+      );
+      next.history.push(duringStartup, aheadDuringStartup);
+      next.emit({
+        channelId: channel,
+        events: [duringStartup, aheadDuringStartup],
+      });
       await vi.advanceTimersByTimeAsync(3_000);
       expect(heard(next.run)).toEqual([]);
       const mentions = streamKey(bot, MENTIONS);
@@ -16425,6 +16432,7 @@ it.each(["relaunch", "cancel"])(
         "late watch",
         "relay only",
         "watch before harness",
+        "watch with clock skew",
       ]);
     }
   },

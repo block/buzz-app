@@ -6037,7 +6037,9 @@ it("redraws a closed agent menu only for its own recipients' profiles", async ()
         profile(agent, { name: "Sol", picture: "https://example.org/sol.png" }),
       ]),
     );
-    expect(media).toHaveBeenCalledWith("https://example.org/sol.png", "small");
+    expect(
+      screen.getByRole("button", { name: /Agent/i }).querySelector("img"),
+    ).toHaveAttribute("src", "https://example.org/sol.png");
   } finally {
     h.dispose();
   }

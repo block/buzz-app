@@ -941,7 +941,10 @@ function MessageRowContent({
     session,
     (action) => action === openedAction,
   );
+  // Hidden, such as after moving to another view, the row retires the
+  // action's dialog or popover with it.
   const opened =
+    active &&
     openAction &&
     openAction.session === session &&
     openAction.messageId === row.id &&

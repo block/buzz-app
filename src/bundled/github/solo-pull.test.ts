@@ -24,7 +24,12 @@ const other = "22222222-2222-4222-8222-222222222222";
 const pull = "https://github.com/block/buzz-app/pull/7";
 const second = "https://github.com/block/buzz/pull/9";
 
+/** Watches a test left running: stopped after it, so no pull request read
+ * finishes after the test's document is gone. */
+const watching: (() => void)[] = [];
+
 afterEach(() => {
+  for (const stop of watching.splice(0)) stop();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -191,8 +196,23 @@ const rollup = (state: string, checks?: string) => ({
   },
 });
 /** Solo pull requests over a store with `gh`, or the public API without. */
-const pullsOver = (relay: RelaySession, gh?: GitHubCli) =>
-  createSoloPulls(relay, createPullStates(gh));
+const pullsOver = (relay: RelaySession, gh?: GitHubCli) => {
+  const pulls = createSoloPulls(relay, createPullStates(gh));
+  return {
+    ...pulls,
+    watch(channel: string, listener: () => void) {
+      let stopped = false;
+      const stop = pulls.watch(channel, listener);
+      const once = () => {
+        if (stopped) return;
+        stopped = true;
+        stop();
+      };
+      watching.push(once);
+      return once;
+    },
+  };
+};
 
 it("shows every shown chat's linked pull request from one shared read", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });

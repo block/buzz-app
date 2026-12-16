@@ -1133,9 +1133,11 @@ width, and drafts in the composer keep it too. Hosts that predate it ignore
 A message's files and audio clips sit in the same rail, ahead of its link
 cards. An attachment renderer for them can set `rail: true` too: the host
 gives its card the slot and passes `size: "small"` there, and the rules above
-apply. Photos and videos stay out of the rail, above it, except an image your
-renderer claims, such as a card sent as a PNG. Like `SmallCard`, this needs
-Buzz 1.0.16, so set `"minBuzzVersion": "1.0.16"`.
+apply. Like `SmallCard`, this needs Buzz 1.0.16, so set
+`"minBuzzVersion": "1.0.16"`. Photos and videos stay out of the rail, above
+it. From Buzz 1.0.21, an image your renderer claims, such as a card sent as a
+PNG, goes in the rail too; set `"minBuzzVersion": "1.0.21"` if you rely on
+that.
 
 A renderer that draws the host's `FileCard` and passes `onPreview` can add one
 button before Download with `action`, such as Copy for a text file or Show

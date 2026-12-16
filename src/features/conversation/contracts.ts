@@ -155,9 +155,9 @@ export type AttachmentRenderer = Readonly<{
   order?: MatchOrder<Attachment> | undefined;
   /** Opts a file or audio card into the message's preview rail, as
    * `LinkPreviewRenderer.rail` does: the host gives it the small slot, clips
-   * whatever draws past it and passes `size`. Videos and images stay out of
-   * the rail, except an image this renderer claims. Buzz 1.0.16 and later; set `minBuzzVersion` rather than
-   * checking. */
+   * whatever draws past it and passes `size`. Buzz 1.0.16 and later; set
+   * `minBuzzVersion` rather than checking. Videos and images stay out of the
+   * rail, except, from Buzz 1.0.21, an image this renderer claims. */
   rail?: true | undefined;
   /** The sizes this renderer can draw an attachment's card at, with the rules
    * of `LinkPreviewRenderer.sizes`: asked once per attachment, with only what

@@ -12,6 +12,7 @@ import {
 } from "../../plugins/contributions";
 import { pluginCallerActive } from "../../plugins/status";
 import {
+  foldedEventKey,
   inEditable,
   isBindingList,
   matches,
@@ -142,16 +143,16 @@ export class ShortcutsService extends Service implements Shortcuts {
     // re-registration and survives plugin disable/enable. Anything that is not
     // a binding list (a malformed store entry, an inherited property under a
     // key such as "constructor") means the default, so dispatch cannot throw.
-    const bindingsFor = (shortcut: NormalizedShortcut, key: string) => {
+    const overrideFor = (key: string) => {
       const override = overrides?.resolve(key);
-      return isBindingList(override) ? override : shortcut.binding;
+      return isBindingList(override) ? override : undefined;
     };
     const hints = new WeakMap<
       NormalizedShortcut,
       { binding: KeyBinding; formatted: FormattedBinding }
     >();
     this.formatShortcut = (shortcut, key) => {
-      const binding = bindingsFor(shortcut, key)[0];
+      const binding = (overrideFor(key) ?? shortcut.binding)[0];
       if (!binding) return undefined;
       const cached = hints.get(shortcut);
       if (cached && sameBinding(cached.binding, binding))
@@ -171,10 +172,16 @@ export class ShortcutsService extends Service implements Shortcuts {
         (path[0] as Element | undefined)?.matches?.(SECRET_INPUT)
       )
         return false;
+      const key = foldedEventKey(event);
       for (const shortcut of this.hostBindings.values())
         if (
           shortcut.protectFromScopes &&
-          matches(bindingsFor(shortcut, shortcut.id), event, apple)
+          matches(
+            overrideFor(shortcut.id) ?? shortcut.binding,
+            event,
+            apple,
+            key,
+          )
         )
           return false;
       return true;
@@ -218,25 +225,26 @@ export class ShortcutsService extends Service implements Shortcuts {
       // Match registered bindings before inspecting the DOM: ordinary typing
       // rarely matches a chord, so avoid full-document modal queries,
       // composedPath scans and contribution sorting on every keystroke.
+      const key = foldedEventKey(event);
       let reserved: HostShortcut | undefined;
       for (const shortcut of this.hostBindings.values()) {
-        if (
-          shortcut.local ||
-          !matches(bindingsFor(shortcut, shortcut.id), event, apple)
-        )
-          continue;
-        if (!reserved) reserved = shortcut;
-        if (isBindingList(overrides?.resolve(shortcut.id))) {
-          reserved = shortcut;
-          break;
-        }
+        if (shortcut.local) continue;
+        const override = overrideFor(shortcut.id);
+        if (!matches(override ?? shortcut.binding, event, apple, key)) continue;
+        if (!reserved || override) reserved = shortcut;
+        if (override) break;
       }
-      let matchingContributions:
-        | ReturnType<typeof this.contributions.snapshot>[number][]
-        | undefined;
+      let matchingContributions: RegisteredShortcut[] | undefined;
       if (!reserved) {
         for (const shortcut of this.contributions.snapshot()) {
-          if (matches(bindingsFor(shortcut, shortcut.key), event, apple)) {
+          if (
+            matches(
+              overrideFor(shortcut.key) ?? shortcut.binding,
+              event,
+              apple,
+              key,
+            )
+          ) {
             if (!matchingContributions) matchingContributions = [shortcut];
             else matchingContributions.push(shortcut);
           }

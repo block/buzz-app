@@ -2341,7 +2341,7 @@ function sameRowProps(
   const named = () => {
     if (people) return people;
     const base = staticProfileIds(next.row);
-    const channel = next.references?.channels
+    const channel = (next.references ?? next.session)?.channels
       ?.list()
       .channels.find((item) => item.id === next.row.channelId);
     if (channel?.channelType === "dm" && channel.members?.length === 2) {

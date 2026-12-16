@@ -1608,6 +1608,7 @@ it("updates visible identity, mention, forward, and activity state for reference
     content: `Hello @mic and [Linked](${linkedTarget})`,
     mentions: [recipient],
   };
+  const authorProfile: Profile = { name: "Author" };
   const richReferences = {
     names: {
       resolve: (pubkey: string, fallback: string) =>
@@ -1622,7 +1623,7 @@ it("updates visible identity, mention, forward, and activity state for reference
   ) => (
     <MessageRow
       row={richRow}
-      profile={{ name: "Author" }}
+      profile={authorProfile}
       participantProfiles={profiles}
       agentPubkeys={agents}
       references={richReferences}
@@ -1633,8 +1634,9 @@ it("updates visible identity, mention, forward, and activity state for reference
       retry={undefined}
     />
   );
+  const stableAgents = new Set<string>([stranger]);
   const initialProfiles = new Map<string, Profile>([[recipient, mic]]);
-  const view = renderDom(drawRich(initialProfiles, new Set()));
+  const view = renderDom(drawRich(initialProfiles, stableAgents));
   // Unique verified handle renders as written ("mic").
   expect(
     view.container.querySelector('[data-mention-name="mic"]'),
@@ -1646,15 +1648,15 @@ it("updates visible identity, mention, forward, and activity state for reference
         [recipient, mic],
         [stranger, avery],
       ]),
-      new Set([stranger]),
+      stableAgents,
     ),
   );
   expect(
     view.container.querySelector('[data-mention-name="mic"]'),
   ).not.toBeNull();
-  // Loading a second holder of the same verified username makes the handle
-  // ambiguous, switching the chip to the resolved name while mic's profile
-  // object is unchanged.
+  // Loading a second holder of the same verified username (same agent set,
+  // same mic profile object) makes the handle ambiguous and switches to the
+  // resolved name.
   const sameHandle: Profile = {
     name: "Other Mic",
     verified: {
@@ -1666,31 +1668,43 @@ it("updates visible identity, mention, forward, and activity state for reference
       multipleIssuers: false,
     },
   };
-  const withAmbiguity = new Map<string, Profile>([
+  view.rerender(
+    drawRich(
+      new Map([
+        [recipient, mic],
+        [stranger, sameHandle],
+      ]),
+      stableAgents,
+    ),
+  );
+  expect(
+    view.container.querySelector('[data-mention-name="Mic Canonical"]'),
+  ).not.toBeNull();
+  // Separate step: explicit nostr:npub profile link picks up its late agent
+  // styling while the agent set stays identical.
+  const withLinked = new Map<string, Profile>([
     [recipient, mic],
     [stranger, sameHandle],
     [linked, { name: "Linked Bot", isAgent: true }],
   ]);
-  view.rerender(drawRich(withAmbiguity, new Set([stranger])));
-  expect(
-    view.container.querySelector('[data-mention-name="Mic Canonical"]'),
-  ).not.toBeNull();
-  // Explicit nostr:npub profile link picked up its late agent styling.
+  view.rerender(drawRich(withLinked, stableAgents));
   expect(
     view.container.querySelector(
       `[data-profile-target="${linkedTarget}"][data-mention-kind="agent"]`,
     ),
   ).not.toBeNull();
-  // Isolated agentPubkeys-only change (exact same profiles Map reference):
-  // the row's author becomes a known agent and gains "View activity".
-  view.rerender(drawRich(withAmbiguity, new Set([stranger, validAuthor])));
+  // Isolated agentPubkeys-only change (exact same profiles Map and author
+  // profile references): the row's author becomes a known agent and gains
+  // "View activity".
+  view.rerender(drawRich(withLinked, new Set([stranger, validAuthor])));
   fireEvent.click(screen.getByRole("button", { name: "More message actions" }));
   expect(
     await screen.findByRole("menuitem", { name: "View activity" }),
   ).toBeVisible();
   view.unmount();
 
-  // 2. Forwarded snapshot mentionLabels pick up late agent profile styling.
+  // 2. Forwarded snapshot mentionLabels pick up late agent profile styling
+  // with all other props held referentially stable.
   const forwardRow: ChannelMessage = {
     ...row,
     authorId: validAuthor,
@@ -1709,12 +1723,13 @@ it("updates visible identity, mention, forward, and activity state for reference
       },
     },
   };
+  const emptyAgents = new Set<string>();
   const drawForward = (profiles: ReadonlyMap<string, Profile>) => (
     <MessageRow
       row={forwardRow}
-      profile={{ name: "Author" }}
+      profile={authorProfile}
       participantProfiles={profiles}
-      agentPubkeys={new Set()}
+      agentPubkeys={emptyAgents}
       media={media}
       onOpenLink={openLink}
       canOpenLink={canOpenLink}
@@ -6158,28 +6173,38 @@ it("offers the viewer's own message the activity of each agent it names", async 
     cleanup();
 
     // A one-to-one DM wakes its agent without a mention, including when the
-    // peer's agent profile arrives after the viewer's message rendered.
+    // peer's agent profile arrives after the viewer's message rendered and
+    // the host supplies session without explicit references.
     const dmList = {
       channels: [
         { id: row.channelId, channelType: "dm", members: [viewer, first] },
       ],
       status: "ready",
     };
-    const dmRefs = {
+    const dmSession = {
       channels: { list: () => dmList, subscribeList: () => () => {} },
+      unread: {
+        subscribe: () => () => {},
+        snapshot: () => undefined,
+        subscribeSync: () => () => {},
+        following: () => false,
+      },
     } as unknown as RelaySession;
     const dmRow = { ...row, id: "prompt", authorId: viewer, mentions: [] };
+    const dmMedia = () => undefined;
+    const dmCanOpen = () => true;
+    const dmAgents = new Set<string>();
     const dmView = renderDom(
       <MessageRow
         row={dmRow}
         profile={undefined}
         viewer={viewer}
-        agentPubkeys={new Set()}
+        agentPubkeys={dmAgents}
         participantProfiles={new Map()}
-        references={dmRefs}
-        media={() => undefined}
+        session={dmSession}
+        media={dmMedia}
         onOpenLink={open}
-        canOpenLink={() => true}
+        canOpenLink={dmCanOpen}
         day={false}
         retry={undefined}
       />,
@@ -6189,14 +6214,14 @@ it("offers the viewer's own message the activity of each agent it names", async 
         row={dmRow}
         profile={undefined}
         viewer={viewer}
-        agentPubkeys={new Set([first])}
+        agentPubkeys={dmAgents}
         participantProfiles={
           new Map([[first, { name: "Carl", isAgent: true }]])
         }
-        references={dmRefs}
-        media={() => undefined}
+        session={dmSession}
+        media={dmMedia}
         onOpenLink={open}
-        canOpenLink={() => true}
+        canOpenLink={dmCanOpen}
         day={false}
         retry={undefined}
       />,

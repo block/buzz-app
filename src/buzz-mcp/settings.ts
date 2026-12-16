@@ -45,7 +45,7 @@ export const SETTINGS_TOOLS: readonly Tool[] = [
   ),
   tool(
     "settings_set",
-    "Change one Buzz setting on this device, for your owner, at once. value must be exactly one of its allowed values. The answer is the setting as it now is; saved false means it is active but could not be saved.",
+    "Change one Buzz setting on this device, for your owner, at once. value must be exactly one of its allowed values; a date-time takes a time with a Z or ±hh:mm offset, or an empty string for none. The answer is the setting as it now is; saved false means it is active but could not be saved.",
     {
       key,
       value: {

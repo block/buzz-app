@@ -4,9 +4,18 @@
 // see the change as if the owner had made it.
 
 export type SettingValue = string | number | boolean;
+/** A moment between now and `maximumDays` from now, or `""` for none. It is
+ * set as RFC 3339 with seconds and a `Z` or `±hh:mm` offset, and always reads
+ * back in UTC to the second, such as `"2026-12-10T23:00:00Z"`. */
+export type DateTimeSchema = Readonly<{
+  type: "string";
+  format: "date-time";
+  maximumDays: number;
+}>;
 /** The exact values a setting takes: no aliases, case folding or clamping. */
 export type SettingSchema =
   | Readonly<{ type: "string"; enum: readonly string[] }>
+  | DateTimeSchema
   | Readonly<{ type: "boolean" }>
   | Readonly<{
       type: "integer";
@@ -23,7 +32,9 @@ export type DeviceSetting<K extends string = string> = Readonly<{
   applies?: string;
   /** The live value, and why it is not saved on this device when it isn't. */
   read(): Readonly<{ value: SettingValue; unsaved?: string | null }>;
-  /** Applies and saves `value`, which the schema has already admitted. */
+  /** Applies and saves `value`, which the schema has already admitted (a
+   * date-time in its UTC reading form). Throws, having changed nothing, to
+   * refuse a write the owner can't take now. */
   write(value: SettingValue): void;
   /** False once its owner has stopped, when a write would change nothing. */
   live?(): boolean;
@@ -55,15 +66,105 @@ export type DeviceSettings<K extends string = string> = Readonly<{
 }>;
 
 const KEY = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
+const DAY_MS = 86_400_000;
+const RFC3339 =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+export const isDateTime = (schema: SettingSchema): schema is DateTimeSchema =>
+  "format" in schema && schema.format === "date-time";
+
+/** Whole Unix seconds of an RFC 3339 time with an offset, else undefined. */
+export function parseInstant(text: unknown): number | undefined {
+  const match = typeof text === "string" ? RFC3339.exec(text) : null;
+  if (!match) return undefined;
+  // Date.parse rolls February 30 into March: take only fields that exist.
+  const [
+    year = 0,
+    month = 0,
+    day = 0,
+    hour = 0,
+    minute = 0,
+    second = 0,
+    offsetHour = 0,
+    offsetMinute = 0,
+  ] = match.slice(1).map((field) => Number(field ?? 0));
+  const fields = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    fields.getUTCFullYear() !== year ||
+    fields.getUTCMonth() !== month - 1 ||
+    fields.getUTCDate() !== day ||
+    fields.getUTCHours() !== hour ||
+    fields.getUTCMinutes() !== minute ||
+    fields.getUTCSeconds() !== second ||
+    offsetHour > 23 ||
+    offsetMinute > 59
+  )
+    return undefined;
+  const ms = Date.parse(text as string);
+  return Number.isFinite(ms) ? Math.floor(ms / 1000) : undefined;
+}
+
+/** `ms` as RFC 3339 in this device's zone, with its offset: the person's
+ * own clock, which an agent running elsewhere can't otherwise know. */
+export function formatLocalInstant(ms: number) {
+  const date = new Date(Math.floor(ms / 1000) * 1000);
+  const offset = -date.getTimezoneOffset();
+  const pad = (value: number) => String(Math.abs(value)).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}${offset < 0 ? "-" : "+"}${pad(Math.trunc(offset / 60))}:${pad(offset % 60)}`;
+}
+
+/** How a date-time setting reads: UTC to the second. */
+export const formatInstant = (seconds: number) =>
+  new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 // A copy no caller can change, so `get(key).schema` can't loosen what `set`
 // admits.
 const frozen = (schema: SettingSchema): SettingSchema =>
   Object.freeze(
-    schema.type === "string"
+    schema.type === "string" && !isDateTime(schema)
       ? { ...schema, enum: Object.freeze([...schema.enum]) }
       : { ...schema },
   );
+
+/** `value` as the setting stores it when `schema` admits it, else undefined. */
+function admit(
+  schema: SettingSchema,
+  value: unknown,
+  now: number,
+): SettingValue | undefined {
+  if (isDateTime(schema)) {
+    if (value === "") return "";
+    const seconds = parseInstant(value);
+    return seconds !== undefined &&
+      seconds * 1000 > now &&
+      seconds * 1000 <= now + schema.maximumDays * DAY_MS
+      ? formatInstant(seconds)
+      : undefined;
+  }
+  const ok =
+    schema.type === "string"
+      ? typeof value === "string" && schema.enum.includes(value)
+      : schema.type === "boolean"
+        ? typeof value === "boolean"
+        : typeof value === "number" &&
+          Number.isInteger(value) &&
+          value >= schema.minimum &&
+          value <= schema.maximum &&
+          (value - schema.minimum) % schema.multipleOf === 0;
+  return ok ? (value as SettingValue) : undefined;
+}
+
+function allowed(schema: SettingSchema, now: number) {
+  if (isDateTime(schema)) {
+    const latest = Math.floor((now + schema.maximumDays * DAY_MS) / 1000);
+    return `"" for none, or a time with seconds and a Z or ±hh:mm offset, such as "2026-12-10T15:00:00-08:00", after now (${formatInstant(Math.floor(now / 1000))}, which is ${formatLocalInstant(now)} on the person's clock) and no later than ${formatInstant(latest)}`;
+  }
+  return schema.type === "string"
+    ? schema.enum.map((option) => JSON.stringify(option)).join(", ")
+    : schema.type === "boolean"
+      ? "true or false"
+      : `an integer from ${schema.minimum} to ${schema.maximum} in steps of ${schema.multipleOf}`;
+}
 
 type Entry<K extends string = string> = Readonly<{
   definition: DeviceSetting<K>;
@@ -130,31 +231,17 @@ export function createDeviceSettings<const K extends string>(
     set(key: unknown, value: unknown): SettingState<K> {
       const entry = find(key);
       const { definition, schema } = entry;
-      const ok =
-        schema.type === "string"
-          ? typeof value === "string" && schema.enum.includes(value)
-          : schema.type === "boolean"
-            ? typeof value === "boolean"
-            : typeof value === "number" &&
-              Number.isInteger(value) &&
-              value >= schema.minimum &&
-              value <= schema.maximum &&
-              (value - schema.minimum) % schema.multipleOf === 0;
-      if (!ok)
+      const now = Date.now();
+      const admitted = admit(schema, value, now);
+      if (admitted === undefined)
         throw new Error(
-          `${definition.key} takes ${
-            schema.type === "string"
-              ? schema.enum.map((option) => JSON.stringify(option)).join(", ")
-              : schema.type === "boolean"
-                ? "true or false"
-                : `an integer from ${schema.minimum} to ${schema.maximum} in steps of ${schema.multipleOf}`
-          }, not ${JSON.stringify(value)}.`,
+          `${definition.key} takes ${allowed(schema, now)}, not ${JSON.stringify(value)}.`,
         );
       if (definition.live?.() === false)
         throw new Error("Buzz is closing; the setting was not changed.");
-      definition.write(value as SettingValue);
+      definition.write(admitted);
       const after = state(entry);
-      if (after.value !== value)
+      if (after.value !== admitted)
         throw new Error(
           `${definition.key} did not change: it is ${JSON.stringify(after.value)}.`,
         );

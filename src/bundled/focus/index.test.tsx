@@ -42,6 +42,9 @@ function setup(initial?: StatusInput, others = new Map<string, unknown>()) {
   ctx.effect(() => () => runtime.dispose());
   const navigation = provideNavigation(ctx).navigation;
   const show = vi.fn(async () => {});
+  // The service borrows a store it is given; the test that made it disposes it.
+  const preferences = createNotificationPreferences();
+  ctx.effect(() => () => preferences.dispose());
   const notifications = new NotificationsService(
     ctx,
     navigation,
@@ -52,7 +55,7 @@ function setup(initial?: StatusInput, others = new Map<string, unknown>()) {
       show,
       dispose() {},
     },
-    createNotificationPreferences(),
+    preferences,
     () => true,
     () => {},
   );

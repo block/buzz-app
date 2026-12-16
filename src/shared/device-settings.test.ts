@@ -215,7 +215,7 @@ it("can't be loosened or replaced by a caller", () => {
   const settings = createDeviceSettings([setting]);
   const { schema } = settings.get("example.choice");
   expect(() => {
-    if (schema.type === "string") (schema.enum as string[]).push("three");
+    if ("enum" in schema) (schema.enum as string[]).push("three");
   }).toThrow(TypeError);
   expect(() => settings.set("example.choice", "three")).toThrow(
     'example.choice takes "one", "two"',
@@ -224,4 +224,81 @@ it("can't be loosened or replaced by a caller", () => {
   expect(() => {
     (settings as { set: unknown }).set = () => {};
   }).toThrow(TypeError);
+});
+
+it("takes a date-time as an offset moment within its bounds and reads it back in UTC", () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T20:00:00Z") });
+  // The person's zone, which errors give agents running elsewhere.
+  vi.stubEnv("TZ", "America/Los_Angeles");
+  try {
+    let value: SettingValue = "";
+    const write = vi.fn((next: SettingValue) => {
+      value = next;
+    });
+    const settings = createDeviceSettings([
+      {
+        key: "example.until",
+        description: "An end time.",
+        schema: { type: "string", format: "date-time", maximumDays: 7 },
+        read: () => ({ value }),
+        write,
+        subscribe: () => () => {},
+      },
+    ]);
+    expect(settings.list()[0]).toMatchObject({
+      schema: { type: "string", format: "date-time", maximumDays: 7 },
+      value: "",
+    });
+    expect(
+      settings.set("example.until", "2026-12-10T15:00:00.900-08:00").value,
+    ).toBe("2026-12-10T23:00:00Z");
+    expect(write).toHaveBeenLastCalledWith("2026-12-10T23:00:00Z");
+    expect(settings.set("example.until", "").value).toBe("");
+    for (const bad of [
+      "2026-12-10T23:00:00", // no zone
+      "2026-12-10T23:00Z", // no seconds
+      "2026-12-10T19:59:59Z", // past
+      "2026-12-17T20:00:01Z", // past the bound
+      1796950000,
+      null,
+    ])
+      expect(() => settings.set("example.until", bad)).toThrow(
+        "after now (2026-12-10T20:00:00Z, which is 2026-12-10T12:00:00-08:00 on the person's clock) and no later than 2026-12-17T20:00:00Z",
+      );
+    expect(write).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllEnvs();
+    vi.useRealTimers();
+  }
+});
+
+it("refuses a date-time whose calendar date or time doesn't exist", () => {
+  vi.useFakeTimers({ now: Date.parse("2026-12-10T20:00:00Z") });
+  try {
+    let value: SettingValue = "";
+    const settings = createDeviceSettings([
+      {
+        key: "example.until",
+        description: "An end time.",
+        schema: { type: "string", format: "date-time", maximumDays: 366 },
+        read: () => ({ value }),
+        write: (next) => {
+          value = next;
+        },
+        subscribe: () => () => {},
+      },
+    ]);
+    for (const bad of [
+      "2027-02-30T12:00:00Z",
+      "2027-04-31T12:00:00Z",
+      "2026-12-11T24:00:00Z",
+      "2026-12-11T12:00:00+24:00",
+    ])
+      expect(() => settings.set("example.until", bad)).toThrow("takes");
+    expect(settings.set("example.until", "2027-02-28T12:00:00Z").value).toBe(
+      "2027-02-28T12:00:00Z",
+    );
+  } finally {
+    vi.useRealTimers();
+  }
 });

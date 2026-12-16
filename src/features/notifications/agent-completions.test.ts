@@ -296,7 +296,7 @@ it("names the Solo chat in native and in-app completion copy", () => {
   );
 });
 
-it("suppresses foreground feedback when alerts are paused or disabled", () => {
+it("suppresses foreground feedback when alerts are paused, disabled or switched off", () => {
   const state = {
     developmentPaused: false,
     preferences: { enabled: true, categories: { agent: true } },
@@ -315,6 +315,16 @@ it("suppresses foreground feedback when alerts are paused or disabled", () => {
     shouldShowForegroundCompletion({
       ...state,
       preferences: { ...state.preferences, categories: { agent: false } },
+    }),
+  ).toBe(false);
+  // A running pause silences it too, as it does banners.
+  expect(
+    shouldShowForegroundCompletion({
+      ...state,
+      preferences: {
+        ...state.preferences,
+        pausedUntil: Math.floor(Date.now() / 1000) + 3600,
+      },
     }),
   ).toBe(false);
 });

@@ -78,6 +78,7 @@ function setup(
     {
       readStateFloor: () => 0,
       activityStorage: storage,
+      ...(flag === "1" || flag === "on" ? { activityMode: "on" as const } : {}),
       readPublisherLock: async (_signal, work) => work(),
       readStateStorage: {
         capture: async () => structuredClone(journal),

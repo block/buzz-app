@@ -96,7 +96,7 @@ import { createTyping } from "./typing";
 import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
 import { createUnread } from "./unread";
-import { activityV1Mode } from "./activity-flag";
+import { activityV1Mode, type ActivityV1Mode } from "./activity-flag";
 import { createActivityStore } from "./activity-store";
 import {
   browserActivityStorage,
@@ -315,6 +315,8 @@ export function createRelaySession(
     readStateStorage?: ReadStateStorage;
     /** Where the relay's `/buzz/v1` activity list is kept across restarts. */
     activityStorage?: ActivityStorage;
+    /** Test-only override for the `/buzz/v1` activity mode (real builds use `activityV1Mode()`). */
+    activityMode?: ActivityV1Mode;
     /** The device-local follow choices imported once into sync. */
     threadFollows?: ThreadFollowStorage;
     readPublisherLock?: ReadPublisherLock;
@@ -2021,7 +2023,7 @@ export function createRelaySession(
   // The relay's read state, when this build enables it (`activityV1Mode`) and
   // the relay serves `/buzz/v1`. Marks stay held until the NIP-RS carryover
   // settles. Otherwise unchanged.
-  const activityMode = activityV1Mode();
+  const activityMode = options.activityMode ?? activityV1Mode();
   const relayActivity =
     transport?.activityApi && activityMode !== "off"
       ? createActivityStore({

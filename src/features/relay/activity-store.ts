@@ -105,6 +105,11 @@ export type LiveActivityMessage = Readonly<{
   own: boolean;
 }>;
 
+export type CapturedRowPreview = Readonly<{
+  at: number | undefined;
+  previewId: string | null | undefined;
+}>;
+
 type HeldIntent = Readonly<{
   intent: ReadIntent;
   at: number | undefined;
@@ -576,14 +581,34 @@ export class ActivityStore {
   /** Resolves once every dispatched write currently in flight has settled. */
   whenFlushed = (): Promise<void> => this.writing.then(() => {});
 
-  private enqueueWrite(epoch: number, intents: readonly ReadIntent[]) {
+  private applyIfCurrent(
+    intent: ReadIntent,
+    captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
+  ) {
+    const snap = captured?.get(intent);
+    if (
+      snap &&
+      intent.type === "mark_through" &&
+      !this.list.matches({ intent, at: snap.at, previewId: snap.previewId })
+    )
+      return undefined;
+    return this.list.intend(intent);
+  }
+
+  private enqueueWrite(
+    epoch: number,
+    intents: readonly ReadIntent[],
+    captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
+  ) {
     const job = async () => {
       for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
         if (this.closed || epoch !== this.epoch) return;
         const batch = intents.slice(at, at + ACTIVITY_MAX_INTENTS);
         // Capture `before` right before each batch so an earlier batch or live
         // update is never overwritten by a stale pre-flush row snapshot.
-        const before = batch.map((intent) => this.list.intend(intent));
+        const before = batch.map((intent) =>
+          this.applyIfCurrent(intent, captured),
+        );
         this.emit();
         await this.post(batch, before);
       }
@@ -711,7 +736,10 @@ export class ActivityStore {
    * mutating the persisted list; `send` returns right after queueing. A `since`
    * read afterwards brings the totals the write changed. A mark asked for
    * before a `clear` sends nothing after it. */
-  send = async (intents: readonly ReadIntent[]) => {
+  send = async (
+    intents: readonly ReadIntent[],
+    captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
+  ) => {
     if (this.closed || !intents.length) return;
     const epoch = this.epoch;
     if (
@@ -720,11 +748,16 @@ export class ActivityStore {
       this.heldInFlight.length > 0
     ) {
       for (const intent of intents) {
-        const current = this.list.rowFor(intent);
+        const snap = captured?.get(intent);
+        const current = snap ? undefined : this.list.rowFor(intent);
         this.held.push({
           intent,
-          at: current?.at,
-          previewId: current ? (current.preview?.id ?? null) : undefined,
+          at: snap ? snap.at : current?.at,
+          previewId: snap
+            ? snap.previewId
+            : current
+              ? (current.preview?.id ?? null)
+              : undefined,
         });
       }
       if (this.held.length > MAX_HELD_INTENTS) {
@@ -738,7 +771,9 @@ export class ActivityStore {
       return;
     }
     if (intents.length <= ACTIVITY_MAX_INTENTS) {
-      const before = intents.map((intent) => this.list.intend(intent));
+      const before = intents.map((intent) =>
+        this.applyIfCurrent(intent, captured),
+      );
       this.emit();
       const job = async () => {
         if (this.closed || epoch !== this.epoch) return;
@@ -748,7 +783,7 @@ export class ActivityStore {
       this.writing = result.catch(() => {});
       await result;
     } else {
-      await this.enqueueWrite(epoch, intents);
+      await this.enqueueWrite(epoch, intents, captured);
     }
     if (!this.closed && epoch === this.epoch) void this.sync();
   };

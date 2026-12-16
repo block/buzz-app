@@ -531,3 +531,117 @@ test("display local keeps base UI reads while still sending dwell mark_read", as
     ],
   ]);
 });
+
+test("markAllChannelsRead captures previews at click time so a message arriving during local save stays unread", async () => {
+  const msgA = message(peer, CHANNEL, "first", 10);
+  const msgB = message(peer, CHANNEL, "second", 20);
+  const h = await setup(
+    [msgA],
+    [conversationRow(CHANNEL, { unread: true, preview: msgA.id })],
+  );
+  await h.loaded();
+  // Hold writes so the mark enters `store.held`, then flush with `applied` and no echoed rows.
+  h.store.setCarried(false);
+
+  let releaseLocal!: () => void;
+  vi.spyOn(h.base, "markAllChannelsRead").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        releaseLocal = () => resolve({} as never);
+      }),
+  );
+
+  const sweep = h.unread.markAllChannelsRead();
+  // Message B arrives while the local save is still pending.
+  h.store.observe({
+    channelId: CHANNEL,
+    id: msgB.id,
+    pubkey: peer.pubkey,
+    createdAt: 20,
+    own: false,
+    broadcast: false,
+    agents: false,
+  });
+  releaseLocal();
+  await sweep;
+
+  // Held view must NOT hide B behind the older click-time mark_through(A).
+  expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(true);
+
+  // Even after the relay responds `applied` with no echoed rows, B stays unread.
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  h.store.setCarried(true);
+  await h.store.whenFlushed();
+  expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(true);
+});
+
+test("markAllChannelsRead skips scopes marked unread while the sweep is saving locally", async () => {
+  const msgX = message(peer, CHANNEL, "x", 10);
+  const msgY = message(peer, DM, "y", 11);
+  const h = await setup(
+    [msgX, msgY],
+    [
+      conversationRow(CHANNEL, { unread: true, preview: msgX.id }),
+      conversationRow(DM, { kind: "dm", unread: true, preview: msgY.id }),
+    ],
+  );
+  await h.loaded();
+
+  let releaseSweep!: () => void;
+  vi.spyOn(h.base, "markAllChannelsRead").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        releaseSweep = () => resolve({} as never);
+      }),
+  );
+  vi.spyOn(h.base, "markUnreadLocal").mockResolvedValue({} as never);
+
+  const sweep = h.unread.markAllChannelsRead();
+  // While the sweep is awaiting local saves, the user manually marks CHANNEL unread.
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: CHANNEL });
+  releaseSweep();
+  await sweep;
+  await h.store.whenFlushed();
+
+  // Relay must receive mark_unread(CHANNEL) and mark_through(DM), NEVER the superseded mark_through(CHANNEL).
+  expect(h.sent).toEqual([
+    [{ type: "mark_unread", target: { channelId: CHANNEL } }],
+    [
+      {
+        type: "mark_through",
+        target: { channelId: DM },
+        messageId: msgY.id,
+      },
+    ],
+  ]);
+  expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(h.store.snapshot().rows.get(`dm:${DM}`)?.unread).toBe(false);
+});
+
+test("ordinary non-broadcast DM thread reply stays unread in Activity when the DM row is read and the thread row is unread", async () => {
+  const dmRoot = message(me, DM, "root", 10);
+  const dmReply = message(peer, DM, "reply in dm thread", 20, [
+    ["e", dmRoot.id, "", "reply"],
+  ]);
+  const h = await setup(
+    [dmRoot, dmReply],
+    [
+      conversationRow(DM, { kind: "dm", unread: false, preview: dmRoot.id }),
+      {
+        kind: "thread",
+        id: dmRoot.id,
+        channel_id: DM,
+        root_id: dmRoot.id,
+        at: 20,
+        preview: { id: dmReply.id, pubkey: peer.pubkey, created_at: 20 },
+        unread: true,
+        state: "default",
+      },
+    ],
+  );
+  await h.loaded();
+  const dmItem = h.unread.inbox().items.find((item) => item.channelId === DM);
+  expect(dmItem).toBeDefined();
+  expect(dmItem?.unreadCount).toBeGreaterThan(0);
+});

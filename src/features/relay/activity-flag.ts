@@ -16,13 +16,16 @@ export type ActivityV1Mode = "off" | "shadow" | "on";
 export const ACTIVITY_MODE_OVERRIDE_KEY = "buzz-relay-v1-unread-mode";
 
 function parseBuildMode(raw: unknown): ActivityV1Mode {
-  if (raw === "shadow") return "shadow";
-  if (raw === "1" || raw === "on") return "on";
+  // `"on"` stays clamped to `"shadow"` until one-time NIP-RS carryover opens
+  // the write hold (follow-up #5737), so no build displays relay rows while
+  // marks cannot reach the relay.
+  if (raw === "shadow" || raw === "1" || raw === "on") return "shadow";
   return "off";
 }
 
 function parseOverride(raw: string | null): ActivityV1Mode | undefined {
-  if (raw === "off" || raw === "shadow" || raw === "on") return raw;
+  if (raw === "off") return "off";
+  if (raw === "shadow" || raw === "on") return "shadow";
   return undefined;
 }
 

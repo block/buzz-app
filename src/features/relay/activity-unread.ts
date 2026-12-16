@@ -18,7 +18,11 @@ import {
   type ActivityTarget,
   type ReadIntent,
 } from "./activity-api";
-import type { ActivityState, ActivityStore } from "./activity-store";
+import type {
+  ActivityState,
+  ActivityStore,
+  CapturedRowPreview,
+} from "./activity-store";
 import { agentAudience } from "./audience";
 import type { RelayEvent } from "./events";
 import type { InboxItem, InboxSnapshot } from "./inbox";
@@ -150,24 +154,39 @@ function relayCounts(base: UnreadSnapshot, row: ActivityRow) {
 const readOnRelay = (row: ActivityRow | undefined) =>
   !!row && !row.unread && !row.muted;
 
-/** The relay row an Inbox item's messages are unread on: a thread item's
- * thread, otherwise (a DM) its conversation. */
-const itemRow = (item: InboxItem, index: RowIndex) =>
-  item.target.kind === "thread"
-    ? index.thread.get(item.target.rootId)
-    : index.conversation.get(item.channelId);
+/** Whether an Inbox item is read on the relay. A non-broadcast reply in a DM
+ * thread leaves the DM conversation row read while flagging its thread row
+ * unread, so DM items must also check their matching (or listed) thread rows. */
+function itemReadOnRelay(item: InboxItem, index: RowIndex): boolean {
+  if (item.target.kind === "thread")
+    return readOnRelay(index.thread.get(item.target.rootId));
+  const conversation = index.conversation.get(item.channelId);
+  if (!readOnRelay(conversation)) return false;
+  if (conversation?.kind !== "dm") return true;
+  if (item.rootId) {
+    const thread = index.thread.get(item.rootId);
+    if (thread && !readOnRelay(thread)) return false;
+  }
+  const threads = index.threads.get(item.channelId);
+  if (threads?.some((thread) => thread.unread)) return false;
+  return true;
+}
 
 const locallyUnread = (item: InboxItem) =>
   item.unreadCount > 0 || item.manual || !!item.moreUnread;
 
-/** A DM item shown unread once the relay lists its row as unread, as when
- * another device flagged it: local evidence alone has it read. Only a DM item
- * targets its channel. */
+/** A DM item shown unread once the relay lists its row (or a DM thread row) as
+ * unread, as when another device flagged it: local evidence alone has it read.
+ * Only a DM item targets its channel. */
 function relayUnread(item: InboxItem, index: RowIndex): InboxItem {
   if (item.target.kind !== "channel" || locallyUnread(item)) return item;
-  return itemRow(item, index)?.unread
-    ? Object.freeze({ ...item, unreadCount: 1 })
-    : item;
+  const conversation = index.conversation.get(item.channelId);
+  const unread =
+    conversation?.unread ||
+    (conversation?.kind === "dm" &&
+      ((item.rootId ? index.thread.get(item.rootId)?.unread : false) ||
+        index.threads.get(item.channelId)?.some((thread) => thread.unread)));
+  return unread ? Object.freeze({ ...item, unreadCount: 1 }) : item;
 }
 
 /** An item, and its mention projection, shown read once the relay lists its
@@ -181,7 +200,7 @@ function relayRead(
 ): InboxItem {
   const mention =
     item.mention && relayRead(item.mention, index, isMarked, projection);
-  if (!readOnRelay(itemRow(item, index)) || !locallyUnread(item))
+  if (!itemReadOnRelay(item, index) || !locallyUnread(item))
     return mention === item.mention
       ? item
       : Object.freeze({ ...item, mention });
@@ -377,7 +396,10 @@ class ActivityIntents {
   }
 }
 
-type Send = (intents: readonly ReadIntent[]) => void;
+type Send = (
+  intents: readonly ReadIntent[],
+  captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
+) => void;
 
 /** Row state from the relay once it has loaded, `base` before then and for
  * any target the relay does not list. Snapshots keep their identity until
@@ -540,20 +562,52 @@ function readMarks(
   };
 }
 
-/** Whole-row reads and unread marks. A channel's intents are taken when the
- * call is made, as its local cut is. */
+const intentScopeKey = (target: ActivityTarget) =>
+  `${target.channelId}/${target.rootId ?? ""}`;
+
+function captureRowPreviews(
+  rows: RelayRows,
+  intents: readonly ReadIntent[],
+): ReadonlyMap<ReadIntent, CapturedRowPreview> {
+  const captured = new Map<ReadIntent, CapturedRowPreview>();
+  if (!intents.length) return captured;
+  const index = rows.index();
+  for (const intent of intents) {
+    const row = intent.target.rootId
+      ? index.thread.get(intent.target.rootId)
+      : index.conversation.get(intent.target.channelId);
+    captured.set(intent, {
+      at: row?.at,
+      previewId: row ? (row.preview?.id ?? null) : undefined,
+    });
+  }
+  return captured;
+}
+
+/** Whole-row reads and unread marks. A channel's intents and row previews are
+ * captured when the call is made, and any scope touched by a newer manual mark
+ * while `markAllChannelsRead` is in flight is skipped so the sweep never
+ * overwrites a later `mark_unread`. */
 function rowMarks(
   base: UnreadCapability,
+  rows: RelayRows,
   intents: ActivityIntents,
   send: Send,
+  touchScope: (target: ActivityTarget) => void,
+  scopeVersion: (target: ActivityTarget) => number,
 ) {
-  const after =
-    (run: () => Promise<ReadMutationResult>, sent: readonly ReadIntent[]) =>
-    async () => {
+  const after = (
+    run: () => Promise<ReadMutationResult>,
+    sent: readonly ReadIntent[],
+  ) => {
+    const captured = captureRowPreviews(rows, sent);
+    return async () => {
+      for (const intent of sent) touchScope(intent.target);
       const result = await run();
-      send(sent);
+      send(sent, captured);
       return result;
     };
+  };
   return {
     markChannelRead: (channelId: string) =>
       after(
@@ -574,13 +628,26 @@ function rowMarks(
       ),
     async markAllChannelsRead(channelIds?: ReadonlySet<string>) {
       const all = intents.all(channelIds);
+      const captured = captureRowPreviews(rows, all);
+      const clickedVersions = new Map(
+        all.map((intent) => [
+          intentScopeKey(intent.target),
+          scopeVersion(intent.target),
+        ]),
+      );
       try {
         return await base.markAllChannelsRead(channelIds);
       } finally {
-        send(all);
+        const remaining = all.filter(
+          (intent) =>
+            scopeVersion(intent.target) ===
+            clickedVersions.get(intentScopeKey(intent.target)),
+        );
+        send(remaining, captured);
       }
     },
     async markUnreadLocal(target: ReadTarget) {
+      if (target.kind !== "message") touchScope(activityTarget(target));
       const result = await base.markUnreadLocal(target);
       // A message-level mark has no relay equivalent, so it stays here.
       if (target.kind !== "message")
@@ -588,8 +655,11 @@ function rowMarks(
       return result;
     },
     async clearUnreadLocal(target: ReadTarget) {
+      if (target.kind !== "message") touchScope(activityTarget(target));
+      const sent = target.kind !== "message" ? intents.throughRow(target) : [];
+      const captured = captureRowPreviews(rows, sent);
       const result = await base.clearUnreadLocal(target);
-      if (target.kind !== "message") send(intents.throughRow(target));
+      if (sent.length) send(sent, captured);
       return result;
     },
   };
@@ -607,8 +677,15 @@ export function createActivityUnread({
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
-  const send: Send = (sent) => {
-    if (sent.length) void store.send(sent).catch(() => {});
+  const versions = new Map<string, number>();
+  const touchScope = (target: ActivityTarget) => {
+    const key = intentScopeKey(target);
+    versions.set(key, (versions.get(key) ?? 0) + 1);
+  };
+  const scopeVersion = (target: ActivityTarget) =>
+    versions.get(intentScopeKey(target)) ?? 0;
+  const send: Send = (sent, captured) => {
+    if (sent.length) void store.send(sent, captured).catch(() => {});
   };
   const tagsYou = (id: string) => {
     const found = event(id);
@@ -619,6 +696,6 @@ export function createActivityUnread({
     ...(display === "relay" ? rowViews(base, rows, store, projection) : {}),
     reading: relayReading(base, intents, send, tagsYou),
     ...readMarks(base, intents, send),
-    ...rowMarks(base, intents, send),
+    ...rowMarks(base, rows, intents, send, touchScope, scopeVersion),
   });
 }

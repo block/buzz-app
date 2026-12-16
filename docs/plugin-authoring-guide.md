@@ -335,6 +335,9 @@ while people discuss what they see.
 The workspace ref's `openPanel(target)` uses the viewer's placement preference.
 On false (including Main), open the full page. A panel can set `embedded`
 on its own workspace to get just the confirmed reader and its own composer.
+Choosing **Reply** on a message or opening a thread in an embedded reader
+opens the full conversation page. Sending from the panel’s composer keeps
+the reader in the panel.
 Embedded readers omit the tab strip, workspace controls, `body` and workspace
 ref. On hosts without the marker keep the original conversation view.
 

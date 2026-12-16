@@ -2129,7 +2129,7 @@ function ThreadMessages({
       !(unreadBoundary !== undefined && placed.current !== boundary) &&
       !(active && !shown.current)
     ) {
-      read.pending = () => positionReading(true);
+      read.pending = () => latestPositioning.current(true);
       read.frame ??= requestAnimationFrame(() => {
         read.frame = undefined;
         positionPending();
@@ -2364,6 +2364,13 @@ function ThreadMessages({
     }
     captureResizePosition();
   };
+  // The frame positions with the latest commit's state: a tab covered after
+  // a live reply waited must not run that reply's render, which still has it
+  // shown.
+  const latestPositioning = useRef(positionReading);
+  useLayoutEffect(() => {
+    latestPositioning.current = positionReading;
+  });
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rendered rows/profiles change scroll height; sending is explicit navigation intent.
   useLayoutEffect(
     () => positionReading(),

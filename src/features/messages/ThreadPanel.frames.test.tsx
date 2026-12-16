@@ -229,7 +229,7 @@ function harness() {
     published = { ...snapshot };
     for (const listener of threadListeners) listener();
   };
-  const { container } = render(<ThreadPanel {...props} />);
+  const { container, rerender } = render(<ThreadPanel {...props} />);
   const scroller = container.querySelector(
     "[data-message-scroller]",
   ) as HTMLElement;
@@ -274,6 +274,11 @@ function harness() {
         for (const listener of profileListeners) listener();
         for (const listener of activityListeners) listener();
       }
+    },
+    /** Selects or covers this tab, as the workspace does. */
+    show(active: boolean) {
+      container.toggleAttribute("data-covered", !active);
+      rerender(<ThreadPanel {...props} active={active} />);
     },
     resize(height: number) {
       viewport = height;
@@ -492,3 +497,25 @@ it.each([true, false])(
     expect(resizedFollow.top).toBe(resizedFollow.h.bottom);
   },
 );
+
+it("returns a held reader to its place when its tab is covered before a waiting reply's frame", async () => {
+  const h = harness();
+  await openAtBottom(h);
+  fireEvent.wheel(h.scroller, { deltaY: -1 });
+  h.scroll(700);
+  await h.frame();
+  const before = h.firstShown();
+
+  // A live reply waits for the frame, and the tab is covered before it runs.
+  await h.task(() => {
+    h.snapshot.replies = [...h.snapshot.replies, reply(20)];
+  });
+  await h.task(() => h.show(false));
+  await h.frame();
+
+  // WebKit drops the covered reader's scroll offset.
+  h.scroller.scrollTop = 0;
+  await h.task(() => h.show(true));
+  await h.frame();
+  expect(h.firstShown()).toEqual(before);
+});

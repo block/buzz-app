@@ -1547,9 +1547,13 @@ runs the tool on this device and posts through the provider as the agent.
   confirms the post by a read. The receipt survives a restart, and
   `messageDelivery.status` and `messageDelivery.wake` work as for an agent
   on this device. The agent must be allowed to post at the destination.
-- A repeat of `id` for the same agent joins the first call. A repeat that
-  differs in conversation, name or arguments is refused. A call that failed
-  before any post can be reported again.
+- A repeat of `id` while the call runs joins it; one that differs in
+  conversation, name or arguments is refused. After the call settles, or
+  after a restart, a repeat runs the tool again. Posts then keep their
+  operations (`<id>:<n>` in call order, or the queued message's own), so the
+  provider posts nothing twice.
+- A queued message that the provider never posts settles as `unknown` after
+  15 minutes of failed attempts.
 - Older hosts ignore `hosted` and `remote.tools` and lack `callHostedTool`.
   Call it as `ctx.agents.callHostedTool?.(call)` and treat a missing method as
   no hosted tools.

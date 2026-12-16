@@ -2293,9 +2293,8 @@ export type Agents = {
    * plugin that registered its type. It rejects unless the type's provider
    * names the tool, the tool sets `hosted`, the signed-in viewer owns the
    * agent, and the agent is in the call's channel; the tool's client stops
-   * when any of that changes. A call repeated by `id` joins or returns the
-   * first one's result while this copy of Buzz runs, and rejects when it
-   * differs from the first. */
+   * when any of that changes. A call repeated by `id` joins the first one
+   * while it runs, and rejects when it differs from it. */
   callHostedTool(call: HostedToolCall, signal?: AbortSignal): Promise<Reply>;
   /** Session controls are available only in the copy holding this agent. */
   sessionState(agent: AgentKey, place: SessionPlace): SessionState;

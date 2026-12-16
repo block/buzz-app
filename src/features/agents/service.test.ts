@@ -20457,7 +20457,10 @@ it("reads a hosted agent's attention through its provider, for one session and c
 
 /** A hosted agent in `hostedChannel` whose provider lets it call `notes_add`. */
 const hostedChannel = "22222222-2222-2222-2222-222222222222";
-async function toolCaller(options?: Parameters<typeof setup>[0]) {
+async function toolCaller(
+  options?: Parameters<typeof setup>[0],
+  names = ["notes_add"],
+) {
   const fixture = await setup(options);
   const { type, remote } = cloud();
   const roster = { members: [viewer, hostedKey] };
@@ -20485,7 +20488,7 @@ async function toolCaller(options?: Parameters<typeof setup>[0]) {
   );
   fixture.plugin.agents.register({
     ...type,
-    remote: { ...remote, tools: { names: ["notes_add"], publish } },
+    remote: { ...remote, tools: { names, publish } },
   });
   await fixture.service.create({ type: "example/cloud", name: "Sky" });
   const call = vi.fn(
@@ -20554,7 +20557,8 @@ it("runs a hosted agent's tool call as that agent in its provider's conversation
   });
 });
 
-it("posts a hosted agent's queued message through its provider and confirms it by a read", async () => {
+/** An in-memory message journal on a host that offers message delivery. */
+function hostedJournal() {
   const rows = new Map<string, MessageDeliveryRow>();
   const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
     get: async (key) => rows.get(key.join()),
@@ -20586,6 +20590,100 @@ it("posts a hosted agent's queued message through its provider and confirms it b
     if (locks) Object.defineProperty(navigator, "locks", locks);
     else Reflect.deleteProperty(navigator, "locks");
   });
+  return rows;
+}
+const deliversMessages: Parameters<typeof setup>[0] = {
+  extend: ({ native, session }) => {
+    Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
+    Object.assign(session, { agentMessageAccess: () => "allowed" });
+  },
+};
+const drain = (service: object) =>
+  (service as { drainMessages(): void }).drainMessages();
+
+it("settles a hosted agent's queued message as unknown when its provider never posts it", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  onTestFinished(() => void vi.useRealTimers());
+  hostedJournal();
+  const { plugin, service, call, publish, request } =
+    await toolCaller(deliversMessages);
+  publish.mockRejectedValue(new Error("Provider unavailable"));
+  call.mockImplementationOnce(async (client) => {
+    await client.queueMessage?.({
+      operationId: "report-2",
+      channel: hostedChannel,
+      text: "Review done",
+    });
+    return "queued";
+  });
+  await plugin.agents.callHostedTool(request);
+  const agent = service
+    .snapshot()
+    .agents.find(({ pubkey }) => pubkey === hostedKey);
+  assert.exists(agent);
+  const status = () =>
+    plugin.agents.messageDelivery?.status(agent.key, "report-2");
+  drain(service);
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+  expect(await status()).toMatchObject({ status: "queued" });
+  vi.setSystemTime(Date.now() + 16 * 60_000);
+  drain(service);
+  await vi.waitFor(async () =>
+    expect(await status()).toEqual({
+      operationId: "report-2",
+      status: "unknown",
+    }),
+  );
+  expect(publish).toHaveBeenCalledTimes(2);
+});
+
+it("queues a hosted agent's message from a tool of another plugin than its provider", async () => {
+  hostedJournal();
+  const { ctx, plugin, service, publish, request } = await toolCaller(
+    deliversMessages,
+    ["notes_list"],
+  );
+  const other = ctx.extend({
+    pluginOwner: Object.freeze({ id: "example.other", revision: "bundled" }),
+  }).agents;
+  other.addTool({
+    name: "notes_list",
+    description: "Lists notes.",
+    inputSchema: { type: "object" },
+    hosted: true,
+    call: async (client) =>
+      (
+        await client.queueMessage?.({
+          operationId: "report-3",
+          channel: hostedChannel,
+          text: "Listed",
+        })
+      )?.status ?? "none",
+  });
+  await expect(
+    plugin.agents.callHostedTool({ ...request, name: "notes_list" }),
+  ).resolves.toBe("queued");
+  drain(service);
+  await vi.waitFor(() =>
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: "message:example.other:report-3" }),
+    ),
+  );
+  // The receipt belongs to the tool's plugin, not to the provider's.
+  const agent = service
+    .snapshot()
+    .agents.find(({ pubkey }) => pubkey === hostedKey);
+  assert.exists(agent);
+  expect(
+    await other.messageDelivery?.status(agent.key, "report-3"),
+  ).toMatchObject({ eventId: "1".repeat(64) });
+  expect(
+    await plugin.agents.messageDelivery?.status(agent.key, "report-3"),
+  ).toEqual({ operationId: "report-3", status: "unknown" });
+});
+
+it("posts a hosted agent's queued message through its provider and confirms it by a read", async () => {
+  hostedJournal();
   const signMessage = vi.fn();
   const { plugin, service, session, call, publish, request } = await toolCaller(
     {
@@ -20636,7 +20734,7 @@ it("posts a hosted agent's queued message through its provider and confirms it b
   expect(signMessage).not.toHaveBeenCalled();
 });
 
-it("runs a repeated hosted tool call once, and refuses one that differs", async () => {
+it("joins a repeated hosted tool call while it runs, and refuses one that differs", async () => {
   const { plugin, call, request } = await toolCaller();
   const gate = deferred<string>();
   call.mockImplementationOnce(() => gate.promise);
@@ -20651,8 +20749,12 @@ it("runs a repeated hosted tool call once, and refuses one that differs", async 
   gate.resolve("noted");
   await expect(first).resolves.toBe("noted");
   await expect(second).resolves.toBe("noted");
-  await expect(plugin.agents.callHostedTool(request)).resolves.toBe("noted");
   expect(call).toHaveBeenCalledTimes(1);
+  // After it settles, a repeat runs the tool again, as after a restart.
+  await expect(plugin.agents.callHostedTool(request)).resolves.toBe(
+    `noted as ${hostedKey}`,
+  );
+  expect(call).toHaveBeenCalledTimes(2);
 });
 
 it("refuses a hosted tool call outside what its provider, tool and channel allow", async () => {

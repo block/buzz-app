@@ -60,6 +60,7 @@ export type MessageDeliveryRow = Readonly<{
   attempted?: boolean;
   retries?: number;
   retryAt?: number;
+  queuedAt?: number;
   wakeClaim?: string;
   receipt: AgentMessageReceipt;
 }>;
@@ -113,8 +114,9 @@ export async function readAgentMessageReceipt(
 }
 
 // The relay checks its write window before it deduplicates exact event IDs.
+const WRITE_WINDOW_MS = 15 * 60_000;
 const expired = (event: RelayEvent) =>
-  event.created_at < Math.floor(Date.now() / 1_000) - 15 * 60;
+  event.created_at * 1_000 < Date.now() - WRITE_WINDOW_MS;
 
 const pending = (
   row: MessageDeliveryRow,
@@ -256,7 +258,19 @@ export class AgentMessageOutbox {
               : current,
           );
     if (!pending(queued, row)) return;
-    const signed = await this.prepare(operation, row);
+    // A signer that also posts may fail for good. Without an event, only the
+    // row's age can settle it, and the signer may still have posted.
+    const stale =
+      row.attempted &&
+      !row.signed &&
+      (row.queuedAt ?? Number.POSITIVE_INFINITY) < Date.now() - WRITE_WINDOW_MS;
+    const signed = await this.prepare(operation, row).catch(
+      (error: unknown) => {
+        if (!stale || signal.aborted) throw error;
+        return null;
+      },
+    );
+    if (signed === null) return this.finish(row, "unknown");
     if (!signed) return;
     signal.throwIfAborted();
     const reconciled =
@@ -323,6 +337,7 @@ export class AgentMessageOutbox {
         partition: operation.partition,
         pending: operation.partition,
         retryAt: Date.now(),
+        queuedAt: Date.now(),
         route,
         text,
         digest,

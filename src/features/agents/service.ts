@@ -6162,11 +6162,13 @@ export class AgentsService extends Service implements Agents {
       }
     })();
     this.hostedCalls.set(key, { call: exact, result });
-    // A call that never started may be asked again.
-    result.catch(() => {
-      if (this.hostedCalls.get(key)?.result === result && posts === 0)
+    // Only a running call is joined. A later repeat runs the tool again, and
+    // its posts keep their operations, so the provider posts nothing twice.
+    const settle = () => {
+      if (this.hostedCalls.get(key)?.result === result)
         this.hostedCalls.delete(key);
-    });
+    };
+    result.then(settle, settle);
     return result;
   }
   /** Stops the hosted agent's turn in `place`; false when none was running. */

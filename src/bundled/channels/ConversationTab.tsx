@@ -33,12 +33,16 @@ import {
   MainComposer,
   PassMainDraft,
 } from "../../features/messages/reply-hold";
+import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
+import { Button } from "../../shared/design-system/ui/Button";
+import messageStyles from "../../features/messages/Messages.module.css";
 import styles from "./ChannelTabs.module.css";
 
 type ConversationTabProps = {
   tab: Tab;
   intro?: ReactNode;
+  body?: ConversationWorkspaceProps["body"];
   /** The channel timeline and a thread tab show it, not a thread a
    * conversation tab opens in place. */
   trailing?: ConversationWorkspaceProps["trailing"];
@@ -60,16 +64,21 @@ type ConversationTabProps = {
   close(): void;
   /** The current route's request, only for the thread it addresses. */
   navigation?: PageNavigation | undefined;
+  /** Host navigator for conversation-level actions such as forwarding. */
+  navigator?: Navigation | undefined;
   onRetryNavigation?: (() => void) | undefined;
   onResolvedRoot?: ((rootId: string) => void) | undefined;
   onDifferentThread?: ((requested: string, kept: string) => void) | undefined;
-  /** Where a thread shown here lives, when it can open there. */
+  /** Where this conversation lives, when it can open there. */
   parent?: ThreadPanelProps["parent"];
+  /** A sheet drawn over this view's composer, such as an inline thread. */
+  sheet?: ReactNode;
 };
 /** Each secondary conversation retains its own editing and media-review scope. */
 export function ConversationTab({
   tab,
   intro,
+  body,
   trailing,
   subthreadId,
   latestRequest,
@@ -86,10 +95,12 @@ export function ConversationTab({
   openThread,
   close,
   navigation,
+  navigator,
   onRetryNavigation,
   onResolvedRoot,
   onDifferentThread,
   parent,
+  sheet,
 }: ConversationTabProps) {
   // A saved reply intent belongs to the previous visit, not this restoration;
   // a renamed or merged copy of the tab carries the same request.
@@ -167,7 +178,8 @@ export function ConversationTab({
         scope={scope}
         extensions={extensions}
         channel={channel}
-        active={active && visit}
+        active={active && visit && !body}
+        navigation={navigator}
         interactions={{
           onOpenLink,
           canOpenLink,
@@ -187,9 +199,10 @@ export function ConversationTab({
               <PassMainDraft>
                 <ConversationThread
                   intro={intro}
+                  body={body}
                   trailing={trailing}
                   latestRequest={active ? latestRequest : undefined}
-                  active={active}
+                  active={active && !body}
                   shown={active}
                   messageId={tab.messageId}
                   subthreadId={subthreadId}
@@ -214,12 +227,13 @@ export function ConversationTab({
                   parent={parent}
                 />
               </PassMainDraft>
+              {sheet}
               <LayerReader channelId={channel.id} />
             </ComposerScopeProvider>
           ) : (
             // The address names no view in a conversation tab, so its details
             // open in place.
-            <ComposerScopeProvider local shown={active}>
+            <ComposerScopeProvider local={!body} shown={active}>
               {target && inTimeline === false ? (
                 <PassMainDraft>
                   <ConversationThread
@@ -237,8 +251,21 @@ export function ConversationTab({
                 </PassMainDraft>
               ) : (
                 <SoloColumn enabled={soloConversation}>
+                  {parent && !soloConversation && (
+                    <p className={messageStyles.threadParent}>
+                      In{" "}
+                      <Button
+                        variant="link"
+                        size="inline"
+                        onClick={parent.open}
+                      >
+                        {parent.label}
+                      </Button>
+                    </p>
+                  )}
                   <ChannelBody
                     intro={intro}
+                    body={body}
                     trailing={trailing}
                     latestRequest={active ? latestRequest : undefined}
                     viewer={session.viewer}
@@ -271,6 +298,8 @@ export function ConversationTab({
                   </MainComposer>
                 </SoloColumn>
               )}
+              {sheet}
+              {body && <LayerReader channelId={channel.id} />}
             </ComposerScopeProvider>
           )}
         </section>

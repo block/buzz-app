@@ -23,6 +23,7 @@ import {
 } from "../../features/agent-harness/session-scope";
 import { protectionTranscript } from "./protection-transcript";
 import { compactAt } from "../../features/agents/compact-at";
+import { failureTags } from "../../features/agents/failure-words";
 import { launchModel, routeOf } from "../../features/agents/model-routes";
 import type { PRESET } from "../../features/agents/recommended";
 import { fileStore } from "../../features/agents/state";
@@ -500,6 +501,9 @@ export class ClaudeRuntime {
   /** A failed turn's error as its report says it, such as where to fix
    * Claude's credentials. */
   explain: (error: string) => string = (error) => error;
+  /** Whether a failed turn's error says Claude was signed out, so the host
+   * keeps the turn to offer once Claude can sign in again. */
+  signedOut: (error: string) => boolean = () => false;
   /** Whether the Usage plugin is on, asked as each one-off turn starts: only
    * then is the turn's key kept with its session, for Usage. */
   usageOn: () => boolean = () => false;
@@ -662,6 +666,8 @@ export class ClaudeRuntime {
           saved.key,
           this.readyReads,
         );
+        // Its failures say when Claude there was signed out, as here.
+        runtime.signedOut = (error) => this.signedOut(error);
         runtime.subscribe(() => this.notify());
         this.remote.set(key, { agent, conversation, runtime, execution });
         execution.signal.addEventListener(
@@ -880,13 +886,14 @@ export class ClaudeRuntime {
   /** `models`, saying whether Claude itself lists the current model. */
   private async catalog(agent: AgentKey) {
     const entry = this.agents.get(agent);
-    const saved = entry?.config.model.trim();
-    const configured = saved && launchModel(saved);
     const {
       models: listed,
       model: reported,
       effort,
     } = (await entry?.sessions.metadata()) ?? { models: [] };
+    // After the read: a settings sync during it replaces the config.
+    const saved = entry?.config.model.trim();
+    const configured = saved && launchModel(saved);
     // A turn without a pick keeps the session's effort on any model.
     const resting = (efforts: readonly Effort[]) =>
       effort && efforts.some((level) => level.id === effort) ? { effort } : {};
@@ -899,6 +906,9 @@ export class ClaudeRuntime {
         label: modelName(model.resolvedModel ?? model.value),
         efforts: offeredEfforts,
         ...resting(offeredEfforts),
+        ...(model.resolvedModel && model.resolvedModel !== model.value
+          ? { resolvedModel: model.resolvedModel }
+          : {}),
       };
     });
     // A saved route is the current choice; the agents service lists it.
@@ -1691,12 +1701,14 @@ export class ClaudeRuntime {
         };
         await wait;
         if (interrupted) {
-          delivered = Promise.resolve({ ok: true });
+          // Stopped before Claude ran it: no proof Claude can sign in.
+          delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
         const { text: prepared, contextRoot } = await prompt(false);
         if (interrupted) {
-          delivered = Promise.resolve({ ok: true });
+          // Stopped before Claude ran it: no proof Claude can sign in.
+          delivered = Promise.resolve({ ok: true, stopped: true });
           return;
         }
         entry.handle = agent;
@@ -1855,8 +1867,18 @@ export class ClaudeRuntime {
     // Deliveries keep their order: a later one waits on this handover, and
     // one with nothing to wait for is handed over before `run` returns.
     if (!wait && !handoff.deferred && !admittedDeferred) await handed;
-    // The turn outlives `run`, which the host is told so it shows it as working.
-    workingUntil(done);
+    // The turn outlives `run`, which the host is told so it shows it as
+    // working, and whether it failed signed out.
+    workingUntil(
+      done.then((result) =>
+        !result.ok &&
+        [result.error, result.cause].some(
+          (error) => error !== undefined && this.signedOut(error),
+        )
+          ? { ...result, signedOut: true as const }
+          : result,
+      ),
+    );
     this.notify();
     this.watch(done, async (error) => {
       if (error)
@@ -2209,6 +2231,7 @@ export class ClaudeRuntime {
                 ],
               ]),
           ["p", agent.owner],
+          ...failureTags(error),
         ],
       })
       .catch((failure) =>
@@ -2395,6 +2418,7 @@ export class ClaudeRuntime {
       contextRoot,
       total: earlier.length + 1,
       names,
+      owner,
       ...(signingAuthority ? { signingAuthority } : {}),
       ...(section ? { project: section } : {}),
       ...(scope === "community" && project

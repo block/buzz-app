@@ -16355,8 +16355,17 @@ it.each(["relaunch", "cancel"])(
         storage: open(),
         identities: [echo],
         history: first.history,
+        typeId: "other",
+        starting: true,
       });
       onTestFinished(() => next.ctx.fiber.dispose());
+      // Attention is already shown, but this agent's harness is still loading.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(heard(next.run)).toEqual([]);
+      const mentions = streamKey(bot, MENTIONS);
+      expect(readCheckpoints(open())[mentions]).toEqual(saved[mentions]);
+      expect(readCheckpoints(open())[watch]).toEqual(saved[watch]);
+      next.plugin.agents.register({ ...next.type, id: "echo" });
       await vi.advanceTimersByTimeAsync(5_000);
       expect(heard(next.run).sort()).toEqual([
         "late mention",

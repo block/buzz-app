@@ -348,6 +348,7 @@ async function fixture(
   fireEvent.click(screen.getByRole("button", { name: "Message actions" }));
   return {
     owner,
+    peer,
     original,
     publications,
     async setRole(next: "member" | "guest") {
@@ -2187,11 +2188,14 @@ it("row visits wait for the timeline's loaded messages, then follow document foc
     expect(snapshot().row?.observedCount).toBe(1);
     view.rerender(tree(true));
     expect(snapshot().row?.observedCount).toBe(0);
-    // Covering it again stops the row seeing what arrives meanwhile.
+    // Covered again, the row shows what arrives meanwhile.
     view.rerender(tree(true, false));
-    expect(setActive).toHaveBeenLastCalledWith("room", false);
+    await act(async () =>
+      h.relayHas(message(h.peer, "room", "Arrived while covered", 1700000010)),
+    );
+    expect(snapshot().row?.observedCount).toBe(1);
     view.rerender(tree(true));
-    expect(setActive).toHaveBeenLastCalledWith("room", true);
+    expect(snapshot().row?.observedCount).toBe(0);
     visibility.mockReturnValue("hidden");
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     // A focus notification while hidden must not resume the visit.

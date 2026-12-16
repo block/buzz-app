@@ -155,7 +155,7 @@ it("reads nothing where the session cannot check verified names", () => {
 it("names people by shared, then searched, verified names and keeps what found them", () => {
   const people = [
     { pubkey: key(1), name: "Fake", username: "fak" },
-    { pubkey: key(2), name: "Bea" },
+    { pubkey: key(2), name: "Bea", username: "bea" },
     { pubkey: key(3), name: "Cy" },
   ];
   const page = new Map([
@@ -169,14 +169,15 @@ it("names people by shared, then searched, verified names and keeps what found t
       name: "fname",
       username: "fname",
       fullName: "Fake Name",
-      profileNames: ["Fake", "fak", "fname"],
+      // The shared profile outranks the row, so its stale handle is gone.
+      profileNames: ["Fake", "fname"],
     },
     {
       pubkey: key(2),
       name: "bname",
       username: "bname",
       fullName: "Bea Name",
-      profileNames: ["Bea", "bname"],
+      profileNames: ["Bea", "bea", "bname"],
     },
     people[2],
   ]);

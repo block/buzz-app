@@ -340,7 +340,10 @@ export function withVerifiedNames<
 >(
   people: readonly T[],
   page: ReadonlyMap<string, VerifiedProfile>,
-  shared: ReadonlyMap<string, { verified?: VerifiedProfile | undefined }>,
+  shared: ReadonlyMap<
+    string,
+    { username?: string | undefined; verified?: VerifiedProfile | undefined }
+  >,
   preference: NamePreference = namePreference(),
 ): readonly VerifiedPerson<T>[] {
   let changed = false;
@@ -354,9 +357,14 @@ export function withVerifiedNames<
       name: verifiedLabel(verified, preference),
       username: verified.username,
       ...(verified.fullName ? { fullName: verified.fullName } : {}),
-      profileNames: [person.name, person.username, verified.displayName].filter(
-        (name): name is string => !!name,
-      ),
+      // A held profile's handle replaces the row's, so a removed one is gone.
+      profileNames: [
+        person.name,
+        shared.has(person.pubkey)
+          ? shared.get(person.pubkey)?.username
+          : person.username,
+        verified.displayName,
+      ].filter((name): name is string => !!name),
     };
   });
   return changed ? named : people;

@@ -683,19 +683,20 @@ export function createArtifactStore(viewer: string, relay: string) {
         indexedDB.cmp(left, right),
       );
       const readEach = (rest: string[]) => {
-        if (!rest.length) {
-          finish();
-          return;
-        }
-        let remaining = rest.length;
-        for (const id of rest)
-          then(
-            preferences.get(key(id)),
-            (pref: StoredPreference | undefined) => {
+        thenAll(
+          then,
+          rest.map(
+            (id): IDBRequest<StoredPreference | undefined> =>
+              preferences.get(key(id)),
+          ),
+          (found) => {
+            for (const [position, id] of rest.entries()) {
+              const pref = found[position];
               if (pref) values.set(id, pref.value);
-              if (--remaining === 0) finish();
-            },
-          );
+            }
+            finish();
+          },
+        );
       };
       if (densePreferences) {
         readEach(ids);

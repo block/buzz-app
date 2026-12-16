@@ -22,8 +22,17 @@ vi.mock("./MessageRow", () => ({
   ),
 }));
 vi.mock("./MessageComposer", () => ({ MessageComposer: () => null }));
+// Rows here register no message list, so each test says what a selection key
+// does to the scroller.
+let selectMessage: ((event: { preventDefault(): void }) => void) | undefined;
+vi.mock("./message-selection", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./message-selection")>()),
+  moveMessageSelection: (event: { preventDefault(): void }) =>
+    selectMessage?.(event),
+}));
 
 afterEach(() => {
+  selectMessage = undefined;
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -518,4 +527,22 @@ it("returns a held reader to its place when its tab is covered before a waiting 
   await h.task(() => h.show(true));
   await h.frame();
   expect(h.firstShown()).toEqual(before);
+});
+
+it("keeps a keyboard selection that moves the reader before a waiting reply's frame", async () => {
+  const h = harness();
+  await openAtBottom(h);
+  await h.task(() => {
+    h.snapshot.replies = [...h.snapshot.replies, reply(20)];
+  });
+  // Selection scrolls to an earlier message and takes the key.
+  selectMessage = (event) => {
+    h.scroller.scrollTop = 500;
+    event.preventDefault();
+  };
+  fireEvent.keyDown(h.scroller, { key: "ArrowUp" });
+  fireEvent.scroll(h.scroller);
+  const selected = h.firstShown();
+  await h.frame();
+  expect(h.firstShown()).toEqual(selected);
 });

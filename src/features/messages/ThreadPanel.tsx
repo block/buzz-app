@@ -3250,6 +3250,9 @@ function ThreadMessages({
           onPointerDown={keepReadingPosition}
           onKeyDown={(event) => {
             // Every key is reader intent, including one message selection takes.
+            // Selection scrolls the scroller itself, so it moves from the
+            // place the reader sees only after the waiting commits position.
+            positionPending();
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) return;

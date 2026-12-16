@@ -2145,7 +2145,7 @@ it("row visits wait for the timeline's loaded messages, then follow document foc
       ...h.owner.session,
       unread: { ...h.owner.session.unread, setChannelActive: setActive },
     };
-    const tree = (loaded: boolean, shown = true) => (
+    const tree = (loaded: boolean, shown = true, refreshing = false) => (
       <MessageManagement session={session} channelId="room">
         <PaneShownScope shown={shown}>
           <ChannelTimeline
@@ -2159,6 +2159,7 @@ it("row visits wait for the timeline's loaded messages, then follow document foc
               error: undefined,
               hasMore: false,
               loadingOlder: false,
+              refreshing,
               rows: [],
             }}
             onOpenLink={() => false}
@@ -2176,12 +2177,21 @@ it("row visits wait for the timeline's loaded messages, then follow document foc
     act(() => window.dispatchEvent(new Event("focus")));
     // Still loading, or offline: the row keeps its unread message.
     expect(snapshot().row?.observedCount).toBe(1);
+    // Rows restored from disk wait for the head read that verifies them.
+    view.rerender(tree(true, true, true));
+    await act(async () => {});
+    expect(snapshot().row?.observedCount).toBe(1);
     // Loaded behind another tab is not shown either.
     view.rerender(tree(true, false));
     await act(async () => {});
     expect(snapshot().row?.observedCount).toBe(1);
     view.rerender(tree(true));
     expect(snapshot().row?.observedCount).toBe(0);
+    // Covering it again stops the row seeing what arrives meanwhile.
+    view.rerender(tree(true, false));
+    expect(setActive).toHaveBeenLastCalledWith("room", false);
+    view.rerender(tree(true));
+    expect(setActive).toHaveBeenLastCalledWith("room", true);
     visibility.mockReturnValue("hidden");
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     // A focus notification while hidden must not resume the visit.

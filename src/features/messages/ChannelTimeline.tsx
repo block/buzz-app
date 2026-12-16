@@ -577,11 +577,11 @@ function Timeline({
     window.status === "ready" &&
     window.freshness === "verified" &&
     !awaitingHead;
-  // The channel's row is seen once its loaded messages are shown, not on entry
-  // or behind another tab.
+  // The channel's row sees what this timeline shows: loaded messages on
+  // screen, not on entry or behind another tab.
   const panelShown = usePanelShown();
   useEffect(() => {
-    if (pageVerified && panelShown && messageVisit?.ready) messageVisit.show();
+    if (pageVerified && panelShown) return messageVisit?.show();
   }, [pageVerified, panelShown, messageVisit]);
   const boundaryBaseline = useRef<NewMessageBoundaryBaseline | undefined>(
     retainedVisit?.baseline,

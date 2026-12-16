@@ -31,7 +31,10 @@ function Card() {
 
 /** A 200 by 400 list at the window's corner, holding 2000 px of rows. */
 function list(
-  options: Pick<ComponentProps<typeof DndContext>, "autoScroll"> = {},
+  options: Pick<
+    ComponentProps<typeof DndContext>,
+    "autoScroll" | "modifiers"
+  > = {},
   width = 200,
 ) {
   render(
@@ -107,4 +110,55 @@ it("leaves an axis alone when its step is not finite", () => {
   step();
   expect(element.scrollLeft).toBe(30);
   expect(element.scrollTop).toBe(490);
+});
+
+it("does not let a zero-threshold outer ancestor block an inner list from scrolling", () => {
+  render(
+    <DndContext autoScroll={{ threshold: { x: 0, y: 0.15 }, acceleration: 20 }}>
+      <div data-testid="outer" style={{ overflow: "auto" }}>
+        <div data-testid="inner" style={{ overflow: "auto" }}>
+          <Card />
+        </div>
+      </div>
+    </DndContext>,
+  );
+  const outer = screen.getByTestId("outer");
+  outer.getBoundingClientRect = () => new DOMRect(0, 0, 200, 400);
+  for (const [name, value] of Object.entries({
+    clientWidth: 200,
+    clientHeight: 400,
+    scrollWidth: 300,
+    scrollHeight: 400,
+  }))
+    Object.defineProperty(outer, name, { value });
+  outer.scrollLeft = 30;
+
+  const inner = screen.getByTestId("inner");
+  inner.getBoundingClientRect = () => new DOMRect(0, 0, 200, 400);
+  for (const [name, value] of Object.entries({
+    clientWidth: 200,
+    clientHeight: 400,
+    scrollWidth: 200,
+    scrollHeight: 2000,
+  }))
+    Object.defineProperty(inner, name, { value });
+  inner.scrollTop = 500;
+
+  // Past the outer container's right edge while inside the inner list's top
+  // band: outer has horizontal room only, which must not claim the loop.
+  press(150, 200);
+  move(250, 31);
+  step();
+  expect(outer.scrollLeft).toBe(30);
+  expect(inner.scrollTop).toBe(490);
+});
+
+it("tracks the live pointer even when a DndContext modifier clamps transform", () => {
+  const element = list({
+    modifiers: [({ transform }) => ({ ...transform, y: 0 })],
+  });
+  press(100, 385);
+  move(100, 390);
+  step();
+  expect(element.scrollTop).toBe(9);
 });

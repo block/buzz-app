@@ -36,6 +36,9 @@ const lookups = new WeakMap<
   ProfileQueries,
   { authority: VerifiedProfileAuthority; found: Found; stop: () => void }
 >();
+// When a lookup last finished for each person, even one that read nothing,
+// so a chooser waits for a person's names only until it does.
+const tried = new WeakMap<ProfileQueries, Map<string, number>>();
 function foundFor(
   profiles: ProfileQueries,
   authority: VerifiedProfileAuthority,
@@ -147,7 +150,22 @@ export function useVerifiedNames(
         }
         setRevision((value) => value + 1);
       }
-    })();
+    })().finally(() => {
+      if (controller.signal.aborted) return;
+      // A pass that read nothing still ends the wait for these people.
+      const at = Date.now();
+      const done = tried.get(profiles) ?? new Map<string, number>();
+      tried.set(profiles, done);
+      for (const pubkey of queue) {
+        done.delete(pubkey);
+        done.set(pubkey, at);
+      }
+      for (const pubkey of done.keys()) {
+        if (done.size <= PROFILE_CACHE_BASE) break;
+        done.delete(pubkey);
+      }
+      setRevision((value) => value + 1);
+    });
     return () => controller.abort();
   }, [profiles, read, searched, authority, subjects, settled, key]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a landed read moves the revision.
@@ -162,6 +180,32 @@ export function useVerifiedNames(
     }
     return named.size ? named : none;
   }, [profiles, authority, subjects, revision, heads]);
+}
+
+/** Whether `useVerifiedNames` will look up `pubkey`'s verified names, or is
+ * looking them up: they are not known here, and no lookup for them has
+ * finished since a search found them or within {@link FRESH_MS}. */
+export function verifiedPending(session: VerifiedNamesSession, pubkey: string) {
+  const { profiles } = session;
+  const authority = profiles.verifiedAuthority?.();
+  if (
+    !authority ||
+    !session.directMessages?.verified ||
+    profiles.snapshot().get(pubkey)?.verified ||
+    profiles.verifiedHeld?.(pubkey)
+  )
+    return false;
+  if (session.directMessages.searched?.(pubkey, authority)) return true;
+  const current = lookups.get(profiles);
+  const found =
+    current?.authority === authority
+      ? current.found.get(pubkey)?.at
+      : undefined;
+  const last = Math.max(
+    found ?? -Infinity,
+    tried.get(profiles)?.get(pubkey) ?? -Infinity,
+  );
+  return Date.now() - last >= FRESH_MS;
 }
 
 /** A person's verified name as these lookups or the shared profiles hold it

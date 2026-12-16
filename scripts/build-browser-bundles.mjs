@@ -3,8 +3,8 @@
 // revision + SHA256SUMS so CI shards reuse immutable assets instead of running
 // identical Vite builds in every Playwright worker.
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { join, posix, resolve } from "node:path";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, posix, resolve } from "node:path";
 import {
   buildBundleKey,
   compileAppBundle,
@@ -38,8 +38,8 @@ if (!targetArg) {
 const outputDir = resolve(process.cwd(), targetArg);
 const revision = run("git", ["rev-parse", "HEAD"]).trim();
 
-await rm(outputDir, { recursive: true, force: true });
-await mkdir(outputDir, { recursive: true });
+await mkdir(dirname(outputDir), { recursive: true });
+await mkdir(outputDir);
 
 const bundles = {};
 const fileEntries = [];

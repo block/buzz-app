@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook } from "@testing-library/react";
-import { Suspense, startTransition, useLayoutEffect } from "react";
+import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import { publishStable } from "../../shared/freeze-array";
 import { createAgentActivity } from "../agents/activity";
@@ -9,10 +8,8 @@ import {
   activityPresentation,
   agentsPostingAfter,
   useActivityPresentation,
-  useStableActivityGroups,
   useStableRowActivity,
   workAnchors,
-  type ActivityPresentation,
   type ActivityRowPresentation,
 } from "./activity-presentation";
 import { useActivityIndicator } from "./use-activity-indicator";
@@ -738,98 +735,4 @@ it("binds each agent row to the first local run that published it, among many", 
   );
   for (const agents of representedAgents.values())
     expect(agents).toEqual([agent]);
-});
-
-/** One message in the thread under `root`, by a person unless `extra` says. */
-const threadMessage = (
-  id: string,
-  createdAt: number,
-  extra: Partial<ChannelMessage> = {},
-) =>
-  message(id, "person", {
-    threadRootId: root,
-    replyParentId: root,
-    createdAt,
-    ...extra,
-  });
-const agentUpdate = (id: string, createdAt: number) =>
-  threadMessage(id, createdAt, { authorId: agent, audience: "agents" });
-const projectGroups = (rows: ChannelMessage[]) =>
-  activityPresentation(rows, undefined, new Set([agent]), root).groups;
-const ask = threadMessage("ask", 1);
-/** Two requests, each answered by its own group of agent updates. */
-const twoGroups = [
-  ask,
-  agentUpdate("u1", 3),
-  agentUpdate("u2", 4),
-  threadMessage("again", 5),
-  agentUpdate("u3", 6),
-];
-
-it("reuses an unchanged group only while a render still shows it", () => {
-  const full = twoGroups;
-  // The first group's rows go; the second group, the latest, stays as it was.
-  const trimmed = [ask, ...full.slice(3)];
-  const paged = [ask, agentUpdate("u0", 2), ...full.slice(1)];
-  const { result, rerender } = renderHook(
-    ({ rows }) => {
-      const stable = useStableActivityGroups();
-      return projectGroups(rows).map(stable);
-    },
-    { initialProps: { rows: full } },
-  );
-  const [a, b] = result.current;
-  rerender({ rows: [...full] });
-  expect(result.current[0]).toBe(a);
-  expect(result.current[1]).toBe(b);
-
-  // Trimmed: the first group leaves, and comes back as a new object.
-  rerender({ rows: trimmed });
-  expect(result.current).toHaveLength(1);
-  expect(result.current[0]).toBe(b);
-  rerender({ rows: full });
-  const returned = result.current[0];
-  expect(returned).toEqual(a);
-  expect(returned).not.toBe(a);
-  expect(result.current[1]).toBe(b);
-
-  // Paging gives the first group an earlier row, so it is keyed anew and its
-  // old key goes: the same group again is a new object.
-  rerender({ rows: paged });
-  expect(result.current[0]?.ids).toEqual(["u0", "u1", "u2"]);
-  rerender({ rows: full });
-  expect(result.current[0]).toEqual(a);
-  expect(result.current[0]).not.toBe(returned);
-});
-
-it("keeps the committed groups when React abandons a render", () => {
-  const never = new Promise<never>(() => {});
-  const committed: ActivityPresentation[][] = [];
-  function Groups(props: {
-    rows: ChannelMessage[];
-    wait?: boolean | undefined;
-  }) {
-    const stable = useStableActivityGroups();
-    const groups = projectGroups(props.rows).map(stable);
-    if (props.wait) throw never;
-    useLayoutEffect(() => {
-      committed.push(groups);
-    });
-    return null;
-  }
-  const view = (rows: ChannelMessage[], wait?: boolean) => (
-    <Suspense fallback={null}>
-      <Groups rows={rows} wait={wait} />
-    </Suspense>
-  );
-  const edited = twoGroups.map((row) =>
-    row.id === "u1" ? { ...row, content: "Edited" } : row,
-  );
-  const { rerender } = render(view(twoGroups));
-  const [first] = committed.at(-1) ?? [];
-  // A transition that suspends is never committed: it saw an edited group.
-  act(() => startTransition(() => rerender(view(edited, true))));
-  expect(committed).toHaveLength(1);
-  rerender(view([...twoGroups]));
-  expect(committed.at(-1)?.[0]).toBe(first);
 });

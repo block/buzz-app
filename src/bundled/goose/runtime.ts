@@ -355,11 +355,10 @@ export class GooseRuntime {
     private readonly recommended?: RecommendedRun,
     /** Opens forwarded turns' generations; absent without a plugin owner. */
     private readonly forwarding?: GatewayForwarding,
-    /** goose's own default provider, which an agent naming none runs on;
-     * `signal` says when the turn reading it no longer waits. */
-    private readonly defaultProvider: (
-      signal: AbortSignal,
-    ) => Promise<string | undefined> = async () => undefined,
+    /** goose's own default provider, which an agent naming none runs on. */
+    private readonly defaultProvider: () => Promise<
+      string | undefined
+    > = async () => undefined,
     private readonly conversationReads?: (
       key: AgentKey,
     ) => AgentReads | undefined,
@@ -897,10 +896,9 @@ export class GooseRuntime {
       // agent's provider the gateway doesn't serve compacts as any other.
       const settings =
         action === "compact" && key !== COMMUNITY_SESSION && this.forwarding
-          ? await this.forwardingSettings(entry, signal, agent)
+          ? await this.forwardingSettings(entry, agent)
           : undefined;
-      // A lookup the interrupt cut short finds no provider: still stop.
-      signal.throwIfAborted();
+      if (settings) signal.throwIfAborted();
       const result = await entry.sessions.reset(
         key,
         action,
@@ -1042,7 +1040,7 @@ export class GooseRuntime {
     const turn = turnOf(trigger, delivery, channel, solo);
     if (!turn) return ignored?.();
     const { event, topLevel } = turn;
-    const gateway = offered && (await this.routed(entry, offered, signal));
+    const gateway = offered && (await this.routed(entry, offered));
     if (offered && !admittedDeferred) signal.throwIfAborted();
     // A wake run without the gateway says so beside its prompt in Activity:
     // its prompt ends with a mark naming the turn. A wake is always sent as
@@ -1385,10 +1383,9 @@ export class GooseRuntime {
       entry.team = team ?? "";
     }
     const gateway =
-      delivery.gateway && (await this.routed(entry, delivery.gateway, signal));
-    // A lookup a cancel cut short finds no route: the turn still stops.
-    signal.throwIfAborted();
+      delivery.gateway && (await this.routed(entry, delivery.gateway));
     if (gateway) {
+      signal.throwIfAborted();
       if (settings.scope === "community")
         return { ok: false, error: COMMUNITY_FORWARDING_UNSUPPORTED };
       const done = this.forward(entry, agent.key, key, gateway, {
@@ -1507,15 +1504,13 @@ export class GooseRuntime {
    * keep their own containment and policy. */
   private async forwardingSettings(
     entry: Entry,
-    signal: AbortSignal,
     agent?: Pick<Agent, "protection">,
   ): Promise<ForwardingSettings | undefined> {
     if (entry.protected || entry.handle?.protection || agent?.protection)
       return undefined;
     const choice = this.choice(entry);
     const provider =
-      choice.provider ||
-      (await this.defaultProvider(signal).catch(() => undefined));
+      choice.provider || (await this.defaultProvider().catch(() => undefined));
     if (provider === "databricks" || provider === "databricks_v2")
       return { provider, choice };
   }
@@ -1526,9 +1521,8 @@ export class GooseRuntime {
   private async routed(
     entry: Entry,
     gateway: Gateway,
-    signal: AbortSignal,
   ): Promise<ForwardRoute | undefined> {
-    const settings = await this.forwardingSettings(entry, signal);
+    const settings = await this.forwardingSettings(entry);
     return settings ? { ...gateway, settings } : undefined;
   }
 

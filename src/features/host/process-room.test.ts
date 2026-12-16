@@ -1,51 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { RoomWanted, withRoom } from "./process-room";
+import { withRoom } from "./process-room";
 import { PROCESS_LIMIT, type HostProcess } from "./service";
-
-describe("RoomWanted", () => {
-  it("makes room while anyone who joined still waits", () => {
-    const wanted = new RoomWanted();
-    expect(wanted.makeRoom).toBeUndefined();
-    const first = new AbortController();
-    const second = new AbortController();
-    wanted.join(first.signal);
-    wanted.join(second.signal);
-    const room = wanted.makeRoom;
-    expect(room?.signal.aborted).toBe(false);
-    first.abort();
-    expect(room?.signal.aborted).toBe(false);
-    second.abort(new Error("last"));
-    expect(room?.signal.reason).toEqual(new Error("last"));
-    expect(wanted.makeRoom).toBeUndefined();
-  });
-
-  it("adds no room once everyone has left", () => {
-    const wanted = new RoomWanted();
-    const first = new AbortController();
-    wanted.join(first.signal);
-    first.abort();
-    wanted.join(new AbortController().signal);
-    expect(wanted.makeRoom).toBeUndefined();
-  });
-
-  it("ignores a caller that has already stopped waiting", () => {
-    const wanted = new RoomWanted();
-    const stopped = new AbortController();
-    stopped.abort();
-    wanted.join(stopped.signal);
-    expect(wanted.makeRoom).toBeUndefined();
-  });
-
-  it("stops following its callers once done", () => {
-    const wanted = new RoomWanted();
-    const caller = new AbortController();
-    wanted.join(caller.signal);
-    const room = wanted.makeRoom;
-    wanted.done();
-    caller.abort();
-    expect(room?.signal.aborted).toBe(false);
-  });
-});
 
 describe("withRoom", () => {
   const process = {} as HostProcess;

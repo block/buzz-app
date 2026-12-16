@@ -6801,46 +6801,6 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
-  it("compacts nothing once interrupted while reading goose's default provider", async () => {
-    const g = gateway();
-    let reading!: () => void;
-    const read = new Promise<void>((resolve) => {
-      reading = resolve;
-    });
-    const f = setup({
-      forwarding: g.forwarding,
-      reply: "Compaction complete",
-      // As the host does: a lookup whose turn stopped fails to start.
-      defaultProvider: (signal?: AbortSignal) =>
-        new Promise((_, reject) => {
-          reading();
-          signal?.addEventListener("abort", () => reject(signal.reason), {
-            once: true,
-          });
-        }),
-    });
-    const agent = { ...f.agent, config: DEFAULT_CONFIG } as unknown as Agent;
-    const place = { channelId: channel, root: root.id };
-    try {
-      // An ordinary turn leaves the session open.
-      await f.deliver(root);
-      await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(1));
-      await vi.waitFor(() =>
-        expect(f.runtime.sessionState(agent, place)).toBe("idle"),
-      );
-      const compacted = f.runtime.session(agent, place, "compact");
-      await read;
-      await f.runtime.session(agent, place, "interrupt");
-      await expect(compacted).rejects.toThrow();
-      await flush();
-      expect(f.goose()?.turns.map((turn) => turn.text)).not.toContain(
-        "/compact",
-      );
-    } finally {
-      f.runtime.dispose();
-    }
-  });
-
   it("runs a standalone turn on a binding of its own, saving nothing, and the agent retires only once its goose has exited and closed", async () => {
     const g = gateway();
     const f = setup({ forwarding: g.forwarding, hold: true });

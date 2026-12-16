@@ -72,7 +72,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         )
       : undefined,
     // Read at a forwarded turn, after `setup` exists.
-    (signal) => setup.defaultProvider(signal),
+    () => setup.defaultProvider(),
     agents.conversationReads,
   );
   runtime.usageOn = usageOn(ctx.settingsCards);

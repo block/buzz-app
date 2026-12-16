@@ -20,8 +20,6 @@ import {
   type GooseHost,
 } from "./goose";
 import { nativeSnapshot } from "./mcp-print";
-import type { HostProcessOptions } from "../../features/host/service";
-import { RoomWanted } from "../../features/host/process-room";
 import { values } from "../../features/agent-harness/acp/options";
 import type { ConfigValue } from "../../features/agent-harness/acp/session";
 
@@ -140,13 +138,7 @@ const TEST_TIMEOUT_MS = 60_000;
 
 export class GooseSetup {
   private listing: Promise<Providers> | undefined;
-  private current:
-    | Readonly<{
-        read: Promise<string | undefined>;
-        wanted: RoomWanted;
-        refused: (error: unknown) => boolean;
-      }>
-    | undefined;
+  private current: Promise<string | undefined> | undefined;
   private readonly live = new Map<string, Promise<readonly ModelChoice[]>>();
   private readonly thinking = new Map<string, Promise<Efforts>>();
 
@@ -323,44 +315,18 @@ export class GooseSetup {
 
   /** A forwarded turn needs the current default, including external edits:
    * turns share only a read still running, never a finished one, which could
-   * pin goose to a provider its owner has since changed. A turn waits on it,
-   * so its goose may make room at the host's process limit until no turn
-   * reading it waits any more (`signal`). A turn arriving after every reader
-   * left still takes that read's answer, including its failure, since its
-   * goose may already be running; only if the host refused that read's goose
-   * because they left does it read again, with room of its own. */
-  defaultProvider(signal: AbortSignal): Promise<string | undefined> {
-    if (signal.aborted) return Promise.reject(signal.reason);
-    const current = this.current;
-    if (current) {
-      current.wanted.join(signal);
-      if (current.wanted.makeRoom) return current.read;
-      return current.read.catch((error: unknown) => {
-        if (!current.refused(error)) throw error;
-        signal.throwIfAborted();
-        return this.defaultProvider(signal);
-      });
-    }
-    const wanted = new RoomWanted();
-    wanted.join(signal);
-    const room = wanted.makeRoom;
-    const read = this.with(
+   * pin goose to a provider its owner has since changed. */
+  defaultProvider(): Promise<string | undefined> {
+    if (this.current) return this.current;
+    const current = this.with(
       async (goose) => (await readDefaults(goose)).providerId ?? undefined,
-      {},
-      room,
     );
-    // The host refuses a start whose room is no longer wanted with that
-    // signal's reason.
-    const refused = (error: unknown) =>
-      !!room?.signal.aborted && error === room.signal.reason;
-    const next = { read, wanted, refused };
-    this.current = next;
+    this.current = current;
     const settle = () => {
-      if (this.current === next) this.current = undefined;
-      wanted.done();
+      if (this.current === current) this.current = undefined;
     };
-    read.then(settle, settle);
-    return read;
+    current.then(settle, settle);
+    return current;
   }
 
   /** goose's providers, read once until something is saved. */
@@ -734,24 +700,21 @@ export class GooseSetup {
   private with<T>(
     run: (goose: GooseProcess, cwd: string) => Promise<T>,
     env: Readonly<Record<string, string>> = {},
-    makeRoom?: HostProcessOptions["makeRoom"],
   ): Promise<T> {
-    return briefly(this.host, run, env, undefined, this.deviceEnv, makeRoom);
+    return briefly(this.host, run, env, undefined, this.deviceEnv);
   }
 }
 
 /** Runs `run` against a `goose-acp` started for it in the home folder, and
  * stops it after. It serves no Buzz tools; `signal` stops its startup. Unless
  * `deviceEnv` is false it gets the device's environment variables, naming no
- * agent, so a provider key kept only there counts as set up. Only a run a
- * turn waits on passes `makeRoom`; Settings and background reads don't. */
+ * agent, so a provider key kept only there counts as set up. */
 export async function briefly<T>(
   host: GooseHost | undefined,
   run: (goose: GooseProcess, cwd: string) => Promise<T>,
   env: Readonly<Record<string, string>> = {},
   signal?: AbortSignal,
   deviceEnv = true,
-  makeRoom?: HostProcessOptions["makeRoom"],
 ): Promise<T> {
   if (!host) throw new Error("goose runs only in the desktop app");
   const cwd = await host.resolveDirectory("~");
@@ -761,7 +724,6 @@ export async function briefly<T>(
     env,
     ...(deviceEnv && { secrets: ["agent-env" as const] }),
     ...(signal && { signal }),
-    ...(makeRoom && { makeRoom }),
   });
   try {
     return await run(goose, cwd);

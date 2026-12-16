@@ -3076,6 +3076,9 @@ export function createChannelStore(
     const generation = epoch;
     const metadataIds = ids.filter((id) => discovery?.needsMetadata(id));
     const owner = discovery;
+    // What this read starts with: it clears nothing owed after this point
+    // (the parts of a split read share it).
+    const since = owner.snapshot();
     const batches = pairBatches(ids, (id) => owner.rosterAuthors(id));
     const observedAt = now();
     const strong = settings.consistency
@@ -3141,6 +3144,8 @@ export function createChannelStore(
         sent.get(id) ?? [],
         metadataIds.includes(id),
         settings.consistency === "strong",
+        since,
+        rosters.filter((event) => tag(event, "d") === id),
       );
     applyDiscovery(
       [
@@ -4863,10 +4868,12 @@ export function createChannelStore(
     const current = events.filter((event) => discovery?.rosterSignedBy(event));
     if (current.length)
       applyDiscovery(current, { observedAt, follow: "retry" });
-    const roster = current[0];
+    // Any part may have supplied the roster this ended with: an earlier one
+    // can return a list from before it.
+    const held = discovery.rosterVersions().get(channelId);
     return (
-      !!roster &&
-      discovery.rosterVersions().get(channelId)?.id === roster.id &&
+      !!held &&
+      current.some((event) => event.id === held.id) &&
       discovery.authorized(channelId) &&
       !discovery.get(channelId)?.cached
     );

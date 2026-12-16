@@ -287,6 +287,32 @@ describe("a channel's authority chain", () => {
     expect(state.membership(channel).status).toBe("settled");
   });
 
+  it("clears only the obligations a read started with", () => {
+    const state = discovery();
+    state.accept(metadata(first));
+    state.accept(list(first, T + 10));
+    state.recheck(channel, true);
+    const since = state.snapshot();
+    // While the read is in flight, the chain moves: a hop is owed that the
+    // response, captured before, can't have seen.
+    state.accept(list(first, T + 20, next));
+    state.accept(metadata(next, T + 25));
+    state.followed(channel, [first.pubkey, next.pubkey], true, true, since, [
+      list(first, T + 10),
+      list(next, T + 5),
+    ]);
+    expect(state.membership(channel)).toEqual({
+      signer: next.pubkey,
+      status: "transition",
+    });
+    // A response that carries the next signer's own list, newer than the
+    // handoff, answers it.
+    state.followed(channel, [first.pubkey, next.pubkey], true, true, since, [
+      list(next, T + 40),
+    ]);
+    expect(state.membership(channel).status).toBe("settled");
+  });
+
   it("follows an upgrade the metadata reports before its list arrives", () => {
     const state = discovery();
     state.accept(metadata());

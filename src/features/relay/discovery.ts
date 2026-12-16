@@ -218,17 +218,35 @@ export class DiscoveryState {
    * latest list (`verify`), which something that acts on membership asked for
    * because "settled" only says the chain agrees with what was read, not that
    * the relay confirmed it lately. Cleared only by a read that asked
-   * (`followed`), so a follow that failed or was cancelled stays owed. */
+   * (`followed`), so a follow that failed or was cancelled stays owed.
+   *
+   * Each obligation is stamped (`*At`) with the `clock` when it was created or
+   * renewed. A read clears only obligations it started with: those stamped at
+   * or before the clock when the read began, or whose answer the response
+   * itself supplies (a newer list than the one they follow, from the signer
+   * they are about). One created while the read was in flight is about a list
+   * the response can't have seen. */
   private owed = new Map<
     string,
     {
       signer?: string | null;
+      signerAt?: number;
+      /** The list whose step owes `signer`. */
+      signerAfter?: RelayEvent;
       doubt?: string;
+      doubtAt?: number;
       /** `writer`: the judge of a deletion asked, so only a read at writer
        * (strong) consistency settles it; `scan`: any read of the signer. */
       verify?: "scan" | "writer";
+      verifyAt?: number;
+      verifyAfter?: RelayEvent | undefined;
     }
   >();
+  private clock = 0;
+  /** What a read records when it starts, to pass to `followed`. */
+  snapshot(): number {
+    return this.clock;
+  }
   /** Channels whose failed sends the writer's cleanup is judging: until it
    * ends (`endRecheck`), only a read at writer (strong) consistency clears
    * anything a follow owes them, hop after hop. The confirming read of the
@@ -359,19 +377,41 @@ export class DiscoveryState {
     metadata: boolean,
     /** The read was at writer (strong) consistency. */
     strong = false,
+    /** `snapshot()` when the read started (every part's, for a split read). */
+    since = Number.POSITIVE_INFINITY,
+    /** The lists for this channel the response itself carries. */
+    supplied: readonly RelayEvent[] = [],
   ) {
-    // A read that asked the signer verified the handoff held, if it is one.
+    const owed = this.owed.get(id);
+    // Obligations created while the read was in flight stay, unless the
+    // response carries a list newer than the one they follow, from the signer
+    // they are about.
+    const started = (
+      at: number | undefined,
+      signer: string | null | undefined,
+      after: RelayEvent | undefined,
+    ) =>
+      at === undefined ||
+      at <= since ||
+      supplied.some(
+        (event) =>
+          event.pubkey === (signer ?? this.relayAuthor) &&
+          (!after || (event.id !== after.id && newer(after, event) === event)),
+      );
+    // A read that asked the signer verified the handoff held, if it is one:
+    // unless the held list was taken after the read began.
     const roster = this.rosters.get(id);
     if (
       roster &&
       this.handoff(roster) &&
-      authors.includes(this.rosterSigner(id))
+      authors.includes(this.rosterSigner(id)) &&
+      started(owed?.signerAt, owed?.signer, owed?.signerAfter) &&
+      started(owed?.verifyAt, this.rosterSigner(id), owed?.verifyAfter)
     )
       this.verifiedHandoffs.set(id, {
         id: roster.id,
         at: performance.now(),
       });
-    const owed = this.owed.get(id);
     if (!owed) return;
     // While the writer's cleanup judges the channel, a replica read, or a
     // background follow that a strong caller shared, settles none of it.
@@ -379,11 +419,22 @@ export class DiscoveryState {
     const asked =
       !replica &&
       (owed.signer === undefined ||
-        authors.includes(owed.signer ?? this.relayAuthor));
-    if (asked) delete owed.signer;
-    if (metadata && !replica && owed.doubt !== undefined) {
+        (authors.includes(owed.signer ?? this.relayAuthor) &&
+          started(owed.signerAt, owed.signer, owed.signerAfter)));
+    if (asked) {
+      delete owed.signer;
+      delete owed.signerAt;
+      delete owed.signerAfter;
+    }
+    if (
+      metadata &&
+      !replica &&
+      owed.doubt !== undefined &&
+      (owed.doubtAt ?? 0) <= since
+    ) {
       this.examined.set(id, owed.doubt);
       delete owed.doubt;
+      delete owed.doubtAt;
     }
     // The read asked the signer whose list the viewer would be judged by,
     // without `#p`: its latest list, handoff or not, is what the session has.
@@ -392,9 +443,13 @@ export class DiscoveryState {
     if (
       owed.verify &&
       (strong || owed.verify === "scan") &&
-      authors.includes(this.rosterSigner(id))
-    )
+      authors.includes(this.rosterSigner(id)) &&
+      started(owed.verifyAt, this.rosterSigner(id), owed.verifyAfter)
+    ) {
       delete owed.verify;
+      delete owed.verifyAt;
+      delete owed.verifyAfter;
+    }
     if (
       owed.signer === undefined &&
       owed.doubt === undefined &&
@@ -414,6 +469,8 @@ export class DiscoveryState {
     this.owed.set(id, {
       ...owed,
       verify: writer || owed?.verify === "writer" ? "writer" : "scan",
+      verifyAt: ++this.clock,
+      verifyAfter: this.rosters.get(id),
     });
   }
   /** The writer's cleanup is done with this channel (it judged it, or gave
@@ -540,7 +597,11 @@ export class DiscoveryState {
       this.examined.get(id) === list.id
     )
       return;
-    this.owed.set(id, { ...this.owed.get(id), doubt: list.id });
+    this.owed.set(id, {
+      ...this.owed.get(id),
+      doubt: list.id,
+      doubtAt: ++this.clock,
+    });
   }
   /** After a list is taken: it settles the chain, and moves it to the signer
    * the list leaves in charge (`signerOf`). A handoff or upgrade owes a read
@@ -572,10 +633,21 @@ export class DiscoveryState {
         ? undefined
         : listMembershipAuthority(list);
     if (named !== undefined && named !== false && named !== list.pubkey)
-      this.owed.set(id, { ...this.owed.get(id), signer: named });
+      this.owed.set(id, {
+        ...this.owed.get(id),
+        signer: named,
+        signerAt: ++this.clock,
+        signerAfter: list,
+      });
     const signer = this.signerOf(list);
     if (signer === chain.authority) return;
     chain.authority = signer;
+    // A confirmation owed of the signer before is owed again of this one.
+    const owed = this.owed.get(id);
+    if (owed?.verify) {
+      owed.verifyAt = ++this.clock;
+      owed.verifyAfter = list;
+    }
     this.invalidateSummary(id);
   }
   private hold(id: string, held: Held): void {

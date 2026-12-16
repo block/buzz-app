@@ -141,7 +141,13 @@ import { type AgentBinding, agentBinding, liveOf } from "./agent-binding";
 import { ownerReads, readyAgentReads, type AgentReads } from "./reads";
 import { type CancelTurnStatus, ControlUnanswered } from "./agent-control";
 import { AgentInbox } from "./inbox";
-import { createToolOperation, type AgentToolProvider } from "./tool-operation";
+import {
+  callAddedTool,
+  createToolOperation,
+  type AgentToolProvider,
+} from "./tool-operation";
+import type { BuzzClient } from "../../buzz-mcp/client";
+import type { Reply } from "../../buzz-mcp/tools";
 import {
   AgentMessageOutbox,
   messageQueues,
@@ -373,6 +379,7 @@ import type {
   HostedAttention,
   HostedAttentionRead,
   HostedInstructions,
+  HostedToolCall,
   Models,
   ModelSettings,
   NewAgent,
@@ -2170,6 +2177,14 @@ export class AgentsService extends Service implements Agents {
       throw new Error(
         "Hosted attention needs a read function, and session and subscribe must be functions when given",
       );
+    const hostedTools = remote?.tools;
+    if (
+      hostedTools !== undefined &&
+      (!Array.isArray(hostedTools?.names) ||
+        hostedTools.names.some((name) => typeof name !== "string") ||
+        typeof hostedTools.publish !== "function")
+    )
+      throw new Error("Hosted tools need names and a publish function");
     const voice = (type as unknown as AgentType).voice;
     const models = type.models;
     const pluginId = this.ctx.pluginOwner?.id;
@@ -5968,6 +5983,135 @@ export class AgentsService extends Service implements Agents {
         return read;
       },
     };
+  }
+  /** Hosted tool calls by agent and call id, while this copy of Buzz runs. */
+  private readonly hostedCalls = new Map<
+    string,
+    { call: string; result: Promise<Reply> }
+  >();
+  callHostedTool(call: HostedToolCall, signal?: AbortSignal): Promise<Reply> {
+    const owner = this.ctx.pluginOwner;
+    const { agent, remote, binding } = this.hosted(call.pubkey);
+    const type = this.types().find((entry) => entry.key === agent.type);
+    const provider = remote.tools;
+    const tool = this.addedTools
+      .snapshot()
+      .find((entry) => entry.name === call.name);
+    if (!owner || type?.pluginId !== owner.id)
+      throw new Error("Only the agent's provider reports its tool calls");
+    if (
+      !provider ||
+      !tool?.hosted ||
+      !provider.names.includes(call.name) ||
+      [call.id, call.turn, call.channel, call.root ?? call.channel].some(
+        (part) => typeof part !== "string" || !part,
+      )
+    )
+      throw new Error(`Hosted agents cannot call ${call.name}`);
+    const key = JSON.stringify([agent.key, call.id]);
+    const exact = JSON.stringify([
+      call.turn,
+      call.channel,
+      call.root ?? null,
+      call.name,
+      call.args,
+    ]);
+    const prior = this.hostedCalls.get(key);
+    if (prior) {
+      if (prior.call !== exact)
+        throw new Error("This call differs from the first one with its id");
+      return prior.result;
+    }
+    const ended = new AbortController();
+    const lifetime = AbortSignal.any([
+      ...(signal ? [signal] : []),
+      binding.controller.signal,
+      ended.signal,
+    ]);
+    const check = () => {
+      lifetime.throwIfAborted();
+      const now = this.hostedListing(call.pubkey);
+      const channels = binding.session.channels;
+      const summary =
+        channels.list().channels.find((item) => item.id === call.channel) ??
+        channels.get?.(call.channel);
+      if (
+        now.binding !== binding ||
+        now.remote?.tools !== provider ||
+        now.agent.unfinished ||
+        now.agent.type !== agent.type ||
+        now.agent.owner !== binding.viewer ||
+        this.communities.snapshot().viewer !== binding.viewer ||
+        !this.ctx.pluginStatus.isActive(owner.id, owner.revision) ||
+        !this.addedTools.snapshot().includes(tool) ||
+        !summary ||
+        summary.cached ||
+        !hasMember(summary.members, agent.pubkey)
+      ) {
+        ended.abort();
+        throw new Error("The hosted agent's conversation is unavailable");
+      }
+    };
+    const stop = this.subscribe(() => {
+      try {
+        check();
+      } catch {
+        // `check` ended the call; the tool sees its signal.
+      }
+    });
+    const unavailable = () =>
+      Promise.reject(new Error("A hosted agent has none on this device"));
+    let posts = 0;
+    const client: BuzzClient = {
+      signal: lifetime,
+      pubkey: agent.pubkey,
+      key: agent.key,
+      owner: agent.owner,
+      // The owner's connection reads more than the agent may.
+      query: unavailable,
+      publish: async (event) => {
+        check();
+        const operation = `${call.id}:${posts++}`;
+        const posted = await provider.publish({
+          pubkey: agent.pubkey,
+          community: agent.relay,
+          operation,
+          event,
+          signal: lifetime,
+        });
+        if (posted.pubkey !== agent.pubkey)
+          throw new Error("The provider posted as someone else");
+        return posted;
+      },
+      upload: unavailable,
+      media: unavailable,
+      read: unavailable,
+      memories: unavailable,
+      remember: unavailable,
+    };
+    const context = Object.freeze({
+      channel: call.channel,
+      ...(call.root ? { root: call.root } : { wholeChannel: true }),
+      hosted: Object.freeze({ call: call.id, turn: call.turn }),
+    });
+    const result = (async () => {
+      try {
+        check();
+        return await callAddedTool(client, context, tool, {
+          args: structuredClone(call.args) as Record<string, unknown>,
+        });
+      } finally {
+        stop();
+        ended.abort();
+      }
+    })();
+    this.hostedCalls.set(key, { call: exact, result });
+    // A call that never started may be asked again.
+    result.catch(() => {
+      if (this.hostedCalls.get(key)?.result === result && posts === 0)
+        this.hostedCalls.delete(key);
+    });
+    return result;
   }
   /** Stops the hosted agent's turn in `place`; false when none was running. */
   async interrupt(

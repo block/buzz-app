@@ -20454,6 +20454,172 @@ it("reads a hosted agent's attention through its provider, for one session and c
   expect(service.hostedAttention("f".repeat(64))).toBeUndefined();
 });
 
+/** A hosted agent in `hostedChannel` whose provider lets it call `notes_add`. */
+const hostedChannel = "22222222-2222-2222-2222-222222222222";
+async function toolCaller() {
+  const fixture = await setup();
+  const { type, remote } = cloud();
+  const roster = { members: [viewer, hostedKey] };
+  const list = fixture.session.channels.list();
+  vi.spyOn(fixture.session.channels, "list").mockImplementation(() => ({
+    ...list,
+    channels: [
+      ...list.channels,
+      { id: hostedChannel, name: "Reviews", members: roster.members },
+    ],
+  }));
+  const publish = vi.fn(
+    async ({
+      event,
+    }: {
+      operation: string;
+      event: import("../../buzz-mcp/client").Template;
+    }): Promise<import("../../buzz-mcp/client").BuzzEvent> => ({
+      ...event,
+      id: "1".repeat(64),
+      pubkey: hostedKey,
+      created_at: 1,
+      sig: "2".repeat(128),
+    }),
+  );
+  fixture.plugin.agents.register({
+    ...type,
+    remote: { ...remote, tools: { names: ["notes_add"], publish } },
+  });
+  await fixture.service.create({ type: "example/cloud", name: "Sky" });
+  const call = vi.fn(
+    async (
+      client: import("../../buzz-mcp/client").BuzzClient,
+      _context: import("../../buzz-mcp/client").Context,
+      _args: Record<string, unknown>,
+    ) => `noted as ${client.pubkey}`,
+  );
+  fixture.plugin.agents.addTool({
+    name: "notes_add",
+    description: "Adds a note.",
+    inputSchema: { type: "object" },
+    hosted: true,
+    call,
+  });
+  const request = {
+    id: "call-1",
+    turn: "turn-1",
+    pubkey: hostedKey,
+    channel: hostedChannel,
+    root: "a".repeat(64),
+    name: "notes_add",
+    args: { text: "hi" },
+  };
+  return { ...fixture, roster, publish, call, request };
+}
+
+it("runs a hosted agent's tool call as that agent in its provider's conversation", async () => {
+  const { plugin, call, publish, request } = await toolCaller();
+  await expect(plugin.agents.callHostedTool(request)).resolves.toBe(
+    `noted as ${hostedKey}`,
+  );
+  const [client, context, args] = call.mock.calls[0] ?? [];
+  expect(context).toEqual({
+    channel: hostedChannel,
+    root: "a".repeat(64),
+    hosted: { call: "call-1", turn: "turn-1" },
+  });
+  expect(args).toEqual({ text: "hi" });
+  expect(client).toMatchObject({ pubkey: hostedKey, owner: viewer });
+  // No part of the device or of the owner's reads comes with it.
+  expect(client?.queueMessage).toBeUndefined();
+  expect(client?.settings).toBeUndefined();
+  await expect(client?.query([{ kinds: [9] }])).rejects.toThrow(/hosted agent/);
+  // It posts through the provider, under an operation the call names.
+  const { root: _root, ...wholeChannel } = request;
+  call.mockImplementationOnce(async (client) => {
+    await client.publish({ kind: 9, content: "done", tags: [] });
+    return "posted";
+  });
+  await expect(
+    plugin.agents.callHostedTool({ ...wholeChannel, id: "call-2" }),
+  ).resolves.toBe("posted");
+  expect(call.mock.calls[1]?.[1]).toEqual({
+    channel: hostedChannel,
+    wholeChannel: true,
+    hosted: { call: "call-2", turn: "turn-1" },
+  });
+  expect(publish).toHaveBeenCalledWith({
+    pubkey: hostedKey,
+    community: "wss://relay.example.test",
+    operation: "call-2:0",
+    event: { kind: 9, content: "done", tags: [] },
+    signal: expect.any(AbortSignal),
+  });
+});
+
+it("runs a repeated hosted tool call once, and refuses one that differs", async () => {
+  const { plugin, call, request } = await toolCaller();
+  const gate = deferred<string>();
+  call.mockImplementationOnce(() => gate.promise);
+  const first = plugin.agents.callHostedTool(request);
+  const second = plugin.agents.callHostedTool({ ...request });
+  expect(() =>
+    plugin.agents.callHostedTool({ ...request, turn: "turn-2" }),
+  ).toThrow(/differs/);
+  expect(() =>
+    plugin.agents.callHostedTool({ ...request, args: { text: "other" } }),
+  ).toThrow(/differs/);
+  gate.resolve("noted");
+  await expect(first).resolves.toBe("noted");
+  await expect(second).resolves.toBe("noted");
+  await expect(plugin.agents.callHostedTool(request)).resolves.toBe("noted");
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
+it("refuses a hosted tool call outside what its provider, tool and channel allow", async () => {
+  const { plugin, ctx, service, call, roster, request } = await toolCaller();
+  const run = (patch: object, agents = plugin.agents) =>
+    Promise.resolve().then(() =>
+      agents.callHostedTool({ ...request, id: crypto.randomUUID(), ...patch }),
+    );
+  // Only the plugin that registered the agent's type reports its calls.
+  const other = ctx.extend({
+    pluginOwner: Object.freeze({ id: "example.other", revision: "bundled" }),
+  }).agents;
+  await expect(run({}, other)).rejects.toThrow(/provider/);
+  // A tool its provider does not name, or that did not opt in.
+  plugin.agents.addTool({
+    name: "notes_list",
+    description: "Lists notes.",
+    inputSchema: { type: "object" },
+    hosted: true,
+    call: async () => "none",
+  });
+  await expect(run({ name: "notes_list" })).rejects.toThrow(/cannot call/);
+  await expect(run({ name: "send" })).rejects.toThrow(/cannot call/);
+  // A channel the agent is not in, or one nobody lists.
+  await expect(run({ channel: "channel-1" })).rejects.toThrow(/unavailable/);
+  // A local agent, or one nobody has.
+  await service.create({ type: "example/echo", name: "Echo" });
+  await expect(run({ pubkey: bot })).rejects.toThrow(/No such agent/);
+  await expect(run({ pubkey: "f".repeat(64) })).rejects.toThrow(
+    /No such agent/,
+  );
+  expect(call).not.toHaveBeenCalled();
+  // Removed from the channel while the tool runs: its signal aborts and its
+  // next post is refused.
+  const gate = deferred<void>();
+  let signal: AbortSignal | undefined;
+  call.mockImplementationOnce(async (client) => {
+    signal = client.signal;
+    await gate.promise;
+    await client.publish({ kind: 9, content: "late", tags: [] });
+    return "posted";
+  });
+  const running = run({});
+  await vi.waitFor(() => expect(signal).toBeDefined());
+  roster.members.splice(1);
+  gate.resolve();
+  await expect(running).rejects.toThrow(/unavailable/);
+  expect(signal?.aborted).toBe(true);
+});
+
 /** A hosted agent whose provider reads attention under a switchable account. */
 async function attended() {
   const fixture = await setup();

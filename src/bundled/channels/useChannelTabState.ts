@@ -417,28 +417,47 @@ const validRef = (ref: unknown): ref is ThreadRef =>
   validEventId(ref[1]);
 const threadId = (channelId: string, rootId: string) =>
   `thread:${channelId}:${rootId}`;
+const refId = ([channelId, rootId]: ThreadRef) => threadId(channelId, rootId);
 const readRefs = (refs: unknown): ThreadRef[] =>
   Array.isArray(refs) ? refs.slice(0, MAX_PANE_THREADS).filter(validRef) : [];
+const hasThreads = (layout: ThreadLayout) =>
+  layout.main.length > 0 || layout.side.length > 0;
 function readLayouts(scope: string) {
   const stored = readView<unknown>(scope, THREAD_LAYOUTS, undefined);
   const layouts = new Map<string, ThreadLayout>();
   if (Array.isArray(stored))
-    for (const entry of stored.slice(-MAX_LAYOUTS)) {
+    for (const entry of stored.slice(-2 * MAX_LAYOUTS)) {
       if (!Array.isArray(entry) || !validChannelId(entry[0])) continue;
       const layout = entry[1] as Partial<ThreadLayout> | undefined;
       if (typeof layout?.sideOpen !== "boolean") continue;
-      const main = readRefs(layout.main);
       const side = readRefs(layout.side);
-      if (main.length || side.length)
-        layouts.set(entry[0], {
-          main,
-          side,
-          sideSelected:
-            typeof layout.sideSelected === "string" ? layout.sideSelected : "",
-          sideOpen: side.length ? layout.sideOpen : empty.paneOpen,
-        });
+      // Empty layouts are read too: they keep closed tabs from coming back.
+      layouts.set(entry[0], {
+        main: readRefs(layout.main),
+        side,
+        sideSelected:
+          typeof layout.sideSelected === "string" ? layout.sideSelected : "",
+        sideOpen: side.length ? layout.sideOpen : empty.paneOpen,
+      });
     }
   return layouts;
+}
+/** Each pane keeps its first threads, and the side pane its selected one. */
+function layoutOf(
+  main: readonly ThreadRef[],
+  side: readonly ThreadRef[],
+  selected: string,
+  sideOpen: boolean,
+): ThreadLayout {
+  const kept = side.slice(0, MAX_PANE_THREADS);
+  const chosen = side.find((ref) => refId(ref) === selected);
+  if (chosen && !kept.includes(chosen)) kept[MAX_PANE_THREADS - 1] = chosen;
+  return {
+    main: main.slice(0, MAX_PANE_THREADS),
+    side: kept,
+    sideSelected: selectedTabId(selected, kept.map(refId)),
+    sideOpen: kept.length ? sideOpen : empty.paneOpen,
+  };
 }
 function threadLayout(state: State): ThreadLayout | undefined {
   const refs = {
@@ -465,21 +484,116 @@ function threadLayout(state: State): ThreadLayout | undefined {
     if (pane === "side" && tab.id === state.selected) selected = id;
   }
   if (!refs.main.size && !refs.side.size) return undefined;
-  const kept = [...refs.side.keys()].slice(0, MAX_PANE_THREADS);
-  if (selected && !kept.includes(selected))
-    kept[MAX_PANE_THREADS - 1] = selected;
-  return {
-    main: [...refs.main.values()].slice(0, MAX_PANE_THREADS),
-    side: kept.map((id) => refs.side.get(id) as ThreadRef),
-    sideSelected: selectedTabId(selected, kept),
-    sideOpen: kept.length ? state.paneOpen : empty.paneOpen,
-  };
+  return layoutOf(
+    [...refs.main.values()],
+    [...refs.side.values()],
+    selected,
+    state.paneOpen,
+  );
+}
+/** The threads `after` keeps in `before`'s order: a longest common
+ * subsequence, so the others are the ones that moved. */
+function inOrder(before: readonly string[], after: readonly string[]) {
+  const width = after.length + 1;
+  const longest = new Array<number>((before.length + 1) * width).fill(0);
+  const at = (i: number, j: number) => longest[i * width + j] ?? 0;
+  for (let i = before.length - 1; i >= 0; i--)
+    for (let j = after.length - 1; j >= 0; j--)
+      longest[i * width + j] =
+        before[i] === after[j]
+          ? at(i + 1, j + 1) + 1
+          : Math.max(at(i + 1, j), at(i, j + 1));
+  const kept = new Set<string>();
+  let i = 0;
+  let j = 0;
+  while (i < before.length && j < after.length)
+    if (before[i] === after[j]) {
+      kept.add(after[j] as string);
+      i++;
+      j++;
+    } else if (at(i + 1, j) >= at(i, j + 1)) i++;
+    else j++;
+  return kept;
+}
+/** Applies one window's change, from `base` to `mine`, to the layout saved
+ * since, which another window on the profile may have changed. Only the
+ * threads the change opened, closed or moved are applied, and the side
+ * pane's selection and visibility only if it changed them. */
+function rebased(
+  saved: ThreadLayout,
+  base: ThreadLayout | undefined,
+  mine: ThreadLayout | undefined,
+): ThreadLayout {
+  const panes = ["side", "main"] as const;
+  const refs = (layout: ThreadLayout | undefined) =>
+    new Map(
+      panes.flatMap((pane) =>
+        (layout?.[pane] ?? []).map((ref) => [refId(ref), ref] as const),
+      ),
+    );
+  const was = refs(base);
+  const now = refs(mine);
+  const placed = new Set<string>();
+  for (const pane of panes) {
+    const after = (mine?.[pane] ?? []).map(refId);
+    const kept = inOrder((base?.[pane] ?? []).map(refId), after);
+    for (const id of after) if (!kept.has(id)) placed.add(id);
+  }
+  // The saved threads stay where they are, without the ones this change
+  // closed or will place.
+  const result = { side: [] as ThreadRef[], main: [] as ThreadRef[] };
+  const seen = new Set<string>();
+  for (const pane of panes)
+    for (const ref of saved[pane]) {
+      const id = refId(ref);
+      if (seen.has(id) || placed.has(id) || (was.has(id) && !now.has(id)))
+        continue;
+      seen.add(id);
+      // New coordinates for a kept thread, such as its verified root's.
+      const current = now.get(id);
+      result[pane].push(
+        current && JSON.stringify(current) !== JSON.stringify(was.get(id))
+          ? current
+          : ref,
+      );
+    }
+  // An opened or moved thread goes before the next thread this window shows
+  // after it, or last.
+  for (const pane of panes) {
+    const order = mine?.[pane] ?? [];
+    const ids = order.map(refId);
+    order.forEach((ref, index) => {
+      if (!placed.has(ids[index] as string)) return;
+      const present = result[pane].map(refId);
+      const next = ids.slice(index + 1).find((id) => present.includes(id));
+      result[pane].splice(
+        next ? present.indexOf(next) : present.length,
+        0,
+        ref,
+      );
+    });
+  }
+  const sideIds = result.side.map(refId);
+  const picked = mine?.sideSelected ?? "";
+  const choice = picked !== (base?.sideSelected ?? "") ? picked : "";
+  const shown = (layout: ThreadLayout | undefined) =>
+    !!layout?.side.length && layout.sideOpen;
+  return layoutOf(
+    result.main,
+    result.side,
+    [choice, saved.sideSelected, picked].find((id) => sideIds.includes(id)) ??
+      "",
+    !saved.side.length || (!!mine?.side.length && shown(base) !== shown(mine))
+      ? (mine?.sideOpen ?? empty.paneOpen)
+      : saved.sideOpen,
+  );
 }
 function restoreLayouts(scope: string, channels: Record<string, State>) {
   const layouts = readLayouts(scope);
   if (!layouts.size) return;
   const names = savedNames(scope);
   for (const [channelId, layout] of layouts) {
+    if (!hasThreads(layout)) continue;
     const key = keyOf("messages", channelId);
     const unique = new Map<string, ThreadTab>();
     for (const pane of ["side", "main"] as const)
@@ -520,12 +634,25 @@ function saveLayout(scope: string, key: string, previous: State, next: State) {
     return;
   const [page, channelId] = JSON.parse(key) as [string, string];
   if (page !== "messages" || !validChannelId(channelId)) return;
-  const layout = threadLayout(next);
-  if (JSON.stringify(layout) === JSON.stringify(threadLayout(previous))) return;
+  const base = threadLayout(previous);
+  const mine = threadLayout(next);
+  if (JSON.stringify(mine) === JSON.stringify(base)) return;
   const layouts = readLayouts(scope);
+  const saved = layouts.get(channelId);
+  // Other windows on the profile save here too, so apply only this change.
+  // With no saved layout (never saved, or dropped for newer conversations),
+  // save this window's.
+  const layout = saved
+    ? rebased(saved, base, mine)
+    : (mine ?? layoutOf([], [], "", empty.paneOpen));
   layouts.delete(channelId);
-  if (layout) layouts.set(channelId, layout);
-  writeView(scope, THREAD_LAYOUTS, [...layouts].slice(-MAX_LAYOUTS));
+  layouts.set(channelId, layout);
+  // Empty layouts keep closed tabs closed without pushing out saved tabs.
+  const records = [...layouts];
+  writeView(scope, THREAD_LAYOUTS, [
+    ...records.filter(([, record]) => !hasThreads(record)).slice(-MAX_LAYOUTS),
+    ...records.filter(([, record]) => hasThreads(record)).slice(-MAX_LAYOUTS),
+  ]);
 }
 function createTabStore(scope?: string) {
   const owner = { channels: (scope && visitOwners.get(scope)?.channels) || {} };

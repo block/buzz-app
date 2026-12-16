@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { useEffect } from "react";
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import { createNavigationController } from "../../features/navigation/controller";
@@ -1261,11 +1261,20 @@ test("an agent's tab name stays with the tab until cleared", () => {
   expect(remounted.result.current.tabs[0]).toMatchObject({ name: undefined });
 });
 
-/** One app launch: a new relay session for the same account and community. */
-function launch(scope: string, by: "agent" | "page" = "agent") {
+type TabModule = Pick<
+  typeof import("./useChannelTabState"),
+  "channelTabs" | "useChannelTabState"
+>;
+/** One app launch: a new relay session for the same account and community.
+ * `module` is a window's own copy of the tab store. */
+function launch(
+  scope: string,
+  by: "agent" | "page" = "agent",
+  module: TabModule = { channelTabs, useChannelTabState },
+) {
   const session = { ...tabSession(), scope, viewer: "viewer" } as RelaySession;
-  const page = renderHook(() => useChannelTabState(session, "alpha"));
-  const tabs = channelTabs(session);
+  const page = renderHook(() => module.useChannelTabState(session, "alpha"));
+  const tabs = module.channelTabs(session);
   const rename = (id: string, name: string) =>
     act(() => {
       if (by === "agent") tabs.rename("alpha", id.split(":")[2] ?? "", name);
@@ -1379,6 +1388,49 @@ test("a routed restart reuses each saved tab in its pane and an old session cann
     { root: one, pane: "main", shown: false },
     { root: three, pane: "main", shown: false },
   ]);
+});
+
+test("a window's save keeps the tabs another window opened or closed", async () => {
+  const scope = crypto.randomUUID();
+  const [a, b, c, d] = [
+    "1".repeat(64),
+    "2".repeat(64),
+    "3".repeat(64),
+    "4".repeat(64),
+  ];
+  // Each window on the profile has its own tab store over the same storage.
+  const otherWindow = async () => {
+    vi.resetModules();
+    return launch(scope, "agent", await import("./useChannelTabState"));
+  };
+  const first = launch(scope);
+  act(() => {
+    first.tabs.open("alpha", a);
+    first.tabs.open("alpha", b);
+    // Agents' tabs leave an empty pane closed; show it, as the person would.
+    first.page.result.current.setPaneOpen(true);
+  });
+  const second = await otherWindow();
+  expect(second.tabs.list("alpha")).toMatchObject([{ root: a }, { root: b }]);
+  act(() => {
+    expect(first.tabs.close("alpha", b)).toBe("closed");
+    first.tabs.open("alpha", c);
+  });
+  // The second window still shows A and B. It saves only what it changes:
+  // its pane's visibility, then its new tab.
+  act(() => second.page.result.current.setPaneOpen(false));
+  act(() => second.tabs.open("alpha", d));
+  const third = await otherWindow();
+  expect(third.tabs.list("alpha")).toMatchObject([
+    { root: a, pane: "side", shown: false },
+    { root: c, pane: "side", shown: false },
+    { root: d, pane: "side", shown: false },
+  ]);
+  expect(third.page.result.current.paneOpen).toBe(false);
+  // Closing every tab in one window keeps them closed for the others.
+  act(() => third.page.result.current.closeTabs());
+  act(() => second.page.result.current.setPaneOpen(true));
+  expect((await otherWindow()).tabs.list("alpha")).toEqual([]);
 });
 
 test("restoration ignores malformed coordinates and never uses an unidentified scope", () => {

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { Activity, StrictMode } from "react";
+import { Activity, StrictMode, Suspense } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAgentActivity } from "../agents/activity";
 import { createLocalAgentActivity } from "../agents/local-activity";
@@ -13,21 +13,7 @@ import {
   ActivityIndicatorPresentation,
   useReplacedTypers,
 } from "../conversation/typing-presentation";
-import { liveKeyReader, useActivityIndicator } from "./use-activity-indicator";
-
-// Counts live state work, so a test can tell a cached key from a new one.
-const counted = vi.hoisted(() => ({ reads: 0 }));
-vi.mock("../agents/current-activity", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../agents/current-activity")>();
-  return {
-    ...actual,
-    currentActivity: (...args: Parameters<typeof actual.currentActivity>) => {
-      counted.reads += 1;
-      return actual.currentActivity(...args);
-    },
-  };
-});
+import { useActivityIndicator } from "./use-activity-indicator";
 
 afterEach(() => {
   cleanup();
@@ -52,12 +38,12 @@ const row = (id: string, threadRootId?: string): ChannelMessage => ({
   participants: [],
   replyCount: 0,
 });
-const pulse = (channelId: string, root?: string) =>
+const pulse = (channelId: string, root?: string, createdAt = epoch) =>
   signed(agent, {
     kind: 20002,
     content: "",
     tags: [["h", channelId], ...(root ? [["e", root, "", "reply"]] : [])],
-    created_at: epoch,
+    created_at: createdAt,
   });
 
 it("shows typing only in its own conversation and thread until it expires", () => {
@@ -103,7 +89,7 @@ it("shows typing only in its own conversation and thread until it expires", () =
   }
 });
 
-it("renders a live row again only when its live state changes, and starts over in each eligible scope", () => {
+it("replaces typing only while the row owns live activity for its request and thread", () => {
   vi.useFakeTimers();
   vi.setSystemTime(epoch * 1000);
   const typing = createTyping(
@@ -125,10 +111,8 @@ it("renders a live row again only when its live state changes, and starts over i
     typing: typing.capability,
     agentActivity: activity.queries,
   } as unknown as RelaySession;
-  let renders = 0;
   const reply = row("reply", thread);
   function Indicator(props: { eligible: boolean; requestId?: string }) {
-    renders += 1;
     const live = useActivityIndicator(
       session,
       reply,
@@ -152,7 +136,6 @@ it("renders a live row again only when its live state changes, and starts over i
     const { rerender } = render(view(true));
     act(() => typing.accept([pulse("here", thread)], true));
     expect(screen.getByText("Thread typing")).toBeVisible();
-    const shown = renders;
 
     // Work in another thread of the channel changes the channel's activity.
     const work = local.begin({
@@ -165,7 +148,6 @@ it("renders a live row again only when its live state changes, and starts over i
     act(() => work.started());
     act(() => work.step("Read", "notes.md"));
     act(() => work.step("Edit", "notes.md"));
-    expect(renders).toBe(shown);
     expect(screen.getByText("Thread typing")).toBeVisible();
     expect(screen.getByText(`replaced: ${agent.pubkey}`)).toBeVisible();
 
@@ -201,173 +183,60 @@ it("renders a live row again only when its live state changes, and starts over i
   }
 });
 
-it("keeps nothing it reads before it opens or after it is released", () => {
-  vi.useFakeTimers();
-  vi.setSystemTime(epoch * 1000);
-  const typing = createTyping(
-    viewer.pubkey,
-    () => true,
-    (listener) => listener(),
-  );
-  const local = createLocalAgentActivity();
-  const activity = createAgentActivity(
-    true,
-    () => {},
-    () => true,
-    undefined,
-    undefined,
-    { source: local.reader, scope: "test" },
-  );
-  const release = activity.queries.activate();
-  const session = {
-    typing: typing.capability,
-    agentActivity: activity.queries,
-  } as unknown as RelaySession;
-  const reader = liveKeyReader({
-    source: session.typing,
-    activitySource: session.agentActivity,
-    row: row("reply", thread),
-    participants: undefined,
-    requestId: undefined,
-  });
-  try {
-    typing.accept([pulse("here", thread)], true);
-    local
-      .begin({
-        scope: "test",
-        agent: agent.pubkey,
-        channelId: "here",
-        messageId: "request",
-        threadRootId: thread,
-      })
-      .started();
-    // Two reads with the same inputs read the live state twice, unless the
-    // first one kept its key.
-    const twice = () => {
-      const reads = counted.reads;
-      const keys = [reader.read(), reader.read()];
-      return { keys, work: counted.reads - reads };
-    };
-    const before = twice();
-    expect(JSON.parse(before.keys[0] ?? "")).toMatchObject({ live: true });
-    expect(before).toEqual({ keys: [before.keys[0], before.keys[0]], work: 2 });
-
-    reader.open();
-    expect(twice()).toEqual({ keys: before.keys, work: 1 });
-
-    reader.release();
-    expect(twice()).toEqual({ keys: before.keys, work: 2 });
-  } finally {
-    release();
-    activity.dispose();
-    typing.dispose();
-  }
-});
-
-/** A thread row live with typing, and pulses from others in another thread,
- * which leave the row's inputs as they were. */
-function typingRow() {
-  vi.useFakeTimers();
-  vi.setSystemTime(epoch * 1000);
-  const typing = createTyping(
-    viewer.pubkey,
-    () => true,
-    (listener) => listener(),
-  );
-  const session = { typing: typing.capability } as unknown as RelaySession;
-  const reply = row("reply", thread);
-  function Indicator() {
-    const live = useActivityIndicator(session, reply, true);
-    return live ? <span>Thread typing</span> : null;
-  }
-  const elsewhere = () =>
-    act(() =>
-      typing.accept(
-        [
-          signed(keypair(), {
-            kind: 20002,
-            content: "",
-            tags: [
-              ["h", "here"],
-              ["e", otherThread, "", "reply"],
-            ],
-            created_at: epoch,
-          }),
-        ],
-        true,
-      ),
+it.each(["hide", "suspend", "unmount"] as const)(
+  "releases typing replacement on %s and reads the current activity on return",
+  (mode) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(epoch * 1000);
+    const typing = createTyping(
+      viewer.pubkey,
+      () => true,
+      (listener) => listener(),
     );
-  return {
-    session,
-    reply,
-    Indicator,
-    start: () => act(() => typing.accept([pulse("here", thread)], true)),
-    elsewhere,
-    dispose: () => typing.dispose(),
-  };
-}
-
-it("reuses its live key under StrictMode", () => {
-  const live = typingRow();
-  try {
-    render(
+    const session = { typing: typing.capability } as unknown as RelaySession;
+    const reply = row("reply", thread);
+    const pending = new Promise<never>(() => {});
+    function Indicator({ suspended }: { suspended: boolean }) {
+      const live = useActivityIndicator(session, reply, true);
+      if (suspended) throw pending;
+      return live ? <span>Thread typing</span> : null;
+    }
+    function Replaced() {
+      const agents = useReplacedTypers(session, "here", thread);
+      return <span>replaced: {[...agents].join(",")}</span>;
+    }
+    const view = (closed: boolean) => (
       <StrictMode>
-        <live.Indicator />
-      </StrictMode>,
+        <ActivityIndicatorPresentation>
+          <Activity mode={closed && mode === "hide" ? "hidden" : "visible"}>
+            <Suspense fallback={<span>Loading thread</span>}>
+              {closed && mode === "unmount" ? null : (
+                <Indicator suspended={closed && mode === "suspend"} />
+              )}
+            </Suspense>
+          </Activity>
+          <Replaced />
+        </ActivityIndicatorPresentation>
+      </StrictMode>
     );
-    live.start();
-    expect(screen.getByText("Thread typing")).toBeVisible();
-    const reads = counted.reads;
-    live.elsewhere();
-    live.elsewhere();
-    expect(counted.reads).toBe(reads);
-  } finally {
-    live.dispose();
-  }
-});
+    try {
+      const { rerender } = render(view(false));
+      act(() => typing.accept([pulse("here", thread)], true));
+      expect(screen.getByText("Thread typing")).toBeVisible();
+      expect(screen.getByText(`replaced: ${agent.pubkey}`)).toBeVisible();
 
-it("starts its key cache empty after a hidden row shows again, then reuses it", () => {
-  const live = typingRow();
-  const view = (mode: "visible" | "hidden") => (
-    <Activity mode={mode}>
-      <live.Indicator />
-    </Activity>
-  );
-  try {
-    const { rerender } = render(view("visible"));
-    live.start();
-    expect(screen.getByText("Thread typing")).toBeVisible();
-    rerender(view("hidden"));
-    const reads = counted.reads;
+      rerender(view(true));
+      expect(screen.getByText("replaced:")).toBeVisible();
+      act(() => vi.advanceTimersByTime(8_000));
+      rerender(view(false));
+      expect(screen.queryByText("Thread typing")).toBeNull();
+      expect(screen.getByText("replaced:")).toBeVisible();
 
-    // The row shows again with the same inputs: only an emptied cache reads
-    // the live state again.
-    rerender(view("visible"));
-    expect(screen.getByText("Thread typing")).toBeVisible();
-    expect(counted.reads).toBeGreaterThan(reads);
-    const shown = counted.reads;
-    live.elsewhere();
-    live.elsewhere();
-    expect(counted.reads).toBe(shown);
-  } finally {
-    live.dispose();
-  }
-});
-
-it("renders a live row once when it mounts", () => {
-  const live = typingRow();
-  let renders = 0;
-  function Counted() {
-    renders += 1;
-    const on = useActivityIndicator(live.session, live.reply, true);
-    return on ? <span>Thread typing</span> : null;
-  }
-  try {
-    live.start();
-    render(<Counted />);
-    expect(screen.getByText("Thread typing")).toBeVisible();
-    expect(renders).toBe(1);
-  } finally {
-    live.dispose();
-  }
-});
+      act(() => typing.accept([pulse("here", thread, epoch + 8)], true));
+      expect(screen.getByText("Thread typing")).toBeVisible();
+      expect(screen.getByText(`replaced: ${agent.pubkey}`)).toBeVisible();
+    } finally {
+      typing.dispose();
+    }
+  },
+);

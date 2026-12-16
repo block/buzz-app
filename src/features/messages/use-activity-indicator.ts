@@ -1,4 +1,9 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useSyncExternalStore,
+} from "react";
 import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 import type { TypingEntry } from "../relay/typing";
@@ -52,9 +57,9 @@ export function useActivityIndicator(
         : idleReader,
     [eligible, source, activitySource, row, participants, requestId],
   );
-  // StrictMode and a hidden <Activity> run the cleanup and then the effect
-  // again with the same reader, so the effect reopens its cache.
-  useEffect(() => {
+  // Suspense disconnects layout effects when a visible row suspends. When
+  // React reveals the same row again, its reader can cache new snapshots.
+  useLayoutEffect(() => {
     reader.open();
     return reader.release;
   }, [reader]);
@@ -88,7 +93,7 @@ export function useActivityIndicator(
  * its scope is replaced, the row hides or it unmounts. Outside that, it still
  * reads, but keeps nothing.
  */
-export function liveKeyReader(scope: ReaderScope) {
+function liveKeyReader(scope: ReaderScope) {
   const { source, activitySource, row } = scope;
   let caching = false;
   let scoped = noTyping;

@@ -289,22 +289,23 @@ it("renders an activity row again only when its channel's live state changes, wi
     expect(there.result.current).toBe(true);
     const hereBefore = here.renders();
     const thereBefore = there.renders();
-    act(() =>
-      receive("acp_read", "channel", {
-        jsonrpc: "2.0",
-        method: "session/update",
-        params: {
-          update: {
-            sessionUpdate: "tool_call",
-            toolCallId: "read",
-            title: "Read",
-            kind: "read",
-            status: "in_progress",
+    for (let step = 0; step < 10; step++) {
+      act(() =>
+        receive("acp_read", "channel", {
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: `read-${step}`,
+              title: `Read file ${step + 1}`,
+              kind: "read",
+              status: "in_progress",
+            },
           },
-        },
-      }),
-    );
-    // A tool step leaves both rows live, so neither renders again.
+        }),
+      );
+    }
     expect(here.renders()).toBe(hereBefore);
     expect(there.renders()).toBe(thereBefore);
     history.rerender();

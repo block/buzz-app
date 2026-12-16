@@ -59,16 +59,9 @@ const readKey = (targets: readonly Agent[]) =>
 /** The first moment of the day after the one `at` is in. Days run 23 to 25
  * hours, so a day and a half after its start always lands in the next. */
 const nextDay = (at: number) => dayStart(dayStart(at) + 36 * 3_600_000);
-/** How many times the usage caches of these agents' communities have been
- * cleared: a clear, as at sign-out, drops what reads kept here too. */
-const purges = (targets: readonly Agent[]) =>
-  targets
-    .map((agent) =>
-      usageCacheGeneration(
-        relayPartition(relayOrigin(agent.relay), agent.owner),
-      ),
-    )
-    .join(",");
+/** The community whose usage cache an agent's sessions are read through. */
+const scopeOf = (agent: Agent) =>
+  relayPartition(relayOrigin(agent.relay), agent.owner);
 
 export function todayStore(agents: Agents, clock: () => number = Date.now) {
   let today: Today | undefined;
@@ -89,12 +82,17 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
   let turnReadAt = Number.NEGATIVE_INFINITY;
   let lastTurn = Number.NEGATIVE_INFINITY;
   let working: ReturnType<typeof setTimeout> | undefined;
-  /** Whether a local agent was working, of any kind, when last heard. Kept
-   * while no composer shows the total, so one coming back hears a turn that
-   * ended meanwhile. */
+  /** Whether a local agent was working, of any kind, when last heard. Heard
+   * from the first composer until `dispose`, so a watch's or a timer's turn
+   * that runs while no composer shows the total is still heard ending. */
   let busy = false;
-  /** The purge count `kept` and `today` were read under. */
-  let purged = "";
+  let unwatchWorking: (() => void) | undefined;
+  /** A turn ended, or its read was still to come, while no composer showed
+   * the total: the next composer reads for it. */
+  let missedTurn = false;
+  /** How many times each community's usage cache had been cleared when its
+   * agents were last read. */
+  const generations = new Map<string, number>();
   /** Each session here as its type last reported it. */
   let reported = new Map<string, SessionReport>();
   const kept = new Map<string, AgentUsage>();
@@ -113,12 +111,22 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
     );
   }
 
+  /** Whether a community's usage cache was cleared since its agents were
+   * read: a clear, as at sign-out, drops what reads kept here too. An agent
+   * joining or leaving clears nothing. */
+  const purgedIn = (scope: string) => {
+    const seen = generations.get(scope);
+    return seen !== undefined && seen !== usageCacheGeneration(scope);
+  };
+  const purged = (targets: readonly Agent[]) =>
+    targets.some((agent) => purgedIn(scopeOf(agent)));
+
   /** Whether the last read was for other agents, such as another
    * community's, on an earlier day, or before the usage cache was cleared. */
   const outdated = (targets: readonly Agent[]) =>
     readKey(targets) !== readFor ||
     dayStart(clock()) !== dayStart(readAt) ||
-    purges(targets) !== purged;
+    purged(targets);
 
   /** Reads again unless a read is running or the last one, for these agents
    * and today, is under `fresh` old; `force` reads even when fresh, after any
@@ -151,11 +159,12 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
     // This read is the next working one: count the next from it.
     clearTimeout(working);
     working = undefined;
-    const generation = purges(targets);
-    if (generation !== purged) {
-      kept.clear();
-      today = undefined;
-      purged = generation;
+    if (purged(targets)) today = undefined;
+    for (const [key, entry] of kept)
+      if (purgedIn(scopeOf(entry.agent))) kept.delete(key);
+    for (const agent of targets) {
+      const scope = scopeOf(agent);
+      generations.set(scope, usageCacheGeneration(scope));
     }
     const current = (async () => {
       const unpriced = await loadPrices().then(
@@ -191,7 +200,7 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
           }
         }),
       );
-      if (signal.aborted || purges(targets) !== purged) return;
+      if (signal.aborted || purged(targets)) return;
       const wanted = new Set(targets.map(keyOf));
       for (const key of kept.keys()) if (!wanted.has(key)) kept.delete(key);
       const usage = [...kept.values()];
@@ -303,14 +312,16 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
     scheduleTurnRead();
   }
   /** Local agents stopped working: a turn ended, maybe one no session report
-   * shows, such as a watch's or a timer's. */
+   * shows, such as a watch's or a timer's. With no composer showing the
+   * total, the next one reads for it. */
   function workingChanged() {
     const next = agents.isWorking?.() ?? false;
     const ended = busy && !next;
     busy = next;
     if (!ended) return;
     lastTurn = clock();
-    scheduleTurnRead();
+    if (unwatch) scheduleTurnRead();
+    else missedTurn = true;
   }
   function scheduleTurnRead() {
     if (turnRead !== undefined) return;
@@ -352,7 +363,10 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
   /** Watches what can make the total out of date while a composer shows it. */
   function watch() {
     const stopAgents = agents.subscribe(agentsChanged);
-    const stopWorking = agents.subscribeWorking?.(workingChanged);
+    if (!unwatchWorking) {
+      unwatchWorking = agents.subscribeWorking?.(workingChanged);
+      busy = agents.isWorking?.() ?? false;
+    }
     // A turn may have ended since the last read, while no composer showed
     // the total: a session working then and not now, or one that took in a
     // message or ended a turn since and is not working.
@@ -368,11 +382,11 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
             (now.status !== undefined &&
               before.get(key)?.status === "Working")),
       );
-    if (missed) {
+    if (missed || missedTurn) {
+      missedTurn = false;
       lastTurn = clock();
       scheduleTurnRead();
     }
-    workingChanged();
     const hasWindow = typeof window !== "undefined";
     if (hasWindow) {
       document.addEventListener("visibilitychange", windowBack);
@@ -382,8 +396,9 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
     armWorking();
     return () => {
       stopAgents();
-      stopWorking?.();
       hearSessions([]);
+      // A turn's read still to come is read for when a composer comes back.
+      if (turnRead !== undefined) missedTurn = true;
       clearTimeout(turnRead);
       turnRead = undefined;
       clearTimeout(working);
@@ -403,7 +418,7 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
     const targets = targetsOf();
     if (!today || !targets || readKey(targets) !== shownFor) return undefined;
     if (dayStart(clock()) !== dayStart(today.now)) return undefined;
-    if (purges(targets) !== purged) return undefined;
+    if (purged(targets)) return undefined;
     return today;
   }
 
@@ -433,6 +448,10 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
       shownFor = undefined;
       unwatch?.();
       unwatch = undefined;
+      unwatchWorking?.();
+      unwatchWorking = undefined;
+      busy = false;
+      missedTurn = false;
       listeners.clear();
     },
   };

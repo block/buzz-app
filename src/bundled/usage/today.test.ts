@@ -110,10 +110,11 @@ it("shares one read between composers until it goes stale", async () => {
 it("keeps what an earlier read found when a read fails, marked partial", async () => {
   let now = noon;
   let fail = false;
+  const list = [agent("Pixel")];
   const store = todayStore(
-    host([agent("Pixel")], async () => {
-      if (fail) throw new Error("busy");
-      return [session("s", noon, 2)];
+    host(list, async (agent) => {
+      if (fail && agent.name === "Pixel") throw new Error("busy");
+      return [session(agent.name, noon, agent.name === "Pixel" ? 2 : 1)];
     }),
     () => now,
   );
@@ -122,6 +123,10 @@ it("keeps what an earlier read found when a read fails, marked partial", async (
   now += FRESH_MS;
   await store.refresh();
   expect(store.get()?.result.cost).toEqual({ value: 2, partial: true });
+  // An agent joining is no cache clear: Pixel's spend stays.
+  list.push(agent("Fizz"));
+  await store.refresh();
+  expect(store.get()?.result.cost).toEqual({ value: 3, partial: true });
 });
 
 it("drops sessions from before midnight on the first read of a new day", async () => {
@@ -675,6 +680,8 @@ it.each([
   ["a turn that was running", "running"],
   ["a whole turn", "whole"],
   ["a watch's or a timer's turn that was running", "alone"],
+  ["a whole watch's or timer's turn", "alone, whole"],
+  ["a turn whose read was still to come", "queued"],
 ] as const)(
   "reads %s that ended while no composer showed the total",
   async (_what, kind) => {
@@ -682,12 +689,18 @@ it.each([
     const { reads, host, store, stop } = await watched(() => usd);
     if (kind === "running") host.start();
     if (kind === "alone") host.busy(true);
+    if (kind === "queued") {
+      host.busy(true);
+      usd = 5;
+      host.busy(false);
+    }
     stop();
     await vi.advanceTimersByTimeAsync(1_000);
     usd = 5;
     if (kind === "whole") host.start();
-    if (kind === "alone") host.busy(false);
-    else host.end();
+    if (kind === "whole" || kind === "running") host.end();
+    if (kind === "alone, whole") host.busy(true);
+    if (kind.startsWith("alone")) host.busy(false);
     // Back within FRESH_MS: the composer's own refresh reads nothing.
     store.subscribe(() => {});
     await store.refresh();

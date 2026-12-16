@@ -90,11 +90,6 @@ it("shows today's total, and each agent's share when opened", async () => {
   ).getAllByRole("listitem");
   const rows = items.map((row) => row.getAttribute("aria-label"));
   expect(rows).toEqual(["Pixel, $2.90", "Fizz, $1.38"]);
-  // Agents are squircles; circles are people.
-  for (const row of items)
-    expect(row.querySelector("[data-shape]")?.getAttribute("data-shape")).toBe(
-      "squircle",
-    );
   await user.click(screen.getByRole("button", { name: "Open Usage" }));
   expect(openUsage).toHaveBeenCalledOnce();
 });

@@ -1,25 +1,8 @@
 diff --git a/dist/core.esm.js b/dist/core.esm.js
-index 3cc765e96338bfac3d3d8ee540925833513af367..517bcf947af78d281eb377162a4e7d1b903b9242 100644
+index 1577c253774e3c37eafa4f267f1944426deee405..dd619126ab37a55d3e9bbf7ee69a8558e0e07736 100644
 --- a/dist/core.esm.js
 +++ b/dist/core.esm.js
-@@ -1814,7 +1814,15 @@ function useAutoScroller(_ref) {
- 
-     const scrollLeft = scrollSpeed.current.x * scrollDirection.current.x;
-     const scrollTop = scrollSpeed.current.y * scrollDirection.current.y;
--    scrollContainer.scrollBy(scrollLeft, scrollTop);
-+    // In WebKit, repeated scrollBy calls let the page and compositor drift
-+    // apart, so the list is painted away from where it responds. Whole steps
-+    // stop that only without page zoom; setting the position stops it under
-+    // zoom too. An idle axis is left alone, and so is a non-finite step (a
-+    // threshold of 0 divides by zero): scrollBy ignored that, and setting it
-+    // would jump the list to 0.
-+    const whole = value => Math.sign(value) * Math.ceil(Math.abs(value));
-+    if (scrollLeft && Number.isFinite(scrollLeft)) scrollContainer.scrollLeft += whole(scrollLeft);
-+    if (scrollTop && Number.isFinite(scrollTop)) scrollContainer.scrollTop += whole(scrollTop);
-   }, []);
-   const sortedScrollableAncestors = useMemo(() => order === TraversalOrder.TreeOrder ? [...scrollableAncestors].reverse() : scrollableAncestors, [order, scrollableAncestors]);
-   useEffect(() => {
-@@ -2994,7 +3002,12 @@ const DndContext = /*#__PURE__*/memo(function DndContext(_ref) {
+@@ -2994,7 +2994,12 @@ const DndContext = /*#__PURE__*/memo(function DndContext(_ref) {
    // window scroll delta
  
    const appliedTranslate = usesDragOverlay ? modifiedTranslate : add(modifiedTranslate, activeNodeScrollDelta);

@@ -205,6 +205,8 @@ for (const inThread of [false, true]) {
         }),
       });
     await openAndCloseProfile(avatar(activityRow));
+    // Closing the profile can reflow the timeline after focus returns.
+    await settle(page, history);
     await disclosure.click();
     await expect(collapse).toBeVisible();
   });

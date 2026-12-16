@@ -2105,7 +2105,7 @@ it("keeps a bare message link on the channel row when exact placement stays in t
     messageId: rootId,
   };
 
-  render(
+  const renderAt = (target: OpenTarget) => (
     <nav aria-label="Subscribed channels">
       <ChannelSidebarDnd
         writable={false}
@@ -2117,8 +2117,8 @@ it("keeps a bare message link on the channel row when exact placement stays in t
           entry={entry}
           registry={{ snapshot: () => [entry] }}
           scope={scope}
-          navigator={navigatorAt(bareTarget)}
-          target={bareTarget}
+          navigator={navigatorAt(target)}
+          target={target}
           open
           onToggle={() => {}}
           groupIndex={0}
@@ -2127,8 +2127,9 @@ it("keeps a bare message link on the channel row when exact placement stays in t
           conversationHost={host}
         />
       </ChannelSidebarDnd>
-    </nav>,
+    </nav>
   );
+  const { rerender } = render(renderAt(bareTarget));
 
   // Loaded zero-reply top-level post stays in the timeline: channel row is current,
   // thread row is not, and Next steps from the channel row to the thread row.
@@ -2138,7 +2139,32 @@ it("keeps a bare message link on the channel row when exact placement stays in t
   expect(threadButton).not.toHaveAttribute("aria-current");
   expect(adjacentConversation("next", false)).toBe(threadButton);
 
-  // Once the post has replies, exact opening opens the thread and the thread row is selected.
+  // A live reply arriving during the same visit must not jump selection to the
+  // unopened thread row; ChannelsPage freezes exact-opening placement per attempt.
+  await act(async () => {
+    windowSnap = {
+      status: "ready",
+      freshness: "live",
+      rows: [{ id: rootId, replyCount: 2 }],
+    };
+    for (const listener of windowListeners) listener();
+  });
+  expect(channelButton).toHaveAttribute("aria-current", "page");
+  expect(threadButton).not.toHaveAttribute("aria-current");
+  expect(adjacentConversation("next", false)).toBe(threadButton);
+
+  // A fresh navigation attempt resolves once the window finishes loading and
+  // selects the thread row when the post already has replies.
+  windowSnap = { status: "loading", freshness: "live", rows: [] };
+  const freshBareTarget: OpenTarget = {
+    version: 1,
+    kind: "conversation",
+    channelId: "alpha",
+    scope: { viewer, communityOrigin },
+    messageId: rootId,
+  };
+  rerender(renderAt(freshBareTarget));
+  expect(threadButton).not.toHaveAttribute("aria-current");
   await act(async () => {
     windowSnap = {
       status: "ready",

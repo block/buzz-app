@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -115,34 +116,105 @@ const noSubscribe = () => () => {};
 const alwaysFalse = () => false;
 
 /** Matches `ChannelsPage` exact-opening placement so a bare message link to a
- * loaded zero-reply timeline post does not mark a thread-only row current. */
+ * loaded zero-reply timeline post does not mark a thread-only row current.
+ * When `freezeAttempt` is supplied, freezes placement for that navigation
+ * attempt once the channel window resolves, matching `ChannelsPage`'s `choose()`. */
 function useBareMessageOpensThread(
   session: RelaySession,
   channelId: string,
   messageId: string | undefined,
   active: boolean,
+  freezeAttempt?: OpenTarget,
 ) {
-  const subscribe = useCallback(
-    (listener: () => void) =>
-      active && session.channels.subscribeWindow
-        ? session.channels.subscribeWindow(channelId, listener)
-        : () => {},
-    [active, session, channelId],
-  );
-  const get = useCallback(() => {
+  const resolve = useCallback((): boolean | undefined => {
     if (!active || !messageId || !session.channels.window) return false;
     const window = session.channels.window(channelId);
-    if (window.status === "idle" || window.status === "loading") return false;
+    if (window.status === "idle" || window.status === "loading")
+      return undefined;
     const placement = placeExactOpening(window, messageId);
     return (
       !placement.inTimeline && (placement.rootId ?? messageId) === messageId
     );
   }, [active, session, channelId, messageId]);
-  return useSyncExternalStore(
-    active ? subscribe : noSubscribe,
-    active ? get : alwaysFalse,
+
+  const subscribeLive = useCallback(
+    (listener: () => void) =>
+      active && !freezeAttempt && session.channels.subscribeWindow
+        ? session.channels.subscribeWindow(channelId, listener)
+        : () => {},
+    [active, freezeAttempt, session, channelId],
+  );
+  const getLive = useCallback(() => resolve() ?? false, [resolve]);
+  const live = useSyncExternalStore(
+    active && !freezeAttempt ? subscribeLive : noSubscribe,
+    active && !freezeAttempt ? getLive : alwaysFalse,
     alwaysFalse,
   );
+
+  const [settled, setSettled] = useState<
+    | {
+        attempt: OpenTarget;
+        session: RelaySession;
+        channelId: string;
+        messageId: string | undefined;
+        opensThread: boolean;
+      }
+    | undefined
+  >(() => {
+    if (!freezeAttempt) return undefined;
+    const initial = resolve();
+    return initial === undefined
+      ? undefined
+      : {
+          attempt: freezeAttempt,
+          session,
+          channelId,
+          messageId,
+          opensThread: initial,
+        };
+  });
+
+  useEffect(() => {
+    if (!active || !freezeAttempt || !messageId || !session.channels.window)
+      return;
+    let chosen = false;
+    const choose = () => {
+      if (chosen) return;
+      const result = resolve();
+      if (result === undefined) return;
+      chosen = true;
+      setSettled((prev) =>
+        prev &&
+        prev.attempt === freezeAttempt &&
+        prev.session === session &&
+        prev.channelId === channelId &&
+        prev.messageId === messageId
+          ? prev
+          : {
+              attempt: freezeAttempt,
+              session,
+              channelId,
+              messageId,
+              opensThread: result,
+            },
+      );
+    };
+    const stop = session.channels.subscribeWindow?.(channelId, choose);
+    choose();
+    return stop;
+  }, [active, freezeAttempt, channelId, messageId, resolve, session]);
+
+  if (!active || !messageId) return false;
+  if (!freezeAttempt) return live;
+  if (
+    settled &&
+    settled.attempt === freezeAttempt &&
+    settled.session === session &&
+    settled.channelId === channelId &&
+    settled.messageId === messageId
+  )
+    return settled.opensThread;
+  return resolve() ?? false;
 }
 
 function ThreadReadMenuItem({
@@ -492,15 +564,25 @@ export function SidebarCardConversationRow({
     channel.id,
     threadRootId,
     bareCurrentMatchesThread,
+    bareCurrentMatchesThread ? current : undefined,
   );
+  const deepLinkBareMessageId =
+    deepLink && !deepLink.threadRootId ? deepLink.messageId : undefined;
+  const deepLinkMatchesBareCurrent =
+    !channel.cached &&
+    scopeMatches &&
+    current.kind === "conversation" &&
+    current.channelId === channel.id &&
+    !current.threadRootId &&
+    current.context !== "channel" &&
+    !!deepLinkBareMessageId &&
+    current.messageId === deepLinkBareMessageId;
   const deepLinkBareMessageOpensThread = useBareMessageOpensThread(
     session,
     channel.id,
-    deepLink && !deepLink.threadRootId ? deepLink.messageId : undefined,
-    !channel.cached &&
-      !!deepLink &&
-      !deepLink.threadRootId &&
-      !!deepLink.messageId,
+    deepLinkBareMessageId,
+    !channel.cached && !!deepLinkBareMessageId,
+    deepLinkMatchesBareCurrent ? current : undefined,
   );
 
   const selected =

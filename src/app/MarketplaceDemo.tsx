@@ -23,9 +23,10 @@ export function MarketplaceMediaCarousel({
   const captionCorners = useMediaCorners();
   const [failed, setFailed] = useState<string[]>([]);
   const { name, screenshots } = listing;
-  const shots = screenshots.filter(
-    ({ url }) => listingImageUrl(url) && !failed.includes(url),
-  );
+  const shots = screenshots.flatMap(({ url, caption }) => {
+    const src = listingImageUrl(url);
+    return src && !failed.includes(src) ? [{ url: src, caption }] : [];
+  });
   const shot = shots[index];
   if (!shot) return null;
   const count = shots.length;

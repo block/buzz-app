@@ -453,7 +453,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
       return { failed: "timeout", ms: Date.now() - started } as const;
     // The who flow ranks every one of the owner's agents here, wherever it
     // runs, so a local bystander can't win for want of the one he addressed.
-    const roster = new Map(ask.map((agent) => [agent.pubkey, agent]));
+    const roster = new Map<string, Agent>();
     if (ask.length)
       for (const agent of all)
         if (
@@ -939,7 +939,10 @@ export const apply: PluginModule["apply"] = (ctx) => {
     const { pick, tie } = pickWho(ranked, decided.expects, decided.complete);
     const winner = pick === undefined ? undefined : decided.who.get(pick);
     // Never the runner-up: the winner was addressed, not whoever runs here.
-    const agent = candidates.find((item) => item.pubkey === winner?.pubkey);
+    // Checked against the runners now, not those before the wait.
+    const agent = localAgents(channel.members, viewer, origin, true).find(
+      (item) => item.pubkey === winner?.pubkey,
+    );
     if (!agent) {
       record(scope, {
         ...decision,

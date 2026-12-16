@@ -5,6 +5,8 @@ import type { RelaySession } from "./session";
 const HEX_EVENT_ID = /^[0-9a-f]{64}$/;
 const noSubscribe = () => () => {};
 const alwaysUndefined = () => undefined;
+const alwaysNothing = () => nothingNeedsYou;
+const alwaysFalse = () => false;
 
 const waitingByCount = new Map<number, NeedsYou>();
 function waitingNeedsYou(count: number): NeedsYou {
@@ -53,11 +55,14 @@ export function useNeedsYou(
         : undefined,
     [channelId, threadRootId, validThread],
   );
-  const getInbox = useCallback(() => session.unread.inbox(), [session]);
-  const inbox = useSyncExternalStore(
-    session.unread.subscribeInbox,
-    getInbox,
-    getInbox,
+  const getChannelNeeds = useCallback(
+    () => needsYou(session.unread.inbox(), channelId),
+    [session, channelId],
+  );
+  const channelNeeds = useSyncExternalStore(
+    threadRootId ? noSubscribe : session.unread.subscribeInbox,
+    threadRootId ? alwaysNothing : getChannelNeeds,
+    threadRootId ? alwaysNothing : getChannelNeeds,
   );
   const subscribeThread = useCallback(
     (listener: () => void) =>
@@ -89,28 +94,43 @@ export function useNeedsYou(
     rootTarget ? getRoot : alwaysUndefined,
     alwaysUndefined,
   );
-  if (muted) return nothingNeedsYou;
-  if (!threadRootId) return needsYou(inbox, channelId);
-  if (!validThread) return nothingNeedsYou;
   const attention =
     (threadSnap?.attentionCount ?? 0) + (rootSnap?.attentionCount ?? 0);
-  if (attention > 0) return waitingNeedsYou(attention);
   const manual =
     (threadSnap !== undefined && threadSnap.manual !== "none") ||
     (rootSnap !== undefined && rootSnap.manual !== "none");
+  const needsManualInboxLookup =
+    validThread && !dm && attention === 0 && manual;
+  // Non-DM manual marks on an attention thread/root keep their needs-you cue
+  // without reading aggregated channel-level DM inbox items or rerendering on
+  // unrelated channel updates.
+  const getManualInboxItem = useCallback(
+    () =>
+      session.unread
+        .inbox()
+        .items.some(
+          (item) =>
+            item.channelId === channelId &&
+            item.target.kind !== "channel" &&
+            hasUnread(item) &&
+            ((item.target.kind === "thread" &&
+              item.target.rootId === threadRootId) ||
+              (item.target.kind === "message" &&
+                item.target.messageId === threadRootId) ||
+              item.rootId === threadRootId),
+        ),
+    [session, channelId, threadRootId],
+  );
+  const hasManualInboxItem = useSyncExternalStore(
+    needsManualInboxLookup ? session.unread.subscribeInbox : noSubscribe,
+    needsManualInboxLookup ? getManualInboxItem : alwaysFalse,
+    alwaysFalse,
+  );
+  if (muted) return nothingNeedsYou;
+  if (!threadRootId) return channelNeeds;
+  if (!validThread) return nothingNeedsYou;
+  if (attention > 0) return waitingNeedsYou(attention);
   if (!manual) return nothingNeedsYou;
   if (dm) return waitingNeedsYou(1);
-  // Non-DM manual marks on an attention thread/root keep their needs-you cue
-  // without reading aggregated channel-level DM inbox items.
-  const hasManualInboxItem = inbox.items.some(
-    (item) =>
-      item.channelId === channelId &&
-      item.target.kind !== "channel" &&
-      hasUnread(item) &&
-      ((item.target.kind === "thread" && item.target.rootId === threadRootId) ||
-        (item.target.kind === "message" &&
-          item.target.messageId === threadRootId) ||
-        item.rootId === threadRootId),
-  );
   return hasManualInboxItem ? waitingNeedsYou(1) : nothingNeedsYou;
 }

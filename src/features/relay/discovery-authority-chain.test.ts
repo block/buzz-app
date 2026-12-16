@@ -259,6 +259,34 @@ describe("a channel's authority chain", () => {
     expect(state.membership(channel).status).toBe("transition");
   });
 
+  it("carries the writer's requirement onto the hop a confirming read's handoff owes", () => {
+    const state = discovery();
+    state.accept(metadata(first));
+    state.accept(list(first, T + 10));
+    state.recheck(channel, true);
+    // The writer's read of the signer clears its confirmation, and returns a
+    // handoff, which owes the next signer's list.
+    state.followed(channel, [first.pubkey], false, true);
+    state.accept(list(first, T + 20, next));
+    state.accept(metadata(next, T + 25));
+    expect(state.membership(channel)).toEqual({
+      signer: next.pubkey,
+      status: "transition",
+    });
+    // A replica read of the next signer doesn't settle that hop for the
+    // cleanup: only the writer's does.
+    state.followed(channel, [next.pubkey, first.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("transition");
+    state.followed(channel, [next.pubkey, first.pubkey], false, true);
+    expect(state.membership(channel).status).toBe("settled");
+    // Once the cleanup is done, any read settles a hop again.
+    state.endRecheck(channel);
+    state.accept(metadata(first, T + 35));
+    state.accept(list(next, T + 30, first));
+    state.followed(channel, [first.pubkey, next.pubkey], false, false);
+    expect(state.membership(channel).status).toBe("settled");
+  });
+
   it("follows an upgrade the metadata reports before its list arrives", () => {
     const state = discovery();
     state.accept(metadata());

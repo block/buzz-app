@@ -229,6 +229,12 @@ export class DiscoveryState {
       verify?: "scan" | "writer";
     }
   >();
+  /** Channels whose failed sends the writer's cleanup is judging: until it
+   * ends (`endRecheck`), only a read at writer (strong) consistency clears
+   * anything a follow owes them, hop after hop. The confirming read of the
+   * signer can itself return a handoff, and the step it owes (the next
+   * signer's list) is part of the same judgment. */
+  private writerWait = new Set<string>();
   /** The handoff each channel's confirmation read last verified, and when,
    * so a scan that returns the same retained handoff doesn't owe another read
    * each time. A different handoff, or the same one after
@@ -367,11 +373,15 @@ export class DiscoveryState {
       });
     const owed = this.owed.get(id);
     if (!owed) return;
+    // While the writer's cleanup judges the channel, a replica read, or a
+    // background follow that a strong caller shared, settles none of it.
+    const replica = this.writerWait.has(id) && !strong;
     const asked =
-      owed.signer === undefined ||
-      authors.includes(owed.signer ?? this.relayAuthor);
+      !replica &&
+      (owed.signer === undefined ||
+        authors.includes(owed.signer ?? this.relayAuthor));
     if (asked) delete owed.signer;
-    if (metadata && owed.doubt !== undefined) {
+    if (metadata && !replica && owed.doubt !== undefined) {
       this.examined.set(id, owed.doubt);
       delete owed.doubt;
     }
@@ -399,11 +409,19 @@ export class DiscoveryState {
    * can leave a settled chain on a list the relay has since replaced. */
   recheck(id: string, writer = false) {
     if (!this.membershipAuthority || !this.chains.has(id)) return;
+    if (writer) this.writerWait.add(id);
     const owed = this.owed.get(id);
     this.owed.set(id, {
       ...owed,
       verify: writer || owed?.verify === "writer" ? "writer" : "scan",
     });
+  }
+  /** The writer's cleanup is done with this channel (it judged it, or gave
+   * up): reads of any consistency clear what a follow owes again. */
+  endRecheck(id: string) {
+    this.writerWait.delete(id);
+    const owed = this.owed.get(id);
+    if (owed?.verify === "writer") owed.verify = "scan";
   }
   /** Whether a follow owes this channel its metadata: nothing is known of it
    * yet, a list the chain didn't take says what it has may be stale, or it

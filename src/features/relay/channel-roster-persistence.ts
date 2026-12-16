@@ -2,7 +2,6 @@ import { runtimePerformance } from "../developer/runtime-performance";
 import { byteSize } from "./budget";
 import { createCacheDatabase } from "./cache-idb";
 import { eventDto, newer, tag, type RelayEvent } from "./events";
-import { rosterSigner } from "./membership-authority";
 
 const CHANNELS = "channels";
 const MANIFEST = "manifest";
@@ -133,10 +132,11 @@ function legacyChannels(saved: SavedDiscovery) {
 }
 
 /** The events saved for a channel: the incoming ones, each replaced by its
- * newer saved version when one exists. A saved roster from another signer than
- * the incoming one stands only if the row's own metadata, once merged, names
- * that signer (NIP-MA): a window that handed off to the next authority saved a
- * newer roster, and a lagging window's older one must not roll it back. */
+ * newer saved version when one exists, whoever signed it. Only a roster a
+ * chain took is ever saved, and along a chain each signed step is newer than
+ * the last, so a newer saved roster from another signer is a later step that
+ * a lagging window's older one must not roll back. Metadata, which the relay
+ * can name an authority in ahead of the chain, never decides this. */
 export function mergeEvents(
   events: readonly RelayEvent[],
   old: Channel | undefined,
@@ -144,37 +144,29 @@ export function mergeEvents(
 ) {
   if (!Array.isArray(old?.events)) return events;
   const byKind = new Map(events.map((event) => [event.kind, event]));
-  const rosters: RelayEvent[] = [];
-  const keep = (event: RelayEvent) => {
+  for (const event of old.events as readonly RelayEvent[]) {
+    if (!event) continue;
     const incoming = byKind.get(event.kind);
-    if (incoming?.id === event.id) return;
-    if (incoming && newer(incoming, event) !== event) return;
-    try {
-      const verified = eventDto(event);
-      if (verified.kind === 39002 && tag(verified, "d") === old.channelId)
-        rosters.push(verified);
-      else if (
-        verified.kind === 9007
-          ? tag(verified, "h") === old.channelId
-          : verified.kind === 39000 &&
-            verified.pubkey === relayAuthor &&
-            tag(verified, "d") === old.channelId
-      )
-        byKind.set(event.kind, verified);
-    } catch {
-      // Invalid disk data cannot win against a verified live event.
+    if (incoming?.id === event.id) continue;
+    if (!incoming || newer(incoming, event) === event) {
+      try {
+        const verified = eventDto(event);
+        if (
+          verified.kind === 9007
+            ? tag(verified, "h") === old.channelId
+            : (verified.kind === 39002 ||
+                (verified.kind === 39000 && verified.pubkey === relayAuthor)) &&
+              // Without an incoming roster, only the relay's own stands.
+              (verified.kind !== 39002 ||
+                incoming ||
+                verified.pubkey === relayAuthor) &&
+              tag(verified, "d") === old.channelId
+        )
+          byKind.set(event.kind, verified);
+      } catch {
+        // Invalid disk data cannot win against a verified live event.
+      }
     }
-  };
-  for (const event of old.events as readonly RelayEvent[])
-    if (event) keep(event);
-  // Rosters last: the merged metadata says whose signature one may carry.
-  for (const verified of rosters) {
-    const incoming = byKind.get(39002);
-    const allowed = incoming
-      ? verified.pubkey === incoming.pubkey ||
-        verified.pubkey === rosterSigner(byKind.get(39000), relayAuthor, true)
-      : verified.pubkey === relayAuthor;
-    if (allowed) byKind.set(39002, verified);
   }
   return [...byKind.values()];
 }

@@ -235,9 +235,33 @@ export type HostProcessOptions = Readonly<{
   /** The MCP slots of `envAgent` whose values `agent-env` adds: those of the
    * servers the process starts itself, as 16 upper-case hex digits. */
   mcpSlots?: readonly string[];
+  /** At the host's process limit, a start asks the plugins that registered
+   * `onProcessLimit` to stop one of their idle processes, and tries again
+   * while one does. `false` fails at once with {@link PROCESS_LIMIT}: for a
+   * process started ahead of need, or one whose plugin makes its own room. */
+  makeRoom?: false;
   onStdout?(data: string): void;
   onStderr?(data: string): void;
 }>;
+/** How the host refuses a process when it already runs all it allows, which
+ * every plugin's processes share (`MAX_PROCESSES` in `host_process.rs`). */
+export const PROCESS_LIMIT = "Too many processes are running";
+/** Each plugin's way to stop one of its idle processes at the limit. */
+const processRoom = new Set<() => Promise<boolean>>();
+/** Asks each registered plugin in turn to stop an idle process; false when
+ * none had one. */
+async function makeProcessRoom() {
+  for (const stopIdle of [...processRoom])
+    if (
+      await stopIdle().catch((error: unknown) => {
+        // One plugin's failure doesn't fail another's start.
+        console.error("A plugin could not stop an idle process", error);
+        return false;
+      })
+    )
+      return true;
+  return false;
+}
 export type HostProcess = Readonly<{
   write(data: string): Promise<void>;
   /** Queue one complete streamed message without interleaving other writes. */
@@ -367,6 +391,15 @@ export interface Host {
   /** Starts a process the manifest declares in `host.processes`. It lives until
    * it exits, is killed, or the plugin unloads. Desktop only. */
   spawn?: (id: string, options?: HostProcessOptions) => Promise<HostProcess>;
+  /** Registers how this plugin stops one of its idle processes when the host
+   * already runs all the processes it allows, so another plugin's process can
+   * start. `stopIdle` resolves true once it has stopped one (and waited for it
+   * to exit, or for long enough), false when it has none idle; the host then
+   * asks the next plugin, in registration order. It is asked only by a start
+   * that hit the limit, never to stop a process that is working. Removed by
+   * the returned function or when the plugin unloads. Desktop only; an older
+   * host lacks it, and starts there fail at the limit. */
+  onProcessLimit?: (stopIdle: () => Promise<boolean>) => () => void;
   /** Starts a loopback MCP server whose messages `handler` answers, for a
    * plugin whose manifest declares `host.mcp`. Desktop only. */
   serveMcp?: (
@@ -727,23 +760,37 @@ export class HostService extends Service implements Host, HostFileWrites {
         console.error(`Process ${id} output handler failed`, error);
       }
     });
-    const handle = await invoke<number>("plugin_host_process_spawn", {
-      id: owner.id,
-      revision: owner.revision,
-      processId: id,
-      args: options.args ?? [],
-      cwd: options.cwd ?? null,
-      env: options.env ?? null,
-      mcp: options.mcp ?? null,
-      protection: options.protection ?? null,
-      agentCredential: options.agentCredential ?? false,
-      protectedAgent: options.protectedAgent ?? null,
-      ...(options.secrets?.length && { secrets: options.secrets }),
-      ...(options.envAgent && { envAgent: options.envAgent }),
-      ...(options.version && { version: options.version }),
-      ...(options.mcpSlots?.length && { mcpSlots: options.mcpSlots }),
-      onEvent,
-    });
+    const start = () =>
+      invoke<number>("plugin_host_process_spawn", {
+        id: owner.id,
+        revision: owner.revision,
+        processId: id,
+        args: options.args ?? [],
+        cwd: options.cwd ?? null,
+        env: options.env ?? null,
+        mcp: options.mcp ?? null,
+        protection: options.protection ?? null,
+        agentCredential: options.agentCredential ?? false,
+        protectedAgent: options.protectedAgent ?? null,
+        ...(options.secrets?.length && { secrets: options.secrets }),
+        ...(options.envAgent && { envAgent: options.envAgent }),
+        ...(options.version && { version: options.version }),
+        ...(options.mcpSlots?.length && { mcpSlots: options.mcpSlots }),
+        onEvent,
+      });
+    let handle: number;
+    for (;;)
+      try {
+        handle = await start();
+        break;
+      } catch (error) {
+        if (
+          error !== PROCESS_LIMIT ||
+          options.makeRoom === false ||
+          !(await makeProcessRoom())
+        )
+          throw error;
+      }
     // The host takes at most 1 MiB a write, so a longer one goes in pieces,
     // queued so no other write lands between them.
     let queue: Promise<unknown> = Promise.resolve();
@@ -829,6 +876,23 @@ export class HostService extends Service implements Host, HostFileWrites {
         })) ?? undefined,
       exited,
     });
+  }
+
+  // A method, not a field: `this.ctx` is then the calling plugin's scope.
+  onProcessLimit(stopIdle: () => Promise<boolean>): () => void {
+    // Its own entry, so a plugin registering one function twice removes each.
+    const entry = () => stopIdle();
+    processRoom.add(entry);
+    try {
+      const release = this.ctx.effect(
+        () => () => void processRoom.delete(entry),
+        "process room",
+      );
+      return () => void release();
+    } catch (error) {
+      processRoom.delete(entry);
+      throw error;
+    }
   }
 
   // A method, not a field: `this.ctx` is then the calling plugin's scope.

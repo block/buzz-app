@@ -113,7 +113,16 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // Built once: history read through it is kept for it, shared by Activity
   // and Usage.
   const native = calls && claudeNative(calls);
-  const spawn = host.spawn && calls && withClaude(host.spawn.bind(host), calls);
+  // Claude makes its own room at the process limit, choosing what may stop
+  // for what (`ClaudeRuntime.room`).
+  const hostSpawn = host.spawn?.bind(host);
+  const spawn =
+    hostSpawn &&
+    calls &&
+    withClaude(
+      (id, options) => hostSpawn(id, { ...options, makeRoom: false }),
+      calls,
+    );
   const setup = new ClaudeSetup(spawn, (input) => host.request(input), native);
   // Older replacement auth implementations need not provide key management.
   const { Settings } = setup.auth as {
@@ -267,6 +276,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
   };
   // One spare session waits for whichever running agent needs it next.
   if (spawn) {
+    // Another plugin's process at the limit may stop an idle conversation's.
+    host.onProcessLimit?.(() => runtime.room());
     const unsubscribe = agents.subscribe(sync);
     const unsubscribeDefaults = providerDefaults.subscribe(sync);
     const unsubscribeAuth = setup.onCredentials(() => runtime.restart());

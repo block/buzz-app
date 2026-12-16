@@ -548,6 +548,57 @@ it("kills a process that started as its plugin unloaded", async () => {
   });
 });
 
+it("at the process limit, asks another plugin to stop an idle process", async () => {
+  const root = new Context();
+  new HostService(root);
+  const load = async (id: string) => {
+    let host!: Host;
+    const fiber = root.extend({ pluginOwner: { id, revision: "abc" } }).plugin({
+      inject: ["host"],
+      apply: (ctx: Context) => {
+        host = ctx.host;
+      },
+    });
+    await fiber;
+    return { host, fiber };
+  };
+  const starter = await load("example.starter");
+  const holder = await load("example.holder");
+  // The holder has one idle process to give up.
+  let idle = 1;
+  let running = 64;
+  holder.host.onProcessLimit?.(async () => {
+    if (!idle) return false;
+    idle--;
+    running--;
+    return true;
+  });
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command !== "plugin_host_process_spawn") return undefined;
+    if (running >= 64) throw "Too many processes are running";
+    running++;
+    return running;
+  });
+
+  await expect(starter.host.spawn?.("agent", { makeRoom: false })).rejects.toBe(
+    "Too many processes are running",
+  );
+  await expect(starter.host.spawn?.("agent")).resolves.toBeDefined();
+  expect(idle).toBe(0);
+  // Nothing idle is left to stop.
+  await expect(starter.host.spawn?.("agent")).rejects.toBe(
+    "Too many processes are running",
+  );
+
+  // An unloaded plugin is no longer asked.
+  idle = 1;
+  await holder.fiber.dispose();
+  await expect(starter.host.spawn?.("agent")).rejects.toBe(
+    "Too many processes are running",
+  );
+  expect(idle).toBe(1);
+});
+
 it("refuses processes outside the desktop app", async () => {
   const { root, plugin } = pluginContext();
   await expect(root.host.spawn?.("agent")).rejects.toThrow(

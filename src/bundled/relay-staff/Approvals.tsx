@@ -34,20 +34,34 @@ export const AWAITING =
 
 /**
  * The pending operator commands and the relay's signer mode. The command list
- * itself decides the write path, since the probe alone can't: `viaCommands`
- * is false when the relay lacks the command API (older relays keep the direct
- * roster and backfill routes), and when it refuses an owner-fallback operator
- * with no stored grant, who may still edit a one-signer roster directly (to
- * add its first operator). An owner-fallback operator who also holds a grant
- * gets the list and uses commands like any other operator.
+ * itself decides the write path: `viaCommands` is false when the relay lacks
+ * the command API (older relays keep the direct roster and backfill routes),
+ * and when it refuses an owner-fallback operator with no stored grant, who may
+ * still edit a one-signer roster directly (to add its first operator). A
+ * gateway can refuse the list too, so only the signer's own roster entry,
+ * read on refusal, confirms owner fallback; anything else keeps the command
+ * path. An owner-fallback operator who also holds a grant gets the list and
+ * uses commands like any other operator.
  */
 export function useCommands() {
-  const { context, probe } = useSession();
+  const { context, isOperator } = useSession();
   const [list, reload] = useRead({ route: "listCommands" }, [context]);
-  const refused =
+  const forbidden =
     list.state === "failed" &&
-    probe.source === "owner_fallback" &&
-    list.failure.status === 403;
+    isOperator &&
+    list.failure.category === "forbidden";
+  const [roster] = useRead(forbidden ? { route: "listOperators" } : null, [
+    context,
+    forbidden,
+  ]);
+  const refused =
+    forbidden &&
+    roster.state === "ok" &&
+    roster.value.some(
+      (operator) =>
+        operator.pubkey === context.signer &&
+        operator.sources.includes("owner_fallback"),
+    );
   const viaCommands =
     !refused && !(list.state === "failed" && unsupported(list.failure));
   return { list, reload, viaCommands, refused };

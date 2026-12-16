@@ -1838,6 +1838,53 @@ it("an owner-fallback operator on a one-signer relay adds the first roster opera
   expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
 });
 
+it("an operator refused the command list without owner fallback keeps the command path", async () => {
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listOperators = () =>
+    ok([{ pubkey: signer, effectiveRole: "operator", sources: ["db"] }]);
+  routes.listCommands = () =>
+    fail({ category: "forbidden", status: 403, message: "" });
+  routes.proposeCommand = () => ok(pendingCommand());
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  fireEvent.change(await screen.findByLabelText("Public key"), {
+    target: { value: member },
+  });
+  await waitFor(() => expect(sent("listOperators").length).toBeGreaterThan(1));
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
+  expect(sent("putOperator")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("tab", { name: "Approvals" }));
+  await waitFor(() => expect(sent("listCommands").length).toBeGreaterThan(1));
+  expect(screen.queryByText(/by owner fallback/)).toBeNull();
+});
+
+it("an owner-fallback operator keeps the command path when a 403 command list is cut off", async () => {
+  routes.probe = () =>
+    probe({ role: "operator", source: "owner_fallback", canStaff: true });
+  routes.listCommands = () =>
+    fail({
+      category: "ambiguous",
+      status: 403,
+      bodyComplete: false,
+      authLost: false,
+      message: "The admin response was cut off",
+    });
+  routes.listOperators = () =>
+    ok([
+      {
+        pubkey: signer,
+        effectiveRole: "operator",
+        sources: ["owner_fallback"],
+      },
+    ]);
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  await waitFor(() => expect(sent("listCommands").length).toBeGreaterThan(0));
+  expect(await screen.findByText(/was cut off/)).toBeInTheDocument();
+  expect(screen.queryByText(/by owner fallback/)).toBeNull();
+});
+
 it("an owner-fallback operator with a stored grant proposes commands and sees Approvals", async () => {
   const theirs = pendingCommand({ proposed_by: "c".repeat(64) });
   routes.probe = () =>

@@ -317,9 +317,9 @@ if that desktop app is up and running.
   mark (in full when short, or as a two-line preview when longer or with
   attachments) before tucking back into the mark. Hover or focus the card or
   mark to pause dismissal silently, click an item to open it, click the mark to
-  show its rows inline, or press Escape to dismiss it. Arrivals settle straight
-  into their mark when you are scrolled up, the window is unfocused, or history
-  is loading.
+  show its rows inline, or press Escape to dismiss it. Previews appear while
+  Buzz is visible, even when another window has focus. Arrivals settle straight
+  into their mark when you scroll up, hide the conversation, or load history.
   Messages with screenshots or files can also be shown as compact rows; open
   the thread to view the message and its attachments.
   Ask an agent, in a request or a standing instruction, to post a message as

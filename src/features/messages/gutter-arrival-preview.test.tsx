@@ -725,7 +725,7 @@ it("silently pauses on hover or mid-exit with zero extra UI, resumes with floor,
   expect(mark).toHaveAttribute("aria-expanded", "true");
 });
 
-it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams, and respects unfocused windows and reduced motion", () => {
+it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams, and respects document visibility and reduced motion", () => {
   const h = createHarness();
 
   // 3 consecutive arrivals on the same seam coalesce into one callout with newest 2 + "+1 earlier".
@@ -835,20 +835,11 @@ it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams,
     within(activeAfterNewSeam[0] as HTMLElement).getByText("Fresh seam below"),
   ).toBeVisible();
 
-  // Dismiss via focused Escape, then verify unfocused window settles silently without replaying on focus return.
-  const activeItem = within(
-    requireElement<HTMLElement>('[data-gutter-arrival="active"]'),
-  ).getByRole("button");
-  activeItem.focus();
-  fireEvent.keyDown(activeItem, { key: "Escape" });
+  // Window blur keeps both the current preview and future arrivals visible.
   vi.spyOn(document, "hasFocus").mockReturnValue(false);
   fireEvent(window, new Event("blur"));
-  const whileBlurred = makeMessage("blurred-arrival", {
-    createdAt: 1792152040,
-    content: "Arrived while unfocused",
-    threadTitle: true,
-  });
-  h.update([
+  expect(activeAfterNewSeam[0]).toBeVisible();
+  const rows = [
     ...h.initialRows,
     b1,
     b2,
@@ -857,14 +848,40 @@ it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams,
     b4,
     dividerChat,
     newerSeam,
-    whileBlurred,
+  ];
+  rows.push(
+    makeMessage("blurred-arrival", {
+      createdAt: 1792152040,
+      content: "Arrived while unfocused",
+      threadTitle: true,
+    }),
+  );
+  h.update(rows);
+  const item = screen.getByRole("button", {
+    name: /Open thread: Arrived while unfocused/,
+  });
+  expect(item).toBeVisible();
+  item.focus();
+  expect(item).toHaveFocus();
+
+  // Hiding the document unmounts the focused card directly. The mark must
+  // receive focus before closing the native popover can reset it.
+  const mark = h.view.container.querySelectorAll("[data-gutter-side]").item(1);
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  visibility.mockReturnValue("hidden");
+  fireEvent(document, new Event("visibilitychange"));
+  expect(item).not.toBeInTheDocument();
+  expect(mark).toHaveFocus();
+  h.update([
+    ...rows,
+    makeMessage("hidden-arrival", {
+      createdAt: 1792152050,
+      threadTitle: true,
+    }),
   ]);
   expect(document.querySelector('[data-gutter-arrival="active"]')).toBeNull();
-  act(() => {
-    vi.advanceTimersByTime(2000);
-  });
-  vi.spyOn(document, "hasFocus").mockReturnValue(true);
-  fireEvent(window, new Event("focus"));
+  visibility.mockReturnValue("visible");
+  fireEvent(document, new Event("visibilitychange"));
   expect(document.querySelector('[data-gutter-arrival="active"]')).toBeNull();
 
   // Reduced motion omits the SVG rim sweep while still showing and auto-fading the callout.
@@ -880,6 +897,64 @@ it("coalesces bursts to newest 2 items + earlier footer, supersedes older seams,
     '[data-gutter-arrival="active"]',
   );
   expect(rmCallout.querySelector("[data-gutter-arrival-rim]")).toBeNull();
+});
+
+it("keeps previews beside a sibling sheet but dismisses them under a local scrim or a modal", async () => {
+  const h = createHarness();
+  const pane = h.view.container;
+  pane.setAttribute("data-overlay-boundary", "");
+  const sibling = render(<div />).container;
+  sibling.setAttribute("data-overlay-boundary", "");
+  const sheet = document.createElement("div");
+  sheet.setAttribute("data-base-ui-portal", "");
+  sheet.setAttribute("data-details-sheet", "");
+  const scrim = document.createElement("div");
+  scrim.setAttribute("data-sheet-scrim", "");
+  const surface = document.createElement("div");
+  surface.setAttribute("role", "dialog");
+  surface.setAttribute("data-open", "");
+  surface.setAttribute("data-details-sheet-surface", "");
+  sheet.append(scrim, surface);
+  const rows = [...h.initialRows];
+  const arrive = () => {
+    rows.push(
+      makeMessage(`arrival-${rows.length}`, {
+        threadTitle: true,
+        createdAt: 1792152020 + rows.length,
+      }),
+    );
+    h.update([...rows]);
+  };
+  const card = () => document.querySelector('[data-gutter-arrival="active"]');
+  arrive();
+  await act(async () => {
+    sibling.append(sheet);
+  });
+  expect(card()).toBeVisible();
+  arrive();
+  expect(
+    within(
+      requireElement<HTMLElement>('[data-gutter-arrival="active"]'),
+    ).getAllByRole("button"),
+  ).toHaveLength(2);
+
+  await act(async () => {
+    pane.append(sheet);
+  });
+  expect(card()).toBeNull();
+  arrive();
+  expect(card()).toBeNull();
+
+  scrim.setAttribute("data-scroll-behind", "");
+  arrive();
+  expect(card()).toBeVisible();
+  await act(async () => {
+    sibling.append(sheet);
+    surface.setAttribute("aria-modal", "true");
+  });
+  expect(card()).toBeNull();
+  arrive();
+  expect(card()).toBeNull();
 });
 
 it("baselines after refresh and presentation enablement and dismisses when pane is concealed", async () => {

@@ -12,8 +12,7 @@ import {
   useChannelTypingSubscription,
 } from "../relay/use-channel-typing";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
-import { currentActivity, workingRequests } from "../agents/current-activity";
-import { localWorkMatchesThread } from "../agents/local-activity";
+import { currentActivity, workingIndicators } from "../agents/current-activity";
 import { useActivityTypingReplacement } from "../conversation/typing-presentation";
 
 /** A current, rendered activity row owns the live signal for its exact scope. */
@@ -172,16 +171,8 @@ function requestOwner(activity: ChannelActivity, scope: SignalScope) {
   if (!requestId) return () => true;
   const requestIds = rowRequests(activity, row, requestId);
   return (agent: string) => {
-    // Known local requests take precedence over conversation-only typing.
-    // Yesterday's last activity row must not represent today's different turn.
-    const local = scopedLocalWork(activity, agent, row);
-    if (local.length)
-      return local.some(
-        (work) => requestIds.has(work.messageId) && running(work),
-      );
-    // Likewise a known remote turn binds to its triggers; only work with no
-    // known request falls back to the conversation's scope.
-    const turns = workingRequests(
+    // Only work with no known request falls back to conversation scope.
+    const turns = workingIndicators(
       activity,
       agent,
       row.channelId,
@@ -192,21 +183,6 @@ function requestOwner(activity: ChannelActivity, scope: SignalScope) {
     );
   };
 }
-
-function scopedLocalWork(
-  activity: ChannelActivity,
-  agent: string,
-  row: ChannelMessage,
-) {
-  return (activity?.local ?? []).filter(
-    (work) =>
-      work.agent === agent &&
-      work.channelId === row.channelId &&
-      (!row.threadRootId || localWorkMatchesThread(work, row.threadRootId)),
-  );
-}
-const running = (work: { state: string }) =>
-  work.state === "waiting" || work.state === "working";
 
 /** The requests a row answers. A proven cause (the local run that published
  * this row, or its honored signed claim) outranks a contradictory, possibly

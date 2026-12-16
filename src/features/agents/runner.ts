@@ -4068,7 +4068,9 @@ export class AgentRunners {
                 .catch(() => undefined)
             : false;
           if (reworded === false) {
-            pending.cancelled?.settle(true);
+            // Refused as this copy no longer holds the agent, it may still
+            // be unspent.
+            pending.cancelled?.settle(this.mayWrite(key, custody));
             this.followSaved(runner, key, slug);
             return;
           }
@@ -5499,7 +5501,9 @@ export class AgentRunners {
                     : false;
                 if (reworded === false) {
                   stale = true;
-                  pending.cancelled?.settle(true);
+                  pending.cancelled?.settle(
+                    this.mayWrite(agent.key, custody, !attempted),
+                  );
                   this.followSaved(runner, agent.key, slug);
                 }
               }

@@ -3667,7 +3667,7 @@ it.each([
  * saving. Each saved record's run state for `watch/tick` is in `saves`. */
 function expectingDisk(
   write?: (value: string) => Promise<void> | void,
-  read?: () => void,
+  read?: () => Promise<void> | void,
 ) {
   const files = new Map<string, string>();
   const saves: unknown[] = [];
@@ -3684,7 +3684,7 @@ function expectingDisk(
     },
     undefined,
     async (key) => {
-      if (key === record) read?.();
+      if (key === record) await read?.();
       return files.get(key) ?? null;
     },
     undefined,
@@ -4154,13 +4154,14 @@ it.each(["edits", "removes"] as const)(
  * fail, and the agent's custody and connection under the test's control. */
 async function heldOneShot(
   cancelSave: (files: Map<string, string>, value: string) => void = () => {},
+  read?: () => Promise<void> | void,
 ) {
   const root = "e".repeat(64);
   const lookup = { fails: true };
   const { files, storage } = expectingDisk((value) => {
     if (value.includes('"used":1') && !value.includes('"delivery"'))
       cancelSave(files, value);
-  });
+  }, read);
   const f = await setup({
     identities: [echo],
     storage,
@@ -4356,6 +4357,51 @@ it.each(["is spent", "was replaced by another copy"] as const)(
     } finally {
       warn.mockRestore();
       error.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
+it.each([
+  "its last community disconnects",
+  "another copy takes the agent",
+] as const)(
+  "refuses to confirm cancelling a held one-shot reminder when %s while its skip is being saved",
+  async (lost) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const reading = gate();
+    let hold = false;
+    const { f, lookup, cancel, used } = await heldOneShot(undefined, () =>
+      hold ? reading.promise : undefined,
+    );
+    try {
+      // The skip's save reads the record, and custody changes before it
+      // saves.
+      hold = true;
+      const answered = cancel().then(
+        () => "confirmed",
+        (error: unknown) => String(error),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      if (lost === "its last community disconnects") f.connect(false);
+      else f.native.claim.mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(12_000);
+      hold = false;
+      reading.resolve();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await answered).toMatch(
+        /invalid-operation: cancelling wake timer\/tick@1060 isn't saved yet/,
+      );
+      expect(used()).toBe(0);
+      lookup.fails = false;
+      if (lost === "its last community disconnects") f.connect(true);
+      else f.native.claim.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(f.run).toHaveBeenCalledOnce();
+    } finally {
+      reading.resolve();
+      warn.mockRestore();
       await f.ctx.fiber.dispose();
     }
   },

@@ -4276,6 +4276,73 @@ it("draws a plugin's large file card in the large rail, ahead of large link card
   ).toBe("skim small");
 });
 
+it("draws an image a rail renderer claims as a rail card, and any other image in the attachment list", () => {
+  const renderer = (
+    id: string,
+    matches: (attachment: Attachment) => boolean,
+    rail: boolean,
+  ) => ({
+    id,
+    title: id,
+    key: id,
+    pluginId: id,
+    revision: "1",
+    matches,
+    ...(rail ? { rail: true, sizes: () => ({ large: { aspect: 1.6 } }) } : {}),
+    component: ({ size }: { size?: string }) => (
+      <span>
+        {id} {size}
+      </span>
+    ),
+  });
+  const entries = [
+    renderer("card", ({ name }) => !!name?.endsWith(".agent.png"), true),
+    renderer("plain", ({ name }) => !!name?.endsWith(".wide.png"), false),
+  ];
+  const html = renderToStaticMarkup(
+    <MessageRow
+      row={{
+        ...row,
+        content: "Here",
+        attachments: [
+          {
+            kind: "image",
+            url: "https://image.test/a.png",
+            name: "a.agent.png",
+          },
+          {
+            kind: "image",
+            url: "https://image.test/b.png",
+            name: "b.wide.png",
+          },
+        ],
+      }}
+      extensions={
+        {
+          linkPreviews: { snapshot: () => [], subscribe: () => () => {} },
+          attachments: { snapshot: () => entries, subscribe: () => () => {} },
+          inline: { snapshot: () => [], subscribe: () => () => {} },
+          links: { snapshot: () => [], subscribe: () => () => {} },
+        } as never
+      }
+      profile={undefined}
+      media={(url) => url}
+      onOpenLink={() => false}
+      onOpenMediaReview={() => {}}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  const document = new DOMParser().parseFromString(html, "text/html");
+  expect(
+    document.querySelector('[aria-label="Large attachments"]')?.textContent,
+  ).toBe("card large");
+  expect(
+    document.querySelector('div[data-message-attachments="true"]:not([role])')
+      ?.textContent,
+  ).toBe("plain ");
+});
+
 it("reveals message actions over a captionless message's only card when it draws large, and names the empty small rail for it", async () => {
   vi.stubGlobal(
     "ResizeObserver",

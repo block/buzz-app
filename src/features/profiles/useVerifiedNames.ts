@@ -57,6 +57,16 @@ function foundFor(
   lookups.set(profiles, { authority, found, stop });
   return found;
 }
+/** How two reads of a person's head compare when both found one: by when
+ * each was signed, however late either arrived. */
+function signedOrder(
+  a: { signedAt?: number | undefined } | undefined,
+  b: { signedAt?: number | undefined } | undefined,
+) {
+  return a?.signedAt === undefined || b?.signedAt === undefined
+    ? undefined
+    : Math.sign(a.signedAt - b.signedAt);
+}
 /** Whether a shared head outranks a search's answer from `revision`: one is
  * held now, or a later one arrived, even if the shared cache evicted it. */
 function superseded(
@@ -186,7 +196,10 @@ export function rememberVerified(
   const now = Date.now();
   for (const pubkey of wanted) {
     const at = result.at?.get(pubkey) ?? now;
-    if ((found.get(pubkey)?.at ?? -Infinity) > at) continue;
+    const held = found.get(pubkey);
+    const order = signedOrder(result.profiles.get(pubkey), held?.profile);
+    if (order === undefined ? (held?.at ?? -Infinity) > at : order < 0)
+      continue;
     found.delete(pubkey);
     if (!superseded(profiles, pubkey, revision))
       found.set(pubkey, { profile: result.profiles.get(pubkey), at });
@@ -260,6 +273,8 @@ export function searchedNames(
       authority: VerifiedProfileAuthority;
       revision: number;
       at: number;
+      /** When the head the names come from was signed. */
+      signedAt?: number | undefined;
       names: readonly string[];
     };
   },
@@ -268,17 +283,22 @@ export function searchedNames(
   const searched = person.searchedAs;
   const authority = profiles.verifiedAuthority?.();
   const current = lookups.get(profiles);
-  const lookedUp =
+  const entry =
     current?.authority === authority
-      ? current?.found.get(person.pubkey)?.at
+      ? current?.found.get(person.pubkey)
       : undefined;
+  const order = signedOrder(entry?.profile, searched);
+  const outdated =
+    !!entry &&
+    !!searched &&
+    (order === undefined ? entry.at >= searched.at : order > 0);
   return [
     person.name,
     person.username,
     ...(searched &&
     searched.authority === authority &&
     !superseded(profiles, person.pubkey, searched.revision) &&
-    !(lookedUp !== undefined && lookedUp >= searched.at)
+    !outdated
       ? searched.names
       : []),
     verified?.displayName,

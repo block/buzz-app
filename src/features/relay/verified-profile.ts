@@ -25,6 +25,8 @@ export type VerifiedProfile = Readonly<{
   fullName?: string;
   issuerLabel: string;
   verifiedAt: number;
+  /** The head's signed time, which orders two reads of the same person. */
+  signedAt?: number;
   /** Observed on a completed current subscription, or retained while unreconciled. */
   status: "checked" | "cached";
   multipleIssuers: boolean;
@@ -164,6 +166,7 @@ export function verifiedProfile(
     ...(fullName !== undefined ? { fullName } : {}),
     issuerLabel,
     verifiedAt,
+    signedAt: event.created_at,
     status: checked ? "checked" : "cached",
     multipleIssuers: authority.multipleIssuers,
   });

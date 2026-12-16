@@ -203,6 +203,7 @@ export function createDirectMessages(
                         authority,
                         revision,
                         at,
+                        signedAt: head.signedAt,
                         names: [
                           head.displayName,
                           head.username,

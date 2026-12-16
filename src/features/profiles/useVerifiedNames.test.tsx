@@ -595,6 +595,28 @@ it("matches a search's verified names only while the authority that signed them 
     3,
   );
   expect(searchedNames(profiles, renamed)).toContain("bvale");
+  // A search answer that arrives last but was signed before a lookup's head
+  // neither matches its old names nor replaces the newer head.
+  const late = {
+    ...person,
+    pubkey: key(3),
+    searchedAs: {
+      ...person.searchedAs,
+      at: Date.now() + 10,
+      signedAt: 10,
+      names: ["cvale"],
+    },
+  };
+  const signed = (displayName: string, signedAt: number, at: number) => ({
+    authority: signer,
+    profiles: new Map([[key(3), { ...name(displayName), signedAt }]]),
+    at: new Map([[key(3), at]]),
+  });
+  rememberVerified(profiles, signed("csmith", 20, 5), [key(3)], 3);
+  expect(searchedNames(profiles, late)).not.toContain("cvale");
+  rememberVerified(profiles, signed("cvale", 10, Date.now() + 10), [key(3)], 3);
+  expect(searchedNames(profiles, late)).toContain("csmith");
+  expect(searchedNames(profiles, late)).not.toContain("cvale");
   expect(searchedNames(profiles, person)).toContain("rsmith");
   for (const next of [undefined, { pubkey: key(98), multipleIssuers: false }]) {
     authority = next;

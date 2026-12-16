@@ -1105,8 +1105,11 @@ describe("smart routing", () => {
     // In a thread there is room, and the agent keeps its own key.
     await f.send(top("5", "and now?", [["e", EARLIER, "", "reply"]]));
     await vi.waitFor(() => expect(f.calls).toHaveLength(2));
-    expect(f.calls[1]?.questions[EXPECTS_KEY]?.instructions).toContain(
-      "expect one of his AI agents",
+    expect(Object.keys(f.calls[1]?.questions ?? {})).toEqual(
+      expect.arrayContaining([
+        EXPECTS_KEY,
+        `${EXPECTS_KEY} (${extra[0]?.pubkey.slice(0, 6)})`,
+      ]),
     );
   });
 

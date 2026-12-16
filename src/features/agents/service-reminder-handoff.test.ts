@@ -4436,3 +4436,299 @@ it.each([
     }
   },
 );
+
+it.each([
+  ["rewords", 1, 1],
+  ["allows one more run of", 1, 2],
+  ["rearms", 1, 1],
+  ["restarts", 0, 2],
+] as const)(
+  "keeps the run state another copy saved as fits when a waiting copy %s a reminder",
+  async (edit, used, runs) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    const twice = { ...timer, max_occurrences: 2 };
+    const first = await setup({ identities: [echo], storage: open() });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": twice },
+    });
+    const second = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(61_000);
+      await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(snapshot().timers["watch/tick"]).toMatchObject({ used: 1 }),
+      );
+      expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used: 0,
+      });
+      // An edit to its definition keeps the occurrences used, and so does
+      // a rearm; only a restart starts them again.
+      await second.service.save(bot, {
+        attention: {
+          "watch/tick":
+            edit === "rewords"
+              ? { ...twice, prompt: "reworded" }
+              : edit === "allows one more run of"
+                ? { ...twice, max_occurrences: 3 }
+                : { ...twice, armed_at: 1_070 },
+        },
+        ...(edit === "restarts" ? { restart: ["watch/tick"] } : {}),
+      });
+      expect(snapshot().timers["watch/tick"]).toMatchObject({ used });
+      expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used,
+      });
+      first.native.claim.mockResolvedValue(false);
+      second.native.claim.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(600_000);
+      // It goes on from the runs saved.
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledTimes(runs));
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(second.run).toHaveBeenCalledTimes(runs);
+      expect(first.run).toHaveBeenCalledOnce();
+    } finally {
+      await second.ctx.fiber.dispose();
+      await first.ctx.fiber.dispose();
+    }
+  },
+);
+
+it.each(["rewords", "rearms"] as const)(
+  "refuses a waiting copy that %s a one-shot reminder another copy already ran and removed, and shows it as saved",
+  async (edit) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    const once = { ...timer, max_occurrences: 1 };
+    const first = await setup({ identities: [echo], storage: open() });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": once },
+    });
+    const second = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(61_000);
+      await vi.waitFor(() => expect(first.run).toHaveBeenCalledOnce());
+      await vi.waitFor(() =>
+        expect(snapshot().attention["watch/tick"]).toBeUndefined(),
+      );
+      expect(second.service.find(bot)?.attention["watch/tick"]).toBeDefined();
+      const change = second.service.save(bot, {
+        attention: {
+          "watch/tick":
+            edit === "rewords"
+              ? { ...once, prompt: "reworded" }
+              : { ...once, armed_at: 1_070 },
+        },
+      });
+      await expect(change).rejects.toBeInstanceOf(StaleWrite);
+      expect(snapshot().attention["watch/tick"]).toBeUndefined();
+      // It shows the record as saved, so a new reminder starts from there.
+      expect(second.service.find(bot)?.attention["watch/tick"]).toBeUndefined();
+      first.native.claim.mockResolvedValue(false);
+      second.native.claim.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(600_000);
+      expect(second.run).not.toHaveBeenCalled();
+    } finally {
+      await second.ctx.fiber.dispose();
+      await first.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("keeps an Interest another copy paused when a waiting copy rewords its only reminder", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { disk, open } = sharedFiles();
+  const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+  const news = {
+    type: "interest",
+    instructions: "Summarise the news.",
+  } as const;
+  const later = {
+    ...timer,
+    interest_id: "news",
+    interval_secs: 600,
+    max_occurrences: 1,
+  };
+  const first = await setup({ identities: [echo], storage: open() });
+  await first.service.save(bot, {
+    attentionEnabled: true,
+    attention: { "interest/news": news, "watch/tick": later },
+  });
+  const second = await setup({
+    identities: [echo],
+    storage: open(),
+    extend: ({ native }) => native.claim.mockResolvedValue(false),
+  });
+  try {
+    await first.service.save(bot, {
+      attention: { "interest/news": { ...news, paused: true } },
+    });
+    await second.service.save(bot, {
+      attention: { "watch/tick": { ...later, prompt: "reworded" } },
+    });
+    expect(snapshot().attention["interest/news"].value).toEqual({
+      ...news,
+      paused: true,
+    });
+    expect(snapshot().attention["watch/tick"].value.prompt).toBe("reworded");
+  } finally {
+    await second.ctx.fiber.dispose();
+    await first.ctx.fiber.dispose();
+  }
+  const reopened = await setup({ identities: [echo], storage: open() });
+  try {
+    await vi.advanceTimersByTimeAsync(1_200_000);
+    expect(reopened.run).not.toHaveBeenCalled();
+  } finally {
+    await reopened.ctx.fiber.dispose();
+  }
+});
+
+it("refuses to confirm cancelling a held one-shot reminder whose Interest another copy pauses while its skip is being saved, so it runs once resumed", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const reading = gate();
+  let hold = false;
+  const { f, files, lookup, cancel, used } = await heldOneShot(undefined, () =>
+    hold ? reading.promise : undefined,
+  );
+  const interest = (paused: boolean) => {
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    const value = theirs.attention["interest/default"].value;
+    theirs.attention["interest/default"].value = paused
+      ? { ...value, paused: true }
+      : (({ paused: _, ...rest }) => rest)(value);
+    files.set(record, JSON.stringify(theirs));
+  };
+  try {
+    hold = true;
+    const answered = cancel().then(
+      () => "confirmed",
+      (error: unknown) => String(error),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    // Another copy pauses its Interest before the skip's save reads it.
+    interest(true);
+    hold = false;
+    reading.resolve();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await answered).toMatch(/isn't saved yet/);
+    expect(used()).toBe(0);
+    // Resumed, the occurrence that wasn't cancelled runs once.
+    lookup.fails = false;
+    interest(false);
+    await f.service.save(bot, {
+      attention: {
+        "interest/default": JSON.parse(files.get(record) ?? "{}").attention[
+          "interest/default"
+        ].value,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(180_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+  } finally {
+    reading.resolve();
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("confirms cancelling a reminder being put back whose Interest another copy pauses meanwhile, as its handoff on the record counts it, and it never runs", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = true;
+  let unreadable = 0;
+  let hold = false;
+  const reading = gate();
+  const read = async () => {
+    if (hold) await reading.promise;
+    if (unreadable <= 0) return;
+    unreadable--;
+    throw new Error("record unreadable");
+  };
+  const { files, storage } = expectingDisk((value) => {
+    if (failing && value.includes('"delivery":"handing-off"')) {
+      failing = false;
+      unreadable = 2;
+      files.set(record, value);
+      throw new Error("old copy not removed");
+    }
+  }, read);
+  const interest = (paused: boolean) => {
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    const value = theirs.attention["interest/default"].value;
+    theirs.attention["interest/default"].value = paused
+      ? { ...value, paused: true }
+      : (({ paused: _, ...rest }) => rest)(value);
+    files.set(record, JSON.stringify(theirs));
+  };
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({ identities: [echo], storage });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": calendar },
+    });
+    await vi.advanceTimersByTimeAsync(21_000);
+    const attention = f.plugin.agents.handle(bot)?.attention;
+    const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
+    expect(held).toMatchObject({ state: "held" });
+    if (!attention || !held) throw new Error("Expected a held wake");
+    hold = true;
+    const answered = callAttentionTool(attention, "wake_cancel", {
+      wake: held.id,
+    }).then(
+      () => "confirmed",
+      (failure: unknown) => String(failure),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    interest(true);
+    hold = false;
+    reading.resolve();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await answered).toBe("confirmed");
+    expect(
+      JSON.parse(files.get(record) ?? "{}").timers["watch/tick"],
+    ).toMatchObject({ used: 1 });
+    interest(false);
+    await f.service.save(bot, {
+      attention: {
+        "interest/default": JSON.parse(files.get(record) ?? "{}").attention[
+          "interest/default"
+        ].value,
+      },
+    });
+    await vi.advanceTimersByTimeAsync(1_000_000);
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    reading.resolve();
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+  const reopened = await setup({
+    identities: [echo],
+    storage: fileStore(new Map(files), async (key, value) => {
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    }),
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(1_000_000);
+    expect(reopened.run).not.toHaveBeenCalled();
+  } finally {
+    await reopened.ctx.fiber.dispose();
+  }
+});

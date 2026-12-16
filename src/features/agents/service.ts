@@ -285,6 +285,7 @@ import {
   timerIn,
   timerMoved,
   withTimerOnto,
+  StaleWrite,
   withSavedHistory,
   withSavedRuns,
   recordText,
@@ -5072,6 +5073,9 @@ export class AgentsService extends Service implements Agents {
         undefined,
         own.attention || own.watchEnabled ? "owner" : undefined,
         true,
+        undefined,
+        undefined,
+        own.restart,
       );
     const picture =
       change.picture === undefined ? undefined : change.picture || null;
@@ -7785,6 +7789,8 @@ export class AgentsService extends Service implements Agents {
     checked?: boolean,
     revision?: Revision,
     until?: SaveOnto,
+    /** Reminders the change explicitly restarts. */
+    restarted?: readonly string[],
   ): Promise<AgentRecord | null> {
     // An unreadable record is removed only at the revision shown when the
     // change was asked for, never at one that replaced it since, even while
@@ -7888,7 +7894,7 @@ export class AgentsService extends Service implements Agents {
             }, WRITTEN_MS);
           }
         }
-        await this.commit(key, base, next, until);
+        await this.commit(key, base, next, until, restarted);
         saved?.(next);
         this.update();
         return next;
@@ -8130,6 +8136,7 @@ export class AgentsService extends Service implements Agents {
     base: AgentRecord | undefined,
     given: AgentRecord | null,
     until?: SaveOnto,
+    restarted: readonly string[] = [],
   ) {
     if (given === base) return;
     const next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
@@ -8139,14 +8146,33 @@ export class AgentsService extends Service implements Agents {
     const untouched = (slug: string) =>
       base?.timers?.[slug] === given?.timers?.[slug] &&
       base?.attention[slug] === given?.attention[slug];
+    // Refused as another copy moved a reminder it changes on since, it then
+    // shows the record as saved, to be changed again from there.
+    let refused: string | null | undefined;
     const onto: SaveOnto | undefined =
       until ??
       (this.storage.durableTimerHandoff && base && next
-        ? (text, value) => withSavedRuns(text, key, value, untouched) ?? value
+        ? (text, value) => {
+            const runs = withSavedRuns(text, key, value, untouched, {
+              base,
+              restarted,
+            });
+            if (runs === false) refused = text;
+            return runs ?? value;
+          }
         : undefined);
     // A conditional write may save onto what another copy saved, which
     // this copy then keeps.
-    if (next) await writeRecord(this.storage, next, onto);
+    if (next)
+      await writeRecord(this.storage, next, onto).catch((error: unknown) => {
+        if (refused !== undefined && error instanceof StaleWrite) {
+          const { [key]: _, ...others } = this.records;
+          const shown = base && keptRecord(refused, key, base);
+          this.records = shown ? { ...others, [key]: shown } : others;
+          this.update();
+        }
+        throw error;
+      });
     else {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);

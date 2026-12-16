@@ -732,15 +732,22 @@ export function withTimerOnto(
  * change, as `untouched` says, taken from the record saved as `text`: its
  * run state, and in a file that holds attention its timer too, or neither
  * when that was removed, as the copy holding the agent may have run, spent
- * or removed it since. A timer taken so keeps its Interest as saved, unless
- * this program changed that Interest; false when it removed it, as the
- * timer would then run without it. Undefined when either can't be read. */
+ * or removed it since. A reminder this program edited, as `edit.base` was,
+ * keeps the run state another copy saved since: all of it when the edit
+ * left the run state as it was, its occurrences used when it rearmed it,
+ * none when it `restarted` it; false when it edits one another copy removed,
+ * as the edit no longer applies. In a file that holds attention, a reminder
+ * keeps its Interest as saved, unless this program changed that Interest;
+ * false when it removed it, as the reminder would then run without it.
+ * Undefined when either can't be read. */
 export function withSavedRuns(
   text: string | null,
   key: AgentKey,
   value: string | null,
   untouched: (slug: string) => boolean,
+  edit: Readonly<{ base?: AgentRecord; restarted?: readonly string[] }> = {},
 ): string | false | undefined {
+  const { base, restarted = [] } = edit;
   const saved = readRecord(key, parsed(text) as AgentRecord | undefined, true);
   const ours = readRecord(key, parsed(value) as AgentRecord | undefined, true);
   if (!saved || !ours) return undefined;
@@ -755,27 +762,47 @@ export function withSavedRuns(
     ...Object.keys(saved.attention).filter((slug) => isTimer(saved, slug)),
     ...Object.keys(attention).filter((slug) => isTimer(ours, slug)),
   ]);
-  const parents = new Set<string>();
   for (const slug of slugs) {
-    if (!untouched(slug)) continue;
+    if (!untouched(slug)) {
+      if (!isTimer(ours, slug) || restarted.includes(slug)) continue;
+      const seen = base?.timers?.[slug];
+      const state = saved.timers?.[slug];
+      const mine = ours.timers?.[slug];
+      // Another copy moved it on since this program last saw it, or removed
+      // it.
+      const moved =
+        !!seen &&
+        (state
+          ? runMoved(state, seen)
+          : !!base?.attention[slug] && (!local || !saved.attention[slug]));
+      if (!moved || !mine) continue;
+      if (!state) return false;
+      timers[slug] = sameTimerState(mine, seen)
+        ? state
+        : mine.armedAt === seen.armedAt
+          ? { ...state, nextDue: mine.nextDue }
+          : { ...mine, used: state.used };
+      continue;
+    }
     if (local) {
       if (!isTimer(saved, slug) && saved.attention[slug]) continue;
       const object = saved.attention[slug];
-      if (object?.value.type === "timer") {
-        attention[slug] = object;
-        parents.add(`interest/${object.value.interest_id}`);
-      } else delete attention[slug];
+      if (object?.value.type === "timer") attention[slug] = object;
+      else delete attention[slug];
     } else if (!ours.attention[slug]) continue;
     const state = saved.timers?.[slug];
     if (state) timers[slug] = state;
     else delete timers[slug];
   }
-  for (const parent of parents) {
-    const interest = saved.attention[parent];
-    if (!interest) continue;
-    if (untouched(parent)) attention[parent] = interest;
-    else if (!attention[parent]) return false;
-  }
+  if (local)
+    for (const object of Object.values(attention)) {
+      if (object.value.type !== "timer") continue;
+      const parent = `interest/${object.value.interest_id}`;
+      const interest = saved.attention[parent];
+      if (!interest) continue;
+      if (untouched(parent)) attention[parent] = interest;
+      else if (!attention[parent]) return false;
+    }
   return recordText({ ...ours, attention, timers });
 }
 /** `value` with each watch's history as saved as `text`, and `slug`'s

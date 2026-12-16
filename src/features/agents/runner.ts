@@ -4068,9 +4068,9 @@ export class AgentRunners {
                 .catch(() => undefined)
             : false;
           if (reworded === false) {
-            // Refused as this copy no longer holds the agent, it may still
-            // be unspent.
-            pending.cancelled?.settle(this.mayWrite(key, custody));
+            pending.cancelled?.settle(
+              await this.cancelSettled(key, custody, slug, due),
+            );
             this.followSaved(runner, key, slug);
             return;
           }
@@ -4080,6 +4080,30 @@ export class AgentRunners {
       }
     }
     pending.cancelled?.settle(false);
+  }
+  /** Whether cancelling the occurrence `due` is settled once a save of it
+   * was refused: read again, the saved timer has spent it, moved on from it
+   * or was replaced. Refused as this copy no longer holds the agent, or for
+   * an edit around it, as to its Interest, it isn't. */
+  private async cancelSettled(
+    key: AgentKey,
+    custody: number,
+    slug: string,
+    due: TimerState,
+    unstarted = false,
+  ) {
+    if (!this.mayWrite(key, custody, unstarted)) return false;
+    const shown = this.host.timers(key)[slug];
+    if (shown)
+      await this.adoptSavedTimer(key, slug, shown)?.catch(() => undefined);
+    if (!this.mayWrite(key, custody, unstarted)) return false;
+    const object = this.host.agent(key)?.attention[slug]?.value;
+    const state = this.host.timers(key)[slug];
+    return (
+      object?.type !== "timer" ||
+      object.armed_at !== due.armedAt ||
+      !sameTimerState(state, due)
+    );
   }
   /** Takes the timer as saved once another copy moved it on, retrying with
    * backoff while the record can't be read and this runner lasts. */
@@ -5501,9 +5525,16 @@ export class AgentRunners {
                     : false;
                 if (reworded === false) {
                   stale = true;
-                  pending.cancelled?.settle(
-                    this.mayWrite(agent.key, custody, !attempted),
-                  );
+                  if (pending.skipped)
+                    pending.cancelled?.settle(
+                      await this.cancelSettled(
+                        agent.key,
+                        custody,
+                        slug,
+                        timerHandoff.due,
+                        !attempted,
+                      ),
+                    );
                   this.followSaved(runner, agent.key, slug);
                 }
               }

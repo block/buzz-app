@@ -66,6 +66,8 @@ export type MessageDeliveryRow = Readonly<{
 
 type LocalAccess = "allowed" | "denied" | "unknown";
 type DeliveryHost = Readonly<{
+  /** Reserves a wake until the journal settles, or returns null during restart. */
+  holdWakeClaim?(): (() => void) | null;
   access(
     operation: Operation,
     route: MessageRoute,
@@ -124,7 +126,6 @@ const operationKey = (
 type WakeDelivery = Readonly<{
   recipient: AgentKey;
   wake: AgentWake;
-  holdClaim(): (() => void) | null;
   run(route: MessageRoute): Promise<GuardedWakeOutcome>;
   check(): void;
 }>;
@@ -349,8 +350,8 @@ export class AgentMessageOutbox {
     delivery: WakeDelivery,
   ): Promise<Readonly<{ status: WakeStatus }>> {
     const key = operationKey(operation, id);
-    const release = delivery.holdClaim();
-    if (!release) {
+    const release = this.host.holdWakeClaim?.();
+    if (release === null) {
       const row = await messageJournal().get(key);
       checkWake(row, delivery);
       return { status: row?.receipt.wakeStatus ?? "unknown" };
@@ -373,7 +374,7 @@ export class AgentMessageOutbox {
       });
       return outcome;
     } finally {
-      release();
+      release?.();
     }
   }
 

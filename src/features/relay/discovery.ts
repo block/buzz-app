@@ -248,10 +248,14 @@ export class DiscoveryState {
    * in transition, never `unknown` and never `settled`, so every decider that
    * asks `membership` treats what the relay said and discovery wouldn't take
    * as unknown, not as absence. Only a later list or metadata that discovery
-   * takes, at least as new, clears it. */
+   * takes, at least as new, clears it, or the channel being dropped. A record
+   * is an id and a timestamp, at most two per channel. */
   private refused = new Map<
     string,
-    { roster?: RelayEvent; metadata?: RelayEvent }
+    {
+      roster?: Pick<RelayEvent, "id" | "created_at">;
+      metadata?: Pick<RelayEvent, "id" | "created_at">;
+    }
   >();
   private clock = 0;
   /** What a read records when it starts, to pass to `followed`. */
@@ -751,7 +755,9 @@ export class DiscoveryState {
     const entry = this.refused.get(id) ?? {};
     const before = entry[key];
     if (before && newer(before, event) === before) return;
-    entry[key] = event;
+    // Only the version is kept: the refused body stays out of memory, so the
+    // byte budget that refused it is not outrun by its own refusal record.
+    entry[key] = { id: event.id, created_at: event.created_at };
     this.refused.set(id, entry);
   }
   /** Discovery took `event`: a refusal at least as old is over. */

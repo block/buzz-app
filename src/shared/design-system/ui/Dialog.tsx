@@ -40,7 +40,7 @@ export type DialogProps = {
   /** Integrated sections for an expanded modal; Dialog owns framing and scrollports. */
   navigation?: { label: string; content: ReactNode };
   /** Position within a host; sectioned modals stay bounded. Null waits for its ref. */
-  container?: HTMLElement | null;
+  container?: HTMLElement | null | undefined;
   actions?: ReactNode;
   /** Both values use the shared 12px heading-to-body gap. Compact is a legacy alias. */
   headerGap?: "default" | "compact";
@@ -54,15 +54,15 @@ export type DialogProps = {
   headerActions?: ReactNode;
   /** Return true when an inner editor layer consumed Escape. */
   onEscape?: () => boolean;
-  placement?: "center" | "right";
+  placement?: "center" | "right" | "inline" | undefined;
   dismissOnOutsideClick?: boolean;
   closeLabel?: string;
   /** Reserve viewport-capped space for changing content; scroll only the body. */
   height?: "content" | "stable" | "stable-tall";
   /** Let bounded content own its scrolling instead of the shared body. */
   bodyLayout?: "flow" | "flex";
-  /** Compact dialogs; standard, wide, and expanded task modals. */
-  size?: "compact" | "default" | "wide" | "expanded";
+  /** Compact, standard, medium, wide, and expanded task modals. */
+  size?: "compact" | "default" | "medium" | "wide" | "expanded";
   /** Keep frequent surfaces such as search palettes immediate. */
   motion?: "default" | "none";
   /** An addressable dialog: its own navigation visit, so Back closes it. */
@@ -308,6 +308,7 @@ function MountedDialog({
           onLostPointerCapture={windowDrag.onLostPointerCapture}
           data-outside-dismissal={dismissOnOutsideClick || undefined}
           data-placement={placement}
+          data-contained={container ? "" : undefined}
           data-buzz-ui=""
           data-motion={transition}
           className="buzz-dialog-backdrop"
@@ -391,7 +392,6 @@ function DialogStep({
       className="buzz-dialog-step"
       data-height={height}
       data-body-layout={bodyLayout}
-      inert={!present}
       aria-hidden={!present || undefined}
       initial={away}
       animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}

@@ -17,7 +17,12 @@ type LedgerGroup = Total & {
   maxSelfMs: number;
   nested: number;
 };
-type LedgerFrame = { group: string; start: number; childMs: number };
+type LedgerFrame = {
+  group: string;
+  start: number;
+  childMs: number;
+  windowId: number;
+};
 type Ledger = {
   groups: Map<string, LedgerGroup>;
   stack: LedgerFrame[];
@@ -49,6 +54,7 @@ type HoldInfo = { id: string; requestedMs: number };
 
 export function createRuntimePerformance() {
   let sessionId: string | undefined;
+  let windowId = 0;
   let active: ReturnType<typeof counters> | undefined;
   const counters = (ledger: Ledger, deadline: number) => ({
     work: Object.fromEntries(
@@ -77,6 +83,7 @@ export function createRuntimePerformance() {
       deadline,
     );
     active = current;
+    windowId++;
     const pageStartedAt = performance.timeOrigin;
     const startedAt = new Date(pageStartedAt + start).toISOString();
     const lag = total();
@@ -210,11 +217,16 @@ export function createRuntimePerformance() {
           ...(hold ? { hold: { ...hold, expired: now >= deadline } } : {}),
           // Remove a stage here when its instrumentation ships.
           missing: [
-            "storage.result",
-            "storage.callback",
-            "relay.queueWait",
+            "storage.artifactDatabaseLifecycle",
+            "storage.artifactTransactionLifecycle",
+            "storage.artifactPublication",
+            "storage.relayCache",
+            "storage.relayOutbox",
+            "storage.readState",
+            "storage.agentMessageDelivery",
+            "storage.agentSessionUsage",
+            "storage.soloModelPicks",
             "relay.transport",
-            "relay.apply",
           ],
           unsupported: [
             "process CPU",
@@ -342,14 +354,21 @@ export function createRuntimePerformance() {
         }
       }
     },
-    /** Pass a fixed code label. Close the token in finally before yielding. */
+    /** Pass a fixed code label. Close the token in finally before yielding.
+     * The window ID identifies one capture on this page, including a ledger hold.
+     */
     begin(group: string): LedgerFrame | undefined {
       if (!active) return;
       const start = performance.now();
       if (start >= active.deadline) return;
-      const frame = { group, start, childMs: 0 };
+      const frame = { group, start, childMs: 0, windowId };
       active.ledger.stack.push(frame);
       return frame;
+    },
+    timestampInWindow(frame: LedgerFrame): number | undefined {
+      if (!active || frame.windowId !== windowId) return;
+      const now = performance.now();
+      if (now < active.deadline) return now;
     },
     end(frame: LedgerFrame | undefined) {
       if (!active || !frame) return;
@@ -380,6 +399,28 @@ export function createRuntimePerformance() {
       if (!current) return;
       const fields = tallyFields(site, current.tallies);
       fields.set(field, Math.max(fields.get(field) ?? value, value));
+    },
+    tallyRelayQueueWait(
+      drain: LedgerFrame,
+      samples: number,
+      totalMs: number,
+      maxMs: number,
+      staleSamples: number,
+    ) {
+      // The drain token checked the deadline when the batch was taken.
+      if (!active || drain.windowId !== windowId || !(samples || staleSamples))
+        return;
+      const fields = tallyFields("relay.queueWait", active.tallies);
+      if (samples) {
+        fields.set("samples", (fields.get("samples") ?? 0) + samples);
+        fields.set("totalMs", (fields.get("totalMs") ?? 0) + totalMs);
+        fields.set("maxMs", Math.max(fields.get("maxMs") ?? 0, maxMs));
+      }
+      if (staleSamples)
+        fields.set(
+          "staleSamples",
+          (fields.get("staleSamples") ?? 0) + staleSamples,
+        );
     },
     capture(
       durationMs: number,

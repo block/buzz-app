@@ -96,6 +96,22 @@ import { createTyping } from "./typing";
 import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
 import { createUnread } from "./unread";
+import { activityV1Mode, type ActivityV1Mode } from "./activity-flag";
+import { createActivityStore } from "./activity-store";
+import {
+  browserActivityStorage,
+  type ActivityStorage,
+} from "./activity-storage";
+import { createActivityUnread } from "./activity-unread";
+import { bindRelayActivity } from "./activity-binding";
+import {
+  createShadowComparer,
+  emptyShadowSummary,
+  type ShadowMember,
+  type ShadowBadgeGates,
+  type ShadowReportRegistry,
+} from "./activity-shadow";
+import { viewerMember } from "./membership";
 import type { SnapshotRead } from "../agents/agent-config-artifacts";
 
 import { createInboxFeed } from "./inbox-feed";
@@ -181,6 +197,8 @@ import { retryRead } from "./read-retry";
 import { foldMessages, messageAuthor } from "./fold";
 import { createThreadView, resumeAfter, type ThreadResume } from "./threads";
 import { ByteLru } from "./budget";
+import { runtimePerformance } from "../developer/runtime-performance";
+import { noteObservedBatch, noteRefilter } from "./view-counts";
 import { createRelayProfiler } from "./profiling";
 import { liveRecoveryStatus } from "./live-recovery";
 import {
@@ -295,6 +313,10 @@ export function createRelaySession(
     outboxStorage?: OutboxStorage;
     ownerMentionStore?: ReturnType<typeof createOwnerMentionStore>;
     readStateStorage?: ReadStateStorage;
+    /** Where the relay's `/buzz/v1` activity list is kept across restarts. */
+    activityStorage?: ActivityStorage;
+    /** Test-only override for the `/buzz/v1` activity mode (real builds use `activityV1Mode()`). */
+    activityMode?: ActivityV1Mode;
     /** The device-local follow choices imported once into sync. */
     threadFollows?: ThreadFollowStorage;
     readPublisherLock?: ReadPublisherLock;
@@ -310,6 +332,10 @@ export function createRelaySession(
     /** Conversations plugins made quiet for agents, read for this session's
      * viewer and community. */
     quietAgents?: QuietAgentRegistry;
+    /** Host-side registry collecting this session's unread shadow report. */
+    shadowReports?: ShadowReportRegistry;
+    /** Notification gates (e.g. Focus) matching `observeCommunityUnread` badge filtering. */
+    badgeGates?: ShadowBadgeGates;
   } = {},
 ) {
   let closed = false;
@@ -420,6 +446,7 @@ export function createRelaySession(
     }
   };
   let canAccess: (id: string) => boolean = () => true;
+  let accessVersion: () => number | undefined = () => undefined;
   const typing = createTyping(
     transport?.viewer ?? "",
     (id) =>
@@ -657,17 +684,14 @@ export function createRelaySession(
   }
   // Workflow deletions name an address, not a message. They can describe local
   // delivery without supplying source-channel evidence for the live/watch stream.
-  function ownWorkflowDeletion(
-    event: EventData,
-    access: (channelId: string) => boolean = canAccess,
-  ) {
+  function ownWorkflowDeletion(event: EventData) {
     if (event.kind !== 5 || !isWorkflowOperation(event)) return false;
     try {
       const { channelId } = validateWorkflowEvent(
         event,
         transport?.viewer ?? "",
       );
-      return access(channelId);
+      return canAccess(channelId);
     } catch {
       return false;
     }
@@ -677,8 +701,8 @@ export function createRelaySession(
   let shownLocal = EMPTY_LOCAL_WRITES;
   // Every relay batch and every notice reads local() at least once, and the
   // outbox keeps up to its confirmed and pending caps. The answer is reused
-  // while every input it read is unchanged: the outbox snapshot, each
-  // channel's access and each referenced event, as consulted. Visibility
+  // while every input it read is unchanged: the outbox snapshot, the channel
+  // store's access version and each referenced event, as consulted. Visibility
   // reads nothing else. An unchanged evidenceRevision proves the referenced
   // events unchanged without looking each one up again, which can scan open
   // threads; a changed one only means they must be compared.
@@ -686,56 +710,54 @@ export function createRelaySession(
     | {
         raw: readonly OutgoingEvent[];
         evidence: string;
-        access: ReadonlyMap<string, boolean>;
+        accessVersion: number | undefined;
         found: ReadonlyMap<string, EventData | undefined>;
       }
     | undefined;
   const local = () => {
-    const raw = rawLocal();
-    if (!raw.length) {
-      shownLocal = EMPTY_LOCAL_WRITES;
-      localMemo = undefined;
+    const frame = runtimePerformance.begin("access.local");
+    try {
+      const raw = rawLocal();
+      if (!raw.length) {
+        shownLocal = EMPTY_LOCAL_WRITES;
+        localMemo = undefined;
+        return shownLocal;
+      }
+      const own = localEvidence();
+      const evidence = evidenceRevision();
+      const version = accessVersion();
+      if (
+        localMemo?.raw === raw &&
+        localMemo.accessVersion === version &&
+        (localMemo.evidence === evidence ||
+          [...localMemo.found].every(
+            ([id, event]) => findEvidence(id, own) === event,
+          ))
+      ) {
+        localMemo.evidence = evidence;
+        return shownLocal;
+      }
+      const found = new Map<string, EventData | undefined>();
+      const visible = eventVisibility(canAccess, (id) => {
+        const event = findEvidence(id, own);
+        found.set(id, event);
+        return event;
+      });
+      const next = raw.filter(
+        ({ event }) =>
+          event.kind !== PRODUCT_FEEDBACK_KIND &&
+          (visible(event) || ownWorkflowDeletion(event)),
+      );
+      if (
+        next.length !== shownLocal.length ||
+        next.some((item, index) => item !== shownLocal[index])
+      )
+        shownLocal = freezeArray(next);
+      localMemo = { raw, evidence, accessVersion: version, found };
       return shownLocal;
+    } finally {
+      runtimePerformance.end(frame);
     }
-    const own = localEvidence();
-    const evidence = evidenceRevision();
-    if (
-      localMemo?.raw === raw &&
-      [...localMemo.access].every(
-        ([id, allowed]) => canAccess(id) === allowed,
-      ) &&
-      (localMemo.evidence === evidence ||
-        [...localMemo.found].every(
-          ([id, event]) => findEvidence(id, own) === event,
-        ))
-    ) {
-      localMemo.evidence = evidence;
-      return shownLocal;
-    }
-    const access = new Map<string, boolean>();
-    const tracked = (id: string) => {
-      const allowed = canAccess(id);
-      access.set(id, allowed);
-      return allowed;
-    };
-    const found = new Map<string, EventData | undefined>();
-    const visible = eventVisibility(tracked, (id) => {
-      const event = findEvidence(id, own);
-      found.set(id, event);
-      return event;
-    });
-    const next = raw.filter(
-      ({ event }) =>
-        event.kind !== PRODUCT_FEEDBACK_KIND &&
-        (visible(event) || ownWorkflowDeletion(event, tracked)),
-    );
-    if (
-      next.length !== shownLocal.length ||
-      next.some((item, index) => item !== shownLocal[index])
-    )
-      shownLocal = freezeArray(next);
-    localMemo = { raw, evidence, access, found };
-    return shownLocal;
   };
   const localViews = writes
     ? { snapshot: local, subscribe: writes.local.subscribe }
@@ -1199,6 +1221,26 @@ export function createRelaySession(
   }
   function accept(
     events: readonly RelayEvent[],
+    channelTraffic?: boolean,
+    beforeInbox?: Parameters<typeof applyEvents>[2],
+    signal?: AbortSignal,
+    provenance?: LiveProvenance,
+  ): readonly RelayEvent[] {
+    const frame = runtimePerformance.begin("relay.apply");
+    try {
+      return applyEvents(
+        events,
+        channelTraffic,
+        beforeInbox,
+        signal,
+        provenance,
+      );
+    } finally {
+      runtimePerformance.end(frame);
+    }
+  }
+  function applyEvents(
+    events: readonly RelayEvent[],
     channelTraffic = true,
     beforeInbox?: (
       events: readonly RelayEvent[],
@@ -1241,59 +1283,174 @@ export function createRelaySession(
       "events.reconcile",
       events[0]?.id ?? "empty",
       () => {
-        for (const event of visible) {
-          ownerMentionStore?.confirm(event, canConfirmOwnerMentions);
-          const previous = recent.peek(event.id);
-          // Replay can precede a fresh live copy. Keep alert receipt separate from content receipt.
-          const incoming = [9, 40002, 40008].includes(event.kind)
-            ? incomingPhase === "live" || previous?.incoming === "live"
-              ? "live"
-              : previous?.incoming === "replay" ||
-                  (incomingPhase === "replay" &&
-                    !previous &&
-                    !unread.event(event.id))
-                ? "replay"
-                : undefined
-            : undefined;
-          recent.set(event.id, {
-            event,
-            revision: ++revision,
-            ...(incoming ? { incoming } : {}),
-          });
-        }
-        localEpoch++;
-        if (!typingOnly) {
-          activity.messagesChanged(visible);
-          if (closed || epoch !== accessEpoch) return;
-          reads.accept(visible);
-          threadFollows.accept(visible);
-          unread.accept(visible);
+        runtimePerformance.tally("events.reconcile.acceptors", "batches");
+        runtimePerformance.tally(
+          "events.reconcile.acceptors",
+          "events",
+          visible.length,
+        );
+        runtimePerformance.tallyMax(
+          "events.reconcile.acceptors",
+          "maxEvents",
+          visible.length,
+        );
+        const acceptors = runtimePerformance.begin(
+          "events.reconcile.acceptors",
+        );
+        try {
+          const recentFrame = runtimePerformance.begin(
+            "events.reconcile.acceptors.recent",
+          );
+          try {
+            for (const event of visible) {
+              ownerMentionStore?.confirm(event, canConfirmOwnerMentions);
+              const previous = recent.peek(event.id);
+              // Replay can precede a fresh live copy. Keep alert receipt separate from content receipt.
+              const incoming = [9, 40002, 40008].includes(event.kind)
+                ? incomingPhase === "live" || previous?.incoming === "live"
+                  ? "live"
+                  : previous?.incoming === "replay" ||
+                      (incomingPhase === "replay" &&
+                        !previous &&
+                        !unread.event(event.id))
+                    ? "replay"
+                    : undefined
+                : undefined;
+              recent.set(event.id, {
+                event,
+                revision: ++revision,
+                ...(incoming ? { incoming } : {}),
+              });
+            }
+          } finally {
+            runtimePerformance.end(recentFrame);
+          }
           localEpoch++;
-          // The outbox matches exact local IDs. An own workflow-deletion echo
-          // can acknowledge delivery without entering retained views or watches.
-          writes?.observe([
-            ...visible,
-            ...events.filter((event) => ownWorkflowDeletion(event)),
-          ]);
+          if (!typingOnly) {
+            const activityFrame = runtimePerformance.begin(
+              "events.reconcile.acceptors.activity",
+            );
+            try {
+              activity.messagesChanged(visible);
+            } finally {
+              runtimePerformance.end(activityFrame);
+            }
+            if (closed || epoch !== accessEpoch) return;
+            const readsFrame = runtimePerformance.begin(
+              "events.reconcile.acceptors.reads",
+            );
+            try {
+              reads.accept(visible);
+            } finally {
+              runtimePerformance.end(readsFrame);
+            }
+            const threadFollowsFrame = runtimePerformance.begin(
+              "events.reconcile.acceptors.threadFollows",
+            );
+            try {
+              threadFollows.accept(visible);
+            } finally {
+              runtimePerformance.end(threadFollowsFrame);
+            }
+            const unreadFrame = runtimePerformance.begin(
+              "events.reconcile.acceptors.unread",
+            );
+            try {
+              unread.accept(visible);
+            } finally {
+              runtimePerformance.end(unreadFrame);
+            }
+            localEpoch++;
+            if (incomingPhase === "live") relayBinding?.live(visible);
+            const writesFrame = runtimePerformance.begin(
+              "events.reconcile.acceptors.writes",
+            );
+            try {
+              // The outbox matches exact local IDs. An own workflow-deletion echo
+              // can acknowledge delivery without entering retained views or watches.
+              writes?.observe([
+                ...visible,
+                ...events.filter((event) => ownWorkflowDeletion(event)),
+              ]);
+            } finally {
+              runtimePerformance.end(writesFrame);
+            }
+            if (epoch !== accessEpoch) return;
+            const profilesFrame = runtimePerformance.begin(
+              "events.reconcile.acceptors.profiles",
+            );
+            try {
+              // A profile read's signal lets the directory publish its pages once.
+              profiles.accept(visible, signal);
+            } finally {
+              runtimePerformance.end(profilesFrame);
+            }
+            if (epoch !== accessEpoch) return;
+            const emojiFrame = runtimePerformance.begin(
+              "events.reconcile.acceptors.emoji",
+            );
+            try {
+              emoji.accept(visible);
+            } finally {
+              runtimePerformance.end(emojiFrame);
+            }
+            if (epoch !== accessEpoch) return;
+          }
+          const statusesFrame = runtimePerformance.begin(
+            "events.reconcile.acceptors.statuses",
+          );
+          try {
+            // Expiry and retained evidence can change independently of this batch.
+            statuses.accept(visible);
+          } finally {
+            runtimePerformance.end(statusesFrame);
+          }
           if (epoch !== accessEpoch) return;
-          // A profile read's signal lets the directory publish its pages once.
-          profiles.accept(visible, signal);
-          if (epoch !== accessEpoch) return;
-          emoji.accept(visible);
-          if (epoch !== accessEpoch) return;
+          const channelsFrame = runtimePerformance.begin(
+            "events.reconcile.acceptors.channels",
+          );
+          try {
+            if (channelTraffic)
+              channels.accept(visible, provenance?.phase === "live");
+          } finally {
+            runtimePerformance.end(channelsFrame);
+          }
+          const dropLocalFrame = runtimePerformance.begin(
+            "events.reconcile.acceptors.dropLocal",
+          );
+          try {
+            dropBatchLocal();
+          } finally {
+            runtimePerformance.end(dropLocalFrame);
+          }
+        } finally {
+          runtimePerformance.end(acceptors);
         }
-        // Expiry and retained evidence can change independently of this batch.
-        statuses.accept(visible);
-        if (epoch !== accessEpoch) return;
-        if (channelTraffic)
-          channels.accept(visible, provenance?.phase === "live");
-        dropBatchLocal();
+        runtimePerformance.tally("events.reconcile.views", "batches");
+        runtimePerformance.tally(
+          "events.reconcile.views",
+          "listeners",
+          observations.size,
+        );
+        runtimePerformance.tally(
+          "events.reconcile.views",
+          "events",
+          visible.length,
+        );
+        runtimePerformance.tallyMax(
+          "events.reconcile.views",
+          "maxEvents",
+          visible.length,
+        );
+        const viewsFrame = runtimePerformance.begin("events.reconcile.views");
         try {
           for (const listener of observations) {
             if (closed || epoch !== accessEpoch) return;
+            runtimePerformance.tally("events.reconcile.views", "delivered");
             listener(visible);
           }
         } finally {
+          runtimePerformance.end(viewsFrame);
           dropBatchLocal();
         }
       },
@@ -1598,6 +1755,7 @@ export function createRelaySession(
     },
   );
   canAccess = channels.canAccess;
+  accessVersion = channels.accessVersion;
   // Kept for the session: a channel's type never changes, though leaving it
   // or losing access drops it from the list. Only a type the metadata names
   // settles it: a read that omits the channel leaves it unknown.
@@ -1854,6 +2012,39 @@ export function createRelaySession(
       ),
     );
   unreadRevision = unread.eventsRevision;
+  // The relay's read state, when this build enables it (`activityV1Mode`) and
+  // the relay serves `/buzz/v1`. Marks stay held until the NIP-RS carryover
+  // settles. Otherwise unchanged.
+  const activityMode = options.activityMode ?? activityV1Mode();
+  const relayActivity =
+    transport?.activityApi && activityMode !== "off"
+      ? createActivityStore({
+          host: transport.activityApi,
+          storage: options.activityStorage ?? browserActivityStorage(readScope),
+        })
+      : undefined;
+  if (relayActivity) {
+    const syncNipRsSettled = () => {
+      const sync = reads.snapshot();
+      if (sync.capability === "unsupported" || sync.completeness !== "unknown")
+        relayActivity.setNipRsSettled(true);
+    };
+    syncNipRsSettled();
+    const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
+    lifetime.signal.addEventListener("abort", stopNipRsSettled, { once: true });
+  }
+  const unreadCapability = relayActivity
+    ? createActivityUnread({
+        base: unread.capability,
+        store: relayActivity,
+        viewer: transport?.viewer ?? "",
+        event: unread.event,
+        projection: unread.messageProjection,
+        display: activityMode === "on" ? "relay" : "local",
+      })
+    : unread.capability;
+  /** Set once sidebar preferences exist, below. */
+  let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
   const inboxFeed = createInboxFeed({
     reactionReader: {
       read: (filters, settings) =>
@@ -3647,7 +3838,16 @@ export function createRelaySession(
       profiles.queries,
       identityNames,
     ),
-    unread: unread.capability,
+    unread: unreadCapability,
+    /** The relay's `/buzz/v1` list and totals; absent on a relay without it. */
+    relayActivity:
+      relayActivity && activityMode !== "off"
+        ? {
+            mode: activityMode,
+            snapshot: relayActivity.snapshot,
+            subscribe: relayActivity.subscribe,
+          }
+        : undefined,
     /** Conversations plugins made quiet for agents, for this session's viewer
      * and community; absent without a connection or registry. */
     quietAgents,
@@ -4163,7 +4363,12 @@ export function createRelaySession(
       // returns would outlive its refresh.
       if (seed || !resume) thread.receive(retained);
       const receive = (events: readonly RelayEvent[]) => {
-        thread.receive(events);
+        const frame = runtimePerformance.begin("view.thread");
+        try {
+          thread.receive(events);
+        } finally {
+          runtimePerformance.end(frame);
+        }
         // Retained thread evidence can change without a snapshot notification.
         dropBatchLocal();
       };
@@ -4472,6 +4677,7 @@ export function createRelaySession(
       );
       /** The local writes the snapshot was projected from. */
       let projected = local();
+      let projectedRemote = remote;
       let snapshot: EventViewSnapshot = Object.freeze({
         status: "idle",
         events: projectEvents(remote, projected, filters),
@@ -4484,45 +4690,89 @@ export function createRelaySession(
         nextLocal = local(),
       ) => {
         if (disposed) return;
-        remote = remote.filter(visibility(remote));
-        remoteUsesTargets = remote.some(({ kind }) =>
-          usesTargetVisibility(kind),
-        );
-        projected = nextLocal;
-        const events = projectEvents(
-          remote,
-          projected,
-          filters,
-          snapshot.events,
-        );
-        const next = { ...snapshot, ...patch, events };
+        noteRefilter(remote.length, nextLocal.length);
+        const refilter = runtimePerformance.begin("view.refilter");
+        let next: EventViewSnapshot;
+        try {
+          const kept = remote.filter(visibility(remote));
+          // Visibility only removes rows. Keep the input when every event passed.
+          if (kept.length !== remote.length) remote = kept;
+          const remoteChanged = remote !== projectedRemote;
+          const events =
+            remoteChanged || nextLocal !== projected
+              ? projectEvents(remote, nextLocal, filters, snapshot.events)
+              : snapshot.events;
+          if (remoteChanged) {
+            remoteUsesTargets = remote.some(({ kind }) =>
+              usesTargetVisibility(kind),
+            );
+            projectedRemote = remote;
+          }
+          projected = nextLocal;
+          next = { ...snapshot, ...patch, events };
+        } finally {
+          runtimePerformance.end(refilter);
+        }
         if (
           next.events === snapshot.events &&
           next.status === snapshot.status &&
           next.error === snapshot.error
-        )
-          return;
-        snapshot = Object.freeze(next);
-        for (const listener of listeners) notifyNow(listener);
-      };
-      const receive = (incoming: readonly RelayEvent[]) => {
-        const matching = incoming.filter((event) =>
-          filters.some((filter) => matchesEvent(event, filter)),
-        );
-        batchLocal ??= local();
-        const nextLocal = batchLocal;
-        if (!matching.length) {
-          // An unmatched batch can change local eligibility or evict a target
-          // that a retained reaction or edit needs. Revocation purges all views.
-          if (remoteUsesTargets || nextLocal !== projected)
-            update({}, nextLocal);
+        ) {
+          runtimePerformance.tally("view.refilter", "unchanged");
           return;
         }
-        const merged = new Map(remote.map((event) => [event.id, event]));
-        for (const event of matching) merged.set(event.id, event);
-        // Each owned view retains its own bounded evidence, independently of shared-cache eviction.
-        remote = retainEvents([...merged.values()]);
-        update({}, nextLocal);
+        snapshot = Object.freeze(next);
+        runtimePerformance.tally("view.refilter", "notified");
+        runtimePerformance.tally("view.refilter", "listeners", listeners.size);
+        const delivery = runtimePerformance.begin("view.listeners");
+        try {
+          for (const listener of listeners) notifyNow(listener);
+        } finally {
+          runtimePerformance.end(delivery);
+        }
+      };
+      const receive = (incoming: readonly RelayEvent[]) => {
+        const observed = runtimePerformance.begin("view.observed");
+        try {
+          const match = runtimePerformance.begin("view.observed.match");
+          let matching: RelayEvent[];
+          try {
+            matching = incoming.filter((event) =>
+              filters.some((filter) => matchesEvent(event, filter)),
+            );
+          } finally {
+            runtimePerformance.end(match);
+          }
+          batchLocal ??= local();
+          const nextLocal = batchLocal;
+          if (!matching.length) {
+            // An unmatched batch can change local eligibility or evict a target
+            // that a retained reaction or edit needs. Revocation purges all views.
+            const refilter = remoteUsesTargets || nextLocal !== projected;
+            noteObservedBatch(incoming.length, 0, refilter);
+            if (refilter) update({}, nextLocal);
+            return;
+          }
+          noteObservedBatch(incoming.length, matching.length, true);
+          let merged: Map<string, RelayEvent>;
+          const merge = runtimePerformance.begin("view.observed.merge");
+          try {
+            merged = new Map(remote.map((event) => [event.id, event]));
+            for (const event of matching) merged.set(event.id, event);
+          } finally {
+            runtimePerformance.end(merge);
+          }
+          const retain = runtimePerformance.begin("view.observed.retain");
+          try {
+            // Each owned view retains its own bounded evidence, independently of shared-cache eviction.
+            remote = retainEvents([...merged.values()]);
+          } finally {
+            runtimePerformance.end(retain);
+          }
+          update({}, nextLocal);
+        } finally {
+          runtimePerformance.end(observed);
+        }
       };
       observations.add(receive);
       observedRechecks.add(update);
@@ -4840,6 +5090,147 @@ export function createRelaySession(
     }
   };
   const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
+  relayBinding =
+    relayActivity &&
+    bindRelayActivity({
+      store: relayActivity,
+      viewer: transport?.viewer ?? "",
+      channels: () =>
+        channels.queries.list().channels.map((channel) => channel.id),
+      subscribeRoster: (listener) =>
+        channels.queries.subscribeList(listener, { traffic: false }),
+    });
+  const shadowComparer =
+    relayActivity && activityMode !== "off"
+      ? createShadowComparer({
+          base: {
+            snapshot: unread.capability.snapshot,
+            activity: unread.capability.activity,
+            shadowState: unread.shadowState,
+            subscribeShadowDirty: unread.subscribeShadowDirty,
+          },
+          store: relayActivity,
+          members: (): ShadowMember[] => {
+            const viewer = transport?.viewer ?? "";
+            const prefSnapshot = sidebarPreferences.queries.snapshot();
+            const muted = new Set(
+              prefSnapshot.cached ? [] : (prefSnapshot.data?.muted ?? []),
+            );
+            return channels.queries
+              .list()
+              .channels.filter(
+                (channel) =>
+                  !channel.huddle &&
+                  !channel.metadataPending &&
+                  !channel.archived &&
+                  (channel.channelType === "dm" || !channel.hidden) &&
+                  viewerMember(channel, viewer),
+              )
+              .map((channel) => ({
+                id: channel.id,
+                kind:
+                  channel.channelType === "dm"
+                    ? "dm"
+                    : channel.channelType === "solo"
+                      ? "solo"
+                      : "channel",
+                muted: muted.has(channel.id),
+              }));
+          },
+          subscribeMembers: (listener) =>
+            channels.queries.subscribeList(listener, { traffic: false }),
+          subscribePreferences: (listener) =>
+            sidebarPreferences.queries.subscribe(listener),
+          badgeReady: () => {
+            const list = channels.queries.list();
+            if (
+              list.status !== "ready" ||
+              list.coverage === "partial" ||
+              list.rosterAsOf === undefined
+            )
+              return false;
+            if (list.channels.some((channel) => channel.metadataPending))
+              return false;
+            const pref = sidebarPreferences.queries.snapshot();
+            return (
+              (pref.status === "ready" && !pref.cached) ||
+              pref.status === "unsupported"
+            );
+          },
+          ...(options.badgeGates && transport?.viewer && transport.scope
+            ? (() => {
+                const gates = options.badgeGates;
+                const scope = {
+                  viewer: transport.viewer,
+                  communityOrigin: transport.scope,
+                };
+                return {
+                  badgeAllows: (channelId: string) =>
+                    gates.allows({
+                      version: 1,
+                      kind: "conversation",
+                      scope,
+                      channelId,
+                    }),
+                  subscribeBadgeGates: gates.subscribe,
+                };
+              })()
+            : {}),
+        })
+      : undefined;
+  const stopShadowReport =
+    transport && activityMode !== "off" && options.shadowReports
+      ? options.shadowReports.register(
+          relayActivity && shadowComparer
+            ? {
+                snapshot: () => ({
+                  mode: activityMode,
+                  relay: relayActivity.relayStatus,
+                  carryover: relayActivity.isCarried ? "done" : "held",
+                  summary: shadowComparer.snapshot(),
+                }),
+                subscribe: (listener) => {
+                  let lastStatus = relayActivity.relayStatus;
+                  let lastCarried = relayActivity.isCarried;
+                  const stopStore = relayActivity.subscribe(() => {
+                    const nextStatus = relayActivity.relayStatus;
+                    const nextCarried = relayActivity.isCarried;
+                    if (
+                      nextStatus === lastStatus &&
+                      nextCarried === lastCarried
+                    )
+                      return;
+                    lastStatus = nextStatus;
+                    lastCarried = nextCarried;
+                    listener();
+                  });
+                  const stopComparer = shadowComparer.subscribe(listener);
+                  return () => {
+                    stopStore();
+                    stopComparer();
+                  };
+                },
+              }
+            : {
+                snapshot: () => ({
+                  mode: activityMode,
+                  relay: "unsupported",
+                  carryover: "held",
+                  summary: emptyShadowSummary(),
+                }),
+                subscribe: () => () => {},
+              },
+        )
+      : undefined;
+  lifetime.signal.addEventListener(
+    "abort",
+    () => {
+      stopShadowReport?.();
+      shadowComparer?.dispose();
+      relayBinding?.dispose();
+    },
+    { once: true },
+  );
   // Starred-first warming needs the account preferences without waiting for
   // the sidebar page to mount and observe them.
   if (options.warm) void sidebarPreferences.queries.ensure();
@@ -4933,6 +5324,9 @@ export function createRelaySession(
       sidebarPreferences.reconnect(continuous);
       scheduledSends?.reconnected();
       repairUnread(continuous);
+      // The relay's list reads `since` on every reconnect: a resumed
+      // stream's replay never reaches its rows.
+      relayBinding?.reconnect();
       // Only while this same connection is still up.
       if (generation === liveGeneration && memoryConnected)
         void (continuous ? reminders?.resume() : reminders?.recover());
@@ -5459,6 +5853,7 @@ export function createRelaySession(
         localEpoch++;
         resumes.clear();
         unread.clear();
+        relayActivity?.clear();
         inboxFeed.clear();
         requests.invalidate();
         retireBackoffs();

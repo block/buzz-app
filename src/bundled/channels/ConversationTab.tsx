@@ -42,6 +42,7 @@ import styles from "./ChannelTabs.module.css";
 type ConversationTabProps = {
   tab: Tab;
   intro?: ReactNode;
+  body?: ConversationWorkspaceProps["body"];
   /** The channel timeline and a thread tab show it, not a thread a
    * conversation tab opens in place. */
   trailing?: ConversationWorkspaceProps["trailing"];
@@ -77,6 +78,7 @@ type ConversationTabProps = {
 export function ConversationTab({
   tab,
   intro,
+  body,
   trailing,
   subthreadId,
   latestRequest,
@@ -178,7 +180,7 @@ export function ConversationTab({
         scope={scope}
         extensions={extensions}
         channel={channel}
-        active={active && visit}
+        active={active && visit && !body}
         navigation={navigator}
         interactions={{
           onOpenLink,
@@ -199,9 +201,10 @@ export function ConversationTab({
               <PassMainDraft>
                 <ConversationThread
                   intro={intro}
+                  body={body}
                   trailing={trailing}
                   latestRequest={active ? latestRequest : undefined}
-                  active={active}
+                  active={active && !body}
                   shown={active}
                   messageId={tab.messageId}
                   subthreadId={subthreadId}
@@ -232,7 +235,7 @@ export function ConversationTab({
           ) : (
             // The address names no view in a conversation tab, so its details
             // open in place.
-            <ComposerScopeProvider local shown={active}>
+            <ComposerScopeProvider local={!body} shown={active}>
               {target && inTimeline === false ? (
                 <PassMainDraft>
                   <ConversationThread
@@ -264,6 +267,7 @@ export function ConversationTab({
                   )}
                   <ChannelBody
                     intro={intro}
+                    body={body}
                     trailing={trailing}
                     latestRequest={active ? latestRequest : undefined}
                     viewer={session.viewer}
@@ -305,6 +309,7 @@ export function ConversationTab({
                 </SoloColumn>
               )}
               {sheet}
+              {body && <LayerReader channelId={channel.id} />}
             </ComposerScopeProvider>
           )}
         </section>

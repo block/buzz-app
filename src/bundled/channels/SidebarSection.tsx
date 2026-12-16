@@ -85,6 +85,8 @@ export function SidebarSection({
   session,
   open,
   onToggle,
+  collapsible = true,
+  headerMetadata,
   headerActions,
   headerNotice,
   hideMoreActions = false,
@@ -117,6 +119,10 @@ export function SidebarSection({
   session?: RelaySession | undefined;
   open: boolean;
   onToggle: (open: boolean) => void;
+  /** False keeps the card permanently expanded with no disclosure control. */
+  collapsible?: boolean;
+  /** Quiet text shown in the heading's trailing slot at rest. */
+  headerMetadata?: string | undefined;
   headerActions?: ReactNode;
   headerNotice?: ReactNode;
   onRemove?: (() => unknown) | undefined;
@@ -161,7 +167,7 @@ export function SidebarSection({
   dropEdge?: "before" | "after" | undefined;
   dragHandle?:
     | {
-        ref: Ref<HTMLElement>;
+        ref: (node: HTMLElement | null) => void;
         listeners?: DOMAttributes<HTMLElement> | undefined;
       }
     | undefined;
@@ -525,6 +531,13 @@ export function SidebarSection({
   );
   if (moved && !sideMount) return null;
   const sized = moved ? undefined : heightScope;
+  const isOpen = collapsible ? open : true;
+  const headingMetadata =
+    !inSubnav && headerMetadata?.trim() ? (
+      <span className={styles.sectionMetadata} data-card-metadata="">
+        {headerMetadata}
+      </span>
+    ) : undefined;
   const card = (
     <SidebarCardFrame
       sectionKey={sectionKey}
@@ -539,11 +552,12 @@ export function SidebarSection({
         disclosure
         revealActions
         actions={inSubnav ? undefined : headingActions}
+        trailing={headingMetadata ? { metadata: headingMetadata } : undefined}
       >
         {nameEditor && !inSubnav ? (
           nameEditor
-        ) : (
-          <details open={open}>
+        ) : collapsible ? (
+          <details open={isOpen}>
             {/* biome-ignore lint/a11y/noStaticElementInteractions: summary has native keyboard activation. */}
             <summary
               ref={dragHandle?.ref}
@@ -555,10 +569,10 @@ export function SidebarSection({
                 event.preventDefault();
                 clearTimeout(pendingToggle.current);
                 // Keyboard activation has no click count and toggles at once.
-                if (!rename || event.detail === 0) onToggle(!open);
+                if (!rename || event.detail === 0) onToggle(!isOpen);
                 else if (event.detail === 1)
                   pendingToggle.current = setTimeout(
-                    () => onToggle(!open),
+                    () => onToggle(!isOpen),
                     DOUBLE_CLICK_MS,
                   );
               }}
@@ -580,14 +594,24 @@ export function SidebarSection({
               </span>
             </summary>
           </details>
+        ) : (
+          <div
+            ref={dragHandle?.ref}
+            {...dragHandle?.listeners}
+            data-static-heading=""
+            data-sidebar-static-heading=""
+            tabIndex={-1}
+          >
+            {titleLabel}
+          </div>
         )}
       </NavigationSectionHeading>
       {headerNotice}
       <div
         id={id}
         className={styles.sectionContent}
-        inert={!open}
-        hidden={!open}
+        inert={!isOpen}
+        hidden={!isOpen}
       >
         {display === "icons" ? (
           // Tiles keep the list's size, rounded up to fill their last row.
@@ -620,7 +644,7 @@ export function SidebarSection({
           <div>{children}</div>
         )}
       </div>
-      {sized && open && (
+      {sized && isOpen && (
         <SidebarSectionSubnav
           card={sectionKey}
           title={title}

@@ -865,13 +865,14 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
     sheet.setAttribute("data-details-sheet", "");
     sheet.innerHTML = `<div data-sheet-scrim data-scroll-behind></div>
       <div role="dialog" data-open data-details-sheet-surface
-        style="position:fixed;bottom:0;height:10vh"></div>`;
+        style="position:fixed;inset:auto 0 0;height:10vh"></div>`;
     pane.append(sheet);
   });
   const sheet = page.locator("[data-details-sheet-surface]");
+  await expect(sheet).toBeVisible();
   await expect(rightCallout).toBeVisible();
   await sheet.evaluate((surface) => {
-    surface.style.height = "90vh";
+    surface.style.height = "100vh";
   });
   await expect(rightCallout).toBeHidden();
   await sheet.evaluate((surface) => {

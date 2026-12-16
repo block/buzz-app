@@ -1115,6 +1115,9 @@ it("hands over promptly and runs conversations independently on one server", asy
     approvalPolicy: "never",
   });
   expect(started.baseInstructions).toBeUndefined();
+  expect(started.config).not.toHaveProperty([
+    "shell_environment_policy.set.BUZZ_CREDENTIAL_PROVIDER",
+  ]);
   expect(started.developerInstructions).toContain(
     "Never publish a bare acknowledgement.",
   );
@@ -3386,6 +3389,11 @@ it("starts and resumes a thread with the owner's MCP servers through the saved s
     const d = f.delivery(text);
     return { ...d, config: { ...(d.config as object), mcpServers } };
   };
+  const provider = "shell_environment_policy.set.BUZZ_CREDENTIAL_PROVIDER";
+  Object.assign(f.process, {
+    toolCredential: async (agent: { pubkey: string }) =>
+      agent.pubkey === pubkey ? "test-provider" : undefined,
+  });
   const expected = {
     "company.tools": { command: "secret-tool", enabled: true },
     docs: { url: "https://docs.test/mcp", http_headers: { TOKEN: "t0ken" } },
@@ -3395,6 +3403,7 @@ it("starts and resumes a thread with the owner's MCP servers through the saved s
   const start = f.sent.find((wire) => wire.method === "thread/start")
     ?.params as { config: { mcp_servers: unknown } };
   expect(start.config.mcp_servers).toMatchObject(expected);
+  expect(start.config).toHaveProperty([provider], "test-provider");
   expect(start.config.mcp_servers).not.toHaveProperty("idle");
   await f.complete(0, "FIRST");
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
@@ -3403,6 +3412,7 @@ it("starts and resumes a thread with the owner's MCP servers through the saved s
   const resume = f.sent.find((wire) => wire.method === "thread/resume")
     ?.params as { config: { mcp_servers: unknown } };
   expect(resume.config.mcp_servers).toMatchObject(expected);
+  expect(resume.config).toHaveProperty([provider], "test-provider");
   // The values go in the thread's config, never in the process env.
   expect(f.spawn.mock.calls.some(([, options]) => options?.mcpSlots)).toBe(
     false,

@@ -531,6 +531,10 @@ try {
       .split("\n")
       .filter(Boolean)
       .map(JSON.parse);
+    const native = rollout.find((row) => row.type === "session_meta").payload
+      .base_instructions.text;
+    assert(native.trim());
+    assert(!native.includes("## Incoming Turn Contract"));
     assert(
       rollout.some((row) => JSON.stringify(row).includes("<thread-context>")),
     );

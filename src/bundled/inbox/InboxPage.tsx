@@ -126,7 +126,7 @@ const matchesActivity = (
     case "mentions":
       return item.mentioned;
     case "threads":
-      return item.thread;
+      return item.thread && !item.unfollowed;
   }
 };
 const targetOf = (item: InboxItem) => ({
@@ -164,7 +164,7 @@ const tabTarget = (
 ): PageTabTarget =>
   ((item.target?.kind === "channel" || channel?.channelType === "dm") &&
     !item.threadOnly) ||
-  (channel?.channelType === "solo" && !item.thread && !item.rootId)
+  (channel?.channelType === "solo" && !item.thread)
     ? { channelId: item.channelId }
     : {
         channelId: item.channelId,

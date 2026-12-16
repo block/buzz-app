@@ -872,7 +872,7 @@ it("reports actual correction writes separately from coalesced reader movement",
   );
   c.viewport.scrollTop -= 50; // wheel before its native scroll notification
   c.prepend();
-  expect(corrections).toEqual([{ before: 1250, after: 3250 }]);
+  expect(corrections).toEqual([{ before: 1250, after: 3250, delta: 2000 }]);
   c.viewport.scrollTop -= 40; // wheel after correction, same native event frame
   c.viewport.dispatchEvent(new Event("scroll"));
   expect(c.viewport.scrollTop).toBe(3210);
@@ -893,7 +893,10 @@ it("reports clamped fractional correction offsets, not requested deltas", () => 
     [2, 60.25],
   ]);
   c.driver.te();
-  expect(corrections).toEqual([{ before: 1490, after: c.viewport.scrollTop }]);
+  // `delta` is the requested shift of the content, whatever the clamp left.
+  expect(corrections).toEqual([
+    { before: 1490, after: c.viewport.scrollTop, delta: -79.5 },
+  ]);
   expect(c.viewport.scrollTop).toBe(1410);
   c.driver.U();
 });

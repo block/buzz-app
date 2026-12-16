@@ -322,6 +322,26 @@ describe("gliding", () => {
     expect(timeline.scrollTop).toBeCloseTo(1300.5);
   });
 
+  it("keeps the content shift of a correction that undid the glide's last step", () => {
+    const { timeline, text } = fakeTimeline();
+    install(timeline);
+    wheel(text, { deltaY: 200.5 });
+    frames.tick();
+    frames.tick();
+    // Rows above shrank by 100. Virtua counted from the offset its last scroll
+    // event reported, a frame behind the glide, so it also took back 40px of
+    // the frame's step, but the content moved by the whole 100.
+    const before = timeline.scrollTop;
+    timeline.scrollTop = before - 100 - 40;
+    timeline.dispatchEvent(
+      new CustomEvent("virtua-scroll-correction", {
+        detail: { before, after: before - 100 - 40, delta: -100 },
+      }),
+    );
+    frames.settle();
+    expect(timeline.scrollTop).toBeCloseTo(1000 + 200.5 - 100);
+  });
+
   it("keeps a correction that lands between a frame and the next notch", () => {
     const { timeline, text } = fakeTimeline({ scrollTop: 120 });
     install(timeline);

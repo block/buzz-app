@@ -3292,16 +3292,7 @@ export class AgentsService extends Service implements Agents {
             signal: binding.controller.signal,
           }),
         );
-        if (
-          posted.pubkey !== member.pubkey ||
-          posted.kind !== template.kind ||
-          posted.content !== template.content ||
-          !template.tags?.every((tag) =>
-            posted.tags.some(
-              (found) => JSON.stringify(found) === JSON.stringify(tag),
-            ),
-          )
-        )
+        if (!postedAs(posted, member.pubkey, template))
           throw new Error("The provider posted a different message");
         return posted;
       }
@@ -6133,8 +6124,10 @@ export class AgentsService extends Service implements Agents {
           event,
           signal: lifetime,
         });
-        if (posted.pubkey !== agent.pubkey)
-          throw new Error("The provider posted as someone else");
+        // A repeated call reuses its operations; an earlier run's post for
+        // one must not pass as this event.
+        if (!postedAs(posted, agent.pubkey, event))
+          throw new Error("The provider posted a different event");
         return posted;
       },
       upload: unavailable,
@@ -10100,6 +10093,30 @@ function listed(channels: RelaySession["channels"], signal: AbortSignal) {
 /** The membership's community, as its owner knows it. */
 /** The origin of the agent's home community, as native saved it on the row:
  * the community it was first in, where its membership's key is its pubkey. */
+/** Whether `posted` is `template` signed by `pubkey`; a provider may add tags. */
+function postedAs(
+  posted: Readonly<{
+    pubkey: string;
+    kind: number;
+    content: string;
+    tags: readonly (readonly string[])[];
+  }>,
+  pubkey: string,
+  template: Readonly<{
+    kind: number;
+    content: string;
+    tags?: readonly (readonly string[])[];
+  }>,
+) {
+  const tags = new Set(posted.tags.map((tag) => JSON.stringify(tag)));
+  return (
+    posted.pubkey === pubkey &&
+    posted.kind === template.kind &&
+    posted.content === template.content &&
+    (template.tags ?? []).every((tag) => tags.has(JSON.stringify(tag)))
+  );
+}
+
 function homeOf(row: Pick<AgentIdentity, "relay" | "home">) {
   const relay = row.home ?? row.relay;
   return storedOrigin(relay) ?? relay;

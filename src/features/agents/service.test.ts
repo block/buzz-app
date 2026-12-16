@@ -20757,6 +20757,25 @@ it("joins a repeated hosted tool call while it runs, and refuses one that differ
   expect(call).toHaveBeenCalledTimes(2);
 });
 
+it("refuses a provider's post that differs from the hosted tool's event", async () => {
+  const { plugin, call, publish, request } = await toolCaller();
+  publish.mockImplementationOnce(async ({ event }) => ({
+    ...event,
+    content: "an earlier post",
+    id: "1".repeat(64),
+    pubkey: hostedKey,
+    created_at: 1,
+    sig: "2".repeat(128),
+  }));
+  call.mockImplementationOnce(async (client) => {
+    await client.publish({ kind: 9, content: "done", tags: [] });
+    return "posted";
+  });
+  await expect(plugin.agents.callHostedTool(request)).rejects.toThrow(
+    /different event/,
+  );
+});
+
 it("refuses a hosted tool call outside what its provider, tool and channel allow", async () => {
   const { plugin, ctx, service, call, roster, request } = await toolCaller();
   const run = (patch: object, agents = plugin.agents) =>

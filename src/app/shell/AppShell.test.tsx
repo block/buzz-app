@@ -557,7 +557,9 @@ it("lists global pages in the Messages sidebar and keeps the conversation mounte
   expect(
     screen.getByRole("complementary", { name: "Sidebar" }),
   ).toContainElement(nav);
-  const rows = within(nav).getAllByRole("button");
+  const rows = within(nav)
+    .getAllByRole("button")
+    .filter((button) => !button.hasAttribute("data-page-pin-action"));
   // Messages is the sidebar itself, so it has no row.
   expect(rows.map((row) => row.textContent)).toEqual(["Reminders", "Bestie"]);
   expect(screen.getByRole("main")).toContainElement(draft);
@@ -809,9 +811,9 @@ it.each(["sidebar", "dock", "topbar", "toolbar"] as const)(
       ).not.toBeInTheDocument();
       const role = "button";
       const broken = within(nav).getByRole(role, { name: "Broken" });
-      const healthy = within(nav).getByRole(role, { name: /Healthy/ });
+      const healthy = within(nav).getByRole(role, { name: /^Healthy/ });
       expect(healthy).toHaveTextContent("3 unread");
-      expect(screen.getAllByRole(role, { name: /Healthy/ })).toHaveLength(1);
+      expect(screen.getAllByRole(role, { name: /^Healthy/ })).toHaveLength(1);
       expect(within(nav).queryByRole(role, { name: "Search only" })).toBeNull();
       const image = broken.querySelector("img");
       expect(image).toHaveAttribute("src", icon);
@@ -1029,3 +1031,89 @@ it.each(["sidebar", "topbar"] as const)(
     }
   },
 );
+
+it("moves pinned sidebar pages into the sticky pinned navigation slot and returns them when unpinned", async () => {
+  const user = userEvent.setup();
+  const current = createServices();
+  services = current;
+  const pages = [
+    { id: "channels", pluginId: "buzz.channels", title: "Messages" },
+    { id: "inbox", pluginId: "buzz.inbox", title: "Activity" },
+    { id: "reminders", pluginId: "buzz.reminders", title: "Reminders" },
+  ].map((page) => ({
+    ...page,
+    key: `${page.pluginId}/${page.id}`,
+    revision: "1",
+    primary: true,
+    placement: "sidebar" as const,
+    component: () => <div>{page.title}</div>,
+  }));
+  render(
+    <ToastProvider>
+      <AppShell
+        pages={pages}
+        selected="buzz.channels/channels"
+        navigationAttempt=""
+        onSelect={() => {}}
+        tone="default"
+        sidebar={(links, _creation, pinnedNavigation) => (
+          <aside aria-label="Sidebar">
+            <div data-testid="sticky-header">{pinnedNavigation}</div>
+            <div data-testid="scroll-body">{links}</div>
+          </aside>
+        )}
+        communities={current.communities}
+        accountActions={current.accountActions}
+        appearance={testAppearance}
+      >
+        Page content
+      </AppShell>
+    </ToastProvider>,
+  );
+
+  const scrollBody = screen.getByTestId("scroll-body");
+  const stickyHeader = screen.getByTestId("sticky-header");
+  const activity = within(scrollBody).getByRole("button", { name: "Activity" });
+  expect(
+    within(stickyHeader).queryByRole("navigation", { name: "Pinned pages" }),
+  ).toBeNull();
+
+  await user.hover(activity);
+  await user.click(
+    await within(scrollBody).findByRole("button", {
+      name: "Pin Activity to top",
+    }),
+  );
+
+  const pinnedNav = within(stickyHeader).getByRole("navigation", {
+    name: "Pinned pages",
+  });
+  expect(
+    within(pinnedNav).getByRole("button", { name: "Activity" }),
+  ).toBeVisible();
+  expect(
+    within(pinnedNav).getByRole("button", { name: "Unpin Activity from top" }),
+  ).toHaveFocus();
+  expect(
+    within(scrollBody).queryByRole("button", { name: "Activity" }),
+  ).toBeNull();
+  expect(
+    within(scrollBody).getByRole("button", { name: "Reminders" }),
+  ).toBeVisible();
+
+  await user.click(
+    within(pinnedNav).getByRole("button", {
+      name: "Unpin Activity from top",
+    }),
+  );
+
+  expect(
+    within(stickyHeader).queryByRole("navigation", { name: "Pinned pages" }),
+  ).toBeNull();
+  expect(
+    within(scrollBody).getByRole("button", { name: "Activity" }),
+  ).toBeVisible();
+  expect(
+    within(scrollBody).getByRole("button", { name: "Pin Activity to top" }),
+  ).toHaveFocus();
+});

@@ -21,6 +21,17 @@ type Held = {
   receivedAt?: number | undefined;
 };
 
+/** Roster versions as a scan began, with the lists then held for metadata that
+ * may name their signer: `retain` retires only what a scan could have seen. */
+class RosterVersions extends Map<string, RelayEvent> {
+  constructor(
+    rosters: Iterable<readonly [string, RelayEvent]>,
+    readonly held: ReadonlySet<Held>,
+  ) {
+    super(rosters);
+  }
+}
+
 const names = new WeakMap<RelayEvent, string | undefined>();
 /** Display name from signed channel metadata; the content body overrides the tag. */
 export function metadataName(event: RelayEvent): string | undefined {
@@ -283,6 +294,15 @@ export class DiscoveryState {
   holds(id: string): boolean {
     return this.held.has(id);
   }
+  /** Whether a viewer-scoped 39002 read counts as listing its channel: the
+   * key that signs the roster, or one a roster is held from until the
+   * channel's metadata says. Another key's roster for a channel whose signer
+   * is known is rejected and lists nothing. */
+  listed(event: RelayEvent): boolean {
+    if (this.rosterSignedBy(event)) return true;
+    const id = event.kind === 39002 ? tag(event, "d") : undefined;
+    return !!id && !!this.held.get(id)?.has(event.pubkey);
+  }
   /** Returns whether visible state changed. Events from other authors are ignored, not trusted. */
   accept(
     event: RelayEvent,
@@ -501,7 +521,12 @@ export class DiscoveryState {
   }
   /** A complete viewer-scoped roster read proves absence: rosters it omitted no longer include the viewer. */
   rosterVersions(): ReadonlyMap<string, RelayEvent> {
-    return new Map(this.rosters);
+    return new RosterVersions(
+      this.rosters,
+      new Set(
+        [...this.held.values()].flatMap((signers) => [...signers.values()]),
+      ),
+    );
   }
   /** Channels whose signed metadata is retained, joined or not. */
   metadataIds(): string[] {
@@ -532,6 +557,17 @@ export class DiscoveryState {
         changed = true;
       }
     }
+    // A held list the scan could have seen and omitted lists the viewer no
+    // longer: metadata alone must not release it as membership. Lists that
+    // arrived since the scan began are newer than it, and stay.
+    if (started instanceof RosterVersions)
+      for (const id of [...this.held.keys()])
+        if (!ids.has(id))
+          this.release(
+            id,
+            (held) =>
+              !started.held.has(held) || !hasTag(held.event, "p", this.viewer),
+          );
     if (changed) this.accessRevision++;
     return changed;
   }

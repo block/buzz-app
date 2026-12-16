@@ -628,6 +628,8 @@ export function createChannelStore(
   let savedVerified: readonly RelayEvent[] = [];
   // The authority last saved for cached sessions; undefined when unknown.
   let savedAuthority: string | undefined;
+  /** The NIP-MA capability this session last saved for a cached restore. */
+  let savedMembershipAuthority: boolean | undefined;
   let preparing = false;
   let warming = false;
   const notify = (listeners: Iterable<Listener> | undefined) => {
@@ -2330,6 +2332,22 @@ export function createChannelStore(
           savedAuthority = undefined;
         });
     }
+    const advertised = transport?.membershipAuthority === true;
+    // A cached-only restore only echoes what was saved; the relay's own
+    // advertisement is the one that is saved.
+    if (
+      transport &&
+      !options.cachedOnly &&
+      advertised !== savedMembershipAuthority &&
+      persistence.writeStartup
+    ) {
+      savedMembershipAuthority = advertised;
+      void persistence
+        .writeStartup({ membershipAuthority: advertised })
+        .catch(() => {
+          savedMembershipAuthority = undefined;
+        });
+    }
     if (!persistence.writeProfiles || !profilesRestored) return;
     const held = directory.verifiedHeads(PROFILE_CACHE_BASE);
     if (authority) savedVerified = held;
@@ -2603,9 +2621,15 @@ export function createChannelStore(
       deferPreviewAccessRestored = false,
       observedAt = now(),
       scanObservations,
+      listing,
     }: {
       complete?: ReadonlySet<string> | undefined;
       started?: ReadonlyMap<string, RelayEvent>;
+      /** Viewer-scoped roster reads the scan paged through: whichever of them
+       * discovery takes or holds as its channel's roster is added to `ids`,
+       * the set a complete read proves membership from. A roster discovery
+       * rejects is only a pagination candidate. */
+      listing?: { events: readonly RelayEvent[]; ids: Set<string> };
       cached?: boolean;
       readProof?: boolean;
       deferPreviewAccessRestored?: boolean;
@@ -2678,6 +2702,11 @@ export function createChannelStore(
         }
       }
     }
+    if (listing)
+      for (const event of listing.events) {
+        const id = tag(event, "d");
+        if (id && discovery.listed(event)) listing.ids.add(id);
+      }
     if (discovery.overflowRevision !== overflowRevision) {
       coverage = "partial";
       complete = undefined;
@@ -2833,18 +2862,26 @@ export function createChannelStore(
     return events;
   }
   /** Of `ids`, those the writer's signed rosters do not list the viewer in.
-   * Reads only: it confirms an omission before irreversible cleanup. */
+   * Reads only: it confirms an omission before irreversible cleanup. A channel
+   * whose roster is held for metadata that may name another signer is never
+   * unlisted: the read would ask the wrong key. */
   async function unlisted(ids: readonly string[], signal: AbortSignal) {
-    if (disposed || options.cachedOnly) throw new Error("Relay is unavailable");
+    if (disposed || options.cachedOnly || !discovery)
+      throw new Error("Relay is unavailable");
+    const settled = ids.filter((id) => !discovery.holds(id));
     const listed = new Set<string>();
-    for (let offset = 0; offset < ids.length; offset += DISCOVERY_CONFIRM_LIMIT)
+    for (
+      let offset = 0;
+      offset < settled.length;
+      offset += DISCOVERY_CONFIRM_LIMIT
+    )
       for (const event of await readListed(
-        ids.slice(offset, offset + DISCOVERY_CONFIRM_LIMIT),
+        settled.slice(offset, offset + DISCOVERY_CONFIRM_LIMIT),
         true,
         signal,
       ))
         listed.add(tag(event, "d") ?? "");
-    return ids.filter((id) => !listed.has(id));
+    return settled.filter((id) => !listed.has(id));
   }
   /** Apply roster authority as soon as it succeeds; names are a separate,
    * optional read and cannot delay revocation or overwrite newer live grants. */
@@ -3026,10 +3063,6 @@ export function createChannelStore(
           .sort(
             (a, b) => b.created_at - a.created_at || compareIds(a.id, b.id),
           );
-        for (const event of members) {
-          const id = tag(event, "d");
-          if (id) ids.add(id);
-        }
         for (const event of rosters)
           if (event.kind === 39000 && event.pubkey === transport.relayAuthor)
             named.add(tag(event, "d"));
@@ -3052,6 +3085,7 @@ export function createChannelStore(
             started,
             observedAt,
             scanObservations,
+            listing: { events: members, ids },
           })
         )
           return;
@@ -3201,6 +3235,7 @@ export function createChannelStore(
           // The kept directory is saved again after the clear.
           mirrored = undefined;
           savedAuthority = undefined;
+          savedMembershipAuthority = undefined;
           profileSave ??= setTimeout(saveProfiles, 1000);
           void persistence?.clear().catch(() => {});
           void options.channelMedia?.retain([]).catch(() => {});
@@ -4349,6 +4384,7 @@ export function createChannelStore(
     mirrored = undefined;
     savedVerified = [];
     savedAuthority = undefined;
+    savedMembershipAuthority = undefined;
     await persistence?.clear();
   }
   /** One background head read at a time; warm never competes with demand reads

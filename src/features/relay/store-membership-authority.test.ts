@@ -2,11 +2,14 @@ import { expect, it, vi } from "vitest";
 import type { RelayEvent } from "./events";
 import type { HeadPersistence } from "./persistence";
 import { mergeEvents } from "./channel-roster-persistence";
+import type { OutgoingEvent } from "./outbox";
 import { matchesEvent } from "./projection";
 import { createRelaySession } from "./session";
 import {
   cachedRoster,
+  flush,
   keypair,
+  message,
   metadata,
   scriptedTransport,
   signed,
@@ -14,7 +17,8 @@ import {
 
 const relay = keypair(),
   viewer = keypair(),
-  authority = keypair();
+  authority = keypair(),
+  stranger = keypair();
 const channel = "44444444-4444-4444-8444-444444444444";
 const decided = metadata(relay, channel, "decided", undefined, [
   ["private"],
@@ -223,6 +227,107 @@ it("counts an unjoined directory channel's members from its authority's roster",
     expect((await channels.readMemberCounts?.([open]))?.counts).toEqual(
       new Map([[open, 3]]),
     );
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("keeps a failed send while its authority channel's metadata is still to come", async () => {
+  const stranded: OutgoingEvent = {
+    event: message(viewer, channel, "Never sent", 1_700_000_000),
+    delivery: "failed",
+    error: "restricted: slow down",
+  };
+  let records: readonly OutgoingEvent[] = [stranded];
+  let release!: () => void;
+  const metadataGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const events = [list, decided];
+  const owner = createRelaySession(
+    {
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      query: async (filters) => {
+        if (filters.some((filter) => filter.kinds?.includes(39000)))
+          await metadataGate;
+        return filters.flatMap((filter) =>
+          events
+            .filter((event) => matchesEvent(event, filter))
+            .slice(0, filter.limit),
+        );
+      },
+      writer: {
+        kinds: [9, 9007],
+        sign: async (template) => signed(viewer, template),
+        publish: async () => {},
+      },
+    },
+    {
+      outboxStorage: {
+        load: () => records,
+        save: (next) => {
+          records = structuredClone(next);
+        },
+      },
+    },
+  );
+  try {
+    owner.session.channels.ensureList();
+    // The roster is complete and its list held; the metadata that names the
+    // list's signer has not arrived, so the writer cannot confirm removal.
+    await vi.waitFor(() =>
+      expect(owner.session.live.snapshot().roster.state).toBe("pending"),
+    );
+    for (let tick = 0; tick < 10; tick++) await flush();
+    expect(owner.session.channels.list().channels).toEqual([]);
+    expect(records).toHaveLength(1);
+    release();
+    await vi.waitFor(() =>
+      expect(owner.session.channels.list().channels).toHaveLength(1),
+    );
+    expect(owner.session.outbox?.snapshot()).toMatchObject([
+      { delivery: "failed" },
+    ]);
+    expect(records).toHaveLength(1);
+  } finally {
+    owner.dispose();
+  }
+});
+
+it("drops a grant when the only list a scan returns is signed by another key", async () => {
+  let events: RelayEvent[] = [decided, list];
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        events
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    // The authority took the viewer off its list. Another key's list still
+    // names them, but discovery rejects it: it is no one's roster.
+    events = [
+      decided,
+      signed(stranger, {
+        kind: 39002,
+        content: "",
+        created_at: 1_700_000_200,
+        tags: list.tags,
+      }),
+    ];
+    channels.refreshList?.();
+    await vi.waitFor(() => expect(channels.list().channels).toEqual([]));
   } finally {
     owner.dispose();
   }

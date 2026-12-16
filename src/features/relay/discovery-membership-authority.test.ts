@@ -143,4 +143,27 @@ describe("a channel with a membership authority", () => {
     expect(state.authorized(channel)).toBe(false);
     expect(state.get(channel)).toBeUndefined();
   });
+
+  it("retires a held list a complete scan omitted, keeping one that arrived after it", () => {
+    // The viewer joined, metadata failed, and the authority removed them while
+    // disconnected: a viewer scan then omits the channel.
+    for (const arrival of ["before the scan", "after the scan"]) {
+      const state = new DiscoveryState(
+        viewer.pubkey,
+        relay.pubkey,
+        undefined,
+        true,
+      );
+      const roster = (at: number) => list(authority, [owner, member], at);
+      state.accept(roster(1_700_000_100));
+      const started = state.rosterVersions();
+      if (arrival === "after the scan") state.accept(roster(1_700_000_200));
+      state.retain(new Set(), started);
+      // Metadata alone, as an opened link returns it, must not join the viewer.
+      state.accept(metadata());
+      expect(state.authorized(channel), arrival).toBe(
+        arrival === "after the scan",
+      );
+    }
+  });
 });

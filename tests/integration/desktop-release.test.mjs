@@ -146,4 +146,5 @@ test("preview version is one patch above the highest stable tag reachable from t
   git("tag", "v1.1.0");
   git("tag", "v1.1.1-preview.4", "HEAD~2");
   assert.equal(derive(), "1.1.1-preview.5");
+  assert.equal(derive("HEAD~1"), "1.0.11-preview.1");
 });

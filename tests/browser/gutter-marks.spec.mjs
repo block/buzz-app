@@ -814,6 +814,9 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
   await page.getByRole("button", { name: "Arrive short" }).click();
   await expect(activeCallout).toBeVisible();
   const activeMark = history.locator("[data-gutter-side]").last();
+  // Virtua hides a fresh row until it is measured; a hidden mark can't take
+  // focus, so Tab would start from the toolbar instead of the mark.
+  await expect(activeMark).toBeVisible();
   await activeMark.focus();
   const tabKey =
     browserName === "webkit" && process.platform === "darwin"

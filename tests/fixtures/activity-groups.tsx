@@ -472,6 +472,24 @@ function Fixture() {
                     Remove title
                   </Button>
                 )}
+                {notices && (
+                  <Button
+                    onClick={() =>
+                      setRows((current) =>
+                        current.map((row) => {
+                          if (!row.id.startsWith("live-") || row.membership)
+                            return row;
+                          const { threadTitle, ...message } = row;
+                          return threadTitle
+                            ? message
+                            : { ...message, threadTitle: true };
+                        }),
+                      )
+                    }
+                  >
+                    Toggle live title
+                  </Button>
+                )}
                 <Button
                   onClick={() =>
                     appendLiveRow({

@@ -1200,7 +1200,9 @@ test("live membership changes move the gutter mark with its title callout and ne
   await page.keyboard.press("Enter");
   await expect(page.locator("output")).toHaveText("Opened profile Jordan");
   const notice = shared.last().locator("[data-membership-row]");
-  const avery = notice.getByRole("button", { name: "View Avery profile" });
+  const avery = history
+    .locator("[data-membership-row]")
+    .getByRole("button", { name: "View Avery profile" });
   await avery.focus();
   await page
     .getByRole("button", { name: "Add member" })
@@ -1217,6 +1219,20 @@ test("live membership changes move the gutter mark with its title callout and ne
     .locator("[data-membership-row]")
     .last()
     .getByRole("button", { name: "View Morgan Longfellow profile" });
+  await morgan.press("Enter");
+  await expect(page.locator("output")).toHaveText(
+    "Opened profile Morgan Longfellow",
+  );
+  await avery.focus();
+  const toggleTitle = page.getByRole("button", { name: "Toggle live title" });
+  await toggleTitle.evaluate((button) => button.click());
+  await expect(history.locator("[data-membership-row]")).toHaveCount(3);
+  await expect(avery).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("output")).toHaveText("Opened profile Avery");
+  await toggleTitle.evaluate((button) => button.click());
+  await expect(notice).toHaveText(/Morgan Longfellow.*Avery/);
+  await expect(avery).toBeFocused();
   await morgan.focus();
   await page
     .getByRole("button", { name: "Remove title" })

@@ -3019,10 +3019,12 @@ function Timeline({
         savePosition();
       }}
       onFocus={(event) => {
-        setFocusedMember(
-          event.target.closest<HTMLElement>("[data-membership-profile]")
-            ?.dataset.membershipProfile,
-        );
+        // A folded notice can split when a title becomes a full message.
+        // Follow the event behind the name, even if the summary belonged to a different row.
+        const profile = event.target.closest<HTMLElement>(
+          "[data-membership-profile]",
+        )?.dataset;
+        setFocusedMember(profile?.membershipProfile);
         // Focus in the body portal belongs to the mark. Keep its virtual row
         // mounted through the focus handoff when scrolling dismisses the card.
         setFocusedActivityId(
@@ -3032,8 +3034,9 @@ function Timeline({
                 ?.dataset.activityGroupId,
         );
         setFocusedMessageId(
-          event.target.closest<HTMLElement>("[data-message-id]")?.dataset
-            .messageId,
+          profile?.membershipEvent ??
+            event.target.closest<HTMLElement>("[data-message-id]")?.dataset
+              .messageId,
         );
         revealFocus(event.target);
       }}

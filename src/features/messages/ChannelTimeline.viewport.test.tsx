@@ -297,7 +297,7 @@ it.each([
       );
       const cue = () =>
         screen.queryByRole("button", {
-          name: /^(Activity: .*working|Reading notes\.txt)$/,
+          name: /^Activity: .*working$/,
         });
       const status = () =>
         screen.getByRole("status", { name: "Conversation activity" });
@@ -480,16 +480,15 @@ it.each([1, 4])(
 );
 
 it.each([
-  ["no row showing the agent", false, undefined, "Reading notes.txt"],
-  // A row that names no message keeps the cue's step to itself, even once the
-  // conversation names its latest message.
+  ["no row showing the agent", false, undefined, "Activity: agent working"],
+  // A row that names no message does not take over the conversation cue.
   [
     "a recorded row showing its steps",
     true,
     undefined,
     "Activity: agent working",
   ],
-  ["a live bubble on the request", true, "request", "Reading notes.txt"],
+  ["a live bubble on the request", true, "request", "Activity: agent working"],
   ["a live bubble on the reply", true, "reply", undefined],
 ])(
   "keeps ongoing typing in the reply group after completed history (%s)",
@@ -556,7 +555,7 @@ it.each([
         // message leaves the cue at the end, like no bubble at all.
         expect(
           screen.queryByRole("button", {
-            name: /^(Activity: .*working|Reading notes\.txt)$/,
+            name: /^Activity: .*working$/,
           }),
         ).toBeNull();
         expect(status).toBeEmptyDOMElement();

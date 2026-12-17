@@ -228,6 +228,7 @@ const sameLocalRequest = (a: LocalWork, b: LocalWork) =>
   a.messageId === b.messageId &&
   a.threadRootId === b.threadRootId &&
   a.state === b.state &&
+  a.progress === b.progress &&
   a.error === b.error &&
   a.notice === b.notice &&
   a.dismissed === b.dismissed &&

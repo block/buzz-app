@@ -317,6 +317,18 @@ export class AcpSession {
     return () => this.generation === generation && active();
   }
 
+  /** A steer is only queued, not known to be consumed. `actionReceipt` is
+   * deliberately unset then, so its work cannot be credited to either request. */
+  progressReporter() {
+    const receipt = this.actionReceipt;
+    if (!receipt?.progress || !this.prompting || this.stopped) return undefined;
+    const current = this.current();
+    return (text: string) =>
+      current() &&
+      this.actionReceipt === receipt &&
+      receipt.progress?.(text) === true;
+  }
+
   /** The exact work's cancellation, already aborted before any work starts. */
   get signal(): AbortSignal {
     return (

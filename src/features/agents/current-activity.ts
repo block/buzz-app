@@ -73,6 +73,7 @@ function toolLabel(tool: ToolItem): string {
 
 export type CurrentActivity = {
   label: string;
+  progress?: string;
   detailAvailability: "available" | "no-current-step" | "typing-only";
   /** Null is the channel conversation; undefined is genuinely unknown. */
   roots: (string | null | undefined)[];
@@ -87,6 +88,7 @@ export function currentActivity(
   threadRootId?: string,
   includeThreads = true,
   channelThreadRoots?: ReadonlySet<string>,
+  presentedRequests?: ReadonlySet<string>,
 ): ReadonlyMap<string, CurrentActivity> {
   const agents = new Map<string, CurrentActivity>();
   const add = (agent: string, root: string | null | undefined) => {
@@ -170,21 +172,22 @@ export function currentActivity(
   for (const [agent, work] of local) {
     agents.delete(agent);
     if (work.state !== "working" && work.state !== "waiting") continue;
-    const roots = [
-      ...new Set(
-        (localSnapshot?.local ?? [])
-          .filter(
-            (row) =>
-              row.agent === agent &&
-              row.channelId === channelId &&
-              (!threadRootId || localWorkMatchesThread(row, threadRootId)) &&
-              (row.state === "working" || row.state === "waiting"),
-          )
-          .map((row) => localWorkRoot(row) ?? null),
-      ),
-    ];
+    const active = (localSnapshot?.local ?? []).filter(
+      (row) =>
+        row.agent === agent &&
+        row.channelId === channelId &&
+        (!threadRootId || localWorkMatchesThread(row, threadRootId)) &&
+        (row.state === "working" || row.state === "waiting"),
+    );
+    const uncovered = active.filter(
+      (row) => !presentedRequests?.has(`${agent}\n${row.messageId}`),
+    );
+    const progress =
+      uncovered.length === 1 ? uncovered[0]?.progress : undefined;
+    const roots = [...new Set(active.map((row) => localWorkRoot(row) ?? null))];
     agents.set(agent, {
       label: localWorkLabel(work),
+      ...(progress ? { progress } : {}),
       detailAvailability: "available",
       roots,
     });

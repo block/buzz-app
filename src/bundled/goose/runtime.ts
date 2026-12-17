@@ -32,6 +32,8 @@ import {
 } from "../../features/agent-harness/core-memory";
 import { RESUMED_PROMPT } from "../../buzz-mcp/prompt";
 import { respond } from "../../buzz-mcp/rpc";
+import { liveProgressText } from "../../features/agents/local-activity";
+import { LIVE_PROGRESS_TOOL } from "./progress";
 import { appClient, readFile, relayKeyOf } from "../../buzz-mcp/app-client";
 import {
   type AddedTool,
@@ -187,6 +189,9 @@ export type Config = Readonly<{
    * goose's own; unset is goose's default. This device's only. */
   compactAt?: string;
 }>;
+const LIVE_PROGRESS_GUIDANCE =
+  "For longer work on this request, use buzz__progress instead of posting routine progress messages. Set one short, plain-English line about what you are doing or what materially changed, then replace it only when the work changes. Don't include private reasoning, tool names, commands, paths or output. Skip it for quick answers. If the cue is unavailable, carry on without retrying it.";
+
 export const DEFAULT_CONFIG: Config = Object.freeze({
   model: "",
   provider: "",
@@ -948,6 +953,7 @@ export class GooseRuntime {
       ignored,
       signal,
       step,
+      progress,
       action,
       acknowledged,
       accepted,
@@ -1162,9 +1168,11 @@ export class GooseRuntime {
             : (threadReference(event)?.rootId ?? event.id);
         notes = agent.notes?.(channel, noteRoot) ?? [];
         const built = wait && prepared ? await prompt(false, key, valid) : turn;
+        const cue = !gateway && progress ? LIVE_PROGRESS_GUIDANCE : "";
+        const withCue = (text: string) => (cue ? `${text}\n\n${cue}` : text);
         const text = this.review(
           entry,
-          built.text,
+          withCue(built.text),
           notes,
           channel,
           noteRoot,
@@ -1245,6 +1253,7 @@ export class GooseRuntime {
           ...options,
           ...(chooseModel ? { route: chooseModel } : {}),
           ...activity,
+          ...(progress ? { progress } : {}),
           ...(wake ? { current } : {}),
           // Built again as it is handed over: a wake, to read what is
           // current; a session closed since, for what the new one has not
@@ -1259,7 +1268,7 @@ export class GooseRuntime {
               wake || fresh || !same ? await prompt(fresh, key, valid) : built;
             const text = this.review(
               entry,
-              ready.text,
+              withCue(ready.text),
               notes,
               channel,
               noteRoot,
@@ -2080,15 +2089,16 @@ export class GooseRuntime {
       message,
       workSignal,
       contextTokens,
+      _pinned,
+      reportProgress,
     ) => {
       const handle = entry.handle;
       // A call in a conversation answers only while its turn runs unstopped.
       // A forwarded turn's session runs in its own goose, outside `sessions`;
       // its work signal alone ends its calls.
+      const forwarded = conversation && entry.forwarding.has(conversation);
       const current =
-        conversation &&
-        !entry.forwarding.has(conversation) &&
-        entry.sessions.current(conversation);
+        conversation && !forwarded && entry.sessions.current(conversation);
       const turn =
         current &&
         (() => {
@@ -2150,7 +2160,22 @@ export class GooseRuntime {
           remembered: () => this.forget(agent),
         });
       const context = (conversation && entry.contexts.get(conversation)) || {};
-      return respond(client, context, message, this.added());
+      const added = this.added();
+      const progress: AddedTool = {
+        ...LIVE_PROGRESS_TOOL,
+        async call(_client, _context, { text }) {
+          signal.throwIfAborted();
+          if (!reportProgress?.(liveProgressText(text)))
+            throw new Error("This request has no live progress cue right now.");
+          return "Live progress updated (no chat message sent).";
+        },
+      };
+      return respond(
+        client,
+        context,
+        message,
+        forwarded ? added : [progress, ...added],
+      );
     };
     entry.tools = tools;
     const get = (

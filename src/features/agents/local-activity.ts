@@ -108,6 +108,8 @@ export type LocalWork = Readonly<{
   detail?: string;
   /** Latest live step, as the harness named it; display only. */
   step?: WorkStep;
+  /** One intentionally authored status for the live cue, on this device only. */
+  progress?: string;
   /** The owner hid this error here; the outcome remains as evidence. */
   dismissed?: true;
   /** Its harness can stop the turn it is in. */
@@ -160,6 +162,19 @@ function appendEvidence(
   ].sort((a, b) => a.order - b.order);
   trimEvidence(next, omitted);
   return freezeArray(next);
+}
+
+/** The tool accepts plain text, never a block of log output or hidden controls. */
+export const LIVE_PROGRESS_LIMIT = 80;
+export function liveProgressText(value: unknown): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Keep the cue on one line and reject hidden direction overrides.
+  const forbidden = /[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069]/u;
+  if (typeof value !== "string" || forbidden.test(value))
+    throw new Error("Use one short line of plain text.");
+  const text = value.trim();
+  if (!text || [...text].length > LIVE_PROGRESS_LIMIT)
+    throw new Error(`Use between 1 and ${LIVE_PROGRESS_LIMIT} characters.`);
+  return text;
 }
 
 const settled = (state: LocalWorkState) =>
@@ -265,7 +280,12 @@ export function createLocalAgentActivity() {
         const current = entries.get(id);
         if (!current || settled(current.state)) return;
         stops.delete(id);
-        const { step: _step, stoppable: _stoppable, ...rest } = current;
+        const {
+          step: _step,
+          progress: _progress,
+          stoppable: _stoppable,
+          ...rest
+        } = current;
         entries.set(id, Object.freeze({ ...rest, state: "stopped" }));
         publish();
         return;
@@ -478,7 +498,13 @@ export function createLocalAgentActivity() {
           current.step?.origin === next?.origin
         )
           return;
-        const { step: _step, stoppable, detail: _detail, ...rest } = current;
+        const {
+          step: _step,
+          progress,
+          stoppable,
+          detail: _detail,
+          ...rest
+        } = current;
         entries.set(
           id,
           Object.freeze({
@@ -491,6 +517,7 @@ export function createLocalAgentActivity() {
               ? { detail: error.slice(0, DETAIL_LIMIT) }
               : {}),
             ...(next ? { step: next } : {}),
+            ...(state === "working" && progress ? { progress } : {}),
           }),
         );
         publish();
@@ -707,10 +734,12 @@ export function createLocalAgentActivity() {
           };
         },
         reply: (messageId: string, userVisible = false) => {
-          const current = entries.get(id);
-          if (!current) return;
+          const row = entries.get(id);
+          if (!row) return;
+          const { progress, ...rest } = row;
+          const current = userVisible ? rest : row;
           if (current.replyMessages?.some((item) => item.id === messageId)) {
-            if (userVisible && !current.hasUserVisibleReply) {
+            if (userVisible && (!current.hasUserVisibleReply || progress)) {
               entries.set(
                 id,
                 Object.freeze({ ...current, hasUserVisibleReply: true }),
@@ -754,6 +783,17 @@ export function createLocalAgentActivity() {
               ),
             );
           publish();
+        },
+        progress: (text: string) => {
+          const current = entries.get(id);
+          if (!current || !accepted || current.state !== "working")
+            return false;
+          const next = liveProgressText(text);
+          if (next !== current.progress) {
+            entries.set(id, Object.freeze({ ...current, progress: next }));
+            publish();
+          }
+          return true;
         },
         // Keep the exact request outcome after the harness acknowledges a
         // newer message, without presenting the earlier work as successful.

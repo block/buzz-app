@@ -1,38 +1,24 @@
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
-import type { ReactNode } from "react";
 import styles from "./ActivityStepPreview.module.css";
 
-/** The request's typing footprint opens into its real current step. */
+/** Only explicitly authored progress (or a host status), never harness step text. */
 export function ActivityStepPreview({
-  text,
+  stopping,
+  progress,
   state,
-  icon,
 }: {
-  text?: string | undefined;
+  stopping?: boolean | undefined;
+  progress?: string | undefined;
   state: "waiting" | "working";
-  icon?: ReactNode;
 }) {
-  const label = activityStepLabel(text);
+  const text = stopping ? "Stopping…" : progress;
   return (
     <span className={styles.stepPreview}>
-      {icon}
-      <TypingDots size="message" state={state} />
-      {label && (
-        <span className={styles.stepText}>
-          <ShimmerText active={state === "working"}>{label}</ShimmerText>
-        </span>
-      )}
+      {(!text || stopping) && <TypingDots size="message" state={state} />}
+      <span className={styles.stepText} aria-live="polite" dir="auto">
+        {text && <ShimmerText active>{text}</ShimmerText>}
+      </span>
     </span>
   );
-}
-
-/** The same readable step names both the preview and its trigger. */
-export function activityStepLabel(text?: string): string {
-  const characters = Array.from(text?.replace(/\s+/g, " ").trim() ?? "");
-  const label =
-    characters.length > 280
-      ? `${characters.slice(0, 279).join("")}…`
-      : characters.join("");
-  return label === "Sending a message" ? "" : label;
 }

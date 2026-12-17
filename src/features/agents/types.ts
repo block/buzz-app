@@ -976,6 +976,8 @@ export type Delivery<Config = unknown> = Readonly<{
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */
   /** `origin` is "buzz" only for a call the harness knows is a Buzz tool. */
   step?(tool: string, target?: string, origin?: StepOrigin): void;
+  /** Replace the on-device cue for this accepted request, without posting. */
+  progress?(text: string): boolean;
   /** An identified real harness action on this request, not a replay or heartbeat.
    * Keep the same opaque ID on replay; do not include arguments or results.
    * A buffered action may retain its host-observed time, never a provider time. */

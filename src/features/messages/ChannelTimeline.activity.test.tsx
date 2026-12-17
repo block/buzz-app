@@ -206,7 +206,8 @@ it("shows running work once, in the end cue, once its agent has posted after the
           .sort()
       : [];
   };
-  const reading = () => screen.queryAllByRole("button", { name: /file\.ts/ });
+  const working = () =>
+    screen.queryAllByRole("button", { name: /^Activity: .* working$/ });
 
   // Two agents work on the chat's latest message. Each shows under it, and
   // no cue shows either, so the work stays there.
@@ -214,10 +215,7 @@ it("shows running work once, in the end cue, once its agent has posted after the
   act(() => work.step("Read", "file.ts"));
   const other = begin(bubbles.pubkey, request.id);
   act(() => other.step("Read", "other.ts"));
-  expect(under(request)).toEqual([
-    "Blossom, Reading file.ts",
-    "Bubbles, Reading other.ts",
-  ]);
+  expect(under(request)).toEqual(["Blossom, working", "Bubbles, working"]);
   expect(cue()).toBeNull();
 
   // Blossom posts and keeps working. The cue shows it below that message,
@@ -225,11 +223,11 @@ it("shows running work once, in the end cue, once its agent has posted after the
   // posted, so it stays under the request as well as in the cue.
   const update = message(blossom, "c", "Blossom's update", 2);
   post(update);
-  expect(under(request)).toEqual(["Bubbles, Reading other.ts"]);
+  expect(under(request)).toEqual(["Bubbles, working"]);
   expect(under(update)).toEqual([]);
   expect(cued()).toEqual(["Blossom", "Bubbles"]);
-  expect(reading()).toHaveLength(1);
-  expect(cue()).toContainElement(reading()[0] ?? null);
+  expect(working()).toHaveLength(1);
+  expect(cue()).toContainElement(working()[0] ?? null);
   expect(
     row(update).compareDocumentPosition(cue() ?? document.body) &
       Node.DOCUMENT_POSITION_FOLLOWING,
@@ -249,9 +247,9 @@ it("shows running work once, in the end cue, once its agent has posted after the
   post(second);
   act(() => void begin(blossom.pubkey, second.id));
   expect(under(second)).toEqual(["Blossom, Received · waiting to start"]);
-  expect(under(request)).toEqual(["Bubbles, Reading other.ts"]);
-  expect(reading()).toHaveLength(1);
-  expect(cue()).toContainElement(reading()[0] ?? null);
+  expect(under(request)).toEqual(["Bubbles, working"]);
+  expect(working()).toHaveLength(1);
+  expect(cue()).toContainElement(working()[0] ?? null);
 
   // Work that fails leaves the cue. Its outcome is under its agent's later
   // message, or under the request for an agent that has posted nothing since.

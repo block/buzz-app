@@ -8,6 +8,9 @@
   overflow: hidden;
   height: calc(var(--text-message) * var(--text-message--line-height));
 }
+.stepText:empty {
+  position: absolute;
+}
 .stepText {
   display: block;
   min-width: 0;

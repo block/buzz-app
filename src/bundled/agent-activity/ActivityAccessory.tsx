@@ -438,6 +438,7 @@ function MessageWork(
         reason: entry.reason,
         ...(entry.detail ? { detail: entry.detail } : {}),
         ...(entry.step ? { step: entry.step } : {}),
+        ...(entry.progress ? { progress: entry.progress } : {}),
         ...(entry.stoppable ? { stoppable: true } : {}),
         ...(entry.retryable ? { retryable: true } : {}),
         ...(entry.notice ? { notice: entry.notice } : {}),
@@ -613,6 +614,7 @@ type Entry = {
   reason: string | undefined;
   detail?: string;
   step?: WorkStep;
+  progress?: string;
   stoppable?: boolean;
   retryable?: boolean;
   notice?: string;
@@ -834,6 +836,8 @@ function ActivityBubble({
     entry.lifecycle &&
     (entry.state === "waiting" || (entry.state === "working" && !entry.step));
   const waiting = entries.some(starting);
+  const active = entries.filter((entry) => entry.working || starting(entry));
+  const progress = active.length === 1 ? active[0]?.progress : undefined;
   const stepping = entries.some((entry) => entry.working && !starting(entry));
 
   const failedCount = entries.filter((entry) => entry.state === "error").length;
@@ -861,22 +865,6 @@ function ActivityBubble({
   const otherEntries = entries.filter(
     (entry) => !failedEntries.includes(entry),
   );
-  const current =
-    otherEntries.find((entry) => entry.working && entry.step) ??
-    otherEntries.find((entry) => entry.working);
-  const currentPreview =
-    current && !current.lifecycle
-      ? currentActivity(current.records, current.turns)
-      : undefined;
-  const stepText = current?.step
-    ? label(current)
-    : currentPreview
-      ? [currentPreview.title, currentPreview.detail]
-          .filter(Boolean)
-          .join(" · ")
-      : entries.length === 1
-        ? current?.remoteStatus
-        : undefined;
   const avatars = (group: Entry[]) => (
     <AvatarStack
       size="mini"
@@ -894,8 +882,8 @@ function ActivityBubble({
         <span className={styles.summaryActivity} data-thread-working="">
           {(working || waiting) && (
             <ActivityStepPreview
-              text={stepText}
               state={stepping ? "working" : "waiting"}
+              progress={progress}
             />
           )}
           {entries
@@ -954,12 +942,16 @@ function ActivityBubble({
       </Button>
     );
   };
+  const cueLabel = (entry: Entry) =>
+    `${entry.name}, ${entry.remoteStatus ? "remote, " : ""}${
+      entry.working && !starting(entry) ? "working" : label(entry)
+    }`;
   const activityLabel = `View agent activity: ${entries
     .map((entry) => {
       const control = controls.get(entry.agent);
-      const status =
-        control && stops.has(control.key) ? "Stopping…" : label(entry);
-      return `${entry.name}, ${entry.remoteStatus ? "remote, " : ""}${status}`;
+      return control && stops.has(control.key)
+        ? `${entry.name}, Stopping…`
+        : cueLabel(entry);
     })
     .join("; ")}`;
   const single = entries.length === 1 ? entries[0] : undefined;
@@ -1096,7 +1088,7 @@ function ActivityBubble({
         trigger={trigger}
         container={popup}
         interactive={interactive}
-        label={`${expanded ? "Collapse" : "Show"} activity history: ${entries.map((entry) => `${entry.name}, ${label(entry)}`).join("; ")}`}
+        label={`${expanded ? "Collapse" : "Show"} activity history: ${entries.map(cueLabel).join("; ")}`}
         summary={content}
         expandedSummary={content}
       >

@@ -48,13 +48,9 @@ import {
   type LocalWork,
 } from "../agents/local-activity";
 import { AgentResponsePreview } from "./AgentResponsePreview";
-import {
-  AgentOwnerHint,
-  RemoteAgentHint,
-  RemoteWorkIcon,
-} from "./RemoteAgentHint";
+import { AgentOwnerHint, RemoteAgentHint } from "./RemoteAgentHint";
 import { remoteWorkDetail } from "../agents/execution-location";
-import { ActivityStepPreview, activityStepLabel } from "./ActivityStepPreview";
+import { ActivityStepPreview } from "./ActivityStepPreview";
 import { AgentActivityRow } from "../agents/AgentActivityRow";
 import { NavigationCard } from "../../shared/design-system/ui/NavigationItem";
 import { OctagonIcon } from "../../shared/design-system/icons";
@@ -97,6 +93,7 @@ const sameActivity = (
     const other = b.get(agent);
     return (
       other?.label === value.label &&
+      other.progress === value.progress &&
       other.detailAvailability === value.detailAvailability &&
       other.roots.length === value.roots.length &&
       other.roots.every((root, i) => root === value.roots[i])
@@ -307,6 +304,7 @@ export function useConversationAgents(
       threadRootId,
       includeThreads,
       channelThreadRoots,
+      presentedRequests,
     );
     if (!sameActivity(last.current, next)) last.current = next;
     return last.current;
@@ -697,21 +695,16 @@ export const TypingIndicator = memo(function TypingIndicator({
           threadRootId,
         ).get(firstAgent)
       : undefined;
-  const uncoveredStep =
-    uncovered &&
-    (uncovered.state === "working" || uncovered.state === "waiting")
-      ? localWorkLabel(uncovered)
-      : undefined;
   const firstStep =
-    uncoveredStep ?? (firstAgent ? details.get(firstAgent)?.label : undefined);
-  const previewText =
-    (firstAgent && replaced.has(firstAgent) && !uncoveredStep) ||
-    firstStep === "Working" ||
-    firstStep === "Received · waiting to start" ||
-    firstStep === "Starting"
-      ? undefined
-      : firstStep;
-  const visibleStep = activityStepLabel(previewText);
+    uncovered?.state === "working" || uncovered?.state === "waiting"
+      ? localWorkLabel(uncovered)
+      : firstAgent && !replaced.has(firstAgent)
+        ? details.get(firstAgent)?.label
+        : undefined;
+  const starting =
+    firstStep === "Received · waiting to start" || firstStep === "Starting";
+  // Published progress has its own request-scoped activity row. The fallback
+  // cue must not turn a harness tool step into conversation copy.
   const stopButton = (
     pubkey: string,
     control: WorkStop,
@@ -849,36 +842,25 @@ export const TypingIndicator = memo(function TypingIndicator({
                 label={
                   inline?.stopping && firstAgent
                     ? `Activity: ${name(firstAgent)} stopping`
-                    : visibleStep ||
-                      (agents.length === 1 && firstAgent
-                        ? `Activity: ${name(firstAgent)} working`
-                        : `Activity: ${agents.length} agents working`)
+                    : agents.length === 1 && firstAgent
+                      ? `Activity: ${name(firstAgent)} working`
+                      : `Activity: ${agents.length} agents working`
                 }
                 inline={inline}
                 content={
-                  inline?.stopping ? (
-                    <ActivityStepPreview state="working" text="Stopping…" />
-                  ) : (
-                    <ActivityStepPreview
-                      icon={
-                        visibleStep && (
-                          <RemoteWorkIcon
-                            session={session}
-                            viewer={session.viewer}
-                            pubkey={firstAgent}
-                            active
-                          />
-                        )
-                      }
-                      state={
-                        firstStep === "Received · waiting to start" ||
-                        firstStep === "Starting"
-                          ? "waiting"
-                          : "working"
-                      }
-                      text={previewText}
-                    />
-                  )
+                  <ActivityStepPreview
+                    state={
+                      !inline?.stopping && starting ? "waiting" : "working"
+                    }
+                    stopping={inline?.stopping}
+                    progress={
+                      agents.length === 1 &&
+                      firstAgent &&
+                      !replaced.has(firstAgent)
+                        ? details.get(firstAgent)?.progress
+                        : undefined
+                    }
+                  />
                 }
                 openTarget={
                   openActivity &&

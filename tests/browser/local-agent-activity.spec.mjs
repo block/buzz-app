@@ -158,7 +158,8 @@ test("local agent receipt, work and failure agree across sidebar, thread and exa
     firstRow.getByRole("button", { name: /^View agent activity:/ }),
   ).toHaveCount(0);
   await page.evaluate((id) => window.localAgentFixture.handover(id), second.id);
-  await expect(waiting).toContainText("Reading notes.txt");
+  await expect(waiting).toHaveAccessibleName(/Local tester, working/);
+  await expect(waiting).not.toContainText("Reading notes.txt");
   // The message's live bubble is the only working indicator: the thread tail
   // adds no second one. Its dots stay visible without motion; jsdom cannot
   // prove CSS visibility.
@@ -311,7 +312,9 @@ test("Stop in a message's activity ends its local work quietly", async ({
       point,
     ),
   ).toBe(true);
-  // A long step stays on one line and ends in an ellipsis.
+  // A tool target does not replace the dots or widen the activity trigger.
+  await page.mouse.move(0, 0);
+  const restingBox = await activity.boundingBox();
   await page.evaluate(
     (id) =>
       window.localAgentFixture.step(
@@ -321,17 +324,22 @@ test("Stop in a message's activity ends its local work quietly", async ({
       ),
     event.id,
   );
-  await page.mouse.move(0, 0);
-  const restingBox = await activity.boundingBox();
-  await row
-    .getByRole("region", { name: "Agent activity on this message" })
-    .hover();
+  await expect(activity).not.toContainText("notes-for-the-stop-button.txt");
+  expect((await activity.boundingBox()).width).toBe(restingBox.width);
+  await page.mouse.move(point.x, point.y);
+  await expect(stop).toHaveCSS("pointer-events", "auto");
   await expect(stop).toHaveText("Stop");
   await expect(
     page.getByRole("dialog", { name: "Agent activity", exact: true }),
   ).toHaveCount(0);
-  expect((await activity.boundingBox()).width).toBe(restingBox.width);
   await stop.click({ trial: true });
+  expect(
+    await page.evaluate(
+      (id) => window.localAgentFixture.progress(id, "Checking one more detail"),
+      event.id,
+    ),
+  ).toBe(true);
+  await expect(activity).toContainText("Checking one more detail");
   await page.mouse.move(0, 0);
   await activity.focus();
   await page.keyboard.press(
@@ -350,6 +358,9 @@ test("Stop in a message's activity ends its local work quietly", async ({
   // Stopped work is neither finished nor failed: its live activity goes, a
   // toast confirms the stop, and the message keeps a note that it stopped.
   await expect(activity).toHaveCount(0);
+  await expect(
+    thread.getByText("Checking one more detail", { exact: true }),
+  ).toHaveCount(0);
   await expect(
     page.getByText("Stopped Local tester", { exact: true }),
   ).toBeVisible();
@@ -1294,13 +1305,32 @@ test.describe("A membership note during a Solo chat turn", () => {
     await expect(bubble).toBeVisible();
     await expect(working).toHaveCount(1);
     await expect(end.getByRole("button")).toHaveCount(0);
-    // The turn's next step still updates that one bubble.
+    // A new tool step does not put its filename into the conversation cue.
     await page.evaluate(
       (id) => window.localAgentFixture.step(id, "Edit", "plan.md"),
       request.id,
     );
-    await expect(bubble).toHaveAccessibleName(/plan\.md/);
+    await expect(bubble).toHaveAccessibleName(/Local tester, working/);
+    await expect(bubble).not.toContainText("plan.md");
     await expect(working).toHaveCount(1);
+    await expect(end.getByRole("button")).toHaveCount(0);
+    // Authored progress replaces the dots in the same live control; no new
+    // message row is created and there is no second cue at the end of chat.
+    const rows = await timeline.locator("[data-message-id]").count();
+    const status = (text) =>
+      page.evaluate(
+        ({ id, text }) => window.localAgentFixture.progress(id, text),
+        { id: request.id, text },
+      );
+    expect(await status("Checking the live avatar")).toBe(true);
+    await expect(bubble).toContainText("Checking the live avatar");
+    await expect(working).toHaveCount(0);
+    expect(await status("Testing it at chat size")).toBe(true);
+    await expect(bubble).toContainText("Testing it at chat size");
+    await expect(
+      timeline.getByText("Checking the live avatar", { exact: true }),
+    ).toHaveCount(0);
+    await expect(timeline.locator("[data-message-id]")).toHaveCount(rows);
     await expect(end.getByRole("button")).toHaveCount(0);
     // A real follow-up still brings the turn's cue to the end of the chat.
     app.relay.publish(
@@ -1312,7 +1342,36 @@ test.describe("A membership note during a Solo chat turn", () => {
         tags: [["h", "alpha"]],
       }),
     );
-    await expect(end.getByRole("button", { name: /plan\.md/ })).toHaveCount(1);
+    await expect(
+      end.getByRole("button", { name: "Activity: Local tester working" }),
+    ).toContainText("Testing it at chat size");
+    const key = new Uint8Array(32);
+    key[31] = 1;
+    app.relay.publish(
+      "primary",
+      finalizeEvent(
+        {
+          kind: 9,
+          content: "It fits at chat size.",
+          created_at: now + 3,
+          tags: [["h", "alpha"]],
+        },
+        key,
+      ),
+    );
+    await page.evaluate(
+      (id) => window.localAgentFixture.finish(id, true),
+      request.id,
+    );
+    await expect(
+      timeline.getByText("It fits at chat size.", { exact: true }),
+    ).toBeVisible();
+    await expect(
+      timeline.getByText("Testing it at chat size", { exact: true }),
+    ).toHaveCount(0);
+    await expect(
+      end.getByRole("button", { name: "Activity: Local tester working" }),
+    ).toHaveCount(0);
   });
 });
 
@@ -1411,7 +1470,7 @@ for (const requestIs of [
     // Every place the thread shows this agent working, top to bottom.
     const cues = thread
       .locator("[data-message-activity], [data-conversation-activity]")
-      .filter({ hasText: "Reading notes.txt" })
+      .filter({ has: page.locator('[data-state="working"]') })
       .filter({ visible: true });
     // Once, below `above` and above `next`, the message after it if any.
     const under = async (above, next) => {
@@ -1569,7 +1628,7 @@ for (const requestIs of [
               ...document.querySelectorAll(
                 "[data-thread-rows] :is([data-message-activity]:not([aria-hidden]), [data-conversation-activity])",
               ),
-            ].filter((node) => node.textContent.includes("Reading notes.txt"))
+            ].filter((node) => node.querySelector('[data-state="working"]'))
               .length,
           );
         for (const id of replies) {

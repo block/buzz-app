@@ -991,6 +991,79 @@ it.each(["retire", "dispose"] as const)(
 );
 
 describe("GooseRuntime", () => {
+  it("routes live progress only to the native request that made the call, without posting", async () => {
+    const f = setup({ hold: true });
+    const first = vi.fn(() => true);
+    const second = vi.fn(() => true);
+    try {
+      await f.deliver(message("1", "Check the avatar"), {
+        step: () => {},
+        progress: first,
+      });
+      await f.deliver(message("2", "Check the docs"), {
+        step: () => {},
+        progress: second,
+      });
+      await vi.waitFor(() => expect(f.goose()?.turns).toHaveLength(2));
+      const process = f.goose();
+      const a = process?.turns.find((turn) =>
+        turn.text.includes("Check the avatar"),
+      );
+      const b = process?.turns.find((turn) =>
+        turn.text.includes("Check the docs"),
+      );
+      if (!process || !a || !b) throw new Error("Missing turns");
+      expect(a.text).toContain("instead of posting routine progress messages");
+      expect(await process.mcp(a.sessionId, "tools/list")).toMatchObject({
+        result: {
+          tools: expect.arrayContaining([
+            expect.objectContaining({ name: "progress" }),
+          ]),
+        },
+      });
+      const set = (id: string, text: string, caller?: string) =>
+        process.mcp(id, "tools/call", {
+          name: "progress",
+          arguments: { text },
+          ...(caller ? { _meta: { "agent-session-id": caller } } : {}),
+        });
+      expect(
+        (await set(a.sessionId, "Checking the live avatar")).result,
+      ).not.toMatchObject({ isError: true });
+      expect(
+        (await set(a.sessionId, "Testing it at chat size")).result,
+      ).not.toMatchObject({ isError: true });
+      expect(
+        (await set(b.sessionId, "Comparing the docs")).result,
+      ).not.toMatchObject({ isError: true });
+      expect((await set(a.sessionId, "one\ntwo")).result).toMatchObject({
+        isError: true,
+      });
+      expect((await set(a.sessionId, "x".repeat(81))).result).toMatchObject({
+        isError: true,
+      });
+      expect(
+        (await set(a.sessionId, "Wrong speaker", "delegated-child")).result,
+      ).toMatchObject({ isError: true });
+      expect(first.mock.calls).toEqual([
+        ["Checking the live avatar"],
+        ["Testing it at chat size"],
+      ]);
+      expect(second.mock.calls).toEqual([["Comparing the docs"]]);
+      expect(f.published).toEqual([]);
+      await process.mcp(a.sessionId, "tools/call", {
+        name: "send",
+        arguments: { text: "It fits.", audience: "everyone", final: true },
+      });
+      expect((await set(a.sessionId, "Late update")).result).toMatchObject({
+        isError: true,
+      });
+      expect(first).toHaveBeenCalledTimes(2);
+      expect(f.published.map((event) => event.content)).toEqual(["It fits."]);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
   it("reads a file a tool names from the agent's workspace through the host", async () => {
     const { deliver, fake, goose, published, readFile } = setup({ hold: true });
     readFile.mockResolvedValueOnce(new TextEncoder().encode("From a file"));

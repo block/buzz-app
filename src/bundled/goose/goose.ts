@@ -1,6 +1,7 @@
 // goose on the shared ACP client: one `goose-acp` process, with goose's
 // extensions for the system prompt, steering, and per-turn provider and model
 // picks. Each session's Buzz tools reach goose over HTTP MCP, never a Buzz key.
+import { LIVE_PROGRESS_TOOL } from "./progress";
 import { sessionTools } from "../../buzz-mcp/session-tools";
 import {
   AcpProcess,
@@ -80,9 +81,15 @@ const CONFIGURED = "goose";
 export const ENV: Readonly<Record<string, string | null>> = {
   GOOSE_MODE: "auto",
   GOOSE_TOOL_DEFERRAL: "lookup",
-  GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: sessionTools()
-    .filter((tool) => tool.load === "always")
-    .map((tool) => `buzz__${tool.name}`)
+  // Progress needs to be usable on the first step, without spending a
+  // model round trip loading its one-field schema.
+  GOOSE_TOOL_DEFERRAL_ALWAYS_LOAD: [
+    ...sessionTools()
+      .filter((tool) => tool.load === "always")
+      .map(({ name }) => name),
+    LIVE_PROGRESS_TOOL.name,
+  ]
+    .map((name) => `buzz__${name}`)
     .join(","),
   BUZZ_PRIVATE_KEY: null,
   BUZZ_AUTH_TAG: null,

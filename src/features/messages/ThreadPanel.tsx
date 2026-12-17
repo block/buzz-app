@@ -2041,10 +2041,13 @@ function ThreadMessages({
     () => ({
       destinationOwnerId,
       positioning,
+      immediate: !!sent,
     }),
-    [destinationOwnerId, positioning],
+    [destinationOwnerId, positioning, sent],
   );
+  const fillAfterCommit = useRef<(() => void) | undefined>(undefined);
   const handleVirtualCommit = useCallback(() => {
+    fillAfterCommit.current?.();
     if (waitingForMount.current.size === 0) return;
     let ready = false;
     for (const ownerId of waitingForMount.current) {
@@ -2735,8 +2738,12 @@ function ThreadMessages({
   useLayoutEffect(() => {
     const element = scroller.current;
     if (!element) return;
+    const rowsUnmounted =
+      projection.items.length > 0 && !listRef.current?.children.length;
     const fill = () => {
       if (filled.current === messageId || !element.clientHeight) return false;
+      if (projection.items.length > 0 && !listRef.current?.children.length)
+        return false;
       measuredFill.current = [snapshot.root, snapshot.replies];
       const held = element.querySelector<HTMLElement>("[data-held-root]");
       const hidden = held ? held.scrollHeight - held.clientHeight : 0;
@@ -2751,15 +2758,21 @@ function ThreadMessages({
       !snapshot.seeking &&
       snapshot.status === "ready" &&
       snapshot.canLoadMore;
-    fillAfterResize.current = eligible ? fill : undefined;
-    if (
+    const needsFillMeasure =
       eligible &&
       (!measuredFill.current ||
         measuredFill.current[0] !== snapshot.root ||
-        measuredFill.current[1] !== snapshot.replies) &&
-      fill()
-    )
-      return;
+        measuredFill.current[1] !== snapshot.replies);
+    fillAfterResize.current = eligible ? fill : undefined;
+    fillAfterCommit.current =
+      needsFillMeasure && rowsUnmounted
+        ? () => {
+            if (!listRef.current?.children.length) return;
+            fillAfterCommit.current = undefined;
+            fill();
+          }
+        : undefined;
+    if (needsFillMeasure && !rowsUnmounted && fill()) return;
     if (
       reveal &&
       (snapshot.status === "ready" ||
@@ -2812,6 +2825,7 @@ function ThreadMessages({
     if (document.activeElement === retryButton.current)
       retryFocused.current = true;
     if (showOlderPageStatus) {
+      olderDemand.current = false;
       void view.loadMore();
     } else void view.refresh();
   };
@@ -2908,6 +2922,7 @@ function ThreadMessages({
           }}
           onScroll={() => {
             if (!controller.positioned) return;
+            controller.flushPending(true);
             loadOlder();
           }}
           onWheel={(event) => {
@@ -2921,6 +2936,9 @@ function ThreadMessages({
           onPointerDown={keepReadingPosition}
           onKeyDown={(event) => {
             // Every key is reader intent, including one message selection takes.
+            // Selection scrolls the scroller itself, so it moves from the
+            // place the reader sees only after waiting commits position.
+            controller.flushPending(true);
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) return;

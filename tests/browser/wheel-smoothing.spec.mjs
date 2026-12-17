@@ -384,8 +384,12 @@ test.describe("thread panel", () => {
     expect(moved, "partway, within bottom follow").toBeGreaterThan(0);
     expect(moved).toBeLessThan(80);
 
-    await expect(reply("Live reply during the glide")).toBeAttached();
+    const live = reply("Live reply during the glide");
+    await expect(
+      thread.getByRole("button", { name: "1 new message", exact: true }),
+    ).toBeVisible();
     await thread.evaluate(() => window.__releaseFrames());
+    await expect(live).toBeAttached();
     await settle(page, thread);
     // The notch lands in full, as a native one would, and follow is released.
     const landed = async () => Math.abs((await y(anchor)) - (start - NOTCH_UP));

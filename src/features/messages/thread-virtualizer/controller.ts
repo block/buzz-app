@@ -51,6 +51,8 @@ export type ThreadScrollControllerOptions = {
 export type ThreadCommitOptions = Readonly<{
   destinationOwnerId?: string | undefined;
   positioning?: boolean | undefined;
+  /** Bypass per-frame coalescing (e.g. while positioning an own send). */
+  immediate?: boolean | undefined;
 }>;
 
 const EMPTY_FRAME: ThreadVirtualFrame = {
@@ -125,6 +127,9 @@ export class ThreadScrollController {
   private wasActive = false;
   private hadLayout = false;
   private dirty = false;
+  private pendingCommit = false;
+  private pendingCommitFrame = 0;
+  private inTask = false;
   private unreadSettling = false;
   private _positioned = false;
   private _landed = false;
@@ -251,6 +256,7 @@ export class ThreadScrollController {
 
     return () => {
       this.intentGen++;
+      this.cancelPendingCommit();
       cancelAnimationFrame(contentResizeRaf);
       contentResizeRaf = 0;
       events.abort();
@@ -276,6 +282,28 @@ export class ThreadScrollController {
     active: boolean,
     options?: ThreadCommitOptions,
   ): void {
+    // A covered tab is skipped by browser layout (content-visibility), and any
+    // geometry read here lays out its whole thread again on every live reply.
+    // Its reading place is saved from when it was last shown, and showing it
+    // again restores that place first, so a settled covered reader waits.
+    if (
+      !active &&
+      this._positioned &&
+      this._landed &&
+      !options?.positioning &&
+      !options?.destinationOwnerId &&
+      this.pane?.closest("[data-covered]:not([data-leaving])")
+    ) {
+      this.cancelPendingCommit();
+      this.model = model;
+      this.pins = pins;
+      this.wasActive = active;
+      this.commitOptions = options;
+      this.visible = false;
+      this.dirty = true;
+      return;
+    }
+
     const modelChanged = model !== this.applied;
     const pinsChanged = !setsEqual(pins, this.pins);
     const reshown = active && !this.wasActive;
@@ -304,12 +332,51 @@ export class ThreadScrollController {
       !optionsChanged &&
       !hasAdded &&
       !extrasChanged &&
-      !this.dirty
+      !this.dirty &&
+      !this.pendingCommit
     ) {
       return;
     }
 
     const wasDirty = this.dirty;
+    const prepended =
+      !!this.applied?.items.length &&
+      model.items[0]?.id !== this.applied.items[0]?.id;
+    // Live replies can commit several times in one frame, each from its own
+    // task. Coalesce a settled reader's commits to one animation frame before
+    // paint; prepends, follow-up commits in the same task (such as measuring
+    // newly mounted rows), and explicit navigation/own-send commits still run
+    // at once.
+    if (
+      !this.inTask &&
+      this._positioned &&
+      this._landed &&
+      this.visible &&
+      !reshown &&
+      !activeChanged &&
+      !optionsChanged &&
+      !options?.positioning &&
+      !options?.destinationOwnerId &&
+      !options?.immediate &&
+      !prepended &&
+      !pinsChanged &&
+      !hasAdded &&
+      !extrasChanged &&
+      !wasDirty &&
+      !this.measurements?.delivering &&
+      typeof requestAnimationFrame === "function"
+    ) {
+      this.pendingCommit = true;
+      if (!this.pendingCommitFrame) {
+        this.pendingCommitFrame = requestAnimationFrame(() => {
+          this.pendingCommitFrame = 0;
+          this.flushPending(true);
+        });
+      }
+      return;
+    }
+
+    this.cancelPendingCommit();
     this.dirty = false;
 
     if (
@@ -341,6 +408,30 @@ export class ThreadScrollController {
   }
 
   /**
+   * Flush any live commits waiting for the next animation frame so reader
+   * input, keyboard selection, or imperative navigation acts on the latest
+   * settled layout.
+   */
+  flushPending = (sync = true): void => {
+    if (!this.pendingCommit) return;
+    this.cancelPendingCommit();
+    if (!this.pane || !this.visible) {
+      this.dirty = true;
+      return;
+    }
+    this.enterTask();
+    const run = () => {
+      const synced = this.measurements?.sync();
+      this.reconcile(undefined, false, synced?.added);
+    };
+    if (sync) {
+      this.beforePaint(run);
+    } else {
+      run();
+    }
+  };
+
+  /**
    * Tracks focus that moved into a React portal owned by this thread's tree
    * (such as a row overflow or context menu carrying `[data-message-id]`).
    */
@@ -369,6 +460,9 @@ export class ThreadScrollController {
   }
 
   markLanded(): void {
+    if (this._landed && this._positioned && this.mode !== "positioning") {
+      return;
+    }
     this._positioned = true;
     this.layout.freezeCalibration();
     if (this.mode === "positioning") {
@@ -395,6 +489,7 @@ export class ThreadScrollController {
   };
 
   jumpToLatest = (): void => {
+    this.flushPending(true);
     const el = this.pane;
     if (!el || !this.shown()) return;
     el.focus({ preventScroll: true });
@@ -411,6 +506,7 @@ export class ThreadScrollController {
     desiredTop = 0,
     leavePositioning = false,
   ): boolean {
+    this.flushPending(false);
     const resolvedId = this.model?.ownerOf.get(ownerId) ?? ownerId;
     const idx = this.layout.indexOf(resolvedId);
     if (idx === undefined) return false;
@@ -435,6 +531,7 @@ export class ThreadScrollController {
   }
 
   placeUnreadLine(lineElement: HTMLElement): void {
+    this.flushPending(false);
     const el = this.pane;
     if (!el || !this.shown()) return;
     this.onNavigate?.();
@@ -473,6 +570,7 @@ export class ThreadScrollController {
     messageId: string,
     desiredTop: number,
   ): "placed" | "pending" | "unloaded" {
+    this.flushPending(false);
     const el = this.pane;
     if (!el) return "unloaded";
     const row = messageElement(el, messageId);
@@ -500,6 +598,7 @@ export class ThreadScrollController {
   }
 
   adoptNativeScroll(anchorRow?: HTMLElement): void {
+    this.flushPending(false);
     const el = this.pane;
     if (!el) return;
     this.onNavigate?.();
@@ -521,6 +620,7 @@ export class ThreadScrollController {
   }
 
   onScroll = (): void => {
+    this.flushPending(true);
     const el = this.pane;
     if (!el || !this.shown()) return;
     const movement = this.classify();
@@ -549,6 +649,7 @@ export class ThreadScrollController {
   };
 
   onReaderInput = (): void => {
+    this.flushPending(true);
     if (!this.visible) return;
     this.beginInput();
     const pane = this.pane;
@@ -567,6 +668,7 @@ export class ThreadScrollController {
   };
 
   dropFollow = (): void => {
+    this.flushPending(false);
     this.intentGen++;
     this.flushShift();
     this.mode = "reading";
@@ -581,6 +683,7 @@ export class ThreadScrollController {
   };
 
   currentPlace(): ThreadPlaceAnchor | undefined {
+    this.flushPending(false);
     if (this.mode === "following") return undefined;
     const saved = this.anchor?.messagePlace ?? this.anchor;
     const pane = this.pane;
@@ -604,6 +707,7 @@ export class ThreadScrollController {
   }
 
   private enterFollowing(notifyNavigate: boolean): void {
+    this.flushPending(false);
     const el = this.pane;
     if (notifyNavigate) this.onNavigate?.();
     this.navigate("following");
@@ -819,6 +923,8 @@ export class ThreadScrollController {
     const wasVisible = this.visible;
     this.visible = this.shown();
     if (!this.visible) return;
+    this.cancelPendingCommit();
+    this.enterTask();
 
     if (
       (reshown || !wasVisible) &&
@@ -1138,6 +1244,22 @@ export class ThreadScrollController {
     }
     this.writeScroll("correct", absolute);
     if (absolute < 0 || absolute > this.max()) this.capture();
+  }
+
+  private cancelPendingCommit(): void {
+    if (this.pendingCommitFrame) {
+      cancelAnimationFrame(this.pendingCommitFrame);
+      this.pendingCommitFrame = 0;
+    }
+    this.pendingCommit = false;
+  }
+
+  private enterTask(): void {
+    if (this.inTask) return;
+    this.inTask = true;
+    queueMicrotask(() => {
+      this.inTask = false;
+    });
   }
 
   private beginInput(): void {

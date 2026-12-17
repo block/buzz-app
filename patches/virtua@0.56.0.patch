@@ -87,7 +87,7 @@ diff --git a/lib/index.js b/lib/index.js
              R.delete(e);
          }),
 -        h: (t, n, c) => {
-+        h: (t, n, c, adjusting) => {
++        h: (t, n, c, adjusting, home) => {
              let f, d = 0;
              switch (t) {
                case 1:
@@ -101,9 +101,9 @@ diff --git a/lib/index.js b/lib/index.js
 +                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 -                    const r = O();
 +                    const hold = held(), r = O() + hold;
-+                    // Render only the reachable correction. Native Home wins at zero.
++                    // Clamp shrinkage before rendering. Growth still anchors a swipe, but not Home.
 +                    if (hold && (r <= 0 || O() <= 0)) {
-+                        release(), w = m > 0 ? Math.max(-m, w) : 0, d |= 1, f = !0;
++                        release(home), w = Math.max(-Math.max(0, m), w), d |= 1, f = !0;
 +                        break;
 +                    }
                      r >= -$ - t && r <= s() + t && (d += 1, f = t > $);
@@ -174,13 +174,15 @@ diff --git a/lib/index.js b/lib/index.js
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -415,26 +492,52 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -415,26 +492,54 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
 -    let c, f, a = !1, u = !1, d = !1, h = !1;
-+    let c, f, a = !1, u = !1, d = !1, h = !1, jumped = 0, jumpBase, landed, wheeling = !1, armed = null, armedAt = 0, layoutAdjust = !1;
++    let c, f, a = !1, u = !1, d = !1, h = !1, jumped = 0, jumpBase, landed, wheeling = !1, armed = null, armedAt = 0, layoutAdjust = !1, home;
 +    const mac = !r && !!l && isMacWebKit();
++    // Capture observes keys before application handlers can prevent the native jump.
++    const observe = adjusting => e.h(1, m(), i && i(), adjusting, home && !home.defaultPrevented);
      const g = r ? "scrollLeft" : "scrollTop", $ = r ? "left" : "top", p = e => s ? -e : e, m = () => p(n[g]), v = (e, t) => {
          n.scrollTo({
              [$]: e,
@@ -191,7 +193,7 @@ diff --git a/lib/index.js b/lib/index.js
 +        // A flushed jump's scroll event can trail this timer by a frame. Read
 +        // the native offset first so idle releases a held range only for a
 +        // jump that left the offset unmoved.
-+        a || u ? (a = !1, x()) : (d = !1, wheeling = !1, armed = null, layoutAdjust = !1, m() !== e.O() && e.h(1, m(), i && i()), e.W(!1), e.h(2));
++        a || u ? (a = !1, x()) : (d = !1, wheeling = !1, armed = null, layoutAdjust = !1, m() !== e.O() && observe(), home = null, e.W(!1), e.h(2));
      }, x = () => {
 -        _(f), f = w(z, 150);
 +        // A Linux wheel can pause mid-animation; wait longer before inferring idle.
@@ -199,7 +201,7 @@ diff --git a/lib/index.js b/lib/index.js
      }, I = () => {
 -        a = !1, d && (h = !0), e.h(1, m(), i && i()), x();
 +        const adjusting = layoutAdjust;
-+        layoutAdjust = !1, jumped = 0, a = !1, d && (h = !0), wheeling || null == armed || m() === armed || Date.now() - armedAt > 150 || (wheeling = !0, e.W(!0)), e.h(1, m(), i && i(), adjusting), x();
++        layoutAdjust = !1, jumped = 0, a = !1, d && (h = !0), wheeling || null == armed || m() === armed || Date.now() - armedAt > 150 || (wheeling = !0, e.W(!0)), observe(adjusting), x();
      }, b = t => {
 -        e.T() && !t.ctrlKey && (r ? t.deltaX : t.deltaY) && (a = !0);
 +        layoutAdjust = !1;
@@ -234,11 +236,12 @@ diff --git a/lib/index.js b/lib/index.js
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +549,45 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +551,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
-+        cancel: () => {
++        cancel: t => {
++            home = mac && wheeling && ("Home" === t.key || t.metaKey && "ArrowUp" === t.key) ? t : null;
 +            c && c();
 +        },
          G: () => {
@@ -285,7 +288,7 @@ diff --git a/lib/index.js b/lib/index.js
              }
              return o;
          },
-@@ -488,7 +616,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +619,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -308,13 +311,13 @@ diff --git a/lib/index.js b/lib/index.js
 +    };
 +    // New reader input supersedes retained imperative targets. Capture runs
 +    // before a button/key handler can issue the next intentional navigation.
-+    const inputEvents = [ "wheel", "touchmove", "keydown", "pointerdown" ], cancel = () => {
-+        r && r.cancel();
++    const inputEvents = [ "wheel", "touchmove", "keydown", "pointerdown" ], cancel = t => {
++        r && r.cancel(t);
 +    };
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +650,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +653,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -329,7 +332,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +664,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +667,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -339,7 +342,7 @@ diff --git a/lib/index.js b/lib/index.js
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +767,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +770,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -349,7 +352,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -713,7 +869,7 @@
+@@ -713,7 +872,7 @@
          get viewportSize() {
              return L.o();
          },
@@ -358,7 +361,7 @@ diff --git a/lib/index.js b/lib/index.js
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1267,5 +1423,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1267,5 +1426,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
  });
  

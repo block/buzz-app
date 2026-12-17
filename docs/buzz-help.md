@@ -749,26 +749,28 @@ several (or choose **Select all**) to review and install them together. Agents c
 you approve or decline.
 
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
-category or alphabetically. When a publisher catalog is configured or Community
-Marketplace is enabled, **All** keeps category shortcuts at the top, followed
+category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
 by preview cards grouped by source and then by category.
 Each plugin gets one preview. Choose **Explore all** to see the full list,
 including plugins featured above. Core lists put Essentials first unless you
 choose alphabetical order. Search across sources from **All**.
 Groups, search results, and **Installed** show rows with actions for each
 plugin. Sort publisher listings by **Most adopted**, **Alphabetical**, **Newest**,
-or **Recently updated**. Select a card or row to open its details. If Community
-Marketplace is off, enable **Community Marketplace** in **All**.
+or **Recently updated**. Select a card or row to open its details.
 On desktop, a Marketplace listing opens its product page, with the README and
 demos when available. A publisher listing link or artifact install link opens
 the overview over your current view. To share a listing, select the **Copy link**
 icon beside the close button. For Core plugins, the link opens the details
 sheet even when the plugin is off. Opening a link never enables a plugin.
 Choose **Install** to review permissions. Nothing installs until you confirm.
-If the plugin has setup steps, **You’re almost there** shows them after a
-successful install. Choose **Done** to return to Plugins.
-Marketplace connects to `api.github.com`
-and `raw.githubusercontent.com` for public listings.
+The confirmation shows setup steps when available. Choose **Close** or
+**View plugin details**. To revisit setup, choose **Review setup steps**
+from the plugin’s actions menu.
+
+Community Marketplace is a separate bundled plugin, off by default. Enable it
+in **All**, then open it from the top bar to browse public plugins and plugins
+in your community’s Git repositories. Choose **Add to Buzz** to review a plugin.
+It connects to `api.github.com` and `raw.githubusercontent.com` for public listings.
 
 The Notes reader is no longer bundled. When it becomes available in the
 Marketplace, install and enable it on desktop to restore **Shared notes**.

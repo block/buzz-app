@@ -1,19 +1,7 @@
 import { installedPluginsTarget } from "../../features/marketplace/installed-plugins";
-import { PluginListingActions } from "../../features/marketplace/PluginProductDialog";
-import { useContext } from "react";
-import {
-  MarketplaceData,
-  MarketplaceNavigation,
-  PAGE_ID,
-  PLUGIN_ID,
-} from "./embedding";
 import { isTauri } from "@tauri-apps/api/core";
 import { writeClipboardText } from "../../shared/clipboard";
 import type { Context } from "@deepseek-ai/cordis";
-import { PluginListingRow } from "../../features/marketplace/PluginListingRow";
-import { Button } from "../../shared/design-system/ui/Button";
-import { InlineHeader } from "../../shared/design-system/ui/Header";
-import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { Dialog as SharedDialog } from "../../shared/design-system/ui/Dialog";
 import { SearchField } from "../../shared/design-system/ui/SearchField";
 import {
@@ -63,7 +51,8 @@ import {
 type ReactLike = Context["react"];
 type Phase = "review" | InstallResult | "failed";
 type Node = ReturnType<ReactLike["createElement"]> | string | null;
-export { PAGE_ID, PLUGIN_ID } from "./embedding";
+export const PLUGIN_ID = "buzz.community-marketplace";
+export const PAGE_ID = "marketplace";
 
 const REVALIDATE_MS = 30_000;
 
@@ -258,8 +247,6 @@ export function createViews(
       ...(slug ? { route: { version: 1, params: { slug } } } : {}),
     });
 
-  const useOpen = () => useContext(MarketplaceNavigation)?.open ?? open;
-
   function Art({ listing }: { listing: Listing }) {
     const image = listing.demo?.poster ?? listing.demo?.screenshots?.[0];
     const src = stated(image?.url);
@@ -331,36 +318,19 @@ export function createViews(
     onManual,
     size,
     here,
-    hovered = false,
   }: {
     listing: Listing;
     onManual(): void;
     size?: "sm";
     here?: boolean;
-    hovered?: boolean;
   }) {
-    const open = useOpen();
-    const embedded = useContext(MarketplaceNavigation);
     const installed = useInstallationStatus(listing) === "installed";
     const reviewing = usePhase(listing.slug) === "review";
     const add = () => {
       if (!capability) return onManual();
-      if (!here) {
-        open(listing.slug, listing.name);
-        if (embedded) return;
-      }
+      if (!here) open(listing.slug);
       void startInstall(listing);
     };
-    if (installed && embedded)
-      return (
-        <Button
-          variant={hovered ? "prominent" : "subtle"}
-          size={size ?? "md"}
-          onClick={() => embedded.manage(listing.id)}
-        >
-          Manage
-        </Button>
-      );
     if (capability && !desktop())
       return size ? null : <DesktopHandoff href={listingLink(listing.slug)} />;
     if (installed && !capability)
@@ -373,18 +343,6 @@ export function createViews(
         >
           How to update
         </button>
-      );
-    if (embedded)
-      return (
-        <Button
-          variant={here || hovered ? "prominent" : "subtle"}
-          size={embedded.product && here ? "sm" : (size ?? "md")}
-          data-plugin-install-action={here ? "" : undefined}
-          disabled={reviewing}
-          onClick={add}
-        >
-          {reviewing ? "Reviewing in Buzz…" : "Install"}
-        </Button>
       );
     return (
       <button
@@ -454,7 +412,6 @@ export function createViews(
   };
 
   function Progress({ listing }: { listing: Listing }) {
-    const embedded = useContext(MarketplaceNavigation);
     const phase = usePhase(listing.slug);
     const on = useInstalled(listing);
     if (!phase) return null;
@@ -521,7 +478,7 @@ export function createViews(
               Try again
             </button>
           </div>
-        ) : done && !embedded ? (
+        ) : done ? (
           <div className="bm-actions">
             <button
               type="button"
@@ -685,7 +642,6 @@ export function createViews(
     canShare: boolean;
     onClose(): void;
   }) {
-    const open = useOpen();
     const [everyone, setEveryone] = useState(!canShare);
     const [repository, setRepository] = useState("");
     const [ref, setRef] = useState("");
@@ -960,49 +916,7 @@ export function createViews(
     listing: Listing;
     onManual(listing: Listing): void;
   }) {
-    const open = useOpen();
-    const embedded = useContext(MarketplaceNavigation);
     const key = authorKey(listing);
-    if (embedded)
-      return (
-        <PluginListingRow
-          marketplace={
-            embedded.renderGroup && !embedded.query?.trim()
-              ? undefined
-              : "Community Marketplace"
-          }
-          title={
-            <span className="inline-flex items-center gap-1">
-              {listing.name}
-              {listing.verified && <Verified />}
-            </span>
-          }
-          subtitle={listing.tagline}
-          label={`Details for ${listing.name}`}
-          media={{
-            artwork: stated(listing.demo?.poster?.url),
-            demo: stated(listing.demo?.video?.url),
-            screenshots: listing.demo?.screenshots?.filter((shot) =>
-              stated(shot.url),
-            ),
-          }}
-          description={`${listing.tagline}. ${trustLabel(listing)}`}
-          metadata={[
-            categories[listing.category] ?? listing.category,
-            `By ${authorName(listing)}`,
-          ]}
-          trailing={<AddedBadge listing={listing} />}
-          onOpen={() => open(listing.slug, listing.name)}
-          action={(hovered) => (
-            <AddButton
-              listing={listing}
-              size="sm"
-              hovered={hovered}
-              onManual={() => onManual(listing)}
-            />
-          )}
-        />
-      );
     return (
       <div className="bm-card">
         <div className="bm-media">
@@ -1015,7 +929,7 @@ export function createViews(
                 type="button"
                 className="bm-card-open"
                 aria-label={`Details for ${listing.name}`}
-                onClick={() => open(listing.slug, listing.name)}
+                onClick={() => open(listing.slug)}
               >
                 <span className="bm-card-name">{listing.name}</span>
               </button>
@@ -1075,33 +989,15 @@ export function createViews(
     community,
     onManual,
     onAdd,
-    sharedQuery,
   }: {
     index: Index;
     community: readonly Listing[];
     onManual(listing: Listing): void;
     onAdd(): void;
-    sharedQuery?: string | undefined;
   }) {
-    const [localQuery, setQuery] = useState("");
-    const embedded = useContext(MarketplaceNavigation);
-    const listingRows = (listings: readonly Listing[]) =>
-      listings.map((listing) => (
-        <Card key={listing.slug} listing={listing} onManual={onManual} />
-      ));
-    const listingGroup = (listings: readonly Listing[]) => {
-      const cards = listingRows(listings);
-      return embedded ? (
-        <SettingsGroup layout="plain">{cards}</SettingsGroup>
-      ) : (
-        <div className="bm-grid">{cards}</div>
-      );
-    };
-    const query = sharedQuery ?? localQuery;
-    const GroupHeading = sharedQuery === undefined ? "h2" : "h3";
+    const [query, setQuery] = useState("");
     const [category, setCategory] = useState<string | null>(null);
-    const [localSort, setSort] = useState<Sort>("updated");
-    const sort = embedded?.sort ?? localSort;
+    const [sort, setSort] = useState<Sort>("updated");
     const visible = useMemo(
       () => search(sorted(index, sort), query, category),
       [index, sort, query, category],
@@ -1119,137 +1015,93 @@ export function createViews(
       query || category
         ? `${visible.length} ${visible.length === 1 ? "plugin" : "plugins"}`
         : sorts.find((entry) => entry.id === sort)?.label;
-    const renderGroups = () => {
-      const group = (title: string | undefined, items: readonly Listing[]) =>
-        embedded?.renderGroup?.(
-          title,
-          items.map(
-            ({ slug, name, category, id, tagline, verified, demo }) => ({
-              slug,
-              name,
-              category,
-              id,
-              tagline,
-              verified: verified ? <Verified /> : null,
-              artwork: stated(demo?.poster?.url),
-              video: stated(demo?.video?.url),
-              screenshots: (demo?.screenshots ?? []).filter((shot) =>
-                stated(shot.url),
-              ),
-            }),
-          ),
-          (slugs) =>
-            listingRows(
-              slugs ? items.filter((item) => slugs.has(item.slug)) : items,
-            ),
-        );
-      if (!embedded?.full)
-        return group("Community plugins", [...here, ...visible]);
-      if (!here.length) return group(undefined, visible);
-      return (
-        <>
-          {group("From this community", here)}
-          {visible.length > 0 && group("Public repositories", visible)}
-        </>
-      );
-    };
     return (
       <>
-        {sharedQuery === undefined && (
-          <header className="bm-header">
-            <div>
-              <h1 className="bm-title">Community Marketplace</h1>
-              <p className="bm-subtitle">
-                Open plugins from public Git repositories.
-              </p>
-            </div>
+        <header className="bm-header">
+          <div>
+            <h1 className="bm-title">Community Marketplace</h1>
+            <p className="bm-subtitle">
+              Open plugins from public Git repositories.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="bm-button"
+            data-size="sm"
+            aria-label="Add your plugin"
+            onClick={onAdd}
+          >
+            Add
+          </button>
+        </header>
+        <div className="bm-toolbar">
+          <fieldset className="bm-chips" aria-label="Categories">
             <button
               type="button"
-              className="bm-button"
-              data-size="sm"
-              aria-label="Add your plugin"
-              onClick={onAdd}
+              className="bm-chip"
+              aria-pressed={category === null}
+              onClick={() => setCategory(null)}
             >
-              Add
+              All
             </button>
-          </header>
-        )}
-        {(!embedded?.renderGroup || embedded.full) && (
-          <div className="bm-toolbar">
-            <fieldset className="bm-chips" aria-label="Categories">
+            {present.map((slug) => (
               <button
                 type="button"
+                key={slug}
                 className="bm-chip"
-                aria-pressed={category === null}
-                onClick={() => setCategory(null)}
+                aria-pressed={category === slug}
+                onClick={() => setCategory(slug)}
               >
-                All
+                {categories[slug]}
               </button>
-              {present.map((slug) => (
-                <button
-                  type="button"
-                  key={slug}
-                  className="bm-chip"
-                  aria-pressed={category === slug}
-                  onClick={() => setCategory(slug)}
-                >
-                  {categories[slug]}
-                </button>
-              ))}
-            </fieldset>
-            {embedded?.full ? (
-              <Button size="sm" aria-label="Add your plugin" onClick={onAdd}>
-                Add
-              </Button>
-            ) : (
-              <fieldset className="bm-chips bm-sort" aria-label="Sort">
-                {sorts.map((entry) => (
-                  <button
-                    type="button"
-                    key={entry.id}
-                    className="bm-chip"
-                    aria-pressed={sort === entry.id}
-                    onClick={() => setSort(entry.id)}
-                  >
-                    {entry.label}
-                  </button>
-                ))}
-              </fieldset>
-            )}
-          </div>
-        )}
-        {sharedQuery === undefined && (
-          <SearchField
-            variant="capsule"
-            label="Search plugins"
-            placeholder="Search plugins"
-            value={query}
-            onValueChange={setQuery}
-          />
-        )}
-        {embedded?.renderGroup && sharedQuery !== undefined ? (
-          renderGroups()
-        ) : (
+            ))}
+          </fieldset>
+          <fieldset className="bm-chips bm-sort" aria-label="Sort">
+            {sorts.map((entry) => (
+              <button
+                type="button"
+                key={entry.id}
+                className="bm-chip"
+                aria-pressed={sort === entry.id}
+                onClick={() => setSort(entry.id)}
+              >
+                {entry.label}
+              </button>
+            ))}
+          </fieldset>
+        </div>
+        <SearchField
+          variant="capsule"
+          label="Search plugins"
+          placeholder="Search plugins"
+          value={query}
+          onValueChange={setQuery}
+        />
+        {here.length ? (
           <>
-            {here.length ? (
-              <>
-                <GroupHeading className="bm-section-title">
-                  From this community
-                </GroupHeading>
-                {listingGroup(here)}
-              </>
-            ) : null}
-            <GroupHeading className="bm-section-title">{heading}</GroupHeading>
-            {visible.length ? (
-              listingGroup(visible)
-            ) : (
-              <p className="bm-empty">
-                {query || category
-                  ? "No plugins match."
-                  : "Nothing is listed yet."}
-              </p>
-            )}
+            <h2 className="bm-section-title">From this community</h2>
+            <div className="bm-grid">
+              {here.map((listing) => (
+                <Card
+                  key={listing.slug}
+                  listing={listing}
+                  onManual={onManual}
+                />
+              ))}
+            </div>
           </>
+        ) : null}
+        <h2 className="bm-section-title">{heading}</h2>
+        {visible.length ? (
+          <div className="bm-grid">
+            {visible.map((listing) => (
+              <Card key={listing.slug} listing={listing} onManual={onManual} />
+            ))}
+          </div>
+        ) : (
+          <p className="bm-empty">
+            {query || category ? "No plugins match." : "Nothing is listed yet."}
+          </p>
         )}
       </>
     );
@@ -1312,8 +1164,6 @@ export function createViews(
     listing: Listing;
     onManual(listing: Listing): void;
   }) {
-    const open = useOpen();
-    const product = useContext(MarketplaceNavigation)?.product;
     const access = accessSummary(listing.host);
     const demo = listing.demo;
     const video = https(demo?.video?.url);
@@ -1328,11 +1178,9 @@ export function createViews(
     );
     return (
       <>
-        {!product && (
-          <button type="button" className="bm-back" onClick={() => open(null)}>
-            ← All plugins
-          </button>
-        )}
+        <button type="button" className="bm-back" onClick={() => open(null)}>
+          ← All plugins
+        </button>
         <div className="bm-detail">
           <div>
             <h1 className="bm-detail-name">
@@ -1403,15 +1251,10 @@ export function createViews(
                   Watch the demo video
                 </a>
               ) : null}
-              {capability &&
-                (product ? (
-                  <PluginListingActions link={listingLink(listing.slug)} />
-                ) : (
-                  <CopyLink slug={listing.slug} />
-                ))}
+              {capability ? <CopyLink slug={listing.slug} /> : null}
             </div>
             <Progress listing={listing} />
-            {!product && listing.setup?.length && !phase ? (
+            {listing.setup?.length && !phase ? (
               <div className="bm-aside-card">
                 <h3>After you add it</h3>
                 <ol className="bm-steps">
@@ -1419,26 +1262,24 @@ export function createViews(
                 </ol>
               </div>
             ) : null}
-            {!product && (
-              <div className="bm-aside-card">
-                <h3>Can access</h3>
-                {access.length ? (
-                  <ul>
-                    {access.map((line) => (
-                      <li key={line}>
-                        <Markdown text={line} inline />
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <span className="bm-note">Nothing beyond Buzz itself.</span>
-                )}
-                <span className="bm-note">
-                  Buzz shows the exact access for you to approve before it
-                  installs anything.
-                </span>
-              </div>
-            )}
+            <div className="bm-aside-card">
+              <h3>Can access</h3>
+              {access.length ? (
+                <ul>
+                  {access.map((line) => (
+                    <li key={line}>
+                      <Markdown text={line} inline />
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <span className="bm-note">Nothing beyond Buzz itself.</span>
+              )}
+              <span className="bm-note">
+                Buzz shows the exact access for you to approve before it
+                installs anything.
+              </span>
+            </div>
             <div className="bm-aside-card">
               <h3>About</h3>
               <dl className="bm-kv">
@@ -1497,21 +1338,13 @@ export function createViews(
   }: {
     navigation?: { target: unknown } | undefined;
   }) {
-    const shared = useContext(MarketplaceData);
-    const sharedDetail = shared?.snapshot !== undefined;
-    const publish = shared?.publish;
-    const [localState, setState] = useState<{
-      index: Index;
-      live: boolean;
-    } | null>(null);
+    const [state, setState] = useState<{ index: Index; live: boolean } | null>(
+      null,
+    );
     const [manual, setManual] = useState<Listing | null>(null);
     const [adding, setAdding] = useState(false);
-    const [discovery, setDiscovery] = useState<{
-      access: string;
-      listings: readonly Listing[];
-    }>();
+    const [community, setCommunity] = useState<readonly Listing[]>([]);
     useEffect(() => {
-      if (sharedDetail) return;
       let current = true;
       void loadIndex(ctx.host).then((result) => {
         if (current) setState(result);
@@ -1519,18 +1352,16 @@ export function createViews(
       return () => {
         current = false;
       };
-    }, [sharedDetail]);
+    }, []);
     // Apart from the public index, which never waits on the community's repositories.
     // Read access to a repository follows channel membership, so the shelf is
     // keyed to the channels this person can read now, not just the connection.
-    const skipRepositories = sharedDetail || shared?.indexOnly;
     const access = useSyncExternalStore(
-      (listener) =>
-        skipRepositories ? () => {} : subscribeAccess(relay, listener),
-      () => (skipRepositories ? "" : accessKey(relay)),
+      (listener) => subscribeAccess(relay, listener),
+      () => accessKey(relay),
     );
     useEffect(() => {
-      setDiscovery(undefined);
+      setCommunity([]);
       if (!access) return;
       let controller = new AbortController();
       let heard: ReadonlyMap<string, string> | null = null;
@@ -1543,12 +1374,9 @@ export function createViews(
           if (!mine.signal.aborted) heard = heads;
         }).then(
           (listings) => {
-            if (!mine.signal.aborted) setDiscovery({ access, listings });
+            if (!mine.signal.aborted) setCommunity(listings);
           },
-          () => {
-            if (!mine.signal.aborted)
-              setDiscovery((previous) => previous ?? { access, listings: [] });
-          },
+          () => {},
         );
       };
       // Announcements aren't pushed to this page, so it asks again: a repository that
@@ -1563,14 +1391,8 @@ export function createViews(
         for (const id of new Set([...before.keys(), ...next.keys()]))
           if (before.get(id) !== next.get(id)) changed.add(id);
         if (!changed.size) return;
-        setDiscovery(
-          (previous) =>
-            previous && {
-              access,
-              listings: previous.listings.filter(
-                (item) => !changed.has(repositoryOf(item) ?? ""),
-              ),
-            },
+        setCommunity((listings) =>
+          listings.filter((item) => !changed.has(repositoryOf(item) ?? "")),
         );
         refresh();
       };
@@ -1586,72 +1408,23 @@ export function createViews(
         controller.abort();
       };
     }, [access]);
-    const localCommunity =
-      discovery?.access === access ? discovery.listings : undefined;
-    const communityPending = access === null || (!!access && !localCommunity);
-    useEffect(() => {
-      // Keep the previous index available until the refresh finishes.
-      if (shared?.indexOnly && !localState) return;
-      publish?.({
-        state: localState,
-        community: localCommunity ?? [],
-        communityPending,
-      });
-    }, [
-      publish,
-      localState,
-      localCommunity,
-      communityPending,
-      shared?.indexOnly,
-    ]);
-    const state = shared?.snapshot?.state ?? localState;
-    const community = shared?.snapshot?.community ?? localCommunity ?? [];
-    const embedded = useContext(MarketplaceNavigation);
-    if (shared?.indexOnly) return null;
-    const slug = embedded ? embedded.slug : slugFromTarget(navigation?.target);
+    const slug = slugFromTarget(navigation?.target);
     const listings = [...(state?.index.plugins ?? []), ...community];
     const listing = slug
       ? listings.find((plugin) => plugin.slug === slug)
       : undefined;
-    const browsingTogether = embedded?.query !== undefined && !listing;
     const outdated =
       !!slug &&
       !listing &&
       slug.startsWith("shared-") &&
       !/^shared-[0-9a-f]{64}$/.test(slug);
     return (
-      <div className="bm-page" data-embedded={embedded ? "" : undefined}>
+      <div className="bm-page">
         <div className="bm-inner">
-          {browsingTogether && !embedded?.renderGroup && (
-            <div className="mb-3">
-              <InlineHeader
-                size={embedded ? "large" : undefined}
-                level={2}
-                title="Community Plugins"
-                actions={
-                  state && (
-                    <Button
-                      size="sm"
-                      aria-label="Add your plugin"
-                      onClick={() => setAdding(true)}
-                    >
-                      Add
-                    </Button>
-                  )
-                }
-              />
-            </div>
-          )}
-          {!state ||
-          (shared?.snapshot?.communityPending &&
-            slug?.startsWith("shared-") &&
-            !outdated &&
-            !listing) ? (
+          {!state ? (
             <p className="bm-empty">Loading the marketplace…</p>
           ) : listing ? (
             <Detail key={listing.slug} listing={listing} onManual={setManual} />
-          ) : sharedDetail ? (
-            <p role="status">This listing is unavailable.</p>
           ) : (
             <>
               {outdated ? (
@@ -1665,11 +1438,10 @@ export function createViews(
                 community={community}
                 onManual={setManual}
                 onAdd={() => setAdding(true)}
-                sharedQuery={embedded?.query}
               />
             </>
           )}
-          {state && (!embedded?.renderGroup || embedded.full) ? (
+          {state ? (
             <footer className="bm-footer">
               <p className="bm-note">
                 Index updated {day(state.index.generatedAt)}. Nothing about what

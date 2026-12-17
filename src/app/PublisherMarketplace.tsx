@@ -405,7 +405,7 @@ export function usePublisherInstallCounts(
   return installCounts;
 }
 
-export function publisherSearchMatcher(query: string) {
+function publisherSearchMatcher(query: string) {
   const words = query.trim().toLowerCase().split(/\s+/);
   return (item: PublisherMarketplaceListing) => {
     const text = [

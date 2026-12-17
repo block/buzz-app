@@ -1,13 +1,8 @@
-import { openPluginView } from "./plugin-settings.mjs";
+import { openExplorePlugins } from "./navigation.mjs";
+import { searchBrowsePlugins } from "./plugin-settings.mjs";
 import { expect, test } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
-import {
-  closeSettings,
-  openExplorePlugins,
-  openPage,
-  openSettings,
-  showAllPlugins,
-} from "./navigation.mjs";
+import { openPage } from "./navigation.mjs";
 
 test.use({
   productionBroker: true,
@@ -88,112 +83,17 @@ test("the Add your plugin dialog keeps its actions in view in a short window", a
   });
 });
 
-test("Explore plugins opens separately from Installed and preserves its visit", async ({
+test("Explore shows bundled plugins without embedding the Community catalog", async ({
   page,
   app,
 }) => {
   await open(page, app);
   await openExplorePlugins(page);
   await expect(
-    page
-      .getByRole("main")
-      .getByRole("heading", { name: "Plugins", exact: true }),
+    page.getByRole("button", { name: "View Community Marketplace details" }),
   ).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Settings" })).toHaveCount(0);
-  await openPluginView(page, "Installed plugins");
-  await openPluginView(page, "Explore plugins");
-  const panel = page.getByRole("region", {
-    name: "Explore plugins",
-    exact: true,
-  });
-  const listing = panel.getByRole("button", {
-    name: "Details for Counter playground",
-  });
-  await listing.click();
-  const details = page.getByRole("dialog", { name: "Plugin details" });
+  await searchBrowsePlugins(page, "Shortcut counter");
   await expect(
-    details.getByRole("heading", { name: "Counter playground" }),
-  ).toBeVisible();
-  await expect(listing).toBeHidden();
-  await details.getByRole("button", { name: "Close", exact: true }).click();
-  await expect(details).toHaveCount(0);
-  await expect(listing).toBeVisible();
-  await page.getByRole("button", { name: "Go back", exact: true }).click();
-  await expect(panel).toHaveCount(0);
-  await page.getByRole("button", { name: "Go forward", exact: true }).click();
-  await expect(
-    page.getByRole("region", { name: "Explore plugins", exact: true }),
-  ).toBeVisible();
-  await openSettings(page);
-  await closeSettings(page);
-  await expect(
-    page
-      .getByRole("main")
-      .getByRole("heading", { name: "Plugins", exact: true }),
-  ).toBeVisible();
-});
-
-test("a cold Manage plugins visit keeps the regular sidebar", async ({
-  page,
-  app,
-}) => {
-  const target = { version: 1, kind: "settings", section: "plugins" };
-  await page.goto(
-    `${app.origin}/#buzz=${encodeURIComponent(JSON.stringify(target))}`,
-  );
-  await expect(
-    page
-      .getByRole("main")
-      .getByRole("heading", { name: "Plugins", exact: true }),
-  ).toBeVisible();
-  // Pages also appears in the temporary sidebar while channels load.
-  await expect(
-    page
-      .getByRole("navigation", { name: "Subscribed channels" })
-      .getByRole("button", { name: "Alpha", exact: true }),
-  ).toBeVisible();
-  const picker = await showAllPlugins(page);
-  await expect(
-    picker.getByRole("button", { name: "Explore plugins", exact: true }),
-  ).toHaveAttribute("aria-current", "page");
-});
-
-test.describe("when Marketplace is off", () => {
-  test.use({ enabledPlugins: [] });
-
-  test("enables the bundled Marketplace from Explore plugins", async ({
-    page,
-    app,
-  }) => {
-    await open(page, app);
-    await openExplorePlugins(page);
-    await page
-      .getByRole("button", { name: "Enable Community Marketplace" })
-      .click();
-    await expect(
-      page
-        .getByRole("region", { name: "Explore plugins", exact: true })
-        .getByRole("button", { name: "Details for Counter playground" }),
-    ).toBeVisible();
-  });
-});
-
-test("opens Explore plugins from the narrow sidebar and closes the drawer", async ({
-  page,
-  app,
-}) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await open(page, app);
-  await page
-    .getByRole("button", { name: "Show navigation", exact: true })
-    .click();
-  await openExplorePlugins(page);
-  await expect(
-    page
-      .getByRole("main")
-      .getByRole("heading", { name: "Plugins", exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Show navigation", exact: true }),
+    page.getByText("No plugins match", { exact: true }),
   ).toBeVisible();
 });

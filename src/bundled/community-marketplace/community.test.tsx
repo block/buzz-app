@@ -26,7 +26,6 @@ import {
   shortKey,
 } from "./community";
 import { apply } from "./index";
-import { MarketplaceData, type MarketplaceSnapshot } from "./embedding";
 
 const desktop = vi.hoisted(() => ({ tauri: true }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => desktop.tauri }));
@@ -71,9 +70,6 @@ function relayWith(
     hold?: Promise<void>;
   } = {},
 ) {
-  let status = options.status ?? "ready";
-  let retrying = false;
-  const relayListeners = new Set<() => void>();
   let channelList = { channels: [{ id: "alpha" }, { id: "beta" }] };
   const channelListeners = new Set<() => void>();
   const events = () =>
@@ -169,19 +165,9 @@ function relayWith(
       channelList = { channels: ids.map((id) => ({ id })) };
       for (const listener of channelListeners) listener();
     },
-    setStatus(next: string, options: { retrying?: boolean } = {}) {
-      status = next;
-      retrying = !!options.retrying;
-      for (const listener of relayListeners) listener();
-    },
     relay: {
-      subscribe(listener: () => void) {
-        relayListeners.add(listener);
-        return () => relayListeners.delete(listener);
-      },
       snapshot: () => ({
-        status,
-        retrying,
+        status: options.status ?? "ready",
         origin: options.origin ?? ORIGIN,
         viewer: VIEWER,
         session,
@@ -1136,59 +1122,6 @@ describe("channel access", () => {
     ).toBeTruthy();
     expect(screen.getByRole("status").textContent).toMatch(/out of date/);
     expect(screen.queryByText("About the shelf.")).toBeNull();
-  });
-
-  it("keeps a shared link loading through relay connection and repository discovery", async () => {
-    const listing = (await load(relayWith(repos).relay))[0]!;
-    let release!: () => void;
-    const hold = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const { relay, setStatus } = relayWith(repos, {
-      hold,
-      status: "connecting",
-    });
-    const Page = pageFor(relay);
-    function LinkedPage() {
-      const [snapshot, publish] = React.useState<MarketplaceSnapshot>();
-      return (
-        <>
-          <MarketplaceData.Provider value={{ publish }}>
-            <Page />
-          </MarketplaceData.Provider>
-          {snapshot?.state && (
-            <section aria-label="Linked listing">
-              <MarketplaceData.Provider value={{ snapshot }}>
-                <Page
-                  navigation={{
-                    target: { route: { params: { slug: listing.slug } } },
-                  }}
-                />
-              </MarketplaceData.Provider>
-            </section>
-          )}
-        </>
-      );
-    }
-    render(<LinkedPage />);
-    const detail = within(
-      await screen.findByRole("region", { name: "Linked listing" }),
-    );
-    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
-    expect(detail.queryByText("This listing is unavailable.")).toBeNull();
-    act(() => setStatus("error", { retrying: true }));
-    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
-    expect(detail.queryByText("This listing is unavailable.")).toBeNull();
-    act(() => setStatus("error"));
-    expect(detail.getByText("This listing is unavailable.")).toBeTruthy();
-    act(() => setStatus("connecting"));
-    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
-    act(() => setStatus("ready"));
-    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
-    await act(async () => {
-      release();
-    });
-    expect(await detail.findByText("About the shelf.")).toBeTruthy();
   });
 
   it("opens a listing directly from its hashed route", async () => {

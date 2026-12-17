@@ -1,5 +1,4 @@
 import {
-  communityMarketplaceTarget,
   inlineMarketplaceSlug,
   legacyPublisherMarketplaceTarget,
   marketplaceRoute,
@@ -40,12 +39,7 @@ import {
 
 const channelsKey = "buzz.channels/channels";
 
-export type PluginPageTab =
-  | "all"
-  | "installed"
-  | "core"
-  | "marketplace"
-  | "community";
+export type PluginPageTab = "all" | "installed" | "core" | "marketplace";
 
 export function pluginPageTab(target: OpenTarget): PluginPageTab {
   if (target.kind !== "settings" || target.section !== "plugins") return "all";
@@ -53,7 +47,6 @@ export function pluginPageTab(target: OpenTarget): PluginPageTab {
   if (params && typeof params === "object" && "pluginTab" in params) {
     if (
       params.pluginTab === "installed" ||
-      params.pluginTab === "community" ||
       params.pluginTab === "core" ||
       params.pluginTab === "marketplace"
     )
@@ -251,10 +244,7 @@ export function useAppNavigation(
   let failure: OpenFailure | undefined;
   const legacyHome = target.kind === "home";
   const legacyPage = useMemo(
-    () =>
-      publisherLink ??
-      communityMarketplaceTarget(target) ??
-      legacyPageTarget(target),
+    () => publisherLink ?? legacyPageTarget(target),
     [publisherLink, target],
   );
   const legacyMessagesSettings =

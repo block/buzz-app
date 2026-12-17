@@ -187,12 +187,6 @@ async function nativeImports(
           return;
         }
         if (command === "plugin_catalog") return ready();
-        if (
-          command === "plugin_host_request" &&
-          args.id === "buzz.community-marketplace" &&
-          window.communityIndex
-        )
-          return { status: 200, body: JSON.stringify(window.communityIndex) };
         if (command === "plugin_marketplace_catalog") {
           if (args?.feed === "installs") {
             // Older native builds ignore the feed argument and return the catalog.
@@ -452,201 +446,6 @@ test("bundled plugin details show captioned screenshots", async ({
   }
 });
 
-test("Installed resolves Community setup without first browsing the catalog", async ({
-  page,
-  app,
-}) => {
-  const index = JSON.parse(
-    await readFile(
-      "src/bundled/community-marketplace/fixtures/index.json",
-      "utf8",
-    ),
-  );
-  await page.addInitScript((index) => {
-    const listing = index.plugins[0];
-    listing.setup = [{ title: "Connect the counter" }];
-    window.communityIndex = index;
-    window.installedPlugins = [
-      {
-        manifest: {
-          id: "buzz.community-marketplace",
-          name: "Community Marketplace",
-          apiVersion: 1,
-        },
-        source: "bundled",
-        revision: "bundled",
-      },
-      {
-        manifest: { id: listing.id, name: listing.name, apiVersion: 1 },
-        source: "external",
-        revision: "one",
-        updateSource: {
-          repository: listing.source.repository,
-          reference: listing.source.ref,
-          path: listing.source.path,
-          commit: listing.source.commit,
-        },
-      },
-    ].map((plugin) => ({
-      ...plugin,
-      enabled: true,
-      previous: null,
-      reloadable: false,
-      error: null,
-    }));
-  }, index);
-  await nativeImports(page);
-  const target = {
-    version: 1,
-    kind: "settings",
-    section: "plugins",
-    route: { version: 1, params: { pluginTab: "installed" } },
-  };
-  await page.goto(
-    `${app.origin}/#buzz=${encodeURIComponent(JSON.stringify(target))}`,
-  );
-  await button(page, "View Counter playground details").click();
-  await button(page, "More plugin actions").click();
-  await page.getByRole("menuitem", { name: "Review setup steps" }).click();
-  await expect(page.getByText("Connect the counter")).toBeVisible();
-});
-
-test("Marketplace opens the native install review from the Plugins tab", async ({
-  page,
-  app,
-}) => {
-  await page.addInitScript(() => {
-    window.installedPlugins = [
-      {
-        manifest: {
-          id: "buzz.community-marketplace",
-          name: "Community Marketplace",
-          apiVersion: 1,
-        },
-        source: "bundled",
-        enabled: true,
-        revision: "bundled",
-        previous: null,
-        reloadable: false,
-        error: null,
-      },
-    ];
-  });
-  const path = "examples/plugins/counter";
-  await nativeImports(
-    page,
-    [
-      {
-        path,
-        revision: "one",
-        manifest: {
-          id: "example.counter",
-          name: "Counter playground",
-          apiVersion: 1,
-        },
-      },
-    ],
-    { commit: "b1e3f4c984856804d4042c943118b7d20bd3014b" },
-  );
-  await openNativePlugins(page, app.origin);
-  await openPluginView(page, "Explore plugins");
-  const panel = page.getByRole("region", {
-    name: "Explore plugins",
-    exact: true,
-  });
-  const shelf = panel.getByRole("button", {
-    name: /^Explore all · Community plugins [0-9]+ plugins?$/,
-  });
-  await expect(
-    panel.getByRole("searchbox", { name: "Search plugins" }),
-  ).toHaveCount(0);
-  await shelf.click();
-  const community = panel.getByRole("region", {
-    name: "Community plugins",
-    exact: true,
-  });
-  const order = panel.getByRole("combobox", { name: "Community order" });
-  await order.click();
-  await page.getByRole("option", { name: "A–Z" }).click();
-  await expect(order).toContainText("A–Z");
-  await expect(
-    community.getByRole("button", { name: /^Details for / }),
-  ).toHaveText([
-    /Counter playground/,
-    /Notes playground/,
-    /Projects/,
-    /Shortcut counter/,
-  ]);
-  await button(community, "Productivity").click();
-  await expect(button(community, "Productivity")).toHaveAttribute(
-    "aria-pressed",
-    "true",
-  );
-  const search = panel.getByRole("searchbox", { name: "Search plugins" });
-  const trigger = button(panel, "Search plugins");
-  await trigger.click();
-  await expect(search).toBeFocused();
-  await search.press("Escape");
-  await expect(trigger).toBeFocused();
-  await trigger.click();
-  await search.fill("missing-community-plugin");
-  await expect(community.getByText("No plugins match.")).toBeVisible();
-  await search.fill("Counter playground");
-  await expect(
-    button(community, "Details for Counter playground"),
-  ).toBeVisible();
-  await page.goBack();
-  await expect(shelf).toBeVisible();
-  await expect(trigger).toBeVisible();
-  await page.goForward();
-  await expect(search).toHaveValue("Counter playground");
-  await button(panel, "Back").click();
-  await expect(shelf).toBeVisible();
-  await expect(trigger).toBeVisible();
-  await page.goBack();
-  await expect(order).toBeVisible();
-  await button(community, "Details for Counter playground").click();
-  const detail = page.getByRole("dialog", { name: "Plugin details" });
-  await expect(
-    detail.getByRole("heading", { name: "Counter playground", exact: true }),
-  ).toBeVisible();
-  await button(detail, "Close").click();
-  await page.evaluate(() =>
-    window.deliverPluginLink(
-      "buzz://plugin?id=buzz.community-marketplace&page=marketplace&route.slug=github-com--block--buzz-app--examples--plugins--counter",
-    ),
-  );
-  await expect(
-    detail.getByRole("heading", { name: "Counter playground", exact: true }),
-  ).toBeVisible();
-  await expect(page.getByRole("dialog", { name: "Add a plugin" })).toHaveCount(
-    0,
-  );
-  await button(detail, "Copy link").hover();
-  await expect(page.getByRole("tooltip")).toHaveText("Copy link");
-  await button(detail, "Install").click();
-  const permissions = page.getByRole("dialog", {
-    name: "Review Counter playground Plugin access",
-  });
-  await expect(permissions).toHaveAccessibleDescription(
-    /Plugin ID example\.counter/,
-  );
-  await expect(
-    page.getByRole("dialog", { name: "Plugin details", includeHidden: true }),
-  ).toHaveCount(0);
-  await button(permissions, "Install plugin").click();
-  await expect(permissions).toBeHidden();
-  const success = page.getByRole("dialog", {
-    name: "Counter playground installed",
-  });
-  await expect(success).toContainText("is enabled");
-  await button(success, "View plugin details").click();
-  await button(detail, "Manage").click();
-  await expect(
-    page.getByRole("complementary", { name: "Counter playground details" }),
-  ).toBeVisible();
-});
-
 function captureClipboard() {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
@@ -839,8 +638,7 @@ publisherTest(
     const publisher = marketplace.getByRole("region", {
       name: "Example Publisher Plugins",
     });
-    await expect(communityListing).toBeVisible();
-    await expect(communityListing).not.toContainText("Community Marketplace");
+    await expect(communityListing).toHaveCount(0);
 
     const catalogCard = button(
       publisher,
@@ -897,7 +695,10 @@ publisherTest(
     await expect(button(marketplace, "View Usage details")).toBeVisible();
     await expect(communityResults).toHaveCount(0);
     await allSearch.fill("no-such-plugin-in-any-source");
-    await expect(communityResults.getByRole("status")).toBeVisible();
+    await expect(
+      marketplace.getByText("No plugins match in this catalog."),
+    ).toBeVisible();
+    await expect(communityResults).toHaveCount(0);
     await allSearch.fill("Example publisher plugin");
     await expect(publisherListing).toBeVisible();
     await expect(communityResults).toHaveCount(0);
@@ -930,8 +731,8 @@ publisherTest(
     ).toBeVisible();
     await button(product, "Close").click();
     await expect(button(work, "View Planner 8 overview")).toBeFocused();
-    await button(work, "Explore all · Work management 14 plugins").click();
-    await expect(button(page, "Details for Counter playground")).toBeVisible();
+    await button(work, "Explore all · Work management 10 plugins").click();
+    await expect(communityListing).toHaveCount(0);
     await expect(button(page, "View Usage details")).toBeVisible();
     await expect(layout).toHaveCount(0);
     const categoryPage = page.getByRole("region", {
@@ -1142,7 +943,7 @@ publisherTest(
     await button(product, "Close").click();
     await search.fill("Counter playground");
     await expect(publisherListing).toBeHidden();
-    await expect(communityListing).toBeVisible();
+    await expect(communityListing).toHaveCount(0);
     await search.fill("Example publisher plugin");
     await installRowAction.click();
     const listing = product.getByRole("region", {

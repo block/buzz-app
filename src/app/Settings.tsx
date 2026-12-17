@@ -8,16 +8,8 @@ import {
   pluginRowAction,
   PluginListingRow,
 } from "../features/marketplace/PluginListingRow";
-import {
-  sorts as communitySorts,
-  type Sort as CommunitySort,
-} from "../bundled/community-marketplace/catalog";
 import shelfStyles from "./PluginShelf.module.css";
 import { PluginDetailHeader } from "./PluginDetailHeader";
-import type {
-  MarketplaceSnapshot,
-  RenderMarketplaceGroup,
-} from "../bundled/community-marketplace/embedding";
 import {
   PluginProductDialog,
   PluginSetupDialog,
@@ -31,7 +23,6 @@ import {
   PublisherPluginOverview,
   PluginOverview,
   type PublisherSort,
-  publisherSearchMatcher,
   sortPublisherListings,
   usePublisherCatalog,
   usePublisherInstallCounts,
@@ -42,19 +33,12 @@ import {
   publisherCatalogName,
   marketplaceCategory,
   marketplaceSlug,
-  communityMarketplaceSlug,
 } from "../features/marketplace/publisher-catalog";
 import type { UrlPluginSource } from "../features/navigation/targets";
 import {
   PanelHeader,
   PanelHeaderLabel,
 } from "../shared/design-system/ui/PanelHeader";
-import type { PagesReader } from "../features/pages/service";
-import {
-  CommunityCatalogLoader,
-  PluginsMarketplace,
-  marketplacePluginId,
-} from "./PluginsMarketplace";
 import type {
   AdminAccessReader,
   AdminAccessState,
@@ -264,11 +248,6 @@ const marketplaceTitle = publisherCatalogEnabled
 
 const nativePluginPanels = [
   ...nativePluginTabs,
-  {
-    value: "community",
-    label: "Community plugins",
-    panelId: "plugin-results-community",
-  },
   { value: "core", label: "Core", panelId: "plugin-results-core" },
   {
     value: "marketplace",
@@ -276,13 +255,6 @@ const nativePluginPanels = [
     panelId: "plugin-results-marketplace",
   },
 ] as const;
-
-const communityOrders = [
-  {
-    label: "",
-    options: communitySorts.map(({ id, label }) => ({ value: id, label })),
-  },
-];
 
 const browseOrders = [
   {
@@ -370,12 +342,6 @@ function compareCore(a: PluginInfo, b: PluginInfo) {
   return (
     Number(isEssential(b)) - Number(isEssential(a)) || comparePlugins(a, b)
   );
-}
-
-function communityCategory(category: string) {
-  return category === "productivity"
-    ? "tasks-projects"
-    : pluginCategory(category).id;
 }
 
 type PluginGroup = {
@@ -470,12 +436,10 @@ const pluginShortcuts = [
 
 function PluginCategoryTiles({
   core,
-  community,
   listings,
   onBrowse,
 }: {
   core: readonly PluginInfo[];
-  community: MarketplaceSnapshot["community"];
   listings: readonly PublisherMarketplaceListing[];
   onBrowse: (category: string) => void;
 }) {
@@ -501,9 +465,6 @@ function PluginCategoryTiles({
         count: new Set([
           ...bundled.map((plugin) => plugin.manifest.id),
           ...published.map((item) => item.artifact.id),
-          ...community
-            .filter((item) => communityCategory(item.category) === id)
-            .map((item) => item.id),
         ]).size,
         previews: [...previews].slice(0, 3),
       };
@@ -1173,7 +1134,6 @@ export function Settings({
   decisions,
   speech,
   cards,
-  pages,
   plugins,
   adminAccess,
   communities,
@@ -1209,7 +1169,6 @@ export function Settings({
   decisions?: DecisionsService | undefined;
   speech?: SpeechService | undefined;
   cards: SettingsCards;
-  pages?: PagesReader;
   plugins: PluginManager;
   adminAccess?: AdminAccessReader;
   communities: Communities;
@@ -1537,8 +1496,7 @@ export function Settings({
   const publisherCategory = pluginsPage
     ? marketplaceCategory(navigation?.target)
     : undefined;
-  const communitySlug = communityMarketplaceSlug(navigation?.target);
-  const marketplaceVisit = publisherSlug !== undefined || !!communitySlug;
+  const marketplaceVisit = publisherSlug !== undefined;
   const [localPluginFilter, setLocalPluginFilter] = useState<
     (typeof pluginTabs)[number]["value"]
   >(marketplaceVisit ? "marketplace" : "installed");
@@ -1576,71 +1534,52 @@ export function Settings({
   const [coreOrder, setCoreOrder] = useState<"category" | "alphabetical">(
     "category",
   );
-  const communityPlugin = catalog?.plugins.find(
-    ({ manifest }) => manifest.id === marketplacePluginId,
-  );
   const flatAll =
-    pluginsPage &&
-    pluginFilter === "all" &&
-    !publisherCatalogEnabled &&
-    !communityPlugin?.enabled;
+    pluginsPage && pluginFilter === "all" && !publisherCatalogEnabled;
   const coreView = pluginsPage && pluginFilter === "core";
   const [installedOrder, setInstalledOrder] = useState<
     "category" | "alphabetical"
   >("alphabetical");
   const installedView = pluginsPage && pluginFilter === "installed";
   const marketplaceView = pluginsPage && pluginFilter === "marketplace";
-  const communityView = pluginsPage && pluginFilter === "community";
-  const communitySearch = useState("");
-  const [communityOrder, setCommunityOrder] =
-    useState<CommunitySort>("updated");
   const openMarketplace = () => onPluginTabChange?.("marketplace");
   const sortingCore = coreView || flatAll;
   const pluginOrder = sortingCore ? coreOrder : installedOrder;
   const alphabetical =
     (sortingCore || installedView) && pluginOrder === "alphabetical";
-  const intro = communityView
+  const intro = publisherCategory
     ? {
-        title: "Community plugins",
-        description:
-          "Explore plugins shared in this community and published in public repositories.",
+        title: pluginCategoryLabel(publisherCategory),
+        description: pluginCategory(publisherCategory).description,
       }
-    : publisherCategory
+    : coreView
       ? {
-          title: pluginCategoryLabel(publisherCategory),
-          description: pluginCategory(publisherCategory).description,
+          title: "Core",
+          description: "Explore the plugins that come with Buzz.",
         }
-      : coreView
+      : installedView
         ? {
-            title: "Core",
-            description: "Explore the plugins that come with Buzz.",
+            title: "Installed",
+            description: "Manage your plugins and check for updates.",
           }
-        : installedView
+        : marketplaceView
           ? {
-              title: "Installed",
-              description: "Manage your plugins and check for updates.",
+              title: marketplaceTitle,
+              description: "Discover plugins built by the Buzz community.",
             }
-          : marketplaceView
-            ? {
-                title: marketplaceTitle,
-                description: "Discover plugins built by the Buzz community.",
-              }
-            : undefined;
+          : undefined;
   const pluginSearch = useRef<HTMLElement>(null);
   const searchTrigger = useRef<HTMLButtonElement>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   useLayoutEffect(() => {
     if (searchOpen) pluginSearch.current?.focus();
   }, [searchOpen]);
-  const [currentPluginQuery, setCurrentPluginQuery] = communityView
-    ? communitySearch
-    : coreView
-      ? coreSearch
-      : browseActive
-        ? marketplaceSearch
-        : installedSearch;
+  const [currentPluginQuery, setCurrentPluginQuery] = coreView
+    ? coreSearch
+    : browseActive
+      ? marketplaceSearch
+      : installedSearch;
   const [marketplaceQuery] = marketplaceSearch;
-  const [communityQuery] = communitySearch;
   const searchExpanded = searchOpen || currentPluginQuery.length > 0;
   const pluginSearchField = (
     <SearchField
@@ -1668,8 +1607,7 @@ export function Settings({
       onValueChange={setCurrentPluginQuery}
     />
   );
-  const showPluginBack =
-    !!publisherCategory || coreView || marketplaceView || communityView;
+  const showPluginBack = !!publisherCategory || coreView || marketplaceView;
   const pluginSortControl = (
     <Select
       label={sortingCore ? "Core order" : "Installed order"}
@@ -1682,21 +1620,6 @@ export function Settings({
       onValueChange={(value) => {
         if (value === "category" || value === "alphabetical")
           (sortingCore ? setCoreOrder : setInstalledOrder)(value);
-      }}
-    />
-  );
-  const communitySortControl = (
-    <Select
-      label="Community order"
-      variant="compact"
-      appearance="subtle"
-      size="md"
-      align="end"
-      value={communityOrder}
-      groups={communityOrders}
-      onValueChange={(value) => {
-        const order = communitySorts.find(({ id }) => id === value);
-        if (order) setCommunityOrder(order.id);
       }}
     />
   );
@@ -1761,7 +1684,6 @@ export function Settings({
     | undefined
   >(undefined);
   const returningToProduct = useRef(false);
-  const [communityReviewOpen, setCommunityReviewOpen] = useState(false);
   const urlLink =
     linkedPlugin && "url" in linkedPlugin ? linkedPlugin : undefined;
   const showCategories =
@@ -1847,7 +1769,6 @@ export function Settings({
   const pluginGroups = useMemo(() => {
     if (
       !pluginsVisited ||
-      pluginFilter === "community" ||
       (browseActive &&
         (!showBrowseRows || (pluginsPage && pluginFilter === "marketplace")))
     )
@@ -2017,14 +1938,6 @@ export function Settings({
     publisherCatalog.listings,
     marketplaceQuery,
   );
-  const [communityCatalog, setCommunityCatalog] = useState<MarketplaceSnapshot>(
-    {
-      state: null,
-      community: [],
-      communityPending: true,
-    },
-  );
-  const communityDetailOpen = pluginProduct?.startsWith("community:");
   const openPluginProduct = useCallback(
     (key: string, trigger?: HTMLElement | null) => {
       returningToProduct.current = false;
@@ -2205,112 +2118,16 @@ export function Settings({
       onMarketplaceRoute(slug);
     } else openPluginProduct(product, trigger);
   };
-  const categoryShelves = (community: DiscoveryCard[] = [], shown = featured) =>
-    marketplacePreview &&
-    onMarketplaceCategory && (
-      <CategoryShelves
-        cards={[...coreCards, ...publisherCards, ...community]}
-        featured={shown}
-        previewLimit={shelfSize}
-        onOpen={openPreview}
-        installCounts={installCounts}
-        onBrowse={onMarketplaceCategory}
-      />
-    );
-  const includeCommunity = !!communityPlugin?.enabled && !!pages;
-  const communityListings = includeCommunity
-    ? [
-        ...communityCatalog.community,
-        ...(communityCatalog.state?.index.plugins ?? []),
-      ]
-    : [];
-  const renderCommunityGroup: RenderMarketplaceGroup = (
-    title,
-    listings,
-    rows,
-  ) => {
-    if (
-      !communityView &&
-      pluginFiltersActive &&
-      !listings.length &&
-      (pluginGroups.length > 0 ||
-        matchingRecommendations.length > 0 ||
-        (showPublisherCatalog &&
-          publisherCatalog.listings?.some(
-            publisherSearchMatcher(marketplaceQuery),
-          )))
-    )
-      return null;
-    if (publisherCategory) {
-      const slugs = new Set(
-        listings
-          .filter(
-            (item) => communityCategory(item.category) === publisherCategory,
-          )
-          .map((item) => item.slug),
-      );
-      return slugs.size ? (
-        <PluginRows title={title}>{rows(slugs)}</PluginRows>
-      ) : null;
-    }
-    if (marketplacePreview && title) {
-      const community = listings.map((item) => ({
-        id: item.id,
-        category: communityCategory(item.category),
-        name: item.name,
-        sourceLabel: title,
-        product: `community:${item.slug}`,
-        label: `Details for ${item.name}`,
-        titleAccessory: item.verified,
-        description: item.tagline,
-        previewMedia: {
-          artwork: item.artwork,
-          screenshots: item.screenshots,
-          demo: item.video,
-        },
-        installed: installedById.has(item.id),
-        icon: <PluginListingIcon />,
-      }));
-      const shown = new Set(featured);
-      const picks = shelfPicks(community, shown, shelfSize);
-      return (
-        <div className={shelfStyles.shelves}>
-          {community.length > 0 && (
-            <PluginShelf
-              title={title}
-              count={community.length}
-              description="Find plugins shared by this community and developers on GitHub."
-              onShowMore={() => onPluginTabChange?.("community")}
-              cards={picks}
-              onOpen={openPluginProduct}
-            />
-          )}
-          {categoryShelves(community, shown)}
-        </div>
-      );
-    }
-    return (
-      <PluginRows
-        title={title}
-        header={
-          communityView && title ? (
-            <InlineHeader title={title} level={3} />
-          ) : undefined
-        }
-        notice={
-          !listings.length && (
-            <p role="status">
-              {pluginFiltersActive
-                ? "No plugins match."
-                : "Nothing is listed yet."}
-            </p>
-          )
-        }
-      >
-        {listings.length > 0 && rows()}
-      </PluginRows>
-    );
-  };
+  const categoryShelves = marketplacePreview && onMarketplaceCategory && (
+    <CategoryShelves
+      cards={[...coreCards, ...publisherCards]}
+      featured={featured}
+      previewLimit={shelfSize}
+      onOpen={openPreview}
+      installCounts={installCounts}
+      onBrowse={onMarketplaceCategory}
+    />
+  );
   const coreShelf = marketplacePreview && pluginInventory.core.length > 0 && (
     <PluginShelf
       title="Core"
@@ -2328,11 +2145,9 @@ export function Settings({
     ? undefined
     : publisherSlug || linkedListing
       ? `publisher:${publisherSlug || linkedListing?.slug}`
-      : communitySlug
-        ? `community:${communitySlug}`
-        : requestedPluginId
-          ? `installed:${requestedPluginId}`
-          : undefined;
+      : requestedPluginId
+        ? `installed:${requestedPluginId}`
+        : undefined;
   const previousAddressedProduct = useRef<string | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: A new visit can reopen the same product.
   useLayoutEffect(() => {
@@ -2876,23 +2691,10 @@ export function Settings({
     const id = plugin.manifest.id;
     const running = activation[id];
     const listing = inDialog ? installedListing(plugin) : undefined;
-    const source = plugin.updateSource;
     const instructions =
       listing && listing.artifact.sha256 === plugin.revision
         ? listing
-        : inDialog &&
-            includeCommunity &&
-            source &&
-            "repository" in source &&
-            source.commit
-          ? communityCatalog.state?.index.plugins.find(
-              (item) =>
-                item.id === id &&
-                item.source.repository === source.repository &&
-                item.source.commit === source.commit &&
-                (item.source.path || ".") === (source.path || "."),
-            )
-          : undefined;
+        : undefined;
     return (
       <PluginDetails
         key={`${id}:${requestedPluginId ? navigation?.entryId : ""}`}
@@ -3229,14 +3031,9 @@ export function Settings({
                   <PluginIntro
                     core={pluginInventory.core}
                     categories={
-                      new Set([
-                        ...(publisherCatalog.listings ?? []).map(
-                          (item) => item.category,
-                        ),
-                        ...communityListings.map((item) =>
-                          communityCategory(item.category),
-                        ),
-                      ])
+                      new Set(
+                        publisherCatalog.listings?.map((item) => item.category),
+                      )
                     }
                     onBrowse={onMarketplaceCategory}
                   />
@@ -3339,9 +3136,7 @@ export function Settings({
                             (installedView || flatAll || showPluginBack) &&
                             (sortingCore || installedView
                               ? pluginSortControl
-                              : communityView
-                                ? communitySortControl
-                                : browseSortControl)}
+                              : browseSortControl)}
                         </div>
                       )
                     : (!browseActive || !publisherSlug) && (
@@ -3405,40 +3200,11 @@ export function Settings({
                       ? { ...installRequest, source: installRequest.source }
                       : undefined
                   }
-                  onRequestSettled={(id, outcome) => {
-                    installRequests?.settle(id, outcome);
-                    if (
-                      outcome !== "installed" ||
-                      !communityDetailOpen ||
-                      installRequest?.id !== id ||
-                      installRequest.origin.id !== marketplacePluginId ||
-                      isUrlInstallSource(installRequest.source)
-                    )
-                      return;
-                    const source = installRequest.source;
-                    const listing = [
-                      ...(communityCatalog.state?.index.plugins ?? []),
-                      ...communityCatalog.community,
-                    ].find(
-                      (item) =>
-                        item.slug === productId &&
-                        item.source.commit === source.commit &&
-                        item.source.repository === source.repository &&
-                        (item.source.path || ".") === (source.path || "."),
-                    );
-                    if (listing)
-                      setCompletedSetup(pluginSetup(listing.id, listing));
-                  }}
+                  onRequestSettled={installRequests?.settle}
                   onRequestClaimed={installRequests?.claim}
                   onRequestConfirmed={installRequests?.confirm}
                   onRequestEnded={installRequests?.end}
                   holdReview={installRequests?.holdReview}
-                  productDialog={
-                    communityDetailOpen ? (productHost ?? undefined) : undefined
-                  }
-                  productRequestOrigin={marketplacePluginId}
-                  onProductReviewOpenChange={setCommunityReviewOpen}
-                  productVisit={pluginProduct === addressedProduct}
                   plugins={plugins}
                   catalog={catalog}
                   busy={busy}
@@ -3491,9 +3257,7 @@ export function Settings({
                     ({ value: filter, panelId }) => {
                       const shelfPage =
                         pluginsPage &&
-                        (filter === "core" ||
-                          filter === "marketplace" ||
-                          filter === "community");
+                        (filter === "core" || filter === "marketplace");
                       const catalogTab =
                         filter === "all" || filter === "marketplace";
                       return (
@@ -3523,7 +3287,6 @@ export function Settings({
                             showCategories &&
                             onMarketplaceCategory && (
                               <PluginCategoryTiles
-                                community={communityListings}
                                 core={pluginInventory.core}
                                 listings={publisherCatalog.listings ?? []}
                                 onBrowse={onMarketplaceCategory}
@@ -3746,54 +3509,7 @@ export function Settings({
                                 onManage={openInstalledPlugin}
                               />
                             )}
-                          {(catalogTab || filter === "community") &&
-                            (filter === pluginFilter ||
-                              (!pluginsPage && communityDetailOpen)) &&
-                            selected === "plugins" &&
-                            (pluginsPage || !publisherSlug) &&
-                            (!publisherCategory || includeCommunity) &&
-                            !publisherOnly &&
-                            !flatAll &&
-                            pages && (
-                              <PluginsMarketplace
-                                full={communityView}
-                                query={
-                                  publisherCategory
-                                    ? ""
-                                    : communityView
-                                      ? communityQuery
-                                      : marketplaceQuery
-                                }
-                                renderGroup={
-                                  pluginsPage ? renderCommunityGroup : undefined
-                                }
-                                sort={
-                                  communityView
-                                    ? communityOrder
-                                    : !marketplacePreview &&
-                                        browseOrder === "alphabetical"
-                                      ? "name"
-                                      : undefined
-                                }
-                                publish={
-                                  pluginsPage ? setCommunityCatalog : undefined
-                                }
-                                pages={pages}
-                                plugin={communityPlugin}
-                                busy={busy}
-                                onOpenListing={
-                                  pluginsPage
-                                    ? (slug) =>
-                                        openPluginProduct(`community:${slug}`)
-                                    : undefined
-                                }
-                                onEnable={togglePlugin}
-                                onManage={openInstalledPlugin}
-                              />
-                            )}
-                          {filter === pluginFilter &&
-                            !includeCommunity &&
-                            categoryShelves()}
+                          {filter === pluginFilter && categoryShelves}
                         </PluginRowPreviewGroup>
                       );
                     },
@@ -3867,7 +3583,6 @@ export function Settings({
     catalog &&
     productId &&
     pluginProduct &&
-    !(communityDetailOpen && communityReviewOpen) &&
     (completedSetup ? (
       <PluginSetupDialog
         setup={completedSetup}
@@ -3923,25 +3638,7 @@ export function Settings({
     ) : (
       renderProduct(
         productPlugin ? (
-          <>
-            {installedView &&
-              includeCommunity &&
-              pages &&
-              productPlugin.updateSource &&
-              "repository" in productPlugin.updateSource &&
-              productPlugin.updateSource.commit && (
-                <CommunityCatalogLoader
-                  pages={pages}
-                  publish={setCommunityCatalog}
-                />
-              )}
-            {renderPluginDetails(
-              productPlugin,
-              catalog,
-              closePluginProduct,
-              true,
-            )}
-          </>
+          renderPluginDetails(productPlugin, catalog, closePluginProduct, true)
         ) : pluginProduct.startsWith("publisher:") ? (
           <PublisherMarketplace
             installedUpdates={installedUpdates}
@@ -3952,19 +3649,6 @@ export function Settings({
             onOpen={closePluginProduct}
             onInstall={setCheckout}
             onManage={openInstalledPlugin}
-          />
-        ) : pluginProduct.startsWith("community:") && pages ? (
-          <PluginsMarketplace
-            snapshot={communityCatalog}
-            pages={pages}
-            plugin={communityPlugin}
-            busy={busy}
-            slug={productId}
-            onCloseListing={closePluginProduct}
-            onOpenListing={(slug) => openPluginProduct(`community:${slug}`)}
-            onEnable={togglePlugin}
-            onManage={openInstalledPlugin}
-            product
           />
         ) : (
           <p role="status">This plugin is unavailable.</p>

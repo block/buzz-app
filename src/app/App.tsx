@@ -1083,7 +1083,6 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
       speech={services.speech}
       plugins={plugins}
       cards={services.settingsCards}
-      pages={services.pages}
       adminAccess={services.adminAccess}
       communities={services.communities}
       identity={services.identity}

@@ -105,39 +105,6 @@ export function legacyPublisherMarketplaceTarget(
   };
 }
 
-export function communityMarketplaceSlug(target: OpenTarget | undefined) {
-  if (target?.kind !== "settings" || target.section !== "plugins") return;
-  const params = target.route?.version === 1 ? target.route.params : undefined;
-  if (
-    params &&
-    typeof params === "object" &&
-    "communityListing" in params &&
-    typeof params.communityListing === "string" &&
-    slugPattern.test(params.communityListing)
-  )
-    return params.communityListing;
-}
-
-export function communityMarketplaceTarget(
-  target: OpenTarget,
-): OpenTarget | undefined {
-  if (
-    target.kind !== "plugin" ||
-    target.pluginId !== "buzz.community-marketplace" ||
-    target.pageId !== "marketplace"
-  )
-    return;
-  const slug = target.params?.slug;
-  if (typeof slug !== "string" || !slugPattern.test(slug)) return;
-  return {
-    version: 1,
-    kind: "settings",
-    section: "plugins",
-    route: { version: 1, params: { communityListing: slug } },
-    ...(target.scope !== undefined ? { scope: target.scope } : {}),
-  };
-}
-
 export function publisherListingLink(
   listing: PublisherMarketplaceListing,
   pinned?: UrlPluginSource,

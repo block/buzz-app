@@ -163,9 +163,6 @@ export function PluginImport({
   holdReview,
   queuedUpdate,
   productDialog,
-  productRequestOrigin,
-  onProductReviewOpenChange,
-  productVisit,
 }: {
   initialGit?: GitPluginSource | undefined;
   updateAction?:
@@ -177,9 +174,6 @@ export function PluginImport({
     | undefined;
   requestSignal?: AbortSignal | undefined;
   productDialog?: HTMLElement | undefined;
-  productRequestOrigin?: string | undefined;
-  onProductReviewOpenChange?: ((open: boolean) => void) | undefined;
-  productVisit?: boolean | undefined;
   initialUpdateAvailable?: boolean;
   updateChecks?: PluginUpdateChecks | undefined;
   plugins: PluginManager;
@@ -221,9 +215,6 @@ export function PluginImport({
   const imports = plugins.imports;
   const [open, setOpen] = useState(!!initialGit);
   usePluginReview(!!productDialog && open);
-  useLayoutEffect(() => {
-    onProductReviewOpenChange?.(!!productDialog && open);
-  }, [onProductReviewOpenChange, productDialog, open]);
   const [dragging, setDragging] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const checkAgain = useRef<HTMLButtonElement>(null);
@@ -657,25 +648,6 @@ export function PluginImport({
       if (current.active) startRequestedReview();
     });
   }, [reviewRequested, busy]);
-
-  const previewedProductRequest = useRef<number | undefined>(undefined);
-  const previewProductRequest = useEffectEvent(
-    (current: GitPluginInstallRequest) => {
-      void loadGit(current.source.repository, current.source.reference);
-    },
-  );
-  useEffect(() => {
-    if (
-      !productDialog ||
-      !bound?.source.commit ||
-      bound.origin.id !== productRequestOrigin ||
-      busy ||
-      previewedProductRequest.current === bound.id
-    )
-      return;
-    previewedProductRequest.current = bound.id;
-    previewProductRequest(bound);
-  }, [bound, busy, productDialog, productRequestOrigin]);
 
   const linkedRequest = useRef<AbortSignal | GitPluginSource>(undefined);
   const startLinkedGit = useEffectEvent(() => {
@@ -1315,7 +1287,6 @@ export function PluginImport({
         closeVariant={productDialog ? "glass" : "subtle"}
         container={productDialog}
         motion={productDialog ? "none" : "default"}
-        visit={!!productDialog && !!productVisit}
         onOpenChange={(next) => {
           if (!next) void close();
         }}

@@ -2550,8 +2550,8 @@ function Composer({
     onDraftSaved?.(pending.sent);
   }
   useEffect(() => {
-    if (outbox?.supports(9)) void session.emoji.ensure();
-  }, [session, outbox]);
+    if (!replyHeld && outbox?.supports(9)) void session.emoji.ensure();
+  }, [session, outbox, replyHeld]);
   useLayoutEffect(() => {
     // Delivery closes while the input is still disabled. Focus only after React
     // has committed the restored, editable draft; preserve its saved selection.

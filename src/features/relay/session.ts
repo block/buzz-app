@@ -4281,12 +4281,26 @@ export function createRelaySession(
         subthread?: boolean;
         /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
+        /** Project held history from local evidence without starting relay reads. */
+        localOnly?: boolean;
       },
     ) {
       if (closed || views.size >= 64)
         throw new Error("Relay view capacity unavailable");
       if (!/^[0-9a-f]{64}$/.test(messageId))
         throw new Error("Thread needs a valid message ID");
+      const canDisplay = () => {
+        if (closed || !canAccess(channelId)) return false;
+        if (!options?.localOnly) return true;
+        const channel = channels.queries.get?.(channelId);
+        return (
+          !!channel &&
+          !channel.cached &&
+          !channel.pending &&
+          !channel.metadataPending &&
+          viewerMember(channel, transport?.viewer)
+        );
+      };
       // Exact selection is available to an existing ordinary thread too; its
       // raw evidence keeps the same access, cap and atomic-admission checks.
       const targetReader: RelayReader = {
@@ -4322,12 +4336,25 @@ export function createRelaySession(
           return events.filter((event) => event.kind !== PRODUCT_FEEDBACK_KIND);
         },
       };
-      const seed = recent.peek(messageId)?.event ?? retainedEvent(messageId);
       const retained = recent.entries().map(([, item]) => item.event);
-      const saved = options?.exact
+      const localHistory = options?.localOnly
+        ? [
+            ...channels.localHistory(channelId),
+            ...retained,
+            ...retainedThreadEvents(),
+          ]
+        : undefined;
+      const seed = localHistory
         ? undefined
-        : resumes.get(`${channelId}:${messageId}`);
-      const resume = saved && resumeAfter(saved, retained);
+        : (recent.peek(messageId)?.event ?? retainedEvent(messageId));
+      const resumeId = localHistory
+        ? (options?.openedRoot ?? messageId)
+        : messageId;
+      const saved =
+        options?.exact && !localHistory
+          ? undefined
+          : resumes.get(`${channelId}:${resumeId}`);
+      const resume = saved && resumeAfter(saved, localHistory ?? retained);
       const thread = createThreadView({
         channelId,
         messageId,
@@ -4344,16 +4371,17 @@ export function createRelaySession(
         admit: options?.exact ? (events) => accept(events, false) : undefined,
         seed,
         resume,
+        localHistory,
         local: localViews,
         clock,
-        canAccess: () => !closed && canAccess(channelId),
+        canAccess: canDisplay,
         canRefresh: () => !closed && canReadRemote(channelId),
         visible: (events) => events.filter(visibility(events)),
         notify,
         dropped: streamDropped,
         now: storeNow,
         recover:
-          options?.reading && recovery && !storeCachedOnly
+          options?.reading && !options.localOnly && recovery && !storeCachedOnly
             ? () => threadRecovery()
             : undefined,
       });
@@ -4363,7 +4391,7 @@ export function createRelaySession(
       // Without its root retained, a first open admits none of these; a view
       // shown from a resume must not either, or a reply the relay no longer
       // returns would outlive its refresh.
-      if (seed || !resume) thread.receive(retained);
+      if (!localHistory && (seed || !resume)) thread.receive(retained);
       const receive = (events: readonly RelayEvent[]) => {
         const frame = runtimePerformance.begin("view.thread");
         try {
@@ -4383,7 +4411,7 @@ export function createRelaySession(
         if (disposed) return;
         disposed = true;
         // Exact views neither use nor replace an ordinary thread's resume.
-        if (!options?.exact) {
+        if (!options?.exact && !options?.localOnly) {
           const key = `${channelId}:${messageId}`;
           const resume =
             !closed && !cacheClearing && canAccess(channelId)

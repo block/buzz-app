@@ -2040,6 +2040,11 @@ export type Agents = {
   /** Calls `listener` when a turn this copy of the app runs for the agent
    * reports a new step, as its harness names them. */
   subscribeSteps(agent: AgentKey, listener: () => void): () => void;
+  /** Whether any local agent has a turn working now, of any kind: mentions,
+   * watches, timers and plugin wakes. Feature-detect. */
+  isWorking?(): boolean;
+  /** Calls `listener` when `isWorking` changes. Feature-detect. */
+  subscribeWorking?(listener: () => void): () => void;
   /** Gives each `interrupted` agent again the turns it was working on, each
    * once its community connects. */
   resumeInterrupted(): void;

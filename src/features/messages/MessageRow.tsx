@@ -3407,8 +3407,11 @@ function besideRow(row: RefObject<HTMLElement | null>, at: DOMRect) {
   return {
     getBoundingClientRect: () => {
       const origin = row.current?.getBoundingClientRect();
+      // Kept within the window's width, which can shrink below where the
+      // item was, so the popover stays on screen.
+      const right = document.documentElement.clientWidth - at.width;
       return new DOMRect(
-        at.x + (origin?.x ?? 0),
+        Math.max(0, Math.min(at.x + (origin?.x ?? 0), right)),
         at.y + (origin?.y ?? 0),
         at.width,
         at.height,

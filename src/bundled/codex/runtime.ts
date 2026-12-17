@@ -138,7 +138,6 @@ import { conversationHistory } from "./history";
 import { buzzHome } from "./setup";
 import {
   contextText,
-  developerInstructions,
   rootOf,
   sessionName,
   sessionPlace,
@@ -4619,7 +4618,6 @@ export class CodexRuntime {
       ),
       choices,
     );
-    const instructions = developerInstructions(agent, base.text);
     // Opened last, as the caller owns closing it only once this returns: a
     // failure after it would hold a host MCP server until the page reloads.
     const hookAdapter =
@@ -4632,7 +4630,7 @@ export class CodexRuntime {
     const params = {
       model,
       cwd: workspace,
-      developerInstructions: instructions,
+      developerInstructions: base.text,
       approvalPolicy: "never",
       // Matches Claude's bypassPermissions; only the owner's mentions and the
       // agent's own watches and timers start work.

@@ -404,10 +404,6 @@
   --arrival-rim-core-opacity: 0.32;
 }
 
-.arrivalRimGroup {
-  opacity: 1;
-}
-
 .arrivalRimGroup[data-empty] {
   opacity: 0;
 }

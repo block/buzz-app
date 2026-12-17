@@ -125,19 +125,13 @@ export function GutterArrivalCallout({
           return;
         }
       }
-      if (reducedMotion) {
-        rimGeometryRef.current = "";
-        return;
-      }
+      if (reducedMotion) return;
       const card = cardRef.current;
       const svg = svgRef.current;
       const rimGroup = rimGroupRef.current;
       const glow = glowPathRef.current;
       const arc = arcPathRef.current;
-      if (!card || !svg || !rimGroup || !glow || !arc) {
-        rimGeometryRef.current = "";
-        return;
-      }
+      if (!card || !svg || !rimGroup || !glow || !arc) return;
       const width = card.clientWidth;
       const height = card.clientHeight;
       if (!width || !height) return;
@@ -149,8 +143,6 @@ export function GutterArrivalCallout({
         svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
         const filter = filterRef.current;
         if (filter) {
-          filter.setAttribute("x", `${-RIM_FILTER_PAD}`);
-          filter.setAttribute("y", `${-RIM_FILTER_PAD}`);
           filter.setAttribute("width", `${width + RIM_FILTER_PAD * 2}`);
           filter.setAttribute("height", `${height + RIM_FILTER_PAD * 2}`);
         }
@@ -687,6 +679,8 @@ export function GutterArrivalCallout({
                 ref={filterRef}
                 id={glowFilterId}
                 filterUnits="userSpaceOnUse"
+                x={-RIM_FILTER_PAD}
+                y={-RIM_FILTER_PAD}
               >
                 <feGaussianBlur stdDeviation="2.4" />
               </filter>

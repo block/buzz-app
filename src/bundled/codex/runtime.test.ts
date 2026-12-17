@@ -9860,6 +9860,7 @@ function guestTarget(guest: ReturnType<typeof fixture>): AgentExecution {
     },
     readFile: async () => new Uint8Array(),
     resolveDirectory: async (path) => path,
+    workingUntil: () => {},
     dispose: async () => {
       lifetime.abort();
     },

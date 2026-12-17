@@ -6,7 +6,14 @@ import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
 import type { Mark, MarkType, Node as EditorNode } from "prosemirror-model";
-import type { Heading, Link, ListItem, Paragraph, RootContent } from "mdast";
+import type {
+  Heading,
+  Link,
+  ListItem,
+  Paragraph,
+  RootContent,
+  Text,
+} from "mdast";
 import { TextSelection, type Transaction } from "prosemirror-state";
 import {
   composerMarkdownContext,
@@ -16,7 +23,11 @@ import {
 } from "./composer-document";
 import { composerLinkUrl } from "./composer-link";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
-import { composerMarkdown, EMPTY_TASK_LABEL } from "./composer-markdown";
+import {
+  composerMarkdown,
+  EMPTY_TASK_LABEL,
+  type ComposerMarkdownMode,
+} from "./composer-markdown";
 import { safeMessageUrl, scanMarkdown } from "../relay/message-content";
 import {
   DOCUMENT_DRAFT_LENGTH,
@@ -50,15 +61,20 @@ const editableLink = (node: RootContent): node is Link =>
 const text = (value: string, marks: readonly Mark[] = []) =>
   value ? [schema.text(value, marks)] : [];
 
-/** Editor nodes for the Markdown tree of one source. */
+/** Editor nodes for the Markdown tree of one source. Chat keeps line breaks,
+ * links and the blocks its composer does not format as typed source, the way
+ * that composer holds them. */
 class DraftReader {
   #remainingImages: number;
+  readonly #chat: boolean;
 
   constructor(
     private readonly markdown: string,
     renderImages: boolean,
+    mode: ComposerMarkdownMode,
   ) {
     this.#remainingImages = renderImages ? MARKDOWN_IMAGE_LIMIT : 0;
+    this.#chat = mode === "chat";
   }
 
   raw(node: RootContent) {
@@ -75,10 +91,8 @@ class DraftReader {
   ): EditorNode[] {
     if (node.type === "text")
       return text(
-        node.value.replace(/\n/g, " "),
-        this.raw(node) === node.value
-          ? marks
-          : [...marks, schema.marks.literal.create()],
+        this.#chat ? node.value : node.value.replace(/\n/g, " "),
+        this.escaped(node) ? [...marks, schema.marks.literal.create()] : marks,
       );
     if (node.type === "inlineCode")
       return marks.length
@@ -93,7 +107,7 @@ class DraftReader {
       return node.children.flatMap((child) =>
         this.inline(child, mark.create().addToSet(marks), previewImages),
       );
-    if (editableLink(node))
+    if (!this.#chat && editableLink(node))
       return node.children.flatMap((child) =>
         this.inline(
           child,
@@ -102,6 +116,39 @@ class DraftReader {
         ),
       );
     return text(this.raw(node), marks);
+  }
+
+  /** Text whose value differs from its source. That source also holds the
+   * quote and list prefixes of its continuation lines, which chat keeps. */
+  escaped(node: Text) {
+    const source = this.raw(node);
+    return (
+      (this.#chat ? source.replace(/\n[ \t>]*/g, "\n") : source) !== node.value
+    );
+  }
+
+  /** Chat sends adjacent paragraphs one line apart and other blocks one
+   * blank line apart, so each blank line the source has beyond that is an
+   * empty paragraph, as the composer held it. */
+  separated(sources: readonly RootContent[], blocks: readonly EditorNode[]) {
+    if (!this.#chat) return [...blocks];
+    return blocks.flatMap((block, index) => {
+      const before = sources[index - 1];
+      if (!before) return [block];
+      const paragraphs =
+        block.type === schema.nodes.paragraph &&
+        blocks[index - 1]?.type === schema.nodes.paragraph;
+      const gap = this.markdown.slice(
+        before.position?.end.offset,
+        sources[index]?.position?.start.offset,
+      );
+      const lines = gap.split("\n").length - 1;
+      const blank = Math.max(0, lines - (paragraphs ? 1 : 2));
+      return [
+        ...Array.from({ length: blank }, () => schema.nodes.paragraph.create()),
+        block,
+      ];
+    });
   }
 
   /** The editor keeps the whole link when it wraps a single image.
@@ -134,8 +181,10 @@ class DraftReader {
    * prefixes. Fall back at the root container so serialization cannot add
    * them a second time. Fully supported containers keep their rich structure. */
   supportedBlock(node: RootContent): boolean {
-    if (node.type === "paragraph" || node.type === "heading")
-      return this.singleLine(node);
+    // Chat text keeps its newlines, so it has no folded source to tell apart.
+    if (node.type === "paragraph") return this.#chat || this.singleLine(node);
+    // The chat composer formats no headings or task items.
+    if (node.type === "heading") return !this.#chat && this.singleLine(node);
     if (node.type === "code") return node.meta == null;
     if (node.type === "blockquote")
       return node.children.every((child) => this.supportedBlock(child));
@@ -143,6 +192,7 @@ class DraftReader {
       node.type === "list" &&
       node.children.every(
         (item) =>
+          (!this.#chat || item.checked == null) &&
           (item.children.length === 0 ||
             item.children[0]?.type === "paragraph") &&
           item.children.every((child) => this.supportedBlock(child)),
@@ -174,7 +224,10 @@ class DraftReader {
       schema.nodes.blockquote.create(
         null,
         node.children.length
-          ? node.children.map((child) => this.block(child))
+          ? this.separated(
+              node.children,
+              node.children.map((child) => this.block(child)),
+            )
           : schema.nodes.paragraph.create(),
       ),
     list: (node) =>
@@ -209,20 +262,23 @@ class DraftReader {
     return schema.nodes.list_item.create(
       { spread: item.spread, checked: item.checked ?? null },
       item.children.length
-        ? item.children.map((child, index) =>
-            emptyTask && index === 0
-              ? schema.nodes.paragraph.create()
-              : this.block(child),
+        ? this.separated(
+            item.children,
+            item.children.map((child, index) =>
+              emptyTask && index === 0
+                ? schema.nodes.paragraph.create()
+                : this.block(child),
+            ),
           )
         : schema.nodes.paragraph.create(),
     );
   }
 
-  /** An unsupported top-level block: a table the editor can show whole, or
+  /** An unsupported top-level block: a table a document can show whole, or
    * its source as text. */
   sourceBlock(node: RootContent, tables: boolean): EditorNode {
     const source = this.raw(node);
-    if (node.type === "table" && tables) {
+    if (!this.#chat && node.type === "table" && tables) {
       const columns = node.children[0]?.children.length ?? 0;
       // GFM pads short rows and hides extra cells. Keep excessive expansion
       // and any cells the grid would hide visible in the source fallback.
@@ -237,7 +293,11 @@ class DraftReader {
 }
 
 /** Use the existing editor schema; unsupported syntax remains editable source. */
-export function documentEditorDraft(markdown: string, renderImages = false) {
+export function documentEditorDraft(
+  markdown: string,
+  renderImages = false,
+  mode: ComposerMarkdownMode = "document",
+) {
   if (markdown.length > DOCUMENT_DRAFT_LENGTH) return mentionDraft(markdown);
   if (scanMarkdown(markdown).tooDeep) return mentionDraft(markdown);
   const tree = fromMarkdown(markdown, {
@@ -248,7 +308,7 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
       gfmTaskListItemFromMarkdown(),
     ],
   });
-  const reader = new DraftReader(markdown, renderImages);
+  const reader = new DraftReader(markdown, renderImages, mode);
   const tables =
     !tree.children.some((node) => node.type === "table") ||
     fitsDocumentRenderBudget(markdown, undefined, DOCUMENT_MARKDOWN_LENGTH);
@@ -259,7 +319,9 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
   );
   const doc = schema.nodes.doc.create(
     null,
-    blocks.length ? blocks : schema.nodes.paragraph.create(),
+    blocks.length
+      ? reader.separated(tree.children, blocks)
+      : schema.nodes.paragraph.create(),
   );
   doc.check();
   return projectComposerDocument(doc).draft;

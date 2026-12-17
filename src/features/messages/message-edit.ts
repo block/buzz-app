@@ -9,6 +9,11 @@ import { literalRanges } from "./markdown-preparation";
 import type { MentionRecipient } from "./mention-draft";
 import { bindsProfileMentions, profileMentionParts } from "./profile-mentions";
 import { rendersAsText } from "./MessageMarkdown";
+import type { Node as MarkdownNode } from "mdast";
+import { parseGfm, type GfmParse } from "../markdown/parse-cache";
+import { composerMarkdown } from "./composer-markdown";
+import { documentEditorDraft } from "./document-editor-markdown";
+import { mentionDraft, type MentionDraft } from "./mention-draft";
 
 /** Display-only identity link: literal one-line label, exact profile target, no
  * recipient. CommonMark unescapes every ASCII punctuation mark, so escaping all
@@ -87,4 +92,40 @@ export function validateMessageEdit(
       "Keep attachment links unchanged. Only message text can be edited here.",
     );
   return content;
+}
+
+/** The message as the composer would hold it had the user typed it: formatted
+ * where that sends Markdown the timeline renders the same, and otherwise as
+ * its source text, which always sends unchanged. */
+export function messageEditDraft(content: string): MentionDraft {
+  const draft = documentEditorDraft(content, false, "chat");
+  const shape = renderedShape(parseGfm(content));
+  return draft.document &&
+    shape !== undefined &&
+    renderedShape(parseGfm(composerMarkdown(draft))) === shape
+    ? draft
+    : mentionDraft(content);
+}
+
+/** What the timeline draws from a GFM parse: its tree without source
+ * positions. Chat shows a soft line break as a hard one, so both are a
+ * newline in the text around them. */
+function renderedShape({ tree, tooDeep }: GfmParse): string | undefined {
+  if (tooDeep) return;
+  const shape = (node: MarkdownNode): Record<string, unknown> => {
+    const { position: _, ...rest } = node as MarkdownNode & {
+      children?: MarkdownNode[];
+    };
+    if (node.type === "break") return { type: "text", value: "\n" };
+    if (!rest.children) return rest;
+    const children: Record<string, unknown>[] = [];
+    for (const child of rest.children.map(shape)) {
+      const last = children.at(-1);
+      if (child.type === "text" && last?.type === "text")
+        last.value = `${last.value}${child.value}`;
+      else children.push(child);
+    }
+    return { ...rest, children };
+  };
+  return JSON.stringify(shape(tree));
 }

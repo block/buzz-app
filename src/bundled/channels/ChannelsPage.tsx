@@ -3841,6 +3841,7 @@ function ChannelWorkspace({
           parent={(linkedInlineThread && inlineView?.parent) || undefined}
           rootId={inlineThread}
           messageId={addressed?.inlineMessage}
+          revealReply={addressed?.inlineReveal}
           linkNavigation={inlineLinkNavigation}
           // Drawn behind the person's choice, it leaves focus where they put it.
           revealsFocus={!inlineBehindChoice}
@@ -3851,6 +3852,7 @@ function ChannelWorkspace({
               ? navigation
               : undefined
           }
+          opening={inlineThread === requestedInline ? navigation : undefined}
           // A layer over the thread grows the thread to fit it.
           tall={
             !!layerTarget &&

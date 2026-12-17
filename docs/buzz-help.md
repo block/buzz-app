@@ -780,7 +780,10 @@ plugins. Existing notes remain available to agents through `notes_get`,
 
 For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
-confirm the update to save the new source; no reinstall is needed.
+confirm the update to save the new source; no reinstall is needed. An agent's
+review says whether it pins the plugin to the commit or follows the branch. A
+request that follows the branch installs only while the branch is still at the
+reviewed commit, and it can unpin a pinned plugin, also with unchanged code.
 
 On desktop, the **Installed** tab shows the update count. Plugins with updates
 come first under **Added by you**. **Core** lists

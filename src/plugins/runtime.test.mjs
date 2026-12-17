@@ -2,7 +2,7 @@ import { Context } from "@deepseek-ai/cordis";
 import assert from "node:assert/strict";
 import { afterEach, test, vi } from "vitest";
 import { setImmediate as settle } from "node:timers/promises";
-import { PluginRuntime } from "./runtime.ts";
+import { DRAIN_LIMIT_MS, PluginRuntime } from "./runtime.ts";
 import { PagesService } from "../features/pages/service.ts";
 
 afterEach(() => vi.useRealTimers());
@@ -384,6 +384,8 @@ test("replacement and rapid disable/enable wait for async cleanup", async () => 
       ctx.pages.register({ id: "main", title: "Main", component: Page });
     },
   }));
+  // A plugin with no agent work to drain swaps as before.
+  h.runtime.drainReplaced(() => undefined);
   h.runtime.reconcile(desired([plugin()]));
   await h.wait((s) => s["example.page"]?.status === "active");
   h.runtime.reconcile(desired([plugin("example.page", "two")]));
@@ -398,6 +400,70 @@ test("replacement and rapid disable/enable wait for async cleanup", async () => 
       s["example.page"].revision === "three",
   );
   assert.deepEqual(started, ["one", "three"]);
+  await h.dispose();
+});
+
+function draining() {
+  const stopped = [];
+  const work = new Map();
+  const h = harness(async (p) => ({
+    apply(ctx) {
+      ctx.effect(() => () => stopped.push(p.revision));
+      ctx.pages.register({ id: "main", title: p.revision, component: Page });
+    },
+  }));
+  h.runtime.drainReplaced((id) => work.get(id)?.promise);
+  const active = (revision) =>
+    h.wait(
+      (s) =>
+        s["example.page"]?.status === "active" &&
+        s["example.page"].revision === revision,
+    );
+  return { h, stopped, work, active };
+}
+
+test("a replaced plugin with agent work stays loaded beside the new revision until the work ends", async () => {
+  const { h, stopped, work, active } = draining();
+  h.runtime.reconcile(desired([plugin()]));
+  await active("one");
+  const one = deferred();
+  work.set("example.page", one);
+  h.runtime.reconcile(desired([plugin("example.page", "two")]));
+  await active("two");
+  // Only the active revision's contributions show.
+  assert.deepEqual(
+    h.pages.snapshot().map((page) => page.title),
+    ["two"],
+  );
+  assert.deepEqual(stopped, []);
+  one.resolve();
+  await vi.waitFor(() => assert.deepEqual(stopped, ["one"]));
+
+  // Turning the plugin off ends a draining revision at once.
+  work.set("example.page", deferred());
+  h.runtime.reconcile(desired([plugin("example.page", "three")]));
+  await active("three");
+  assert.deepEqual(stopped, ["one"]);
+  h.runtime.reconcile(desired([]));
+  await vi.waitFor(() =>
+    assert.deepEqual(stopped.sort(), ["one", "three", "two"]),
+  );
+  await h.dispose();
+});
+
+test("a draining revision stops at the limit", async () => {
+  const { h, stopped, work, active } = draining();
+  h.runtime.reconcile(desired([plugin()]));
+  await active("one");
+  work.set("example.page", deferred());
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  h.runtime.reconcile(desired([plugin("example.page", "two")]));
+  await active("two");
+  vi.advanceTimersByTime(DRAIN_LIMIT_MS - 1);
+  await settle();
+  assert.deepEqual(stopped, []);
+  vi.advanceTimersByTime(1);
+  await vi.waitFor(() => assert.deepEqual(stopped, ["one"]));
   await h.dispose();
 });
 

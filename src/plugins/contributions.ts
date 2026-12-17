@@ -84,7 +84,13 @@ export function createContributions<T extends { id: string }>(root: Context) {
           "Contributions must be registered by an installed plugin",
         );
       const key = `${owner.id}/${value.id}`;
-      if (entries.some((entry) => entry.key === key))
+      // An older revision can stay loaded while it drains (runtime.ts); only
+      // the active revision's entry is ever in the snapshot.
+      if (
+        entries.some(
+          (entry) => entry.key === key && entry.revision === owner.revision,
+        )
+      )
         throw new Error(`Contribution already registered: ${key}`);
       const entry = Object.freeze({
         ...value,

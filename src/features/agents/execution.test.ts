@@ -4,6 +4,7 @@ import {
   createAgentExecutions,
   type AgentExecutionProvider,
   type AgentExecutionTarget,
+  type AgentWork,
 } from "./execution";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 import type { AgentStore } from "./store";
@@ -25,19 +26,23 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await root.fiber.dispose();
 });
 
-async function setup(storage: AgentStore = memoryStorage()) {
+async function setup(
+  storage: AgentStore = memoryStorage(),
+  work?: () => AgentWork,
+) {
   const root = new Context();
   roots.push(root);
   let active = true;
+  let revision = "1";
   const listeners = new Set<() => void>();
   root.provide("pluginStatus", {
-    isActive: () => active,
+    isActive: (_id: string, wanted: string) => active && wanted === revision,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
   });
-  const registry = createAgentExecutions(root, storage);
+  const registry = createAgentExecutions(root, storage, work);
   const ended = deferred<number | null>();
   const process = {
     write: vi.fn(async () => {}),
@@ -84,6 +89,48 @@ async function setup(storage: AgentStore = memoryStorage()) {
       active = false;
       for (const listener of listeners) listener();
     },
+    /** Starts revision 2 of the provider's plugin and makes it the active
+     * one, leaving revision 1 loaded. */
+    update: async (connect: AgentExecutionProvider["connect"]) => {
+      const next = root
+        .extend({
+          pluginOwner: {
+            id: "internal",
+            revision: "2",
+            agentExecution: [harness],
+          },
+        })
+        .plugin((ctx) => {
+          registry.register(ctx, {
+            id: "remote",
+            harnesses: [harness],
+            connect,
+          });
+        });
+      await next.await();
+      revision = "2";
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+function agentWork() {
+  const busy = new Set<string>();
+  const listeners = new Set<() => void>();
+  return {
+    busy,
+    set(agent: string, working: boolean) {
+      if (working) busy.add(agent);
+      else busy.delete(agent);
+      for (const listener of listeners) listener();
+    },
+    work: (): AgentWork => ({
+      busy: (agent) => busy.has(agent),
+      subscribe: (listener) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    }),
   };
 }
 
@@ -398,4 +445,61 @@ it("reuses a parsed binding until its saved text changes", async () => {
   expect(f.registry.read(agent)?.provider).toBe("internal/other");
   storage.removeItem(key);
   expect(f.registry.read(agent)).toBeUndefined();
+});
+
+it("lets a running turn finish on its revision across an update, then opens again on the new one", async () => {
+  const turns = agentWork();
+  const f = await setup(memoryStorage(), turns.work);
+  await f.registry.bind(f.plugin, agent, harness, input);
+  const idle = "b".repeat(64);
+  await f.registry.bind(f.plugin, idle, harness, input);
+  const running = await f.registry.open(f.native, agent, harness, session);
+  const resting = await f.registry.open(f.native, idle, harness, session);
+  if (!running || !resting) throw new Error("Missing bound execution");
+  const process = await running.spawn("node");
+  turns.set(agent, true);
+
+  const drained = f.registry.drain("internal");
+  const newer = { ...f.target, workspace: "/work/updated" };
+  await f.update(async () => newer);
+  // The idle agent's session ends at once; the busy one keeps working on
+  // revision 1, which stays loaded.
+  expect(resting.signal.aborted).toBe(true);
+  expect(running.signal.aborted).toBe(false);
+  await expect(process.write("more")).resolves.toBeUndefined();
+  await expect(running.readFile("proof.bin")).resolves.toEqual(
+    new Uint8Array([1, 2]),
+  );
+  expect(f.registry.inUse()).toEqual(["internal"]);
+  const fresh = await f.registry.open(f.native, idle, harness, {
+    ...session,
+    intent: "existing",
+  });
+  expect(fresh?.workspace).toBe("/work/updated");
+
+  turns.set(agent, false);
+  await drained;
+  expect(running.signal.aborted).toBe(true);
+  expect(f.process.kill).toHaveBeenCalled();
+  const reopened = await f.registry.open(f.native, agent, harness, {
+    ...session,
+    intent: "existing",
+  });
+  expect(reopened?.workspace).toBe("/work/updated");
+});
+
+it("ends a draining session when its old revision unloads", async () => {
+  const turns = agentWork();
+  const f = await setup(memoryStorage(), turns.work);
+  await f.registry.bind(f.plugin, agent, harness, input);
+  const running = await f.registry.open(f.native, agent, harness, session);
+  if (!running) throw new Error("Missing bound execution");
+  turns.set(agent, true);
+  const drained = f.registry.drain("internal");
+  await f.update(async () => f.target);
+  expect(running.signal.aborted).toBe(false);
+  await f.fiber.dispose();
+  await drained;
+  expect(running.signal.aborted).toBe(true);
+  await expect(running.spawn("node")).rejects.toBe(running.signal.reason);
 });

@@ -305,6 +305,7 @@ export function createServices() {
     agentRestart,
   );
   ctx.effect(() => plugins.holdUpdates(agents.workingPlugins));
+  ctx.effect(() => plugins.drainReplaced(agents.drainExecutions));
   ctx.effect(() =>
     plugins.protectRemoval({
       protects: (id) => agents.protectedBy(id),

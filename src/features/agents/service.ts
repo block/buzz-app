@@ -890,6 +890,9 @@ export class AgentsService extends Service implements Agents {
       ...this.executions.inUse(),
     ]),
   ];
+  /** Lets a replaced plugin's open execution sessions finish on the old
+   * revision (runtime.ts `drainReplaced`). */
+  readonly drainExecutions = (id: string) => this.executions.drain(id);
   async bindExecution(
     key: AgentKey,
     binding: Readonly<{ id: string; config?: JsonValue }>,
@@ -1171,7 +1174,17 @@ export class AgentsService extends Service implements Agents {
       ctx,
       executionStorage(storage),
     );
-    this.executions = createAgentExecutions(ctx, executionStorage(storage));
+    this.executions = createAgentExecutions(
+      ctx,
+      executionStorage(storage),
+      () => {
+        const runners = runnersOf(this);
+        return {
+          busy: (agent) => runners.busy(agent),
+          subscribe: (listener) => runners.subscribeWork(listener),
+        };
+      },
+    );
     this.mentionPlacements = createMentionPlacements(ctx);
     this.mentionContexts = createContributions<MentionContextSource>(ctx);
     this.contributions = createContributions<HostedAgentType>(ctx);

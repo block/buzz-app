@@ -61,22 +61,49 @@ function validate(binding: AgentExecutionBinding) {
     throw new Error("Invalid agent execution selection");
 }
 
-export function createAgentExecutions(root: Context, storage: AgentStore) {
+/** Which agents have a turn running now, and a call at each change. */
+export type AgentWork = Readonly<{
+  busy(agent: AgentKey): boolean;
+  subscribe(listener: () => void): () => void;
+}>;
+
+export function createAgentExecutions(
+  root: Context,
+  storage: AgentStore,
+  work?: () => AgentWork,
+) {
   let stopped = false;
   const providers = createContributions<AgentExecutionProvider>(root);
   const bindingInFlight = new Set<AgentKey>();
   const opened = new Map<
     string,
     {
+      agent: AgentKey;
       harness: string;
       provider: string;
+      pluginId: string;
       revision: string;
+      /** Set when a newer revision of the provider's plugin takes new
+       * sessions: this one ends at its agent's next idle moment. */
+      draining: boolean;
       lifetime: AbortController;
       signal: AbortSignal;
       promise: Promise<AgentExecution>;
       execution: AgentExecution | undefined;
     }
   >();
+  type Entry = NonNullable<ReturnType<typeof opened.get>>;
+  /** Ends each draining session whose agent has no turn running. */
+  const closeIdle = () => {
+    const busy = work?.().busy;
+    for (const entry of [...opened.values()])
+      if (entry.draining && !busy?.(entry.agent))
+        entry.lifetime.abort(
+          new Error("The agent execution provider was updated"),
+        );
+  };
+  let unsubscribeWork: (() => void) | undefined;
+  root.effect(() => () => unsubscribeWork?.());
   /** Each validated agent's last parsed binding with its text: name lookups
    * read every agent's binding per label, so unchanged text skips the parse. */
   const parsed = new Map<
@@ -132,6 +159,7 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
     providers.subscribe(() => {
       for (const entry of opened.values())
         if (
+          !entry.draining &&
           !providers
             .snapshot()
             .some(
@@ -162,6 +190,38 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
       ),
     ],
     inspect,
+    /** Keeps plugin `id`'s open sessions on their revision while a newer one
+     * takes new sessions. Each ends when its agent has no turn running, and
+     * opens again on the newer revision. Resolves once they all end, or
+     * returns nothing when none is open. The old revision must stay loaded
+     * until then; when it unloads, its sessions end with it. */
+    drain(id: string): Promise<void> | undefined {
+      const entries = [...opened.values()].filter(
+        (entry) =>
+          entry.pluginId === id && !entry.draining && !entry.signal.aborted,
+      );
+      if (!entries.length) return;
+      for (const entry of entries) entry.draining = true;
+      // After the runner's own bookkeeping for the change that woke it.
+      unsubscribeWork ??= work?.().subscribe(() => queueMicrotask(closeIdle));
+      const ended = Promise.all(
+        entries.map(
+          (entry) =>
+            new Promise<void>((resolve) =>
+              entry.signal.addEventListener("abort", () => resolve(), {
+                once: true,
+              }),
+            ),
+        ),
+      ).then(() => {
+        if (![...opened.values()].some((entry) => entry.draining)) {
+          unsubscribeWork?.();
+          unsubscribeWork = undefined;
+        }
+      });
+      closeIdle();
+      return ended;
+    },
     register(ctx: Context, provider: AgentExecutionProvider) {
       if (
         !ID.test(provider.id) ||
@@ -174,9 +234,23 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
       for (const harness of provider.harnesses)
         if (!ctx.pluginOwner?.agentExecution?.includes(harness))
           throw new Error(`Declare host.agentExecution access for ${harness}`);
+      const owner = ctx.pluginOwner;
       providers.register(ctx, {
         ...provider,
         harnesses: freezeArray([...provider.harnesses]),
+      });
+      // A draining session outlives its provider's place in the snapshot,
+      // but not the plugin revision that serves it.
+      ctx.effect(() => () => {
+        for (const entry of [...opened.values()])
+          if (
+            entry.draining &&
+            entry.pluginId === owner?.id &&
+            entry.revision === owner.revision
+          )
+            entry.lifetime.abort(
+              new Error("The agent execution provider changed"),
+            );
       });
     },
     async bind(
@@ -237,7 +311,7 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
       if (bindingInFlight.has(agent))
         throw new Error("The execution binding is being saved");
       const key = JSON.stringify([agent, session.key]);
-      const join = (entry: NonNullable<ReturnType<typeof opened.get>>) => {
+      const join = (entry: Entry) => {
         if (entry.harness !== harness)
           throw new Error("The execution session belongs to another harness");
         if (session.signal) {
@@ -265,10 +339,13 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
       const signal = session.signal
         ? AbortSignal.any([lifetime.signal, session.signal])
         : lifetime.signal;
-      const entry = {
+      const entry: Entry = {
+        agent,
         harness,
         provider: provider.key,
+        pluginId: provider.pluginId,
         revision: provider.revision,
+        draining: false,
         lifetime,
         signal,
         promise: undefined as unknown as Promise<AgentExecution>,
@@ -344,7 +421,7 @@ export function createAgentExecutions(root: Context, storage: AgentStore) {
         const processes = new Set<HostProcess>();
         const check = () => {
           signal.throwIfAborted();
-          if (!providers.snapshot().includes(provider))
+          if (!entry.draining && !providers.snapshot().includes(provider))
             throw new Error("The agent execution provider changed");
         };
         let disposed: Promise<void> | undefined;

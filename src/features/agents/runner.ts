@@ -1040,6 +1040,7 @@ export class AgentRunners {
   private restartHeld = false;
   private pendingWakeClaims = 0;
   private readonly workingListeners = new Set<() => void>();
+  private readonly workListeners = new Set<() => void>();
   constructor(private readonly host: RunnerHost) {
     this.startupRecovery = host.startupRecovery;
     this.checkpoints = this.savedCheckpoints = host.checkpoints.read();
@@ -1139,7 +1140,18 @@ export class AgentRunners {
     this.workingListeners.add(listener);
     return () => void this.workingListeners.delete(listener);
   }
+  /** Whether agent `key` has a job in a lane or a turn still working. */
+  busy(key: AgentKey) {
+    const runner = this.runners.get(key);
+    return !!runner && hasWork(runner);
+  }
+  /** Calls `listener` each time an agent's work starts or ends. */
+  subscribeWork(listener: () => void) {
+    this.workListeners.add(listener);
+    return () => void this.workListeners.delete(listener);
+  }
   private noteWorking() {
+    for (const listener of [...this.workListeners]) listener();
     const working = [...this.runners.values()].some(hasWork);
     if (working === this.workingNow) return;
     this.workingNow = working;

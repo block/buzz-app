@@ -6458,6 +6458,53 @@ it("aborts the in-flight run, and drops what is queued, when the agent is remove
   expect(service.workingPlugins()).toEqual([]);
 });
 
+it("keeps a session an update drains until its agent's turn ends", async () => {
+  const { ctx, plugin, service, run, emit, native } = await setup({
+    execution: true,
+    retire: vi.fn(async () => {}),
+  });
+  const target = {
+    workspace: "/work/task",
+    spawn: vi.fn(),
+    readFile: vi.fn(),
+    resolveDirectory: vi.fn(),
+    dispose: vi.fn(async () => {}),
+  };
+  const adapter = ctx.extend({
+    pluginOwner: {
+      id: "internal",
+      revision: "one",
+      agentExecution: ["example/echo"],
+    },
+  });
+  adapter.agents.registerExecution({
+    id: "remote",
+    harnesses: ["example/echo"],
+    connect: async () => target,
+  });
+  const agent = await service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() => expect(native.claim).toHaveBeenCalledWith(bot, 0));
+  await adapter.agents.bindExecution(agent.key, { id: "remote" });
+  let finish = () => {};
+  let execution: Awaited<ReturnType<typeof plugin.agents.execution>>;
+  run.mockImplementationOnce(async () => {
+    execution = await plugin.agents.execution(agent.key, {
+      key: "session-1",
+      intent: "new",
+    });
+    await new Promise<void>((resolve) => (finish = resolve));
+  });
+  emit({ events: [event("1", { pubkey: viewer, tags: [["p", bot]] })] });
+  await vi.waitFor(() => expect(execution).toBeDefined());
+  const drained = service.drainExecutions("internal");
+  await settle();
+  expect(execution?.signal.aborted).toBe(false);
+  finish();
+  await drained;
+  expect(execution?.signal.aborted).toBe(true);
+  await vi.waitFor(() => expect(target.dispose).toHaveBeenCalledOnce());
+});
+
 it("drops its events while another copy of the app holds the agent, and runs once it holds it", async () => {
   const { service, run, emit, native } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });

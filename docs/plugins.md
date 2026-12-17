@@ -35,6 +35,16 @@ lifetimes. Each plugin gets a Cordis context, `ctx`:
 So a plugin never has to track its own teardown, and an update can swap it out
 while the app runs.
 
+An update of a plugin whose agent execution providers have open sessions
+doesn't stop them. The new revision starts at once and takes every new
+session. The old revision stays loaded until its last session ends (each one
+closes when its agent has no turn running), and at most one hour. Until then
+both revisions run: the old one's timers, subscriptions and storage writes go
+on beside the new one's, though only the new revision's registrations show.
+The host also refuses new processes from the old revision, so its running
+processes finish and nothing new starts there. Turning the plugin off ends the
+old revision at once.
+
 ## Stability
 
 **Treat every specific as unstable.** The API is a preview tied to the host
@@ -245,10 +255,11 @@ A listed plugin updates with no review only when all of these hold:
 - No managed policy entry names the plugin, and Buzz has read the policy if there is one.
   Buzz checks the policy again just before it saves the update. Another app or profile
   that stores a new policy at that moment isn't waited for.
-- No agent work runs through it. Replacing a plugin stops the turns of its agent types and
-  the sessions of its execution providers, so Buzz waits until they end and reads the
-  branch then. A turn or session that starts in the few seconds while Buzz saves and loads
-  the update can still stop.
+- No agent work runs through it. Buzz waits until the turns of its agent types and the
+  sessions of its execution providers end and reads the branch then. Replacing a plugin
+  stops the turns of its agent types, so one that starts in the few seconds while Buzz
+  saves and loads the update can still stop. Open execution sessions finish on the old
+  revision.
 
 Every install check still runs: the [plugin trust file](plugin-trust.md),
 `BUZZ_REQUIRE_PLUGIN_SIGNATURES` and `minBuzzVersion`. Safe mode applies nothing. Any

@@ -25,7 +25,7 @@ import {
 } from "../../bundled/emoji/GifDraftPreview";
 import { accentButtonStyle } from "../../shared/theme/accent";
 import { restoreChatLinks } from "./composer-chat-cards";
-import { pastedFiles } from "./composer-clipboard";
+import { externalTableMarkdown, pastedFiles } from "./composer-clipboard";
 import { readUnexposedClipboardImage } from "./native-clipboard-image";
 import { pastedMentionResolver } from "./pasted-mentions";
 import { chatLinkIds } from "./chat-cards";
@@ -5108,6 +5108,14 @@ function Composer({
         </ComposerDockSlot>
       </>
     );
+  const inputMaxLength = Math.max(
+    0,
+    (submission?.maxLength ?? 16000) -
+      [...(chatCards ?? []), ...(gifs ?? [])].reduce(
+        (size, card) => size + card.length + 2,
+        0,
+      ),
+  );
   return (
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
@@ -5239,6 +5247,13 @@ function Composer({
             const text = event.clipboardData.getData("text/plain");
             if (
               !isLargeTextPaste(text) ||
+              // A copied table the editor can paste as a Markdown table goes
+              // there; only one too long for the message becomes a file.
+              externalTableMarkdown(
+                event.clipboardData.getData("text/html"),
+                text,
+                inputMaxLength,
+              ) ||
               !(event.target instanceof Node) ||
               !input.current?.contains(event.target) ||
               input.current.pastingPlain ||
@@ -5711,14 +5726,7 @@ function Composer({
                 }
                 // Choosing this conversation's tab resumes typing here.
                 data-tab-focus=""
-                maxLength={Math.max(
-                  0,
-                  (submission?.maxLength ?? 16000) -
-                    [...(chatCards ?? []), ...(gifs ?? [])].reduce(
-                      (size, card) => size + card.length + 2,
-                      0,
-                    ),
-                )}
+                maxLength={inputMaxLength}
                 aria-label={label}
                 placeholder={placeholder ?? label}
                 onFocus={() => {

@@ -5,7 +5,7 @@ import {
 import type { AgentLibrary } from "../agents/library";
 import type { ChannelMessage, Profile } from "../relay/contracts";
 import { npubEncode } from "nostr-tools/nip19";
-import { literalRanges } from "./markdown-preparation";
+import { literalRanges, prepareMarkdown } from "./markdown-preparation";
 import type { MentionRecipient } from "./mention-draft";
 import { bindsProfileMentions, profileMentionParts } from "./profile-mentions";
 import { rendersAsText } from "./MessageMarkdown";
@@ -96,13 +96,32 @@ export function validateMessageEdit(
 
 /** The message as the composer would hold it had the user typed it: formatted
  * where that sends Markdown the timeline renders the same, and otherwise as
- * its source text, which always sends unchanged. */
-export function messageEditDraft(content: string): MentionDraft {
+ * its source text, which always sends unchanged. A formatted draft must also
+ * keep some text, so saving it never asks to delete the message, and fit in
+ * `maxLength`, so the editor accepts changes to it. */
+export function messageEditDraft(
+  content: string,
+  maxLength: number,
+): MentionDraft {
+  // The timeline pairs only the spoiler delimiters the author wrote, never
+  // escaped pipes, so those are marked before the parse.
+  const timelineShape = (markdown: string) => {
+    const prepared = prepareMarkdown(markdown);
+    if (prepared.kind === "plain") return;
+    const { content: source, spoilerDelimiters: delimiters } = prepared;
+    // The text around each delimiter, from the start to the end.
+    const parts = [-2, ...delimiters].map((offset, index) =>
+      source.slice(offset + 2, delimiters[index]),
+    );
+    return renderedShape(parseGfm(parts.join("<\uE000>")));
+  };
+  const shape = timelineShape(content);
+  if (shape === undefined) return mentionDraft(content);
   const draft = documentEditorDraft(content, false, "chat");
-  const shape = renderedShape(parseGfm(content));
-  return draft.document &&
-    shape !== undefined &&
-    renderedShape(parseGfm(composerMarkdown(draft))) === shape
+  const sent = composerMarkdown(draft);
+  return draft.text.trim() &&
+    sent.length <= maxLength &&
+    timelineShape(sent) === shape
     ? draft
     : mentionDraft(content);
 }

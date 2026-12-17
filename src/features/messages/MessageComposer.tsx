@@ -1598,7 +1598,9 @@ function Composer({
   // Editing reopens a message as typed: formatted, unless typed Markdown stays
   // source text on this device.
   const editDraft = (body: string) =>
-    markdownAsTyped ? mentionDraft(body) : messageEditDraft(body);
+    markdownAsTyped
+      ? mentionDraft(body)
+      : messageEditDraft(body, submission?.maxLength ?? 16000);
   const [activeFormats, setActiveFormats] = useState<readonly ComposerFormat[]>(
     [],
   );

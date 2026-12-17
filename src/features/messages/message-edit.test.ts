@@ -189,9 +189,11 @@ it("row sharing retains latest editable source even when attachment rendering is
 });
 
 /** The top-level blocks the composer opens for a message, each with its text. */
+const LIMIT = 16_000;
+
 const editorBlocks = (content: string) =>
   readComposerDocument(
-    messageEditDraft(content),
+    messageEditDraft(content, LIMIT),
     [],
     "chat",
   ).content.content.map((block) => `${block.type.name}: ${block.textContent}`);
@@ -234,7 +236,7 @@ describe("messageEditDraft", () => {
     "opens %j formatted as typed, and saving it unchanged sends it as it was",
     (content, blocks) => {
       expect(editorBlocks(content)).toEqual(blocks);
-      expect(composerMarkdown(messageEditDraft(content))).toBe(content);
+      expect(composerMarkdown(messageEditDraft(content, LIMIT))).toBe(content);
     },
   );
 
@@ -248,20 +250,28 @@ describe("messageEditDraft", () => {
   ])(
     "opens %j formatted and saves it in the form the composer sends",
     (content, sent) => {
-      expect(messageEditDraft(content).document).toBeDefined();
-      expect(composerMarkdown(messageEditDraft(content))).toBe(sent);
+      expect(messageEditDraft(content, LIMIT).document).toBeDefined();
+      expect(composerMarkdown(messageEditDraft(content, LIMIT))).toBe(sent);
     },
   );
 
-  // The chat composer has no heading, table or task item, so these show and
-  // send exactly as typed.
+  // The chat composer has no heading, table or task item, and these would
+  // change what the timeline shows, so they show and send exactly as typed.
   it.each([
     "# Heading\ntext",
     "| a | b |\n| --- | --- |\n| 1 | 2 |",
     "- [ ] task\n- [x] done",
+    // Saving would hide " before " and show "secret".
+    "Use \\|\\| before ||secret||",
+    // Formatted, it holds no text, so saving would ask to delete it.
+    ">",
   ])("opens %j as its typed source", (content) => {
-    const draft = messageEditDraft(content);
+    const draft = messageEditDraft(content, LIMIT);
     expect(draft.text).toBe(content);
     expect(composerMarkdown(draft)).toBe(content);
+  });
+
+  it("opens as typed source when the composer's form would not fit", () => {
+    expect(messageEditDraft("intro\n- one", 11).document).toBeUndefined();
   });
 });

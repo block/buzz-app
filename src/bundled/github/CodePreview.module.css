@@ -160,6 +160,10 @@
   --diffs-gap-block: 0px;
   line-height: var(--small-line);
 }
+.railCard[data-size="small"] .railCode pre,
+.railCard[data-size="small"] .notice {
+  padding-inline: var(--space-5);
+}
 .railCard[data-size="small"] .railCode pre {
   font-size: var(--text-caption);
   line-height: var(--small-line);

@@ -22,7 +22,10 @@ export function useMentionArchives(
 /** The archived keys alone, for a surface that renders nothing else from the
  * snapshot: reads come and go without a render. With `demand`, a background
  * read starts whenever none has settled. */
-export function useArchivedKeys(session: ComposerSession, demand: boolean) {
+export function useArchivedKeys(
+  session: Pick<ComposerSession, "archives">,
+  demand: boolean,
+) {
   const archives = session.archives;
   const subscribe = archives?.subscribe ?? noop;
   const archived = useSyncExternalStore(

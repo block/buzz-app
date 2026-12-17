@@ -790,7 +790,7 @@ function ObjectPanel({
       {reference.kind !== "pull" && (
         <a
           className={styles.external}
-          href={reference.url}
+          href={filesUrl ?? reference.url}
           target="_blank"
           rel="noreferrer"
         >

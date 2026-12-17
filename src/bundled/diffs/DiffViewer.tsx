@@ -293,15 +293,18 @@ function PierreFile({
   // transient 0-px collapse between placeholder unmount and hydration.
   const section = useRef<HTMLElement>(null);
   const near =
-    useNearView(section, visible) || (scrollToSelected && !!selectedLines);
+    useNearView(section, visible) ||
+    (visible && scrollToSelected && !!selectedLines);
   const rendered = useRef(false);
   const scrolledSelection = useRef<SelectedLineRange | undefined>(undefined);
   const selectionRef = useRef({
+    visible,
     selectedLines,
     scrollToSelected,
     onSelectedScrolled,
   });
   selectionRef.current = {
+    visible,
     selectedLines,
     scrollToSelected,
     onSelectedScrolled,
@@ -310,11 +313,17 @@ function PierreFile({
   onFailureRef.current = onFailure;
   const scrollSelected = useCallback((root: ShadowRoot | null | undefined) => {
     const {
+      visible: isVisible,
       selectedLines: active,
       scrollToSelected: shouldScroll,
       onSelectedScrolled: notifyScrolled,
     } = selectionRef.current;
-    if (!shouldScroll || !active || scrolledSelection.current === active)
+    if (
+      !isVisible ||
+      !shouldScroll ||
+      !active ||
+      scrolledSelection.current === active
+    )
       return;
     const line = root?.querySelector(
       "[data-column-number][data-selected-line], [data-selected-line]",
@@ -326,11 +335,11 @@ function PierreFile({
     }
   }, []);
   useEffect(() => {
-    if (!near || !scrollToSelected || !selectedLines) return;
+    if (!near || !visible || !scrollToSelected || !selectedLines) return;
     scrollSelected(
       section.current?.querySelector("diffs-container")?.shadowRoot,
     );
-  }, [near, scrollToSelected, selectedLines, scrollSelected]);
+  }, [near, visible, scrollToSelected, selectedLines, scrollSelected]);
   // Keep onPostRender referentially stable: @pierre/diffs compares options
   // shallowly and force-rerenders the shadow DOM if callbacks change.
   const onPostRender = useCallback(

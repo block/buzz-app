@@ -1335,7 +1335,19 @@ mod tests {
         assert!(load().is_empty());
         writer.set(&key, Some("fire")).unwrap();
         let expected = HashMap::from([(key.clone(), "fire".to_owned())]);
-        assert_eq!(load(), expected);
+        // An unsettled stamp must not seed a cache even if it matches twice.
+        directory
+            .set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        let mut scans = 0;
+        for _ in 0..2 {
+            let values = reader.load_cached_prefix(prefix, || {
+                scans += 1;
+                scan()
+            });
+            assert_eq!(values.unwrap(), expected);
+        }
+        assert_eq!(scans, 2);
         settle();
         assert_eq!(load(), expected);
         assert_eq!(

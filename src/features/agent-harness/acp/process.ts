@@ -743,8 +743,11 @@ export class AcpProcess {
       const newline = data.indexOf("\n", start);
       if (newline < 0) {
         const tail = data.slice(start);
-        // A short slice can otherwise keep a whole export alive.
-        this.parts.push(start > tail.length ? structuredClone(tail) : tail);
+        // A slice can keep a whole export alive. JSON copies just the tail
+        // and preserves a surrogate pair split across chunks.
+        this.parts.push(
+          start > tail.length ? JSON.parse(JSON.stringify(tail)) : tail,
+        );
         return;
       }
       let line = data.slice(start, newline);

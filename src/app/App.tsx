@@ -70,6 +70,7 @@ import {
 } from "./navigation";
 import { registerNavigationShortcuts } from "./shortcuts";
 import { AppShell } from "./shell/AppShell";
+import { markNewToBuzz } from "./shell/welcome-tour/welcome-tour";
 import {
   LaunchWindowControls,
   LoadingWindowHeader,
@@ -607,6 +608,21 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     };
     window.addEventListener("buzz:check-for-updates", check);
     return () => window.removeEventListener("buzz:check-for-updates", check);
+  }, [services]);
+  // A key first run created here is someone new to Buzz, whether setup joined
+  // a community first or not: the welcome tour is due for them. Seen learns
+  // the key a moment later, so either one changing tries again.
+  useEffect(() => {
+    const { identity, seen } = services;
+    if (!identity) return;
+    const mark = () => {
+      if (identity.created()) markNewToBuzz(seen);
+    };
+    mark();
+    const stops = [identity.subscribe(mark), seen.subscribe(mark)];
+    return () => {
+      for (const stop of stops) stop();
+    };
   }, [services]);
   useEffect(
     () => registerNavigationShortcuts(services.shortcuts, services.navigation),
@@ -1151,6 +1167,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
       )}
       <ChannelNavigationProvider relay={services.relay}>
         <AppShell
+          seen={services.seen}
           sidebarAvailable={sidebarAvailable}
           creationInSidebar={!workspace.page?.sidebar}
           creationAction={(open, onOpenChange, triggerContainer) => (

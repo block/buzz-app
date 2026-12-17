@@ -14,6 +14,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ComponentProps,
   type ReactNode,
   type Ref,
@@ -56,6 +57,18 @@ import { PanelFrame } from "../../features/panels/PanelFrame";
 import { useRelayConnection } from "../../features/relay/react";
 import { macTitleBarDragHandlers } from "./title-bar";
 import { hasIntegratedWindowControls, WindowControls } from "./WindowControls";
+import type { Seen } from "../../features/seen/service";
+import { WelcomeTour } from "./welcome-tour/WelcomeTour";
+import {
+  newToBuzzKey,
+  useModalOpen,
+  welcomeTour,
+  welcomeTourKey,
+} from "./welcome-tour/welcome-tour";
+
+const MESSAGES = "buzz.channels/channels";
+const BESTIE = "buzz.bestie/bestie";
+const noSeen = () => () => {};
 
 const macDesktop = isTauri() && /Mac/i.test(navigator.platform);
 const titleBarDragProps = macDesktop ? macTitleBarDragHandlers : {};
@@ -111,6 +124,7 @@ function AppShellContent({
   creationInSidebar = true,
   pluginPins,
   allPlugins,
+  seen,
   children,
 }: {
   pages: readonly RegisteredPage[];
@@ -163,6 +177,8 @@ function AppShellContent({
     triggerContainer: HTMLElement | null,
   ) => ReactNode;
   creationInSidebar?: boolean;
+  /** Remembers the welcome tour per person; without it the tour never opens. */
+  seen?: Seen | undefined;
   children: ReactNode;
 }) {
   const header = useRef<HTMLElement>(null);
@@ -264,6 +280,44 @@ function AppShellContent({
   const visibleSidebar =
     hasNavigation && (narrow ? navigationOpen : sidebarOpen);
   const creationInNavigation = !!creationAction && creationInSidebar;
+  // The welcome tour opens once for someone new to Buzz, the first time they
+  // land in Messages with the sidebar showing. Search can start it again.
+  const tourDue = useSyncExternalStore(
+    seen?.subscribe ?? noSeen,
+    () =>
+      seen?.has(newToBuzzKey) === true && seen.has(welcomeTourKey) === false,
+  );
+  // The open tour, and whether it still owes keyboard focus: one asked for
+  // from search takes it once as it shows; a first run never takes focus from
+  // what someone is doing.
+  const [tour, setTour] = useState<{ focus: boolean }>();
+  // Each start from search is a fresh run from Welcome, even while a run is
+  // open behind Search; closing Search without choosing it resumes that run.
+  const [tourRun, setTourRun] = useState(0);
+  const modalOpen = useModalOpen();
+  const inMessages = owner === MESSAGES && visibleSidebar && !narrow;
+  // The cards point at the sidebar, so the tour waits while it's hidden, in
+  // another app or behind a modal, and picks up where it was.
+  const tourShown = inMessages && !modalOpen;
+  useEffect(() => {
+    if (!tourDue || !tourShown || tour) return;
+    // Lets the sidebar fill in before the cards point at it.
+    const timer = window.setTimeout(() => setTour({ focus: false }), 1200);
+    return () => window.clearTimeout(timer);
+  }, [tourDue, tourShown, tour]);
+  useEffect(
+    () =>
+      welcomeTour.subscribe(() => {
+        // Search offers it only where it fits; one that can't show now never
+        // turns up later.
+        if (narrow) return;
+        setSidebarOpen(true);
+        if (owner !== MESSAGES) onSelect(MESSAGES);
+        setTour({ focus: true });
+        setTourRun((run) => run + 1);
+      }),
+    [narrow, owner, onSelect],
+  );
   useEffect(
     () =>
       searchServices?.shortcuts.registerHost({
@@ -524,6 +578,22 @@ function AppShellContent({
         </div>
       </div>
       {creationAction?.(creationOpen, setCreationOpen, creationContainer)}
+      <WelcomeTour
+        key={tourRun}
+        open={!!tour}
+        shown={tourShown}
+        takeFocus={tour?.focus === true}
+        onFocusTaken={() => setTour({ focus: false })}
+        onDone={() => {
+          setTour(undefined);
+          seen?.mark(welcomeTourKey);
+        }}
+        onSetUpAgent={
+          pages.some((page) => page.key === BESTIE)
+            ? () => onSelect(BESTIE)
+            : undefined
+        }
+      />
       {searchServices && (
         <>
           <MarkAllReadShortcut

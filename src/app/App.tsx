@@ -439,22 +439,20 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   // Join a community from the picker: a visit with no address chosen yet.
   const addresslessJoin =
     joinShown && !joinForm ? route.state.entry.id : undefined;
-  // The shell's join callbacks stay stable across visits; the dialog acts on
-  // the visit last presented.
-  const presentedJoinVisit = useRef(joinVisit);
-  useLayoutEffect(() => {
-    presentedJoinVisit.current = joinVisit;
-  }, [joinVisit]);
+  // Capture the join target only while a join dialog is open: ordinary visits
+  // share stable callbacks, and a delayed callback stays tied to its dialog.
+  const activeJoinVisit = joinShown ? joinVisit : undefined;
   const joinReports = useMemo(
     () => ({
       onWritingChange: (writing: boolean) => {
         joinWrites.current = writing;
         setJoinWriting(writing);
       },
-      onFormChange: (form: JoinForm) =>
-        services.invites.edit(presentedJoinVisit.current, form),
+      onFormChange: (form: JoinForm) => {
+        if (activeJoinVisit) services.invites.edit(activeJoinVisit, form);
+      },
     }),
-    [services],
+    [services, activeJoinVisit],
   );
   // A failed link waiting for Retry has no visit of its own: a join visit
   // would replace it, so Join a community opens in place there.
@@ -472,10 +470,9 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   useEffect(() => {
     if (invite?.submitted) services.invites.consume(joinVisit);
   }, [invite?.submitted, joinVisit, services.invites]);
-  const closeJoin = useCallback(
-    () => services.invites.close(presentedJoinVisit.current),
-    [services],
-  );
+  const closeJoin = useCallback(() => {
+    if (activeJoinVisit) services.invites.close(activeJoinVisit);
+  }, [services, activeJoinVisit]);
   const connection = useSyncExternalStore(
     services.relay.subscribe,
     services.relay.snapshot,

@@ -20647,6 +20647,42 @@ it("settles a hosted agent's queued message as unknown when its provider never p
   expect(publish).toHaveBeenCalledTimes(2);
 });
 
+it("does not post a hosted agent's queued message when access ends before its provider signs", async () => {
+  const rows = hostedJournal();
+  const { plugin, service, call, publish, request } = await toolCaller({
+    extend: ({ native, session }) => {
+      Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
+      // Access ends while the journal records the attempt.
+      Object.assign(session, {
+        agentMessageAccess: () =>
+          [...rows.values()].some(({ attempted }) => attempted)
+            ? "denied"
+            : "allowed",
+      });
+    },
+  });
+  call.mockImplementationOnce(async (client) => {
+    await client.queueMessage?.({
+      operationId: "report-4",
+      channel: hostedChannel,
+      text: "Review done",
+    });
+    return "queued";
+  });
+  await plugin.agents.callHostedTool(request);
+  const agent = service
+    .snapshot()
+    .agents.find(({ pubkey }) => pubkey === hostedKey);
+  assert.exists(agent);
+  drain(service);
+  await vi.waitFor(async () =>
+    expect(
+      await plugin.agents.messageDelivery?.status(agent.key, "report-4"),
+    ).toEqual({ operationId: "report-4", status: "refused" }),
+  );
+  expect(publish).not.toHaveBeenCalled();
+});
+
 it("queues a hosted agent's message from a tool of another plugin than its provider", async () => {
   hostedJournal();
   const { ctx, plugin, service, publish, request } = await toolCaller(

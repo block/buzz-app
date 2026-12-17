@@ -1020,7 +1020,7 @@ it("keeps a link read while a code-less link switches communities", async () => 
   );
 });
 
-it("lists active primary pages in the app dock", async () => {
+it("lists active primary pages without the retired Bestie shortcut", async () => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1067,8 +1067,8 @@ it("lists active primary pages in the app dock", async () => {
   ).findByRole("button", { name: "Activity" });
   expect(screen.queryByRole("tab")).toBeNull();
   expect(
-    within(pagesNav()).getByRole("button", { name: "Bestie" }),
-  ).toBeInTheDocument();
+    within(pagesNav()).queryByRole("button", { name: "Bestie" }),
+  ).not.toBeInTheDocument();
 
   expect(
     within(pagesNav()).queryByRole("button", { name: "Repository" }),
@@ -1120,8 +1120,8 @@ it("lists active primary pages in the app dock", async () => {
     ),
   ).toBeInTheDocument();
   expect(
-    within(pagesNav()).getByRole("button", { name: "Bestie" }),
-  ).toBeInTheDocument();
+    within(pagesNav()).queryByRole("button", { name: "Bestie" }),
+  ).not.toBeInTheDocument();
 
   expect(
     within(pagesNav()).queryByRole("button", { name: "Agents" }),

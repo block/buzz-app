@@ -33,6 +33,7 @@ export function policyRelay({
   discovery,
   acceptPublication,
   newChatCreation = false,
+  dmIds = [],
   latencyMs = 0,
   holdOlder = true,
   holdThreadPages = false,
@@ -289,8 +290,12 @@ export function policyRelay({
         if (new URL(url).pathname === "/profiles/search")
           return Response.json(searchProfiles(communityOf(url), filters));
         if (new URL(url).pathname === "/events") {
-          acceptPublication(communityOf(url), filters);
-          return Response.json({ accepted: true, event_id: filters.id });
+          const message = await acceptPublication(communityOf(url), filters);
+          return Response.json({
+            accepted: true,
+            event_id: filters.id,
+            ...(typeof message === "string" ? { message } : {}),
+          });
         }
         // A channel head read carries the channel's newest membership notices
         // second, and a thread's catch-up read its replies and their overlays
@@ -364,7 +369,9 @@ export function policyRelay({
             );
           else {
             const consistency =
-              newChatCreation && filters[0].consistency === "strong"
+              (newChatCreation ||
+                (ids.length === 1 && dmIds.includes(ids[0]))) &&
+              filters[0].consistency === "strong"
                 ? { consistency: "strong" }
                 : {};
             expect(filters).toEqual([
@@ -749,13 +756,17 @@ export function policyRelay({
                   closedAcceptance = this.community;
                 try {
                   const accepted = acceptPublication(this.community, id);
+                  const acknowledge = (message) =>
+                    emit(this, [
+                      "OK",
+                      id.id,
+                      true,
+                      typeof message === "string" ? message : "",
+                    ]);
                   // A fixture may hold the OK while relay side effects proceed.
                   if (typeof accepted?.then === "function")
-                    accepted.then(
-                      () => emit(this, ["OK", id.id, true, ""]),
-                      fault,
-                    );
-                  else emit(this, ["OK", id.id, true, ""]);
+                    accepted.then(acknowledge, fault);
+                  else acknowledge(accepted);
                 } catch (error) {
                   fault(error);
                 } finally {

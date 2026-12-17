@@ -1,3 +1,4 @@
+import { useFirstAgentIntroduction } from "../../features/agents/FirstAgentWelcome";
 import {
   memo,
   type ReactNode,
@@ -71,9 +72,16 @@ export const ChannelBody = memo(function ChannelBody({
   // The owner's Solo chat is a chat-style timeline that loads history on scroll.
   const {
     session: queries,
+    scope,
     channelId,
+    conversationKind,
     ownSoloConversation: solo,
   } = useConversation();
+  const welcome = useFirstAgentIntroduction(
+    queries,
+    scope,
+    conversationKind === "dm" && intro == null ? channelId : undefined,
+  );
   // ChannelWorkspace already keys this lifetime by viewer/scope/generation.
   const continuityKey = useId();
   const window = useChannelWindow(queries.channels, channelId);
@@ -158,7 +166,7 @@ export const ChannelBody = memo(function ChannelBody({
   return (
     <ConversationTimeline
       continuityKey={continuityKey}
-      intro={intro}
+      intro={intro ?? welcome}
       trailing={trailing}
       latestRequest={latestRequest}
       viewer={viewer}

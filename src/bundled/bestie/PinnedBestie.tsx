@@ -1,11 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AgentPortrait } from "../agents/AgentCard";
-import type { ConversationExtensions } from "../../features/conversation/contracts";
-import type { ConversationHostServices } from "../../features/conversation/ConversationHost";
+import { useSavedHiddenDmIds } from "../channels/useHiddenDms";
 import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { Agents } from "../../features/agents/service";
-import { messageViewKey } from "../../features/messages/view-key";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import {
   useChannelRoster,
@@ -26,21 +24,33 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { bestieChat } from "./chat";
 import { BestieChooser } from "./BestieChooser";
-import { BestieConversation } from "./BestieConversation";
+import { bestieDirectMessageTarget, resolveBestieNavigation } from "./routes";
 
-/** Account-saved Besties use their canonical verified DM. When no choice is
+export type BestieVisitState = "pending" | "opened" | "invalid";
+
+/** Own the Bestie visit lifecycle: transient redirect hops pass through Back
+ * history while pending; settled interactive states complete and stay in Back. */
+export function useBestieVisitState(
+  navigation: PageNavigation | undefined,
+  state: BestieVisitState | undefined,
+) {
+  useEffect(() => {
+    if (!navigation || !state || navigation.signal.aborted) return;
+    if (state === "pending") return navigation.passThrough(() => true);
+    if (state === "opened") navigation.complete({ status: "opened" });
+    else navigation.complete({ status: "failed", reason: "invalid-target" });
+  }, [navigation, state]);
+}
+
+/** Compatibility entry: account-saved Besties open their ordinary verified DM. When no choice is
  * saved, the caller renders the Bestie chooser instead. */
 export function PinnedBestie({
   relay,
-  host,
-  extensions,
   navigator,
   agents,
   navigation,
 }: {
   relay: RelayData;
-  host: ConversationHostServices;
-  extensions: ConversationExtensions;
   navigator: Navigation;
   agents: Agents;
   navigation?: PageNavigation | undefined;
@@ -55,15 +65,32 @@ export function PinnedBestie({
     scope.endsWith(`:${viewer}`);
   const choices = useAgentChoices(session, active, active);
   const known = choices.identities.find((choice) => choice.pubkey === saved);
-  const agent = active
-    ? choices.selectable.find((choice) => choice.pubkey === saved)
-    : undefined;
+  const archivesPending =
+    choices.archives.status === "idle" || choices.archives.status === "loading";
+  const archivesSettled =
+    choices.archives.status === "ready" ||
+    choices.archives.status === "unavailable";
+  const archived = !!saved && choices.archives.archived.includes(saved);
+  const discoveryPending =
+    archivesPending ||
+    (!choices.error &&
+      (choices.pending ||
+        (choices.status !== "error" &&
+          (choices.status !== "ready" || !choices.complete))));
+  const agent =
+    active && !discoveryPending && archivesSettled && !archived
+      ? choices.selectable.find((choice) => choice.pubkey === saved)
+      : undefined;
   const channels = useChannelRoster(session.channels);
-  // Match promotion: incomplete discovery cannot strand a verified existing DM.
-  // Only a selectable agent below may open a conversation that is missing.
+  // Match promotion: incomplete discovery cannot strand a verified existing DM
+  // once archive evidence has settled without archiving this Bestie. Only a
+  // selectable agent below may open a conversation that is missing.
   const channel =
+    active &&
     saved &&
-    !choices.archives.archived.includes(saved) &&
+    !discoveryPending &&
+    archivesSettled &&
+    !archived &&
     (agent || choices.status !== "ready" || !choices.complete)
       ? bestieChat(channels.channels, viewer, saved)
       : undefined;
@@ -81,7 +108,9 @@ export function PinnedBestie({
     <PanelHeader title={<PanelHeaderLabel title={name} icon={icon} />} />
   );
   let content: React.ReactNode;
+  let visitState: BestieVisitState | undefined;
   if (!active || !scope) {
+    visitState = connection.status === "connecting" ? "pending" : "opened";
     content = (
       <Notice
         title={
@@ -110,34 +139,37 @@ export function PinnedBestie({
         key={saved}
         session={session}
         scope={scope}
-        host={host}
-        extensions={extensions}
         navigator={navigator}
         navigation={navigation}
-        icon={icon}
-        agent={{ pubkey: saved, name, picture: identity?.avatar }}
-        community={connection.origin}
+        agent={{ pubkey: saved, name }}
         channel={channel}
       />
     );
   } else if (!agent) {
-    const pending =
-      choices.pending ||
-      choices.archives.status === "idle" ||
-      choices.archives.status === "loading";
-    content =
-      pending && !choices.error ? (
+    if (discoveryPending) {
+      visitState = "pending";
+      content = (
         <LoadingRegion pending label="Loading your Bestie…">
           <Notice
             title="Loading your Bestie…"
             description="Reading the agents available in this community."
           />
         </LoadingRegion>
-      ) : choices.error || !choices.complete ? (
+      );
+    } else if (
+      choices.error ||
+      choices.archives.error ||
+      !choices.complete ||
+      !archivesSettled
+    ) {
+      visitState = "opened";
+      content = (
         <Notice
           title="Your agents are unavailable"
           description={
-            choices.error ?? "Buzz couldn’t finish reading your agents."
+            choices.error ??
+            choices.archives.error ??
+            "Buzz couldn’t finish reading your agents."
           }
           action={
             <Button
@@ -149,7 +181,10 @@ export function PinnedBestie({
             </Button>
           }
         />
-      ) : (
+      );
+    } else {
+      visitState = "opened";
+      content = (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
           <div className="w-full max-w-md">
             <BestieChooser
@@ -164,51 +199,53 @@ export function PinnedBestie({
           </div>
         </div>
       );
-  } else {
-    content =
-      channels.status === "error" || channels.status === "unavailable" ? (
+    }
+  } else if (channels.status === "error" || channels.status === "unavailable") {
+    visitState = "opened";
+    content = (
+      <Notice
+        title="Your chats are unavailable"
+        description={
+          channels.error ??
+          "Buzz couldn’t read your chats, so this one can’t be opened."
+        }
+        action={
+          <Button
+            onClick={() =>
+              session.channels.refreshList
+                ? session.channels.refreshList()
+                : session.channels.ensureList()
+            }
+          >
+            Try again
+          </Button>
+        }
+      />
+    );
+  } else if (channels.status !== "ready") {
+    visitState = "pending";
+    content = (
+      <LoadingRegion pending label="Loading your chats…">
         <Notice
-          title="Your chats are unavailable"
-          description={
-            channels.error ??
-            "Buzz couldn’t read your chats, so this one can’t be opened."
-          }
-          action={
-            <Button
-              onClick={() =>
-                session.channels.refreshList
-                  ? session.channels.refreshList()
-                  : session.channels.ensureList()
-              }
-            >
-              Try again
-            </Button>
-          }
+          title="Loading your conversation…"
+          description={`Looking for your DM with ${name}.`}
         />
-      ) : channels.status !== "ready" ? (
-        <LoadingRegion pending label="Loading your chats…">
-          <Notice
-            title="Loading your conversation…"
-            description={`Looking for your DM with ${name}.`}
-          />
-        </LoadingRegion>
-      ) : (
-        <DirectMessage
-          key={agent.pubkey}
-          session={session}
-          scope={scope}
-          host={host}
-          extensions={extensions}
-          navigator={navigator}
-          navigation={navigation}
-          icon={icon}
-          agent={{ pubkey: agent.pubkey, name, picture: agent.avatar }}
-          community={connection.origin}
-          channel={undefined}
-        />
-      );
+      </LoadingRegion>
+    );
+  } else {
+    content = (
+      <DirectMessage
+        key={agent.pubkey}
+        session={session}
+        scope={scope}
+        navigator={navigator}
+        navigation={navigation}
+        agent={{ pubkey: agent.pubkey, name }}
+        channel={undefined}
+      />
+    );
   }
-  if (active && scope && channel && saved) return content;
+  useBestieVisitState(navigation, visitState);
   return (
     <div className="h-full min-h-0">
       <FullPageSurface aria-label="Bestie">
@@ -224,44 +261,67 @@ export function PinnedBestie({
 function DirectMessage({
   session,
   scope,
-  host,
-  extensions,
   navigator,
   navigation,
   agent,
-  community,
-  icon,
   channel,
 }: {
   session: RelaySession;
   scope: string;
-  host: ConversationHostServices;
-  extensions: ConversationExtensions;
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
-  agent: { pubkey: string; name: string; picture?: string | undefined };
-  community?: string | undefined;
-  icon: React.ReactNode;
+  agent: { pubkey: string; name: string };
   channel: ChannelSummary | undefined;
 }) {
   const [attempt, retry] = useState(0);
   const [error, setError] = useState<string>();
+  const hiddenIds = useSavedHiddenDmIds(scope);
+  const dmVisibility = useSyncExternalStore(
+    session.channelLifecycle.subscribe,
+    session.channelLifecycle.snapshot,
+    session.channelLifecycle.snapshot,
+  );
+  const hidden =
+    !!channel &&
+    (hiddenIds.has(channel.id) || dmVisibility.hidden.includes(channel.id));
+  useBestieVisitState(navigation, error ? "opened" : "pending");
+  const openingId = navigation?.openingId;
+  const navigationSignal = navigation?.signal;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Retry deliberately starts a fresh open attempt.
   useEffect(() => {
-    if (channel) return;
+    if (channel || !openingId || !navigationSignal || navigationSignal.aborted)
+      return;
     const controller = new AbortController();
     setError(undefined);
     void (async () => {
       try {
+        const latest = session.agentChoices.snapshot();
+        const latestArchivesSettled =
+          latest.archives.status === "ready" ||
+          latest.archives.status === "unavailable";
         if (
-          !session.agentChoices
-            .snapshot()
-            .selectable.some((choice) => choice.pubkey === agent.pubkey)
+          latest.pending ||
+          !latest.complete ||
+          latest.status !== "ready" ||
+          !latestArchivesSettled ||
+          latest.archives.archived.includes(agent.pubkey) ||
+          !latest.selectable.some((choice) => choice.pubkey === agent.pubkey)
         )
           throw new Error(
             "This agent is no longer available in this community.",
           );
         await session.directMessages.open([agent.pubkey], controller.signal);
+        if (
+          !controller.signal.aborted &&
+          !bestieChat(
+            session.channels.list().channels,
+            session.viewer,
+            agent.pubkey,
+          )
+        )
+          throw new Error(
+            "Buzz couldn’t verify your direct message with this agent.",
+          );
       } catch (reason) {
         if (!controller.signal.aborted)
           setError(
@@ -272,23 +332,32 @@ function DirectMessage({
       }
     })();
     return () => controller.abort();
-  }, [session, agent.pubkey, channel, attempt]);
-  if (channel)
-    return (
-      <BestieConversation
-        key={messageViewKey(session, scope, channel.id)}
-        session={session}
-        scope={scope}
-        host={host}
-        extensions={extensions}
-        navigator={navigator}
-        navigation={navigation}
-        channel={channel}
-        agent={agent}
-        community={community}
-        icon={icon}
-      />
-    );
+  }, [session, agent.pubkey, channel, attempt, openingId, navigationSignal]);
+  useEffect(() => {
+    if (!channel || !session.viewer || !navigation || navigation.signal.aborted)
+      return;
+    const target = bestieDirectMessageTarget(channel.id, {
+      viewer: session.viewer,
+      communityOrigin: scope.slice(0, -(session.viewer.length + 1)),
+    });
+    if (!target) {
+      navigation.complete({ status: "failed", reason: "invalid-target" });
+      return;
+    }
+    if (!hidden || !session.directMessages.available) {
+      resolveBestieNavigation(navigation, navigator, target);
+      return;
+    }
+    const controller = new AbortController();
+    void session.directMessages
+      .open([agent.pubkey], controller.signal)
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted)
+          resolveBestieNavigation(navigation, navigator, target);
+      });
+    return () => controller.abort();
+  }, [session, scope, channel, hidden, agent.pubkey, navigation, navigator]);
   if (error || attempt > 0)
     return (
       <Notice

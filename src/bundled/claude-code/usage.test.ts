@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import type { SessionUsage } from "../../features/agents/service";
+import { withRevision } from "../../features/agents/session-usage";
 import { manifestProcesses } from "./claude-testing";
 import { readUsage, sessionUsage } from "./usage";
 
@@ -498,7 +499,7 @@ it("reads again only the files changed since the last read", async () => {
     `\n${reply(2000, "m3", usage(7, 8))}`,
   );
   const [one] = await read();
-  expect(reads).toEqual(["one.jsonl"]);
+  expect(new Set(reads)).toEqual(new Set(["one.jsonl"]));
   expect(one?.observations.map((entry) => entry.tokens.input)).toEqual([
     1, 7, 3,
   ]);
@@ -526,6 +527,87 @@ it("reads again only the files changed since the last read", async () => {
     1, 7, 3,
   ]);
   expect(reads).toEqual([]);
+});
+
+it("reads a growing transcript on from where it stopped, and whole again once rewritten", async () => {
+  home = mkdtempSync(join(tmpdir(), "claude-usage-"));
+  const project = join(home, ".claude/projects/-Users-me--buzz");
+  mkdirSync(project, { recursive: true });
+  const path = join(project, "one.jsonl");
+  let written = Date.now() - HOUR;
+  // Each write moves the file's time, as the listing sees a change by it.
+  const write = (change: (path: string) => void) => {
+    change(path);
+    written += 1000;
+    utimesSync(path, new Date(written), new Date(written));
+  };
+  const host = desktop(home);
+  // Longer than the start a read keeps to check, so only what it keeps from
+  // where it stopped tells a rewrite.
+  const opening = `${threadPrompt()}\n${JSON.stringify({
+    type: "user",
+    timestamp: at(500),
+    message: { role: "user", content: "x".repeat(8000) },
+  })}`;
+  const read = async () => {
+    const [session] = await readUsage(
+      host,
+      "~/.buzz",
+      agent,
+      [],
+      0,
+      new AbortController().signal,
+    );
+    const whole = sessionUsage(
+      "one",
+      readFileSync(path, "utf8"),
+      new Map(),
+      agent,
+      false,
+    );
+    // The same as a read of the whole file, revision included.
+    expect(session).toEqual(whole && (await withRevision(whole)));
+    return session;
+  };
+  const second = reply(2000, "m2", usage(3, 4));
+  write((path) =>
+    writeFileSync(
+      path,
+      `${opening}\n${reply(1000, "m1", usage(1, 2))}\n${second.slice(0, 40)}`,
+    ),
+  );
+  const first = await read();
+  expect(await read()).toBe(first);
+  // Its partial line finished, a streamed request's usage repeated, a line
+  // that is not JSON, and a partial line again.
+  write((path) =>
+    appendFileSync(
+      path,
+      `${second.slice(40)}\n${reply(3000, "m1", usage(5, 6))}\n{oops\n${reply(4000, "m4", usage(7, 8)).slice(0, 30)}`,
+    ),
+  );
+  const grown = await read();
+  expect(host.native.readFile).toHaveBeenCalledTimes(1);
+  expect(grown?.observations.map((entry) => entry.tokens.input)).toEqual([
+    5, 3,
+  ]);
+  expect(grown?.gaps).toEqual(["1 transcript line unreadable"]);
+  // Rewritten shorter, then rewritten as long with other usage before where
+  // the last read stopped: each is read whole.
+  write((path) =>
+    writeFileSync(path, `${opening}\n${reply(1000, "m1", usage(9, 9))}\n`),
+  );
+  await read();
+  write((path) =>
+    writeFileSync(
+      path,
+      `${opening}\n${reply(1000, "m1", usage(8, 8))}\n${reply(5000, "m5", usage(2, 2))}\n`,
+    ),
+  );
+  expect(
+    (await read())?.observations.map((entry) => entry.tokens.input),
+  ).toEqual([8, 2]);
+  expect(host.native.readFile).toHaveBeenCalledTimes(3);
 });
 
 it("opens after a restart only the files changed since, and skips old ones", async () => {
@@ -896,6 +978,12 @@ it("fails rather than undercount when a search fails partway", async () => {
  * `reads` collects the paths read within the project. */
 function desktop(home: string, reads: string[] = []) {
   const native = manifestProcesses(home);
+  const readPage = native.readPage.getMockImplementation();
+  native.readPage.mockImplementation((path, ...range) => {
+    reads.push(path.replace(/^\.\/[^/]+\//, ""));
+    if (!readPage) throw new Error("no page reads");
+    return readPage(path, ...range);
+  });
   native.readFile.mockImplementation(async (path: string) => {
     reads.push(path.replace(/^~\/\.claude\/projects\/[^/]+\//, ""));
     try {

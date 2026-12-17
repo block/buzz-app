@@ -1,7 +1,9 @@
 // The token use of an agent's Claude Code sessions, read from the transcripts
 // Claude Code keeps on this computer. Claude Code owns the files; nothing here
 // writes them. What each file said is kept, so a later read opens only the
-// files changed since, and files older than the read are not opened.
+// files changed since, and files older than the read are not opened. A
+// changed file is read on from where its last read stopped while it has only
+// grown, as Claude Code appends to it.
 import { promptSections } from "../../features/agents/activity-transcript";
 import type {
   SessionUsage,
@@ -9,11 +11,13 @@ import type {
 } from "../../features/agents/service";
 import {
   limited,
+  revisions,
   type UsageCache,
   withRevision,
 } from "../../features/agents/session-usage";
+import { readGrowing, type Tail } from "../../features/agents/transcript-tail";
 import { READ_LIMIT } from "../../buzz-mcp/app-client";
-import { keep, readProject } from "./history";
+import { keep, type Project, readProject } from "./history";
 import type { ClaudeNative } from "./native";
 import { type SessionsPlace, workspaceProject } from "./transcript";
 
@@ -151,60 +155,83 @@ const spawned = (entries: readonly Json[]) =>
     return /^[\w-]+$/.test(agentId) ? [`agent-${agentId}`] : [];
   });
 
+/** What a digester has taken in so far. */
+type Digesting = {
+  first?: Json | undefined;
+  title?: string | undefined;
+  unreadable: number;
+  times?: { first: number; last: number } | undefined;
+  seen: Map<string, UsageObservation>;
+  unkeyed: Set<string>;
+  names: string[];
+};
+
 /** A file's digest, built from its text in order: whole, or a page of whole
- * lines at a time. */
-function digester() {
-  let first: Json | undefined;
-  let title: string | undefined;
-  let unreadable = 0;
-  let times: { first: number; last: number } | undefined;
-  const seen = new Map<string, UsageObservation>();
-  const unkeyed = new Set<string>();
-  const names: string[] = [];
+ * lines at a time, carrying on from `from` when given. */
+function digester(from?: Readonly<Digesting>) {
+  const state: Digesting = {
+    ...from,
+    unreadable: from?.unreadable ?? 0,
+    times: from?.times && { ...from.times },
+    seen: new Map(from?.seen),
+    unkeyed: new Set(from?.unkeyed),
+    names: [...(from?.names ?? [])],
+  };
   return {
     add(text: string) {
       const read = lines(text);
-      unreadable += read.unreadable;
+      state.unreadable += read.unreadable;
       for (const entry of read.entries) {
         if (entry.type === "user" && !entry.isMeta && !entry.isSidechain)
-          first ??= entry;
+          state.first ??= entry;
         const at = Date.parse(str(entry.timestamp));
         if (at > 0) {
-          times ??= { first: at, last: at };
-          times.first = Math.min(times.first, at);
-          times.last = Math.max(times.last, at);
+          state.times ??= { first: at, last: at };
+          state.times.first = Math.min(state.times.first, at);
+          state.times.last = Math.max(state.times.last, at);
         }
         if (entry.type === "ai-title" && str(entry.aiTitle).trim())
-          title = str(entry.aiTitle).trim();
+          state.title = str(entry.aiTitle).trim();
       }
-      observe(read.entries, seen, unkeyed);
-      names.push(...spawned(read.entries));
+      observe(read.entries, state.seen, state.unkeyed);
+      state.names.push(...spawned(read.entries));
     },
     /** Counts a line left unread. */
     skip() {
-      unreadable += 1;
+      state.unreadable += 1;
     },
+    /** A digester that carries on from here, leaving this one as it is. */
+    fork: () => digester(state),
     digest(): Digest {
+      const { first, title, unreadable, times, seen, unkeyed, names } = state;
       return {
         start: buzzStart(first ? [first] : []),
         ...(title ? { title } : {}),
         unreadable,
-        ...(times && { times }),
+        ...(times && { times: { ...times } }),
         observations: [...seen].map(
           ([key, value]) =>
             [unkeyed.has(key) ? undefined : key, value] as const,
         ),
-        spawned: names,
+        spawned: [...names],
       };
     },
   };
 }
+type Digester = ReturnType<typeof digester>;
 
 function digest(file: string): Digest {
   const digesting = digester();
   digesting.add(file);
   return digesting.digest();
 }
+
+/** `digesting` with `text` read on, leaving `digesting` as it is. */
+const readOn = (digesting: Digester, text: string) => {
+  const next = digesting.fork();
+  next.add(text);
+  return next;
+};
 
 /** The digest of a file in `~/.claude/projects` too large for the app to read
  * whole, read a page at a time. A line larger than the app's read is not
@@ -348,6 +375,43 @@ const gone = (error: unknown) => {
   throw error;
 };
 
+type Stops = Map<string, Tail<Digester>>;
+/** Per project, where the latest read of each transcript stopped. */
+const tails = new WeakMap<Project, Stops>();
+/** Each session as combined from its files' digests, by agent. */
+const combined = revisions<Omit<SessionUsage, "revision"> | undefined>();
+const revised = revisions<SessionUsage>();
+
+/** The digest of the transcript at `path` in `project`: read on from where
+ * its last read stopped, kept in `stops`, when the file only grew since;
+ * otherwise read whole. */
+async function readTranscript(
+  native: ClaudeNative,
+  project: string,
+  path: string,
+  stops: Stops,
+) {
+  try {
+    const read = await readGrowing(stops, path, {
+      readPage: (start, end) =>
+        native.readPage(
+          `./${project}/${path}`,
+          "~/.claude/projects",
+          start,
+          end,
+        ),
+      readWhole: () => native.readFile(`~/.claude/projects/${project}/${path}`),
+      limit: READ_LIMIT,
+      unread: digester(),
+      readOn,
+    });
+    return read.digest();
+  } catch (error) {
+    if (!/larger than 50 MB/.test(message(error))) return gone(error);
+  }
+  return digestPages(native, `./${project}/${path}`).catch(gone);
+}
+
 /** The agent's Buzz sessions in its workspace's Claude Code history, active
  * since `since`. `saved` are the session ids this app saved for it, and
  * `standalone` those it recorded for its one-off turns. */
@@ -377,21 +441,14 @@ export async function readUsage(
     new Set(ids.filter((id) => /^[\w-]+$/.test(id)).map((id) => `${id}.jsonl`));
   const savedNames = names(saved);
   const standaloneNames = names(standalone);
+  const stops: Stops = tails.get(current) ?? new Map();
+  tails.set(current, stops);
+  for (const path of stops.keys())
+    if (!current.files.has(path)) stops.delete(path);
   const read = (path: string) => {
     let pending = current.digests.get(path);
     if (pending) return pending;
-    pending = reader(async () => {
-      try {
-        return digest(
-          new TextDecoder().decode(
-            await native.readFile(`~/.claude/projects/${project}/${path}`),
-          ),
-        );
-      } catch (error) {
-        if (!/larger than 50 MB/.test(message(error))) return gone(error);
-      }
-      return digestPages(native, `./${project}/${path}`).catch(gone);
-    });
+    pending = reader(() => readTranscript(native, project, path, stops));
     current.digests.set(path, pending);
     keep(current, project, path, pending, usage);
     // A failed read is tried again next time.
@@ -429,16 +486,18 @@ export async function readUsage(
           await read(path),
         );
       }
-      const session = combine(
-        id,
+      const saved = savedNames.has(name);
+      const alone = standaloneNames.has(name);
+      // The same digests make the same session: it is not combined or
+      // revised again.
+      const session = await combined(
         main,
-        subagents,
         agent,
-        savedNames.has(name),
-        standaloneNames.has(name),
+        [saved, alone, ...[...subagents].flat()],
+        async () => combine(id, main, subagents, agent, saved, alone),
       );
       if (session && session.lastAt >= since)
-        found.push(await withRevision(session));
+        found.push(await revised(session, "", [], () => withRevision(session)));
     }
   };
   await Promise.all(Array.from({ length: READERS }, worker));

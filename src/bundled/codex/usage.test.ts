@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { withRevision } from "../../features/agents/session-usage";
 import type { HostProcessOptions } from "../../features/host/service";
 import manifest from "./manifest.json";
 import type { Wire } from "./rpc";
@@ -403,6 +404,96 @@ it("remembers settled threads across restarts in the usage cache", async () => {
   const sessions = await run(second);
   expect(second).toEqual([]);
   expect(sessions[0]?.observations).toHaveLength(1);
+});
+
+it("reads a growing rollout on from where it stopped, and whole again once rewritten", async () => {
+  home = mkdtempSync(join(tmpdir(), "codex-usage-"));
+  const path = join(home, "mine.jsonl");
+  const thread = {
+    id: "mine",
+    name: "Buzz #dev · Sol",
+    path,
+    updatedAt: (hour + 1000) / 1000,
+  };
+  const spawn = processes((params) => ({
+    data: params.parentThreadId ? [] : [thread],
+    nextCursor: null,
+  }));
+  const whole: string[] = [];
+  const host = {
+    spawn,
+    readFile: async (file: string) => {
+      whole.push(basename(file));
+      return new Uint8Array(await readFile(file));
+    },
+    readFilePage: async (file: string, start: number, end: number) => {
+      const bytes = await readFile(file);
+      return {
+        bytes: new Uint8Array(bytes.subarray(start, end)),
+        size: bytes.length,
+      };
+    },
+  };
+  // Each write moves the thread's update time, as Codex reports a change.
+  const write = (change: () => void) => {
+    change();
+    thread.updatedAt += 60;
+  };
+  const read = async () => {
+    const [session] = await readUsage(
+      host,
+      { ...sol, name: "Sol" },
+      hour - HOUR,
+      new AbortController().signal,
+    );
+    const expected = rolloutUsage(
+      "mine",
+      await readFile(path, "utf8"),
+      [],
+      sol,
+    );
+    // The same as a read of the whole file, revision included.
+    expect(session).toEqual(expected && (await withRevision(expected)));
+    return session;
+  };
+  write(() =>
+    writeFileSync(
+      path,
+      [
+        instructions(),
+        model(2, "gpt-6.1-sol"),
+        prompt,
+        record(1000, 4, 0, 2),
+        '{"partial',
+      ].join("\n"),
+    ),
+  );
+  await read();
+  // Its partial line finished, a response under the model already set, a
+  // model change, a line that is not JSON, and a partial line again.
+  write(() =>
+    appendFileSync(
+      path,
+      `":1}\n${record(2000, 5, 0, 1)}\n${model(3000, "gpt-6-luna")}\n${record(4000, 9, 3, 1)}\n{oops\n${record(5000, 1, 0, 1).slice(0, 20)}`,
+    ),
+  );
+  const grown = await read();
+  expect(whole).toEqual(["mine.jsonl"]);
+  expect(grown?.observations.map((entry) => entry.model)).toEqual([
+    "gpt-6.1-sol",
+    "gpt-6.1-sol",
+    "gpt-6-luna",
+  ]);
+  expect(grown?.gaps).toEqual(["1 rollout line unreadable"]);
+  // Rewritten: read whole.
+  write(() =>
+    writeFileSync(
+      path,
+      [instructions(), prompt, record(1000, 7, 0, 7)].join("\n"),
+    ),
+  );
+  expect((await read())?.observations).toHaveLength(1);
+  expect(whole).toEqual(["mine.jsonl", "mine.jsonl"]);
 });
 
 it("lists the agent's threads by update, stopping at the first page past the period", async () => {

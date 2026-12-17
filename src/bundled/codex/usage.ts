@@ -2,7 +2,8 @@
 // keeps on this computer. Codex owns the files; nothing here writes them.
 // What each thread said is kept, while the app runs and in the usage cache
 // across restarts, so a later read opens only the rollouts of threads Codex
-// updated since.
+// updated since, and a changed rollout from where its last read stopped while
+// it has only grown, as Codex appends to it.
 import { readEventBody } from "../../features/agent-harness/turn-records";
 import {
   EVENT_TAGS,
@@ -18,6 +19,8 @@ import {
   withRevision,
 } from "../../features/agents/session-usage";
 import type { Host } from "../../features/host/service";
+import { readGrowing, type Tail } from "../../features/agents/transcript-tail";
+import { READ_LIMIT } from "../../buzz-mcp/app-client";
 import type { AppServer, Spawn } from "./rpc";
 import { withServer } from "./transcript";
 
@@ -104,23 +107,40 @@ function buzzStart(prompt: string) {
   };
 }
 
-/** Adds a rollout's model responses to `observations`, and says whose it is:
- * Buzz's agent's when its developer instructions open with the agent's
- * pubkey. Codex records each response's tokens once, its input including the
- * cached part. */
-function read(file: string, agent: string, observations: UsageObservation[]) {
+/** What a rollout's lines say, read in order: its model responses, and
+ * whose it is: Buzz's agent's when its developer instructions open with the
+ * agent's pubkey. */
+type Rollout = Readonly<{
+  mine: boolean;
+  start: ReturnType<typeof buzzStart>;
+  model: string;
+  first: number;
+  last: number;
+  unreadable: number;
+  observations: readonly UsageObservation[];
+}>;
+const UNREAD: Rollout = {
+  mine: false,
+  start: undefined,
+  model: "",
+  first: Number.POSITIVE_INFINITY,
+  last: 0,
+  unreadable: 0,
+  observations: [],
+};
+
+/** `from` with the lines of `file` read on, for the agent with `pubkey`.
+ * Codex records each response's tokens once, its input including the cached
+ * part. */
+function readOn(from: Rollout, file: string, pubkey: string): Rollout {
   // A teammate's pubkey can appear in the team section; the agent's own
   // starts a line or immediately follows the single-part context tag.
   const identity = new RegExp(
-    `^(?:<buzz[.]instructions>)?You are .* \\(pubkey ${agent}\\)`,
+    `^(?:<buzz[.]instructions>)?You are .* \\(pubkey ${pubkey}\\)`,
     "m",
   );
-  let mine = false;
-  let start: ReturnType<typeof buzzStart>;
-  let model = "";
-  let first = Number.POSITIVE_INFINITY;
-  let last = 0;
-  let unreadable = 0;
+  let { mine, start, model, first, last, unreadable } = from;
+  const observations = [...from.observations];
   const lines = file.split("\n");
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
@@ -167,34 +187,27 @@ function read(file: string, agent: string, observations: UsageObservation[]) {
       },
     });
   }
-  return { mine, start, first, last, unreadable };
+  return { mine, start, model, first, last, unreadable, observations };
 }
 
-/** A thread's usage, with the subagent threads it spawned (undefined when
- * one's rollout is gone), when Buzz started it for `agent` in this
- * community: its threads in the agent's other communities are theirs. */
-export function rolloutUsage(
+/** A thread's usage from its rollout's reading and those of the subagent
+ * threads it spawned (undefined when one's rollout is gone), when Buzz started
+ * it for `agent` in this community: its threads in the agent's other
+ * communities are theirs. */
+function threadUsage(
   id: string,
-  file: string,
-  subagents: readonly (string | undefined)[],
+  thread: Rollout,
+  subagents: readonly (Rollout | undefined)[],
   agent: Readonly<{ key: string; pubkey: string }>,
 ): Omit<SessionUsage, "revision"> | undefined {
-  const observations: UsageObservation[] = [];
-  const thread = read(file, agent.pubkey, observations);
   if (!thread.mine || !thread.start || !thread.last) return undefined;
   if ((thread.start.agent ?? agent.pubkey) !== agent.key) return undefined;
-  let { first, last, unreadable } = thread;
-  const gaps: string[] = [];
-  for (const subagent of subagents) {
-    if (subagent === undefined) {
-      gaps.push("A subagent’s rollout is gone");
-      continue;
-    }
-    const spent = read(subagent, agent.pubkey, observations);
-    first = Math.min(first, spent.first);
-    last = Math.max(last, spent.last);
-    unreadable += spent.unreadable;
-  }
+  const spent = subagents.filter((subagent) => subagent !== undefined);
+  const all = [thread, ...spent];
+  const gaps = subagents
+    .filter((subagent) => subagent === undefined)
+    .map(() => "A subagent’s rollout is gone");
+  const unreadable = all.reduce((sum, read) => sum + read.unreadable, 0);
   if (unreadable)
     gaps.push(
       `${unreadable} rollout line${unreadable === 1 ? "" : "s"} unreadable`,
@@ -202,11 +215,29 @@ export function rolloutUsage(
   return {
     id,
     ...thread.start.place,
-    startedAt: first,
-    lastAt: last,
+    startedAt: Math.min(...all.map((read) => read.first)),
+    lastAt: Math.max(...all.map((read) => read.last)),
     gaps,
-    observations,
+    observations: all.flatMap((read) => read.observations),
   };
+}
+
+/** A thread's usage, with the subagent threads it spawned (undefined when
+ * one's rollout is gone), when Buzz started it for `agent` in this
+ * community. */
+export function rolloutUsage(
+  id: string,
+  file: string,
+  subagents: readonly (string | undefined)[],
+  agent: Readonly<{ key: string; pubkey: string }>,
+): Omit<SessionUsage, "revision"> | undefined {
+  const read = (text: string) => readOn(UNREAD, text, agent.pubkey);
+  return threadUsage(
+    id,
+    read(file),
+    subagents.map((text) => (text === undefined ? undefined : read(text))),
+    agent,
+  );
 }
 
 /** Every thread `thread/list` finds with `params`, a page at a time,
@@ -254,9 +285,79 @@ export async function spawned(
 export type UsageHost = Readonly<{
   spawn: Spawn;
   readFile: NonNullable<Host["readFile"]>;
+  /** Reads on from where a rollout's last read stopped; without it, a changed
+   * rollout is read whole. */
+  readFilePage?: Host["readFilePage"];
   /** Where what each thread said is kept across restarts. */
   usage?: UsageCache;
 }>;
+
+/** The agent a rollout is read for. */
+type Agent = Readonly<{ pubkey: string }>;
+/** Per host, where the latest read of each rollout stopped, by agent: whose
+ * a rollout is depends on whom it is read for. */
+const tails = new WeakMap<Spawn, Map<string, Tail<Rollout>>>();
+
+/** Where the latest reads of rollouts on `spawn` stopped, by `stopOf` their
+ * path; of the agent's, only those of `threads` are kept. */
+function stopsOf(spawn: Spawn, { pubkey }: Agent, threads: readonly Thread[]) {
+  const stops = tails.get(spawn) ?? new Map<string, Tail<Rollout>>();
+  tails.set(spawn, stops);
+  const stopOf = (path: string | null) => `${pubkey} ${path}`;
+  const covered = new Set(threads.map(({ path }) => stopOf(path)));
+  for (const key of stops.keys())
+    if (key.startsWith(stopOf("")) && !covered.has(key)) stops.delete(key);
+  return { stops, stopOf };
+}
+
+/** Reads bytes `start` to `end` of the rollout at `path` on `host`. */
+const pages =
+  (host: UsageHost, path: string) => async (start: number, end: number) => {
+    const page = await host.readFilePage?.(path, start, end);
+    if (!page) throw new Error("No page reads");
+    return page.bytes;
+  };
+
+/** Reads `agent`'s rollouts on `host`: each on from where
+ * its last read stopped while it has only grown, else whole; undefined for one
+ * that is gone. Of the agent's rollouts, only those of `threads` keep where
+ * they stopped. */
+function rolloutReader(
+  host: UsageHost,
+  agent: Agent,
+  threads: readonly Thread[],
+  signal: AbortSignal,
+) {
+  const { stops, stopOf } = stopsOf(host.spawn, agent, threads);
+  const readFrom = (state: Rollout, text: string) =>
+    readOn(state, text, agent.pubkey);
+  const read = (path: string) =>
+    readGrowing(stops, stopOf(path), {
+      readPage: pages(host, path),
+      readWhole: async () => {
+        const file = await host.readFile(path);
+        signal.throwIfAborted();
+        return file;
+      },
+      limit: READ_LIMIT,
+      unread: UNREAD,
+      readOn: readFrom,
+    });
+  return async ({ path }: Thread) => {
+    if (!path?.endsWith(".jsonl")) return undefined;
+    try {
+      return await reader(() => {
+        signal.throwIfAborted();
+        return read(path);
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      if (/no such file/i.test(error instanceof Error ? error.message : ""))
+        return undefined;
+      throw error;
+    }
+  };
+}
 
 /** The agent's Codex threads in use since `since`, found by the agent's name
  * in their thread names and kept when their rollout names its pubkey and
@@ -279,22 +380,12 @@ export async function readUsage(
         })),
     );
   });
-  const rollout = async ({ path }: Thread) => {
-    if (!path?.endsWith(".jsonl")) return undefined;
-    try {
-      const file = await reader(() => {
-        signal.throwIfAborted();
-        return host.readFile(path);
-      });
-      signal.throwIfAborted();
-      return new TextDecoder().decode(file);
-    } catch (error) {
-      signal.throwIfAborted();
-      if (/no such file/i.test(error instanceof Error ? error.message : ""))
-        return undefined;
-      throw error;
-    }
-  };
+  const rollout = rolloutReader(
+    host,
+    agent,
+    queue.flatMap(({ thread, subagents }) => [thread, ...subagents]),
+    signal,
+  );
   const agents = cache.get(spawn) ?? new Map<string, Map<string, Read>>();
   cache.set(spawn, agents);
   const prefix = `${agent.key}/`;
@@ -322,7 +413,7 @@ export async function readUsage(
         const file = await rollout(next.thread);
         if (file === undefined) continue;
         const subagents = await Promise.all(next.subagents.map(rollout));
-        const session = rolloutUsage(next.thread.id, file, subagents, agent);
+        const session = threadUsage(next.thread.id, file, subagents, agent);
         read = { stamp, session: session && (await withRevision(session)) };
       }
       // A thread updated within the last moments is read again next time.

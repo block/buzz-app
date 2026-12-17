@@ -662,14 +662,17 @@ export function useAppNavigation(
     !retained?.projection &&
     !parkedWorkspace &&
     !restoringWorkspace;
-  const requestFor = (presentation: ReturnType<typeof presented.get>) =>
+  const requestFor = (
+    presentation: ReturnType<typeof presented.get>,
+    sameInstance = false,
+  ) =>
     presentation?.owner === owner
       ? presentation.request
       : join && settings && !waiting && !failure
         ? settingsBeneath(settingsView.current, state.attempt)
         : !settings && sameWorkspaceVisit
           ? retainedRequest
-          : presentation && handingOver(presentation)
+          : sameInstance && presentation && handingOver(presentation)
             ? presentation.request
             : undefined;
   const workspacePage = covered
@@ -683,7 +686,8 @@ export function useAppNavigation(
     covered && retainedRequest ? retained?.projection : projection;
   const workspaceRequestFor = (
     presentation: ReturnType<typeof presented.get>,
-  ) => (covered ? retainedRequest : requestFor(presentation));
+    sameInstance = false,
+  ) => (covered ? retainedRequest : requestFor(presentation, sameInstance));
   useEffect(() => {
     if (state.attempt.signal.aborted) return;
     if (failure) {

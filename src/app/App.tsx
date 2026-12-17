@@ -292,7 +292,13 @@ function WorkspacePage({
     store.get,
     store.get,
   );
-  const request = resolve(presentation);
+  // Only reuse a withdrawn presentation if this mounted workspace instance
+  // already rendered it; a remount after a loading screen starts fresh.
+  const rendered = useRef<typeof presentation>(undefined);
+  const request = resolve(presentation, rendered.current === presentation);
+  useLayoutEffect(() => {
+    rendered.current = presentation;
+  }, [presentation]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a request presented again (a Settings return) renders the page again.
   return useMemo(() => {
     const hidden = !!retained && !request;

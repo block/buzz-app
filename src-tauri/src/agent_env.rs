@@ -555,12 +555,34 @@ pub(crate) fn eligible(agents: &[buzz_agent_controller::AppAgent], pubkey: &str)
     agents.iter().any(|agent| eligible_row(agent, pubkey))
 }
 
+fn owner_plugin(agent_type: &str) -> Option<&str> {
+    agent_type.split_once('/').map(|(owner, _)| owner)
+}
+
 /// Whether `pubkey` is an eligible local agent owned by `plugin`
 /// (`<plugin>/<type>`), matching `credential_service::bind`.
 fn owns_eligible(agents: &[buzz_agent_controller::AppAgent], pubkey: &str, plugin: &str) -> bool {
-    agents.iter().any(|agent| {
-        eligible_row(agent, pubkey)
-            && agent.agent_type.split_once('/').map(|(owner, _)| owner) == Some(plugin)
+    agents
+        .iter()
+        .any(|agent| eligible_row(agent, pubkey) && owner_plugin(&agent.agent_type) == Some(plugin))
+}
+
+/// Whether switching `pubkey` to `next_type` moves it to an external plugin
+/// that doesn't already own it, so its own saved variables must be cleared
+/// before the new harness can read them.
+pub(crate) fn retype_clears_own(
+    rows: &[buzz_agent_controller::AppAgent],
+    pubkey: &str,
+    next_type: &str,
+) -> bool {
+    let Some(plugin) = owner_plugin(next_type) else {
+        return false;
+    };
+    if buzzodz_plugins::is_bundled(plugin) {
+        return false;
+    }
+    rows.iter().any(|agent| {
+        agent.pubkey == pubkey && !agent.deleted && owner_plugin(&agent.agent_type) != Some(plugin)
     })
 }
 
@@ -579,8 +601,8 @@ async fn blocking<T: Send + 'static>(
 pub(crate) struct AgentEnvs {
     open: Arc<Open>,
     lists: std::sync::Mutex<std::collections::HashMap<String, Arc<AgentEnv>>>,
-    /// Held across a save's eligibility check and write and across a delete,
-    /// so neither lands inside the other.
+    /// Held across a save's eligibility check and write, a delete, and a
+    /// harness retype's clear-and-commit, so none lands inside another.
     turn: Mutex<()>,
 }
 
@@ -797,6 +819,37 @@ impl AgentEnvs {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|key, _| key != pubkey && !(erased.is_ok() && key.starts_with(&own)));
         erased
+    }
+    /// Changes the agent's type in `agents`, clearing its own saved list first
+    /// when moving to an external plugin that doesn't already own it so keys
+    /// from another harness aren't carried over. MCP server values stay.
+    pub(crate) async fn set_type(
+        &self,
+        agents: &buzz_agent_controller::AppAgents,
+        pubkey: &str,
+        agent_type: &str,
+    ) -> Result<(), String> {
+        buzz_agent_controller::valid_type(agent_type)?;
+        let _turn = self.turn.lock().await;
+        let listed = agents.clone();
+        let rows = tokio::task::spawn_blocking(move || listed.list())
+            .await
+            .map_err(|_| "Agents are unavailable".to_string())??;
+        if retype_clears_own(&rows, pubkey, agent_type) {
+            agent_key(pubkey)?;
+            let store = (self.open)(pubkey);
+            blocking(move || store.delete()).await?;
+            self.lists
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(pubkey);
+        }
+        let agents = agents.clone();
+        let pubkey = pubkey.to_owned();
+        let agent_type = agent_type.to_owned();
+        tokio::task::spawn_blocking(move || agents.set_type(&pubkey, &agent_type))
+            .await
+            .map_err(|_| "Agents are unavailable".to_string())?
     }
 }
 

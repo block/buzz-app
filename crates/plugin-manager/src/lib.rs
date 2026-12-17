@@ -994,7 +994,7 @@ fn bundled_enabled(registry: &Registry, id: &str) -> bool {
             .copied()
             .unwrap_or_else(|| enabled_by_default(id))
 }
-fn is_bundled(id: &str) -> bool {
+pub fn is_bundled(id: &str) -> bool {
     bundled_manifests().iter().any(|manifest| manifest.id == id)
 }
 fn is_reserved(id: &str) -> bool {
@@ -2220,12 +2220,11 @@ impl Manager {
         });
         atomic_write(&self.artifact_path(&manifest.id, &revision), bytes)?;
         self.save_min_buzz_version(&manifest, &revision)?;
-        self.save_agent_env_marker(&manifest, &revision)?;
         registry.installed.insert(
             manifest.id.clone(),
             Installed {
                 manifest,
-                current: revision,
+                current: revision.clone(),
                 current_signature: release.signature.clone(),
                 current_source: source,
                 previous,
@@ -2239,6 +2238,7 @@ impl Manager {
             },
         );
         self.save(&registry)?;
+        self.save_agent_env_marker(&artifact.manifest, &revision)?;
         committed()?;
         Ok(true)
     }
@@ -2500,9 +2500,8 @@ impl Manager {
             };
             atomic_write(&self.artifact_path(&manifest.id, &revision), &release.bytes)?;
             self.save_min_buzz_version(&manifest, &revision)?;
-            self.save_agent_env_marker(&manifest, &revision)?;
             plugin.manifest = manifest;
-            plugin.current = revision;
+            plugin.current = revision.clone();
             plugin.current_signature = release.signature;
             plugin.current_source = Some(source);
             plugin.previous = previous;
@@ -2512,6 +2511,7 @@ impl Manager {
             plugin.icon_png_revision = icon_png_revision;
             plugin.icon_jpg_revision = icon_jpg_revision;
             self.save(&registry)?;
+            self.save_agent_env_marker(&artifact.manifest, &revision)?;
         }
         self.catalog()
     }
@@ -4926,6 +4926,86 @@ mod tests {
             .with_buzz_version("1.3.0");
         assert!(older.host_grants("example.gated", &gated_rev).is_err());
         assert!(!gated_marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_registry_save_does_not_write_agent_env_marker() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let source = temp.path().join("build");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"example.harness","name":"Harness","apiVersion":1,"minBuzzVersion":"1.0.0","host":{"processes":[{"id":"agent","program":"example-agent","agentEnv":true}]}}"#,
+        )
+        .unwrap();
+        sign_source(&source);
+
+        manager.install(&source).unwrap();
+        manager.change("enable", "example.harness").unwrap();
+        let revision = manager
+            .catalog()
+            .unwrap()
+            .plugins
+            .into_iter()
+            .find(|plugin| plugin.manifest.id == "example.harness")
+            .unwrap()
+            .revision;
+        let root = manager.storage_root().to_path_buf();
+        let artifacts = root.join("artifacts").join("example.harness");
+        let marker = manager.agent_env_path("example.harness", &revision);
+        let min_version = manager.min_buzz_version_path("example.harness", &revision);
+        fs::remove_file(&marker).unwrap();
+        assert!(
+            !manager
+                .host_grants("example.harness", &revision)
+                .unwrap()
+                .processes[0]
+                .agent_env
+        );
+
+        let original_root = fs::metadata(&root).unwrap().permissions();
+        let original_artifacts = fs::metadata(&artifacts).unwrap().permissions();
+
+        for label in ["install", "reload_live"] {
+            if min_version.exists() {
+                fs::remove_file(&min_version).unwrap();
+            }
+            fs::set_permissions(&artifacts, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o500)).unwrap();
+            let result = if label == "install" {
+                manager.install(&source)
+            } else {
+                manager.reload_live("example.harness")
+            };
+            fs::set_permissions(&root, original_root.clone()).unwrap();
+            fs::set_permissions(&artifacts, original_artifacts.clone()).unwrap();
+
+            assert!(
+                result.is_err(),
+                "{label} should fail when registry.json cannot be saved"
+            );
+            assert!(
+                min_version.exists(),
+                "{label} should reach artifact writes before registry save fails"
+            );
+            assert!(
+                !marker.exists(),
+                "{label} must not write the agentEnv marker before registry.json saves"
+            );
+            assert!(
+                !manager
+                    .host_grants("example.harness", &revision)
+                    .unwrap()
+                    .processes[0]
+                    .agent_env,
+                "{label} must keep agentEnv disabled on the already-enabled revision"
+            );
+        }
     }
 
     #[test]

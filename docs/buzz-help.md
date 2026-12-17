@@ -536,18 +536,24 @@ if that desktop app is up and running.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
-  one to the new harness again in its conversation.
+  one to the new harness again in its conversation. Switching an agent to an
+  external plugin's harness clears that agent's own saved list so another
+  harness's keys aren't carried over.
   If settings change elsewhere while you’re reviewing a switch, choose
   **Reload settings**, then pick the harness again to review the updated preview.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose, Pi or approved external agent plugin starts with,
   such as API keys. They're kept in the OS credential store on this computer,
   never synced, and values aren't shown again after saving. External agent
-  plugins must declare `agentEnv` on a process and be reviewed in Settings; a
-  plugin installed before Buzz disclosed this grant needs a Settings update
-  review (or reinstalling from its install link for a standalone URL install)
-  before the editor and variables turn on, and can read those variables
-  through its spawned process. Protected agents don't get them, and a
+  plugins declare `agentEnv` on a process: installs and updates from **Settings**
+  show the grant (along with the names of saved device-wide variables it can
+  receive) for you to review, while a signed managed policy that installs and
+  enables a plugin automatically or an operator's CLI live reload authorizes it
+  under administrator or operator authority. A plugin installed before Buzz
+  disclosed this grant needs an update review in **Settings** (or reinstalling
+  from its install link for a standalone URL install) before the editor and
+  variables turn on, and an approved plugin can read those variables through
+  its spawned process. Protected agents don't get them, and a
   harness's own variables win, except that a saved `ANTHROPIC_API_KEY` wins over
   the shared Claude key. Names that choose a model, provider or endpoint,
   `PATH`, and `BUZZ_*`/`NOSTR_*` are refused. A save applies to agent processes
@@ -556,7 +562,7 @@ if that desktop app is up and running.
   starts them with the saved list. It asks first, and it's refused while the
   agent is answering or in a call. A Codex or Pi agent with its own list runs in
   its own process. Removing the agent from its last community on this computer
-  deletes its list.
+  deletes its list, and switching to an external plugin's harness clears it.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
   it. If the provider can't (for example, it's signed in elsewhere) or an
   unfinished setup's provider isn't installed, Delete shows the provider's

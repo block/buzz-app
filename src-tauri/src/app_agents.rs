@@ -932,11 +932,12 @@ pub(crate) async fn app_agent_rename(
 #[tauri::command]
 pub(crate) async fn app_agent_set_type(
     state: tauri::State<'_, AppAgentHost>,
+    envs: tauri::State<'_, crate::agent_env::AgentEnvs>,
     pubkey: String,
     agent_type: String,
 ) -> Result<(), String> {
     let agents = state.agents.clone()?;
-    blocking(move || agents.set_type(&pubkey, &agent_type)).await
+    envs.set_type(&agents, &pubkey, &agent_type).await
 }
 
 /// Sets its picture in the community at `relay`, one that community serves.

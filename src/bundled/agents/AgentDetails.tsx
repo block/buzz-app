@@ -661,6 +661,7 @@ export function AgentDetails({
                     !agent.protection &&
                     type?.agentEnv && (
                       <AgentEnvironment
+                        key={`${agent.pubkey}:${agent.type}`}
                         agent={agent.pubkey}
                         restartAgent={() => agents.restartAgent(agent.pubkey)}
                         openSettings={openSettings}

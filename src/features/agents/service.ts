@@ -2229,13 +2229,21 @@ export class AgentsService extends Service implements Agents {
       });
     }
     const owner = this.ctx.pluginOwner;
-    const { agentEnv: _ignored, ...declared } = type as AgentType<Config> & {
+    const {
+      agentEnv: _ignoredAgentEnv,
+      external: _ignoredExternal,
+      ...declared
+    } = type as AgentType<Config> & {
       agentEnv?: unknown;
+      external?: unknown;
     };
     const agentEnv = isIssuedOwner(owner) && owner?.agentEnv === true;
+    const external =
+      owner !== undefined && isIssuedOwner(owner) && !isBundledOwner(owner);
     this.contributions.register(this.ctx, {
       ...declared,
       ...(agentEnv && { agentEnv: true as const }),
+      ...(external && { external: true as const }),
       ...(skillFolders && { skillFolders }),
       ...(own && {
         models: async (agent: Agent<Config>) => {
@@ -6617,6 +6625,12 @@ export class AgentsService extends Service implements Agents {
     const native = this.native;
     if (!native) throw new Error("No such agent on this device");
     const { pubkey } = identity;
+    const clearedOwnEnv =
+      !identity.protection &&
+      retypeClearsOwnEnv(
+        identity.type,
+        this.types().find((candidate) => candidate.key === type),
+      );
     await native.setType(pubkey, type);
     try {
       await this.change(
@@ -6630,13 +6644,21 @@ export class AgentsService extends Service implements Agents {
         },
       );
     } catch (error) {
+      const envNote = clearedOwnEnv
+        ? ` ${identity.name}'s saved environment variables were cleared; add them again in Settings.`
+        : "";
       try {
         await native.setType(pubkey, identity.type);
       } catch (rollback) {
         throw new AggregateError(
           [error, rollback],
-          `Could not save or restore ${identity.name}'s provider`,
+          `Could not save or restore ${identity.name}'s provider.${envNote}`,
         );
+      }
+      if (clearedOwnEnv) {
+        const detail = error instanceof Error ? error.message : String(error);
+        const prefix = detail.endsWith(".") ? detail : `${detail}.`;
+        throw new Error(`${prefix}${envNote}`, { cause: error });
       }
       throw error;
     }
@@ -10394,6 +10416,23 @@ function sameTeam(copy: Team, local: Team) {
     copy.members.length === local.members.length &&
     local.members.every((pubkey) => copy.members.includes(pubkey))
   );
+}
+
+function typeOwner(typeKey: string) {
+  const slash = typeKey.indexOf("/");
+  return slash > 0 ? typeKey.slice(0, slash) : undefined;
+}
+
+/** Whether switching an agent from `currentType` to `target` moves it to a
+ * different external plugin whose native `set_type` clears its own saved
+ * environment variables first. */
+export function retypeClearsOwnEnv(
+  currentType: string,
+  target: Pick<RegisteredAgentType, "key" | "external"> | undefined,
+) {
+  if (target?.external !== true) return false;
+  const nextOwner = typeOwner(target.key);
+  return nextOwner !== undefined && typeOwner(currentType) !== nextOwner;
 }
 
 /** The NIP-AP channels `owner` made, read through `session`: an agent's

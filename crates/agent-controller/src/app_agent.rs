@@ -1449,7 +1449,7 @@ fn valid_name(name: &str) -> Result<String> {
     }
     Ok(name.into())
 }
-fn valid_type(agent_type: &str) -> Result<()> {
+pub fn valid_type(agent_type: &str) -> Result<()> {
     if agent_type.is_empty() || agent_type.len() > 256 {
         return Err("Choose an agent type".into());
     }

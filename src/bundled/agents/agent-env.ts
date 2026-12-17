@@ -1,5 +1,54 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
 import { pubkeyOf, type AgentKey } from "../../features/agents/membership";
+
+export type EnvNamesState =
+  | { readonly status: "idle" }
+  | { readonly status: "loading" }
+  | { readonly status: "loaded"; readonly names: readonly string[] }
+  | { readonly status: "error" };
+
+export const IDLE_ENV_NAMES: EnvNamesState = { status: "idle" };
+
+/** Reads saved variable names from native when `enabled`, dropping stale
+ * responses by request id; device-wide reads (`agent` omitted) also refresh
+ * on `deviceEnvSaved`. */
+export function useEnvNames(enabled: boolean, agent?: string) {
+  const [state, setState] = useState<EnvNamesState>(IDLE_ENV_NAMES);
+  useEffect(() => {
+    if (!enabled) {
+      setState(IDLE_ENV_NAMES);
+      return;
+    }
+    let request = 0;
+    const read = () => {
+      const current = ++request;
+      setState({ status: "loading" });
+      void (agent === undefined ? deviceEnvNames() : ownEnvNames(agent)).then(
+        (names) => {
+          if (current !== request) return;
+          setState(
+            names === undefined
+              ? { status: "error" }
+              : { status: "loaded", names },
+          );
+        },
+      );
+    };
+    read();
+    if (agent === undefined) {
+      deviceEnvSaved.addEventListener("saved", read);
+      return () => {
+        request = -1;
+        deviceEnvSaved.removeEventListener("saved", read);
+      };
+    }
+    return () => {
+      request = -1;
+    };
+  }, [enabled, agent]);
+  return state;
+}
 
 async function envNames(
   agent: { agent: string } | Record<string, never>,

@@ -1327,3 +1327,163 @@ async fn spawn_environment_refuses_stale_metadata_after_mid_read_harness_switch(
     .unwrap_err();
     assert!(err.contains("environment variables of its own"), "{err}");
 }
+
+fn agents_with(
+    rows: &[buzz_agent_controller::AppAgent],
+) -> (tempfile::TempDir, buzz_agent_controller::AppAgents) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("identities.json");
+    std::fs::write(&path, serde_json::to_vec(rows).unwrap()).unwrap();
+    (dir, buzz_agent_controller::AppAgents::open(path))
+}
+
+fn agent_type_of(agents: &buzz_agent_controller::AppAgents, pubkey: &str) -> String {
+    agents
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|agent| agent.pubkey == pubkey && !agent.deleted)
+        .unwrap()
+        .agent_type
+}
+
+#[tokio::test]
+async fn retyping_to_a_different_external_plugin_clears_only_the_agents_own_list() {
+    let (envs, stores) = envs();
+    envs.set_device(vec![set("DEVICE_VAR", "shared")])
+        .await
+        .unwrap();
+    envs.set(ADA, vec![set("OWN", "from-goose")], || Ok(true))
+        .await
+        .unwrap();
+    envs.set(BO, vec![set("OTHER", "bo")], || Ok(true))
+        .await
+        .unwrap();
+    let mcp_token = mcp_name(SLOT_A, "TOKEN");
+    envs.mcp_set(ADA, vec![set(&mcp_token, "mcp-secret")], vec![], || {
+        Ok(true)
+    })
+    .await
+    .unwrap();
+    let mut deleted = agent_row_of(ADA, "buzz.goose/goose");
+    deleted.relay = "wss://old.relay.example".into();
+    deleted.deleted = true;
+    let (_dir, agents) = agents_with(&[
+        deleted,
+        agent_row_of(ADA, "buzz.goose/goose"),
+        agent_row_of(BO, "buzz.goose/goose"),
+    ]);
+
+    // Bundled -> bundled keeps the agent's own list.
+    envs.set_type(&agents, ADA, "buzz.codex/codex")
+        .await
+        .unwrap();
+    assert_eq!(agent_type_of(&agents, ADA), "buzz.codex/codex");
+    assert_eq!(envs.status(Some(ADA)).await.unwrap().names, ["OWN"]);
+
+    // Bundled -> external clears own list in store & cache, keeping device, MCP, and other agents.
+    envs.set_type(&agents, ADA, "example.first/agent")
+        .await
+        .unwrap();
+    assert_eq!(agent_type_of(&agents, ADA), "example.first/agent");
+    assert!(stored(&stores, ADA).is_none());
+    assert_eq!(
+        envs.status(Some(ADA)).await.unwrap(),
+        Status {
+            names: Vec::new(),
+            saved: false,
+        }
+    );
+    assert_eq!(
+        agent_given(&envs, ADA).await,
+        vec![("DEVICE_VAR".to_string(), "shared".to_string())]
+    );
+    assert_eq!(
+        envs.mcp_values(ADA).await.unwrap().get(&mcp_token),
+        Some(&"mcp-secret".to_string())
+    );
+    assert!(stored(&stores, &format!("mcp:{ADA}:{SLOT_A}")).is_some());
+    assert_eq!(envs.status(Some(BO)).await.unwrap().names, ["OTHER"]);
+
+    // Same external plugin (same type or sibling subtype) keeps own list, ignoring deleted rows.
+    envs.set(ADA, vec![set("EXT_ONE", "v1")], || Ok(true))
+        .await
+        .unwrap();
+    envs.set_type(&agents, ADA, "example.first/agent")
+        .await
+        .unwrap();
+    assert_eq!(envs.status(Some(ADA)).await.unwrap().names, ["EXT_ONE"]);
+    envs.set_type(&agents, ADA, "example.first/alt")
+        .await
+        .unwrap();
+    assert_eq!(agent_type_of(&agents, ADA), "example.first/alt");
+    assert_eq!(envs.status(Some(ADA)).await.unwrap().names, ["EXT_ONE"]);
+
+    // External A -> external B clears own list while still preserving MCP slot values.
+    envs.set_type(&agents, ADA, "example.second/agent")
+        .await
+        .unwrap();
+    assert_eq!(agent_type_of(&agents, ADA), "example.second/agent");
+    assert!(stored(&stores, ADA).is_none());
+    assert!(envs.status(Some(ADA)).await.unwrap().names.is_empty());
+    assert_eq!(
+        envs.mcp_values(ADA).await.unwrap().get(&mcp_token),
+        Some(&"mcp-secret".to_string())
+    );
+
+    // External -> bundled keeps own list.
+    envs.set(ADA, vec![set("EXT_TWO", "v2")], || Ok(true))
+        .await
+        .unwrap();
+    envs.set_type(&agents, ADA, "buzz.goose/goose")
+        .await
+        .unwrap();
+    assert_eq!(agent_type_of(&agents, ADA), "buzz.goose/goose");
+    assert_eq!(envs.status(Some(ADA)).await.unwrap().names, ["EXT_TWO"]);
+}
+
+#[tokio::test]
+async fn retyping_fails_closed_on_invalid_type_or_store_delete_failure() {
+    let (envs, stores) = envs();
+    envs.set(ADA, vec![set("SECRET", "keep")], || Ok(true))
+        .await
+        .unwrap();
+    let (_dir, agents) = agents_with(&[agent_row_of(ADA, "buzz.goose/goose")]);
+
+    // Invalid types (empty or >256 bytes, even with an external prefix) are refused before clearing.
+    let overlong = format!("example.ext/{}", "a".repeat(250));
+    for bad in ["", overlong.as_str()] {
+        assert_eq!(
+            envs.set_type(&agents, ADA, bad).await.unwrap_err(),
+            "Choose an agent type"
+        );
+        assert_eq!(agent_type_of(&agents, ADA), "buzz.goose/goose");
+        assert!(stored(&stores, ADA).is_some());
+        assert_eq!(
+            agent_given(&envs, ADA).await,
+            vec![("SECRET".to_string(), "keep".to_string())]
+        );
+    }
+
+    // Store delete failure fails closed: neither type nor cached list changes, and retry succeeds.
+    let store = stores.lock().unwrap()[ADA].clone();
+    *store.unwritable.lock().unwrap() = true;
+    assert!(envs
+        .set_type(&agents, ADA, "example.ext/agent")
+        .await
+        .is_err());
+    assert_eq!(agent_type_of(&agents, ADA), "buzz.goose/goose");
+    assert!(stored(&stores, ADA).is_some());
+    assert_eq!(
+        agent_given(&envs, ADA).await,
+        vec![("SECRET".to_string(), "keep".to_string())]
+    );
+
+    *store.unwritable.lock().unwrap() = false;
+    envs.set_type(&agents, ADA, "example.ext/agent")
+        .await
+        .unwrap();
+    assert_eq!(agent_type_of(&agents, ADA), "example.ext/agent");
+    assert!(stored(&stores, ADA).is_none());
+    assert!(agent_given(&envs, ADA).await.is_empty());
+}

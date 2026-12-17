@@ -30,10 +30,8 @@ const grantsAgentEnv = (plugin: PluginInfo) =>
     (process) => process.agentEnv === true,
   ) === true;
 
-const sameRuntimeGrants = (left: PluginInfo, right: PluginInfo) =>
+const sameRevisionAndAgentEnv = (left: PluginInfo, right: PluginInfo) =>
   left.revision === right.revision &&
-  (left.manifest.host?.agentInstructionReads === true) ===
-    (right.manifest.host?.agentInstructionReads === true) &&
   grantsAgentEnv(left) === grantsAgentEnv(right);
 
 // Internal Cordis adapter. The manager owns configuration; this owns execution.
@@ -114,7 +112,7 @@ export class PluginRuntime {
       const next = wanted.get(id);
       if (
         next &&
-        sameRuntimeGrants(next, entry.plugin) &&
+        sameRevisionAndAgentEnv(next, entry.plugin) &&
         !entry.cancelled &&
         !(id === retryId && entry.failed)
       )
@@ -132,7 +130,7 @@ export class PluginRuntime {
       if (
         previous &&
         !previous.cancelled &&
-        sameRuntimeGrants(previous.plugin, plugin)
+        sameRevisionAndAgentEnv(previous.plugin, plugin)
       )
         continue;
       const entry: Entry = {

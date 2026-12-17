@@ -1,4 +1,9 @@
 import { type Ref, useContext, useSyncExternalStore } from "react";
+import {
+  type EnvNamesState,
+  IDLE_ENV_NAMES,
+  useEnvNames,
+} from "../bundled/agents/agent-env";
 import { AgentsContext } from "../features/agents/react";
 import type { RegisteredAgentType } from "../features/agents/service";
 
@@ -22,6 +27,49 @@ import { type SecretSlot, slotPolicy } from "../features/host/secrets";
 type DeclaredProcess = NonNullable<
   NonNullable<PluginManifest["host"]>["processes"]
 >[number];
+
+const DEVICE_ENV_PREVIEW_LIMIT = 5;
+
+function hasProcessAgentEnv(manifest: PluginManifest | undefined) {
+  return (
+    manifest?.host?.processes?.some((process) => process.agentEnv === true) ??
+    false
+  );
+}
+
+function formatDeviceEnvPreview(names: readonly string[]) {
+  const shown = names.slice(0, DEVICE_ENV_PREVIEW_LIMIT).join(", ");
+  const rest = names.length - DEVICE_ENV_PREVIEW_LIMIT;
+  return rest > 0 ? `${shown}, +${rest} more` : shown;
+}
+
+function processHint(process: DeclaredProcess, deviceEnv: EnvNamesState) {
+  if (!process.agentEnv)
+    return "Can start a background process with additional arguments, using your account’s full access.";
+  if (deviceEnv.status === "loaded" && deviceEnv.names.length > 0)
+    return `Can start a background process with your account’s full access, and can read your saved agent API keys and environment variables (device-wide: ${formatDeviceEnvPreview(deviceEnv.names)}).`;
+  return "Can start a background process with additional arguments, using your account’s full access, and can read your saved agent API keys and environment variables.";
+}
+
+function deviceEnvNote(deviceEnv: Exclude<EnvNamesState, { status: "idle" }>) {
+  switch (deviceEnv.status) {
+    case "loading":
+      return "Loading saved device-wide variable names…";
+    case "error":
+      return "Couldn’t load the saved device-wide variable names on this computer.";
+    case "loaded":
+      return deviceEnv.names.length > 0 ? (
+        <>
+          Device-wide variables currently saved on this computer:{" "}
+          <code className={styles.sourcePath}>
+            {deviceEnv.names.join(", ")}
+          </code>
+        </>
+      ) : (
+        "No device-wide agent environment variables are saved on this computer yet."
+      );
+  }
+}
 
 function processSignature(
   process: DeclaredProcess,
@@ -148,6 +196,7 @@ function ExecutableArtifactDetails({
 function hostDeclarations(
   manifest: PluginManifest,
   types: readonly RegisteredAgentType[],
+  deviceEnv: EnvNamesState = IDLE_ENV_NAMES,
 ) {
   return [
     ...(manifest.host?.agentExecution ?? []).map((harness) => ({
@@ -408,7 +457,7 @@ function hostDeclarations(
       label: process.chosen
         ? "Start any program the plugin names"
         : `Start ${process.program}`,
-      hint: "Can start a background process with additional arguments, using your account’s full access.",
+      hint: processHint(process, deviceEnv),
       icon: TerminalWindowIcon,
       details: (
         <>
@@ -463,12 +512,17 @@ function hostDeclarations(
             </div>
           )}
           {process.agentEnv && (
-            <p className="mb-0 mt-2">
-              May receive the device-wide agent environment variables and the
-              environment variables saved for this plugin’s own local agents.
-              These variables often hold API keys and other secrets, and the
-              plugin can read them through its spawned process.
-            </p>
+            <>
+              <p className="mb-0 mt-2">
+                May receive the device-wide agent environment variables and the
+                environment variables saved for this plugin’s own local agents.
+                These variables often hold API keys and other secrets, and the
+                plugin can read them through its spawned process.
+              </p>
+              {deviceEnv.status !== "idle" && (
+                <p className="mb-0 mt-2">{deviceEnvNote(deviceEnv)}</p>
+              )}
+            </>
           )}
           {!process.chosen && (
             <p className="mb-0 mt-2">
@@ -691,10 +745,13 @@ export function PluginAccessReview({
     agents?.types ?? noTypes,
     noTypes,
   );
+  const deviceEnv = useEnvNames(
+    hasProcessAgentEnv(manifest) || hasProcessAgentEnv(previousManifest),
+  );
   const updating = !!previousManifest;
-  const declaredDetails = hostDeclarations(manifest, types);
+  const declaredDetails = hostDeclarations(manifest, types, deviceEnv);
   const previousDetails = previousManifest
-    ? hostDeclarations(previousManifest, types)
+    ? hostDeclarations(previousManifest, types, deviceEnv)
     : [];
   const previousGrants = previousDetails.map((grant) => grant.signature);
   const removedDetails = previousDetails.filter(

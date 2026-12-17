@@ -452,7 +452,6 @@ export function sortPublisherListings(
 type PublisherListingRowProps = {
   item: PublisherMarketplaceListing;
   installed: boolean;
-  bundled: boolean;
   marketplace?: string | undefined;
   installCounts?: ReadonlyMap<string, number> | undefined;
   onManage(id: string): void;
@@ -468,7 +467,6 @@ type PublisherListingRowProps = {
 function PublisherListingRow({
   item,
   installed,
-  bundled,
   marketplace,
   installCounts,
   installedUpdates,
@@ -481,11 +479,6 @@ function PublisherListingRow({
       {...publisherRow(item, installCounts)}
       marketplace={marketplace}
       label={`View ${item.name} listing`}
-      fallbackIcon={
-        bundled ? (
-          <PublisherCategoryIcon category={item.category || "other"} />
-        ) : undefined
-      }
       onOpen={(event) => onOpen(event.currentTarget)}
       action={pluginRowAction(
         offer ? "Update" : installed ? "Manage" : "Install",
@@ -644,7 +637,6 @@ export function PublisherMarketplace({
       key={item.slug}
       item={item}
       installed={installedIds.has(item.artifact.id)}
-      bundled={bundledIds.has(item.artifact.id)}
       installedUpdates={installedUpdates}
       installCounts={installCounts}
       marketplace={browseControls != null ? undefined : publisherCatalogName}

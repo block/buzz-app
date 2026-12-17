@@ -385,7 +385,7 @@ export function ManagedPlugins({
                 metadata={row?.metadata}
                 label={`View ${name} recommendation`}
                 logo={row?.logo}
-                media={listing}
+                previewMedia={listing}
                 onOpen={() => onBrowse(entry.id, name)}
                 action={
                   entry.state === "other"

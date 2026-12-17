@@ -3326,13 +3326,15 @@ publisherTest(
     await expect(chartsRow.getByText("Bundled", { exact: true })).toBeVisible();
     await expect(chartsRow.getByText("By Buzz", { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 2240, height: 950 });
+    const thumbnails = chartsRow.locator("img[src*='buzz.charts']");
+    await chartsRow.hover();
+    await expect(thumbnails).toHaveCount(4);
+    await expect(thumbnails.last()).toBeVisible();
     await chartsRow.locator("img").first().hover();
-    const gallery = page
-      .getByRole("tooltip")
-      .locator("img[src*='buzz.charts']");
-    await expect(gallery).toHaveCount(4);
+    await expect(thumbnails.last()).toBeVisible();
     await page.setViewportSize({ width: 640, height: 950 });
-    await expect(gallery).toHaveCount(0);
+    await chartsRow.hover();
+    await expect(thumbnails.first()).toBeHidden();
     await page.setViewportSize({ width: 1440, height: 950 });
     await button(page, "Search plugins").click();
     await page
@@ -3342,6 +3344,10 @@ publisherTest(
     await button(page, "Back").click();
     await page.getByRole("tab", { name: /^Installed/ }).click();
     await expect(button(page, "View Golf details")).toBeVisible();
+    // Reopen discovery before the responsive shelf limit is available.
+    const missingLimit = await page.addStyleTag({
+      content: "ul { --preview-size: initial !important; }",
+    });
     await page.getByRole("tab", { name: "All", exact: true }).click();
     await expect(card).toBeVisible();
     await expect(previewCards).toHaveText([/Charts/, /Zulu/]);
@@ -3349,6 +3355,7 @@ publisherTest(
       name: /^View .* (listing|overview)$/,
     });
     await expect(rows).toHaveCount(5);
+    await missingLimit.evaluate((style) => style.remove());
     await button(
       allPlugins,
       "Explore all · Example Publisher Plugins 7 plugins",
@@ -3361,30 +3368,13 @@ publisherTest(
     await expect(
       recommendedRow.getByText("1 install", { exact: true }),
     ).toBeVisible();
+    await page.mouse.move(0, 0);
+    await expect(recommendedRow.locator("img")).toHaveCount(0);
+    await recommendedRow.hover();
     for (const src of [poster, `${poster}?shot=1`, `${poster}?shot=2`]) {
       await expect(recommendedRow.locator(`img[src="${src}"]`)).toBeVisible();
     }
     await expect(recommendedRow.locator("video")).toHaveCount(0);
-    const preview = page.getByRole("tooltip");
-    await page.setViewportSize({ width: 2240, height: 950 });
-    await recommendedRow.locator("img").first().hover();
-    await expect(preview.locator(`img[src="${poster}"]`)).toBeVisible();
-    await expect(preview.locator("video")).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await expect(preview).toHaveCount(0);
-    const first = button(allPlugins, "View Another plugin 0 listing");
-    const second = button(allPlugins, "View Another plugin 1 listing");
-    const image = page.getByRole("tooltip").locator("img");
-    await first.locator("img").first().hover();
-    await expect(image).toHaveAttribute("src", `${poster}?other=0`);
-    await second.locator("img").first().hover();
-    await expect(preview.locator(`img[src="${poster}?other=1"]`)).toBeVisible();
-    await expect(preview.locator(`img[src="${poster}?other=0"]`)).toHaveCount(
-      0,
-    );
-    await page.mouse.move(0, 0);
-    await expect(image).toHaveCount(0);
-    await page.setViewportSize({ width: 1440, height: 950 });
     const morePlugins = page.getByRole("heading", {
       name: "More plugins",
       exact: true,

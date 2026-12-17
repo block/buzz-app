@@ -22,6 +22,7 @@ import {
   categoryRank,
   pluginCategoryDefinitions,
 } from "./plugin-categories";
+import settingsStyles from "./Settings.module.css";
 import styles from "./PluginShelf.module.css";
 
 export type PluginCard = {
@@ -55,7 +56,7 @@ export function publisherRow(
     title: listing.name,
     subtitle: listing.tagline || listing.description,
     logo: listing.logo,
-    media: listing,
+    previewMedia: listing,
     metadata: [
       pluginCategoryLabel(listing.category || "other"),
       ...(installs ? [installs] : []),
@@ -81,10 +82,12 @@ export function useShelfSize(
     if (!active || !container) return;
     const observer = new ResizeObserver(() => {
       const grid = container.querySelector(`.${styles.grid}`);
-      if (grid)
-        setLimit(
-          Number(getComputedStyle(grid).getPropertyValue("--preview-size")),
-        );
+      if (!grid) return;
+      const size = Number(
+        getComputedStyle(grid).getPropertyValue("--preview-size"),
+      );
+      // Keep the last valid cap when styles are temporarily unavailable.
+      if (size === 1 || size === 3 || size === 5) setLimit(size);
     });
     observer.observe(container);
     return () => observer.disconnect();
@@ -153,6 +156,7 @@ export function CategoryShelves({
           onOpen={onOpen}
           installCounts={installCounts}
           key={category.id}
+          category={category.id}
           title={category.label}
           description={category.description}
           cards={remaining.slice(0, previewLimit)}
@@ -165,12 +169,14 @@ export function CategoryShelves({
 }
 
 function PluginShelfIntro({
+  category,
   title,
   titleClassName,
   description,
   count,
   onShowMore,
 }: {
+  category?: string | undefined;
   title: string;
   titleClassName?: string | undefined;
   description: string;
@@ -180,7 +186,8 @@ function PluginShelfIntro({
   return (
     <button
       type="button"
-      className={styles.intro}
+      className={`${styles.intro} ${settingsStyles.pluginCategoryTile}`}
+      data-category={category}
       onClick={onShowMore}
       aria-label={`Explore all · ${title} ${count.toLocaleString()} ${count === 1 ? "plugin" : "plugins"}`}
       aria-description={description}
@@ -275,7 +282,7 @@ function PluginCardRow({
             previewMedia: card.previewMedia,
           })}
       label={card.label ?? `View ${card.name} overview`}
-      fallbackIcon={card.icon}
+      fallbackIcon={card.listing ? undefined : card.icon}
       trailing={
         !card.rowAction && card.installed ? <PluginInstalledBadge /> : undefined
       }
@@ -285,6 +292,7 @@ function PluginCardRow({
 }
 
 export function PluginShelf({
+  category,
   title,
   titleClassName,
   description,
@@ -297,6 +305,7 @@ export function PluginShelf({
   showSource = false,
 }: PluginCardsProps & {
   showSource?: boolean;
+  category?: string | undefined;
   title: string;
   titleClassName?: string | undefined;
   description: string;
@@ -312,6 +321,7 @@ export function PluginShelf({
       <ul className={styles.grid}>
         <li>
           <PluginShelfIntro
+            category={category}
             title={title}
             titleClassName={titleClassName}
             description={description}

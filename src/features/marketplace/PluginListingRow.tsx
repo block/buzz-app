@@ -1,6 +1,4 @@
-import { useInView } from "motion/react";
 import {
-  useRef,
   useState,
   type ComponentPropsWithRef,
   type MouseEvent,
@@ -10,9 +8,8 @@ import { PuzzleIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
-import { bundledMediaUrl, listingImageUrl } from "./media-url";
+import { listingImageUrl } from "./media-url";
 import { pluginMediaImages, type PluginMediaSource } from "./PluginMedia";
-import { PluginRowPreview } from "./PluginRowPreview";
 import styles from "./PluginListingRow.module.css";
 
 export function PluginListingIcon({
@@ -42,45 +39,14 @@ export function PluginListingIcon({
   );
 }
 
-// Only request a video frame for visible rows that have no usable poster.
-function VideoStill({ src, onError }: { src: string; onError: () => void }) {
-  const ref = useRef<HTMLVideoElement>(null);
-  const visible = useInView(ref);
-  return (
-    <video
-      ref={ref}
-      src={visible ? src : undefined}
-      muted
-      playsInline
-      preload="metadata"
-      onLoadedMetadata={(event) => {
-        event.currentTarget.currentTime = 0.1;
-      }}
-      onError={onError}
-    />
-  );
-}
-
-function RowPreview({
-  media,
-  fallback,
-}: {
-  media: PluginMediaSource;
-  fallback: ReactNode;
-}) {
+function RowThumbnails({ media }: { media: PluginMediaSource }) {
   const [failed, setFailed] = useState<string[]>([]);
-  const fail = (url: string) => setFailed((previous) => [...previous, url]);
-  const demo = bundledMediaUrl(media.demo);
-  const artwork = listingImageUrl(media.artwork);
-  const poster = artwork && !failed.includes(artwork) ? artwork : undefined;
-  const still = demo && !poster && !failed.includes(demo) ? demo : undefined;
-  const images = pluginMediaImages(media)
+  const images = pluginMediaImages(media, true)
     .filter((url) => !failed.includes(url))
-    .slice(0, still ? 2 : 3);
-  if (!still && !images.length) return fallback;
+    .slice(0, 4);
+  if (!images.length) return null;
   return (
-    <span className={styles.preview} aria-hidden="true">
-      {still && <VideoStill src={still} onError={() => fail(still)} />}
+    <span className={styles.thumbnails} aria-hidden="true">
       {images.map((url) => (
         <img
           key={url}
@@ -88,7 +54,7 @@ function RowPreview({
           alt=""
           loading="lazy"
           referrerPolicy="no-referrer"
-          onError={() => fail(url)}
+          onError={() => setFailed((previous) => [...previous, url])}
         />
       ))}
     </span>
@@ -101,8 +67,6 @@ function PluginRowContent({
   subtitle,
   metadata,
   icon,
-  media,
-  previewMedia,
   trailing,
 }: {
   title: ReactNode;
@@ -110,27 +74,12 @@ function PluginRowContent({
   subtitle?: string | undefined;
   metadata?: readonly string[] | undefined;
   icon: ReactNode;
-  media?: PluginMediaSource | undefined;
-  previewMedia?: PluginMediaSource | undefined;
   trailing?: ReactNode;
 }) {
-  const leading = (
-    <span className={styles.leading}>
-      {media ? <RowPreview media={media} fallback={icon} /> : icon}
-    </span>
-  );
   return (
     <ChoiceRow
       responsive
-      leading={
-        previewMedia &&
-        (bundledMediaUrl(previewMedia.demo) ||
-          pluginMediaImages(previewMedia).length) ? (
-          <PluginRowPreview media={previewMedia} trigger={leading} />
-        ) : (
-          leading
-        )
-      }
+      leading={<span className={styles.leading}>{icon}</span>}
       label={
         <span className={`${styles.title} text-label-sm font-bold`}>
           <span>{title}</span>
@@ -185,8 +134,7 @@ export function PluginListingRow({
   buttonProps,
   subtitle,
   logo,
-  media,
-  previewMedia = media,
+  previewMedia,
   fallbackIcon,
   label,
   description,
@@ -208,7 +156,6 @@ export function PluginListingRow({
   subtitle?: string | undefined;
   logo?: string | undefined;
   previewMedia?: PluginMediaSource | undefined;
-  media?: PluginMediaSource | undefined;
   fallbackIcon?: ReactNode;
   label: string;
   description?: string | undefined;
@@ -224,7 +171,10 @@ export function PluginListingRow({
     <article
       className={styles.row}
       onPointerEnter={(event) => {
-        if (typeof action === "function" && event.pointerType === "mouse")
+        if (
+          (previewMedia || typeof action === "function") &&
+          event.pointerType === "mouse"
+        )
           setHovered(true);
       }}
       onPointerLeave={() => setHovered(false)}
@@ -249,11 +199,10 @@ export function PluginListingRow({
           }
           subtitle={subtitle}
           metadata={metadata}
-          previewMedia={previewMedia}
-          media={logo ? undefined : media}
           icon={<PluginListingIcon logo={logo} fallback={fallbackIcon} />}
           trailing={trailing}
         />
+        {hovered && previewMedia && <RowThumbnails media={previewMedia} />}
       </button>
       {control && <div className={styles.action}>{control}</div>}
     </article>

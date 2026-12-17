@@ -2,7 +2,6 @@ import type { LinkedInstalledDetails } from "./LinkedPluginOverview";
 import { MobileSettings } from "../features/pairing/MobileApp";
 import { builderlabPhone } from "../features/identity/builderlab-account";
 import { useInstalledPluginUpdates } from "./InstalledPluginUpdates";
-import { PluginRowPreviewGroup } from "../features/marketplace/PluginRowPreview";
 import {
   PluginListingIcon,
   pluginRowAction,
@@ -477,7 +476,7 @@ function PluginCategoryTiles({
           ...published.map((item) => item.artifact.id),
         ]).size,
         icons,
-        previews: [...previews].slice(0, 3),
+        previews: [...previews].slice(0, icons ? 4 : 3),
       };
     })
     .filter(({ count }) => count)
@@ -505,7 +504,15 @@ function PluginCategoryTiles({
                     aria-hidden="true"
                   >
                     {previews.map((url) => (
-                      <span key={url} className={shelfStyles.categoryPreview}>
+                      <span
+                        key={url}
+                        className={
+                          icons
+                            ? `${shelfStyles.categoryPreview} ${styles.pluginIcon}`
+                            : shelfStyles.categoryPreview
+                        }
+                        data-branded={icons || undefined}
+                      >
                         <img
                           src={url}
                           alt=""
@@ -2446,8 +2453,7 @@ export function Settings({
             );
           }}
           logo={plugin.source === "bundled" ? undefined : listing?.logo}
-          media={listing}
-          previewMedia={pluginsPage ? previewMedia : undefined}
+          previewMedia={pluginsPage ? previewMedia : listing}
           fallbackIcon={icon}
           title={name}
           titleAccessory={
@@ -3276,7 +3282,7 @@ export function Settings({
                       const catalogTab =
                         filter === "all" || filter === "marketplace";
                       return (
-                        <PluginRowPreviewGroup
+                        <div
                           key={filter}
                           hidden={filter !== pluginFilter}
                           className={
@@ -3525,7 +3531,7 @@ export function Settings({
                               />
                             )}
                           {filter === pluginFilter && categoryShelves}
-                        </PluginRowPreviewGroup>
+                        </div>
                       );
                     },
                   )}

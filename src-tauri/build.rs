@@ -402,7 +402,6 @@ fn configure_plugin_catalog(root: &std::path::Path) {
     const KEY: &str = "BUZZ_BUILD_PLUGIN_CATALOG_URL";
     let local = root.join("../.env.local");
     println!("cargo:rerun-if-env-changed={KEY}");
-    println!("cargo:rerun-if-changed={}", local.display());
     let values = build_env::load(&local, &[KEY], |key| std::env::var(key).ok())
         .expect("Invalid plugin catalog build configuration");
     if let Some(value) = values.get(KEY).filter(|value| !value.is_empty()) {

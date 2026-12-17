@@ -842,7 +842,8 @@ function Composer({
       live.current = false;
     };
   }, []);
-  const mentionRoster = useContext(DraftMentionRoster)?.recipients;
+  const draftRoster = useContext(DraftMentionRoster);
+  const mentionRoster = draftRoster?.recipients;
   const fixedDm = useContext(FixedDirectMessage);
   // A pending mention settles after later renders; admit it against the roster then.
   const currentRoster = useRef(mentionRoster);
@@ -4162,10 +4163,11 @@ function Composer({
       // the message notifies whatever its tags say.
       const quietNamed = captured.quiet ?? [];
       const quietRefused = quietRefusal(quietNamed, {
+        // A DM's other member, or the one a new DM or forward would start.
         partner:
           dmMembers?.length === 2
             ? dmMembers.find((key) => key !== session.viewer)
-            : undefined,
+            : draftRoster?.partner,
         // A name also typed as `@name` is notified by that mention, as in
         // any other conversation; only picker selections are refused.
         ...(routing

@@ -61,6 +61,37 @@ const editableLink = (node: RootContent): node is Link =>
 const text = (value: string, marks: readonly Mark[] = []) =>
   value ? [schema.text(value, marks)] : [];
 
+const SPOILER = "||";
+
+// Escaped and code text never hides anything.
+const holdsSpoilerDelimiters = (node: EditorNode) =>
+  node.textContent.includes(SPOILER) &&
+  !node.marks.some(
+    (mark) =>
+      mark.type === schema.marks.code || mark.type === schema.marks.literal,
+  );
+
+/** Chat sends a spoiler mark as `||text||`. Pair those delimiters in a
+ * paragraph's text back into the mark, as the timeline pairs them. */
+function spoilers(nodes: readonly EditorNode[]): EditorNode[] {
+  const spoiler = schema.marks.spoiler.create();
+  const output: EditorNode[] = [];
+  let hidden = false;
+  const add = (node: EditorNode) =>
+    output.push(hidden ? node.mark(spoiler.addToSet(node.marks)) : node);
+  for (const node of nodes) {
+    if (!node.isText || !holdsSpoilerDelimiters(node)) {
+      add(node);
+      continue;
+    }
+    node.textContent.split(SPOILER).forEach((value, index) => {
+      if (index) hidden = !hidden;
+      text(value, node.marks).forEach(add);
+    });
+  }
+  return hidden ? [...nodes] : output;
+}
+
 /** Editor nodes for the Markdown tree of one source. Chat keeps line breaks,
  * links and the blocks its composer does not format as typed source, the way
  * that composer holds them. */
@@ -210,11 +241,13 @@ class DraftReader {
         { level: node.depth },
         node.children.flatMap((child) => this.inline(child)),
       ),
-    paragraph: (node) =>
-      schema.nodes.paragraph.create(
+    paragraph: (node) => {
+      const inline = node.children.flatMap((child) => this.inline(child));
+      return schema.nodes.paragraph.create(
         null,
-        node.children.flatMap((child) => this.inline(child)),
-      ),
+        this.#chat ? spoilers(inline) : inline,
+      );
+    },
     code: (node) =>
       schema.nodes.code_block.create(
         { language: node.lang ?? null },

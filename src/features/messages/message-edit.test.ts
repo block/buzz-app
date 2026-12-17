@@ -226,6 +226,10 @@ describe("messageEditDraft", () => {
       ["blockquote: quoted", "paragraph: ", "paragraph: after"],
     ],
     ["a \\*literal\\*", ["paragraph: a *literal*"]],
+    [
+      "||secret|| and ||**bold secret**||",
+      ["paragraph: secret and bold secret"],
+    ],
   ])(
     "opens %j formatted as typed, and saving it unchanged sends it as it was",
     (content, blocks) => {

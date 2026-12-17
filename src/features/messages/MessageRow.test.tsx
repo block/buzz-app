@@ -5000,10 +5000,11 @@ it("keeps a mounted row unrendered while a plugin re-registers an action it does
   }
 });
 
-it("contains a throwing plugin action icon and opened component", async () => {
+it("contains a throwing plugin action icon and opened component, and closes a failed popover", async () => {
   const broken = () => {
     throw new Error("broken contribution");
   };
+  let popoverFails = true;
   const entry = (
     id: string,
     icon: () => React.ReactNode,
@@ -5021,6 +5022,30 @@ it("contains a throwing plugin action icon and opened component", async () => {
   const actions = [
     entry("Broken icon", broken, () => null),
     entry("Broken component", () => <span>ok icon</span>, broken),
+    {
+      ...entry(
+        "Note",
+        () => null,
+        () => null,
+      ),
+      placement: "menu" as const,
+      component: ({
+        openPopover,
+      }: {
+        openPopover?: ((from: Element) => void) | undefined;
+      }) => (
+        <MenuItem onClick={(event) => openPopover?.(event.currentTarget)}>
+          Add a note…
+        </MenuItem>
+      ),
+      popover: {
+        title: "Add a note",
+        component: () => {
+          if (popoverFails) throw new Error("broken popover");
+          return <input aria-label="Note" />;
+        },
+      },
+    },
   ];
   const none: never[] = [];
   const empty = { snapshot: () => none, subscribe: () => () => {} };
@@ -5068,6 +5093,23 @@ it("contains a throwing plugin action icon and opened component", async () => {
     fireEvent.click(screen.getByRole("menuitem", { name: /Broken component/ }));
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     expect(screen.getByText("Root")).toBeInTheDocument();
+
+    const more = screen.getByRole("button", { name: "More message actions" });
+    fireEvent.click(more);
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add a note…" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(more).toHaveFocus());
+    popoverFails = false;
+    fireEvent.click(more);
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Add a note…" }),
+    );
+    expect(
+      await screen.findByRole("dialog", { name: "Add a note" }),
+    ).toBeInTheDocument();
   } finally {
     error.mockRestore();
     cleanup();

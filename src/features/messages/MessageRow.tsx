@@ -1605,7 +1605,21 @@ function MessageRowContent({
   const overlays = (
     <>
       {opened && session && extensions?.actions && (
-        <ContributionBoundary key={contributionKey(opened)} fallback={null}>
+        <ContributionBoundary
+          key={contributionKey(opened)}
+          fallback={null}
+          // A component that fails closes its action, so the row can open it
+          // again, and takes back focus that went with it.
+          onFailedChange={(failed) => {
+            if (!failed) return;
+            closeOpened();
+            if (
+              !document.activeElement ||
+              document.activeElement === document.body
+            )
+              menuTrigger.current?.focus({ preventScroll: true });
+          }}
+        >
           {openedPopover && popoverAt ? (
             <PopoverRoot
               open

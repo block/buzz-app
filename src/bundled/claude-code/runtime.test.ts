@@ -2962,6 +2962,7 @@ it("stops a local Claude request while its replacement router is getting ready",
         signal: requestSignal ?? lifetime.signal,
       }),
   });
+  if (!running) throw new Error("Expected a conversation handoff");
   let handed = false;
   void running.then(
     () => {

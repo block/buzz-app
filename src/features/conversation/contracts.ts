@@ -864,6 +864,8 @@ export type WorkspaceSlots = Readonly<{
   trailing?: true;
   aside?: true;
   replyHold?: true;
+  /** An embedded thread uses only local history while `replyHold` is set. */
+  heldThreadReads?: true;
   composerDefault?: true;
   /** The workspace's `ref` takes a `ConversationWorkspaceHandle`. */
   openMessage?: true;

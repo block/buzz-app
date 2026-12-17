@@ -294,6 +294,7 @@ export type MessageRowProps = {
 
 // A thread keeps its request across row remounts. Plugins pass numbers.
 type InternalMessageRowProps = MessageRowProps & {
+  localOnly?: boolean | undefined;
   mediaSeek?: MediaSeek | undefined;
   /** The summary of the row's reply branch, from the host that draws the
    * branch, only while the branch shows one. It follows the message, above
@@ -468,6 +469,7 @@ function PresenceAvatarButton({
 }
 
 function MessageRowContent({
+  localOnly,
   row,
   broadcastRoot,
   broadcastExcerpt,
@@ -1447,7 +1449,7 @@ function MessageRowContent({
     session && overflowItems === undefined ? (
       <MessageManagementItems row={row} session={session} group={group} />
     ) : undefined;
-  const messageActions = (target?: ReactElement, withToolbar?: boolean) => (
+  const renderActions = (target?: ReactElement, withToolbar?: boolean) => (
     <MessageActionBar
       withToolbar={withToolbar}
       rowRef={rowRef}
@@ -1552,6 +1554,9 @@ function MessageRowContent({
       {target}
     </MessageActionBar>
   );
+  const messageActions = localOnly
+    ? (target?: ReactElement) => target ?? null
+    : renderActions;
   const overlays = (
     <>
       {opened && session && extensions?.actions && (

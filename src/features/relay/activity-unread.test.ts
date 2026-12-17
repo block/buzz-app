@@ -645,3 +645,206 @@ test("ordinary non-broadcast DM thread reply stays unread in Activity when the D
   expect(dmItem).toBeDefined();
   expect(dmItem?.unreadCount).toBeGreaterThan(0);
 });
+
+test("thread and root-message snapshots honor relay row state while preserving device-local marks", async () => {
+  const root = message(peer, CHANNEL, "root mention", 10);
+  const reply = message(peer, CHANNEL, "reply", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const unreadRoot = message(peer, CHANNEL, "unread thread root", 12);
+  const h = await setup(
+    [root, reply, unreadRoot],
+    [
+      conversationRow(CHANNEL, { unread: true, preview: unreadRoot.id }),
+      threadRow(root.id, CHANNEL, { unread: false }),
+      threadRow(unreadRoot.id, CHANNEL, { unread: true, preview: hex("d") }),
+    ],
+  );
+  const threadTarget = {
+    kind: "thread" as const,
+    channelId: CHANNEL,
+    rootId: root.id,
+  };
+  const rootTarget = {
+    kind: "message" as const,
+    channelId: CHANNEL,
+    messageId: root.id,
+  };
+  const unreadThreadTarget = {
+    kind: "thread" as const,
+    channelId: CHANNEL,
+    rootId: unreadRoot.id,
+  };
+  let baseThread: UnreadSnapshot = {
+    target: threadTarget,
+    observedCount: 2,
+    attentionCount: 2,
+    coverage: "observed",
+    freshness: "observed",
+    manual: "local-only",
+  };
+  let baseRoot: UnreadSnapshot = {
+    target: rootTarget,
+    observedCount: 1,
+    attentionCount: 1,
+    coverage: "observed",
+    freshness: "observed",
+    manual: "none",
+  };
+  const baseUnreadThread: UnreadSnapshot = {
+    target: unreadThreadTarget,
+    observedCount: 0,
+    attentionCount: 0,
+    coverage: "observed",
+    freshness: "observed",
+    manual: "none",
+  };
+  vi.spyOn(h.base, "snapshot").mockImplementation((target) => {
+    if (target.kind === "thread" && target.rootId === root.id)
+      return baseThread;
+    if (target.kind === "thread" && target.rootId === unreadRoot.id)
+      return baseUnreadThread;
+    if (target.kind === "message" && target.messageId === root.id)
+      return baseRoot;
+    return {
+      target,
+      observedCount: 0,
+      attentionCount: 0,
+      coverage: "observed",
+      freshness: "observed",
+      manual: "none",
+    };
+  });
+
+  await h.loaded();
+
+  // Relay-read thread suppresses both thread and root-message local counts,
+  // even when the enclosing channel has other unread messages.
+  const readThread = h.unread.snapshot(threadTarget);
+  expect(readThread).toBe(h.unread.snapshot(threadTarget));
+  expect(readThread).toMatchObject({
+    observedCount: 0,
+    attentionCount: 0,
+    manual: "none",
+    row: { observedCount: 0, attentionCount: 0, markedCount: 0 },
+  });
+  const readRoot = h.unread.snapshot(rootTarget);
+  expect(readRoot).toBe(h.unread.snapshot(rootTarget));
+  expect(readRoot).toMatchObject({
+    observedCount: 0,
+    attentionCount: 0,
+    manual: "none",
+  });
+
+  // Device-local reply marks survive a relay-read thread row.
+  baseThread = {
+    ...baseThread,
+    marked: Object.freeze({ count: 1, attention: 1 }),
+  };
+  expect(h.unread.snapshot(threadTarget)).toMatchObject({
+    observedCount: 1,
+    attentionCount: 1,
+    manual: "none",
+    row: { observedCount: 1, attentionCount: 1, markedCount: 0 },
+  });
+
+  // Device-local root marks survive a relay-read thread row.
+  baseRoot = {
+    ...baseRoot,
+    manual: "local-only",
+    marked: Object.freeze({ count: 1, attention: 1 }),
+  };
+  expect(h.unread.snapshot(rootTarget)).toBe(baseRoot);
+
+  // Relay-unread thread projects row unread without inflating top-level
+  // observedCount (so ThreadPanel does not page for locally absent replies).
+  expect(h.unread.snapshot(unreadThreadTarget)).toMatchObject({
+    observedCount: 0,
+    attentionCount: 0,
+    row: { observedCount: 1, attentionCount: 0, markedCount: 0 },
+  });
+});
+
+test("prepareThreadRead and markUnreadLocal handle relay-only threads without local root evidence", async () => {
+  const relayRoot = hex("e");
+  const relayReply = hex("f");
+  const missingRoot = hex("d");
+  const h = await setup(
+    [],
+    [
+      conversationRow(CHANNEL, { unread: false, preview: hex("a") }),
+      threadRow(relayRoot, CHANNEL, { unread: true, preview: relayReply }),
+    ],
+  );
+  const target = {
+    kind: "thread" as const,
+    channelId: CHANNEL,
+    rootId: relayRoot,
+  };
+  const missingTarget = {
+    kind: "thread" as const,
+    channelId: CHANNEL,
+    rootId: missingRoot,
+  };
+  vi.spyOn(h.base, "snapshot").mockImplementation((t) => ({
+    target: t,
+    observedCount: null,
+    attentionCount: null,
+    coverage: "unknown",
+    freshness: "unknown",
+    manual: "none",
+  }));
+  Object.assign(h.base, {
+    prepareChannelRead: vi.fn(() => async () => ({
+      operationId: "channel",
+      durability: "saved" as const,
+      sync: "pending" as const,
+    })),
+    prepareThreadRead: vi.fn(() => {
+      throw new Error("Verified readable message evidence unavailable");
+    }),
+    markUnreadLocal: vi.fn(async () => {
+      throw new Error("Verified readable message evidence unavailable");
+    }),
+  });
+
+  await h.loaded();
+  expect(h.unread.snapshot(target)).toMatchObject({
+    coverage: "unknown",
+    row: { observedCount: 1, attentionCount: 0 },
+  });
+
+  // Clearing a relay-only unread thread sends mark_through using the relay
+  // row's preview ID and clears its projected row unread state.
+  await h.unread.prepareThreadRead(CHANNEL, relayRoot)();
+  expect(h.sent.at(-1)).toEqual([
+    {
+      type: "mark_through",
+      target: { channelId: CHANNEL, rootId: relayRoot },
+      messageId: relayReply,
+    },
+  ]);
+  expect(h.unread.snapshot(target)).toMatchObject({
+    row: { observedCount: 0, attentionCount: 0 },
+  });
+
+  // Marking the same relay-listed thread unread again works without local root.
+  await h.unread.markUnreadLocal(target);
+  expect(h.sent.at(-1)).toEqual([
+    {
+      type: "mark_unread",
+      target: { channelId: CHANNEL, rootId: relayRoot },
+    },
+  ]);
+  expect(h.unread.snapshot(target)).toMatchObject({
+    row: { observedCount: 1, attentionCount: 0 },
+  });
+
+  // An unloaded thread not listed by the relay still throws the base error.
+  expect(() => h.unread.prepareThreadRead(CHANNEL, missingRoot)).toThrow(
+    "Verified readable message evidence unavailable",
+  );
+  await expect(h.unread.markUnreadLocal(missingTarget)).rejects.toThrow(
+    "Verified readable message evidence unavailable",
+  );
+});

@@ -319,9 +319,9 @@ if that desktop app is up and running.
   mark (in full when short, or as a two-line preview when longer or with
   attachments) before tucking back into the mark. Hover or focus the card or
   mark to pause dismissal silently, click an item to open it, click the mark to
-  show its rows inline, or press Escape to dismiss it. Arrivals settle straight
-  into their mark when you are scrolled up, the window is unfocused, or history
-  is loading.
+  show its rows inline, or press Escape to dismiss it. Previews appear while
+  Buzz is visible, even when another window has focus. Arrivals settle straight
+  into their mark when you scroll up, hide the conversation, or load history.
   Messages with screenshots or files can also be shown as compact rows; open
   the thread to view the message and its attachments.
   Ask an agent, in a request or a standing instruction, to post a message as
@@ -897,6 +897,16 @@ provider answers them: Builderlab (signed in to that community's server),
 TypeSafe (with that community's own API key) or **Off**. Until you choose, Builderlab
 answers where it's offered, otherwise TypeSafe. If the chosen provider can't
 answer, the row says why; no other provider answers instead.
+
+## Usage
+
+Usage is a bundled plugin, off by default. Turn it on in **Settings → Plugins →
+Manage plugins**. **Settings → Plugins → Usage** estimates what your agents on
+this computer cost, at published API prices unless a harness records its own
+cost. It is an estimate, not your bill. While Usage is on, today's total shows
+beside Send and updates every 10 seconds while an agent works; select it
+to see each agent's share, and **Open Usage** for sessions, models and dates.
+Hosted agents and agents on other devices are not counted. Only you see it.
 
 ## Saved
 

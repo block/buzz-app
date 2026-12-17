@@ -117,15 +117,15 @@ export function LinkedPluginOverview({
   }, [element, loading, reducedMotion]);
   // A publisher can describe an older release at the same content-addressed
   // location. Checkout still uses the link's original URL and digest.
-  const listing = data.listings?.find(({ slug: listingSlug, artifact }) =>
-    pinned
-      ? artifact.id === pinned.id &&
-        (artifact.sha256 === pinned.sha256
-          ? artifact.url === pinned.url
-          : artifact.url.includes(artifact.sha256) &&
-            artifact.url.replace(artifact.sha256, pinned.sha256) === pinned.url)
-      : listingSlug === slug,
-  );
+  const listing = pinned
+    ? (data.listings?.find((item) => matchesPublisherRelease(item, pinned)) ??
+      data.listings?.find(
+        ({ artifact }) =>
+          artifact.id === pinned.id &&
+          artifact.url.includes(artifact.sha256) &&
+          artifact.url.replace(artifact.sha256, pinned.sha256) === pinned.url,
+      ))
+    : data.listings?.find((item) => item.slug === slug);
   const source = pinned ?? listing?.artifact;
   const installed =
     source &&

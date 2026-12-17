@@ -1151,9 +1151,25 @@ publisherTest(
     ).toBeVisible();
     await page.evaluate(() => {
       window.heldPublisherCatalog = undefined;
+      // A related release can precede the exact pin under a different slug.
+      const plugins = window.publisherMarketplaceCatalog.plugins;
+      const { id, artifact } = plugins[0];
+      const sha256 = "d".repeat(64);
+      plugins.unshift({
+        id,
+        slug: "alternate",
+        name: "Alternate release",
+        artifact: {
+          url: artifact.url.replace(artifact.sha256, sha256),
+          sha256,
+        },
+      });
     });
     await button(product, "Retry").click();
     await expect(listing.getByText("Read the plugin guide.")).toBeVisible();
+    await page.evaluate(() =>
+      window.publisherMarketplaceCatalog.plugins.shift(),
+    );
     await expect(pluginsPage(page)).toHaveCount(0);
     await expect(review).toHaveCount(0);
     await page.evaluate(() =>

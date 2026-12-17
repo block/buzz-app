@@ -302,6 +302,10 @@ function followLayout(element: HTMLElement, top: number) {
     element.dispatchEvent(new Event("virtua-scroll-adjust"));
 }
 
+function renderedMessageId(noticeIds: ReadonlyMap<string, string>, id: string) {
+  return noticeIds.get(id) ?? id;
+}
+
 function positionAt(
   element: HTMLElement,
   restoredAnchor?: string,
@@ -1051,7 +1055,7 @@ function Timeline({
     (navigation?.target.kind === "conversation" && !returning
       ? navigation.target.messageId
       : undefined);
-  const targetId = requestedId && (noticeIds.get(requestedId) ?? requestedId);
+  const targetId = requestedId && renderedMessageId(noticeIds, requestedId);
   const rows = chronologicalRows;
   const lastPublicMessage = publicMessageNeighbor(rows, rows.length, -1);
   // The working cue skips membership notes: one landing mid-turn, such as an
@@ -1958,6 +1962,8 @@ function Timeline({
       ? heldReader.current
       : undefined;
   const heldId = retained?.id ?? savedPosition.current?.anchor?.id;
+  const heldRowId =
+    heldId && renderedMessageId(edges.current.noticeIds, heldId);
   // Nested activity is measured by its disclosure, in both snapshots. Keep
   // the inner ID/Y for the exact reading anchor, but compare owner offsets.
   const held =
@@ -1973,11 +1979,7 @@ function Timeline({
           scroller.current?.querySelectorAll<HTMLElement>(
             "[data-message-id]",
           ) ?? [],
-        ).find(
-          (row) =>
-            row.dataset.messageId ===
-            (heldId && (edges.current.noticeIds.get(heldId) ?? heldId)),
-        );
+        ).find((row) => row.dataset.messageId === heldRowId);
   reader.current = {
     id: held < 0 ? undefined : heldId,
     top: held < 0 ? 0 : (handle.current?.getItemOffset(held) ?? 0),
@@ -2073,7 +2075,7 @@ function Timeline({
     // New rows can leave the initial offset unchanged. Hold through their
     // measurements, but leave ordinary prepend follow-up renders to Virtua.
     const row = element.querySelector<HTMLElement>(
-      `[data-message-id="${CSS.escape(noticeIds.get(id) ?? id)}"]`,
+      `[data-message-id="${CSS.escape(renderedMessageId(noticeIds, id))}"]`,
     );
     // A divider changes the anchor's inset inside its virtual item before
     // Virtua commits the new item height. Hold the same message through both.
@@ -2114,7 +2116,7 @@ function Timeline({
     let mounted = !!row;
     const top = () => {
       const row = element.querySelector(
-        `[data-message-id="${CSS.escape(noticeIds.get(anchor.id) ?? anchor.id)}"]`,
+        `[data-message-id="${CSS.escape(renderedMessageId(noticeIds, anchor.id))}"]`,
       );
       if (!row) return undefined;
       if (!mounted) {

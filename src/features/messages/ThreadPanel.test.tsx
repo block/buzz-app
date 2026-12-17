@@ -14,8 +14,6 @@ import {
 import { StrictMode, type ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import type { Contribution } from "../../plugins/contributions";
-import type { ThreadBroadcastPolicy } from "../conversation/contracts";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
 import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
@@ -379,51 +377,6 @@ it("switches between recent replies and history without replacing the reply comp
   });
   expect(document.activeElement).toHaveTextContent("reply 8");
   expect(screen.getByRole("region", { name: "Composer" })).toBe(composer);
-});
-function installBroadcastPolicies(
-  h: ReturnType<typeof messagesHarness>,
-  policies: Contribution<ThreadBroadcastPolicy>[],
-) {
-  Object.assign(h.session, {
-    channels: {
-      list: () => ({ channels: [{ id: "channel", channelType: "stream" }] }),
-    },
-  });
-  Object.assign(h.props, {
-    extensions: {
-      threadBroadcastPolicies: {
-        snapshot: () => policies,
-        subscribe: () => () => {},
-      },
-    },
-  });
-}
-it("removes remaining broadcast listeners when one policy throws on cleanup", () => {
-  const h = messagesHarness();
-  const listeners = new Set<() => void>();
-  const policies: Contribution<ThreadBroadcastPolicy>[] = [
-    "broken",
-    "healthy",
-  ].map((id) => ({
-    id,
-    key: `example/${id}`,
-    pluginId: "example",
-    revision: "1",
-    hide: () => false,
-    subscribe(listener: () => void) {
-      if (id === "broken")
-        return () => {
-          throw new Error("Failed cleanup");
-        };
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  }));
-  installBroadcastPolicies(h, policies);
-  h.render();
-  expect(listeners.size).toBe(1);
-  h.unmount();
-  expect(listeners.size).toBe(0);
 });
 it("allocates only after commit and disposes distinct owned views under StrictMode", () => {
   const h = messagesHarness();

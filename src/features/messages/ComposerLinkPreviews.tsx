@@ -40,15 +40,29 @@ export function draftLinkSource(draft: {
 function markedLinkSource(doc: EditorNode) {
   const projection = projectComposerDocument(doc);
   const draft = projection.draft.text;
-  const spans: { start: number; end: number; href: string }[] = [];
+  const { link, literal, spoiler } = composerSchema.marks;
+  const spans: {
+    start: number;
+    end: number;
+    href: string;
+    hidden: boolean;
+    plain: boolean;
+  }[] = [];
   doc.descendants((node, position) => {
-    const mark = composerSchema.marks.link.isInSet(node.marks);
+    const mark = link.isInSet(node.marks);
     if (!node.isInline || !mark) return;
     const start = projection.source(position);
     const end = projection.source(position + node.nodeSize);
+    const hidden = !!spoiler.isInSet(node.marks);
+    const plain =
+      node.isText &&
+      node.marks.every((item) => item.type === link || item.type === literal);
     const last = spans.at(-1);
-    if (last?.end === start && last.href === mark.attrs.href) last.end = end;
-    else spans.push({ start, end, href: mark.attrs.href });
+    if (last?.end === start && last.href === mark.attrs.href) {
+      last.end = end;
+      last.hidden ||= hidden;
+      last.plain &&= plain;
+    } else spans.push({ start, end, href: mark.attrs.href, hidden, plain });
   });
   let text = "";
   let offset = 0;
@@ -59,7 +73,10 @@ function markedLinkSource(doc: EditorNode) {
     text += draft.slice(offset, span.start);
     const from = text.length;
     // The label is the draft's own text; only the destination matters here.
-    text += `[link](${span.href.replace(/[\\()]/g, "\\$&")})`;
+    // A spoiler's link stays hidden, and its label must not read as a link.
+    text += span.hidden
+      ? "x".repeat(span.end - span.start)
+      : `[link](${span.href.replace(/[\\()]/g, "\\$&")})`;
     written.push({ ...span, from, to: text.length });
     offset = span.end;
   }
@@ -80,10 +97,18 @@ function markedLinkSource(doc: EditorNode) {
       );
       if (!span)
         return { ...edit, start: onDraft(edit.start), end: onDraft(edit.end) };
-      if (edit.start !== span.from || edit.end !== span.to) return undefined;
+      // Written out as text, a label keeps only its characters, so one with
+      // formatting or a chip stays a link.
+      if (
+        span.hidden ||
+        !span.plain ||
+        edit.start !== span.from ||
+        edit.end !== span.to
+      )
+        return undefined;
       const label = draft
         .slice(span.start, span.end)
-        .replace(/[\\[\]]/g, "\\$&");
+        .replace(/[\\`*_[\]<>|~&]/g, "\\$&");
       return {
         start: span.start,
         end: span.end,

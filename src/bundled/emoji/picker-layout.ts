@@ -16,6 +16,8 @@ export const composerAnchor = (form: Element, trigger: Element) => ({
   contextElement: form,
   getBoundingClientRect() {
     const box = form.getBoundingClientRect();
+    // A hidden toolbar (recording a voice note) leaves no trigger to clamp to.
+    if (!trigger.getClientRects().length) return box;
     const room =
       Math.min(26 * rootFontSize(document), 0.55 * window.innerHeight) + 22;
     const top = Math.min(

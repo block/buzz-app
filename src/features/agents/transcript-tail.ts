@@ -1,6 +1,5 @@
 // Incremental JSONL reads for harness usage. The host verifies the entire
 // consumed prefix before returning new bytes, including changes in the middle.
-import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { HostFilePage } from "../host/service";
 
@@ -28,6 +27,15 @@ type GrowingFile<S> = Readonly<{
 // Only a BOM at the very beginning of the file is ignored.
 const decode = (bytes: Uint8Array, at: number) =>
   new TextDecoder("utf-8", { ignoreBOM: at > 0 }).decode(bytes);
+
+async function hashPrefix(bytes: Uint8Array, end: number) {
+  const prefix =
+    bytes.buffer instanceof ArrayBuffer
+      ? new Uint8Array(bytes.buffer, bytes.byteOffset, end)
+      : bytes.slice(0, end);
+  const hash = await crypto.subtle.digest("SHA-256", prefix);
+  return bytesToHex(new Uint8Array(hash));
+}
 
 export async function readGrowing<S>(
   stops: TranscriptTails<S>,
@@ -59,13 +67,11 @@ export async function readGrowing<S>(
       : state;
     const rest = decode(bytes.subarray(end), start + end);
     const result = rest.trim() ? file.readOn(complete, rest, false) : complete;
-    if (file.readPage && stops.get(key) === entry)
-      entry.tail = {
-        end: start + end,
-        hash:
-          append?.prefixSha256 ?? bytesToHex(sha256(bytes.subarray(0, end))),
-        state: complete,
-      };
+    if (file.readPage && stops.get(key) === entry) {
+      const hash = append?.prefixSha256 ?? (await hashPrefix(bytes, end));
+      if (stops.get(key) === entry)
+        entry.tail = { end: start + end, hash, state: complete };
+    }
     return result;
   } finally {
     if (!entry.tail && stops.get(key) === entry) stops.delete(key);

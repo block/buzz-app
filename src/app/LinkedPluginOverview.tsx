@@ -168,22 +168,23 @@ export function LinkedPluginOverview({
           data.listings ?? [],
           false,
         ).matched.get(installed.manifest.id) === listing));
+  const manage = current || (!pinned && !!installed);
   const action = (
     <Button
       variant="prominent"
       size="sm"
-      disabled={!source || !catalog || (!current && !plugins.imports)}
+      disabled={!source || !catalog || (!manage && !plugins.imports)}
       data-plugin-install-action=""
       onClick={() => {
         if (!source) return;
-        if (current) {
+        if (manage) {
           onManage(source.id);
           return;
         }
         setReview({ source, listing });
       }}
     >
-      {current ? "Manage" : installed ? "Update" : "Install"}
+      {manage ? "Manage" : installed ? "Update" : "Install"}
     </Button>
   );
   if (review && catalog)

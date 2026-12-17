@@ -1,3 +1,4 @@
+import { listingImageUrl } from "./media-url";
 import { invoke } from "@tauri-apps/api/core";
 import {
   type OpenTarget,
@@ -100,7 +101,7 @@ export function legacyPublisherMarketplaceTarget(
     section: "plugins",
     route: slug
       ? { version: 1, params: { marketplace: true, slug, inline: true } }
-      : marketplaceRoute(null),
+      : { version: 1, params: { marketplace: true, pluginTab: "marketplace" } },
     ...(target.scope !== undefined && { scope: target.scope }),
   };
 }
@@ -209,6 +210,10 @@ export async function loadPublisherInstallCounts(): Promise<
   return counts;
 }
 
+function publisherImage(value: unknown) {
+  return listingImageUrl(https(value));
+}
+
 export async function loadPublisherCatalog(): Promise<
   PublisherMarketplaceListing[]
 > {
@@ -259,12 +264,13 @@ export async function loadPublisherCatalog(): Promise<
         }
       }
       const artwork =
-        https(record(demo.poster).url) ?? https(record(demo.preview).url);
+        publisherImage(record(demo.poster).url) ??
+        publisherImage(record(demo.preview).url);
       const screenshots = new Map<string, { url: string; caption: string }>();
       if (Array.isArray(demo.screenshots)) {
         for (const value of demo.screenshots) {
           const shot = record(value);
-          const url = https(shot.url);
+          const url = publisherImage(shot.url);
           if (url && url !== artwork && !screenshots.has(url)) {
             screenshots.set(url, { url, caption: string(shot.caption) });
           }
@@ -286,7 +292,8 @@ export async function loadPublisherCatalog(): Promise<
         sourceUrl: https(links.source),
         setup: [...setup.values()],
         artifact,
-        logo: https(item.logo) ?? https(record(item.logo).url),
+        logo:
+          publisherImage(item.logo) ?? publisherImage(record(item.logo).url),
         demo: https(record(demo.video).url),
         artwork,
         screenshots: [...screenshots.values()],

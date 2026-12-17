@@ -283,7 +283,7 @@ it("updates an unpinned plugin at the verified commit, still following its branc
   );
   expect(
     within(dialog).getByText(
-      "Later updates come from main. This commit is not saved.",
+      "Later updates come from main.",
     ),
   ).toBeVisible();
   expect(within(dialog).getByText(`Builder: ${reason}`)).toBeVisible();
@@ -294,7 +294,7 @@ it("updates an unpinned plugin at the verified commit, still following its branc
   expect(agent.status(requestId).state).toBe("approved");
 });
 
-it("tells the owner when an update keeps or removes a saved commit", async () => {
+it("tells the owner when an update pins or unpins the plugin", async () => {
   const saved = "b".repeat(40);
   const pinned = installed({
     revision: "new",
@@ -316,7 +316,7 @@ it("tells the owner when an update keeps or removes a saved commit", async () =>
   let dialog = await screen.findByRole("dialog", { name: "Update Tasks" });
   expect(
     await within(dialog).findByText(
-      "Saves this commit, so the plugin stays at it.",
+      "Pins the plugin to this commit. Later changes on next are not installed automatically.",
     ),
   ).toBeVisible();
   expect(imports.git).toHaveBeenLastCalledWith(
@@ -340,7 +340,7 @@ it("tells the owner when an update keeps or removes a saved commit", async () =>
   dialog = await screen.findByRole("dialog", { name: "Update Tasks" });
   expect(
     await within(dialog).findByText(
-      `Removes the saved commit ${saved.slice(0, 12)}. Later updates come from main. This commit is not saved.`,
+      `Unpins the plugin from commit ${saved.slice(0, 12)}. Later updates come from main.`,
     ),
   ).toBeVisible();
   expect(within(dialog).getByText(/already matches this revision/)).toBeVisible();

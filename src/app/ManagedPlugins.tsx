@@ -486,16 +486,20 @@ export function ManagedPluginReview({
     existing?.source === "external"
       ? importRollbackWarning(candidate, existing)
       : null;
-  const savedCommit =
+  const pinnedCommit =
     existing?.updateSource && "repository" in existing.updateSource
       ? existing.updateSource.commit
       : undefined;
-  // An agent's request says what the install saves; a saved commit may be the owner's pin.
+  // An agent's request says whether the install pins; an existing pin may be the owner's.
+  const reference =
+    entry && "repository" in entry
+      ? entry.reference || "the default branch"
+      : "";
   const requestedSource =
     requestedBy && entry && "repository" in entry
       ? entry.follow
-        ? `${savedCommit ? `Removes the saved commit ${savedCommit.slice(0, 12)}. ` : ""}Later updates come from ${entry.reference || "the default branch"}. This commit is not saved.`
-        : "Saves this commit, so the plugin stays at it."
+        ? `${pinnedCommit ? `Unpins the plugin from commit ${pinnedCommit.slice(0, 12)}. ` : ""}Later updates come from ${reference}.`
+        : `Pins the plugin to this commit. Later changes on ${reference} are not installed automatically.`
       : undefined;
 
   async function install() {

@@ -324,7 +324,10 @@ export async function readUploadResponse(response: Response): Promise<unknown> {
       /* A relay error body is `{ error }` or plain text. */
     }
     throw new UploadError(
-      typeof code === "string" && Object.hasOwn(UPLOAD_FAILURES, code)
+      typeof code === "string" &&
+        code !== "broken_ffmpeg" &&
+        code !== "ffmpeg" &&
+        Object.hasOwn(UPLOAD_FAILURES, code)
         ? (code as UploadCode)
         : // The relay's own content rejections (the broker maps these the same way).
           [400, 415, 422].includes(response.status)

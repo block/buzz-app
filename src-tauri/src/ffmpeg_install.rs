@@ -4,7 +4,13 @@ use tokio::process::Command;
 
 static INSTALL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-async fn encoder(path: &OsStr, minimum: u32) -> Option<(PathBuf, u32)> {
+enum Encoder {
+    Ready(PathBuf, u32),
+    Inconclusive(PathBuf),
+    Unavailable,
+}
+
+async fn encoder(path: &OsStr, minimum: u32) -> Encoder {
     let filename = if cfg!(windows) {
         "ffmpeg.exe"
     } else {
@@ -16,21 +22,26 @@ async fn encoder(path: &OsStr, minimum: u32) -> Option<(PathBuf, u32)> {
     #[cfg(windows)]
     let candidates = candidates
         .chain(dirs::data_local_dir().map(|dir| dir.join("Microsoft/WinGet/Links/ffmpeg.exe")));
-    let mut first = None;
+    let mut fallback = Encoder::Unavailable;
     for program in candidates.filter(|p| p.is_file()) {
-        if let Some(major) = version(&program).await {
-            if major >= minimum {
-                return Some((program, major));
+        match version(&program).await {
+            Ok(Some(major)) if major >= minimum => return Encoder::Ready(program, major),
+            Ok(Some(major)) if !matches!(fallback, Encoder::Ready(..)) => {
+                fallback = Encoder::Ready(program, major);
             }
-            first.get_or_insert((program, major));
+            Err(_) if matches!(fallback, Encoder::Unavailable) => {
+                fallback = Encoder::Inconclusive(program);
+            }
+            _ => {}
         }
     }
-    first
+    fallback
 }
 
 pub(crate) async fn program(path: &OsStr, heic: bool) -> Option<PathBuf> {
-    if let Some((program, _)) = encoder(path, if heic { 8 } else { 1 }).await {
-        return Some(program);
+    match encoder(path, if heic { 8 } else { 0 }).await {
+        Encoder::Ready(program, _) | Encoder::Inconclusive(program) => return Some(program),
+        Encoder::Unavailable => {}
     }
     let fallback = crate::host_command::resolve_program("ffmpeg", path);
     // macOS can launch a binary whose dynamic loader immediately aborts.
@@ -64,7 +75,7 @@ fn command(executable: PathBuf, path: &OsStr) -> Command {
     cmd
 }
 
-async fn version(program: &std::path::Path) -> Option<u32> {
+async fn version(program: &std::path::Path) -> Result<Option<u32>, tokio::time::error::Elapsed> {
     let output = tokio::time::timeout(
         Duration::from_secs(5),
         crate::relay::media_preparation::ffmpeg_command(program)
@@ -72,14 +83,13 @@ async fn version(program: &std::path::Path) -> Option<u32> {
             .stdout(Stdio::piped())
             .output(),
     )
-    .await
-    .ok()?
-    .ok()?;
+    .await?;
+    let Ok(output) = output else { return Ok(None) };
     if !output.status.success() {
-        return None;
+        return Ok(None);
     }
     // Development builds can run without reporting a numeric release.
-    Some(major_version(&output.stdout).unwrap_or(0))
+    Ok(Some(major_version(&output.stdout).unwrap_or(0)))
 }
 
 fn major_version(stdout: &[u8]) -> Option<u32> {
@@ -111,10 +121,16 @@ async fn install_with_path(
     repair: bool,
     os: &str,
 ) -> Result<(), String> {
-    let minimum = if require_version8 { 8 } else { 1 };
-    let current = encoder(path, minimum).await.map(|(_, major)| major);
-    if current.is_some_and(|v| v >= minimum) {
-        return Ok(());
+    if repair && os != "macos" {
+        return Err("Automatic FFmpeg repair is only available on macOS.".into());
+    }
+    let minimum = if require_version8 { 8 } else { 0 };
+    match encoder(path, minimum).await {
+        Encoder::Ready(_, major) if major >= minimum => return Ok(()),
+        Encoder::Inconclusive(_) if repair => {
+            return Err("FFmpeg took too long to respond. Try again.".into())
+        }
+        _ => {}
     }
     let (manager, args, missing): (&str, &[&str], &str) = match os {
         "macos" if repair => {
@@ -173,7 +189,7 @@ async fn install_with_path(
             }
         })?;
         let installed = encoder(path, minimum).await;
-        if installed.is_some_and(|(_, major)| major >= minimum) {
+        if matches!(installed, Encoder::Ready(_, major) if major >= minimum) {
             return Ok(());
         }
         if !status.success() {
@@ -193,7 +209,7 @@ mod tests {
     async fn host_installation() {
         let path = crate::host_command::effective_path();
         assert!(
-            encoder(&path, 1).await.is_none(),
+            matches!(encoder(&path, 0).await, Encoder::Unavailable),
             "fresh install requires a host without a usable FFmpeg"
         );
         install_ffmpeg(false, false).await.expect("install FFmpeg");
@@ -227,6 +243,13 @@ mod tests {
         let path = directory.path().as_os_str();
         #[cfg(target_os = "macos")]
         {
+            tokio::time::pause();
+            write("ffmpeg", "#!/bin/sh\nexec /bin/sleep 10\n");
+            assert_eq!(
+                program(path, false).await,
+                Some(directory.path().join("ffmpeg"))
+            );
+            tokio::time::resume();
             write("ffmpeg", "#!/bin/sh\nexit 134\n");
             assert!(program(path, false).await.is_none());
             write(
@@ -234,13 +257,18 @@ mod tests {
                 r##"#!/bin/sh
 case "$*" in
   "list --versions ffmpeg") exit 0 ;;
-  "reinstall ffmpeg") echo '#!/bin/sh' > "$PATH/ffmpeg"; echo 'echo ffmpeg version 8.0' >> "$PATH/ffmpeg" ;;
+  "reinstall ffmpeg") echo '#!/bin/sh' > "$PATH/ffmpeg"; echo 'echo ffmpeg version N-git' >> "$PATH/ffmpeg" ;;
   *) exit 1 ;;
 esac
 "##,
             );
             install_with_path(path, false, true, "macos").await.unwrap();
             assert!(program(path, false).await.is_some());
+            std::fs::remove_file(directory.path().join("brew")).unwrap();
+            install_with_path(path, false, true, "macos").await.unwrap();
+            assert!(install_with_path(path, false, true, "windows")
+                .await
+                .is_err());
         }
         write("ffmpeg", "#!/bin/sh\necho 'ffmpeg version 7.0'\n");
         let newer = tempfile::tempdir().unwrap();
@@ -278,6 +306,6 @@ echo "echo ffmpeg version 8.0" >> "$PATH/ffmpeg"
         install_with_path(path, true, false, "windows")
             .await
             .unwrap();
-        assert_eq!(encoder(path, 8).await.map(|(_, major)| major), Some(8));
+        assert!(matches!(encoder(path, 8).await, Encoder::Ready(_, 8)));
     }
 }

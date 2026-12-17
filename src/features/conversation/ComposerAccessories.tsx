@@ -2,6 +2,7 @@ import {
   memo,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useSyncExternalStore,
 } from "react";
@@ -82,10 +83,13 @@ const OwnedAccessory = memo(function OwnedAccessory({
   });
   const canOpenThread = !!props.openThread;
   // Made during render, so the accessory draws on its first render instead of
-  // after a second commit; each set stops working once its effect is cleaned up.
+  // after a second commit. A set works only between its commit and cleanup;
+  // a reveal after cleanup renders a fresh set, so retired ones stay retired.
   const session = props.session;
+  const [generation, renew] = useReducer((count: number) => count + 1, 0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new generation replaces a retired set.
   const { commands, lifetime } = useMemo(() => {
-    const lifetime = { live: true };
+    const lifetime = { live: false, retired: false };
     const active = () =>
       lifetime.live &&
       registry.snapshot().includes(entry) &&
@@ -103,11 +107,13 @@ const OwnedAccessory = memo(function OwnedAccessory({
         : undefined,
     };
     return { commands, lifetime };
-  }, [entry, registry, session, canOpenThread]);
+  }, [entry, registry, session, canOpenThread, generation]);
   useLayoutEffect(() => {
+    if (lifetime.retired) return renew();
     lifetime.live = true;
     return () => {
       lifetime.live = false;
+      lifetime.retired = true;
     };
   }, [lifetime]);
   // Availability is read during render, so it follows this render's host;

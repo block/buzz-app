@@ -2,6 +2,7 @@ import {
   memo,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useSyncExternalStore,
   type ReactNode,
@@ -79,10 +80,18 @@ const OwnedTool = memo(function OwnedTool({
     current.current = props;
   });
   // Made during render, so the tool draws on its first render instead of
-  // after a second commit; each set stops working once its effect is cleaned up.
+  // after a second commit. A set works only between its commit and cleanup;
+  // a reveal after cleanup renders a fresh set, so retired ones stay retired.
+  const [generation, renew] = useReducer((count: number) => count + 1, 0);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new generation replaces a retired set.
   const { commands, lifetime } = useMemo(() => {
-    const lifetime: { live: boolean; release: (() => void) | undefined } = {
-      live: true,
+    const lifetime: {
+      live: boolean;
+      retired: boolean;
+      release: (() => void) | undefined;
+    } = {
+      live: false,
+      retired: false,
       release: undefined,
     };
     const active = () =>
@@ -136,11 +145,13 @@ const OwnedTool = memo(function OwnedTool({
       },
     };
     return { commands, lifetime };
-  }, [tool, registry]);
+  }, [tool, registry, generation]);
   useLayoutEffect(() => {
+    if (lifetime.retired) return renew();
     lifetime.live = true;
     return () => {
       lifetime.live = false;
+      lifetime.retired = true;
       lifetime.release?.();
       lifetime.release = undefined;
     };

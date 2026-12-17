@@ -6,9 +6,11 @@ import { ProfileLocalTime } from "./ProfileLocalTime";
 export function ProfileHeaderTime({
   session,
   pubkey,
+  showZone = false,
 }: {
   session: RelaySession;
   pubkey: string;
+  showZone?: boolean;
 }) {
   const timeZone = useSyncExternalStore(
     session.profiles.subscribe,
@@ -16,7 +18,7 @@ export function ProfileHeaderTime({
   );
   return (
     <ProfileLocalTime
-      inlineDetails
+      inlineDetails={!showZone}
       timeZone={timeZone}
       className="text-body-sm text-secondary"
     />

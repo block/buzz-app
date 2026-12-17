@@ -595,6 +595,14 @@ function ProfileDetails({
   }, [session, pubkey, attempt, profileGeneration]);
   const agentPubkeys = useKnownAgentPubkeys(session, profiles);
   const presence = usePresenceStatus(session.presence, pubkey, true);
+  const presenceLabel =
+    presence === "unknown"
+      ? undefined
+      : presence === "online"
+        ? "Online"
+        : presence === "away"
+          ? "Away"
+          : "Offline";
   const knownAgent = agentPubkeys.has(pubkey);
   // Navigation can conservatively identify an agent; it grants no private control.
   const displayAgent = knownAgent || agentHint;
@@ -739,14 +747,19 @@ function ProfileDetails({
       return;
     }
     const scroller = viewport;
-    setPhotoHost(scroller.parentElement ?? scroller);
+    const host = scroller.parentElement ?? scroller;
+    setPhotoHost(host);
+    const position = host.style.position;
+    if (getComputedStyle(host).position === "static")
+      host.style.position = "relative";
     const overflow = scroller.style.overflowY;
     const scrollTop = scroller.scrollTop;
     const update = () => {
       const rect = scroller.getBoundingClientRect();
+      const origin = host.getBoundingClientRect();
       setPhotoBounds({
-        top: rect.top,
-        left: rect.left,
+        top: rect.top - origin.top - host.clientTop + host.scrollTop,
+        left: rect.left - origin.left - host.clientLeft + host.scrollLeft,
         width: scroller.clientWidth,
         height: scroller.clientHeight,
       });
@@ -755,10 +768,12 @@ function ProfileDetails({
     scroller.style.overflowY = "hidden";
     const observer = new ResizeObserver(update);
     observer.observe(scroller);
+    observer.observe(host);
     window.addEventListener("resize", update);
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", update);
+      host.style.position = position;
       scroller.style.overflowY = overflow;
       scroller.scrollTop = scrollTop;
     };
@@ -767,7 +782,9 @@ function ProfileDetails({
   const photoButton = useRef<HTMLButtonElement>(null);
   const photoClose = useRef<HTMLButtonElement>(null);
   const expandedPhoto = useRef<HTMLImageElement>(null);
-  const fullPhotoSource = avatarSource(profile?.picture);
+  const fullPhotoSource = photoOpen
+    ? avatarSource(profile?.picture)
+    : undefined;
   const fullPhoto = fullPhotoSource?.startsWith("data:")
     ? fullPhotoSource
     : fullPhotoSource
@@ -779,6 +796,7 @@ function ProfileDetails({
     let active = true;
     const image = new Image();
     image.onload = () => {
+      if (!active) return;
       void (image.decode?.() ?? Promise.resolve())
         .then(() => {
           if (active) setReadyPhoto(fullPhoto);
@@ -790,6 +808,7 @@ function ProfileDetails({
     image.src = fullPhoto;
     return () => {
       active = false;
+      image.onload = null;
     };
   }, [fullPhoto]);
   const reducedMotion = useReducedMotion();
@@ -883,13 +902,7 @@ function ProfileDetails({
               size="fill"
               shape={displayAgent ? "squircle" : "circle"}
               statusBadge={presence === "unknown" ? undefined : presence}
-              statusTooltip={
-                presence === "online"
-                  ? "Online"
-                  : presence === "away"
-                    ? "Away"
-                    : "Offline"
-              }
+              {...(presenceLabel ? { statusTooltip: presenceLabel } : {})}
             />
           </motion.button>
           <div className={styles.identity}>
@@ -925,6 +938,11 @@ function ProfileDetails({
               canOpen={context && ((link) => context.canOpen(link))}
               open={context && (context.push ?? context.open)}
             />
+            {!displayAgent && presenceLabel && (
+              <span className="text-body-sm text-secondary">
+                {presenceLabel}
+              </span>
+            )}
             <ProfileHeaderTime session={session} pubkey={pubkey} />
           </div>
           {(canSetStatus || canMessage || canEdit) && (

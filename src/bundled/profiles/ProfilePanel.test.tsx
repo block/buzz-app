@@ -118,7 +118,7 @@ it("updates a mounted profile from the shared name view without replacing its id
     expect(await screen.findByRole("heading", { name })).toBeTruthy();
     expect(screen.queryByText(`@${name}`)).toBeNull();
     expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
-    expect(screen.queryByText("Online", { exact: true })).toBeNull();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     expect(
       screen.getAllByRole("img", { name: `${name} avatar, online` }),
     ).toHaveLength(1);
@@ -132,10 +132,10 @@ it("updates a mounted profile from the shared name view without replacing its id
       screen.getByRole("img", { name: `${name} avatar, online` }),
     ).toBeTruthy();
     expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
-    expect(screen.queryByText("Online", { exact: true })).toBeNull();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     await user.click(screen.getByRole("tab", { name: "Info" }));
     expect(screen.queryByRole("img", { name: /^Presence:/ })).toBeNull();
-    expect(screen.queryByText("Online", { exact: true })).toBeNull();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     expect(
       screen.getAllByRole("img", { name: `${name} avatar, online` }),
     ).toHaveLength(1);
@@ -153,7 +153,7 @@ it("updates a mounted profile from the shared name view without replacing its id
         name = `${label} name`;
         notify();
       });
-      expect(screen.queryByText(label, { exact: true })).toBeNull();
+      expect(screen.getByText(label, { exact: true })).toBeVisible();
       expect(
         screen.getByRole("img", { name: `${name} avatar, ${status}` }),
       ).toBeTruthy();

@@ -2205,12 +2205,25 @@ it("retains a pushed profile tab when navigation applies its visit and returns o
     );
     present();
   };
-  visit(agent);
+  const versions = `${agent}#versions`;
+  visit(versions);
   visit(version);
   expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
     version,
   ]);
   act(() => host.navigation.back());
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    versions,
+  ]);
+  // Reopen the bare profile from the thread after Back left the version list.
+  const rootId = h.root;
+  if (!rootId) throw new Error("Missing thread");
+  act(() => {
+    expect(
+      h.panels.requestOpen({ channelId: "alpha", rootId, target: agent }),
+    ).toBe(true);
+  });
   present();
   expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
     agent,

@@ -34,12 +34,19 @@
   pointer-events: none;
   mask-image: linear-gradient(black, transparent);
 }
+.status:empty {
+  display: none;
+}
+.status,
 .artwork {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   place-items: center;
   gap: var(--space-4);
   padding: var(--space-4) var(--space-4) var(--space-1);
+}
+.status {
+  padding-bottom: 0;
 }
 .portrait {
   width: calc(var(--space-6) * 4 - var(--space-2));

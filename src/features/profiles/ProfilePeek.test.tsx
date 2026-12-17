@@ -358,9 +358,11 @@ it("updates the preview clock and offset with Appearance preferences", async () 
     await userEvent.setup().tab();
     const preview = await screen.findByRole("button", { name: "View profile" });
     expect(preview).toHaveAccessibleDescription(/Morgan.*\d+:\d\d/);
-    expect(preview).not.toHaveAccessibleDescription(/AM|PM|ahead/i);
+    expect(preview).not.toHaveAccessibleDescription(/AM|PM|ahead|Kiritimati/i);
     act(() => setClockPreference({ hourCycle: "h12", localTimeDetails: true }));
-    expect(preview).toHaveAccessibleDescription(/(AM|PM).*ahead/i);
+    expect(preview).toHaveAccessibleDescription(
+      /(AM|PM).*ahead.*Pacific\/Kiritimati/i,
+    );
   } finally {
     f.view.unmount();
     f.owner.dispose();

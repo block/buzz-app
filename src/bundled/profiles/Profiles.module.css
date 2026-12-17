@@ -139,7 +139,7 @@
   transition: none;
 }
 .photoViewer {
-  position: fixed;
+  position: absolute;
   z-index: var(--layer-dialog);
   overflow: hidden;
   overscroll-behavior: none;

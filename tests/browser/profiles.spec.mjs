@@ -527,6 +527,43 @@ test("a Profile opened after closing a thread and its Profile stays open with a 
   expect(errors.unexplained()).toEqual([]);
 });
 
+for (const placement of ["inline", "side"]) {
+  test(`close enlarged profile photo in ${placement}`, async ({ page }) => {
+    await page.addInitScript(
+      (value) => localStorage.setItem("buzz-thread-placement.v1", value),
+      placement,
+    );
+    await page.goto("/tests/fixtures/profiles.html?member-message");
+    await page
+      .getByRole("button", { name: "View Viewer profile", exact: true })
+      .click();
+    const enlarge = page.getByRole("button", { name: "Enlarge profile photo" });
+    await expect(enlarge).toBeEnabled();
+    if (placement === "inline")
+      await expect(
+        page
+          .locator("[data-details-sheet-surface]")
+          .getByRole("button", { name: "Enlarge profile photo" }),
+      ).toBeVisible();
+    else
+      await expect(
+        page.getByRole("tab", { name: "Viewer", exact: true }),
+      ).toBeVisible();
+    const originals = () =>
+      page.evaluate(
+        () =>
+          window.profilesFixture.report.media.filter(
+            ([url, size]) => url === "https://images.test/avatar.png" && !size,
+          ).length,
+      );
+    expect(await originals()).toBe(0);
+    await enlarge.click();
+    await expect.poll(originals).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Close photo" }).click();
+    await expect(enlarge).toBeFocused();
+  });
+}
+
 test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecycle and recovery", async ({
   page,
 }) => {
@@ -1305,6 +1342,17 @@ test("chat status hugs short text and scrolls only at the width limit", async ({
         }),
       )
       .toEqual({ scrolling: long, fillsRow: long, paddingRatio: 2 });
+    if (long) {
+      const view = card.getByRole("button", { name: "View profile" });
+      await expect(view).toHaveAccessibleDescription(/Working EST/);
+      await ticker.click();
+      await expect(card).toBeVisible();
+      await ticker.focus();
+      await page.keyboard.press("Tab");
+      await expect(view).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(ticker).not.toBeFocused();
+    }
   }
 });
 

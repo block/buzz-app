@@ -99,7 +99,7 @@ function ProfilePeekContent({
   onClose: () => void;
   openingRef: RefObject<boolean>;
 }) {
-  const artworkId = useId();
+  const statusId = useId();
   const identityId = useId();
   const presence = usePresenceStatus(
     open ? session?.presence : undefined,
@@ -128,21 +128,23 @@ function ProfilePeekContent({
   return (
     <div className={styles.content} {...focusRegion}>
       <div className={styles.lockup} data-no-picture={!picture || undefined}>
+        <div id={statusId} className={styles.status}>
+          {session && (
+            <ProfileStatusBubble session={session} pubkey={pubkey} compact />
+          )}
+        </div>
         <button
           ref={profileButton}
           type="button"
           className={styles.openProfile}
           aria-label="View profile"
-          aria-describedby={`${identityId} ${artworkId}`}
+          aria-describedby={`${identityId} ${statusId}`}
           onClick={openProfile}
         >
           <div className={styles.backdrop}>
             <ProfileBackdrop src={picture} />
           </div>
-          <div id={artworkId} className={styles.artwork}>
-            {session && (
-              <ProfileStatusBubble session={session} pubkey={pubkey} compact />
-            )}
+          <div className={styles.artwork}>
             <div className={styles.portrait}>
               <AgentAvatar
                 session={session}
@@ -164,7 +166,9 @@ function ProfilePeekContent({
               {name}
             </div>
             {session && <OtherName session={session} pubkey={pubkey} />}
-            {session && <ProfileHeaderTime session={session} pubkey={pubkey} />}
+            {session && (
+              <ProfileHeaderTime showZone session={session} pubkey={pubkey} />
+            )}
           </div>
         </button>
       </div>

@@ -5222,11 +5222,11 @@ it.each([
     namesake: { name: "Jose" },
     rotated: true,
   },
-  // The cached lookups expired, so a refresh must answer first.
+  // A search answered since the cached lookups, so they are out of date.
   {
-    case: "beside a profile namesake after cached lookups expire",
+    case: "beside a profile namesake after a search outdates cached lookups",
     namesake: { name: "Jose" },
-    expired: true,
+    searched: true,
   },
 ])(
   "the resolver names a person found only by their verified name $case",
@@ -5235,13 +5235,13 @@ it.each([
     removed,
     superseded,
     rotated,
-    expired,
+    searched,
   }: {
     namesake?: { name: string; username?: string };
     removed?: "newer" | "older";
     superseded?: boolean;
     rotated?: boolean;
-    expired?: boolean;
+    searched?: boolean;
   }) => {
     const h = spaceFixture("Member");
     const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
@@ -5263,25 +5263,25 @@ it.each([
             : undefined,
       });
     }
+    let read = false;
     Object.assign(h.session.profiles, { verifiedAuthority: () => authority });
-    if (expired)
+    if (searched)
       rememberVerified(
         h.session.profiles,
         {
           authority,
           profiles: new Map(),
           at: new Map(
-            [scout, outsideJose].map((pubkey) => [
-              pubkey,
-              Date.now() - 5 * 60_000,
-            ]),
+            [scout, outsideJose].map((pubkey) => [pubkey, Date.now()]),
           ),
         },
         [scout, outsideJose],
         0,
       );
     Object.assign(h.session.directMessages, {
+      searched: (pubkey: string) => !!searched && !read && pubkey === scout,
       verified: async (pubkeys: readonly string[]) => {
+        read = true;
         if (superseded)
           Object.assign(h.session.profiles, {
             verifiedHeld: (pubkey: string) => pubkey === scout,
@@ -5335,7 +5335,7 @@ it.each([
       });
       const outcome = await pending;
       expect(outcome && "pubkey" in outcome ? outcome.pubkey : outcome).toBe(
-        (namesake && removed !== "newer") || superseded || rotated || expired
+        (namesake && removed !== "newer") || superseded || rotated || searched
           ? null
           : scout,
       );

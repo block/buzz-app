@@ -853,6 +853,9 @@ export type CompletionResult = Readonly<{
    * shown rows, has or extends the typed name, or that source is still
    * loading. A terminator then never accepts the winner's exact match. */
   holdAutoSelect?: boolean;
+  /** Results are still arriving: Enter and Tab wait instead of sending when
+   * no rows are shown; with rows, they select the highlighted choice. */
+  waiting?: boolean;
 }>;
 export type ComposerCompletionProps = CompletionContext &
   Readonly<{

@@ -197,7 +197,7 @@ it("answers an agent's posting access from the applied roster and the thread eve
   // A thread is admitted only under a root this channel holds.
   expect(access(agent, { channel: id, root: h.root.id }, true)).toBe("allowed");
   expect(access(agent, { channel: id, root: "f".repeat(64) }, true)).toBe(
-    "unknown",
+    "route-loading",
   );
   // A parent that is not a reply in that thread is refused.
   expect(

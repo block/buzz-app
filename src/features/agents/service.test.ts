@@ -20908,7 +20908,7 @@ it("answers a caller's posting access to an exact conversation from applied stat
           route.channel !== hostedChannel || !members.has(caller)
             ? "denied"
             : route.root && !threads.has(route.root)
-              ? "unknown"
+              ? "route-loading"
               : "allowed",
       });
     },

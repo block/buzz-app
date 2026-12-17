@@ -35,7 +35,7 @@ import type {
   AgentProtection,
   ProtectionBinding,
 } from "../agent-protection/service";
-import type { StepOrigin } from "./local-activity";
+import type { StepOrigin, TurnAcknowledgement } from "./local-activity";
 import type { SettingsSchema, Subject } from "./agent-config";
 import type { Mode } from "./agent-start";
 import type { ConfigBase, Side } from "./community-config";
@@ -984,7 +984,7 @@ export type Delivery<Config = unknown> = Readonly<{
    * A `refusal` shows its owner, on this device, why the agent didn't act. */
   ignored?(refusal?: MentionRefusal): void;
   /** The harness acknowledged this exact request. Not proof of model consumption. */
-  acknowledged?(input?: Readonly<{ steering?: true }>): void;
+  acknowledged?(input?: TurnAcknowledgement): void;
   /** Final guarded handoff to the prompt/steer transport. Call after the last
    * current/signal check, with no asynchronous work before submission. This
    * is separate from UI acknowledgement and does not imply model consumption. */

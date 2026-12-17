@@ -195,9 +195,9 @@ export const localAgentPlugin: BundledPlugin = {
             })
             .catch((error: unknown) => {
               console.warn("Local agent fixture creation failed", error);
-            })
-            .finally(() => {
-              // A later readiness notification can retry; never spin on failure.
+              // A later readiness notification can retry; never spin on
+              // failure. Success keeps the latch: during a reload `find`
+              // can miss the agent, and creating again resets its settings.
               creating = false;
             });
         });

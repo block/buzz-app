@@ -40,7 +40,19 @@ async function fixture() {
     await root.fiber.dispose();
   });
   const relay = fakeRelay();
-  root.provide("relay", relay.relay);
+  // As the selected community's relay does, the plugin hears a change before
+  // the agent service rebinds to it.
+  const heard = new Set<() => void>();
+  relay.relay.subscribe(() => {
+    for (const listener of heard) listener();
+  });
+  root.provide("relay", {
+    ...relay.relay,
+    subscribe(listener: () => void) {
+      heard.add(listener);
+      return () => heard.delete(listener);
+    },
+  });
   root.provide("navigation", { open: async () => {} });
   const native = localAgentsNative();
   const service = new AgentsService(
@@ -114,4 +126,22 @@ it("handles rejected creation and can bootstrap on the next readiness notificati
     expect(f.service.find(f.key)).toMatchObject({ name: "Local tester" }),
   );
   expect(create).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the created agent and its settings across a reload", async () => {
+  const f = await fixture();
+  const create = vi.spyOn(f.native, "create");
+  await f.start();
+  await f.activate();
+  await vi.waitFor(() => expect(f.service.find(f.key)).toBeDefined());
+  const list = { servers: [], enabledInherited: ["tools"] };
+  await f.service.setMcp(f.key, list);
+
+  f.relay.reload();
+  await settle();
+  f.relay.connect(true);
+  await vi.waitFor(() => expect(f.service.find(f.key)).toBeDefined());
+  await settle();
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(f.service.currentMcp(f.key)).toEqual({ ok: true, list });
 });

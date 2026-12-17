@@ -1384,9 +1384,8 @@ export class GooseRuntime {
     }
     const gateway =
       delivery.gateway && (await this.routed(entry, delivery.gateway));
-    // A turn that ended during the lookup starts nothing, on either route.
-    signal.throwIfAborted();
     if (gateway) {
+      signal.throwIfAborted();
       if (settings.scope === "community")
         return { ok: false, error: COMMUNITY_FORWARDING_UNSUPPORTED };
       const done = this.forward(entry, agent.key, key, gateway, {

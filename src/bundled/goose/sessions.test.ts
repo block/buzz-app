@@ -1045,6 +1045,40 @@ describe("AgentSessions", () => {
     expect(fake.geese).toEqual([]);
   });
 
+  it("starts no goose for a one-off turn given up while its launch is read", async () => {
+    const fake = fakeSpawn();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const sessions = new AgentSessions({
+      resolveDirectory: fake.resolveDirectory,
+      tools,
+      process: new AgentProcess(fake, fake.serve),
+      pool: new ServerPool(),
+      launch: async () => {
+        await held;
+        return { workspace: "/w", systemPrompt: "" };
+      },
+      choice: () => ({ provider: "", model: "" }),
+      fingerprint: () => "",
+    });
+    const abort = new AbortController();
+    const once = sessions.runOnce("timer/x", () => "look", {
+      signal: abort.signal,
+    });
+    await flush(30);
+    abort.abort(new Error("The turn ran past its deadline"));
+    await expect(once).resolves.toEqual({
+      ok: false,
+      error: "The turn ran past its deadline",
+    });
+    release();
+    await flush(30);
+    expect(fake.geese).toEqual([]);
+    sessions.dispose();
+  });
+
   it("runs a one-off turn in a session it then closes", async () => {
     const { fake, sessions } = setup();
     await expect(sessions.runOnce("watch/x", () => "look")).resolves.toEqual({

@@ -6472,7 +6472,7 @@ describe("goose turns through the agent gateway", () => {
           signal: ended.signal,
           prompt: async () => "Check in",
         } as unknown as Parameters<GooseRuntime["runOnce"]>[0]),
-      ).rejects.toThrow("The timer expired");
+      ).resolves.toEqual({ ok: false, error: "The timer expired" });
       expect(f.fake.geese).toEqual([]);
       expect(g.opens).toEqual([]);
     } finally {

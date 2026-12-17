@@ -1605,6 +1605,7 @@ export function createRelaySession(
     profiles: profiles.queries,
     agentLibrary: agentLibrary.queries,
     relayUrl: transport?.scope,
+    archives: archives.queries,
   };
   const identityNames =
     options.identityNames?.bind(nameSource) ?? bindNames(nameSource);

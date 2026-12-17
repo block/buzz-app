@@ -4,6 +4,7 @@ import type { LocalAgents } from "../agents/local";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import type { ProfileQueries } from "../relay/profile-directory";
 import type { AgentLibrary } from "../agents/library";
+import type { IdentityArchives } from "../relay/identity-archives";
 import { createContributions } from "../../plugins/contributions";
 
 export type NamingPolicy = {
@@ -29,6 +30,8 @@ export type NameSource = {
     refresh(): Promise<void>;
     retain(): () => void;
   };
+  /** Archived identities stop competing for unscoped names. */
+  archives?: Pick<IdentityArchives, "snapshot" | "subscribe"> | undefined;
 };
 export type NameProvider = {
   id: string;
@@ -149,6 +152,19 @@ export function bindNames(
     emit();
   };
   const stops = [source.profiles.subscribe(emit)];
+  const archives = source.archives;
+  if (archives) {
+    // Status-only rereads leave the archived identities, and so names, alone.
+    let archived = archives.snapshot().archived.join(":");
+    stops.push(
+      archives.subscribe(() => {
+        const next = archives.snapshot().archived.join(":");
+        if (next === archived) return;
+        archived = next;
+        emit();
+      }),
+    );
+  }
   if (providers) stops.push(providers.subscribe(select));
   select();
   // Callers resolve many keys against one candidate array (a channel's

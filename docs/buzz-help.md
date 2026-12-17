@@ -123,6 +123,8 @@ if that desktop app is up and running.
 
 - **Top bar**: your communities and your profile picture, which opens
   **Settings**, sit at its right.
+- **Profiles from messages**: right-click a name, avatar, or mention and choose
+  **Open profile**. This also works for mentions in the message editor.
 - **Sidebar cards**: when a card has more conversations than it can show,
   choose **See all** to browse them in the sidebar. Opening a conversation keeps
   that card's list open. Use **Back** or press **Escape** in the list to return

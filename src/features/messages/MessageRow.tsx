@@ -160,6 +160,7 @@ import {
   MessageReadStateItem,
 } from "./MessageManagement";
 import { MessageActionBar } from "./MessageActionBar";
+import { useIdentityContextMenu } from "./IdentityContextMenu";
 import { useForwardMessage } from "./ForwardMessage";
 import { useReplyHold } from "./reply-hold";
 import {
@@ -540,6 +541,7 @@ function MessageRowContent({
   const [continued, setContinued] = useState(0);
   const stackNext = stacksNext || continued > 0;
   const ownAvatar = useRef<HTMLDivElement>(null);
+  const openAvatarProfile = useRef<(() => boolean) | null>(null);
   const menuTrigger = useRef<HTMLButtonElement>(null);
   // The control last focused in this row's own avatar or in its profile
   // preview. The preview is drawn outside the avatar, but is inside it in
@@ -919,6 +921,23 @@ function MessageRowContent({
     [handBackSummaryFocus],
   );
   const active = useConversationPresentation();
+  const { popup: authorMenu, events: authorMenuEvents } =
+    useIdentityContextMenu(
+      active && clickable && !row.workflowOwnerId
+        ? extensions?.identityContextActions
+        : undefined,
+      row.authorId,
+      session?.profiles,
+      active && clickable && target && !row.workflowOwnerId
+        ? {
+            open: (destination, trigger) =>
+              ownAvatar.current?.contains(trigger) && openAvatarProfile.current
+                ? openAvatarProfile.current()
+                : openLink(destination),
+            destination: target,
+          }
+        : undefined,
+    );
   const forward = useForwardMessage();
   const replyHeld = useReplyHold().held;
   const openReport = useReportMessage();
@@ -1408,6 +1427,7 @@ function MessageRowContent({
       channelId={row.channelId}
       target={target}
       onOpen={openLink}
+      openProfileRef={openAvatarProfile}
       // Retain a focused avatar until focus leaves, even if regrouping flips
       // stackPrevious on this row while the reader is interacting with it.
       onFocusChange={(focused) => {
@@ -1415,6 +1435,7 @@ function MessageRowContent({
       }}
       trigger={
         <PresenceAvatarButton
+          {...authorMenuEvents}
           presence={presenceSource}
           pubkey={row.authorId}
           size={
@@ -1878,6 +1899,7 @@ function MessageRowContent({
       data-huddle-row={row.huddle ? "" : undefined}
     >
       {day && <DayDivider createdAt={row.createdAt} />}
+      {authorMenu}
       <div
         ref={rowRef}
         className={styles.message}
@@ -1961,6 +1983,7 @@ function MessageRowContent({
                         // plain prose (no profile target).
                         // biome-ignore lint/a11y/useSemanticElements: a <button> would block starting a text selection on the name
                         <span
+                          {...authorMenuEvents}
                           role="button"
                           tabIndex={-1}
                           data-message-author=""
@@ -1979,6 +2002,8 @@ function MessageRowContent({
                             openLink(target);
                           }}
                           onKeyDown={(event) => {
+                            authorMenuEvents.onKeyDown(event);
+                            if (event.defaultPrevented) return;
                             if (event.key !== "Enter" && event.key !== " ")
                               return;
                             event.preventDefault();

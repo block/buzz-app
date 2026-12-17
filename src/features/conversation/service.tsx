@@ -53,6 +53,7 @@ import type {
   DetailsPolicy,
   ComposerDefault,
   MessageAction,
+  IdentityContextAction,
   ContributionReader,
   PageTabsProps,
   ConversationWorkspaceProps,
@@ -138,6 +139,9 @@ export type Conversation = {
   registerCodeBlock(renderer: CodeBlockRenderer): void;
   actions: ContributionReader<MessageAction>;
   registerMessageAction(action: MessageAction): void;
+  /** Absent on hosts without an identity context menu contribution point. */
+  registerIdentityContextAction?(action: IdentityContextAction): void;
+  identityContextActions: ContributionReader<IdentityContextAction>;
   /** `registerMessageAction` accepts `placement: "open"`. Absent on older
    * hosts, which list such an action in the message menu instead. */
   readonly messageOpenActions?: true;
@@ -312,6 +316,8 @@ export class ConversationService extends Service implements Conversation {
   private readonly codeBlockEntries;
   readonly actions;
   private readonly actionEntries;
+  readonly identityContextActions;
+  private readonly identityContextActionEntries;
   readonly identityMarks;
   private readonly identityMarkEntries;
   readonly sendGates;
@@ -416,6 +422,12 @@ export class ConversationService extends Service implements Conversation {
     const actions = createContributions<MessageAction>(ctx);
     this.actionEntries = actions;
     this.actions = { snapshot: actions.snapshot, subscribe: actions.subscribe };
+    const authorActions = createContributions<IdentityContextAction>(ctx);
+    this.identityContextActionEntries = authorActions;
+    this.identityContextActions = {
+      snapshot: authorActions.snapshot,
+      subscribe: authorActions.subscribe,
+    };
     const identityMarks = createContributions<IdentityMark>(ctx);
     this.identityMarkEntries = identityMarks;
     this.identityMarks = {
@@ -573,6 +585,20 @@ export class ConversationService extends Service implements Conversation {
   registerIdentityMark(value: IdentityMark) {
     validate(value);
     this.identityMarkEntries.register(this.ctx, value);
+  }
+  registerIdentityContextAction(value: IdentityContextAction) {
+    if (
+      !value ||
+      !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
+      typeof value.title !== "string" ||
+      !value.title.trim() ||
+      typeof value.matches !== "function" ||
+      typeof value.run !== "function"
+    )
+      throw new Error(
+        "An identity context action needs an id, title, matcher and handler",
+      );
+    this.identityContextActionEntries.register(this.ctx, value);
   }
   registerSendGate(value: SendGate) {
     if (

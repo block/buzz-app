@@ -2110,6 +2110,26 @@ function Composer({
   >(undefined);
   const form = useRef<HTMLFormElement>(null);
   const composerView = useComposerScope();
+  const hasComposerView = !!composerView;
+  const viewRootId = composerView?.rootId;
+  const openComposerLink = useMemo(() => {
+    if (!onOpenLink || !threadRootId) return onOpenLink;
+    return (target: string) =>
+      onOpenLink(target, {
+        rootId: sourceRootId ?? threadRootId,
+        ...(hasComposerView && { view: { rootId: viewRootId } }),
+      });
+  }, [onOpenLink, sourceRootId, threadRootId, hasComposerView, viewRootId]);
+  const profileNavigation = useMemo(
+    () =>
+      presented && openComposerLink
+        ? {
+            open: (target: string) => openComposerLink(target),
+            canOpen: canOpenLink,
+          }
+        : undefined,
+    [presented, openComposerLink, canOpenLink],
+  );
   // Rows above draw their readers in this dock, around the form.
   const dockRef = useComposerDockRef();
   const layerAddress = useContext(LayerAddressContext);
@@ -5440,17 +5460,7 @@ function Composer({
               panels={extensions?.linkPanels}
               communityOrigin={splitPartition(scope)?.communityOrigin}
               canOpenLink={canOpenLink}
-              onOpenLink={
-                onOpenLink && threadRootId
-                  ? (target) =>
-                      onOpenLink(target, {
-                        rootId: sourceRootId ?? threadRootId,
-                        ...(composerView && {
-                          view: { rootId: composerView.rootId },
-                        }),
-                      })
-                  : onOpenLink
-              }
+              onOpenLink={openComposerLink}
             >
               <RichComposerInput
                 isEmptyForShortcuts={isEmptyForShortcuts}
@@ -5463,6 +5473,7 @@ function Composer({
                 scope={scope}
                 channelId={channelId}
                 extensions={extensions}
+                profileNavigation={profileNavigation}
                 emoji={emojiCatalog.entries}
                 muted={
                   outsidePlace !== "channel"

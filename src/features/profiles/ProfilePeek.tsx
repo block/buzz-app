@@ -10,11 +10,13 @@ import {
   useSyncExternalStore,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
   useRef,
   useId,
   cloneElement,
   type ReactElement,
   type FocusEvent,
+  type Ref,
   type RefObject,
 } from "react";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
@@ -43,6 +45,7 @@ type ProfilePeekProps = {
   viewer: string | undefined;
   target: string;
   onOpen(target: string): boolean;
+  openProfileRef?: Ref<() => boolean>;
   onFocusChange?(focused: boolean): void;
 };
 
@@ -297,6 +300,7 @@ export function ProfilePeek({
   trigger,
   target,
   onOpen,
+  openProfileRef,
   name,
   picture,
   pubkey,
@@ -368,11 +372,14 @@ export function ProfilePeek({
     returningFromProfile.current = "pending";
     pointerLeft.current = !avatar?.matches(":hover");
     setWatchReturnPointer(true);
-    if (!onOpen(target)) {
+    const opened = onOpen(target);
+    if (!opened) {
       returningFromProfile.current = null;
       setWatchReturnPointer(false);
     }
+    return opened;
   };
+  useImperativeHandle(openProfileRef, () => openProfile);
   return (
     <PreviewCard
       trigger={cloneElement(

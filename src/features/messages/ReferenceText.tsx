@@ -15,6 +15,7 @@ import { parseBuzzLink } from "../navigation/buzz-links";
 import type { AgentLibrary } from "../agents/library";
 import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
+import { useIdentityContextMenu } from "./IdentityContextMenu";
 
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
 /** Each directory snapshot's verified usernames, with how many people hold
@@ -93,6 +94,8 @@ export function ProfileMention({
   reference = false,
   handles,
   media,
+  contextActions,
+  actionProfiles,
 }: {
   text: string;
   target: string;
@@ -106,11 +109,19 @@ export function ProfileMention({
   agents: AgentLibrary["identities"];
   viewer: string | undefined;
   resolveName: (pubkey: string, fallback: string) => string;
-  onOpen?: ((target: string) => unknown) | undefined;
+  onOpen?: ((target: string) => boolean) | undefined;
   /** Without it the chip keeps its icon. */
   media?: ((url: string, size: "small") => string | undefined) | undefined;
+  contextActions?: ConversationExtensions["identityContextActions"];
+  actionProfiles?: RelaySession["profiles"] | undefined;
 }) {
   const key = profileKey(target);
+  const { popup, events: menuEvents } = useIdentityContextMenu(
+    contextActions,
+    key,
+    actionProfiles,
+    onOpen && { open: onOpen, destination: target },
+  );
   const agent =
     !!key &&
     (agents.some((entry) => entry.pubkey === key) ||
@@ -151,28 +162,32 @@ export function ProfileMention({
   const Mention = onOpen ? "button" : "span";
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (
-    <Mention
-      type={onOpen ? "button" : undefined}
-      className={styles.link}
-      data-mention-kind={agent ? "agent" : "person"}
-      data-mention-self={key && key === viewer ? "" : undefined}
-      data-mention-reference={reference ? "" : undefined}
-      title={reference ? `${label} wasn't notified` : undefined}
-      data-profile-target={target}
-      data-mention-name={label}
-      data-mention-avatar={avatar ? "" : undefined}
-      aria-label={onOpen ? `View ${label} profile` : undefined}
-      onClick={
-        onOpen
-          ? (event) => {
-              event.currentTarget.focus();
-              onOpen(target);
-            }
-          : undefined
-      }
-    >
-      <MentionLabel agent={agent} label={label} avatar={avatar} />
-    </Mention>
+    <>
+      <Mention
+        {...menuEvents}
+        type={onOpen ? "button" : undefined}
+        className={styles.link}
+        data-mention-kind={agent ? "agent" : "person"}
+        data-mention-self={key && key === viewer ? "" : undefined}
+        data-mention-reference={reference ? "" : undefined}
+        title={reference ? `${label} wasn't notified` : undefined}
+        data-profile-target={target}
+        data-mention-name={label}
+        data-mention-avatar={avatar ? "" : undefined}
+        aria-label={onOpen ? `View ${label} profile` : undefined}
+        onClick={
+          onOpen
+            ? (event) => {
+                event.currentTarget.focus();
+                onOpen(target);
+              }
+            : undefined
+        }
+      >
+        <MentionLabel agent={agent} label={label} avatar={avatar} />
+      </Mention>
+      {popup}
+    </>
   );
 }
 /** The only channel fields a reference may read; the rest can be out of date. */

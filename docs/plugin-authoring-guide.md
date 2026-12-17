@@ -1113,6 +1113,17 @@ items: [
 ]
 ```
 
+## Identity context actions
+
+Use `conversation.registerIdentityContextAction?.(action)` to add a native
+context-menu item to names, avatars, and mention chips in messages and drafts.
+The action supplies an `id`, a `title`, `matches(target)` and `run(target)`.
+The target exposes the resolved `pubkey` and the current session's `profiles`.
+Buzz calls `run` in the user gesture and shows a confirmation toast if it
+returns text. In a draft, place the caret next to a mention or select just
+that mention, then press the context-menu key or Shift+F10. The method is
+absent on older hosts.
+
 ## Messages below a pinned heading
 
 A page that renders `conversation.ui.Message` below its own sticky heading can

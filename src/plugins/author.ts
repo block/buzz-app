@@ -217,6 +217,8 @@ export type {
   GutterMark,
   MessageRenderer,
   MessageAction,
+  IdentityContextAction,
+  IdentityContextTarget,
   IdentityMark,
   ConversationKind,
   ComposerDefault,

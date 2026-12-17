@@ -15,6 +15,7 @@
   --mention-hover: initial;
   --mention-text: initial;
   --mention-reference-text: initial;
+  --mention-reference-border: initial;
   --selection-fill: var(--surface-text-selection);
   --selection-text: var(--text-on-selection);
   min-width: 0;

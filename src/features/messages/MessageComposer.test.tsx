@@ -12056,7 +12056,9 @@ it.each([
 
 it("inserts readable literal mention links without new notification recipients during edits", () => {
   const h = mount({}, undefined, first.pubkey);
-  h.setRows([editableMessage()]);
+  // The message being edited notified Honey.
+  const notified = { mentions: [second.pubkey] };
+  h.setRows([editableMessage(notified)]);
   fireEvent.keyDown(h.input(), { key: "ArrowUp" });
   const target = profileTarget(second.pubkey);
   const names = [
@@ -12105,6 +12107,14 @@ it("inserts readable literal mention links without new notification recipients d
     ]);
   };
   readable(h.input().value);
+  // An edit carries no tags: only the name it already notified stays solid,
+  // as the edited message will show it.
+  const quiet = () =>
+    within(h.input()).queryAllByRole("img", { name: /won't be notified/ });
+  expect(quiet()).toHaveLength(5);
+  expect(
+    within(h.input()).getByRole("img", { name: "Person Honey" }),
+  ).toBeInTheDocument();
   expect(
     screen.queryByRole("region", { name: "Explicit mentions" }),
   ).not.toBeInTheDocument();
@@ -12116,10 +12126,11 @@ it("inserts readable literal mention links without new notification recipients d
   readable(saved);
   expect(h.messages.send).not.toHaveBeenCalled();
   // Reopening the saved edit keeps the same readable identity links.
-  h.setRows([editableMessage({ content: saved, edited: true })]);
+  h.setRows([editableMessage({ ...notified, content: saved, edited: true })]);
   fireEvent.keyDown(h.input(), { key: "ArrowUp" });
   expect(h.input().value).toBe(saved);
   readable(saved);
+  expect(quiet()).toHaveLength(5);
 });
 
 const pasteText = (input: ComposerInputElement, text: string, html = "") =>

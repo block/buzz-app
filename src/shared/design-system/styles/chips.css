@@ -81,11 +81,13 @@
    * instead of the fill, with lesser text, so it reads as named but not
    * addressed. The outline sits where an inset line would, so the chip keeps
    * its size; the prominent border keeps the dash visible on any surface.
+   * Hosts with their own pairing (your own bubble) set the reference text and
+   * border to their metadata ink.
    */
   .inline-chip[data-muted] {
     background: transparent;
-    color: var(--text-metadata);
-    outline: 1px dashed var(--border-prominent);
+    color: var(--mention-reference-text, var(--text-metadata));
+    outline: 1px dashed var(--mention-reference-border, var(--border-prominent));
     outline-offset: -1px;
   }
 

@@ -2394,6 +2394,44 @@ it("marks a mention the message named only as a reference, since it notified nob
   });
   expect(copy).toContain("data-mention-kind");
   expect(copy).not.toContain("data-mention-reference");
+  // A profile link is a name, not a recipient: it notified someone only
+  // when the message also tagged them, so it reads as the draft did.
+  const link = `[@Sam](${profileTarget(other)}) can you look`;
+  const linked = render(link, {
+    participantProfiles: profiles,
+    patch: { mentions: [] },
+  });
+  expect(linked).toContain("data-mention-reference");
+  expect(linked).toContain("Sam wasn&#x27;t notified");
+  expect(
+    render(link, {
+      participantProfiles: profiles,
+      patch: { mentions: [other] },
+    }),
+  ).not.toContain("data-mention-reference");
+  // An edit carries no tags, so the original recipients stay notified.
+  const edited = (mentions: string[]) =>
+    render(link, {
+      participantProfiles: profiles,
+      patch: { mentions, edited: true },
+    });
+  expect(edited([other])).not.toContain("data-mention-reference");
+  expect(edited([])).toContain("data-mention-reference");
+});
+
+it("draws a name of the viewer that wasn't notified as not notified, not as a mention of you", () => {
+  const session = { ...createRelaySession(null).session, viewer: smith };
+  const view = renderDom(
+    <MessageMarkdown
+      {...props("@Mic Smith and @Mic", {
+        session,
+        patch: { mentions: [mic], mentionReferences: [smith] },
+      })}
+    />,
+  );
+  const you = view.getByRole("button", { name: "View Mic Smith profile" });
+  expect(you).toHaveAttribute("data-mention-reference", "");
+  expect(you).not.toHaveAttribute("data-mention-self");
 });
 
 it("renders frozen forwarded mention labels without source profiles or notifications", () => {

@@ -245,6 +245,40 @@ it("does not override a scroll made before the list's rows arrive", async () => 
   expect(scroller()?.scrollTop).toBe(40);
 });
 
+it("dashes a preview's name only when its message didn't notify them, not in a thread reply's channel copy", async () => {
+  const h = fixture({ withDm: true });
+  render(h.view);
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  const chipIn = (text: string) =>
+    rows()
+      .find((row) => row.textContent?.includes(text))
+      ?.querySelector("[data-mention-kind]");
+  // A thread reply's channel copy keeps every name as a reference, including
+  // the people the reply notified.
+  const copy = message(h.alice, "dm-room", "@Alice is getting copied", 30, [
+    ["buzz:sent-from-thread", "d".repeat(64)],
+    ["mention", h.alice.pubkey],
+  ]);
+  h.addEvent(copy);
+  act(() => h.emit([copy]));
+  await waitFor(() => expect(chipIn("is getting copied")).toBeDefined());
+  expect(chipIn("is getting copied")).toHaveTextContent("Alice");
+  expect(chipIn("is getting copied")).not.toHaveAttribute(
+    "data-mention-reference",
+  );
+  const quiet = message(h.alice, "dm-room", "@Alice is named quietly", 31, [
+    ["mention", h.alice.pubkey],
+  ]);
+  h.addEvent(quiet);
+  act(() => h.emit([quiet]));
+  await waitFor(() =>
+    expect(chipIn("is named quietly")).toHaveAttribute(
+      "data-mention-reference",
+      "",
+    ),
+  );
+});
+
 it("keeps a saved offset off a list the user refilters", async () => {
   const h = fixture();
   const view = render(h.view);

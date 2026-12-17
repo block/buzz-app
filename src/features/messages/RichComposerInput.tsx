@@ -25,6 +25,7 @@ import { messageLinkParts } from "./message-link-parts";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { splitPartition } from "../relay/partition";
 import { messageReferences } from "./message-references";
+import { namedWithoutNotifying } from "./profile-mentions";
 import { EditableInput, type EditableInputProps } from "./EditableInput";
 
 /** Token artwork with props that hold across keystrokes, so typing prose does
@@ -133,6 +134,7 @@ export function RichComposerInput({
   emoji,
   muted,
   mutedPlace = "channel",
+  notified,
   onRemoveMention,
   ...input
 }: EditableInputProps & {
@@ -146,6 +148,9 @@ export function RichComposerInput({
   muted?: readonly string[] | undefined;
   /** What those recipients are outside of. */
   mutedPlace?: "channel" | "DM" | "chat" | undefined;
+  /** Who the message being edited already notified: an edit carries no
+   * tags, so their names stay notified and their chips stay solid. */
+  notified?: readonly string[] | undefined;
   /** A stable callback; each recipient chip offers it while editable. */
   onRemoveMention?: ((pubkey: string) => void) | undefined;
 }) {
@@ -436,9 +441,15 @@ export function RichComposerInput({
               qualifier={qualifier}
               reveal={!!mention && reveal.has(mention)}
               muted={
-                // A profile link names someone without notifying them.
+                // A profile link names someone without notifying them, as
+                // the sent message will show it (profile-mentions.ts).
                 profile
-                  ? "won't be notified"
+                  ? namedWithoutNotifying(
+                      { mentions: notified ?? [] },
+                      profile.pubkey,
+                    )
+                    ? "won't be notified"
+                    : undefined
                   : mention && muted?.includes(mention)
                     ? `not in this ${mutedPlace}, won't be notified`
                     : undefined

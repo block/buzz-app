@@ -13456,19 +13456,38 @@ it("shows a message hit's resolved mention as a chip and keeps its highlight", a
     );
     await act(async () => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
     await act(async () =>
-      wire
-        .next()
-        .respond([
-          message(viewer, "crew", "ugh @tomb now getting errors", 1700000001, [
-            ["p", tomb.pubkey],
-          ]),
+      wire.next().respond([
+        message(viewer, "crew", "ugh @tomb now getting errors", 1700000001, [
+          ["p", tomb.pubkey],
         ]),
+        message(viewer, "crew", "@tomb is getting quiet", 1700000002, [
+          ["mention", tomb.pubkey],
+        ]),
+        // A thread reply's channel copy keeps every name as a reference,
+        // including the people the reply notified.
+        message(viewer, "crew", "@tomb is getting copied", 1700000003, [
+          ["buzz:sent-from-thread", "d".repeat(64)],
+          ["mention", tomb.pubkey],
+        ]),
+      ]),
     );
     const row = screen.getByRole("option", { name: /now getting errors/ });
     await act(async () => vi.advanceTimersByTimeAsync(0));
     const chip = row.querySelector("[data-mention-kind]");
     expect(chip).toHaveTextContent("tomb");
+    expect(chip).not.toHaveAttribute("data-mention-reference");
     expect(row.querySelector("mark.search-match")).toHaveTextContent("getting");
+    // As the message draws them: a name it didn't notify is dashed.
+    const chipIn = (name: RegExp) =>
+      screen.getByRole("option", { name }).querySelector("[data-mention-kind]");
+    expect(chipIn(/getting quiet/)).toHaveAttribute(
+      "data-mention-reference",
+      "",
+    );
+    expect(chipIn(/getting copied/)).toHaveTextContent("tomb");
+    expect(chipIn(/getting copied/)).not.toHaveAttribute(
+      "data-mention-reference",
+    );
   } finally {
     cleanup();
     owner.dispose();

@@ -5475,6 +5475,11 @@ function Composer({
                       : outside.muted
                 }
                 mutedPlace={outsidePlace}
+                notified={
+                  editing.target && "mentions" in editing.target
+                    ? editing.target.mentions
+                    : undefined
+                }
                 onRemoveMention={leadingCommands.removeMention}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);

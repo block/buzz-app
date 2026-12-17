@@ -2401,25 +2401,24 @@ it("marks a mention the message named only as a reference, since it notified nob
     participantProfiles: profiles,
     patch: { mentions: [] },
   });
-  expect(linked).toContain("data-mention-reference");
   expect(linked).toContain("Sam wasn&#x27;t notified");
   expect(
     render(link, {
       participantProfiles: profiles,
       patch: { mentions: [other] },
     }),
-  ).not.toContain("data-mention-reference");
+  ).not.toContain("wasn&#x27;t notified");
   // An edit carries no tags, so the original recipients stay notified.
   const edited = (mentions: string[]) =>
     render(link, {
       participantProfiles: profiles,
       patch: { mentions, edited: true },
     });
-  expect(edited([other])).not.toContain("data-mention-reference");
-  expect(edited([])).toContain("data-mention-reference");
+  expect(edited([other])).not.toContain("wasn&#x27;t notified");
+  expect(edited([])).toContain("Sam wasn&#x27;t notified");
 });
 
-it("draws a name of the viewer that wasn't notified as not notified, not as a mention of you", () => {
+it("tells the viewer a name of theirs the message didn't tag wasn't notified", () => {
   const session = { ...createRelaySession(null).session, viewer: smith };
   const view = renderDom(
     <MessageMarkdown
@@ -2429,9 +2428,12 @@ it("draws a name of the viewer that wasn't notified as not notified, not as a me
       })}
     />,
   );
-  const you = view.getByRole("button", { name: "View Mic Smith profile" });
-  expect(you).toHaveAttribute("data-mention-reference", "");
-  expect(you).not.toHaveAttribute("data-mention-self");
+  expect(
+    view.getByRole("button", { name: "View Mic Smith profile" }),
+  ).toHaveAccessibleDescription("Mic Smith wasn't notified");
+  expect(
+    view.getByRole("button", { name: "View Mic profile" }),
+  ).not.toHaveAccessibleDescription();
 });
 
 it("renders frozen forwarded mention labels without source profiles or notifications", () => {

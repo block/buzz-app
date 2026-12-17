@@ -13475,19 +13475,18 @@ it("shows a message hit's resolved mention as a chip and keeps its highlight", a
     await act(async () => vi.advanceTimersByTimeAsync(0));
     const chip = row.querySelector("[data-mention-kind]");
     expect(chip).toHaveTextContent("tomb");
-    expect(chip).not.toHaveAttribute("data-mention-reference");
     expect(row.querySelector("mark.search-match")).toHaveTextContent("getting");
-    // As the message draws them: a name it didn't notify is dashed.
-    const chipIn = (name: RegExp) =>
-      screen.getByRole("option", { name }).querySelector("[data-mention-kind]");
-    expect(chipIn(/getting quiet/)).toHaveAttribute(
-      "data-mention-reference",
-      "",
-    );
-    expect(chipIn(/getting copied/)).toHaveTextContent("tomb");
-    expect(chipIn(/getting copied/)).not.toHaveAttribute(
-      "data-mention-reference",
-    );
+    // As the message draws them: a name it didn't notify says so.
+    const notNotified = (name: RegExp) =>
+      within(screen.getByRole("option", { name })).queryByTitle(
+        /wasn't notified/,
+      );
+    expect(notNotified(/now getting errors/)).toBeNull();
+    expect(notNotified(/getting quiet/)).toHaveTextContent("tomb");
+    expect(
+      screen.getByRole("option", { name: /getting copied/ }),
+    ).toHaveTextContent("tomb");
+    expect(notNotified(/getting copied/)).toBeNull();
   } finally {
     cleanup();
     owner.dispose();

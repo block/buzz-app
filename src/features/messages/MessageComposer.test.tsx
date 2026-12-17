@@ -16871,12 +16871,18 @@ it("solo follow-ups keep every selected agent in the pill, never the text", asyn
   fireEvent.keyDown(h.input(), { key: "Escape" });
   expect(h.input()).toHaveValue("");
   expect(sendingTo("Honey, Honey")).toBeInTheDocument();
-  // A pick keeps only that agent for the next send.
+  // A pick keeps only that agent for the next send, so a link to it reads
+  // as notified and a link to the other agent doesn't.
   act(() => {
     h.commands().audience?.only([second]);
-    h.commands().insertText("next");
+    h.commands().insertText(
+      `next for [@Honey](${profileTarget(second.pubkey)}), not [@Honey](${profileTarget(first.pubkey)})`,
+    );
   });
   expect(sendingTo("Honey")).toBeInTheDocument();
+  expect(
+    within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
+  ).toHaveLength(1);
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(2));
   expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([second.pubkey]);

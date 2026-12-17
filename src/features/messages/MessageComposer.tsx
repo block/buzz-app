@@ -1422,14 +1422,14 @@ function Composer({
           ]),
         ]
       : pubkeys;
-  // Read at send time, as `addressed` is rendered. A reference addresses
-  // nobody, so it goes along with whoever the message is for.
-  const sendRecipients = () => {
-    const { text, recipients: typed } = valueRef.current;
-    return routing
+  /** Who a draft's send is for. A reference addresses nobody, so it goes
+   * along with whoever the message is for. */
+  const audienceOf = ({ text, recipients: typed }: MentionDraft) =>
+    routing
       ? soloAudience(text, typed, routed, (key) => !referenced(key)).recipients
       : typed;
-  };
+  // Read at send time, as `addressed` is rendered.
+  const sendRecipients = () => audienceOf(valueRef.current);
   const compactingNow = (
     recipients = sendRecipients().map((item) => item.pubkey),
   ) =>
@@ -1858,12 +1858,12 @@ function Composer({
         : outside.muted;
   /** Who the message notifies, so the draft draws their names as the sent
    * message will: an edit keeps the recipients it was sent with, and a draft
-   * notifies its recipients but the muted ones. */
+   * notifies whoever its send is for but the muted ones. */
   const notified = editing.target
     ? "mentions" in editing.target
       ? editing.target.mentions
       : []
-    : value.recipients
+    : audienceOf(value)
         .map((person) => person.pubkey)
         .filter((key) => !mutedRecipients?.includes(key));
   const named = routing

@@ -1589,6 +1589,17 @@ function MessageRowContent({
     setOpenAction((current) =>
       current?.action === opened ? undefined : current,
     );
+  // The menu that opened a popover is gone; its ⋯ button stays, unless the
+  // row's controls never mounted, as on a right-click without a hover. The
+  // message then takes focus, as a revealed message does.
+  const returnFocus = () => {
+    if (menuTrigger.current) return menuTrigger.current;
+    const message =
+      rowRef.current?.closest<HTMLElement>("[data-message-id]") ??
+      rowRef.current;
+    if (message && !message.hasAttribute("tabindex")) message.tabIndex = -1;
+    return message;
+  };
   const popoverAt = openAction?.popoverAt;
   const openedPopover = popoverAt ? opened?.popover : undefined;
   const overlays = (
@@ -1609,8 +1620,7 @@ function MessageRowContent({
                 anchor={besideRow(rowRef, popoverAt)}
                 side="left"
                 align="start"
-                // The menu that opened it is gone; its button stays.
-                finalFocus={menuTrigger}
+                finalFocus={returnFocus}
               >
                 <div className="flex flex-col gap-3">
                   <PopoverTitle>{openedPopover.title}</PopoverTitle>

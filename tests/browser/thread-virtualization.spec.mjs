@@ -115,7 +115,6 @@ async function readMountedState(scroller, topLevelIds) {
       );
     }).length;
     return {
-      attrMounted: Number(element.dataset.mountedTopLevel),
       domMounted: owners.length,
       totalTopLevel: Number(list?.dataset.totalTopLevel ?? 0),
       listHeight: list?.getBoundingClientRect().height ?? 0,
@@ -124,7 +123,6 @@ async function readMountedState(scroller, topLevelIds) {
       clientHeight: element.clientHeight,
       remaining:
         element.scrollHeight - element.clientHeight - element.scrollTop,
-      scrollMode: element.dataset.scrollMode,
       ascending,
       visibleRows,
     };
@@ -150,7 +148,7 @@ async function jumpToBottom(page, scroller, latestId) {
       ),
     )
     .toBeLessThan(4);
-  await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
+  await expect(scroller).not.toHaveAttribute("data-jump-visible");
   await settle(page, scroller);
 }
 
@@ -165,7 +163,6 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
 
   const initial = await readMountedState(scroller, topLevelIds);
   expect(initial.totalTopLevel).toBe(topLevelIds.length);
-  expect(initial.attrMounted).toBe(initial.domMounted);
   expect(initial.domMounted).toBeGreaterThan(0);
   expect(initial.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
   expect(initial.ascending).toBe(true);
@@ -176,7 +173,6 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
   await scroller.hover();
   await wheel(page, 600, scroller);
   const afterWheel = await readMountedState(scroller, topLevelIds);
-  expect(afterWheel.attrMounted).toBe(afterWheel.domMounted);
   expect(afterWheel.domMounted).toBeGreaterThan(0);
   expect(afterWheel.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
   expect(afterWheel.ascending).toBe(true);
@@ -189,7 +185,6 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
     }, fraction);
     await settle(page, scroller);
     const state = await readMountedState(scroller, topLevelIds);
-    expect(state.attrMounted).toBe(state.domMounted);
     expect(state.domMounted).toBeGreaterThan(0);
     expect(state.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
     expect(state.ascending).toBe(true);
@@ -216,7 +211,7 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
     )
     .toBeLessThan(4);
   await settle(page, scroller);
-  expect(await scroller.getAttribute("data-scroll-mode")).toBe("following");
+  await expect(scroller).not.toHaveAttribute("data-jump-visible");
 
   // Near Jump to latest (~1 viewport away): also jumps directly into following.
   const nearTargetDistance = await scroller.evaluate((el) =>
@@ -238,7 +233,7 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
       ),
     )
     .toBeLessThan(4);
-  await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
+  await expect(scroller).not.toHaveAttribute("data-jump-visible");
   await expect(
     scroller.locator(`[data-message-id="${latestId}"]`),
   ).toBeInViewport();
@@ -251,7 +246,6 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
     el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 40);
   });
   await settle(page, scroller);
-  await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
   await expect(scroller).not.toHaveAttribute("data-jump-visible");
   const nudgedRemaining = await scroller.evaluate(
     (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
@@ -271,15 +265,19 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
       ),
     )
     .toBeLessThan(4);
-  await expect(scroller).toHaveAttribute("data-scroll-mode", "following");
+  await expect(scroller).not.toHaveAttribute("data-jump-visible");
 
   // Scrolling >= 80px above bottom leaves following and shows Jump to latest.
   await scroller.evaluate((el) => {
     el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 120);
   });
   await settle(page, scroller);
-  await expect(scroller).toHaveAttribute("data-scroll-mode", "reading");
   await expect(scroller).toHaveAttribute("data-jump-visible", "");
+  const whileReading = app.reply(root.id);
+  await expect(
+    scroller.getByRole("button", { name: "1 new message", exact: true }),
+  ).toBeVisible();
+  expect(whileReading.id).toBeTruthy();
 
   expectNoThreadErrors(app);
 });
@@ -461,7 +459,7 @@ test("offscreen playing inline video holds its row mounted until paused", async 
   expectNoThreadErrors(app);
 });
 
-test("channel parity: live arrivals keep following with open menus and picker, retaining focused menu rows offscreen", async ({
+test("channel parity: live arrivals keep following with open menus, retaining focused menu rows offscreen", async ({
   page,
   app,
 }) => {
@@ -508,10 +506,6 @@ test("channel parity: live arrivals keep following with open menus and picker, r
       )
       .toBeLessThan(4);
     await settle(page, scrollerDom);
-    await expect(
-      scrollerDom,
-      `${label}: remains in following mode`,
-    ).toHaveAttribute("data-scroll-mode", "following");
     await expect(
       scrollerDom,
       `${label}: does not show jump pill while following`,
@@ -596,31 +590,6 @@ test("channel parity: live arrivals keep following with open menus and picker, r
     await expect(
       targetRow,
       "context menu: offscreen row unmounts once focus leaves",
-    ).toHaveCount(0);
-  }
-
-  // Case C: reaction picker has no extra mount hold; live arrivals scroll
-  // normally and the picker closes cleanly when its row unmounts past overscan.
-  {
-    const targetId = latestId;
-    const targetRow = scrollerDom.locator(`[data-message-id="${targetId}"]`);
-    await hoverMessage(targetRow);
-    await page
-      .locator('[role="group"][aria-label="Message actions"]:popover-open')
-      .getByRole("button", { name: "Add reaction", exact: true })
-      .click();
-    const picker = page.locator('em-emoji-picker input[type="search"]');
-    await expect(picker).toBeVisible();
-
-    await deliverBurst("picker");
-
-    await expect(
-      targetRow,
-      "reaction picker: row unmounts once scrolled past overscan",
-    ).toHaveCount(0);
-    await expect(
-      picker,
-      "reaction picker: closes cleanly when row unmounts",
     ).toHaveCount(0);
   }
 

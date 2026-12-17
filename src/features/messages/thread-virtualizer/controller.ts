@@ -715,7 +715,6 @@ export class ThreadScrollController {
     if (el && this.shown()) {
       if (!this.applyTallLatest(el)) {
         this.writeScroll("instant", this.max());
-        this.capture();
       }
     }
     this.publish();
@@ -1152,7 +1151,9 @@ export class ThreadScrollController {
 
     const anchor = this.anchor;
     const owner = anchor && this.model?.ownerOf.get(anchor.id);
-    if (
+    if (isFollowing && this.followGap === 0 && !anchor?.line) {
+      this.anchor = undefined;
+    } else if (
       movement ||
       snapped ||
       !anchor ||
@@ -1396,9 +1397,6 @@ export class ThreadScrollController {
       showJump,
       unlaidOut,
     };
-    pane.dataset.scrollMode = this.mode;
-    pane.dataset.scrollShift = String(this.scrollShift);
-    pane.dataset.mountedTopLevel = String(rows.length);
 
     for (const listener of this.listeners) listener();
   }

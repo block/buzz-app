@@ -23,9 +23,10 @@ import type {
 const EMPTY_PINS: ReadonlySet<string> = new Set();
 
 /**
- * Reference-counted mount pins for virtualized reply rows (e.g. open media
- * viewers, playing audio, or open popovers). Releasing one holder never drops
- * another holder's pin on the same message.
+ * Reference-counted mount pins for virtualized reply rows (playing or lent-out
+ * inline media, host-opened plugin message-action dialogs/popovers, or opened
+ * agent/relayed steps). Releasing one holder never drops another holder's pin
+ * on the same message.
  */
 export function useRowMountPins(): {
   pins: ReadonlySet<string>;

@@ -79,8 +79,88 @@ export function intersectsViewport(
   return box.bottom > port.top && box.top < port.bottom;
 }
 
+function hasMeasuredBox(rect: DOMRect): boolean {
+  return rect.height > 0 || rect.top !== 0 || rect.bottom !== 0;
+}
+
 export function firstReadingRow(pane: HTMLElement): HTMLElement | undefined {
   const viewport = pane.getBoundingClientRect();
+  const list =
+    pane.querySelector<HTMLOListElement>("[data-thread-rows] > ol") ??
+    pane.querySelector<HTMLOListElement>("ol");
+
+  // Mounted `<ol>` children stay strictly in logical display order, so binary
+  // search locates the first viewport-intersecting unit in O(log N) layout reads.
+  const owners = list?.children;
+  if (owners && owners.length > 0) {
+    let lo = 0;
+    let hi = owners.length;
+    let ordered = true;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      const node = owners[mid];
+      if (!(node instanceof HTMLElement)) {
+        ordered = false;
+        break;
+      }
+      const rect = node.getBoundingClientRect();
+      if (!hasMeasuredBox(rect)) {
+        ordered = false;
+        break;
+      }
+      if (rect.bottom > viewport.top) hi = mid;
+      else lo = mid + 1;
+    }
+
+    if (ordered) {
+      let firstEmptyOwner: HTMLElement | undefined;
+      let firstBelow: HTMLElement | undefined;
+      for (let i = lo; i < owners.length; i++) {
+        const owner = owners[i];
+        if (!(owner instanceof HTMLElement)) continue;
+        const ownerRect = owner.getBoundingClientRect();
+        if (ownerRect.top >= viewport.bottom) {
+          for (const row of owner.querySelectorAll<HTMLElement>(
+            "[data-message-id]",
+          )) {
+            if (!hiddenFromReader(row)) {
+              firstBelow ??= row;
+              break;
+            }
+          }
+          break;
+        }
+        if (ownerRect.bottom <= viewport.top || owner.closest("[hidden]")) {
+          continue;
+        }
+        let hasMessage = false;
+        for (const row of owner.querySelectorAll<HTMLElement>(
+          "[data-message-id]",
+        )) {
+          hasMessage = true;
+          if (hiddenFromReader(row)) continue;
+          const box = row.getBoundingClientRect();
+          if (box.bottom <= viewport.top) continue;
+          if (box.top >= viewport.bottom) {
+            firstBelow ??= row;
+            continue;
+          }
+          return row;
+        }
+        if (!hasMessage) firstEmptyOwner ??= owner;
+      }
+      if (firstEmptyOwner) return firstEmptyOwner;
+
+      const root = pane.querySelector<HTMLElement>("[data-message-id]");
+      if (root && !list.contains(root) && !hiddenFromReader(root)) {
+        const box = root.getBoundingClientRect();
+        if (box.bottom > viewport.top && box.top < viewport.bottom) return root;
+        if (box.top >= viewport.bottom) return root;
+      }
+      return firstBelow;
+    }
+  }
+
   let firstVisible: HTMLElement | undefined;
   let firstBelow: HTMLElement | undefined;
 

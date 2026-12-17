@@ -1543,7 +1543,6 @@ function ThreadMessages({
     // position through prepended history without refocusing it after opening.
     controller.adoptNativeScroll(selectedRow());
     controller.markLanded();
-    setInitialPositioned(true);
     readingSettled.current = true;
     readingPositioned(scroller.current);
     navigation?.complete({ status: "opened" });

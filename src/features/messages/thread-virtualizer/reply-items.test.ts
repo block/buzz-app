@@ -506,7 +506,7 @@ describe("projectThreadReplyItems", () => {
       root,
       agents: new Set(["agent-a"]),
       expanded: new Set([branch.id]),
-      // lineRow on a non-first activity member is NOT hoisted onto act1 in v0.8.
+      // lineRow on a non-first activity member is not hoisted onto the run's first member.
       lineRow: act2.id,
     });
     expect(normal.items.find((item) => item.id === orphan.id)?.orphanNote).toBe(

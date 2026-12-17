@@ -525,7 +525,7 @@ it("focuses the composer of each tab it opens, except at a message", () => {
   expect(thread()).not.toHaveAttribute("data-reply");
 });
 
-it("names a thread's conversation inside it, linking where the menu's Open in channel goes", async () => {
+it("links from the thread header to its start in the conversation", async () => {
   const user = userEvent.setup();
   const page = fixture();
   page.open({ channelId: "alpha", threadId: "root", messageId: "reply" });
@@ -550,7 +550,7 @@ it("names a thread's conversation inside it, linking where the menu's Open in ch
   expect(screen.getByRole("tab", { name: "Root text" })).toBeVisible();
 });
 
-it("opens a tab's conversation in its channel from the tab's menu", async () => {
+it("opens a tab's conversation or thread start from the tab's menu", async () => {
   const user = userEvent.setup();
   const page = fixture();
   page.open({ channelId: "alpha", threadId: "root", messageId: "reply" });
@@ -564,7 +564,7 @@ it("opens a tab's conversation in its channel from the tab's menu", async () => 
   const thread = screen.getByRole("tab", { name: /Root text/ });
   await user.pointer({ keys: "[MouseRight]", target: thread });
   await user.click(
-    await screen.findByRole("menuitem", { name: "Open in channel" }),
+    await screen.findByRole("menuitem", { name: "Jump to thread start" }),
   );
   await vi.waitFor(() => expect(focused).toBe(thread));
   expect(page.navigation.open).toHaveBeenLastCalledWith({

@@ -1156,6 +1156,7 @@ export function PageTabs({
                                               sheetView?.parent) ||
                                             undefined
                                           }
+                                          jumpToStart={sheetView?.jumpToStart}
                                           rootId={sheet.rootId}
                                           messageId={sheet.messageId}
                                           tall={false}

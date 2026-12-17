@@ -100,6 +100,71 @@ test.describe("Side panel", () => {
     await expect(sheet(page)).toHaveCount(0);
   });
 
+  test("the tab menu jumps to the thread start in channel history from either pane", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [root] = roots(app);
+    await clickRow(page, viewThread(page, root));
+    await expect(reply(side(page))).toBeFocused();
+    const rootRow = history(page).locator(`[data-message-id="${root.id}"]`);
+    const jump = async () => {
+      await threadTab(page, root).click({ button: "right" });
+      await page
+        .getByRole("menuitem", { name: "Jump to thread start" })
+        .click();
+      await expect(rootRow).toBeInViewport();
+      await expect(threadTab(page, root)).toBeVisible();
+    };
+    await jump();
+    await expect(rootRow).toBeFocused();
+
+    // Moving the open tab leaves the source visit current. Jumping again
+    // must reveal the timeline even when that same visit is already selected.
+    await threadTab(page, root).focus();
+    await page.keyboard.press("Alt+Shift+ArrowLeft");
+    await expect(
+      threadTab(page.locator("[data-main-workspace]"), root),
+    ).toBeVisible();
+    await expect(history(page)).toBeHidden();
+    await jump();
+  });
+
+  test("a linked thread tab jumps to its start in the other channel", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const root = app.append("primary", "beta", "Beta thread start");
+    const reply = app.append(
+      "primary",
+      "beta",
+      "Beta thread reply",
+      true,
+      false,
+      root.id,
+    );
+    const link = app.append(
+      "primary",
+      "alpha",
+      `[Open Beta thread](buzz://message?channel=beta&id=${reply.id}&thread=${root.id})`,
+    );
+    await page
+      .locator(`[data-message-id="${link.id}"]`)
+      .getByRole("link", { name: "Open Beta thread" })
+      .click();
+    await side(page)
+      .getByRole("tab", { name: /^(Beta thread start|Thread)/ })
+      .click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Jump to thread start" }).click();
+    await expect(
+      page.locator(
+        `[data-channel-timeline="beta"] [data-message-id="${root.id}"]`,
+      ),
+    ).toBeInViewport();
+  });
+
   test("details in a thread tab expand in place beside its reply box", async ({
     page,
     app,
@@ -145,6 +210,39 @@ test.describe("Side panel", () => {
 
 test.describe("Inline", () => {
   test.use({ threadPlacement: "inline" });
+
+  test("the inline title menu jumps to the thread start and Back restores the sheet", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const [root] = roots(app);
+    await clickRow(page, viewThread(page, root));
+    await expect(reply(sheet(page))).toBeFocused();
+    const title = threadHeading(page).getByRole("button", { name: "Thread" });
+    const jump = page.getByRole("menuitem", { name: "Jump to thread start" });
+    await title.click({ button: "right" });
+    await expect(jump).toBeVisible();
+    expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
+      "",
+    );
+    await page.keyboard.press("Escape");
+    await expect(jump).toBeHidden();
+    await expect(title).toBeFocused();
+    await title.press("Space");
+    await expect(
+      page.getByRole("menu", { name: "Thread actions" }),
+    ).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(jump).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(sheet(page)).toHaveCount(0);
+    await expect(
+      history(page).locator(`[data-message-id="${root.id}"]`),
+    ).toBeInViewport();
+    await page.goBack();
+    await expect(sheet(page).getByText("Unread reply 0")).toBeVisible();
+  });
 
   test("a thread opens over the composer and follows the dialog contract", async ({
     page,

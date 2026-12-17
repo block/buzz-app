@@ -514,17 +514,18 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
   const history = `${instructions()}\n${prompt}\n${pad}${middle}\n${pad}`;
   write(() => writeFileSync(path, history));
   await read();
+  const beforeRewrite = whole.length;
   write(() =>
     writeFileSync(path, history.replace(middle, record(2000, 6, 0, 8))),
   );
   expect((await read())?.observations[0]?.tokens.output).toBe(8);
-  expect(whole).toHaveLength(4);
+  expect(whole).toHaveLength(beforeRewrite + 1);
 
   write(() => appendFileSync(path, `${record(3000, 9, 0, 7)}\n`));
   expect(
     (await read({ spawn, readFile: host.readFile }))?.observations,
   ).toHaveLength(2);
-  expect(whole).toHaveLength(5);
+  expect(whole).toHaveLength(beforeRewrite + 2);
 });
 
 it("lists the agent's threads by update, stopping at the first page past the period", async () => {

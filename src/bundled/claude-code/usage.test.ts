@@ -1038,6 +1038,12 @@ function desktop(home: string, reads: string[] = []) {
     if (!readPage) throw new Error("no page reads");
     return readPage(path, ...range);
   });
+  const readVerifiedPage = native.readVerifiedPage.getMockImplementation();
+  native.readVerifiedPage.mockImplementation((path, ...range) => {
+    reads.push(path.replace(/^\.\/[^/]+\//, ""));
+    if (!readVerifiedPage) throw new Error("no verified page reads");
+    return readVerifiedPage(path, ...range);
+  });
   native.readFile.mockImplementation(async (path: string) => {
     reads.push(path.replace(/^~\/\.claude\/projects\/[^/]+\//, ""));
     try {

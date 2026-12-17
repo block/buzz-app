@@ -759,8 +759,10 @@ export function withSavedRuns(
     record.attention[slug]?.value.type === "timer";
   const definition = (record: AgentRecord | undefined, slug: string) =>
     JSON.stringify(record?.attention[slug]?.value);
-  // As saved, as `saved` and `ours` are read.
-  const before = base && asSaved(base);
+  // As saved, read live as `saved` and `ours` are, so a handoff still
+  // running stays one.
+  const before =
+    (base && readRecord(key, JSON.parse(recordText(base)), true)) ?? base;
   const conflicts = (slug: string) =>
     local &&
     !!before &&

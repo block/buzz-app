@@ -5096,3 +5096,69 @@ it.each([
     }
   },
 );
+
+it("keeps another copy's pause of a running recurring reminder when this copy repeats its prompt during the turn, after the turn and after reopening", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { disk, open } = sharedFiles();
+  const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+  const news = {
+    type: "interest",
+    instructions: "Summarise the news.",
+  } as const;
+  const minutely = {
+    ...tenMinutes,
+    interest_id: "news",
+    interval_secs: 60,
+    max_occurrences: 5,
+  };
+  const turn = gate();
+  const a = await setup({ identities: [echo], storage: open() });
+  a.run.mockImplementation(async ({ trigger }) => {
+    if (trigger.type === "timer") await turn.promise;
+  });
+  try {
+    await a.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "interest/news": news, "watch/a": minutely },
+    });
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(a.run).toHaveBeenCalledOnce();
+    expect(disk.get(record)).toContain('"delivery":"handing-off"');
+    const b = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      await b.service.save(bot, {
+        attention: { "watch/a": { ...minutely, enabled: false } },
+      });
+    } finally {
+      await b.ctx.fiber.dispose();
+    }
+    const attention = a.run.mock.calls[0]?.[0].agent.attention;
+    if (!attention) throw new Error("Expected a run");
+    const shown = await attention.show("watch/a");
+    await callAttentionTool(attention, "watch_update", {
+      id: "a",
+      interest: "news",
+      expected_state: shown.expected_state,
+      prompt: minutely.prompt,
+    });
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(snapshot().attention["watch/a"].value.enabled).toBe(false);
+    expect(snapshot().timers["watch/a"]).toMatchObject({ used: 1 });
+    expect(snapshot().timers["watch/a"].delivery).toBeUndefined();
+  } finally {
+    turn.resolve();
+    await a.ctx.fiber.dispose();
+  }
+  const reopened = await setup({ identities: [echo], storage: open() });
+  try {
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(reopened.run).not.toHaveBeenCalled();
+  } finally {
+    await reopened.ctx.fiber.dispose();
+  }
+});

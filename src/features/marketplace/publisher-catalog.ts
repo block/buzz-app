@@ -1,5 +1,5 @@
 import { listingImageUrl } from "./media-url";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   type OpenTarget,
   type UrlPluginSource,
@@ -7,7 +7,7 @@ import {
 } from "../navigation/targets";
 
 export const publisherCatalogEnabled =
-  import.meta.env.VITE_BUZZ_PLUGIN_CATALOG_ENABLED === "1";
+  import.meta.env.VITE_BUZZ_PLUGIN_CATALOG_ENABLED === "1" && isTauri();
 const slugPattern = /^[a-z0-9-]{1,120}$/;
 export const publisherCatalogName =
   import.meta.env.VITE_BUZZ_PLUGIN_CATALOG_NAME?.trim() || "Publisher Plugins";

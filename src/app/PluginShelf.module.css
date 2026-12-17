@@ -334,6 +334,17 @@
   rotate: -12deg;
 }
 
+.rowPreviews[data-icons] .categoryPreview {
+  inline-size: min(48%, calc(var(--space-8) + var(--space-2)));
+  aspect-ratio: 1;
+  inset-block-start: 50%;
+  translate: 0 -50%;
+}
+
+.rowPreviews[data-icons] .categoryPreview:nth-child(3) {
+  inset-inline-end: 46%;
+}
+
 .categoryPreview > img {
   inline-size: 100%;
   block-size: 100%;

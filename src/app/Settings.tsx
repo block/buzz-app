@@ -454,12 +454,19 @@ function PluginCategoryTiles({
       const published = listings.filter((item) => item.category === id);
       const previews = new Set<string>();
       for (const plugin of bundled) {
-        const url = bundledPluginScreenshots(plugin.manifest.id)[0]?.url;
-        if (url) previews.add(url);
+        const icon = bundledIcons.get(plugin.manifest.id);
+        if (icon) previews.add(icon);
       }
-      for (const item of published) {
-        const url = item.artwork ?? item.screenshots?.[0]?.url;
-        if (url) previews.add(url);
+      const icons = previews.size > 0;
+      if (!icons) {
+        for (const plugin of bundled) {
+          const url = bundledPluginScreenshots(plugin.manifest.id)[0]?.url;
+          if (url) previews.add(url);
+        }
+        for (const item of published) {
+          const url = item.artwork ?? item.screenshots?.[0]?.url;
+          if (url) previews.add(url);
+        }
       }
       return {
         id,
@@ -468,6 +475,7 @@ function PluginCategoryTiles({
           ...bundled.map((plugin) => plugin.manifest.id),
           ...published.map((item) => item.artifact.id),
         ]).size,
+        icons,
         previews: [...previews].slice(0, 3),
       };
     })
@@ -477,7 +485,7 @@ function PluginCategoryTiles({
   return (
     <section aria-label="Categories">
       <ul className={shelfStyles.categoryList}>
-        {groups.map(({ id, label, previews }) => {
+        {groups.map(({ id, label, previews, icons }) => {
           const Icon = pluginCategoryIcon(id);
           return (
             <li key={id}>
@@ -490,7 +498,11 @@ function PluginCategoryTiles({
                 <Icon size={20} aria-hidden="true" />
                 <span className="text-body font-semibold">{label}</span>
                 {previews.length > 0 && (
-                  <span className={shelfStyles.rowPreviews} aria-hidden="true">
+                  <span
+                    className={shelfStyles.rowPreviews}
+                    data-icons={icons || undefined}
+                    aria-hidden="true"
+                  >
                     {previews.map((url) => (
                       <span key={url} className={shelfStyles.categoryPreview}>
                         <img

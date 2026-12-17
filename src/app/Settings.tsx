@@ -50,7 +50,11 @@ import {
   PanelHeaderLabel,
 } from "../shared/design-system/ui/PanelHeader";
 import type { PagesReader } from "../features/pages/service";
-import { PluginsMarketplace, marketplacePluginId } from "./PluginsMarketplace";
+import {
+  CommunityCatalogLoader,
+  PluginsMarketplace,
+  marketplacePluginId,
+} from "./PluginsMarketplace";
 import type {
   AdminAccessReader,
   AdminAccessState,
@@ -1565,8 +1569,9 @@ export function Settings({
     )
       document.getElementById(`plugin-results-${pluginFilter}-tab`)?.focus();
   }, [busy, catalog, pluginFilter, selected]);
-  const [pluginQuery, setPluginQuery] = useState("");
-  const [marketplaceQuery, setMarketplaceQuery] = useState("");
+  const coreSearch = useState("");
+  const installedSearch = useState("");
+  const marketplaceSearch = useState("");
   const [browseOrder, setBrowseOrder] = useState<PublisherSort>("popularity");
   const [coreOrder, setCoreOrder] = useState<"category" | "alphabetical">(
     "category",
@@ -1586,7 +1591,7 @@ export function Settings({
   const installedView = pluginsPage && pluginFilter === "installed";
   const marketplaceView = pluginsPage && pluginFilter === "marketplace";
   const communityView = pluginsPage && pluginFilter === "community";
-  const [communityQuery, setCommunityQuery] = useState("");
+  const communitySearch = useState("");
   const [communityOrder, setCommunityOrder] =
     useState<CommunitySort>("updated");
   const openMarketplace = () => onPluginTabChange?.("marketplace");
@@ -1627,11 +1632,15 @@ export function Settings({
   useLayoutEffect(() => {
     if (searchOpen) pluginSearch.current?.focus();
   }, [searchOpen]);
-  const currentPluginQuery = communityView
-    ? communityQuery
-    : browseActive
-      ? marketplaceQuery
-      : pluginQuery;
+  const [currentPluginQuery, setCurrentPluginQuery] = communityView
+    ? communitySearch
+    : coreView
+      ? coreSearch
+      : browseActive
+        ? marketplaceSearch
+        : installedSearch;
+  const [marketplaceQuery] = marketplaceSearch;
+  const [communityQuery] = communitySearch;
   const searchExpanded = searchOpen || currentPluginQuery.length > 0;
   const pluginSearchField = (
     <SearchField
@@ -1656,11 +1665,7 @@ export function Settings({
       label="Search plugins"
       placeholder="Search plugins…"
       value={currentPluginQuery}
-      onValueChange={(value) => {
-        if (communityView) setCommunityQuery(value);
-        else if (browseActive) setMarketplaceQuery(value);
-        else setPluginQuery(value);
-      }}
+      onValueChange={setCurrentPluginQuery}
     />
   );
   const showPluginBack =
@@ -2873,7 +2878,11 @@ export function Settings({
     const source = plugin.updateSource;
     const instructions =
       listing ??
-      (inDialog && source && "repository" in source && source.commit
+      (inDialog &&
+      includeCommunity &&
+      source &&
+      "repository" in source &&
+      source.commit
         ? [
             ...(communityCatalog.state?.index.plugins ?? []),
             ...communityCatalog.community,
@@ -3258,8 +3267,7 @@ export function Settings({
                       onClick={() => {
                         if (publisherCategory) onMarketplaceCategory?.(null);
                         else {
-                          if (communityView) setCommunityQuery("");
-                          else setMarketplaceQuery("");
+                          setCurrentPluginQuery("");
                           onPluginTabChange?.("all");
                         }
                       }}
@@ -3559,9 +3567,7 @@ export function Settings({
                                           <Button
                                             variant="subtle"
                                             onClick={() => {
-                                              if (browseActive)
-                                                setMarketplaceQuery("");
-                                              else setPluginQuery("");
+                                              setCurrentPluginQuery("");
                                               pluginSearch.current?.focus();
                                             }}
                                           >
@@ -3918,7 +3924,25 @@ export function Settings({
     ) : (
       renderProduct(
         productPlugin ? (
-          renderPluginDetails(productPlugin, catalog, closePluginProduct, true)
+          <>
+            {installedView &&
+              includeCommunity &&
+              pages &&
+              productPlugin.updateSource &&
+              "repository" in productPlugin.updateSource &&
+              productPlugin.updateSource.commit && (
+                <CommunityCatalogLoader
+                  pages={pages}
+                  publish={setCommunityCatalog}
+                />
+              )}
+            {renderPluginDetails(
+              productPlugin,
+              catalog,
+              closePluginProduct,
+              true,
+            )}
+          </>
         ) : pluginProduct.startsWith("publisher:") ? (
           <PublisherMarketplace
             installedUpdates={installedUpdates}

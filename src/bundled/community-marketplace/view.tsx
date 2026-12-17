@@ -1579,6 +1579,7 @@ export function createViews(
     const state = shared?.snapshot?.state ?? localState;
     const community = shared?.snapshot?.community ?? localCommunity;
     const embedded = useContext(MarketplaceNavigation);
+    if (shared?.dataOnly) return null;
     const slug = embedded ? embedded.slug : slugFromTarget(navigation?.target);
     const listings = [...(state?.index.plugins ?? []), ...community];
     const listing = slug

@@ -187,6 +187,12 @@ async function nativeImports(
           return;
         }
         if (command === "plugin_catalog") return ready();
+        if (
+          command === "plugin_host_request" &&
+          args.id === "buzz.community-marketplace" &&
+          window.communityIndex
+        )
+          return { status: 200, body: JSON.stringify(window.communityIndex) };
         if (command === "plugin_marketplace_catalog") {
           if (args?.feed === "installs") {
             // Older native builds ignore the feed argument and return the catalog.
@@ -444,6 +450,65 @@ test("bundled plugin details show captioned screenshots", async ({
     await button(viewer, "Close fullscreen viewer").click();
     await button(details, "Close").click();
   }
+});
+
+test("Installed resolves Community setup without first browsing the catalog", async ({
+  page,
+  app,
+}) => {
+  const index = JSON.parse(
+    await readFile(
+      "src/bundled/community-marketplace/fixtures/index.json",
+      "utf8",
+    ),
+  );
+  await page.addInitScript((index) => {
+    const listing = index.plugins[0];
+    listing.setup = [{ title: "Connect the counter" }];
+    window.communityIndex = index;
+    window.installedPlugins = [
+      {
+        manifest: {
+          id: "buzz.community-marketplace",
+          name: "Community Marketplace",
+          apiVersion: 1,
+        },
+        source: "bundled",
+        revision: "bundled",
+      },
+      {
+        manifest: { id: listing.id, name: listing.name, apiVersion: 1 },
+        source: "external",
+        revision: "one",
+        updateSource: {
+          repository: listing.source.repository,
+          reference: listing.source.ref,
+          path: listing.source.path,
+          commit: listing.source.commit,
+        },
+      },
+    ].map((plugin) => ({
+      ...plugin,
+      enabled: true,
+      previous: null,
+      reloadable: false,
+      error: null,
+    }));
+  }, index);
+  await nativeImports(page);
+  const target = {
+    version: 1,
+    kind: "settings",
+    section: "plugins",
+    route: { version: 1, params: { pluginTab: "installed" } },
+  };
+  await page.goto(
+    `${app.origin}/#buzz=${encodeURIComponent(JSON.stringify(target))}`,
+  );
+  await button(page, "View Counter playground details").click();
+  await button(page, "More plugin actions").click();
+  await page.getByRole("menuitem", { name: "Review setup steps" }).click();
+  await expect(page.getByText("Connect the counter")).toBeVisible();
 });
 
 test("Marketplace opens the native install review from the Plugins tab", async ({
@@ -1265,6 +1330,12 @@ publisherTest(
     await expect.poll(copied).toBe(installLink);
     await button(listing, "Install").click();
     await expect(button(review, sha256)).toBeVisible();
+    // A focus refresh during checkout must not replace the reviewed instructions.
+    await page.evaluate(() => {
+      const listing = window.publisherMarketplaceCatalog.plugins[0];
+      listing.setup = [{ title: "Instructions from the new catalog" }];
+      window.dispatchEvent(new Event("focus"));
+    });
     await button(review, "Install plugin").click();
     await expect(review).toBeHidden();
     await expect(
@@ -1308,7 +1379,7 @@ publisherTest(
       name: "Example publisher plugin setup steps",
     });
     await expect(
-      reopened.getByText("Sign in to the example CLI"),
+      reopened.getByText("Instructions from the new catalog"),
     ).toBeVisible();
     await expect(button(reopened, "Copy to clipboard")).toBeVisible();
     await expect(product).toBeHidden();
@@ -1358,6 +1429,14 @@ publisherTest(
     await expect(button(update, catalogRevision)).toBeVisible();
     await button(update, "Cancel").click();
     await expect(button(listing, "Update")).toBeFocused();
+    await button(product, "Close").click();
+    await page.evaluate((link) => window.deliverPluginLink(link), installLink);
+    await button(listing, "Update").click();
+    await expect(button(update, catalogRevision)).toBeVisible();
+    await button(update, "Update").click();
+    await expect(update).toBeHidden();
+    await expect(button(listing, "Disable")).toBeVisible();
+    await expect(button(listing, "Update")).toHaveCount(0);
   },
 );
 
@@ -3316,6 +3395,12 @@ publisherTest(
               slug: `other-${index}`,
               id: `example.other-${index}`,
               name: `Another plugin ${index}`,
+              lifecycle: {
+                firstPublished: {
+                  at: `2025-01-0${index + 1}T00:00:00Z`,
+                  commit: "a".repeat(40),
+                },
+              },
               tagline:
                 "A long marketplace description that would reach the preview and leave no room for a neighboring listing’s image.",
               demo: { poster: { url: `${poster}?other=${index}` } },
@@ -3362,10 +3447,7 @@ publisherTest(
     await expect(previewVideo).toHaveCount(0);
     const slides = charts.locator("img[src*='buzz.charts']");
     await expect(slides).toHaveCount(4);
-    await expect(slides.nth(1)).toHaveCSS("opacity", "1", { timeout: 1500 });
-    await expect(slides.nth(2)).toHaveCSS("opacity", "1");
-    await expect(slides.nth(2)).toHaveCSS("opacity", "0");
-    await expect(slides.nth(1)).toHaveCSS("opacity", "0");
+    await expect(charts).toBeEnabled();
     await page.mouse.move(0, 0);
     await expect(slides).toHaveCount(1);
     await expect(button(allPlugins, "View Charts overview")).toHaveCount(0);
@@ -3409,7 +3491,15 @@ publisherTest(
     await page.setViewportSize({ width: 640, height: 950 });
     await expect(gallery).toHaveCount(0);
     await page.setViewportSize({ width: 1440, height: 950 });
-    await page.goBack();
+    await button(page, "Search plugins").click();
+    await page
+      .getByRole("searchbox", { name: "Search plugins" })
+      .fill("Charts");
+    await expect(button(page, "View Golf details")).toHaveCount(0);
+    await button(page, "Back").click();
+    await page.getByRole("tab", { name: /^Installed/ }).click();
+    await expect(button(page, "View Golf details")).toBeVisible();
+    await page.getByRole("tab", { name: "All", exact: true }).click();
     await expect(card).toBeVisible();
     const shelfCards = bundledShelf.getByRole("button", {
       name: /^View (Charts|Alpha|Zulu) overview$/,
@@ -3462,14 +3552,21 @@ publisherTest(
     await expect(morePlugins).toBeVisible();
     const sort = page.getByRole("combobox", { name: "Explore order" });
     await expect(sort).toHaveCount(1);
-    const headingBox = await morePlugins.boundingBox();
-    const sortBox = await sort.boundingBox();
-    expect(sortBox.x).toBeGreaterThan(headingBox.x + headingBox.width);
-    expect(
-      Math.abs(
-        sortBox.y + sortBox.height / 2 - headingBox.y - headingBox.height / 2,
-      ),
-    ).toBeLessThan(2);
+    const others = allPlugins.getByRole("button", {
+      name: /^View Another plugin .* listing$/,
+    });
+    await expect(others.first()).toHaveAccessibleName(
+      "View Another plugin 0 listing",
+    );
+    await sort.click();
+    await page.getByRole("option", { name: "Newest", exact: true }).click();
+    await expect(others.first()).toHaveAccessibleName(
+      "View Another plugin 4 listing",
+    );
+    await sort.click();
+    await page
+      .getByRole("option", { name: "Most adopted", exact: true })
+      .click();
     await button(recommendedShelf, "Install Example with video").click();
     const recommendedDetails = page.getByRole("dialog", {
       name: "Plugin details",

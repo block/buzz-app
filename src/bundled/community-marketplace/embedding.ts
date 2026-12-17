@@ -11,6 +11,7 @@ export type MarketplaceSnapshot = {
   community: readonly Listing[];
 };
 export const MarketplaceData = createContext<{
+  dataOnly?: boolean;
   snapshot?: MarketplaceSnapshot | undefined;
   publish?: ((snapshot: MarketplaceSnapshot) => void) | undefined;
 } | null>(null);

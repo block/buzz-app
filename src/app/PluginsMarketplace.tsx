@@ -19,6 +19,36 @@ import { StorefrontIcon } from "../shared/design-system/icons";
 
 export { PLUGIN_ID as marketplacePluginId };
 
+function useMarketplacePage(pages: PagesReader) {
+  const entries = useSyncExternalStore(pages.subscribe, pages.snapshot);
+  return entries.find(
+    (entry) =>
+      entry.pluginId === PLUGIN_ID &&
+      entry.id === PAGE_ID &&
+      isBundledContribution(entry),
+  );
+}
+
+export function CommunityCatalogLoader({
+  pages,
+  publish,
+}: {
+  pages: PagesReader;
+  publish(snapshot: MarketplaceSnapshot): void;
+}) {
+  const page = useMarketplacePage(pages);
+  if (!page) return null;
+  return (
+    <OwnedContribution entry={page} registry={pages}>
+      {({ component: Marketplace }) => (
+        <MarketplaceData.Provider value={{ publish, dataOnly: true }}>
+          <Marketplace />
+        </MarketplaceData.Provider>
+      )}
+    </OwnedContribution>
+  );
+}
+
 export function PluginsMarketplace({
   pages,
   plugin,
@@ -53,14 +83,7 @@ export function PluginsMarketplace({
   onManage(id: string): void;
 }) {
   const [slug, setSlug] = useState<string | null>(null);
-  const entries = useSyncExternalStore(pages.subscribe, pages.snapshot);
-  const page = entries.find(
-    (entry) =>
-      entry.pluginId === PLUGIN_ID &&
-      entry.id === PAGE_ID &&
-      isBundledContribution(entry),
-  );
-
+  const page = useMarketplacePage(pages);
   const container = useRef<HTMLDivElement>(null);
   const shouldFocus = useRef(false);
   const open = (next: string | null, label?: string) => {

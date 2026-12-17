@@ -1353,17 +1353,26 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           !launching &&
           !route.waiting &&
           !route.failure && (
-            <LinkedPluginOverview
-              key={route.state.entry.id}
-              {...linkedOverview}
-              renderInstalled={(details) => renderSettings(undefined, details)}
-              plugins={plugins}
-              configuration={configuration}
-              container={workspaceElement}
-              holdReview={services.pluginInstallRequests.holdReview}
-              onClose={route.leaveSettings}
-              onManage={(pluginId) => openPluginsRoute("installed", pluginId)}
-            />
+            <Presented store={route.presented} resolve={route.requestFor}>
+              {(request) => (
+                <LinkedPluginOverview
+                  navigation={request}
+                  key={route.state.entry.id}
+                  {...linkedOverview}
+                  renderInstalled={(details) =>
+                    renderSettings(undefined, details)
+                  }
+                  plugins={plugins}
+                  configuration={configuration}
+                  container={workspaceElement}
+                  holdReview={services.pluginInstallRequests.holdReview}
+                  onClose={route.leaveSettings}
+                  onManage={(pluginId) =>
+                    openPluginsRoute("installed", pluginId)
+                  }
+                />
+              )}
+            </Presented>
           )}
         <Dialog
           // The inert launch surface would swallow the modal's initial focus.

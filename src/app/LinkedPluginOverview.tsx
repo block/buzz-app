@@ -7,10 +7,12 @@ import {
   useState,
 } from "react";
 import {
+  type PublisherMarketplaceListing,
   publisherCatalogEnabled,
   publisherCatalogName,
 } from "../features/marketplace/publisher-catalog";
 import { installedPackages } from "../features/marketplace/installed-packages";
+import type { PageNavigation } from "../features/navigation/service";
 import type { UrlPluginSource } from "../features/navigation/targets";
 import type { PluginManager } from "../plugins/manager";
 import type { ConfigurationState } from "../plugins/types";
@@ -39,6 +41,7 @@ export type LinkedInstalledDetails = {
 };
 
 export function LinkedPluginOverview({
+  navigation,
   source: pinned,
   slug,
   plugins,
@@ -49,6 +52,7 @@ export function LinkedPluginOverview({
   onManage,
   renderInstalled,
 }: {
+  navigation: PageNavigation | undefined;
   renderInstalled(details: LinkedInstalledDetails): ReactNode;
   plugins: PluginManager;
   configuration: ConfigurationState;
@@ -60,9 +64,15 @@ export function LinkedPluginOverview({
   | { source: UrlPluginSource; slug?: never }
   | { slug: string; source?: never }
 )) {
+  useLayoutEffect(() => {
+    navigation?.complete({ status: "opened" });
+  }, [navigation]);
   const data = usePublisherCatalog(publisherCatalogEnabled);
   const [setup, setSetup] = useState<PluginSetup>();
-  const [review, setReview] = useState<UrlPluginSource>();
+  const [review, setReview] = useState<{
+    source: UrlPluginSource;
+    listing: PublisherMarketplaceListing | undefined;
+  }>();
   const content = useRef<HTMLDivElement>(null);
   const [element, setElement] = useState<HTMLDivElement | null>(null);
   const contentRef = useCallback((node: HTMLDivElement | null) => {
@@ -126,13 +136,22 @@ export function LinkedPluginOverview({
     "url" in installedSource &&
     installedSource.url === source.url &&
     installedSource.sha256 === source.sha256;
+  // Once this visit opens the installed release, follow its updates. A fresh
+  // visit to a different pin still reviews the original linked release.
+  const [followInstalled, setFollowInstalled] = useState(false);
+  useLayoutEffect(() => {
+    if (pinned && current) setFollowInstalled(true);
+  }, [pinned, current]);
   if (setup)
     return (
       <PluginSetupDialog
         setup={setup}
         container={container}
         visit
-        enabled={installed?.enabled}
+        enabled={
+          catalog?.plugins.find(({ manifest }) => manifest.id === setup.id)
+            ?.enabled
+        }
         onDone={onClose}
         onDetails={() => setSetup(undefined)}
       />
@@ -141,7 +160,7 @@ export function LinkedPluginOverview({
   const showInstalled =
     installed &&
     listing &&
-    (!pinned || current) &&
+    (!pinned || current || followInstalled) &&
     installedPackages(
       [installed],
       undefined,
@@ -160,7 +179,7 @@ export function LinkedPluginOverview({
           onManage(source.id);
           return;
         }
-        setReview(source);
+        setReview({ source, listing });
       }}
     >
       {current ? "Manage" : installed ? "Update" : "Install"}
@@ -172,13 +191,15 @@ export function LinkedPluginOverview({
         plugins={plugins}
         catalog={catalog}
         busy={plugins.snapshot().busy}
-        source={review}
-        requester={listing ? publisherCatalogName : "A link"}
+        source={review.source}
+        requester={review.listing ? publisherCatalogName : "A link"}
         holdReview={holdReview}
         productDialog={container}
         visit
         returnFocus={() => null}
-        onInstalled={() => setSetup(pluginSetup(review.id, listing))}
+        onInstalled={() =>
+          setSetup(pluginSetup(review.source.id, review.listing))
+        }
         onOpenInstalled={onManage}
         onClose={() => {
           returningToOverview.current = true;

@@ -16,7 +16,10 @@ import type {
   ManagedState,
   PluginInfo,
 } from "../plugins/types";
-import { PluginAccessReview } from "./PluginAccessReview";
+import {
+  PluginAccessReview,
+  pluginAccessIncreases,
+} from "./PluginAccessReview";
 import type { UrlPluginSource } from "../features/navigation/targets";
 import { importLocation, importRollbackWarning } from "./PluginImport";
 import importStyles from "./PluginImport.module.css";
@@ -717,13 +720,17 @@ export function ManagedPluginReview({
             </p>
           ) : (
             <>
-              {sameRevision && (
-                <p className="mb-4 mt-0">
-                  This plugin’s code already matches this revision. Updating
-                  records {source}’s recommended source and keeps the plugin as
-                  it is.
-                </p>
-              )}
+              {sameRevision &&
+                !pluginAccessIncreases(
+                  candidate.manifest,
+                  existing?.manifest,
+                ) && (
+                  <p className="mb-4 mt-0">
+                    This plugin’s code already matches this revision. Updating
+                    records {source}’s recommended source and keeps the plugin
+                    as it is.
+                  </p>
+                )}
               <PluginAccessReview
                 manifest={candidate.manifest}
                 previousManifest={existing?.manifest}

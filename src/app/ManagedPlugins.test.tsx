@@ -1130,3 +1130,61 @@ it("offers a manual URL entry's Git-to-URL move as a review in place", async () 
   ).toBeVisible();
   expect(manager.change).not.toHaveBeenCalled();
 });
+
+it("shows added agentEnv access instead of no-op copy when reviewing a same-revision managed pin", async () => {
+  const withAgentEnv = (agentEnv: boolean) => ({
+    ...manifest,
+    host: {
+      processes: [{ id: "agent", program: "example-agent", agentEnv }],
+    },
+  });
+  const installedCalls: Array<readonly [string, string]> = [];
+  const manager = {
+    imports: {
+      url: async () =>
+        preview({
+          commit: null,
+          candidates: [
+            {
+              path: ".",
+              revision: artifact.sha256,
+              manifest: withAgentEnv(true),
+            },
+          ],
+        }),
+      discard: async () => {},
+    },
+    installImport: async (token: string, path: string) => {
+      installedCalls.push([token, path]);
+      return true;
+    },
+    change: async () => true,
+    refreshManaged: async () => true,
+    snapshot: () => ({
+      error: null as string | null,
+      configuration: {
+        status: "ready" as const,
+        catalog: catalog(),
+        externalPluginsPaused: false,
+      },
+    }),
+  };
+  show(manager, ready([{ ...artifact, state: "outdated" }]), [
+    {
+      ...installed,
+      revision: artifact.sha256,
+      manifest: withAgentEnv(false),
+      updateSource: { url: artifact.url, sha256: artifact.sha256 },
+    },
+  ]);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Review update example.managed" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    await within(dialog).findByText(/Start example-agent\s*\(changed\)/i),
+  ).toBeVisible();
+  expect(within(dialog).queryByText(/keeps the plugin as it is/i)).toBeNull();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
+  await waitFor(() => expect(installedCalls).toEqual([["preview", "."]]));
+});

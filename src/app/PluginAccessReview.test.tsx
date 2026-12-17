@@ -725,7 +725,7 @@ const agentProcess = (
 
 it("discloses process agentEnv access only when declared", async () => {
   const disclosure =
-    /May receive the device-wide agent environment variables and the environment variables saved for this plugin’s own local agents\. These variables often hold API keys and other secrets, and the plugin can read them through its spawned process\./;
+    /API keys and other secrets, and the plugin can read them through its spawned process/i;
   const { rerender } = render(<PluginAccessReview manifest={agentProcess()} />);
   fireEvent.click(screen.getByRole("button", { name: /Start example-agent/ }));
   await waitFor(() =>

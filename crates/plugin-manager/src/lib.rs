@@ -1531,7 +1531,22 @@ impl Manager {
             self.policy_signer.as_deref(),
             catalog,
         );
-        if let managed::Managed::Ready { automatic, .. } = &mut managed {
+        if let managed::Managed::Ready {
+            plugins, automatic, ..
+        } = &mut managed
+        {
+            for entry in plugins.iter_mut() {
+                if entry.state != managed::ManagedState::Current {
+                    continue;
+                }
+                if let Some(installed) = catalog.plugins.iter().find(|plugin| {
+                    plugin.manifest.id == entry.plugin.id && plugin.source == "external"
+                }) {
+                    if self.needs_agent_env_review(&installed.manifest.id, &installed.revision) {
+                        entry.state = managed::ManagedState::Outdated;
+                    }
+                }
+            }
             *automatic = self.automatic.changes();
         }
         managed
@@ -1840,13 +1855,28 @@ impl Manager {
             .join(id)
             .join(format!("{revision}.agent-env"))
     }
+    fn has_agent_env_marker(&self, id: &str, revision: &str) -> bool {
+        fs::symlink_metadata(self.agent_env_path(id, revision)).is_ok_and(|meta| meta.is_file())
+    }
     fn strip_unreviewed_agent_env(&self, id: &str, revision: &str, host: &mut HostGrants) {
-        if !fs::symlink_metadata(self.agent_env_path(id, revision)).is_ok_and(|meta| meta.is_file())
-        {
+        if !self.has_agent_env_marker(id, revision) {
             for process in &mut host.processes {
                 process.agent_env = false;
             }
         }
+    }
+    /// Whether an installed external plugin's hash-verified artifact declared
+    /// `host.processes[].agentEnv` but lacks the per-revision migration marker,
+    /// so managed entries at the current pin still offer a Settings review even
+    /// after later registry saves persist the stripped grant.
+    fn needs_agent_env_review(&self, id: &str, revision: &str) -> bool {
+        if self.has_agent_env_marker(id, revision) {
+            return false;
+        }
+        self.read_raw_artifact(id, revision)
+            .ok()
+            .and_then(|artifact| artifact.manifest.host)
+            .is_some_and(|host| host.processes.iter().any(|process| process.agent_env))
     }
     /// Writes the per-revision migration marker when an install or reload accepts
     /// a manifest with `host.processes[].agentEnv`.
@@ -1904,7 +1934,7 @@ impl Manager {
         self.trust().check(publisher.as_deref(), own_publisher)?;
         Ok(artifact)
     }
-    fn read_artifact(&self, id: &str, revision: &str) -> Result<Artifact> {
+    fn read_raw_artifact(&self, id: &str, revision: &str) -> Result<Artifact> {
         valid_id(id)?;
         valid_hash(revision)?;
         let text = read_limited(&self.artifact_path(id, revision))?;
@@ -1913,11 +1943,15 @@ impl Manager {
                 "Installed artifact failed its integrity check; reinstall or roll back".into(),
             );
         }
-        let mut a: Artifact = serde_json::from_str(&text).map_err(err)?;
+        let a: Artifact = serde_json::from_str(&text).map_err(err)?;
         a.manifest.validate()?;
         if a.manifest.id != id {
             return Err("Artifact identity mismatch".into());
         }
+        Ok(a)
+    }
+    fn read_artifact(&self, id: &str, revision: &str) -> Result<Artifact> {
+        let mut a = self.read_raw_artifact(id, revision)?;
         if let Some(host) = a.manifest.host.as_mut() {
             self.strip_unreviewed_agent_env(id, revision, host);
         }
@@ -4851,6 +4885,143 @@ mod tests {
             .with_buzz_version("1.3.0");
         assert!(older.host_grants("example.gated", &gated_rev).is_err());
         assert!(!gated_marker.exists());
+    }
+
+    #[test]
+    fn managed_url_and_git_pins_without_agent_env_marker_report_outdated_until_reviewed() {
+        use crate::{managed, prepare_artifact, GitSource, InstallSource, UrlSource};
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+
+        let url_src = temp.path().join("url-harness");
+        fs::create_dir(&url_src).unwrap();
+        fs::write(url_src.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            url_src.join("manifest.json"),
+            r#"{"id":"example.managed.url","name":"Managed URL","apiVersion":1,"host":{"processes":[{"id":"agent","program":"echo","args":["ok"],"agentEnv":true}]}}"#,
+        )
+        .unwrap();
+        sign_source(&url_src);
+        manager.install(&url_src).unwrap();
+
+        let git_src = temp.path().join("git-harness");
+        fs::create_dir(&git_src).unwrap();
+        fs::write(git_src.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            git_src.join("manifest.json"),
+            r#"{"id":"example.managed.git","name":"Managed Git","apiVersion":1,"host":{"processes":[{"id":"agent","program":"echo","args":["ok"],"agentEnv":true}]}}"#,
+        )
+        .unwrap();
+        sign_source(&git_src);
+        manager.install(&git_src).unwrap();
+
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        let repo = "https://github.com/acme/plugins";
+        let mut registry = manager.read().unwrap();
+        let url_rev = registry.installed["example.managed.url"].current.clone();
+        let git_rev = registry.installed["example.managed.git"].current.clone();
+        registry
+            .installed
+            .get_mut("example.managed.url")
+            .unwrap()
+            .current_source = Some(InstallSource::Url(UrlSource {
+            url: "https://plugins.example/url-harness.zip".into(),
+            sha256: url_rev.clone(),
+        }));
+        registry
+            .installed
+            .get_mut("example.managed.git")
+            .unwrap()
+            .current_source = Some(InstallSource::Git(GitSource {
+            repository: repo.into(),
+            reference: "v1".into(),
+            path: ".".into(),
+            commit: Some(commit.into()),
+        }));
+        manager.save(&registry).unwrap();
+
+        let policy = format!(
+            r#"{{"version":2,"source":"Acme IT","plugins":[
+                {{"id":"example.managed.url","url":"https://plugins.example/url-harness.zip","sha256":"{url_rev}"}},
+                {{"id":"example.managed.git","repository":"{repo}","reference":"v1","commit":"{commit}","path":"."}}
+            ]}}"#
+        );
+        fs::write(temp.path().join(managed::FILE_NAME), policy).unwrap();
+
+        let states =
+            |manager: &Manager| -> std::collections::HashMap<String, managed::ManagedState> {
+                let catalog = manager.catalog().unwrap();
+                let managed::Managed::Ready { plugins, .. } = manager.managed(&catalog) else {
+                    panic!("expected ready managed policy");
+                };
+                plugins
+                    .into_iter()
+                    .map(|entry| (entry.plugin.id, entry.state))
+                    .collect()
+            };
+
+        // With markers present, both pins are current.
+        let initial = states(&manager);
+        assert_eq!(
+            initial["example.managed.url"],
+            managed::ManagedState::Current
+        );
+        assert_eq!(
+            initial["example.managed.git"],
+            managed::ManagedState::Current
+        );
+
+        // Removing the migration markers simulates pre-upgrade installs: both surface as outdated,
+        // even after a subsequent registry save persists the stripped grant.
+        fs::remove_file(manager.agent_env_path("example.managed.url", &url_rev)).unwrap();
+        fs::remove_file(manager.agent_env_path("example.managed.git", &git_rev)).unwrap();
+        manager.change("enable", "example.managed.url").unwrap();
+        manager.change("disable", "example.managed.url").unwrap();
+        let unreviewed = states(&manager);
+        assert_eq!(
+            unreviewed["example.managed.url"],
+            managed::ManagedState::Outdated
+        );
+        assert_eq!(
+            unreviewed["example.managed.git"],
+            managed::ManagedState::Outdated
+        );
+
+        // Re-approving via the install path writes the markers, restores agentEnv, and returns both pins to current.
+        let url_source = InstallSource::Url(UrlSource {
+            url: "https://plugins.example/url-harness.zip".into(),
+            sha256: url_rev.clone(),
+        });
+        let git_source = InstallSource::Git(GitSource {
+            repository: repo.into(),
+            reference: "v1".into(),
+            path: ".".into(),
+            commit: Some(commit.into()),
+        });
+        manager
+            .install_artifact(&prepare_artifact(&url_src).unwrap(), Some(url_source))
+            .unwrap();
+        manager
+            .install_artifact(&prepare_artifact(&git_src).unwrap(), Some(git_source))
+            .unwrap();
+        let reviewed = states(&manager);
+        assert_eq!(
+            reviewed["example.managed.url"],
+            managed::ManagedState::Current
+        );
+        assert_eq!(
+            reviewed["example.managed.git"],
+            managed::ManagedState::Current
+        );
+        let catalog = manager.catalog().unwrap();
+        for id in ["example.managed.url", "example.managed.git"] {
+            let plugin = catalog
+                .plugins
+                .iter()
+                .find(|p| p.manifest.id == id)
+                .unwrap();
+            assert!(plugin.manifest.host.as_ref().unwrap().processes[0].agent_env);
+        }
     }
 
     #[test]

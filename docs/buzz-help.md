@@ -545,7 +545,8 @@ if that desktop app is up and running.
   never synced, and values aren't shown again after saving. External agent
   plugins must declare `agentEnv` on a process and be reviewed in Settings; a
   plugin installed before Buzz disclosed this grant needs a Settings update
-  review before the editor and variables turn on, and can read those variables
+  review (or reinstalling from its install link for a standalone URL install)
+  before the editor and variables turn on, and can read those variables
   through its spawned process. Protected agents don't get them, and a
   harness's own variables win, except that a saved `ANTHROPIC_API_KEY` wins over
   the shared Claude key. Names that choose a model, provider or endpoint,

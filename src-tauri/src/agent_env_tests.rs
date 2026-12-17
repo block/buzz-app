@@ -1266,3 +1266,64 @@ async fn only_a_bundled_agent_env_process_sees_the_inherited_headers() {
     assert!(!present("buzz.claude-code", "bundled", "read-protected").await);
     assert!(!present("test.claimant", &revision, "goose").await);
 }
+
+#[tokio::test]
+async fn spawn_environment_refuses_stale_metadata_after_mid_read_harness_switch() {
+    struct SwitchingStore {
+        value: String,
+        peer: buzz_agent_controller::AppAgents,
+        switched: StdMutex<bool>,
+    }
+    impl KeyStore for SwitchingStore {
+        fn read(&self) -> Result<Option<Zeroizing<String>>, String> {
+            let mut switched = self.switched.lock().unwrap();
+            if !*switched {
+                *switched = true;
+                self.peer.set_type(ADA, "buzz.codex/codex").unwrap();
+            }
+            Ok(Some(Zeroizing::new(self.value.clone())))
+        }
+        fn replace(&self, _text: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn delete(&self) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    let (dir, host) = host_with(&[agent_row_of(ADA, "buzz.claude-code/claude")]);
+    let peer = buzz_agent_controller::AppAgents::open(dir.path().join("identities.json"));
+    let payload = serde_json::json!([{"name": "ANTHROPIC_CUSTOM_HEADERS", "value": "X-Team: one"}])
+        .to_string();
+    let envs = AgentEnvs::with(Box::new(move |key| {
+        if key == ADA {
+            Box::new(SwitchingStore {
+                value: payload.clone(),
+                peer: peer.clone(),
+                switched: StdMutex::new(false),
+            })
+        } else {
+            Box::new(Arc::new(FakeStore::default()))
+        }
+    }));
+    let (_root, manager, _) = manager_with_claimant();
+    let declared =
+        crate::host_process::declared_process(&manager, "buzz.claude-code", "bundled", "claude")
+            .unwrap();
+    let app = tauri::test::mock_builder()
+        .manage(envs)
+        .manage(host)
+        .build(tauri::test::mock_context(tauri::test::noop_assets()))
+        .unwrap();
+
+    let err = crate::host_process::spawn_environment(
+        app.handle(),
+        &declared,
+        "buzz.claude-code",
+        "bundled",
+        Some(ADA),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.contains("environment variables of its own"), "{err}");
+}

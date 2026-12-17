@@ -1354,7 +1354,7 @@ pub(crate) async fn spawn_environment<R: tauri::Runtime>(
     // Checking saved agent variables (envPresence, proxyEnvironment) remains bundled-only.
     let secrets = [crate::agent_env::SECRET.to_owned()];
     let agent_env = if declared.agent_env && revision == "bundled" {
-        crate::agent_env::for_spawn(
+        let lists = crate::agent_env::for_spawn(
             &app.state(),
             &app.state(),
             &secrets,
@@ -1366,7 +1366,11 @@ pub(crate) async fn spawn_environment<R: tauri::Runtime>(
             revision,
             false,
         )
-        .await?
+        .await?;
+        if let Some(agent) = env_agent {
+            let _lock = crate::agent_env::lock_eligible_owner(&app.state(), agent, plugin).await?;
+        }
+        lists
     } else {
         Default::default()
     };

@@ -3195,16 +3195,34 @@ export class AgentsService extends Service implements Agents {
     );
   }
 
-  /** The hosted agent with this key in a connected community. A queued
-   * message outlives the view, so this does not ask which one is selected. */
-  private hostedCaller(caller: AgentKey) {
+  /** The agent with this key that a connected community's records list and
+   * this device does not run. A queued message outlives the view, so this
+   * does not ask which community is selected. Until its type's plugin is
+   * active, a hosted agent shows as one on another device. */
+  private listedCaller(caller: AgentKey) {
     for (const origin of this.bound.keys()) {
       const agent = this.listedAgents(origin).find(
-        (entry) => entry.key === caller && entry.place === "hosted",
+        (entry) => entry.key === caller,
       );
       if (agent) return agent;
     }
     return undefined;
+  }
+
+  private hostedCaller(caller: AgentKey) {
+    const agent = this.listedCaller(caller);
+    return agent?.place === "hosted" ? agent : undefined;
+  }
+
+  /** Whether the caller's record is listed and can still be a hosted agent:
+   * it is one, or its type is not installed yet to tell. */
+  private maybeHostedCaller(caller: AgentKey) {
+    const agent = this.listedCaller(caller);
+    return (
+      !!agent &&
+      (agent.place === "hosted" ||
+        !this.types().some((type) => type.key === agent.type))
+    );
   }
 
   /** A set-up hosted agent whose provider posts for it. */
@@ -3271,7 +3289,7 @@ export class AgentsService extends Service implements Agents {
       !this.reclaiming.has(caller) &&
       !this.reclaiming.has(pubkeyOf(caller)) &&
       !this.liveMember(caller) &&
-      !this.hostedCaller(caller) &&
+      !this.maybeHostedCaller(caller) &&
       this.hostedCallersKnown(operation.partition)
     )
       return "denied";

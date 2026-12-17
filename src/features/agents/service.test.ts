@@ -20821,6 +20821,77 @@ it("keeps a hosted agent's queued message while its community's agent records ar
   for (const [origin, listed] of read) internals.listings.set(origin, listed);
 });
 
+it("keeps a hosted agent's queued message while its provider's plugin is not active", async () => {
+  const rows = hostedJournal();
+  const { plugin, service, call, publish, request } =
+    await toolCaller(deliversMessages);
+  call.mockImplementationOnce(async (client) => {
+    await client.queueMessage?.({
+      operationId: "report-8",
+      channel: hostedChannel,
+      text: "Review done",
+    });
+    return "queued";
+  });
+  await plugin.agents.callHostedTool(request);
+  // As at startup: the agent's record is read, its type is not registered.
+  const internals = service as unknown as {
+    types(): readonly unknown[];
+    update(): void;
+  };
+  const types = vi.spyOn(internals, "types").mockReturnValue([]);
+  onTestFinished(() => types.mockRestore());
+  internals.update();
+  expect(
+    service.snapshot().agents.find(({ pubkey }) => pubkey === hostedKey)?.place,
+  ).toBe("elsewhere");
+  drain(service);
+  await vi.waitFor(() =>
+    expect([...rows.values()][0]?.retries).toBeGreaterThan(0),
+  );
+  expect([...rows.values()][0]).toMatchObject({
+    text: "Review done",
+    receipt: { operationId: "report-8", status: "queued" },
+  });
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("settles a queued message whose caller is now an agent on another device", async () => {
+  const rows = hostedJournal();
+  const { plugin, service, call, publish, request } =
+    await toolCaller(deliversMessages);
+  call.mockImplementationOnce(async (client) => {
+    await client.queueMessage?.({
+      operationId: "report-9",
+      channel: hostedChannel,
+      text: "Review done",
+    });
+    return "queued";
+  });
+  await plugin.agents.callHostedTool(request);
+  expect([...rows.values()][0]?.receipt.status).toBe("queued");
+  // Its type is installed and runs on a device, so the record is not hosted.
+  const internals = service as unknown as {
+    types(): readonly { remote?: unknown }[];
+    update(): void;
+  };
+  const local = internals.types().map(({ remote: _, ...type }) => type);
+  const types = vi.spyOn(internals, "types").mockReturnValue(local);
+  onTestFinished(() => types.mockRestore());
+  internals.update();
+  expect(
+    service.snapshot().agents.find(({ pubkey }) => pubkey === hostedKey)?.place,
+  ).toBe("elsewhere");
+  drain(service);
+  await vi.waitFor(() =>
+    expect([...rows.values()][0]?.receipt).toEqual({
+      operationId: "report-9",
+      status: "refused",
+    }),
+  );
+  expect(publish).not.toHaveBeenCalled();
+});
+
 it("stops waiting for a provider that never posts a hosted agent's queued message", async () => {
   const rows = hostedJournal();
   const limit = new AbortController();

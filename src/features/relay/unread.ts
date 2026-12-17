@@ -1135,9 +1135,16 @@ export function createUnread({
    * fetched event named first qualifies. Everything it could change (a
    * tombstone, a reply's root) comes from such a reference. The viewer's own
    * conversations and lookup witnesses it feeds are set by `indexContent`,
-   * and read per channel, which `accept` already marks changed. */
+   * and read per channel, which `accept` already marks changed. A retracted
+   * message of the viewer waits for the rebuild: its deletion may be later in
+   * the batch, and a witness recorded now would outlive it. */
   function extendIndex(event: RelayEvent) {
-    if (!contentKind(event) || referenced.has(event.id)) return false;
+    if (
+      !contentKind(event) ||
+      referenced.has(event.id) ||
+      (event.pubkey === viewer && retracted.has(event.id))
+    )
+      return false;
     markReferenced(event);
     const channel = indexContent(event);
     indexFoldInput(event);

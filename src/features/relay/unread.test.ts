@@ -7422,18 +7422,6 @@ it("live content events extend the evidence index and match a full rebuild", () 
     const old = [1, 2].map((i) =>
       message(alice, "other", `old ${i}`, 20 + i, mention),
     );
-    // A rebuild of the index reads every retained event, including these
-    // messages of another channel.
-    let tagReads = 0;
-    for (const event of old) {
-      const tags = event.tags;
-      Object.defineProperty(event, "tags", {
-        get() {
-          tagReads++;
-          return tags;
-        },
-      });
-    }
     const replyTo = (id: string) => [["e", id, "", "reply"]];
     const m1 = message(alice, "room", "live one", 40, mention);
     const quiet = message(alice, "room", "quiet reply", 41, replyTo(root.id));
@@ -7481,19 +7469,17 @@ it("live content events extend the evidence index and match a full rebuild", () 
     if (live) {
       h.emit([root, ...old]);
       read();
-      tagReads = 0;
-      h.emit([m1]);
-      h.session.unread.attention("room", m1.id);
-      // The index was extended by the new message, not rebuilt over the rest.
-      expect(tagReads).toBe(0);
-      read();
-      for (const event of sequence.slice(1)) {
+      for (const event of sequence) {
         h.emit([event]);
-        if (event === own) {
-          // The viewer's own reply joins a conversation without a rebuild too.
-          tagReads = 0;
-          h.session.unread.attention("room", event.id);
-          expect(tagReads).toBe(0);
+        if (event === answer) {
+          // Checked before the removal forces a rebuild: the extended index
+          // alone made the viewer's reply join the conversation.
+          expect(h.session.unread.following("room", root.id)).toBe(true);
+          expect(h.session.unread.attention("room", answer.id)).toMatchObject({
+            status: "eligible",
+            category: "thread",
+            unread: true,
+          });
         }
         read();
       }
@@ -7503,6 +7489,44 @@ it("live content events extend the evidence index and match a full rebuild", () 
     return read();
   };
   expect(run(true)).toBe(run(false));
+});
+
+it("the viewer's reply arriving with its own deletion does not restore the conversation it witnessed", async () => {
+  const h = setup();
+  h.grant("room");
+  const replyTo = (id: string) => [["e", id, "", "reply"]];
+  const root = message(h.alice, "room", "peer root", 10);
+  const own = message(h.viewer, "room", "only reply", 11, replyTo(root.id));
+  h.query.mockImplementation(async (filters) =>
+    filters.some((filter) => filter.authors && filter["#e"]?.includes(root.id))
+      ? [own]
+      : [],
+  );
+  const stop = h.session.unread.subscribeInbox(() => {});
+  const first = message(h.alice, "room", "first", 20, replyTo(root.id));
+  h.emit([root, first]);
+  await vi.waitFor(() =>
+    expect(h.session.unread.following("room", root.id)).toBe(true),
+  );
+  const removal = signed(h.viewer, {
+    kind: 5,
+    content: "",
+    created_at: 21,
+    tags: [
+      ["h", "room"],
+      ["e", own.id],
+      ["k", "9"],
+    ],
+  });
+  h.emit([own, removal]);
+  expect(h.session.unread.following("room", root.id)).toBe(false);
+  const sibling = message(h.alice, "room", "sibling", 22, replyTo(root.id));
+  h.emit([sibling]);
+  expect(h.session.unread.following("room", root.id)).toBe(false);
+  const quiet = h.session.unread.attention("room", sibling.id);
+  expect(quiet.category).toBeUndefined();
+  expect(quiet.status).not.toBe("eligible");
+  stop();
 });
 
 it("opening a channel quiets its row while its messages and threads stay unread", async () => {

@@ -2716,12 +2716,11 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
   const people = vi.fn(
     () => new Promise<DirectoryPage>((resolve) => (finishDirectory = resolve)),
   );
-  let finishNames!: () => void;
-  let failNames!: (reason: Error) => void;
-  const readingNames = new Promise<void>((resolve, reject) => {
-    finishNames = resolve;
-    failNames = reject;
-  });
+  const nameReads: {
+    resolve: () => void;
+    reject: (reason: Error) => void;
+  }[] = [];
+  let cancelledReads = 0;
   let profiles = new Map<string, { name: string }>(
     knownMember ? [[t.key, { name: "Example Ready" }]] : [],
   );
@@ -2739,12 +2738,18 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
       ...t.session.profiles,
       snapshot: () => profiles,
       unnamed: () => unnamed,
+      evictions: () => cancelledReads,
+      cancelledReads: () => cancelledReads,
       subscribe: (listener: () => void) => {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
       ensure: (ids: readonly string[]) =>
-        ids.includes(t.member) ? readingNames : Promise.resolve(),
+        ids.includes(t.member)
+          ? new Promise<void>((resolve, reject) =>
+              nameReads.push({ resolve, reject }),
+            )
+          : Promise.resolve(),
     },
     directMessages: { ...t.session.directMessages, people },
     agentLibrary: library.queries,
@@ -2799,12 +2804,24 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
   return {
     member: t.member,
     replace,
+    nameReads,
+    cancelNames: () =>
+      act(() => {
+        // A shrink invalidates demand even when the cache limit stays the same.
+        cancelledReads++;
+        for (const listener of listeners) listener();
+      }),
     finishAgents: (identities = [{ pubkey: t.member, name: "Assistant" }]) =>
       act(async () => finishAgents(identities)),
-    finishNames: (outcome: "named" | "unnamed" | "failed" = "named") =>
+    finishNames: (
+      outcome: "named" | "unnamed" | "failed" | "quiet" = "named",
+      index = nameReads.length - 1,
+    ) =>
       act(async () => {
+        const read = nameReads[index];
+        expect(read).toBeDefined();
         if (outcome === "failed") {
-          failNames(new Error("Names unavailable"));
+          read?.reject(new Error("Names unavailable"));
           return;
         }
         if (outcome === "named")
@@ -2812,9 +2829,9 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
             ...profiles,
             [t.member, { name: "Example Agent" }],
           ]);
-        else unnamed = new Set([t.member]);
+        else if (outcome === "unnamed") unnamed = new Set([t.member]);
         for (const listener of listeners) listener();
-        finishNames();
+        read?.resolve();
       }),
     finishDirectory: async () => {
       await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
@@ -2904,7 +2921,7 @@ it("keeps shown Solo members in place while appending late member names before r
   }
 });
 
-it.each(["named", "unnamed", "failed"] as const)(
+it.each(["named", "unnamed", "failed", "quiet"] as const)(
   "releases a Solo directory reference after the member name read is %s",
   async (outcome) => {
     const h = soloMentionOrderFixture("sam");
@@ -2926,6 +2943,34 @@ it.each(["named", "unnamed", "failed"] as const)(
     }
   },
 );
+
+it("releases a Solo directory reference after a shrink's replacement name read settles quietly", async () => {
+  const h = soloMentionOrderFixture("sam");
+  try {
+    await h.finishDirectory();
+    await h.finishAgents();
+    expect(h.nameReads).toHaveLength(1);
+    expect(screen.queryAllByRole("option")).toEqual([]);
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
+
+    h.cancelNames();
+    await h.finishNames("quiet", 0);
+    expect(h.nameReads).toHaveLength(2);
+    expect(screen.queryAllByRole("option")).toEqual([]);
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
+
+    await h.finishNames("quiet", 1);
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent(
+      "Sam ExamplesNot in chat · Will not be notified",
+    );
+    h.enter();
+    expect(h.replace.mock.lastCall?.[0]).toMatchObject({
+      mention: { pubkey: "e".repeat(64), name: "Sam Examples" },
+    });
+  } finally {
+    h.dispose();
+  }
+});
 
 it("keeps a Solo owner's left-out members out of directory results", async () => {
   const t = setup(false);

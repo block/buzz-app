@@ -53,7 +53,7 @@ it.each([
   { route: "move", recent: true },
   { route: "create", recent: false },
 ] as const)(
-  "starts workspaces created by $route in Recent order when opted in ($recent)",
+  "starts workspaces created by $route in Recent order only when opted in (opted in: $recent)",
   async ({ route, recent }) => {
     let saved: SidebarPreferences = { ...data, sort: { dms: "recent" } };
     const store = createSidebarPreferencesStore({
@@ -93,6 +93,7 @@ it.each([
       const section = { id: "new", name: "New" };
       if (route === "move") await queries.createAndAssign("beta", section);
       else await queries.createSection(section);
+      await flush();
 
       await queries.refresh();
       expect(queries.snapshot().data).toMatchObject({
@@ -133,14 +134,59 @@ it("keeps a newly created workspace if its starting sort could not be saved", as
       ...section,
       order: 1,
     });
-    expect(queries.snapshot().sortErrors?.[0]).toMatchObject({
-      group: "section:new",
-      mode: "recent",
-    });
+    await vi.waitFor(() =>
+      expect(queries.snapshot().sortErrors?.[0]).toMatchObject({
+        group: "section:new",
+        mode: "recent",
+      }),
+    );
   } finally {
     store.dispose();
   }
 });
+
+it.each(["create", "move"] as const)(
+  "finishes a workspace $route without waiting for its starting sort to save",
+  async (route) => {
+    const sorts: string[] = [];
+    const withSection = (section: { id: string; name: string }) => ({
+      ...data,
+      sections: [...data.sections, { ...section, order: 1 }],
+    });
+    const store = createSidebarPreferencesStore({
+      available: true,
+      read: async () => data,
+      sortNewWorkspacesByRecent: () => true,
+      write: async ({ createSection }) => {
+        if (!createSection) throw new Error("Expected a workspace creation");
+        return withSection(createSection);
+      },
+      writeStar: async () => data.starred,
+      writeSort: (group) => {
+        sorts.push(group);
+        return new Promise(() => {});
+      },
+    });
+    try {
+      const { queries } = store;
+      await queries.refresh();
+      const section = { id: "new", name: "New" };
+      await (route === "move"
+        ? queries.createAndAssign("beta", section)
+        : queries.createSection(section));
+      expect(queries.snapshot().data?.sections).toContainEqual({
+        ...section,
+        order: 1,
+      });
+      await vi.waitFor(() => expect(sorts).toEqual(["section:new"]));
+      expect(queries.snapshot().data?.sort).toMatchObject({
+        "section:new": "recent",
+      });
+    } finally {
+      store.dispose();
+    }
+  },
+);
 
 const RESAVE_MS = 600_000;
 const HOUR_MS = 3_600_000;

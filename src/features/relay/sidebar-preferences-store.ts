@@ -492,7 +492,8 @@ export function createSidebarPreferencesStore({
     return job.promise;
   }
   // Use the normal sort write once creation has returned the new section ID.
-  // A sort failure is retryable without retrying workspace creation.
+  // The caller doesn't wait for it: the workspace already exists, and a sort
+  // failure stays retryable from its sort menu without retrying creation.
   function initialSectionSort(
     sectionId: string | undefined,
   ): (() => Promise<void>) | undefined {
@@ -628,12 +629,8 @@ export function createSidebarPreferencesStore({
       () => undefined,
     );
     project();
-    return initializeSort
-      ? run.then(async (result) => {
-          await initializeSort();
-          return result;
-        })
-      : run;
+    if (initializeSort) void run.then(initializeSort, () => {});
+    return run;
   }
   async function removeSectionMutation(
     sectionId: string,
@@ -896,7 +893,8 @@ export function createSidebarPreferencesStore({
           }
           throw error;
         });
-        return initializeSort ? run.then(initializeSort) : run;
+        if (initializeSort) void run.then(initializeSort, () => {});
+        return run;
       },
       get sectionOrderWritable() {
         return orderWritable();

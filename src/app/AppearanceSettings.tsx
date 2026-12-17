@@ -660,7 +660,7 @@ export function AppearanceSettings({
             />
             <SwitchPreferenceRow
               label="Sort new workspaces by recent activity"
-              description="Sets the starting sort order for workspaces you create on this device. You can still change each workspace’s sort."
+              description="Sets the starting sort order for workspaces created on this device, including by your agents. You can still change each workspace’s sort."
               checked={newWorkspacesRecent}
               onCheckedChange={newWorkspaceSortPreference.set}
               feedback={

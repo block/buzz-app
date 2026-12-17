@@ -640,13 +640,15 @@ pub(crate) async fn app_agent_state_load(
     }
     let prefix = prefix.unwrap_or_default();
     let skip = skip.unwrap_or_default();
+    let scan = || {
+        state.load_where(|key| {
+            key.starts_with(&prefix) && !skip.iter().any(|skip| key.starts_with(skip.as_str()))
+        })
+    };
     if cache == Some(true) && !prefix.is_empty() && skip.is_empty() {
-        return state
-            .load_cached_prefix(&prefix, || state.load_where(|key| key.starts_with(&prefix)));
+        return state.load_cached_prefix(&prefix, scan);
     }
-    state.load_where(|key| {
-        key.starts_with(&prefix) && !skip.iter().any(|skip| key.starts_with(skip.as_str()))
-    })
+    scan()
 }
 
 /// Reads the value and the identity of the same opened file.

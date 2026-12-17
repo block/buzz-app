@@ -21,6 +21,7 @@ import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
 import {
   localStore,
+  type AgentScanOptions,
   type AgentStateEntry,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
@@ -445,10 +446,7 @@ export function fileStore(
         return entry(key);
       },
     }),
-    scan: async (
-      prefix: string,
-      options?: Parameters<AgentStore["scan"]>[1],
-    ) => {
+    scan: async (prefix: string, options?: AgentScanOptions) => {
       await Promise.all(
         [...pending]
           .filter(([key]) => key.startsWith(prefix))

@@ -28,6 +28,8 @@ export type AgentStateEntry = Readonly<{
   value: string;
   version: string | null;
 }>;
+/** Display reads can reuse a snapshot while native storage is unchanged. */
+export type AgentScanOptions = Readonly<{ cache?: boolean }>;
 export type AgentStore = Readonly<{
   /** Stores timer progress durably across desktop restarts. */
   durableTimerHandoff?: true;
@@ -40,11 +42,10 @@ export type AgentStore = Readonly<{
   /** Adds the history marker to an existing localStorage record. This adapter
    * reads saved values directly in get() and saves immediately in set(). */
   ensureLocalAttentionGeneration?(agent: AgentKey): Promise<string | undefined>;
-  /** Reads saved entries under a prefix without changing this program's copy.
-   * Display reads can reuse a snapshot while native storage is unchanged. */
+  /** Reads saved entries under a prefix without changing this program's copy. */
   scan(
     prefix: string,
-    options?: Readonly<{ cache?: boolean }>,
+    options?: AgentScanOptions,
   ): Promise<Record<string, string>>;
   /** Saves `value` under `key`; null removes the key. With `until`, once
    * this program's earlier writes are done the key is read as saved, and

@@ -37,6 +37,7 @@ import {
   attentionActivityPrefix,
   readAttentionGeneration,
   WAKES_PREFIX,
+  type AgentScanOptions,
   type AgentStore,
 } from "./store";
 
@@ -164,7 +165,7 @@ async function queueActivity(
 async function readAttentionFiles(
   storage: AgentStore,
   agent: AgentKey,
-  options?: Parameters<AgentStore["scan"]>[1],
+  options?: AgentScanOptions,
 ) {
   await writers.get(storage)?.pending.get(agent);
   return storage.scan(wakePrefix(agent), options);

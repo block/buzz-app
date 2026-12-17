@@ -215,14 +215,25 @@ function afterIdle(callback: () => void) {
 
 /** Opens with Virtua's default overscan so switching paints visible rows
  * first, then raises the scroll buffer once idle without re-rendering
- * Timeline or its positioning effects. */
+ * Timeline or its positioning effects. Waits one animation frame before
+ * scheduling idle work so WebKit's timeout fallback cannot fire before the
+ * opening click paints. */
 function DeferredVirtualizer<T>(
   props: Omit<VirtualizerProps<T>, "bufferSize"> & {
     ref?: Ref<VirtualizerHandle>;
   },
 ) {
   const [buffered, setBuffered] = useState(false);
-  useEffect(() => afterIdle(() => setBuffered(true)), []);
+  useEffect(() => {
+    let cancelIdle: (() => void) | undefined;
+    const frame = requestAnimationFrame(() => {
+      cancelIdle = afterIdle(() => setBuffered(true));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      cancelIdle?.();
+    };
+  }, []);
   return (
     <Virtualizer
       {...props}
@@ -3286,6 +3297,11 @@ function Timeline({
                         viewer={viewer ?? queries.viewer}
                         expanded={disclosure.expanded}
                         onToggle={toggleDisclosure}
+                        unreadAfter={
+                          !!newMessageBoundaryId &&
+                          rows[index + disclosure.ids.length]?.id ===
+                            newMessageBoundaryId
+                        }
                         onReveal={(target) => {
                           const list = handle.current;
                           const element = scroller.current;
@@ -3304,8 +3320,18 @@ function Timeline({
                           if (
                             bounds.top >= viewport.top &&
                             bounds.bottom <= viewport.bottom
-                          )
+                          ) {
+                            // Toggling pauses follow. A collapsed tray can land
+                            // exactly at the end without scrolling, so no scroll
+                            // event will record that we're back at the bottom.
+                            if (
+                              measured &&
+                              !follow.current &&
+                              latestScrollTop(element) - element.scrollTop <= 1
+                            )
+                              recordPosition(element, true);
                             return measured;
+                          }
                           target.scrollIntoView({
                             block: "nearest",
                             behavior: "instant",

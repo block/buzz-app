@@ -1,4 +1,4 @@
-import { useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import {
   LinkDismissContext,
@@ -75,6 +75,14 @@ function Dismissable({
   );
   const current = useRef(row);
   current.current = row;
+  // Unmounted, the scope no longer sees edits, so `current` may be stale.
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
   useSyncExternalStore(
     session.outbox?.subscribe ?? noSubscribe,
     session.outbox?.snapshot ?? noSnapshot,
@@ -96,7 +104,10 @@ function Dismissable({
           try {
             const rewrite = () => {
               const latest = current.current;
-              if (!lastEditableMessage(session, [latest], latest.authorId))
+              if (
+                !live.current ||
+                !lastEditableMessage(session, [latest], latest.authorId)
+              )
                 throw new Error("This message can’t be edited right now.");
               const base = sourceOf(latest);
               const target =

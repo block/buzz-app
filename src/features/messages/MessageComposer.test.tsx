@@ -8141,6 +8141,11 @@ it("previews a draft's links for renderers that opt in and sends a removed one a
   );
   expect(h.input()).toHaveFocus();
   expect(screen.queryByRole("button", { name: `Remove ${old}` })).toBeNull();
+  // Code typing mode at the caret stays there, not in the rewritten link.
+  act(() => {
+    h.input().setSelectionRange(0, 0);
+    h.input().toggleFormat("code");
+  });
   await h.user.click(
     screen.getByRole("button", { name: "Remove https://example.com/new" }),
   );

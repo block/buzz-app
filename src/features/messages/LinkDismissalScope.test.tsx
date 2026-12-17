@@ -357,6 +357,17 @@ it("rewrites from the current text when a dismissal follows an edit", async () =
     expect(h.published).toHaveLength(2);
   });
   expect(edited(h.published[1])).toBe(`See <${url}> and ${url} again`);
+  // Once an edit leaves no links, a card's old dismiss changes nothing.
+  await waitFor(() => expect(faces.at(-1)?.dismiss).toBeDefined());
+  const last = faces.at(-1);
+  await act(async () => {
+    h.owner.session.messages.edit(h.original.id, "No links", h.original.id);
+  });
+  await waitFor(() => expect(h.published).toHaveLength(3));
+  await act(async () => {
+    await expect(last?.dismiss?.()).rejects.toThrow();
+  });
+  expect(h.published).toHaveLength(3);
 });
 
 it("rejects a dismissal that starts while another is still being sent", async () => {

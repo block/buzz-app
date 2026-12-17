@@ -1,6 +1,7 @@
 import {
   createAudioSettings,
   type HuddleAudioSettings,
+  preferredDevice,
 } from "./audio-settings";
 import workletUrl from "./capture.worklet.js?url&no-inline";
 import { createPlayout } from "./playout";
@@ -17,6 +18,29 @@ export type OpenHuddleAudio = (
   ended: () => void,
   signal: AbortSignal,
 ) => Promise<HuddleAudio>;
+
+// A saved speaker must not block joining if the media backend stalls.
+async function restoreSpeaker(
+  element: HTMLAudioElement,
+  id: string,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(new Error("Speaker restoration cancelled"));
+  });
+  const timer = setTimeout(cancel, 2000);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    await Promise.race([element.setSinkId(id), cancelled]);
+    signal.throwIfAborted();
+    await Promise.race([element.play(), cancelled]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel);
+  }
+}
 
 export const openHuddleAudio: OpenHuddleAudio = async (send, ended, signal) => {
   if (!navigator.mediaDevices?.getUserMedia)
@@ -82,7 +106,24 @@ export const openHuddleAudio: OpenHuddleAudio = async (send, ended, signal) => {
     await context.resume();
     if (context.sampleRate !== 48000)
       throw new Error("This audio device does not support Huddle audio.");
-    stream = await microphone();
+    let input = preferredDevice("input");
+    try {
+      stream = await microphone(input);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (
+        !input ||
+        !error ||
+        typeof error !== "object" ||
+        !("name" in error) ||
+        (error.name !== "OverconstrainedError" &&
+          error.name !== "NotFoundError" &&
+          error.name !== "NotReadableError")
+      )
+        throw error;
+      input = "";
+      stream = await microphone();
+    }
     // Permission can finish after Cancel or plugin disposal. Release the late track.
     if (closed || signal.aborted) {
       for (const track of stream.getTracks()) track.stop();
@@ -100,7 +141,7 @@ export const openHuddleAudio: OpenHuddleAudio = async (send, ended, signal) => {
     // The worklet's output is silent; the connection keeps capture processing alive.
     capture.connect(context.destination);
     const activeCapture = capture;
-    settings = createAudioSettings(
+    const devices = createAudioSettings(
       async (id) => {
         const next = await microphone(id);
         if (closed || signal.aborted) {
@@ -123,7 +164,7 @@ export const openHuddleAudio: OpenHuddleAudio = async (send, ended, signal) => {
         for (const track of next.getAudioTracks()) track.onended = ended;
       },
       typeof HTMLMediaElement.prototype.setSinkId === "function"
-        ? async (id) => {
+        ? async (id, restoring) => {
             if (closed) return;
             // WebKit exposes speaker routing on media elements, not AudioContext.
             // Keep the direct output until the selected route is successfully playing.
@@ -132,8 +173,11 @@ export const openHuddleAudio: OpenHuddleAudio = async (send, ended, signal) => {
               const element = new Audio();
               element.srcObject = destination.stream;
               try {
-                await element.setSinkId(id);
-                await element.play();
+                if (restoring) await restoreSpeaker(element, id, signal);
+                else {
+                  await element.setSinkId(id);
+                  await element.play();
+                }
                 signal.throwIfAborted();
                 if (closed)
                   throw new DOMException("Huddle cancelled", "AbortError");
@@ -152,7 +196,11 @@ export const openHuddleAudio: OpenHuddleAudio = async (send, ended, signal) => {
             }
           }
         : undefined,
+      input,
     );
+    settings = devices;
+    await devices.restoreOutput();
+    signal.throwIfAborted();
     return {
       settings,
       close,

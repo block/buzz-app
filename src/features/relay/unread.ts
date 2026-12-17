@@ -1042,6 +1042,8 @@ export function createUnread({
   // The viewer's own deleted messages, so neither a stored lookup result nor
   // one still in flight can outlive them.
   const retracted = new Set<string>();
+  const ownRetracted = (event: RelayEvent) =>
+    event.pubkey === viewer && retracted.has(event.id);
   // The viewer's messages behind positive lookups, kept so a deletion from
   // another client can be verified (see `event`) after the window drops them.
   // They are not counted evidence. Evicting one forgets the lookups it backs,
@@ -1139,11 +1141,7 @@ export function createUnread({
    * message of the viewer waits for the rebuild: its deletion may be later in
    * the batch, and a witness recorded now would outlive it. */
   function extendIndex(event: RelayEvent) {
-    if (
-      !contentKind(event) ||
-      referenced.has(event.id) ||
-      (event.pubkey === viewer && retracted.has(event.id))
-    )
+    if (!contentKind(event) || referenced.has(event.id) || ownRetracted(event))
       return false;
     markReferenced(event);
     const channel = indexContent(event);
@@ -3223,7 +3221,7 @@ export function createUnread({
           contentKind(event) &&
           channelOf(event) === channelId &&
           !removed.has(`${event.pubkey}:${event.id}`) &&
-          !(event.pubkey === viewer && retracted.has(event.id));
+          !ownRetracted(event);
         // Once per batch, before the cache can drop a root a held reply needs.
         if (lookupEvents.size + fetched.length > 1024) verifyHeldRoots();
         for (const event of fetched) if (live(event)) keep(event);

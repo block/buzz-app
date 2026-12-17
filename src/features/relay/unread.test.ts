@@ -7411,6 +7411,19 @@ it("catch-up applies to agent-audience rows, and unread intent cannot make them 
   expect(unread.inbox().items).toHaveLength(0);
 });
 
+function joined(
+  h: ReturnType<typeof setup>,
+  root: RelayEvent,
+  reply: RelayEvent,
+) {
+  expect(h.session.unread.following("room", root.id)).toBe(true);
+  expect(h.session.unread.attention("room", reply.id)).toMatchObject({
+    status: "eligible",
+    category: "thread",
+    unread: true,
+  });
+}
+
 it("live content events extend the evidence index and match a full rebuild", () => {
   const run = (live: boolean) => {
     const h = setup();
@@ -7471,16 +7484,9 @@ it("live content events extend the evidence index and match a full rebuild", () 
       read();
       for (const event of sequence) {
         h.emit([event]);
-        if (event === answer) {
-          // Checked before the removal forces a rebuild: the extended index
-          // alone made the viewer's reply join the conversation.
-          expect(h.session.unread.following("room", root.id)).toBe(true);
-          expect(h.session.unread.attention("room", answer.id)).toMatchObject({
-            status: "eligible",
-            category: "thread",
-            unread: true,
-          });
-        }
+        // Before the removal forces a rebuild, the extended index alone
+        // made the viewer's reply join the conversation.
+        if (event === answer) joined(h, root, answer);
         read();
       }
     } else {

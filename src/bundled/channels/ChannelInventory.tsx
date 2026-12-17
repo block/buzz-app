@@ -842,13 +842,22 @@ export function ChannelInventory({
   }, [lifecycle]);
   // A completed roster refresh also refreshes per-viewer visibility. One new
   // chat commits the roster several times; a recent read answers the repeats.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each roster commit is a trigger.
+  // Read from the store: a commit that changes no channel leaves `list` alone.
   useEffect(() => {
-    if (list.status === "ready")
+    let seen: number | undefined;
+    const refresh = () => {
+      const { status, asOf } = queries.channels.list();
+      const commit = status === "ready" ? (asOf ?? -1) : undefined;
+      if (commit === seen) return;
+      seen = commit;
+      if (commit === undefined) return;
       void lifecycle.refreshVisibility(visibilityRequest.current?.signal, {
         ifStale: true,
       });
-  }, [lifecycle, list.asOf, list.status]);
+    };
+    refresh();
+    return queries.channels.subscribeList(refresh, { traffic: false });
+  }, [queries, lifecycle]);
   // A confirmed open asks the relay to unhide its DM, so a recent read is out
   // of date.
   useEffect(

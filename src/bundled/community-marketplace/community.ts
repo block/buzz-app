@@ -46,6 +46,7 @@ type Session = Readonly<{
 type Relay = Readonly<{
   snapshot(): Readonly<{
     status: string;
+    retrying?: boolean;
     scope?: string;
     origin?: string;
     viewer?: string;
@@ -70,9 +71,10 @@ export function connection(relay: Relay | undefined): string {
 }
 
 const accessKeys = new WeakMap<object, string>();
-/** The community and readable channels. Null while connecting, empty when repository access is unavailable. */
+/** The community and readable channels. Null while connecting or retrying, empty when repository access is unavailable. */
 export function accessKey(relay: Relay | undefined): string | null {
-  if (relay?.snapshot().status === "connecting") return null;
+  const snapshot = relay?.snapshot();
+  if (snapshot?.status === "connecting" || snapshot?.retrying) return null;
   const scope = connection(relay);
   if (!scope) return "";
   const list = relay?.snapshot().session?.channels?.list();

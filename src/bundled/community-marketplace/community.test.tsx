@@ -72,6 +72,7 @@ function relayWith(
   } = {},
 ) {
   let status = options.status ?? "ready";
+  let retrying = false;
   const relayListeners = new Set<() => void>();
   let channelList = { channels: [{ id: "alpha" }, { id: "beta" }] };
   const channelListeners = new Set<() => void>();
@@ -168,8 +169,9 @@ function relayWith(
       channelList = { channels: ids.map((id) => ({ id })) };
       for (const listener of channelListeners) listener();
     },
-    setStatus(next: string) {
+    setStatus(next: string, options: { retrying?: boolean } = {}) {
       status = next;
+      retrying = !!options.retrying;
       for (const listener of relayListeners) listener();
     },
     relay: {
@@ -179,6 +181,7 @@ function relayWith(
       },
       snapshot: () => ({
         status,
+        retrying,
         origin: options.origin ?? ORIGIN,
         viewer: VIEWER,
         session,
@@ -1171,6 +1174,9 @@ describe("channel access", () => {
     const detail = within(
       await screen.findByRole("region", { name: "Linked listing" }),
     );
+    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
+    expect(detail.queryByText("This listing is unavailable.")).toBeNull();
+    act(() => setStatus("error", { retrying: true }));
     expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
     expect(detail.queryByText("This listing is unavailable.")).toBeNull();
     act(() => setStatus("error"));

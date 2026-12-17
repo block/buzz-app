@@ -8,6 +8,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -2719,6 +2720,7 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
     () => new Promise<DirectoryPage>((resolve) => (finishDirectory = resolve)),
   );
   const nameReads: {
+    ids: readonly string[];
     resolve: () => void;
     reject: (reason: Error) => void;
   }[] = [];
@@ -2726,7 +2728,11 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
   let profiles = new Map<string, { name: string }>(
     knownMember ? [[t.key, { name: "Example Ready" }]] : [],
   );
-  const channel = t.session.channels.list().channels[0];
+  let list = {
+    ...t.session.channels.list(),
+    channels: [...t.session.channels.list().channels],
+  };
+  const channel = list.channels[0];
   if (knownMember && channel)
     Object.assign(channel, {
       members: [t.member, t.key],
@@ -2736,6 +2742,7 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
   const session = {
     ...t.session,
     viewer: "1".repeat(64),
+    channels: { ...t.session.channels, list: () => list },
     profiles: {
       ...t.session.profiles,
       snapshot: () => profiles,
@@ -2747,11 +2754,9 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
         return () => listeners.delete(listener);
       },
       ensure: (ids: readonly string[]) =>
-        ids.includes(t.member)
-          ? new Promise<void>((resolve, reject) =>
-              nameReads.push({ resolve, reject }),
-            )
-          : Promise.resolve(),
+        new Promise<void>((resolve, reject) =>
+          nameReads.push({ ids, resolve, reject }),
+        ),
     },
     directMessages: { ...t.session.directMessages, people },
     agentLibrary: library.queries,
@@ -2777,47 +2782,74 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
   bundledContribution(provider);
   const providers = [provider];
   const text = `@${query}`;
-  const editor = {
-    observation: { revision: 1, text, start: text.length, end: text.length },
-    valid: () => true,
-    observe: () => {},
-    invalidate: () => {},
-    keys: { current: undefined },
-    composing: { current: false },
-  } as CompletionEditor;
-  const input = document.createElement(
-    "div",
-  ) as unknown as ComposerInputElement;
-  document.body.append(input);
-  const replace = vi.fn((_edit: unknown) => true);
-  const view = render(
-    <ComposerCompletions
-      registry={{ snapshot: () => providers, subscribe: () => () => {} }}
-      editor={editor}
-      input={{ current: input }}
-      replace={replace}
-      resolved={{ text, recipients: [] }}
-      session={session}
-      scope="test"
-      channelId="parent"
-      inviteAgents
-    />,
-  );
-  const pressKey = (key: "Enter" | "Tab") => {
-    let handled: boolean | undefined;
-    act(() => {
-      handled = editor.keys.current?.({
-        key,
-        nativeEvent: new KeyboardEvent("keydown", { key }),
-        preventDefault() {},
-        stopPropagation() {},
-      } as Parameters<NonNullable<CompletionEditor["keys"]["current"]>>[0]);
-    });
-    return handled;
+  const composers: { unmount: () => void; input: HTMLElement }[] = [];
+  const mountComposer = (channelId = "parent", members = [t.member]) => {
+    if (channelId !== "parent")
+      list = {
+        ...list,
+        channels: [
+          ...list.channels,
+          { id: channelId, name: channelId, channelType: "solo", members },
+        ],
+      };
+    const editor = {
+      observation: { revision: 1, text, start: text.length, end: text.length },
+      valid: () => true,
+      observe: () => {},
+      invalidate: () => {},
+      keys: { current: undefined },
+      composing: { current: false },
+    } as CompletionEditor;
+    const input = document.createElement(
+      "div",
+    ) as unknown as ComposerInputElement;
+    document.body.append(input);
+    const replace = vi.fn((_edit: unknown) => true);
+    const view = render(
+      <ComposerCompletions
+        registry={{ snapshot: () => providers, subscribe: () => () => {} }}
+        editor={editor}
+        input={{ current: input }}
+        replace={replace}
+        resolved={{ text, recipients: [] }}
+        session={session}
+        scope="test"
+        channelId={channelId}
+        inviteAgents
+      />,
+    );
+    const pressKey = (key: "Enter" | "Tab") => {
+      let handled: boolean | undefined;
+      act(() => {
+        handled = editor.keys.current?.({
+          key,
+          nativeEvent: new KeyboardEvent("keydown", { key }),
+          preventDefault() {},
+          stopPropagation() {},
+        } as Parameters<NonNullable<CompletionEditor["keys"]["current"]>>[0]);
+      });
+      return handled;
+    };
+    composers.push({ unmount: view.unmount, input });
+    return {
+      replace,
+      observation: editor.observation,
+      pressKey,
+      enter: () => pressKey("Enter"),
+      popup: () => {
+        const list = document.getElementById(
+          input.getAttribute("aria-controls") ?? "",
+        );
+        if (!list?.parentElement) throw new Error("Missing completion popup");
+        return within(list.parentElement);
+      },
+    };
   };
+  const composer = mountComposer();
   return {
+    ...composer,
     member: t.member,
-    replace,
+    mountComposer,
     nameReads,
     cancelNames: () =>
       act(() => {
@@ -2857,11 +2889,11 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
         }),
       );
     },
-    pressKey,
-    enter: () => pressKey("Enter"),
     dispose() {
-      view.unmount();
-      input.remove();
+      for (const composer of composers) {
+        composer.unmount();
+        composer.input.remove();
+      }
       library.dispose();
       t.library.dispose();
       vi.unstubAllGlobals();
@@ -2950,6 +2982,57 @@ it.each(["named", "unnamed", "failed", "quiet"] as const)(
     }
   },
 );
+
+it("releases each Solo composer's outside rows when its own member read settles on a shared session", async () => {
+  const a = soloMentionOrderFixture("sam");
+  const otherMember = "c".repeat(64);
+  try {
+    await a.finishDirectory();
+    // B reuses the completed directory page, but reads its own member.
+    const b = a.mountComposer("other-solo", [otherMember]);
+    await a.finishAgents([]);
+    expect(a.nameReads.map((read) => read.ids)).toEqual([
+      [a.member],
+      [otherMember],
+    ]);
+    expect(a.popup().queryAllByRole("option")).toEqual([]);
+    expect(b.popup().queryAllByRole("option")).toEqual([]);
+
+    await a.finishNames("quiet", 1);
+    expect
+      .soft(
+        b.popup().queryByRole("option", {
+          name: /Sam Examples.*Not in chat · Will not be notified/,
+        }),
+      )
+      .toBeInTheDocument();
+    expect(b.enter()).toBe(true);
+    expect
+      .soft(b.replace)
+      .toHaveBeenCalledExactlyOnceWith(
+        { mention: { pubkey: "e".repeat(64), name: "Sam Examples" } },
+        { start: 0, end: 4, query: "sam" },
+        b.observation,
+        "Enter",
+      );
+    expect(a.popup().queryAllByRole("option")).toEqual([]);
+    expect(a.popup().getByRole("status")).toHaveTextContent(/Loading/);
+    expect(a.enter()).toBe(true);
+    expect(a.replace).not.toHaveBeenCalled();
+
+    await a.finishNames("quiet", 0);
+    expect(a.popup().getByRole("option")).toHaveTextContent("Sam Examples");
+    expect(a.enter()).toBe(true);
+    expect(a.replace).toHaveBeenCalledExactlyOnceWith(
+      { mention: { pubkey: "e".repeat(64), name: "Sam Examples" } },
+      { start: 0, end: 4, query: "sam" },
+      a.observation,
+      "Enter",
+    );
+  } finally {
+    a.dispose();
+  }
+});
 
 it("owns Enter and Tab while a Solo chooser waits with no matching rows, then selects after release", async () => {
   const h = soloMentionOrderFixture("sam");

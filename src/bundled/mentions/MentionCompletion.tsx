@@ -293,10 +293,7 @@ export function MentionCompletion({
       !model.directory.loading &&
       !model.directory.error
     ) {
-      const withdraw = publish({
-        items: [],
-        ...(model.outsidePending ? { waiting: true } : {}),
-      });
+      const withdraw = publish({ items: [] });
       return () => {
         if (withdraw) withdraw();
       };

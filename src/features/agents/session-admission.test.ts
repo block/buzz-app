@@ -663,6 +663,44 @@ it("retries a saved association on its bound router even when another router mat
   expect((await preparing)?.session).toEqual(first?.session);
 });
 
+it("admits a waiting request after the other request stops during replacement readiness", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const old = closedMidCall();
+  const f = await setup({ prepare: old.call });
+  const turn = new AbortController();
+  const stopped = expect(
+    f.admissions.prepare({ ...request("first"), signal: turn.signal }),
+  ).rejects.toThrow("Turn stopped");
+  await old.started;
+  const association = { task: "next" };
+  const accepted = expect(
+    f.admissions.prepare(request("next")),
+  ).resolves.toMatchObject({
+    session: { association },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  await f.plugin.dispose();
+  old.close();
+  const readying = gate();
+  const opening = gate();
+  await f.install(
+    {
+      ready: async () => {
+        readying.resolve();
+        await opening.promise;
+      },
+      prepare: async ({ invocationId }) => ({
+        association: { task: invocationId },
+      }),
+    },
+    "two",
+  );
+  await readying.promise;
+  turn.abort(new Error("Turn stopped"));
+  opening.resolve();
+  await Promise.all([stopped, accepted]);
+});
+
 it.each(["registration", "readiness"] as const)(
   "keeps the original error when replacement %s times out",
   async (phase) => {

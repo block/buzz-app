@@ -926,13 +926,15 @@ export type Delivery<Config = unknown> = Readonly<{
     }>,
     signal?: AbortSignal,
   ): Promise<RoutedInvocation | undefined>;
-  /** The native adapter calls this after authority and conversation checks. */
+  /** The native adapter calls this after authority and conversation checks.
+   * Its request signal cancels admission without stopping the agent. */
   prepareSession?(
     placement: Readonly<{
       source: AgentSessionSource;
       conversation: AgentSessionSource;
     }>,
     deferred?: boolean,
+    requestSignal?: AbortSignal,
   ): Promise<
     Readonly<{ session: AgentSessionAssociation; context?: string }> | undefined
   >;

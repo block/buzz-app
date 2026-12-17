@@ -145,6 +145,11 @@ type Saved = AgentSessionAssociation &
     context?: string;
     contextAcknowledged?: true;
   }>;
+type Prepared = Readonly<{
+  session: AgentSessionAssociation;
+  context?: string;
+  acknowledged(): void;
+}>;
 
 function parse<T>(text: string): T {
   try {
@@ -215,7 +220,10 @@ function selectsReplacement(
 /** Logical lifetimes survive harness reconnects. Each invocation keeps its own key. */
 export function createSessionAdmissions(root: Context, storage: AgentStore) {
   const routers = createContributions<AgentSessionRouter>(root);
-  const pending = new Map<string, Promise<Saved | undefined>>();
+  const pending = new Map<
+    string,
+    { signal: AbortSignal; result: Promise<Saved | undefined> }
+  >();
   let stopped = false;
   root.effect(() => () => {
     stopped = true;
@@ -388,7 +396,9 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
         ? { ...accepted, turnContext: unframed(turnContext) }
         : accepted;
     },
-    async prepare(input: AdmissionRequest) {
+    prepare: async function prepareAdmission(
+      input: AdmissionRequest,
+    ): Promise<Prepared | undefined> {
       check(input.signal);
       const pointerKey = keyFor(input.agent, input.harness, input.conversation);
       if (!routers.snapshot().length && storage.get(pointerKey) === null)
@@ -529,13 +539,19 @@ export function createSessionAdmissions(root: Context, storage: AgentStore) {
           await storage.add(savedKey(sessionKey), JSON.stringify(saved)),
         );
       };
-      const active = pending.get(sessionKey) ?? prepare();
-      pending.set(sessionKey, active);
+      const earlier = pending.get(sessionKey);
+      const active = earlier ?? { signal: input.signal, result: prepare() };
+      if (!earlier) pending.set(sessionKey, active);
       let saved: Saved | undefined;
       try {
-        saved = await active;
+        saved = await active.result;
+      } catch (error) {
+        // A stopped request cannot save the association for a waiting turn.
+        if (earlier?.signal.aborted && earlier.signal.reason === error)
+          return prepareAdmission(input);
+        throw error;
       } finally {
-        if (pending.get(sessionKey) === active) pending.delete(sessionKey);
+        if (!earlier) pending.delete(sessionKey);
       }
       check(input.signal);
       if (!saved) return;

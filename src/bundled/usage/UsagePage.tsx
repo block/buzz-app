@@ -32,9 +32,15 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Input, type InputProps } from "../../shared/design-system/ui/Input";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { Select } from "../../shared/design-system/ui/Select";
+import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { SwitchPreferenceRow } from "../../shared/design-system/ui/SwitchPreferenceRow";
 import { readView, writeView } from "../../shared/view-state";
 import { agentTarget } from "../agents/routes";
 import styles from "./Usage.module.css";
+import {
+  setShowComposerSpend,
+  useShowComposerSpend,
+} from "./composer-preference";
 import { DailyCostChart, type Series } from "./DailyCostChart";
 import { amount, cost, count, percent } from "./format";
 import { loadPrices } from "./pricing";
@@ -424,6 +430,8 @@ export function UsagePage({
   /** Where the filters are kept, per viewer and community. */
   viewScope?: string | undefined;
 }) {
+  const showComposerSpend = useShowComposerSpend();
+  const [preferenceError, setPreferenceError] = useState(false);
   const snapshot = useSyncExternalStore(
     agents.subscribe,
     agents.snapshot,
@@ -789,6 +797,26 @@ export function UsagePage({
           )
         }
       />
+      <SettingsGroup>
+        <SwitchPreferenceRow
+          label="Show today’s spend beside Send"
+          description="Show estimated agent spend in composers on this device."
+          checked={showComposerSpend}
+          onCheckedChange={(next) => {
+            try {
+              setShowComposerSpend(next);
+              setPreferenceError(false);
+            } catch {
+              setPreferenceError(true);
+            }
+          }}
+          feedback={
+            preferenceError && (
+              <span role="alert">Your choice could not be saved.</span>
+            )
+          }
+        />
+      </SettingsGroup>
       <div aria-busy={loading}>{body}</div>
     </section>
   );

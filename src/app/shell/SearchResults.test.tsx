@@ -14947,3 +14947,160 @@ it("keeps a chosen plugin group in Peek while it answers again for the same text
     owner.dispose();
   }
 });
+
+it("disambiguates colliding DMs in Cmd-K, qualifies distinct same-name agents, and marks archived ones", async () => {
+  const relay = keypair(),
+    viewer = keypair(),
+    alex = keypair(),
+    dan = keypair(),
+    archivedBot = keypair(),
+    scoutOne = keypair(),
+    helper = keypair();
+  let scoutTwo = keypair();
+  while (
+    npubEncode(scoutTwo.pubkey).slice(-4) ===
+    npubEncode(scoutOne.pubkey).slice(-4)
+  )
+    scoutTwo = keypair();
+  const scoutOneSuffix = npubEncode(scoutOne.pubkey).slice(-4);
+  const scoutTwoSuffix = npubEncode(scoutTwo.pubkey).slice(-4);
+  const events = [
+    metadata(relay, "dm-alex-1to1", "DM", 1700000100, [
+      ["t", "dm"],
+      ["p", viewer.pubkey],
+      ["p", alex.pubkey],
+    ]),
+    roster(relay, "dm-alex-1to1", [viewer.pubkey, alex.pubkey]),
+    metadata(relay, "dm-alex-old", "Group DM (3)", 1700000200, [
+      ["t", "dm"],
+      ["p", viewer.pubkey],
+      ["p", alex.pubkey],
+      ["p", archivedBot.pubkey],
+    ]),
+    roster(relay, "dm-alex-old", [
+      viewer.pubkey,
+      alex.pubkey,
+      archivedBot.pubkey,
+    ]),
+    metadata(relay, "dm-alex-scout-1", "Group DM (3)", 1700000300, [
+      ["t", "dm"],
+      ["p", viewer.pubkey],
+      ["p", alex.pubkey],
+      ["p", scoutOne.pubkey],
+    ]),
+    roster(relay, "dm-alex-scout-1", [
+      viewer.pubkey,
+      alex.pubkey,
+      scoutOne.pubkey,
+    ]),
+    metadata(relay, "dm-alex-scout-2", "Group DM (3)", 1700000400, [
+      ["t", "dm"],
+      ["p", viewer.pubkey],
+      ["p", alex.pubkey],
+      ["p", scoutTwo.pubkey],
+    ]),
+    roster(relay, "dm-alex-scout-2", [
+      viewer.pubkey,
+      alex.pubkey,
+      scoutTwo.pubkey,
+    ]),
+    metadata(relay, "dm-dan-unique", "Group DM (3)", 1700000500, [
+      ["t", "dm"],
+      ["p", viewer.pubkey],
+      ["p", dan.pubkey],
+      ["p", helper.pubkey],
+    ]),
+    roster(relay, "dm-dan-unique", [viewer.pubkey, dan.pubkey, helper.pubkey]),
+    profile(alex, { display_name: "Alex" }),
+    profile(dan, { display_name: "Dan" }),
+    profile(archivedBot, { display_name: "OldBot", is_agent: true }),
+    profile(scoutOne, { display_name: "Scout", is_agent: true }),
+    profile(scoutTwo, { display_name: "Scout", is_agent: true }),
+    profile(helper, { display_name: "Helper", is_agent: true }),
+  ];
+  const directory = createAgentDirectory();
+  const owner = createRelaySession(
+    {
+      ...scriptedTransport(viewer.pubkey, relay.pubkey).transport,
+      query(filters) {
+        return Promise.resolve(
+          events.filter((event) =>
+            filters.some((filter) => matchFilter(filter as Filter, event)),
+          ),
+        );
+      },
+    },
+    {
+      identityNames: {
+        bind: (source) =>
+          bindNames(source, {
+            snapshot: () => [directory],
+            subscribe: () => () => {},
+          }),
+      } as IdentityNames,
+    },
+  );
+  const known = { status: "ready" as const, archived: [archivedBot.pubkey] };
+  const session = {
+    ...owner.session,
+    archives: {
+      ...owner.session.archives,
+      state: (key: string) =>
+        key === archivedBot.pubkey
+          ? ("archived" as const)
+          : ("active" as const),
+      snapshot: () => known,
+    },
+  } as typeof owner.session;
+  try {
+    const { rerender } = render(
+      <SearchResults
+        session={session}
+        query="Alex"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", {
+        name: /Alex · OldBot \(archived\)/,
+      }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("option", {
+        name: new RegExp(`Alex · Scout · ${scoutOneSuffix}`),
+      }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("option", {
+        name: new RegExp(`Alex · Scout · ${scoutTwoSuffix}`),
+      }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("option", { name: /^Alex\s*Direct message$/ }),
+    ).toBeVisible();
+
+    // A unique mixed DM stays clean in Cmd-K without an agent suffix.
+    rerender(
+      <SearchResults
+        session={session}
+        query="Dan"
+        onQueryChange={() => {}}
+        input={createRef()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={() => {}}
+      />,
+    );
+    expect(
+      await screen.findByRole("option", { name: /^Dan\s*Direct message$/ }),
+    ).toBeVisible();
+    expect(screen.queryByRole("option", { name: /Dan · Helper/ })).toBeNull();
+  } finally {
+    cleanup();
+    owner.dispose();
+  }
+});

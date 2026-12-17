@@ -1109,7 +1109,7 @@ describe("AgentSessions", () => {
     const once = sessions.runOnce("timer/x", () => "look", {
       signal: abort.signal,
     });
-    while (reads < 2) await flush();
+    await vi.waitFor(() => expect(reads).toBe(2));
     const opens = () =>
       fake.geese.reduce((sum, goose) => sum + goose.opened.length, 0);
     const started = fake.geese.length;

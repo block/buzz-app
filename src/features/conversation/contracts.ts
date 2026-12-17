@@ -527,8 +527,8 @@ export type MessageAction = Readonly<{
       close(): void;
       /** Shows this action's `popover` beside `from`, the menu item that
        * asked, once the menu has closed. Ignored once the menu is gone or
-       * when `from` isn't on the page. Absent on older hosts and on actions
-       * without `popover`. */
+       * when `from` isn't on the page. Absent on older hosts, outside the
+       * message menu, and on actions without `popover`. */
       openPopover?: ((from: Element) => void) | undefined;
     }
   >;

@@ -140,6 +140,8 @@ it.each(["missing", "revoked", "proof", "viewer", "scope", "widened scope"])(
     );
     // Revoking could remove a different app's working approval.
     expect(connection.snapshot().error).not.toMatch(/revoke/i);
+    // The request names itself, unverified, so the advice doesn't repeat it.
+    expect(connection.snapshot().error).not.toContain(request.client);
     expect(connect).not.toHaveBeenCalled();
     expect(connection.snapshot().pending).toBeUndefined();
   },

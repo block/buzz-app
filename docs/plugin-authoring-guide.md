@@ -172,6 +172,27 @@ if (typeof ctx.notifications?.dockBadge === "function") {
 ```
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
+### Completion of a tool's owning turn
+
+On supporting Goose and ACP calls, `client.normalCompletionReason` is
+`"The ACP turn completed normally"` before your tool runs. Delegated Goose
+voice runs omit it because their lifecycle does not report a completion
+outcome. Normal `end_turn`
+or a successful final message still aborts `client.signal`, with a plain
+`Error` whose message equals that value. Stop, interrupted or replaced
+delegated runs, failures, shutdown, limits and unknown outcomes remain
+cancellation. The first abort wins; a later completion cannot replace Stop.
+
+A document-save or background-job plugin can check this optional marker
+before admitting work that must outlive a successful turn. After returning a
+durable local receipt, it may distinguish that exact normal-completion reason
+from cancellation. A missing marker means the call does not promise this
+distinction; do not infer support from the harness name or host version.
+Before the durable receipt, and for every other abort reason, keep cancellation.
+This does not keep the client usable: all reads, writes and new tool calls
+remain subject to the ended signal and current access checks. Any background
+work needs its own lifetime, authorization and revocation checks.
+
 Check `ctx.agents.supportsGuardedWake === true` before passing a third
 argument to `wake`: `{ current, signal? }`. The host calls `current()` and
 checks the signal when it admits the wake and again just before it hands the

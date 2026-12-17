@@ -1,5 +1,6 @@
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
+import { REPLACEMENT_WAIT_MS } from "../../plugins/contributions";
 import { SessionControls } from "../agent-harness/session-control";
 import { eventDto } from "../relay/events";
 import { keypair, message } from "../relay/testing";
@@ -14,6 +15,7 @@ import { memoryStorage, sharedFiles } from "./test-fakes";
 
 const roots: Context[] = [];
 afterEach(async () => {
+  vi.useRealTimers();
   for (const root of roots.splice(0)) await root.fiber.dispose();
 });
 const agent = "a".repeat(64) as AgentKey;
@@ -52,19 +54,37 @@ async function setup(
     association: input.association ?? { task: input.sessionKey },
     context: "Session context",
   }));
-  await root
-    .extend({ pluginOwner: { id: "example", revision: "one" } })
-    .plugin((ctx) =>
+  const install = async (
+    router: Partial<AgentSessionRouter>,
+    revision: string,
+    id = "example",
+  ) => {
+    const fiber = root.extend({ pluginOwner: { id, revision } }).plugin((ctx) =>
       admissions.register(ctx, {
         id: "tasks",
         ready: async () => {},
         matches: () => true,
         prepare,
-        ...callbacks,
+        ...router,
       }),
-    )
-    .await();
-  return { admissions, prepare, storage };
+    );
+    await fiber.await();
+    return fiber;
+  };
+  const plugin = await install(callbacks, "one");
+  return { admissions, prepare, storage, plugin, install };
+}
+
+/** A router call that fails as a plugin update closes its storage. */
+function closedMidCall() {
+  const started = gate();
+  const closed = gate();
+  const call = vi.fn(async () => {
+    started.resolve();
+    await closed.promise;
+    throw new Error("Artifact collection closed");
+  });
+  return { call, started: started.promise, close: closed.resolve };
 }
 
 it("keeps the native association and context across follow-up and restore", async () => {
@@ -112,8 +132,9 @@ it("hands over a router's context as text that cannot open Buzz's own sections",
 
 it("adopts a default lifetime and waits only for router readiness", async () => {
   const ready = gate();
+  const readied = vi.fn(() => ready.promise);
   const matched = vi.fn(() => true);
-  const f = await setup({ ready: () => ready.promise, matches: matched });
+  const f = await setup({ ready: readied, matches: matched });
   const resolving = f.admissions.prepare({
     ...request("first"),
     conversation: { channelId: "channel" },
@@ -121,6 +142,7 @@ it("adopts a default lifetime and waits only for router readiness", async () => 
   expect(matched).not.toHaveBeenCalled();
   ready.resolve();
   await resolving;
+  expect(readied).toHaveBeenCalledOnce();
   expect(f.prepare.mock.calls[0]?.[0]).toMatchObject({
     intent: "existing",
     adopted: true,
@@ -423,3 +445,297 @@ it("keeps saved receipts through a first move, so after New a restart refuses th
     await restarted.admissions.route({ ...request("first"), resumed: true }),
   ).toEqual(route);
 });
+
+it("routes on the plugin's new instance when an update closes the router mid-call", async () => {
+  const old = closedMidCall();
+  const oldReady = vi.fn(async () => {});
+  const f = await setup({ route: old.call, ready: oldReady });
+  const routing = f.admissions.route(request("update"));
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  const placement = { root: source.root, parent: "d".repeat(64) };
+  const route = vi.fn(async () => placement);
+  const ready = vi.fn(async () => {});
+  await f.install({ route, ready }, "two");
+  await expect(routing).resolves.toEqual(placement);
+  expect(old.call).toHaveBeenCalledOnce();
+  expect(route).toHaveBeenCalledOnce();
+  expect(oldReady).toHaveBeenCalledOnce();
+  expect(ready).toHaveBeenCalledOnce();
+});
+
+it("checks the new instance's match only once it is ready", async () => {
+  const old = closedMidCall();
+  const f = await setup({ route: old.call });
+  const routing = f.admissions.route(request("update"));
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  const opening = gate();
+  let opened = false;
+  const placement = { root: source.root, parent: "d".repeat(64) };
+  const route = vi.fn(async () => placement);
+  await f.install(
+    {
+      route,
+      ready: async () => {
+        await opening.promise;
+        opened = true;
+      },
+      matches: () => opened,
+    },
+    "two",
+  );
+  opening.resolve();
+  await expect(routing).resolves.toEqual(placement);
+  expect(route).toHaveBeenCalledOnce();
+});
+
+it("does not call a new instance that goes away while it gets ready", async () => {
+  const old = closedMidCall();
+  const f = await setup({ route: old.call });
+  const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
+    "Artifact collection closed",
+  );
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  const readying = gate();
+  const opening = gate();
+  const route = vi.fn(async () => undefined);
+  const second = await f.install(
+    {
+      route,
+      ready: async () => {
+        readying.resolve();
+        await opening.promise;
+      },
+    },
+    "two",
+  );
+  await readying.promise;
+  await second.dispose();
+  opening.resolve();
+  await failed;
+  expect(route).not.toHaveBeenCalled();
+});
+
+it("does not call a new instance removed right after it accepts the request", async () => {
+  const old = closedMidCall();
+  const f = await setup({ route: old.call });
+  const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
+    "Artifact collection closed",
+  );
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  const opening = gate();
+  const route = vi.fn(async () => undefined);
+  const second = await f.install(
+    {
+      route,
+      ready: () => opening.promise,
+      matches: () => {
+        queueMicrotask(() => void second.dispose());
+        return true;
+      },
+    },
+    "two",
+  );
+  opening.resolve();
+  await failed;
+  expect(route).not.toHaveBeenCalled();
+});
+
+it("keeps the router's error when the new instance does not take the request", async () => {
+  const old = closedMidCall();
+  const f = await setup({ route: old.call });
+  const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
+    "Artifact collection closed",
+  );
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  const route = vi.fn(async () => undefined);
+  await f.install({ route, matches: () => false }, "two");
+  await failed;
+  expect(route).not.toHaveBeenCalled();
+});
+
+it("keeps the original error when another router also claims the route", async () => {
+  const old = closedMidCall();
+  const f = await setup({ route: old.call });
+  let competing = false;
+  const route = vi.fn(async () => undefined);
+  await f.install({ route, matches: () => competing }, "one", "other");
+  const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
+    "Artifact collection closed",
+  );
+  await old.started;
+  competing = true;
+  await f.plugin.dispose();
+  old.close();
+  await f.install({ route }, "two");
+  await failed;
+  expect(route).not.toHaveBeenCalled();
+});
+
+it("returns the same rejection immediately when the router is still active", async () => {
+  const refused = new Error("Router refused the request");
+  const route = vi.fn(async () => {
+    throw refused;
+  });
+  const f = await setup({ route });
+  await expect(f.admissions.route(request("refused"))).rejects.toBe(refused);
+  expect(route).toHaveBeenCalledOnce();
+});
+
+it("keeps the router's error when the new instance drops invocation intent for a marked request", async () => {
+  const owner = keypair();
+  const event = eventDto(
+    message(owner, source.channelId, "Reply", 1700000001, [
+      ["e", source.root, "", "reply"],
+      ["p", agent],
+      ["buzz:invocation-intent", "1", agent],
+    ]),
+  );
+  const old = closedMidCall();
+  const f = await setup({ invocationIntent: () => true, route: old.call });
+  const failed = expect(
+    f.admissions.route({ ...request(event.id), owner: owner.pubkey, event }),
+  ).rejects.toThrow("Artifact collection closed");
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  const route = vi.fn(async () => ({
+    root: source.root,
+    parent: "d".repeat(64),
+  }));
+  await f.install({ route }, "two");
+  await failed;
+  expect(route).not.toHaveBeenCalled();
+});
+
+it("reuses a prepared session key when an update closes the router after a keyed write", async () => {
+  const old = closedMidCall();
+  const effects = new Map<string, { task: string }>();
+  const prepare = vi.fn(async ({ sessionKey }: AgentSessionAdmission) => {
+    const association = effects.get(sessionKey) ?? { task: sessionKey };
+    effects.set(sessionKey, association);
+    return { association };
+  });
+  const f = await setup({
+    prepare: async (input) => {
+      await prepare(input);
+      return old.call();
+    },
+  });
+  const preparing = f.admissions.prepare(request("update"));
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  await f.install({ prepare }, "two");
+  const accepted = await preparing;
+  expect(accepted?.session).toMatchObject({
+    router: "example/tasks",
+    association: { task: accepted?.session.sessionKey },
+  });
+  expect([...effects.keys()]).toEqual([accepted?.session.sessionKey]);
+  expect(prepare).toHaveBeenCalledTimes(2);
+});
+
+it("retries a saved association on its bound router even when another router matches", async () => {
+  const old = closedMidCall();
+  const association = { task: "saved" };
+  const f = await setup({
+    prepare: (input) =>
+      input.association ? old.call() : Promise.resolve({ association }),
+  });
+  const first = await f.admissions.prepare(request("first"));
+  const competitor = vi.fn(async () => ({ association: { task: "other" } }));
+  await f.install({ prepare: competitor }, "one", "other");
+  const preparing = f.admissions.prepare(request("update"));
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  await f.install({ matches: () => false }, "two");
+  expect((await preparing)?.session).toEqual(first?.session);
+  expect(f.prepare).toHaveBeenCalledOnce();
+  expect(competitor).not.toHaveBeenCalled();
+});
+
+it.each(["registration", "readiness"] as const)(
+  "keeps the original error when replacement %s times out",
+  async (phase) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const old = closedMidCall();
+    const f = await setup({ route: old.call });
+    const failed = expect(
+      f.admissions.route(request("removed")),
+    ).rejects.toThrow("Artifact collection closed");
+    await old.started;
+    await f.plugin.dispose();
+    old.close();
+    const opening = gate();
+    const route = vi.fn(async () => undefined);
+    if (phase === "readiness")
+      await f.install({ route, ready: () => opening.promise }, "two");
+    await vi.advanceTimersByTimeAsync(REPLACEMENT_WAIT_MS);
+    await failed;
+    if (phase === "registration") await f.install({ route }, "two");
+    opening.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(old.call).toHaveBeenCalledOnce();
+    expect(route).not.toHaveBeenCalled();
+  },
+);
+
+it("calls a new instance only once, even when an update closes it too", async () => {
+  const old = closedMidCall();
+  const f = await setup({ route: old.call });
+  const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
+    "Artifact collection closed",
+  );
+  await old.started;
+  await f.plugin.dispose();
+  old.close();
+  const next = closedMidCall();
+  const second = await f.install({ route: next.call }, "two");
+  await next.started;
+  await second.dispose();
+  next.close();
+  const route = vi.fn(async () => undefined);
+  await f.install({ route }, "three");
+  await failed;
+  expect(old.call).toHaveBeenCalledOnce();
+  expect(next.call).toHaveBeenCalledOnce();
+  expect(route).not.toHaveBeenCalled();
+});
+
+it.each(["registration", "readiness"] as const)(
+  "stops a replacement wait during %s",
+  async (phase) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const old = closedMidCall();
+    const f = await setup({ route: old.call });
+    const turn = new AbortController();
+    const failed = expect(
+      f.admissions.route({ ...request("stopped"), signal: turn.signal }),
+    ).rejects.toThrow("Turn stopped");
+    await old.started;
+    await f.plugin.dispose();
+    old.close();
+    const opening = gate();
+    const route = vi.fn(async () => undefined);
+    if (phase === "readiness")
+      await f.install({ route, ready: () => opening.promise }, "two");
+    await vi.advanceTimersByTimeAsync(REPLACEMENT_WAIT_MS / 2);
+    turn.abort(new Error("Turn stopped"));
+    await failed;
+    if (phase === "registration") await f.install({ route }, "two");
+    opening.resolve();
+    await vi.advanceTimersByTimeAsync(REPLACEMENT_WAIT_MS);
+    expect(route).not.toHaveBeenCalled();
+  },
+);

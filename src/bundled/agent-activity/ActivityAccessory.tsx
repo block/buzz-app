@@ -549,6 +549,7 @@ function MessageWork(
             />
             <AgentOwnerHint
               session={session}
+              viewer={session.viewer}
               pubkey={primary.agent}
               resolveName={resolveName}
             />

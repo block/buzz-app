@@ -65,16 +65,23 @@ export function RemoteAgentHint(props: RemoteAgentProps) {
 
 type ProfileOwner = ReturnType<typeof useProfileOwner>;
 
-/** An `<Owner>’s agent` badge for a verified owner whose name is known. */
+/** A verified owner's badge: `Your agent` for the viewer's own agents,
+ * otherwise `<Owner>’s agent` once the owner's name is known. */
 export function AgentOwnerBadge({
   owner,
+  viewer,
   resolveName,
 }: {
   owner: ProfileOwner;
+  viewer: string | undefined;
   resolveName: (pubkey: string, fallback: string) => string;
 }) {
-  if (!owner?.profile || owner.profile.nameIsFallback) return null;
-  const label = `${resolveName(owner.id, owner.profile.name)}’s agent`;
+  if (!owner) return null;
+  let label = "Your agent";
+  if (owner.id !== viewer) {
+    if (!owner.profile || owner.profile.nameIsFallback) return null;
+    label = `${resolveName(owner.id, owner.profile.name)}’s agent`;
+  }
   return (
     <Badge truncate title={label}>
       {label}
@@ -85,13 +92,17 @@ export function AgentOwnerBadge({
 /** An `<Owner>’s agent` badge beside any agent with a verified owner. */
 export function AgentOwnerHint({
   session,
+  viewer,
   pubkey,
   resolveName,
 }: {
   session: Pick<RelaySession, "profiles"> | undefined;
+  viewer: string | undefined;
   pubkey: string;
   resolveName: (pubkey: string, fallback: string) => string;
 }) {
   const owner = useProfileOwner(session, pubkey);
-  return <AgentOwnerBadge owner={owner} resolveName={resolveName} />;
+  return (
+    <AgentOwnerBadge owner={owner} viewer={viewer} resolveName={resolveName} />
+  );
 }

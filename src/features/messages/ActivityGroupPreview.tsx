@@ -168,6 +168,7 @@ export function ActivityGroupPreview({
           />
           <AgentOwnerHint
             session={session}
+            viewer={session?.viewer}
             pubkey={primary}
             resolveName={resolveName}
           />

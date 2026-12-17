@@ -7140,7 +7140,7 @@ it.each([
     case: "viewer's agent",
     forged: false,
     viewer: "owner",
-    label: "Logan’s agent",
+    label: "Your agent",
   },
   { case: "forged owner", forged: true, viewer: undefined, label: undefined },
 ])(

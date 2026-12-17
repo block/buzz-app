@@ -1996,7 +1996,11 @@ function MessageRowContent({
                   />
                 )}
                 {!stackPrevious && (
-                  <AgentOwnerBadge owner={owner} resolveName={resolveName} />
+                  <AgentOwnerBadge
+                    owner={owner}
+                    viewer={viewer}
+                    resolveName={resolveName}
+                  />
                 )}
                 {!stackPrevious && (
                   <span className={styles.timestampWithPin}>
@@ -2676,6 +2680,7 @@ function AgentsMessageRow(
             />
             <AgentOwnerHint
               session={session}
+              viewer={props.viewer ?? session?.viewer}
               pubkey={author.pubkey}
               resolveName={resolveName}
             />

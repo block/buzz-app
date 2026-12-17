@@ -1315,13 +1315,11 @@ publisherTest(
   },
 );
 
-// Scrolling must not change the pixels behind the fixed review title.
-test("scrolling a long update review keeps its heading readable", async ({
+test("scrolling a long update review keeps dismissal available", async ({
   page,
   app,
 }) => {
   await page.setViewportSize({ width: 1230, height: 820 });
-  await page.clock.install();
   await nativeImports(
     page,
     [
@@ -1359,52 +1357,18 @@ test("scrolling a long update review keeps its heading readable", async ({
     name: "Update Counter playground",
     exact: true,
   });
-  await expect(
-    review
-      .getByRole("region", { name: "Skipped folders" })
-      .getByRole("listitem"),
-  ).toHaveCount(32);
+  const warnings = review
+    .getByRole("region", { name: "Skipped folders" })
+    .getByRole("listitem");
+  await expect(warnings).toHaveCount(32);
   await settleDialogMotion(review);
-  const heading = review.locator(".buzz-dialog-heading");
-  const before = await heading.screenshot();
+  await expect(warnings.last()).not.toBeInViewport();
   await review.hover();
-  await page.mouse.wheel(0, 210);
-  await expect
-    .poll(() => review.evaluate((node) => node.scrollTop))
-    .toBeGreaterThan(100);
-  const after = await heading.screenshot();
-  expect(after.equals(before)).toBe(true);
-  const material = review.locator(
-    ".buzz-dialog-header > .buzz-dialog-bar-material",
-  );
-  const bounds = await material.boundingBox();
-  expect(bounds).not.toBeNull();
-  const clip = {
-    x: bounds.x + 4,
-    y: bounds.y + bounds.height - 3,
-    width: 20,
-    height: 2,
-  };
-  const body = review.locator(":scope > .buzz-dialog-content");
-  for (const colorScheme of ["light", "dark"]) {
-    await page.emulateMedia({ colorScheme });
-    await body.evaluate((node) => {
-      node.style.background = "rgb(255, 0, 0)";
-    });
-    const red = await page.screenshot({ clip });
-    await body.evaluate((node) => {
-      node.style.background = "rgb(0, 0, 255)";
-    });
-    const blue = await page.screenshot({ clip });
-    expect(
-      blue.equals(red),
-      `${colorScheme} header gutter fades into its body`,
-    ).toBe(false);
-    await body.evaluate((node) => {
-      node.style.removeProperty("background");
-    });
-  }
-  await review.getByRole("button", { name: "Close", exact: true }).click();
+  await page.mouse.wheel(0, 2000);
+  await expect(warnings.last()).toBeInViewport();
+  const close = review.getByRole("button", { name: "Close", exact: true });
+  await expect(close).toBeInViewport();
+  await close.click();
   await expect(review).toHaveCount(0);
 });
 

@@ -19,6 +19,7 @@ import { ApiPaused } from "../../features/relay/http-admission";
 import { PublishNotSent } from "../../features/relay/outbox";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { ChannelLifecycleDialog } from "./ChannelLifecycleDialog";
+import { idleJoin } from "../../features/relay/channel-join";
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
@@ -36,6 +37,9 @@ function capability() {
     snapshot: () => ({ status: "ready", hidden: [] }),
     subscribe: () => () => {},
     observeRemoval: () => () => {},
+    joinState: () => idleJoin,
+    join() {},
+    watchJoin: () => () => {},
     refreshVisibility: async () => {},
   } satisfies ChannelLifecycleCapability;
 }

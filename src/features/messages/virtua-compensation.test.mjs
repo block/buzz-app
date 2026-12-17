@@ -1037,16 +1037,12 @@ it.each([
         [0, 0],
         [1, 0],
       ]);
-    if (action !== "swipe")
-      c.viewport.dispatchEvent(
-        Object.assign(
-          new Event("keydown"),
-          action === "Home"
-            ? { key: "Home" }
-            : { key: "ArrowUp", metaKey: true },
-        ),
-      );
-    if (action !== "swipe" && !growth) {
+    const key = {
+      Home: { key: "Home" },
+      "Command-Up": { key: "ArrowUp", metaKey: true },
+    }[action];
+    if (key) c.viewport.dispatchEvent(Object.assign(new Event("keydown"), key));
+    if (key && !growth) {
       // Native Home crosses the translated list start before reaching zero.
       // Row 3 must never move back up or overshoot its final position.
       const rowYAt = (offset) => {

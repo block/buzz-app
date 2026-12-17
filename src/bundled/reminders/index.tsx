@@ -13,10 +13,13 @@ import {
 import {
   countDue,
   dueSince,
+  formatDue,
+  isDisplayable,
   navigableTarget,
   nextDelay,
   nowSeconds,
   savedForMessages,
+  pendingMessageDue,
 } from "./model";
 import { RemindMenu } from "./RemindMenu";
 import { RemindersPage } from "./RemindersPage";
@@ -74,6 +77,11 @@ export function suggestsIn(session: RelaySession, channelId: string) {
     !["dm", "solo", "system"].includes(channel.channelType ?? "stream")
   );
 }
+
+/** Like Reply and Report: a message the relay never stored has nothing to
+ * come back to, so it gets no reminder. */
+const stored = (message: Pick<ChannelMessage, "delivery">) =>
+  !message.delivery || ["accepted", "seen"].includes(message.delivery);
 
 export const apply: PluginModule["apply"] = (ctx) => {
   const relay = ctx.relay;
@@ -342,7 +350,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     message,
     session,
   }: {
-    message: { id: string };
+    message: Pick<ChannelMessage, "id" | "delivery">;
     session: RelaySession;
   }) {
     const reminders = session.reminders;
@@ -353,16 +361,19 @@ export const apply: PluginModule["apply"] = (ctx) => {
     );
     const saved = savedForMessages(state).get(message.id);
     if (!saved) return null;
-    const dated = saved.some((item) => item.notBefore !== undefined);
-    const label = dated ? "Saved with a reminder" : "Saved";
+    const at = pendingMessageDue(state).get(message.id);
+    // No alarm where Remind me isn't offered: the message stays only saved.
+    const dated =
+      stored(message) && saved.some((item) => item.notBefore !== undefined);
+    const label = dated
+      ? at !== undefined && isDisplayable(at)
+        ? `Reminder set for ${formatDue(at)}`
+        : "Reminder set"
+      : "Saved";
     const Icon = dated ? AlarmIcon : BookmarkFilledIcon;
+    // Labelled only: a title would repeat the label as its description.
     return (
-      <span
-        className={styles.marker}
-        role="img"
-        title={label}
-        aria-label={label}
-      >
+      <span className={styles.marker} role="img" aria-label={label}>
         <Icon size={14} aria-hidden="true" />
       </span>
     );
@@ -431,7 +442,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     title: "Remind me",
     group: "primary",
     placement: "menu",
-    matches: (_message, session) => !!session.reminders,
+    matches: (message, session) => !!session.reminders && stored(message),
     component: RemindAction,
   });
 };

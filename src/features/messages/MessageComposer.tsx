@@ -1473,8 +1473,15 @@ function Composer({
     (count: number) => count + 1,
     0,
   );
+  // The message chip commands may reach now. Retiring it is synchronous, so
+  // a command that lands before the next render already misses.
+  const chipTarget = useRef<object>({});
+  const retireChipCommands = () => {
+    chipTarget.current = {};
+  };
   const resetInput = (next: MentionDraft) => {
     input.current?.reset(next);
+    retireChipCommands();
     nextChipDocument();
   };
   const typedThroughRelease = useRef(false);
@@ -1812,6 +1819,7 @@ function Composer({
   const restoreBeforeEdit = () => {
     const saved = beforeEdit.current;
     if (!saved) return;
+    retireChipCommands();
     valueRef.current = saved.value;
     updateDraft(saved.value);
     saved.restore();
@@ -5265,9 +5273,13 @@ function Composer({
     () => ({}),
     [chipGeneration, replacing?.id, !!editing.target],
   );
+  useLayoutEffect(() => {
+    chipTarget.current = chipDocument;
+  }, [chipDocument]);
   const draftChips = useMemo(
     () => ({
       document: chipDocument,
+      current: () => chipTarget.current,
       list: pluginChips,
       insert: accessoryCommands.insertChip,
       remove: accessoryCommands.removeChip,

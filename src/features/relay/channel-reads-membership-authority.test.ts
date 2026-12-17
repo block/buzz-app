@@ -7,6 +7,7 @@ import {
 } from "./channel-lifecycle";
 import type { ReadFilter, RelayEvent } from "./events";
 import { matchesEvent } from "./projection";
+import { ReadError } from "./errors";
 import { createRelaySession } from "./session";
 import { flush, keypair, metadata, signed } from "./testing";
 
@@ -52,9 +53,9 @@ const events: RelayEvent[] = [
   }),
 ];
 /** A relay that serves what each filter's `authors` names, as relays do. */
-const reader = {
+const serving = (served: readonly RelayEvent[]) => ({
   async read(filters: readonly ReadFilter[]) {
-    return events.filter((event) =>
+    return served.filter((event) =>
       filters.some(
         (filter) =>
           filter.kinds?.includes(event.kind) &&
@@ -67,7 +68,8 @@ const reader = {
       ),
     );
   },
-};
+});
+const reader = serving(events);
 const writer = {
   sign: async () => {
     throw new Error("unused");
@@ -78,8 +80,9 @@ const common = {
   reader,
   viewer: viewer.pubkey,
   relayAuthor: relay.pubkey,
-  rosterSigner: async (channel: string) =>
+  rosterAuthors: async (channel: string) => [
     channel === id ? authority.pubkey : relay.pubkey,
+  ],
   canAccess: () => true,
   acceptDiscovery: () => {},
 };
@@ -106,6 +109,39 @@ it("reads channel actions, details and roles from the authority's roster", async
       roles: { [authority.pubkey]: "owner", [viewer.pubkey]: "admin" },
     },
   });
+
+  // The authority demoted the viewer; the relay has not yet regenerated its
+  // admin list, which still names them. Elevated roles count only where the
+  // two agree, as in member administration: no controls from either, until a
+  // read finds them consistent.
+  const [metadataEvent, admins, roster] = events as [
+    RelayEvent,
+    RelayEvent,
+    RelayEvent,
+  ];
+  const demoted = serving([
+    metadataEvent,
+    admins,
+    signed(authority, {
+      kind: 39002,
+      content: "",
+      created_at: 1_700_000_200,
+      tags: roster.tags.map((tag) =>
+        tag[1] === viewer.pubkey ? ["p", viewer.pubkey, "", "member"] : tag,
+      ),
+    }),
+  ]);
+  const stale = { ...common, reader: demoted };
+  await expect(
+    createChannelLifecycle({
+      ...stale,
+      writer,
+      removed: () => {},
+    }).capability.load(id),
+  ).rejects.toThrow(/inconsistent/);
+  await expect(
+    createChannelDetails({ ...stale, writer }).capability.load(id),
+  ).rejects.toThrow(/inconsistent/);
 });
 
 it("joins nothing when the authority's roster already lists the viewer", async () => {
@@ -360,6 +396,184 @@ it("won't load a channel's permissions from a list discovery refused", async () 
   }
 });
 
+// During a handoff the outgoing authority's list is the membership until the
+// next authority publishes. `handedOff`: the channel after the authority handed
+// it to `next`, with the relay serving the handoff.
+function handoff(next: ReturnType<typeof keypair>) {
+  const meta = (created_at: number, named: string, tags: string[][] = []) =>
+    metadata(relay, id, "decided", created_at, [
+      ["private"],
+      ["t", "stream"],
+      ["membership_authority", named],
+      ...tags,
+    ]);
+  const roster = (
+    signer: ReturnType<typeof keypair>,
+    created_at: number,
+    role: string | undefined,
+    extra: readonly string[][] = [],
+  ) =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ["d", id],
+        ["t", "stream"],
+        ["P", authority.pubkey],
+        ["p", authority.pubkey, "", "owner"],
+        ...(role ? [["p", viewer.pubkey, "", role]] : []),
+        ...extra,
+      ],
+    });
+  const roles = (role: string | undefined) =>
+    signed(relay, {
+      kind: 39001,
+      content: "",
+      tags: [
+        ["d", id],
+        ["p", authority.pubkey, "owner"],
+        ...(role ? [["p", viewer.pubkey, role]] : []),
+      ],
+    });
+  return {
+    before: [
+      meta(1_700_000_050, authority.pubkey),
+      roles("admin"),
+      roster(authority, 1_700_000_100, "admin"),
+    ],
+    handedOff: [
+      meta(1_700_000_300, next.pubkey),
+      roles("admin"),
+      roster(authority, 1_700_000_200, "admin", [
+        ["membership_authority", next.pubkey],
+      ]),
+    ],
+    meta,
+    roster,
+    roles,
+  };
+}
+
+it("reads details from a settled handoff when the next authority has published nothing, and from its list once it does", async () => {
+  const next = keypair();
+  const channel = handoff(next);
+  let served: RelayEvent[] = channel.before;
+  const owner = createRelaySession({
+    viewer: viewer.pubkey,
+    relayAuthor: relay.pubkey,
+    membershipAuthority: true,
+    media: () => undefined,
+    query: async (filters) =>
+      filters.flatMap((filter) =>
+        served
+          .filter((event) => matchesEvent(event, filter))
+          .slice(0, filter.limit),
+      ),
+  });
+  const channels = owner.session.channels;
+  try {
+    channels.ensureList();
+    await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+    // The authority handed off unseen. The next authority has no list, so the
+    // handoff stays the membership: its roles are the viewer's.
+    served = channel.handedOff;
+    await channels.resolve?.([id], { consistency: "strong" });
+    await vi.waitFor(() =>
+      expect(channels.membership?.(id)).toEqual({
+        signer: next.pubkey,
+        status: "settled",
+      }),
+    );
+    await expect(owner.session.channelDetails?.load(id)).resolves.toMatchObject(
+      { canEdit: true },
+    );
+    // The next authority publishes a newer list, which demotes the viewer.
+    served = [
+      channel.meta(1_700_000_300, next.pubkey),
+      channel.roles(undefined),
+      channel.roster(authority, 1_700_000_200, "admin", [
+        ["membership_authority", next.pubkey],
+      ]),
+      channel.roster(next, 1_700_000_400, "member"),
+    ];
+    await expect(owner.session.channelDetails?.load(id)).resolves.toMatchObject(
+      { canEdit: false },
+    );
+  } finally {
+    owner.dispose();
+  }
+});
+
+// `moved`: when the channel handed off to the next authority, which then
+// accepted the join without telling the session: before the join was checked,
+// or only as it was sent. Either way the old authority's viewer-scoped list is
+// empty, and the join confirms from the next authority's.
+it.each(["before the join", "as the join is sent"] as const)(
+  "joins when the next authority lists the viewer after the channel moved %s",
+  async (moved) => {
+    const next = keypair();
+    const channel = handoff(next);
+    const open = (created_at: number, named: string) =>
+      metadata(relay, id, "open", created_at, [
+        ["public"],
+        ["t", "stream"],
+        ["membership_authority", named],
+      ]);
+    // A public preview, settled on the old authority, whose list doesn't name
+    // the viewer.
+    let served: RelayEvent[] = [
+      open(1_700_000_050, authority.pubkey),
+      channel.roster(authority, 1_700_000_100, undefined),
+    ];
+    const sign = vi.fn(async (template: Parameters<typeof signed>[1]) =>
+      signed(viewer, template),
+    );
+    const handedOff = () => [
+      open(1_700_000_300, next.pubkey),
+      channel.roster(authority, 1_700_000_200, undefined, [
+        ["membership_authority", next.pubkey],
+      ]),
+    ];
+    const publish = vi.fn(async () => {
+      // The next authority accepts the join; the session isn't told.
+      served = [
+        ...(moved === "as the join is sent" ? handedOff() : served),
+        channel.roster(next, 1_700_000_500, "member"),
+      ];
+    });
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      channelLifecycle: { sign, publish },
+      query: async (filters) =>
+        filters.flatMap((filter) =>
+          served
+            .filter((event) => matchesEvent(event, filter))
+            .slice(0, filter.limit),
+        ),
+    });
+    try {
+      await owner.session.channels.resolve?.([id], { consistency: "strong" });
+      expect(owner.session.channels.membership?.(id)?.signer).toBe(
+        authority.pubkey,
+      );
+      // The channel moves: the metadata names the next authority, and the old
+      // one's handoff doesn't list the viewer, so the viewer-scoped read is empty.
+      if (moved === "before the join") served = handedOff();
+      await expect(
+        owner.session.channelLifecycle?.run("join", id),
+      ).resolves.toBeUndefined();
+      expect(publish).toHaveBeenCalledOnce();
+    } finally {
+      owner.dispose();
+    }
+  },
+  20_000,
+);
+
 // A leave's readback asks the signer it knew, for lists naming the viewer. If
 // an owner upgrades the channel to another key meanwhile, the old signer's
 // list no longer names the viewer and the new one's does: an empty answer from
@@ -367,7 +581,15 @@ it("won't load a channel's permissions from a list discovery refused", async () 
 // `upgrade`: an owner moves the channel to another key, whose list names the
 // viewer, after the relay applied the leave. `teach`: the session learns of it
 // while the readback is in flight; otherwise it never sees it.
-async function leave(upgrade: boolean, teach: boolean) {
+// A relay-managed private channel removes the leaver's access before it emits
+// the roster, so an ordinary leave reads back nothing: that is the loss. A read
+// that failed says nothing. `fail`: the relay is unreachable after the leave.
+async function leave(
+  upgrade: boolean,
+  teach: boolean,
+  fail = false,
+  regrant = false,
+) {
   const next = keypair();
   const owned = (created_at: number, named?: string) =>
     metadata(relay, id, "stream", created_at, [
@@ -419,7 +641,7 @@ async function leave(upgrade: boolean, teach: boolean) {
           members(relay, 1_700_000_250, false),
           members(next, 1_700_000_400, true),
         ]
-      : [owned(1_700_000_050), roles, members(relay, 1_700_000_250, false)];
+      : [];
     readback = "armed";
   });
   const owner = createRelaySession({
@@ -432,6 +654,8 @@ async function leave(upgrade: boolean, teach: boolean) {
       publish,
     },
     query: async (filters) => {
+      if (fail && readback === "armed")
+        throw new ReadError("unavailable", "relay unavailable");
       const leaving = filters.some(
         (filter) =>
           filter.kinds?.includes(39002) &&
@@ -443,6 +667,23 @@ async function leave(upgrade: boolean, teach: boolean) {
           .filter((event) => matchesEvent(event, filter))
           .slice(0, filter.limit),
       );
+      // `regrant`: the writer's read is answered empty, and while that answer
+      // is in flight a newer list from the same signer restores the viewer.
+      if (
+        regrant &&
+        readback === "armed" &&
+        filters.some(
+          (filter) =>
+            filter.kinds?.includes(39002) &&
+            !filter["#p"] &&
+            filter.consistency === "strong",
+        )
+      ) {
+        readback = "done";
+        const grant = members(relay, 1_700_000_400, true);
+        served = [grant];
+        owner.session.channels.acceptDiscovery?.([grant]);
+      }
       if (leaving && readback === "armed") {
         readback = "done";
         // The session learns of the upgrade while this read is in flight.
@@ -472,6 +713,18 @@ it("completes an ordinary leave from the writer's current roster", async () => {
   const { outcome, channels } = await leave(false, false);
   expect(outcome).toBe("left");
   expect(channels.list().channels).toEqual([]);
+}, 20_000);
+
+it("keeps a channel after a leave when a newer list restores the viewer while the empty read is in flight", async () => {
+  const { outcome, channels } = await leave(false, false, false, true);
+  expect(outcome).toBeInstanceOf(ChannelLifecycleUnconfirmed);
+  expect(channels.get?.(id)).toBeDefined();
+}, 20_000);
+
+it("keeps a channel after a leave when the relay can't be read to confirm it", async () => {
+  const { outcome, channels } = await leave(false, false, true);
+  expect(outcome).toBeInstanceOf(ChannelLifecycleUnconfirmed);
+  expect(channels.get?.(id)).toBeDefined();
 }, 20_000);
 
 it("keeps a channel after a leave when the channel moved to another authority during the readback", async () => {

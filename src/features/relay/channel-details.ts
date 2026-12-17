@@ -94,7 +94,7 @@ export function createChannelDetails({
   labels = false,
   viewer,
   relayAuthor,
-  rosterSigner,
+  rosterAuthors,
   held,
   canAccess,
   acceptDiscovery,
@@ -105,12 +105,14 @@ export function createChannelDetails({
   labels?: boolean;
   viewer: string;
   relayAuthor: string;
-  /** Who signs a channel's kind:39002 (its membership authority under NIP-MA,
-   * else the relay), once the channel's chain has caught up with the relay.
-   * Rejects while it hasn't, or can't be settled: membership is then unknown,
-   * and the caller reports the change as unconfirmed, to retry. */
-  rosterSigner?:
-    | ((id: string, signal?: AbortSignal) => Promise<string>)
+  /** The keys whose kind:39002 can be a channel's roster (its membership
+   * authority under NIP-MA, else the relay; during a handoff the outgoing
+   * authority too, until the next one publishes), once the channel's chain has
+   * caught up with the relay. Rejects while it hasn't, or can't be settled:
+   * membership is then unknown, and the caller reports the change as
+   * unconfirmed, to retry. */
+  rosterAuthors?:
+    | ((id: string, signal?: AbortSignal) => Promise<readonly string[]>)
     | undefined;
   /** What discovery holds for a channel's roster, to decide from after a
    * response was applied; without it the response itself decides. */
@@ -189,15 +191,17 @@ export function createChannelDetails({
     if (!reader)
       throw new Error("Channel editing is unavailable on this connection.");
     assertAccess(id);
-    // One lookup: the read and its validation must name the same signer.
-    const signer = rosterSigner ? await rosterSigner(id, signal) : relayAuthor;
+    // One lookup: the read and its validation must name the same keys.
+    const authors = rosterAuthors
+      ? await rosterAuthors(id, signal)
+      : [relayAuthor];
     const events = await reader.read(
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
         consistency: "strong" as const,
-        authors: [kind === 39002 ? signer : relayAuthor],
+        authors: kind === 39002 ? [...authors] : [relayAuthor],
         "#d": [id],
-        limit: 1,
+        limit: kind === 39002 ? authors.length : 1,
       })),
       { signal, fresh: true, priority: "foreground" },
     );
@@ -205,12 +209,20 @@ export function createChannelDetails({
     assertAccess(id);
     if (events.some((event) => ![39000, 39001, 39002].includes(event.kind)))
       throw new Error("Unexpected channel details response.");
+    const decided = decidedFrom(
+      held,
+      acceptDiscovery,
+      id,
+      authors,
+      relayAuthor,
+      events,
+    );
     return detailsSettings(
-      decidedFrom(held, acceptDiscovery, id, signer, events),
+      decided.events,
       id,
       viewer,
       relayAuthor,
-      signer,
+      decided.signer,
     );
   }
   async function confirm(

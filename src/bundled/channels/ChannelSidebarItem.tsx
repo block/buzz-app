@@ -2,6 +2,7 @@ import type { ChatIcon } from "../../features/conversation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { UserStatusDisplay } from "../../features/user-status/StatusDisplay";
 import {
+  Fragment,
   memo,
   useCallback,
   useContext,
@@ -60,7 +61,53 @@ import {
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
 import { avatarMedia } from "../../shared/avatar-source";
-import { dmIdentity } from "../../features/identity-names/participant-order";
+import {
+  dmIdentity,
+  type DmDisambiguatingAgent,
+} from "../../features/identity-names/participant-order";
+
+/** Formats a sidebar DM row's unnamed agents after its people-only name,
+ * greying them visually, striking through archived ones, and spelling them out
+ * for assistive technology and icon-tile tooltips. */
+export function sidebarDmAgentsTitle(
+  channelName: string,
+  dmAgents: readonly DmDisambiguatingAgent[] | undefined,
+): { label: string; title: ReactNode } | undefined {
+  if (!dmAgents?.length) return undefined;
+  const text = dmAgents
+    .map((agent) => (agent.archived ? `${agent.name} (archived)` : agent.name))
+    .join(", ");
+  const label = `${channelName}, with agents ${text}`;
+  return {
+    label,
+    title: (
+      <>
+        <span className="sr-only">{label}</span>
+        <span aria-hidden="true">
+          {channelName}
+          <span className={styles.dmAgents}>
+            {", "}
+            {dmAgents.map((agent, index) => (
+              <Fragment key={agent.id}>
+                {index > 0 && ", "}
+                {agent.archived ? (
+                  <span
+                    className={styles.dmAgentArchived}
+                    data-archived-agent=""
+                  >
+                    {agent.name}
+                  </span>
+                ) : (
+                  agent.name
+                )}
+              </Fragment>
+            ))}
+          </span>
+        </span>
+      </>
+    ),
+  };
+}
 import {
   sidebarHome,
   sidebarRowKind,
@@ -73,7 +120,7 @@ type ItemProps = {
   onHiddenChange?: ((id: string, hidden: boolean) => () => void) | undefined;
   channel: ChannelSummary;
   /** The agents a DM's name leaves out, listed after it. */
-  dmAgents?: string | undefined;
+  dmAgents?: readonly DmDisambiguatingAgent[] | undefined;
   profile?: Profile | undefined;
   session: RelaySession;
   working: boolean;
@@ -281,9 +328,9 @@ function ChannelSidebarItemCore({
   const solo = channel.channelType === "solo";
   // The row greys the agents after the name, which plain text can't, so its
   // accessible name and its tile's tooltip say so in words.
-  const dmAgentsLabel =
-    channel.channelType === "dm" && dmAgents
-      ? `${channel.name}, with agents ${dmAgents}`
+  const dmTitle =
+    channel.channelType === "dm"
+      ? sidebarDmAgentsTitle(channel.name, dmAgents)
       : undefined;
   const plainRow = (
     <ChannelSidebarRow
@@ -307,17 +354,11 @@ function ChannelSidebarItemCore({
             title={channel.name}
             details={session.channelDetails}
           />
-        ) : dmAgentsLabel ? (
-          <>
-            <span className="sr-only">{dmAgentsLabel}</span>
-            <span aria-hidden="true">
-              {channel.name}
-              <span className={styles.dmAgents}>, {dmAgents}</span>
-            </span>
-          </>
-        ) : undefined
+        ) : (
+          dmTitle?.title
+        )
       }
-      tooltip={dmAgentsLabel}
+      tooltip={dmTitle?.label}
       tileDetail={
         tiled &&
         channel.ttlSeconds !== undefined && (

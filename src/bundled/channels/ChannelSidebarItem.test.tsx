@@ -230,13 +230,18 @@ it("names a DM's agents after its people, so DMs with the same person differ", (
           channelType: "dm",
           participants: ["alice", "scout", "helper"],
         })}
-        dmAgents="Helper, Scout"
+        dmAgents={[
+          { id: "helper", name: "Helper", archived: false },
+          { id: "scout", name: "Scout", archived: true },
+        ]}
       />
     </>,
   );
   expect(screen.getByRole("button", { name: "Alice" })).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: "Alice, with agents Helper, Scout" }),
+    screen.getByRole("button", {
+      name: "Alice, with agents Helper, Scout (archived)",
+    }),
   ).toBeInTheDocument();
 });
 

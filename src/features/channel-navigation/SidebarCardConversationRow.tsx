@@ -11,6 +11,7 @@ import {
 } from "react";
 import { ChannelActivityPopover } from "../../bundled/channels/ChannelActivityPopover";
 import { channelDurationLabel } from "../../bundled/channels/ChannelDurationField";
+import { sidebarDmAgentsTitle } from "../../bundled/channels/ChannelSidebarItem";
 import { ChannelSidebarRow } from "../../bundled/channels/ChannelSidebarRow";
 import rowStyles from "../../bundled/channels/ChannelSidebarRow.module.css";
 import styles from "../../bundled/channels/Channels.module.css";
@@ -31,7 +32,10 @@ import { channelIcon } from "../channels/channel-icon";
 import { ContributionBoundary } from "../conversation/ContributionBoundary";
 import { placeExactOpening } from "../conversation/exact-opening";
 import type { ChatIcon } from "../conversation/service";
-import { dmIdentity } from "../identity-names/participant-order";
+import {
+  dmIdentity,
+  type DmDisambiguatingAgent,
+} from "../identity-names/participant-order";
 import { buzzOpenUrl } from "../navigation/buzz-links";
 import type { Navigation } from "../navigation/controller";
 import { targetKey, type OpenTarget } from "../navigation/targets";
@@ -83,7 +87,7 @@ export type SidebarCardConversationHost = Readonly<{
   session: RelaySession;
   channels: readonly ChannelSummary[];
   dmProfiles: ReadonlyMap<string, Profile>;
-  dmAgents: ReadonlyMap<string, string>;
+  dmAgents: ReadonlyMap<string, readonly DmDisambiguatingAgent[]>;
   workingChannels: ReadonlySet<string>;
   chatIcon?: ChatIcon["component"] | undefined;
   pendingClick?: RefObject<ReturnType<typeof setTimeout> | undefined>;
@@ -697,9 +701,9 @@ export function SidebarCardConversationRow({
 
   const Icon = channelIcon(channel);
   const ChatIconComponent = solo ? host.chatIcon : undefined;
-  const dmAgentsLabel =
-    !label && channel.channelType === "dm" && dmAgents
-      ? `${channel.name}, with agents ${dmAgents}`
+  const dmTitle =
+    !label && channel.channelType === "dm"
+      ? sidebarDmAgentsTitle(channel.name, dmAgents)
       : undefined;
 
   const makeSurface = (
@@ -894,18 +898,12 @@ export function SidebarCardConversationRow({
               title={channel.name}
               details={session.channelDetails}
             />
-          ) : dmAgentsLabel ? (
-            <>
-              <span className="sr-only">{dmAgentsLabel}</span>
-              <span aria-hidden="true">
-                {channel.name}
-                <span className={styles.dmAgents}>, {dmAgents}</span>
-              </span>
-            </>
-          ) : undefined
+          ) : (
+            dmTitle?.title
+          )
         }
         subtitle={trimmedSubtitle || undefined}
-        tooltip={dmAgentsLabel}
+        tooltip={dmTitle?.label}
         menuAction={trailingActions}
         rowActionKind={trailingActionCount > 0 ? "card" : undefined}
         trailingActionCount={trailingActionCount}

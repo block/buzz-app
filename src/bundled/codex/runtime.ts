@@ -915,10 +915,10 @@ export class CodexRuntime {
       throw new Error("Invalid saved execution session");
     return value;
   }
-  /** Keeps this remote runtime's session open across an update of its
+  /** Keeps a remote runtime's session open across an update of its
    * execution provider until `work` settles. */
-  private holding<T>(work: Promise<T>): Promise<T> {
-    this.target?.workingUntil(work);
+  private holding<T>(runtime: CodexRuntime, work: Promise<T>): Promise<T> {
+    runtime.target?.workingUntil(work);
     return work;
   }
   private async connection(
@@ -1162,7 +1162,7 @@ export class CodexRuntime {
         conversation,
         lifetime,
       );
-      return runtime.holding(runtime.session(agent, place, action));
+      return this.holding(runtime, runtime.session(agent, place, action));
     }
     if (!reads) throw new Error("Connect to the agent's community first.");
     const key = this.controlKey(agent, place);
@@ -3105,11 +3105,11 @@ export class CodexRuntime {
           const accepted = handover
             ? AbortSignal.any([lifetime, handover])
             : lifetime;
-          await runtime.holding(
+          await this.holding(runtime, 
             runtime.run({
               ...delivery,
               workingUntil: (done) =>
-                delivery.workingUntil(runtime.holding(Promise.resolve(done))),
+                delivery.workingUntil(this.holding(runtime, Promise.resolve(done))),
               routeConversation: async () => route,
               ...(admitted
                 ? {
@@ -3543,7 +3543,7 @@ export class CodexRuntime {
           key,
           turnSignal,
         );
-        return runtime.holding(
+        return this.holding(runtime, 
           runtime.runOnce(
             { delivery, key, signal: turnSignal, prompt },
             published,
@@ -3622,7 +3622,7 @@ export class CodexRuntime {
           conversation,
           turnSignal,
         );
-        return await runtime.holding(
+        return await this.holding(runtime, 
           runtime.runOnce({ delivery, key, signal: turnSignal, prompt }),
         );
       } finally {

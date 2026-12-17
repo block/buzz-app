@@ -14446,7 +14446,7 @@ it("retains a deferred remote community handoff until admission finishes", async
   });
   const order: string[] = [];
   const remote = {
-    target: { signal: new AbortController().signal },
+    target: { signal: new AbortController().signal, workingUntil: () => {} },
     run: vi.fn(async () => {
       order.push("addressed");
     }),

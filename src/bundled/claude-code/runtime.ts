@@ -593,10 +593,10 @@ export class ClaudeRuntime {
       throw new Error("Invalid saved Claude execution session");
     return value as { key: string; intent: "new" | "existing" };
   }
-  /** Keeps this remote runtime's session open across an update of its
+  /** Keeps a remote runtime's session open across an update of its
    * execution provider until `work` settles. */
-  private holding<T>(work: Promise<T>): Promise<T> {
-    this.target?.workingUntil(work);
+  private holding<T>(runtime: ClaudeRuntime, work: Promise<T>): Promise<T> {
+    runtime.target?.workingUntil(work);
     return work;
   }
   private async connection(
@@ -1352,7 +1352,7 @@ export class ClaudeRuntime {
           if (!session?.id || session.pending) return;
           signal.throwIfAborted();
           const runtime = await this.connection(agent.key, key, signal);
-          await runtime.holding(runtime.session(agent, place, action));
+          await this.holding(runtime, runtime.session(agent, place, action));
         },
       );
     }
@@ -1617,11 +1617,11 @@ export class ClaudeRuntime {
           const accepted = handover
             ? AbortSignal.any([lifetime, handover])
             : lifetime;
-          await runtime.holding(
+          await this.holding(runtime, 
             runtime.run({
               ...delivery,
               workingUntil: (done) =>
-                delivery.workingUntil(runtime.holding(Promise.resolve(done))),
+                delivery.workingUntil(this.holding(runtime, Promise.resolve(done))),
               routeConversation: async () => route,
               ...(session ? { session } : {}),
               ...(sessionContext ? { sessionContext } : {}),
@@ -1992,7 +1992,7 @@ export class ClaudeRuntime {
       try {
         signal.throwIfAborted();
         const remote = await this.connection(agent.key, conversation, signal);
-        return await remote.holding(
+        return await this.holding(remote, 
           remote.runOnce({ delivery, key, signal, prompt }, published),
         );
       } finally {

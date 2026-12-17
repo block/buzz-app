@@ -10,6 +10,7 @@ import type { MentionRecipient } from "./mention-draft";
 import { bindsProfileMentions, profileMentionParts } from "./profile-mentions";
 import { rendersAsText } from "./MessageMarkdown";
 import type { Node as MarkdownNode } from "mdast";
+import { DOCUMENT_RENDER_CELLS } from "../markdown/document-profile";
 import { parseGfm, type GfmParse } from "../markdown/parse-cache";
 import { composerMarkdown } from "./composer-markdown";
 import { documentEditorDraft } from "./document-editor-markdown";
@@ -113,7 +114,11 @@ export function messageEditDraft(
     const parts = [-2, ...delimiters].map((offset, index) =>
       source.slice(offset + 2, delimiters[index]),
     );
-    return renderedShape(parseGfm(parts.join("<\uE000>")));
+    const parse = parseGfm(parts.join("<\uE000>"));
+    // The timeline shows a table this large as source.
+    return parse.tableCells > DOCUMENT_RENDER_CELLS
+      ? undefined
+      : renderedShape(parse);
   };
   const shape = timelineShape(content);
   if (shape === undefined) return mentionDraft(content);

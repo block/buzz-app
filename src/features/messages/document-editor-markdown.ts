@@ -120,11 +120,7 @@ class DraftReader {
     marks: readonly Mark[] = [],
     previewImages = true,
   ): EditorNode[] {
-    if (node.type === "text")
-      return text(
-        this.#chat ? node.value : node.value.replace(/\n/g, " "),
-        this.escaped(node) ? [...marks, schema.marks.literal.create()] : marks,
-      );
+    if (node.type === "text") return this.text(node, marks);
     if (node.type === "inlineCode")
       return marks.length
         ? text(this.raw(node), marks)
@@ -149,12 +145,17 @@ class DraftReader {
     return text(this.raw(node), marks);
   }
 
-  /** Text whose value differs from its source. That source also holds the
-   * quote and list prefixes of its continuation lines, which chat keeps. */
-  escaped(node: Text) {
+  /** A document holds decoded text, marked literal where escapes or entities
+   * made it differ from its source. Chat holds text as it was typed, the way
+   * its composer holds authored Markdown, so saving it writes the same escapes
+   * and entities. Its source still holds the quote and list prefixes of its
+   * continuation lines, which the composer does not. */
+  text(node: Text, marks: readonly Mark[]) {
     const source = this.raw(node);
-    return (
-      (this.#chat ? source.replace(/\n[ \t>]*/g, "\n") : source) !== node.value
+    if (this.#chat) return text(source.replace(/\n[ \t>]*/g, "\n"), marks);
+    return text(
+      node.value.replace(/\n/g, " "),
+      source === node.value ? marks : [...marks, schema.marks.literal.create()],
     );
   }
 

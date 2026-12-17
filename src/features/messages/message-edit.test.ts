@@ -227,7 +227,9 @@ describe("messageEditDraft", () => {
       "> quoted\n\n\nafter",
       ["blockquote: quoted", "paragraph: ", "paragraph: after"],
     ],
-    ["a \\*literal\\*", ["paragraph: a *literal*"]],
+    ["a \\*literal\\*", ["paragraph: a \\*literal\\*"]],
+    ["R&amp;D at example.org", ["paragraph: R&amp;D at example.org"]],
+    ["Use \\|\\| before ||secret||", ["paragraph: Use \\|\\| before secret"]],
     [
       "||secret|| and ||**bold secret**||",
       ["paragraph: secret and bold secret"],
@@ -261,14 +263,19 @@ describe("messageEditDraft", () => {
     "# Heading\ntext",
     "| a | b |\n| --- | --- |\n| 1 | 2 |",
     "- [ ] task\n- [x] done",
-    // Saving would hide " before " and show "secret".
-    "Use \\|\\| before ||secret||",
     // Formatted, it holds no text, so saving would ask to delete it.
     ">",
   ])("opens %j as its typed source", (content) => {
     const draft = messageEditDraft(content, LIMIT);
     expect(draft.text).toBe(content);
     expect(composerMarkdown(draft)).toBe(content);
+  });
+
+  it("opens as typed source when the timeline shows its table as source", () => {
+    // Formatted, saving would renumber the list the timeline shows as typed.
+    const table = `| ${"h | ".repeat(101)}\n| ${"- | ".repeat(101)}\n${"| x |\n".repeat(99)}`;
+    const content = `1. one\n1. two\n\n${table}`;
+    expect(messageEditDraft(content, LIMIT).document).toBeUndefined();
   });
 
   it("opens as typed source when the composer's form would not fit", () => {

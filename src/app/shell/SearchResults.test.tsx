@@ -14368,11 +14368,46 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
       "Searching…",
     );
     await act(async () => vi.advanceTimersByTimeAsync(200));
-    await act(async () => answer({ items }));
+    await act(async () => {
+      answer({ items });
+      // Run the reply callback while React still shows the previous answer.
+      await Promise.resolve();
+      expect(screen.getByRole("group", { name: "Docs" })).toHaveTextContent(
+        "Searching…",
+      );
+      expect(firstRow()).toBeVisible();
+      enter();
+    });
     expect(screen.getByRole("group", { name: "Docs" })).not.toHaveTextContent(
       "Searching…",
     );
     expect(open).toHaveBeenCalledOnce();
+    enter();
+    expect(open).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      changed();
+      enter();
+    });
+    await act(async () => answer({ items }));
+    expect(open).toHaveBeenCalledTimes(3);
+
+    // An answer retired before React shows it cannot renew an Enter already held.
+    await act(async () => changed());
+    enter();
+    await act(async () => vi.advanceTimersByTimeAsync(750));
+    await act(async () => {
+      answer({ items: [] });
+      await Promise.resolve();
+      changed();
+    });
+    expect(firstRow()).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(450));
+    const updated = { ...row, detail: "Updated release" };
+    await act(async () => answer({ items: [updated, other] }));
+    expect(screen.getByRole("group", { name: "Docs" })).toHaveTextContent(
+      "Updated release",
+    );
+    expect(open).toHaveBeenCalledTimes(3);
   } finally {
     cleanup();
     owner.dispose();

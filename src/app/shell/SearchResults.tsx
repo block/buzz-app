@@ -925,6 +925,7 @@ export function SearchResults({
         key: string;
         query: string;
         target: string;
+        deadline: number;
       }
     | undefined
   >(undefined);
@@ -2783,13 +2784,15 @@ export function SearchResults({
                 // A row whose data is refreshing opens once the plugin's
                 // next answer still has it. A row from an earlier query,
                 // scope or registration opens nothing.
-                if (answer.refreshing()) {
+                const deadline = answer.refreshDeadline();
+                if (deadline !== undefined) {
                   cancelPersonOpen(row.key);
                   heldPick.current = {
                     entry: answer.entry,
                     key: row.key,
                     query: supplementQuery,
                     target: targetKey(row.target),
+                    deadline,
                   };
                 }
               },
@@ -2830,11 +2833,15 @@ export function SearchResults({
     if (!pick) return;
     const answer = supplementAnswers.find(({ entry }) => entry === pick.entry);
     // An empty or different query also covers leaving the search results.
-    if (supplementQuery !== pick.query || !answer) {
+    if (
+      performance.now() >= pick.deadline ||
+      supplementQuery !== pick.query ||
+      !answer
+    ) {
       heldPick.current = undefined;
       return;
     }
-    if (answer.refreshing()) return;
+    if (answer.refreshDeadline() !== undefined) return;
     heldPick.current = undefined;
     const row = answer.rows.find(({ key }) => key === pick.key);
     if (

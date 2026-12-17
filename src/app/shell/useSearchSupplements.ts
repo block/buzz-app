@@ -52,9 +52,9 @@ export type SupplementAnswer = Readonly<{
    * registration, and no change notice came after its request. A row from an
    * answer that is no longer current must not open. */
   current: () => boolean;
-  /** Whether a change notice retired this answer and Enter can still wait
-   * for its replacement. Read at selection time before React renders. */
-  refreshing: () => boolean;
+  /** The deadline to wait for a replacement after a change notice, if time
+   * remains. Read at selection time before React renders. */
+  refreshDeadline: () => number | undefined;
 }>;
 
 type Answer = Readonly<{
@@ -268,13 +268,21 @@ export function useSearchSupplements({
         entry: RegisteredSearchSupplement;
         request: string;
         timer: ReturnType<typeof setTimeout>;
-        expired: boolean;
+        deadline: number;
       }
     >(),
   );
   const [over, setOver] = useState<
     ReadonlyMap<string, { entry: RegisteredSearchSupplement; request: string }>
   >(() => new Map());
+  // A reply resets the shared wait before React replaces the old row handlers.
+  // Keep their deadline available until they can see the replacement.
+  const replied = useRef(
+    new WeakMap<
+      RegisteredSearchSupplement,
+      { request: string; generation: number; deadline: number }
+    >(),
+  );
   const endWait = (key: string) => {
     clearTimeout(waits.current.get(key)?.timer);
     waits.current.delete(key);
@@ -331,19 +339,17 @@ export function useSearchSupplements({
       const wait = waits.current.get(entry.key);
       if (wait?.entry !== entry || wait.request !== request) {
         endWait(entry.key);
-        const nextWait = {
+        waits.current.set(entry.key, {
           entry,
           request,
-          expired: false,
+          deadline: performance.now() + SUPPLEMENT_WAIT,
           timer: setTimeout(() => {
-            nextWait.expired = true;
             onWaitExpiredRef.current?.(entry);
             setOver((before) =>
               new Map(before).set(entry.key, { entry, request }),
             );
           }, SUPPLEMENT_WAIT),
-        };
-        waits.current.set(entry.key, nextWait);
+        });
       }
       const generation = generations.current.get(entry.key) ?? 0;
       // A change notice retires this run at once, before React aborts it.
@@ -359,7 +365,16 @@ export function useSearchSupplements({
         // A plugin that answers, even with an error, gets a fresh wait for
         // its next search. One that ran out of time does not, so change
         // notices cannot keep Enter and Ask waiting.
-        if (answered) endWait(entry.key);
+        if (answered) {
+          const wait = waits.current.get(entry.key);
+          if (wait?.entry === entry && wait.request === request)
+            replied.current.set(entry, {
+              request,
+              generation,
+              deadline: wait.deadline,
+            });
+          endWait(entry.key);
+        }
         setAnswers((before) =>
           new Map(before).set(entry.key, {
             entry,
@@ -484,13 +499,19 @@ export function useSearchSupplements({
       rows: kept.rows,
       ...(kept.status !== undefined ? { status: kept.status } : {}),
       current: () => sameRequest() && sameGeneration(),
-      refreshing: () => {
+      refreshDeadline: () => {
+        if (!sameRequest() || sameGeneration()) return undefined;
+        const now = performance.now();
         const wait = waits.current.get(entry.key);
-        return (
-          sameRequest() &&
-          !sameGeneration() &&
-          !(wait?.entry === entry && wait.request === asked && wait.expired)
-        );
+        const reply = replied.current.get(entry);
+        // Enter can also beat the effect that starts the next request.
+        const deadline =
+          reply?.request === asked && generation < reply.generation
+            ? reply.deadline
+            : wait?.entry === entry && wait.request === asked
+              ? wait.deadline
+              : now + SUPPLEMENT_WAIT;
+        return deadline > now ? deadline : undefined;
       },
     };
   });

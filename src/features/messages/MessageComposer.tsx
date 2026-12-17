@@ -1624,6 +1624,17 @@ function Composer({
 
   const caret = useRef<number | undefined>(undefined);
   const input = useRef<ComposerInputElement>(null);
+  // Each whole new document in the editor, whether a sent message's
+  // follow-up, a loaded draft or an edit opened or closed, is a new message
+  // for plugin chips: a command given for the last never reaches it.
+  const [chipGeneration, nextChipDocument] = useReducer(
+    (count: number) => count + 1,
+    0,
+  );
+  const resetInput = (next: MentionDraft) => {
+    input.current?.reset(next);
+    nextChipDocument();
+  };
   const typedThroughRelease = useRef(false);
   // Typing continues across a release, which remounts this composer.
   // biome-ignore lint/correctness/useExhaustiveDependencies: A hold and its release each mount their own composer.
@@ -2598,7 +2609,7 @@ function Composer({
     automaticTag.current = undefined;
     valueRef.current = next;
     updateDraft(next);
-    input.current?.reset(next);
+    resetInput(next);
     setAlsoSendToChannel(false);
     // A replaced draft keeps none of the outside-mention switches.
     outside.reset();
@@ -2870,7 +2881,7 @@ function Composer({
     const next = editing.start(current, editDraft);
     valueRef.current = next;
     updateDraft(next);
-    input.current.reset(next);
+    resetInput(next);
     setLinkEdit(null);
     caret.current = next.text.length;
     setError(undefined);
@@ -2914,7 +2925,7 @@ function Composer({
       const next = editDraft(body);
       valueRef.current = next;
       updateDraft(next);
-      input.current.reset(next);
+      resetInput(next);
       // Its chips come back as chips where their text is unambiguous; the
       // rest stay text and send no context.
       restoring.current = true;
@@ -3023,7 +3034,7 @@ function Composer({
     setReplacing(replacingRef.current);
     valueRef.current = next;
     updateDraft(next);
-    input.current.reset(next);
+    resetInput(next);
     // Its chips come back as chips where their text is unambiguous; the rest
     // stay text and send no context.
     restoring.current = true;
@@ -4197,97 +4208,13 @@ function Composer({
     };
     // Alone with agents, the toolbar holds them, never the text: a prefill
     // made before that was known is withdrawn.
-    if (routing) return withdrawPrefill();
-    // The target the draft's seeded tags were added for travels on them, so a
-    // draft restored for another target is seen as one; without them, or on
-    // tags saved before that, this composer's last target stands in.
-    const seededTags = valueRef.current.recipients.filter(
-      (item) => item.seeded,
-    );
-    // Any one of them added for another target counts, as one an undo
-    // brought back beside this target's own.
-    const tagged = seededTags.filter((item) => item.seededFor !== undefined);
-    const retargeted = tagged.length
-      ? tagged.some((item) => (item.seededFor || undefined) !== replyParentId)
-      : seedTarget.current !== replyParentId;
-    // A page or plugin default stands in for the seed, whatever the target.
-    const seedAwaited = !seedSource && !seedMention;
-    // An agent whose tag the viewer removed is left out of that seed, in a
-    // typed draft or an untouched box alike: the seed's other agents are still
-    // tagged, and what Buzz tagged for another target still goes.
-    const declined = seedDeclined.current.get(replyParentId ?? "");
-    const seedFound = (source: Pick<ChannelMessage, "mentions">) =>
-      seedMentions(
-        session,
-        declined?.size
-          ? {
-              mentions: source.mentions.filter(
-                (pubkey) => !declined.has(pubkey),
-              ),
-            }
-          : source,
-        replyParentId,
-      );
-    // With every agent it names declined, a seed has no one left to wait for.
-    const seedFinal = (source: Pick<ChannelMessage, "mentions">) =>
-      seedEvidenceSettled(session, source) ||
-      (!!declined?.size &&
-        source.mentions.every((pubkey) => declined.has(pubkey)));
-    const typed = !untouchedDraft(valueRef.current) && !automatic;
-    // A file is the viewer's content too: a new target swaps under it.
-    if (typed || attachments.items.length > 0) {
-      if (typed && !setActive) seedClosed.current = true;
-      // The viewer's text stays, and so do the tags they picked and a page
-      // default's own. A new reply target still answers someone else, so the
-      // tags Buzz put in itself are swapped for that target's.
-      const stays = (item: MentionRecipient) =>
-        !item.seeded || item.pubkey === seedMention?.pubkey;
-      const recipients = valueRef.current.recipients;
-      const stale = recipients.filter((item) => !stays(item));
-      // Nothing of Buzz's is in the draft, and Buzz took nothing out: there
-      // is nothing to swap, and a tag the viewer removed stays removed.
-      const following = stale.length > 0 || !!seedSwapped.current;
-      // A swap for a seed that was not final, as before the agents load, is
-      // made again as the seed settles.
-      const retry = !retargeted && !!seedSwapped.current?.pending;
-      // A swap that can't happen yet, as while a send is pending, is tried
-      // again: the target counts as seen only once its swap is settled.
-      if ((!retargeted && !retry) || submission || !following)
-        seedTarget.current = replyParentId;
-      else if (!sendPending) {
-        // With no seed yet, no one is known to be tagged for this target. A
-        // set decides whom to add: only an agent already tagged stays.
-        const next = (
-          seedSource ? seedFound(seedSource).recipients : []
-        ).filter(
-          (item) =>
-            !recipients.some(
-              (other) => stays(other) && other.pubkey === item.pubkey,
-            ) &&
-            (!setActive || stale.some((other) => other.pubkey === item.pubkey)),
-        );
-        // Another window may hold this draft under its own reply target. A
-        // swap that only a draft loaded here asks for shows this window's tag
-        // and is sent, but is saved only once the viewer edits here or moves
-        // the target: saved, the two windows would rewrite each other's draft.
-        const loaded = !edited.current && seedTarget.current === replyParentId;
-        if (
-          swapSeeded(
-            [
-              ...recipients
-                .filter((item) => item.seeded && stays(item))
-                .map((item) => ({ ...item, seededFor: replyParentId ?? "" })),
-              ...next,
-            ],
-            loaded,
-          )
-        ) {
-          seedTarget.current = replyParentId;
-          seedSwapped.current = {
-            pending:
-              !seedSource || !!threadSeed?.awaited || !seedFinal(seedSource),
-          };
-        }
+    if (routing) {
+      if (automatic && valueRef.current.recipients.length) {
+        const empty = mentionDraft("");
+        valueRef.current = empty;
+        updateDraft(empty);
+        resetInput(empty);
+        automaticTag.current = undefined;
       }
       return;
     }
@@ -4338,7 +4265,7 @@ function Composer({
     if (JSON.stringify(seed) === JSON.stringify(valueRef.current)) return;
     valueRef.current = seed;
     updateDraft(seed);
-    input.current?.reset(seed);
+    resetInput(seed);
     automaticTag.current = seed.recipients.length
       ? JSON.stringify(seed)
       : undefined;
@@ -4739,7 +4666,7 @@ function Composer({
       setAccepted(recovering);
       valueRef.current = recovering.next;
       updateDraft(recovering.next);
-      input.current?.reset(recovering.next);
+      resetInput(recovering.next);
       setAlsoSendToChannel(false);
       return;
     }
@@ -4858,7 +4785,7 @@ function Composer({
             saveDraft(next);
             completion.invalidate();
             caret.current = undefined;
-            input.current?.reset(next);
+            resetInput(next);
             input.current?.focus();
             setError(undefined);
             automaticTag.current = undefined;
@@ -5702,7 +5629,7 @@ function Composer({
       // An unchanged prefill may not render. Do not leave a caret command for
       // the next keystroke to consume after inserting its first character.
       caret.current = changed ? followUp.text.length : undefined;
-      input.current?.reset(followUp);
+      resetInput(followUp);
       input.current?.focus();
       if (!changed)
         input.current?.setSelectionRange(
@@ -5923,10 +5850,14 @@ function Composer({
       ),
     [chips],
   );
-  // Entering or leaving a scheduled or sent edit starts a new message for
-  // plugin chips, so a command given for one never changes another.
+  // A new document in the editor, or entering or leaving an edit, starts a
+  // new message for plugin chips, so a command given for one never changes
+  // another.
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new message is a new identity.
-  const chipDocument = useMemo(() => ({}), [replacing?.id, !!editing.target]);
+  const chipDocument = useMemo(
+    () => ({}),
+    [chipGeneration, replacing?.id, !!editing.target],
+  );
   const draftChips = useMemo(
     () => ({
       document: chipDocument,

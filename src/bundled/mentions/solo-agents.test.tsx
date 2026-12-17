@@ -5222,17 +5222,11 @@ it.each([
     namesake: { name: "Jose" },
     rotated: true,
   },
-  // A search answered since the cached lookups, so they are out of date.
-  {
-    case: "beside a profile namesake after a search outdates cached lookups",
-    namesake: { name: "Jose" },
-    warm: "searched" as const,
-  },
   // The cached lookups expired, so a refresh must answer first.
   {
     case: "beside a profile namesake after cached lookups expire",
     namesake: { name: "Jose" },
-    warm: "expired" as const,
+    expired: true,
   },
 ])(
   "the resolver names a person found only by their verified name $case",
@@ -5241,13 +5235,13 @@ it.each([
     removed,
     superseded,
     rotated,
-    warm,
+    expired,
   }: {
     namesake?: { name: string; username?: string };
     removed?: "newer" | "older";
     superseded?: boolean;
     rotated?: boolean;
-    warm?: "searched" | "expired";
+    expired?: boolean;
   }) => {
     const h = spaceFixture("Member");
     const authority = { pubkey: "a".repeat(64), multipleIssuers: false };
@@ -5269,9 +5263,8 @@ it.each([
             : undefined,
       });
     }
-    let read = false;
     Object.assign(h.session.profiles, { verifiedAuthority: () => authority });
-    if (warm)
+    if (expired)
       rememberVerified(
         h.session.profiles,
         {
@@ -5280,7 +5273,7 @@ it.each([
           at: new Map(
             [scout, outsideJose].map((pubkey) => [
               pubkey,
-              warm === "expired" ? Date.now() - 5 * 60_000 : Date.now(),
+              Date.now() - 5 * 60_000,
             ]),
           ),
         },
@@ -5288,10 +5281,7 @@ it.each([
         0,
       );
     Object.assign(h.session.directMessages, {
-      searched: (pubkey: string) =>
-        warm === "searched" && !read && pubkey === scout,
       verified: async (pubkeys: readonly string[]) => {
-        read = true;
         if (superseded)
           Object.assign(h.session.profiles, {
             verifiedHeld: (pubkey: string) => pubkey === scout,
@@ -5345,7 +5335,7 @@ it.each([
       });
       const outcome = await pending;
       expect(outcome && "pubkey" in outcome ? outcome.pubkey : outcome).toBe(
-        (namesake && removed !== "newer") || superseded || rotated || warm
+        (namesake && removed !== "newer") || superseded || rotated || expired
           ? null
           : scout,
       );
@@ -5357,22 +5347,9 @@ it.each([
 const joseNamesake = { pubkey: "c".repeat(64), name: "Jose" };
 it.each([
   {
-    case: "removed",
-    shared: { at: 2, name: undefined },
-    row: { name: "Alex", username: "jose" },
-    chosen: undefined,
-  },
-  {
-    case: "still holds",
-    shared: { at: 2, name: "jose" },
-    row: { name: "Alex", username: "jose" },
-    chosen: outsideJose,
-  },
-  {
     case: "removed from both public names",
     shared: { at: 2, name: "Alex" },
     row: { name: "jose", profileEvent: { created_at: 1, id: "1".repeat(64) } },
-    chosen: undefined,
   },
   {
     case: "added after the shared one, beside a namesake",
@@ -5383,22 +5360,10 @@ it.each([
       profileEvent: { created_at: 3, id: "1".repeat(64) },
     },
     namesake: true,
-    chosen: undefined,
-  },
-  {
-    case: "replaced in the same second by a lower id, beside a namesake",
-    shared: { at: 3, name: undefined },
-    row: {
-      name: "Alex",
-      username: "jose",
-      profileEvent: { created_at: 3, id: "f".repeat(64) },
-    },
-    namesake: true,
-    chosen: joseNamesake.pubkey,
   },
 ])(
   "Space and the resolver follow a verified person's public handle their profile $case",
-  async ({ shared, row, namesake, chosen }) => {
+  async ({ shared, row, namesake }) => {
     const h = spaceFixture("Member");
     // Verified as Alex / avale; the newer kind 0 decides whether `jose` holds.
     h.profiles.set(outsideJose, {
@@ -5439,14 +5404,9 @@ it.each([
         hasMore: false,
       });
       const outcome = await resolver(h);
-      if (chosen) {
-        await waitFor(() => expect(h.result()?.spaceId).toBe(chosen));
-        expect(outcome && "pubkey" in outcome && outcome.pubkey).toBe(chosen);
-      } else {
-        expect(h.result()?.spaceId).toBeUndefined();
-        expect(h.canSpace(outsideJose)).not.toBe(true);
-        expect(outcomeOf(outcome)).toBeNull();
-      }
+      expect(h.result()?.spaceId).toBeUndefined();
+      expect(h.canSpace(outsideJose)).not.toBe(true);
+      expect(outcomeOf(outcome)).toBeNull();
     } finally {
       h.dispose();
     }

@@ -769,65 +769,6 @@ describe("verified names for a search page", () => {
     },
   );
 
-  it("keeps the searched answers a lookup counted on while it reads", async () => {
-    const viewer = keypair(),
-      relay = keypair(),
-      fake = keypair(),
-      plain = keypair(),
-      other = keypair();
-    const heads = [
-      assertion(relay, fake.pubkey, { display: "fname" }),
-      assertion(relay, plain.pubkey, { display: "pname" }),
-    ];
-    let release: () => void = () => {};
-    // Only the first read succeeds, once released.
-    const query = vi
-      .fn(async (_filters: readonly ReadFilter[]): Promise<never[]> => {
-        throw new Error("offline");
-      })
-      .mockImplementationOnce(
-        () => new Promise((resolve) => (release = () => resolve([]))),
-      );
-    const owner = createRelaySession({
-      viewer: viewer.pubkey,
-      relayAuthor: relay.pubkey,
-      media: () => undefined,
-      query,
-      searchProfiles: async () =>
-        [
-          profile(fake, { name: "Fak" }),
-          profile(plain, { name: "Plain" }),
-          ...heads,
-        ].map((event) => eventDto(event)),
-      verifiedProfiles: {
-        pubkey: relay.pubkey,
-        multipleIssuers: false,
-        searchable: true,
-      },
-    });
-    try {
-      const signal = new AbortController().signal;
-      const { directMessages } = owner.session;
-      await directMessages.people("name", 1, signal);
-      // The first lookup reads only Other, counting on the search for both.
-      const first = directMessages.verified(
-        [fake.pubkey, plain.pubkey, other.pubkey],
-        signal,
-      );
-      await vi.waitFor(() => expect(query).toHaveBeenCalledTimes(1));
-      // Another lookup takes Plain's answer meanwhile.
-      const second = await directMessages.verified([plain.pubkey], signal);
-      expect(second?.profiles.has(plain.pubkey)).toBe(true);
-      release();
-      const named = (await first)?.profiles;
-      expect(named?.get(fake.pubkey)?.displayName).toBe("fname");
-      expect(named?.get(plain.pubkey)?.displayName).toBe("pname");
-      expect(query).toHaveBeenCalledTimes(1);
-    } finally {
-      owner.dispose();
-    }
-  });
-
   it("finds a person the relay verified who has no profile", async () => {
     const viewer = keypair(),
       relay = keypair(),

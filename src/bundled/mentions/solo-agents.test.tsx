@@ -2690,6 +2690,243 @@ it.each(["shared", "owner"] as const)(
   },
 );
 
+function soloMentionOrderFixture(query = "exam", knownMember = false) {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  const t = setup(false);
+  let finishAgents!: (identities: { pubkey: string; name: string }[]) => void;
+  const library = createAgentLibrary(
+    () =>
+      new Promise((resolve) => {
+        finishAgents = (identities) =>
+          resolve({
+            definitions: [],
+            identities,
+          });
+      }),
+  );
+  void library.queries.refresh();
+  let finishDirectory!: (page: DirectoryPage) => void;
+  const people = vi.fn(
+    () => new Promise<DirectoryPage>((resolve) => (finishDirectory = resolve)),
+  );
+  let finishNames!: () => void;
+  let failNames!: (reason: Error) => void;
+  const readingNames = new Promise<void>((resolve, reject) => {
+    finishNames = resolve;
+    failNames = reject;
+  });
+  let profiles = new Map<string, { name: string }>(
+    knownMember ? [[t.key, { name: "Example Ready" }]] : [],
+  );
+  const channel = t.session.channels.list().channels[0];
+  if (knownMember && channel)
+    Object.assign(channel, {
+      members: [t.member, t.key],
+    });
+  let unnamed = new Set<string>();
+  const listeners = new Set<() => void>();
+  const session = {
+    ...t.session,
+    viewer: "1".repeat(64),
+    profiles: {
+      ...t.session.profiles,
+      snapshot: () => profiles,
+      unnamed: () => unnamed,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      ensure: (ids: readonly string[]) =>
+        ids.includes(t.member) ? readingNames : Promise.resolve(),
+    },
+    directMessages: { ...t.session.directMessages, people },
+    agentLibrary: library.queries,
+    agentChoices: createAgentChoices({
+      scope: "test",
+      library: library.queries,
+      signal: new AbortController().signal,
+    }),
+  } as RelaySession;
+  // Real provider and completion host: the test observes the selected row and
+  // the recipient edit that Enter hands to the composer.
+  const provider: Contribution<ComposerCompletion> = {
+    id: "typeahead",
+    key: "buzz.mentions/typeahead",
+    pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
+    style: "mention",
+    revision: "1",
+    title: "Mention",
+    match: ({ text, start }) => mentionQuery(text, start),
+    component: MentionCompletion,
+  };
+  bundledContribution(provider);
+  const providers = [provider];
+  const text = `@${query}`;
+  const editor = {
+    observation: { revision: 1, text, start: text.length, end: text.length },
+    valid: () => true,
+    observe: () => {},
+    invalidate: () => {},
+    keys: { current: undefined },
+    composing: { current: false },
+  } as CompletionEditor;
+  const input = document.createElement(
+    "div",
+  ) as unknown as ComposerInputElement;
+  document.body.append(input);
+  const replace = vi.fn((_edit: unknown) => true);
+  const view = render(
+    <ComposerCompletions
+      registry={{ snapshot: () => providers, subscribe: () => () => {} }}
+      editor={editor}
+      input={{ current: input }}
+      replace={replace}
+      resolved={{ text, recipients: [] }}
+      session={session}
+      scope="test"
+      channelId="parent"
+      inviteAgents
+    />,
+  );
+  return {
+    member: t.member,
+    replace,
+    finishAgents: (identities = [{ pubkey: t.member, name: "Assistant" }]) =>
+      act(async () => finishAgents(identities)),
+    finishNames: (outcome: "named" | "unnamed" | "failed" = "named") =>
+      act(async () => {
+        if (outcome === "failed") {
+          failNames(new Error("Names unavailable"));
+          return;
+        }
+        if (outcome === "named")
+          profiles = new Map([
+            ...profiles,
+            [t.member, { name: "Example Agent" }],
+          ]);
+        else unnamed = new Set([t.member]);
+        for (const listener of listeners) listener();
+        finishNames();
+      }),
+    finishDirectory: async () => {
+      await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
+      expect(people).toHaveBeenCalledOnce();
+      await act(async () =>
+        finishDirectory({
+          people: [{ pubkey: "e".repeat(64), name: "Sam Examples" }],
+          hasMore: false,
+        }),
+      );
+    },
+    enter: () =>
+      act(() =>
+        editor.keys.current?.({
+          key: "Enter",
+          nativeEvent: new KeyboardEvent("keydown", { key: "Enter" }),
+          preventDefault() {},
+          stopPropagation() {},
+        } as Parameters<NonNullable<CompletionEditor["keys"]["current"]>>[0]),
+      ),
+    dispose() {
+      view.unmount();
+      input.remove();
+      library.dispose();
+      t.library.dispose();
+      vi.unstubAllGlobals();
+    },
+  };
+}
+
+it.each([
+  "directory, agent list, name",
+  "directory, name, agent list",
+  "local, directory",
+] as const)(
+  "keeps a matching Solo member first when reads arrive %s",
+  async (order) => {
+    const h = soloMentionOrderFixture();
+    try {
+      if (order === "local, directory") {
+        await h.finishNames();
+        expect(screen.getAllByRole("option")[0]).toHaveTextContent(
+          "Example Agent",
+        );
+        await h.finishAgents();
+        await h.finishDirectory();
+      } else {
+        await h.finishDirectory();
+        if (order === "directory, agent list, name") {
+          await h.finishAgents();
+          await h.finishNames();
+        } else {
+          await h.finishNames();
+          await h.finishAgents();
+        }
+      }
+      const firstRow = screen.getAllByRole("option")[0];
+      h.enter();
+      expect.soft(h.replace.mock.lastCall?.[0]).toMatchObject({
+        mention: { pubkey: h.member, name: "Example Agent" },
+      });
+      expect(firstRow).toHaveTextContent("Example Agent");
+    } finally {
+      h.dispose();
+    }
+  },
+);
+
+it("keeps shown Solo members in place while appending late member names before references", async () => {
+  const h = soloMentionOrderFixture("exam", true);
+  try {
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Example Ready");
+    await h.finishDirectory();
+    // Membership alone must suffice: a member need not be in the agent list.
+    await h.finishAgents([]);
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    await h.finishNames();
+    expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(
+      [
+        expect.stringContaining("Example Ready"),
+        expect.stringContaining("Example Agent"),
+        expect.stringContaining("Sam Examples"),
+      ],
+    );
+  } finally {
+    h.dispose();
+  }
+});
+
+it.each(["named", "unnamed", "failed"] as const)(
+  "releases a Solo directory reference after the member name read is %s",
+  async (outcome) => {
+    const h = soloMentionOrderFixture("sam");
+    try {
+      await h.finishDirectory();
+      await h.finishAgents();
+      expect(screen.queryAllByRole("option")).toEqual([]);
+      expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
+      await h.finishNames(outcome);
+      expect(screen.getAllByRole("option")[0]).toHaveTextContent(
+        "Sam ExamplesNot in chat · Will not be notified",
+      );
+      h.enter();
+      expect(h.replace.mock.lastCall?.[0]).toMatchObject({
+        mention: { pubkey: "e".repeat(64), name: "Sam Examples" },
+      });
+    } finally {
+      h.dispose();
+    }
+  },
+);
+
 it("keeps a Solo owner's left-out members out of directory results", async () => {
   const t = setup(false);
   const stranger = "c".repeat(64);

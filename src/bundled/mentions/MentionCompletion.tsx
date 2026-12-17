@@ -53,6 +53,7 @@ type Demand = {
   ids: Set<string>;
   failed: Set<string>;
 };
+const noNameFailures: ReadonlySet<string> = new Set();
 const demands = new WeakMap<ComposerSession, Demand>();
 const failureListeners = new WeakMap<ComposerSession, Set<() => void>>();
 function settle(
@@ -67,6 +68,8 @@ function settle(
   // one roster name for another without making any room for the rest.
   if (--demand.pending === 0)
     demand.evictions = session.profiles.evictions?.() ?? 0;
+  // Ordering observes this set too, so publish a new snapshot on settlement.
+  demand.failed = new Set(demand.failed);
   for (const id of ids) {
     // A batch that failed may still have answered for some of its names.
     if (failed && !session.profiles.snapshot().has(id)) demand.failed.add(id);
@@ -83,45 +86,9 @@ export function MentionCompletion({
   query,
   publish,
 }: ComposerCompletionProps) {
-  // The host remounts this provider on every keystroke. One `@` token in one
-  // composer is the chooser lifetime that keeps the last directory page.
-  const model = useMentionChoices(
-    session,
-    channelId,
-    inviteAgents,
-    query.query,
-    JSON.stringify(["inline", scope, channelId, threadRootId, query.start]),
-  );
-  const { profiles, agents, channel, list, choices } = model;
-  const teams = useTeamMentions(
-    session,
-    channelId,
-    inviteAgents,
-    query.query,
-    model,
-  );
-  const selected = useContext(SelectedMentionContext);
-  const roster = useContext(DraftMentionRoster);
-  const community = useContext(AgentsContext);
-  const draftRoster = roster?.recipients;
-  const members = draftRoster?.map((p) => p.pubkey) ?? channel?.members ?? [];
-  const memberKey = members.join(":");
-  const parentAdmission = !!channel && channel.channelType !== "solo";
-  // A DM adds the agents tagged in it; its people stay references.
-  const fixed = useContext(FixedDirectMessage);
-  const addsAgents = directMessageAddsAgents(session, channel, fixed);
-  // The shared budget is append-only for this query, including late teams and
-  // directory people. Neither source may displace an already displayed choice.
-  const shown = useRef<{
-    session: ComposerSession;
-    key: string;
-    ids: string[];
-  }>(undefined);
-  const [attempt, retry] = useState(0);
-  const handledAttempt = useRef(0);
-  // A failed read reports only names still unresolved: a member loaded since
-  // (by any reader) or known unnamed, or one no longer in the roster, is not.
-  const error = useSyncExternalStore(
+  // Share settled failures with the chooser: an unresolved name still loading
+  // holds outside rows, but a failed read must leave references usable.
+  const failedNames = useSyncExternalStore(
     useCallback(
       (listener: () => void) => {
         const listeners = failureListeners.get(session) ?? new Set();
@@ -137,14 +104,59 @@ export function MentionCompletion({
     ),
     () => {
       const failed = demands.get(session)?.failed;
-      if (draftRoster || !failed?.size) return false;
-      const loaded = session.profiles.snapshot();
-      const unnamed = session.profiles.unnamed?.();
-      return members.some(
-        (key) => failed.has(key) && !loaded.has(key) && !unnamed?.has(key),
-      );
+      return failed?.size ? failed : noNameFailures;
     },
   );
+  // The host remounts this provider on every keystroke. One `@` token in one
+  // composer is the chooser lifetime that keeps the last directory page.
+  const model = useMentionChoices(
+    session,
+    channelId,
+    inviteAgents,
+    query.query,
+    JSON.stringify(["inline", scope, channelId, threadRootId, query.start]),
+    true,
+    undefined,
+    { failedNames },
+  );
+  const { profiles, agents, channel, list, choices } = model;
+  const teams = useTeamMentions(
+    session,
+    channelId,
+    inviteAgents,
+    query.query,
+    model,
+  );
+  const selected = useContext(SelectedMentionContext);
+  const roster = useContext(DraftMentionRoster);
+  const community = useContext(AgentsContext);
+  const draftRoster = roster?.recipients;
+  const members = draftRoster?.map((p) => p.pubkey) ?? channel?.members ?? [];
+  // Failures stop reporting once another reader names the member, confirms
+  // no profile, or membership changes.
+  const error =
+    !draftRoster &&
+    failedNames.size > 0 &&
+    members.some(
+      (key) =>
+        failedNames.has(key) &&
+        !profiles.has(key) &&
+        !session.profiles.unnamed?.().has(key),
+    );
+  const memberKey = members.join(":");
+  const parentAdmission = !!channel && channel.channelType !== "solo";
+  // A DM adds the agents tagged in it; its people stay references.
+  const fixed = useContext(FixedDirectMessage);
+  const addsAgents = directMessageAddsAgents(session, channel, fixed);
+  // The shared budget is append-only for this query, including late teams and
+  // directory people. Neither source may displace an already displayed choice.
+  const shown = useRef<{
+    session: ComposerSession;
+    key: string;
+    ids: string[];
+  }>(undefined);
+  const [attempt, retry] = useState(0);
+  const handledAttempt = useRef(0);
   const profileGeneration = useProfileGeneration(session.profiles);
   // A shrink already notifies through evictions(), which includes cancellations.
   const readEvictions = () => session.profiles.evictions?.() ?? 0;
@@ -401,7 +413,7 @@ export function MentionCompletion({
           }
         : {}),
       items: next.flatMap((id) => byId.get(id) ?? []),
-      ...(model.pending
+      ...(model.pending || model.outsidePending
         ? { status: "Loading recipients…" }
         : model.directory.error
           ? { status: model.directory.error }

@@ -765,7 +765,16 @@ export class AcpProcess {
       } catch {
         continue;
       }
-      if (message !== null) this.handle(message);
+      if (message === null) continue;
+      try {
+        this.handle(message);
+      } catch (error) {
+        // A failed callback must not discard later replies in this chunk.
+        console.error(
+          `${this.hooks.label} could not handle an ACP message`,
+          error,
+        );
+      }
     }
   }
   private handle(message: Wire) {

@@ -313,9 +313,15 @@ it("delivers fragmented stdout lines once and resumes after invalid and empty li
   const send = harness.started[0]?.options.onStdout;
   const line = (text: string) =>
     JSON.stringify({ method: "message", params: { text } });
+  const last = line("last🍋");
+  const boundary = last.indexOf("🍋") + 1;
   acp.onNotification((method, params) => {
     delivered.push([method, params.text]);
-    if (params.text === "next") send?.(line("last").slice(20) + "\n");
+    if (params.text === "next") {
+      send?.(last.slice(boundary) + "\n");
+      throw new Error("notification failed");
+    }
+    if (params.text === "last🍋") send?.(line("nested") + "\n");
   });
   const text = "a".repeat(64000) + "🍋\nend";
   const long = line(text);
@@ -332,13 +338,14 @@ it("delivers fragmented stdout lines once and resumes after invalid and empty li
       "\n" +
       line("middle") +
       "\n" +
-      line("last").slice(0, 20),
+      last.slice(0, boundary),
   );
   expect(delivered).toEqual([
     ["message", text],
     ["message", "next"],
     ["message", "middle"],
-    ["message", "last"],
+    ["message", "last🍋"],
+    ["message", "nested"],
   ]);
 });
 

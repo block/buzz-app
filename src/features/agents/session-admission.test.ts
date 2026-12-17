@@ -9,7 +9,7 @@ import {
   type AgentSessionAdmission,
   type AgentSessionRouter,
 } from "./session-admission";
-import { loadAgentStorage } from "./state";
+import { loadAgentStorage, type AgentStore } from "./state";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 
 const roots: Context[] = [];
@@ -39,7 +39,7 @@ function gate() {
 }
 async function setup(
   callbacks: Partial<AgentSessionRouter> = {},
-  storage = memoryStorage(),
+  storage: AgentStore = memoryStorage(),
 ) {
   const root = new Context();
   roots.push(root);

@@ -70,8 +70,9 @@ export function connection(relay: Relay | undefined): string {
 }
 
 const accessKeys = new WeakMap<object, string>();
-/** Names what this person can read here: the community, and the channels whose repositories follow them. Empty until repositories are readable. */
-export function accessKey(relay: Relay | undefined): string {
+/** The community and readable channels. Null while connecting, empty when repository access is unavailable. */
+export function accessKey(relay: Relay | undefined): string | null {
+  if (relay?.snapshot().status === "connecting") return null;
   const scope = connection(relay);
   if (!scope) return "";
   const list = relay?.snapshot().session?.channels?.list();

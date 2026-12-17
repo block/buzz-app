@@ -71,6 +71,8 @@ function relayWith(
     hold?: Promise<void>;
   } = {},
 ) {
+  let status = options.status ?? "ready";
+  const relayListeners = new Set<() => void>();
   let channelList = { channels: [{ id: "alpha" }, { id: "beta" }] };
   const channelListeners = new Set<() => void>();
   const events = () =>
@@ -166,9 +168,17 @@ function relayWith(
       channelList = { channels: ids.map((id) => ({ id })) };
       for (const listener of channelListeners) listener();
     },
+    setStatus(next: string) {
+      status = next;
+      for (const listener of relayListeners) listener();
+    },
     relay: {
+      subscribe(listener: () => void) {
+        relayListeners.add(listener);
+        return () => relayListeners.delete(listener);
+      },
       snapshot: () => ({
-        status: options.status ?? "ready",
+        status,
         origin: options.origin ?? ORIGIN,
         viewer: VIEWER,
         session,
@@ -1125,13 +1135,17 @@ describe("channel access", () => {
     expect(screen.queryByText("About the shelf.")).toBeNull();
   });
 
-  it("keeps a shared link loading after the public index arrives until discovery settles", async () => {
+  it("keeps a shared link loading through relay connection and repository discovery", async () => {
     const listing = (await load(relayWith(repos).relay))[0]!;
     let release!: () => void;
     const hold = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const Page = pageFor(relayWith(repos, { hold }).relay);
+    const { relay, setStatus } = relayWith(repos, {
+      hold,
+      status: "connecting",
+    });
+    const Page = pageFor(relay);
     function LinkedPage() {
       const [snapshot, publish] = React.useState<MarketplaceSnapshot>();
       return (
@@ -1159,6 +1173,12 @@ describe("channel access", () => {
     );
     expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
     expect(detail.queryByText("This listing is unavailable.")).toBeNull();
+    act(() => setStatus("error"));
+    expect(detail.getByText("This listing is unavailable.")).toBeTruthy();
+    act(() => setStatus("connecting"));
+    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
+    act(() => setStatus("ready"));
+    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
     await act(async () => {
       release();
     });

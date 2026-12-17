@@ -1588,7 +1588,7 @@ export function createViews(
     }, [access]);
     const localCommunity =
       discovery?.access === access ? discovery.listings : undefined;
-    const communityPending = !!access && !localCommunity;
+    const communityPending = access === null || (!!access && !localCommunity);
     useEffect(() => {
       // Keep the previous index available until the refresh finishes.
       if (shared?.indexOnly && !localState) return;

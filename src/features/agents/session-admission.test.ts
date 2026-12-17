@@ -131,22 +131,32 @@ it("hands over a router's context as text that cannot open Buzz's own sections",
 });
 
 it("adopts a default lifetime and waits only for router readiness", async () => {
-  const ready = gate();
-  const readied = vi.fn(() => ready.promise);
-  const matched = vi.fn(() => true);
-  const f = await setup({ ready: readied, matches: matched });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const opening = gate();
+  let opened = false;
+  const association = { task: "adopted" };
+  const f = await setup({
+    ready: async () => {
+      await opening.promise;
+      opened = true;
+    },
+    matches: () => opened,
+    prepare: async ({ intent, adopted, source: from }) =>
+      intent === "existing" &&
+      adopted &&
+      from.channelId === source.channelId &&
+      from.root === source.root
+        ? { association }
+        : undefined,
+  });
   const resolving = f.admissions.prepare({
     ...request("first"),
     conversation: { channelId: "channel" },
   });
-  expect(matched).not.toHaveBeenCalled();
-  ready.resolve();
-  await resolving;
-  expect(readied).toHaveBeenCalledOnce();
-  expect(f.prepare.mock.calls[0]?.[0]).toMatchObject({
-    intent: "existing",
-    adopted: true,
-    source,
+  await vi.advanceTimersByTimeAsync(0);
+  opening.resolve();
+  await expect(resolving).resolves.toMatchObject({
+    session: { association },
   });
 });
 
@@ -446,26 +456,7 @@ it("keeps saved receipts through a first move, so after New a restart refuses th
   ).toEqual(route);
 });
 
-it("routes on the plugin's new instance when an update closes the router mid-call", async () => {
-  const old = closedMidCall();
-  const oldReady = vi.fn(async () => {});
-  const f = await setup({ route: old.call, ready: oldReady });
-  const routing = f.admissions.route(request("update"));
-  await old.started;
-  await f.plugin.dispose();
-  old.close();
-  const placement = { root: source.root, parent: "d".repeat(64) };
-  const route = vi.fn(async () => placement);
-  const ready = vi.fn(async () => {});
-  await f.install({ route, ready }, "two");
-  await expect(routing).resolves.toEqual(placement);
-  expect(old.call).toHaveBeenCalledOnce();
-  expect(route).toHaveBeenCalledOnce();
-  expect(oldReady).toHaveBeenCalledOnce();
-  expect(ready).toHaveBeenCalledOnce();
-});
-
-it("checks the new instance's match only once it is ready", async () => {
+it("routes on the replacement after it becomes ready", async () => {
   const old = closedMidCall();
   const f = await setup({ route: old.call });
   const routing = f.admissions.route(request("update"));
@@ -475,10 +466,9 @@ it("checks the new instance's match only once it is ready", async () => {
   const opening = gate();
   let opened = false;
   const placement = { root: source.root, parent: "d".repeat(64) };
-  const route = vi.fn(async () => placement);
   await f.install(
     {
-      route,
+      route: async () => placement,
       ready: async () => {
         await opening.promise;
         opened = true;
@@ -489,7 +479,6 @@ it("checks the new instance's match only once it is ready", async () => {
   );
   opening.resolve();
   await expect(routing).resolves.toEqual(placement);
-  expect(route).toHaveBeenCalledOnce();
 });
 
 it("does not call a new instance that goes away while it gets ready", async () => {

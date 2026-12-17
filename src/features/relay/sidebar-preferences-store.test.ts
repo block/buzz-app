@@ -48,6 +48,100 @@ const data: SidebarPreferences = {
   muted: [],
 };
 
+it.each([
+  { route: "create", recent: true },
+  { route: "move", recent: true },
+  { route: "create", recent: false },
+] as const)(
+  "starts workspaces created by $route in Recent order when opted in ($recent)",
+  async ({ route, recent }) => {
+    let saved: SidebarPreferences = { ...data, sort: { dms: "recent" } };
+    const store = createSidebarPreferencesStore({
+      available: true,
+      read: async () => saved,
+      sortNewWorkspacesByRecent: () => recent,
+      write: async ({ channelId, createSection }) => {
+        if (!createSection) throw new Error("Expected a workspace creation");
+        const section = { ...createSection, order: 1 };
+        saved = {
+          ...saved,
+          sections: [...saved.sections, section],
+          assignments: channelId
+            ? { ...saved.assignments, [channelId]: section.id }
+            : saved.assignments,
+        };
+        return saved;
+      },
+      writeStar: async ({ channelId }) => {
+        saved = {
+          ...saved,
+          starred: saved.starred.filter((id) => id !== channelId),
+        };
+        return saved.starred;
+      },
+      writeSort: async (group, mode, sectionIds) => {
+        if (!sectionIds.includes(group.slice("section:".length)))
+          throw new Error("Sort order requires a saved workspace");
+        const sort = { ...saved.sort, [group]: mode };
+        saved = { ...saved, sort };
+        return sort;
+      },
+    });
+    try {
+      const { queries } = store;
+      await queries.refresh();
+      const section = { id: "new", name: "New" };
+      if (route === "move") await queries.createAndAssign("beta", section);
+      else await queries.createSection(section);
+
+      await queries.refresh();
+      expect(queries.snapshot().data).toMatchObject({
+        sections: [data.sections[0], { ...section, order: 1 }],
+        assignments:
+          route === "move" ? { alpha: "work", beta: "new" } : data.assignments,
+      });
+      expect(queries.snapshot().data?.sort).toEqual(
+        recent ? { dms: "recent", "section:new": "recent" } : { dms: "recent" },
+      );
+    } finally {
+      store.dispose();
+    }
+  },
+);
+
+it("keeps a newly created workspace if its starting sort could not be saved", async () => {
+  const store = createSidebarPreferencesStore({
+    available: true,
+    read: async () => data,
+    sortNewWorkspacesByRecent: () => true,
+    write: async () => data,
+    writeStar: async () => data.starred,
+    createSection: async (section) => ({
+      ...data,
+      sections: [...data.sections, { ...section, order: 1 }],
+    }),
+    writeSort: async () => {
+      throw new Error("Sort unavailable");
+    },
+  });
+  try {
+    const { queries } = store;
+    await queries.refresh();
+    const section = { id: "new", name: "New" };
+    await queries.createSection(section);
+    expect(queries.snapshot().data?.sections).toContainEqual({
+      ...section,
+      order: 1,
+    });
+    expect(queries.snapshot().sortErrors?.[0]).toMatchObject({
+      group: "section:new",
+      mode: "recent",
+    });
+  } finally {
+    store.dispose();
+  }
+});
+
 const RESAVE_MS = 600_000;
 const HOUR_MS = 3_600_000;
 

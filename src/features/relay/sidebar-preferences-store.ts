@@ -73,6 +73,7 @@ export function createSidebarPreferencesStore({
   notify = (listener: () => void) => listener(),
   writeMute,
   writeSort,
+  sortNewWorkspacesByRecent,
   persistence,
   removeSection,
   renameSection,
@@ -91,6 +92,7 @@ export function createSidebarPreferencesStore({
   notify?: ((listener: () => void) => void) | undefined;
   writeMute?: SidebarMuteMutator | undefined;
   writeSort?: SidebarSortMutator | undefined;
+  sortNewWorkspacesByRecent?: () => boolean;
   persistence?: HeadPersistence | undefined;
   removeSection?: SidebarSectionRemovalMutator | undefined;
   renameSection?: SidebarSectionRenameMutator | undefined;
@@ -489,6 +491,39 @@ export function createSidebarPreferencesStore({
     }
     return job.promise;
   }
+  // Use the normal sort write once creation has returned the new section ID.
+  // A sort failure is retryable without retrying workspace creation.
+  function initialSectionSort(
+    sectionId: string | undefined,
+  ): (() => Promise<void>) | undefined {
+    if (
+      !sectionId ||
+      !writeSort ||
+      !sortNewWorkspacesByRecent?.() ||
+      confirmed?.sections.some(({ id }) => id === sectionId)
+    )
+      return;
+    const group = `section:${sectionId}`;
+    const creationGeneration = generation;
+    return async () => {
+      const sections = confirmed?.sections;
+      if (
+        closed ||
+        creationGeneration !== generation ||
+        latestSort.has(group) ||
+        confirmed?.sort?.[group] ||
+        !sections?.some(({ id }) => id === sectionId)
+      )
+        return;
+      await store.queries
+        .setSort(
+          group,
+          "recent",
+          sections.map(({ id }) => id),
+        )
+        .catch(() => {});
+    };
+  }
   // Optimistic placement is a projection over confirmed data. Persistence keeps
   // assignment/create before Star removal. A failed
   // older intent cannot undo a later move or replace its retry state.
@@ -527,6 +562,11 @@ export function createSidebarPreferencesStore({
       ...(signal ? [signal] : []),
     ]);
     if (writeSignal.aborted) return Promise.reject(writeSignal.reason);
+    const initializeSort = initialSectionSort(
+      "createSection" in destination
+        ? destination.createSection?.id
+        : undefined,
+    );
     pendingMoves.set(intent.id, intent);
     latestMove.set(channelId, intent.id);
     failedMoves.delete(channelId);
@@ -588,7 +628,12 @@ export function createSidebarPreferencesStore({
       () => undefined,
     );
     project();
-    return run;
+    return initializeSort
+      ? run.then(async (result) => {
+          await initializeSort();
+          return result;
+        })
+      : run;
   }
   async function removeSectionMutation(
     sectionId: string,
@@ -758,7 +803,7 @@ export function createSidebarPreferencesStore({
     writeQueue = next.catch(() => {});
     return next;
   };
-  return {
+  const store = {
     ready,
     async forgetDeletedFiling(channelId: string) {
       // A confirmed deletion supersedes any retry for this conversation.
@@ -828,9 +873,10 @@ export function createSidebarPreferencesStore({
             : undefined);
         if (!writable() || creationUncertain || snapshot.cached || !create)
           return Promise.reject(new Error(failure));
+        const initializeSort = initialSectionSort(section.id);
         const writeGeneration = generation;
         let dispatched = false;
-        return writeGroups(
+        const run = writeGroups(
           failure,
           (signal) => {
             dispatched = true;
@@ -850,6 +896,7 @@ export function createSidebarPreferencesStore({
           }
           throw error;
         });
+        return initializeSort ? run.then(initializeSort) : run;
       },
       get sectionOrderWritable() {
         return orderWritable();
@@ -1254,4 +1301,5 @@ export function createSidebarPreferencesStore({
       listeners.clear();
     },
   };
+  return store;
 }

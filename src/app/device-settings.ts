@@ -11,6 +11,7 @@ import { threadPlacementSetting } from "../features/messages/thread-preferences"
 import { messageSortSetting } from "../features/search/message-sort-preference";
 import { unreadFirstSetting } from "../features/search/unread-first-preference";
 import { namePreferenceSetting } from "../features/profiles/name-preference";
+import { newWorkspaceSortSetting } from "../features/channel-navigation/new-workspace-sort-preference";
 import { clockSettings } from "../shared/clock-preference";
 import {
   createDeviceSettings,
@@ -39,6 +40,7 @@ export const deviceSettings = (appearance: Appearance) =>
     rememberAgentsSetting,
     unreadFirstSetting,
     messageSortSetting,
+    newWorkspaceSortSetting,
   ]);
 
 /** The exact literal union of registered Buzz device setting keys. */

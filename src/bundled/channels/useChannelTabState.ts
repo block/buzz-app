@@ -422,6 +422,13 @@ const readRefs = (refs: unknown): ThreadRef[] =>
   Array.isArray(refs) ? refs.slice(0, MAX_PANE_THREADS).filter(validRef) : [];
 const hasThreads = (layout: ThreadLayout) =>
   layout.main.length > 0 || layout.side.length > 0;
+/** A layout's threads by id. */
+const layoutRefs = (layout: ThreadLayout | undefined) =>
+  new Map(
+    (["side", "main"] as const).flatMap((pane) =>
+      (layout?.[pane] ?? []).map((ref) => [refId(ref), ref] as const),
+    ),
+  );
 function readLayouts(scope: string) {
   const stored = readView<unknown>(scope, THREAD_LAYOUTS, undefined);
   const layouts = new Map<string, ThreadLayout>();
@@ -525,15 +532,9 @@ function rebased(
   mine: ThreadLayout | undefined,
 ): ThreadLayout {
   const panes = ["side", "main"] as const;
-  const refs = (layout: ThreadLayout | undefined) =>
-    new Map(
-      panes.flatMap((pane) =>
-        (layout?.[pane] ?? []).map((ref) => [refId(ref), ref] as const),
-      ),
-    );
-  const was = refs(base);
-  const now = refs(mine);
-  const stored = refs(saved);
+  const was = layoutRefs(base);
+  const now = layoutRefs(mine);
+  const stored = layoutRefs(saved);
   const placed = new Set<string>();
   for (const pane of panes) {
     // Reordering within a pane must not pull a neighbour back from the
@@ -641,6 +642,44 @@ function restoreLayouts(scope: string, channels: Record<string, State>) {
     };
   }
 }
+/** Threads this change renamed, as a reader does when it verifies a tab's
+ * root: each old thread id, with that thread's new coordinates. A rename
+ * replaces a thread this window no longer shows with one it did not show. */
+function verifiedRoots(
+  previous: State,
+  next: State,
+  base: ThreadLayout | undefined,
+  mine: ThreadLayout | undefined,
+) {
+  const was = layoutRefs(base);
+  const now = layoutRefs(mine);
+  const tabs = new Map(previous.tabs.map((tab) => [tab.id, tab] as const));
+  const renames = new Map<string, ThreadRef>();
+  for (const tab of next.tabs) {
+    const prior = tabs.get(tab.id);
+    if (tab.kind !== "thread" || prior?.kind !== "thread") continue;
+    const from = threadId(prior.channelId, rootOfTab(prior));
+    const to = now.get(threadId(tab.channelId, rootOfTab(tab)));
+    if (to && was.has(from) && !now.has(from) && !was.has(refId(to)))
+      renames.set(from, to);
+  }
+  return renames;
+}
+/** `layout` with each renamed thread at its new coordinates, in its place. */
+function renamed(
+  layout: ThreadLayout,
+  renames: ReadonlyMap<string, ThreadRef>,
+): ThreadLayout {
+  if (!renames.size) return layout;
+  const rename = (ref: ThreadRef) => renames.get(refId(ref)) ?? ref;
+  const selected = renames.get(layout.sideSelected);
+  return {
+    ...layout,
+    main: layout.main.map(rename),
+    side: layout.side.map(rename),
+    sideSelected: selected ? refId(selected) : layout.sideSelected,
+  };
+}
 function saveLayout(scope: string, key: string, previous: State, next: State) {
   if (
     previous.tabs === next.tabs &&
@@ -657,9 +696,11 @@ function saveLayout(scope: string, key: string, previous: State, next: State) {
   const saved = layouts.get(channelId);
   // Other windows on the profile save here too, so apply only this change.
   // With no saved layout (never saved, or dropped for newer conversations),
-  // save this window's.
+  // save this window's. A verified root renames a thread rather than opening
+  // one, so it never reopens, moves or selects a tab another window changed.
+  const renames = verifiedRoots(previous, next, base, mine);
   const layout = saved
-    ? rebased(saved, base, mine)
+    ? rebased(renamed(saved, renames), base && renamed(base, renames), mine)
     : (mine ?? layoutOf([], [], "", empty.paneOpen));
   layouts.delete(channelId);
   layouts.set(channelId, layout);

@@ -1451,6 +1451,50 @@ test("a window's save keeps the tabs another window opened or closed", async () 
   expect(restored.find((tab) => tab.root === b)?.pane).toBe("side");
 });
 
+test.each(["close", "selection", "move"] as const)(
+  "a stale window's late root check doesn't undo another window's %s",
+  async (change) => {
+    const scope = crypto.randomUUID();
+    const [reply, hint, verified, other] = [
+      "5".repeat(64),
+      "6".repeat(64),
+      "7".repeat(64),
+      "8".repeat(64),
+    ];
+    const otherWindow = async () => {
+      vi.resetModules();
+      return launch(scope, "agent", await import("./useChannelTabState"));
+    };
+    const first = launch(scope);
+    act(() => {
+      first.page.result.current.openThreadTab("alpha", other, other);
+      first.page.result.current.openThreadTab("alpha", reply, hint);
+    });
+    // A second window restores the reply tab, selected, before its root is
+    // verified. The first window then closes, deselects or moves that tab.
+    const second = await otherWindow();
+    expect(second.tabs.list("alpha")).toMatchObject([
+      { root: other, shown: false },
+      { root: hint, shown: true },
+    ]);
+    const tab = `thread:alpha:${hint}`;
+    act(() => {
+      const page = first.page.result.current;
+      if (change === "close") page.closeTabs(`thread:alpha:${other}`);
+      else if (change === "selection") page.select(`thread:alpha:${other}`);
+      else page.moveTab(tab, "main", 0);
+    });
+    // The stale window then verifies a different root for it. The tab takes
+    // that root in place, as a rename, and never undoes the other change.
+    act(() => second.page.result.current.resolveThreadRoot(tab, verified));
+    const pane = { close: undefined, selection: "side", move: "main" }[change];
+    expect((await otherWindow()).tabs.list("alpha")).toMatchObject([
+      { root: other, pane: "side", shown: true },
+      ...(pane ? [{ root: verified, pane, shown: false }] : []),
+    ]);
+  },
+);
+
 test("restoration ignores malformed coordinates and never uses an unidentified scope", () => {
   const scope = crypto.randomUUID();
   const root = "1".repeat(64);

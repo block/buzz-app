@@ -9762,6 +9762,42 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
     debounceMs: 60_000,
   });
 
+  const discussion = message(peer, chOwnPreview, "topic", 70);
+  const opener = (time: number) =>
+    message(peer, chOwnPreview, "ask", time, [
+      ["e", discussion.id, "", "reply"],
+      ["p", keypair().pubkey],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]);
+  const other = opener(310),
+    joined = opener(320);
+  const answer = message(peer, chOwnPreview, "answer", 325, [
+    ["e", discussion.id, "", "root"],
+    ["e", joined.id, "", "reply"],
+  ]);
+  const witness = message(viewer, chOwnPreview, "joined", 330, [
+    ["e", discussion.id, "", "root"],
+    ["e", answer.id, "", "reply"],
+  ]);
+  const sibling = opener(302);
+  const hiddenReply = message(peer, chOwnPreview, "reply", 305, [
+    ["e", discussion.id, "", "root"],
+    ["e", sibling.id, "", "reply"],
+  ]);
+  const previews = [discussion, other, joined, answer, sibling, hiddenReply];
+  let deep = discussion;
+  for (let i = 0; i < 14; i++) {
+    deep = message(peer, chOwnPreview, "ordinary", 340 + i, [
+      ["e", discussion.id, "", "root"],
+      ["e", deep.id, "", "reply"],
+    ]);
+    previews.push(deep);
+  }
+  const orphan = message(peer, chOwnPreview, "missing parent", 355, [
+    ["e", discussion.id, "", "root"],
+    ["e", "d".repeat(64), "", "reply"],
+  ]);
+  previews.push(orphan);
   let mutateDuringRead = false;
   let seenCutMention: RelayEvent | undefined;
   const cutUnread = createUnread({
@@ -9775,6 +9811,14 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
         }[],
       ) => {
         const f = filters[0];
+        if (
+          f?.limit === 500 &&
+          "authors" in f &&
+          f["#h"]?.includes(chOwnPreview)
+        )
+          return [witness];
+        if (f?.ids?.some((id) => previews.some((row) => row.id === id)))
+          return previews.filter((row) => f.ids?.includes(row.id));
         if (f?.["#h"] && f.limit !== 200) {
           // Repair sample omits unseenBroadcast and olderPeerPost.
           return [...filler(chOwnPreview), ...filler(chUnseenBroadcast)];
@@ -9874,6 +9918,42 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
       targets: [],
     });
 
+    // A reply in one quiet branch must not subscribe its sibling, and
+    // the cached miss for the sibling must not suppress the joined branch.
+    for (const event of [hiddenReply, other, joined, answer, deep, orphan]) {
+      const plan = () =>
+        cutUnread.planCarryover({
+          channels: [{ id: chOwnPreview, dm: false }],
+          muted: new Set<string>(),
+          rows: activityRows([
+            { kind: "channel", id: chOwnPreview, channelId: chOwnPreview },
+            {
+              kind: "thread",
+              id: discussion.id,
+              rootId: discussion.id,
+              channelId: chOwnPreview,
+              preview: {
+                id: event.id,
+                pubkey: peer.pubkey,
+                createdAt: event.created_at,
+              },
+            },
+          ]),
+        });
+      // Four successful rounds per pass reach the 13th parent on pass
+      // four. Three empty reads still settle a genuinely missing parent.
+      const retries = event === deep ? 3 : event === orphan ? 2 : 0;
+      for (let pass = 0; pass < retries; pass++)
+        expect(await plan()).toEqual({ kind: "retry" });
+      expect(await plan()).toEqual({
+        kind: "ready",
+        targets:
+          event === joined || event === answer || event === deep
+            ? [{ channelId: chOwnPreview, rootId: discussion.id }]
+            : [],
+      });
+    }
+
     // Second pass: if reads.version() mutates during an async history scan
     // (user reads chOwnPreview while planCarryover is awaiting network I/O),
     // planCarryover recomputes in place (no backoff retry!) and returns the
@@ -9957,3 +10037,168 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
     cutUnread.dispose();
   }
 });
+
+it("keeps a quiet branch off the parent follow while counting the requester's answer and direct mentions", async () => {
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => stored.set(key, value),
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const h = setup();
+  h.grant("room");
+  const agent = keypair();
+  const root = message(h.viewer, "room", "Discussion", 11);
+  const ask = (author: typeof h.viewer, time: number) =>
+    message(author, "room", "Can you check?", time, [
+      ["e", root.id, "", "reply"],
+      ["p", agent.pubkey],
+      ["buzz:subthread-audience", "example:task", "participants"],
+    ]);
+  const other = ask(h.alice, 12),
+    mine = ask(h.viewer, 13);
+  const reply = (id: string, time: number, tags: string[][] = []) =>
+    message(agent, "room", "Answer", time, [
+      ["e", root.id, "", "root"],
+      ["e", id, "", "reply"],
+      ...tags,
+    ]);
+  const answer = reply(other.id, 14),
+    deeper = reply(answer.id, 15),
+    own = reply(mine.id, 16),
+    ping = reply(other.id, 17, [["p", h.viewer.pubkey]]);
+  const normal = message(h.alice, "room", "Back on topic", 18, [
+    ["e", root.id, "", "reply"],
+    ["audience", "example:task"],
+  ]);
+  const shared = reply(other.id, 19, [
+    ["buzz:subthread-audience", "example:task", "thread"],
+  ]);
+  h.emit([root, other, mine, answer, deeper, own, ping, normal, shared]);
+  await h.session.unread.follow("room", root.id, true);
+  const attention = (event: RelayEvent) =>
+    h.session.unread.attention("room", event.id);
+  for (const row of [other, answer, deeper]) {
+    expect(attention(row).unread).toBe(false);
+    expect(attention(row).category).toBeUndefined();
+  }
+  for (const row of [own, normal, shared])
+    expect(attention(row)).toMatchObject({ category: "thread", unread: true });
+  expect(attention(ping)).toMatchObject({ category: "mention", unread: true });
+
+  const join = message(h.viewer, "room", "Following up", 20, [
+    ["e", root.id, "", "root"],
+    ["e", answer.id, "", "reply"],
+  ]);
+  const sibling = reply(other.id, 21);
+  const unrelated = ask(h.alice, 22);
+  h.emit([join, sibling, unrelated]);
+  expect(attention(sibling)).toMatchObject({
+    category: "thread",
+    unread: true,
+  });
+  expect(attention(unrelated).unread).toBe(false);
+});
+
+it.each([true, false])(
+  "recovers a quiet branch witness without joining a sibling (branch retained: %s)",
+  async (retained) => {
+    const h = setup();
+    h.grant("room");
+    const root = message(h.viewer, "room", "Discussion", 11);
+    const ask = (time: number) =>
+      message(h.alice, "room", "Check", time, [
+        ["e", root.id, "", "reply"],
+        ["buzz:subthread-audience", "agents", "participants"],
+      ]);
+    const branch = ask(12);
+    const other = ask(13);
+    const under = (parent: RelayEvent) => [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ];
+    const answer = message(h.alice, "room", "Answer", 14, under(branch));
+    const joined = message(h.viewer, "room", "Follow up", 15, under(answer));
+    const ordinary = message(h.viewer, "room", "Main thread", 16, under(root));
+    const update = message(h.alice, "room", "Update", 17, under(branch));
+    const unrelated = message(h.alice, "room", "Other", 18, under(other));
+    h.query.mockImplementation(async (filters) =>
+      filters.some((filter) => filter.ids?.includes(root.id))
+        ? [root, branch]
+        : filters.some((filter) => filter.ids?.includes(answer.id))
+          ? [answer]
+          : filters.some(
+                (filter) =>
+                  filter.authors?.includes(h.viewer.pubkey) &&
+                  filter["#e"]?.includes(root.id),
+              )
+            ? [ordinary, joined]
+            : [],
+    );
+    h.emit([...(retained ? [branch, answer] : []), other, update, unrelated]);
+    const attention = (event: RelayEvent) =>
+      h.session.unread.attention("room", event.id);
+    if (retained) {
+      expect(attention(branch).pending).toBe(true);
+      await vi.waitFor(() => expect(attention(branch).category).toBe("thread"));
+    } else {
+      expect(attention(update).pending).toBe(true);
+    }
+    expect(attention(unrelated).pending).toBe(true);
+    await vi.waitFor(() => {
+      expect(attention(update)).toMatchObject({
+        category: "thread",
+        unread: true,
+      });
+      expect(attention(unrelated).pending).toBeUndefined();
+      expect(attention(unrelated).unread).toBe(false);
+    });
+  },
+);
+
+it.each(["quiet", "ordinary", "unavailable"])(
+  "checks missing ancestry before honoring a retained root follow (%s parent)",
+  async (parentKind) => {
+    const quiet = parentKind === "quiet";
+    const stored = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => stored.set(key, value),
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const h = setup();
+    h.grant("room");
+    const root = message(h.alice, "room", "Discussion", 11);
+    const ask = message(h.alice, "room", "Check", 12, [
+      ["e", root.id, "", "reply"],
+      ...(quiet ? [["buzz:subthread-audience", "agents", "participants"]] : []),
+    ]);
+    const under = (parent: RelayEvent) => [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ];
+    const answer = message(h.alice, "room", "Answer", 13, under(ask));
+    const update = message(h.alice, "room", "Update", 14, under(answer));
+    h.query.mockImplementation(async (filters) =>
+      parentKind !== "unavailable" &&
+      filters.some((filter) => filter.ids?.includes(ask.id))
+        ? [ask]
+        : [],
+    );
+    h.emit([root]);
+    await h.session.unread.follow("room", root.id, true);
+    h.emit([update, answer]);
+    const attention = () => h.session.unread.attention("room", update.id);
+    expect(attention().pending).toBe(true);
+    expect(attention().unread).toBe(false);
+    await vi.waitFor(() => {
+      expect(attention().pending).toBeUndefined();
+      expect(attention().unread).toBe(!quiet);
+      expect(attention().category).toBe(quiet ? undefined : "thread");
+    });
+  },
+);

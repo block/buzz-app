@@ -40,7 +40,9 @@ for (const density of ["default", "compact"]) {
   }) => {
     if (density === "compact") await page.clock.install();
     await page.setViewportSize({ width: 860, height: 700 });
-    await page.goto(`/tests/fixtures/activity-groups.html?thread-title&gutter`);
+    await page.goto(
+      `/tests/fixtures/activity-groups.html?thread-title&gutter&profiles`,
+    );
     await page
       .getByRole("button", {
         name: density === "compact" ? "Compact" : "Bubbles",
@@ -179,6 +181,18 @@ for (const density of ["default", "compact"]) {
         ? "Alt+Tab"
         : "Tab";
     if (density === "default") await page.keyboard.press(tab);
+    await page.keyboard.press(tab);
+    const tray = history.locator("[data-gutter-tray]");
+    for (const name of [
+      /^Thread by Jordan: Thread title fixture/,
+      /^Thread by Jordan: Second thread title/,
+      /^Thread by Avery: Third title/,
+    ]) {
+      await expect(tray.getByRole("button", { name })).toBeVisible();
+    }
+    await expect(
+      tray.getByRole("button", { name: "More message actions" }).first(),
+    ).toBeFocused();
     await page.keyboard.press(tab);
     await expect(firstTitle).toBeFocused();
     await page.keyboard.press("Enter");
@@ -903,7 +917,8 @@ test("a paused arrival callout tracks its gutter mark when earlier content grows
 }) => {
   await page.clock.install();
   await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.setViewportSize({ width: 900, height: 700 });
+  // Leave room for the expanded titles, their bylines and reply summaries.
+  await page.setViewportSize({ width: 900, height: 1050 });
   await page.goto(
     `/tests/fixtures/activity-groups.html?thread-title&gutter&review-mark&live-arrivals`,
   );

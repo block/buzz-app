@@ -539,3 +539,82 @@ it("replies delivered newest first behind an evicting post keep their thread", a
     { rootId: root.id, messageIds: replies.map((r) => r.id), unreadCount: 1 },
   ]);
 });
+
+it("keeps quiet branch participation when unrelated lookups evict fetched parents", async () => {
+  const { owner, store } = await setup();
+  const root = event(viewer, 9, 1, []);
+  const ask = (time: number) =>
+    event(peer, 9, time, [
+      ["e", root.id, "", "reply"],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]);
+  const under = (parent: RelayEvent, time: number, author = peer) =>
+    event(author, 9, time, [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ]);
+  const other = ask(2);
+  const mine = ask(3);
+  const answer = under(mine, 4);
+  const joined = under(answer, 5, viewer);
+  const quiet = under(other, 6);
+  const update = under(mine, 7);
+  store.push(other, answer, joined);
+  owner.accept([root, mine, quiet, update]);
+  const attention = (row: RelayEvent) =>
+    owner.capability.attention("c0", row.id);
+  const check = () => {
+    expect(attention(quiet).pending).toBeUndefined();
+    expect(attention(quiet).unread).toBe(false);
+    expect(attention(update).unread).toBe(true);
+  };
+  await vi.waitFor(check);
+  const parents = flood(1024, 10);
+  store.push(...parents);
+  const replies = parents.map((parent) => reply(peer, 2000, parent));
+  owner.accept(replies);
+  for (const row of replies) attention(row);
+  await vi.waitFor(() =>
+    expect(replies.some((row) => attention(row).pending)).toBe(false),
+  );
+  check();
+  const sibling = under(other, 2001);
+  owner.accept([sibling]);
+  await vi.waitFor(() => {
+    expect(attention(sibling).pending).toBeUndefined();
+    expect(attention(sibling).unread).toBe(false);
+  });
+});
+
+it("bounds ancestor recovery across a wide thread without alerting a parent-only follower", async () => {
+  const { owner, store, reader } = await setup();
+  const root = event(viewer, 9, 1, []);
+  const ask = event(peer, 9, 2, [
+    ["e", root.id, "", "reply"],
+    ["buzz:subthread-audience", "agents", "participants"],
+  ]);
+  const under = (parent: RelayEvent, author: string, time: number) =>
+    event(author, 9, time, [
+      ["e", root.id, "", "root"],
+      ["e", parent.id, "", "reply"],
+    ]);
+
+  const parents = new Set<string>();
+  for (let i = 0; i < 50; i++) {
+    const parent = under(root, peer, 3 + i);
+    parents.add(parent.id);
+    store.push(parent, under(parent, viewer, 60 + i));
+  }
+  const update = under(ask, peer, 120);
+  owner.accept([root, ask, update]);
+  await vi.waitFor(() => {
+    const state = owner.capability.attention("c0", update.id);
+    expect(state.pending).toBeUndefined();
+    expect(state.unread).toBe(false);
+  });
+  const reads = reader.read.mock.calls.flatMap(([filters]) =>
+    filters.flatMap((f) => f.ids ?? []),
+  );
+  expect(reads.length).toBeGreaterThan(0);
+  expect(reads.filter((id) => parents.has(id)).length).toBeLessThanOrEqual(32);
+});

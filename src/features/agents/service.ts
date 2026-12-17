@@ -1168,6 +1168,12 @@ export class AgentsService extends Service implements Agents {
     this.sessionAdmissions = createSessionAdmissions(
       ctx,
       executionStorage(storage),
+      async (key, id, signal) => {
+        const agent = this.agent(key);
+        if (!agent) return;
+        const event = await this.readParent(agent, id, signal);
+        return event && (hasEventProof(event) ? event : eventDto(event));
+      },
     );
     this.executions = createAgentExecutions(ctx, executionStorage(storage));
     this.mentionPlacements = createMentionPlacements(ctx);
@@ -1287,6 +1293,13 @@ export class AgentsService extends Service implements Agents {
         this.mentionPlacements.place(agent.key, channel, event, signal),
       mentionContext: (agent, channel, event) =>
         this.contextForMention(agent, channel, event),
+      rememberQuietRequest: (agent, channel, event) =>
+        this.sessionAdmissions.rememberQuietRequest(
+          agent.key,
+          agent.owner,
+          channel,
+          event,
+        ),
       routeConversation: (
         agent,
         type,
@@ -4480,6 +4493,30 @@ export class AgentsService extends Service implements Agents {
     this.state = Object.freeze({ ...this.state });
     this.notify();
   }
+  // Bound parent reads so one stuck lookup cannot hold up later mentions.
+  private async readParent(agent: Agent, parent: string, signal?: AbortSignal) {
+    if (!this.native) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    signal?.throwIfAborted();
+    let abort: (() => void) | undefined;
+    const [event] = await Promise.race([
+      this.native.query(agent, [{ ids: [parent], limit: 1 }]),
+      new Promise<never>((_, reject) => {
+        if (signal) {
+          abort = () => reject(signal.reason);
+          signal.addEventListener("abort", abort, { once: true });
+        }
+        timer = setTimeout(
+          () => reject(new Error("The parent lookup timed out")),
+          PARENT_LOOKUP_MS,
+        );
+      }),
+    ]).finally(() => {
+      clearTimeout(timer);
+      if (abort) signal?.removeEventListener("abort", abort);
+    });
+    return event;
+  }
   /** The event's surroundings for the classifier, from what the app knows. */
   private async context(
     agent: Agent,
@@ -5392,18 +5429,36 @@ export class AgentsService extends Service implements Agents {
     if (match?.mentions !== "quiet") return undefined;
     return Object.freeze(match.hint ? { hint: match.hint } : {});
   }
+  private controlPlace(
+    agent: Agent,
+    type: RegisteredAgentType,
+    place: SessionPlace,
+  ) {
+    if (!type.invocationRouting) return this.sessionPlace(agent, type, place);
+    const source = this.sessionAdmissions.controlSource(
+      agent.key,
+      agent.type,
+      place,
+      place.replyBranch,
+      agent.owner,
+    );
+    // A verified opener can predate this harness's first route receipt.
+    return (
+      source &&
+      this.sessionPlace(agent, type, source, source.root !== place.root)
+    );
+  }
   private sessionPlace(
     agent: Agent,
     type: RegisteredAgentType,
     source: SessionPlace,
+    routedBranch = false,
   ): SessionPlace {
     const summary = this.channelOf(agent, { tags: [["h", source.channelId]] });
     const scope = type.sessionControls?.scope(agent);
-    const isolated = this.sessionAdmissions.routed(
-      agent.key,
-      agent.type,
-      source,
-    );
+    const isolated =
+      routedBranch ||
+      this.sessionAdmissions.routed(agent.key, agent.type, source);
     const whole =
       summary?.channelType === "solo" ||
       summary?.channelType === "dm" ||
@@ -5429,12 +5484,9 @@ export class AgentsService extends Service implements Agents {
       runnersOf(this).transitioning(key)
     )
       return "unavailable";
-    return (
-      type?.sessionControls?.state(
-        agent,
-        this.sessionPlace(agent, type, place),
-      ) ?? "unavailable"
-    );
+    if (!type?.sessionControls) return "unavailable";
+    const actual = this.controlPlace(agent, type, place);
+    return actual ? type.sessionControls.state(agent, actual) : "unavailable";
   }
   async session(
     key: AgentKey,
@@ -5457,7 +5509,8 @@ export class AgentsService extends Service implements Agents {
       const current = shown();
       if (current?.type !== agent.type || !this.types().includes(type))
         throw new Error("The agent's harness changed. Try again.");
-      const actual = this.sessionPlace(current, type, place);
+      const actual = this.controlPlace(current, type, place);
+      if (!actual) throw new Error("The reply target is unavailable.");
       await type.sessionControls?.run(
         current,
         actual,

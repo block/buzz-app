@@ -1,3 +1,4 @@
+import { replySessionPlace } from "../relay/subthread-audience";
 import { createPortal } from "react-dom";
 import { ForwardDisclosure } from "./ForwardDisclosure";
 import { pastedForward } from "./forward-clipboard";
@@ -322,13 +323,18 @@ const acceptedDrafts = new WeakMap<
   Map<string, AcceptedDraft>
 >();
 type RecoveredSend = {
+  broadcast: boolean;
   draft: MentionDraft;
   picks?: DraftPicks;
   preparationError?: unknown;
 };
+type RecoveryListener = {
+  recover: (recovered: RecoveredSend) => void;
+  currentRows: () => readonly ChannelMessage[] | undefined;
+};
 const recoveryListeners = new WeakMap<
   ComposerSession,
-  Map<string, Set<(recovered: RecoveredSend) => void>>
+  Map<string, Set<RecoveryListener>>
 >();
 // A recovery that no mounted composer consumed replays on remount. Only the
 // unpersisted parts need it: the pick snapshot and a preparation failure. The
@@ -355,7 +361,7 @@ function notifyRecovered(
   }
   byKey.set(key, recovered);
   for (const listener of recoveryListeners.get(session)?.get(key) ?? [])
-    listener(recovered);
+    listener.recover(recovered);
 }
 function errorForRecovery(reason: unknown) {
   return reason instanceof Error
@@ -389,7 +395,7 @@ type PendingRefusal = { name: string; reason: keyof typeof pendingRefusals };
 function subscribeRecovery(
   session: ComposerSession,
   key: string,
-  listener: (recovered: RecoveredSend) => void,
+  listener: RecoveryListener,
 ) {
   let byKey = recoveryListeners.get(session);
   if (!byKey) {
@@ -1066,7 +1072,9 @@ function Composer({
     // A follow-up an earlier release saved is this composer's prefill, not
     // the user's draft: history seeds it now, and the first save replaces it.
     const saved = restoreChatLinks(
-      legacyFollowupDraft(stored) ? mentionDraft("") : stored,
+      !stored.keepInThread && legacyFollowupDraft(stored)
+        ? mentionDraft("")
+        : stored,
     );
     // An own Solo chat alone with agents seeds its toolbar, not the text.
     const source =
@@ -1399,18 +1407,25 @@ function Composer({
       currentRoster.current,
       new Set((agents?.joinable() ?? []).map((agent) => agent.pubkey)),
     );
-  const sessionPlace = useMemo(
-    () => ({
+  const sessionPlace = useMemo(() => {
+    if (solo || channelType === "dm" || channelType === "solo" || !threadRootId)
+      return { channelId };
+    return replySessionPlace(
+      editMessages,
       channelId,
-      ...(!solo &&
-      channelType !== "dm" &&
-      channelType !== "solo" &&
-      threadRootId
-        ? { root: threadRootId }
-        : {}),
-    }),
-    [channelId, solo, channelType, threadRootId],
-  );
+      threadRootId,
+      sourceRootId,
+      replyParentId,
+    );
+  }, [
+    channelId,
+    solo,
+    channelType,
+    threadRootId,
+    sourceRootId,
+    replyParentId,
+    editMessages,
+  ]);
   // A one-to-one DM wakes its other member without an explicit mention.
   // Include that session in both the rendered state and late send rechecks.
   const sessionTargets = (pubkeys: readonly string[]) =>
@@ -1430,13 +1445,40 @@ function Composer({
       ? soloAudience(text, typed, routed, (key) => !referenced(key)).recipients
       : typed;
   };
+  // The reply target can clear as soon as an upload starts. Keep its IDs
+  // but let newly loaded history resolve a previously missing ancestor.
+  const { currentRows } = useLatestCallbacks({
+    currentRows: () => editMessages,
+  });
   const compactingNow = (
     recipients = sendRecipients().map((item) => item.pubkey),
-  ) =>
-    sessionTargets(recipients).some((pubkey) => {
+  ) => {
+    let place = sessionPlace;
+    if (threadRootId && "replyBranch" in place && place.replyBranch === null) {
+      const resolve = (rows: readonly ChannelMessage[] | undefined) =>
+        replySessionPlace(
+          rows,
+          channelId,
+          threadRootId,
+          sourceRootId,
+          replyParentId,
+        );
+      // Uploads outlive tabs. Keep the sender's last known history, then
+      // check composers reopened on this draft for a missing opener.
+      let target = resolve(currentRows());
+      for (const listener of recoveryListeners.get(session)?.get(recoveryKey) ??
+        []) {
+        if (target.replyBranch !== null) break;
+        if (listener.currentRows !== currentRows)
+          target = resolve(listener.currentRows());
+      }
+      place = target;
+    }
+    return sessionTargets(recipients).some((pubkey) => {
       const key = agents?.find(pubkey)?.key;
-      return !!key && agents?.sessionState(key, sessionPlace) === "compacting";
+      return !!key && agents?.sessionState(key, place) === "compacting";
     });
+  };
 
   const caret = useRef<number | undefined>(undefined);
   const input = useRef<ComposerInputElement>(null);
@@ -1639,8 +1681,14 @@ function Composer({
 
   const saveDraft = (
     next: MentionDraft,
-    source: "action" | "editor" | "prefill" = "action",
+    source: "action" | "editor" | "prefill" | "delivery" = "action",
   ) => {
+    if (
+      source !== "delivery" &&
+      valueRef.current.keepInThread &&
+      (!untouchedDraft(next) || sentFiles.length)
+    )
+      next = { ...next, keepInThread: true };
     const { chatCards, forward, gifs } = valueRef.current;
     if (chatCards || forward !== undefined || gifs)
       next = restoreChatLinks({
@@ -2293,10 +2341,35 @@ function Composer({
     !replacing &&
     !value.forward &&
     outbox?.supports(9);
+  const targetAgent = addressedKeys.length === 1 ? addressedKeys[0] : undefined;
+  const supportsQuiet = (key: string) => {
+    const agent = agents?.find(key);
+    return (
+      agent &&
+      agent.owner === session.viewer &&
+      agents
+        ?.types()
+        .some((type) => type.key === agent.type && type.invocationRouting)
+    );
+  };
+  const canAskQuietly =
+    canBroadcast &&
+    host &&
+    !submission &&
+    targetAgent &&
+    !outside.muted.includes(targetAgent) &&
+    supportsQuiet(targetAgent)
+      ? targetAgent
+      : undefined;
+  const quiet = !!canAskQuietly && !value.keepInThread && !alsoSendToChannel;
   const emptyDraft = untouchedDraft(value) && !sentFiles.length;
   useLayoutEffect(() => {
     if (!canBroadcast || !presented || emptyDraft) setAlsoSendToChannel(false);
   }, [canBroadcast, presented, emptyDraft]);
+  function chooseQuiet(checked: boolean) {
+    const { keepInThread, ...draft } = valueRef.current;
+    saveDraft(checked ? draft : { ...draft, keepInThread: true }, "delivery");
+  }
   const emojiCatalog = useSyncExternalStore(
     session.emoji.subscribe,
     session.emoji.snapshot,
@@ -2363,12 +2436,17 @@ function Composer({
   // remain the chat's current choices, including edits made during an upload.
   const reconcileDraft = useEffectEvent(
     (
-      restored?: MentionDraft,
-      recoveredPicks?: DraftPicks,
+      recovery?: RecoveredSend,
       deletedRevision?: string,
       // The draft was hidden until now, behind a message edit.
       hidden = false,
     ) => {
+      const restored = recovery?.draft;
+      function restoreChoices() {
+        if (!recovery) return;
+        setAlsoSendToChannel(!!canBroadcast && presented && recovery.broadcast);
+        if (!stickyPicks) setPicks(recovery.picks ?? {});
+      }
       traceDraft(scope, draftKey, "reconcile", diagnosticEditor);
       if (
         submission ||
@@ -2391,8 +2469,8 @@ function Composer({
         if (current !== undefined) {
           setAccepted(undefined);
           loadSaved(current);
-          if (!stickyPicks && restored && current === JSON.stringify(restored))
-            setPicks(recoveredPicks ?? {});
+          if (restored && current === JSON.stringify(restored))
+            restoreChoices();
         }
         return;
       }
@@ -2407,8 +2485,7 @@ function Composer({
       if (current === revision.current) {
         // The storage listener usually loads the recovered revision before
         // its notification arrives.
-        if (!stickyPicks && recovering && !dirty.current)
-          setPicks(recoveredPicks ?? {});
+        if (recovering && !dirty.current) restoreChoices();
         return;
       }
       const empty =
@@ -2448,7 +2525,7 @@ function Composer({
         }
         return;
       } else loadSaved(current);
-      if (!stickyPicks && recovering) setPicks(recoveredPicks ?? {});
+      if (recovering) restoreChoices();
     },
   );
   const editingDraft = !!editing.target || !!replacing;
@@ -2467,7 +2544,6 @@ function Composer({
       (_key, removed) =>
         reconcileDraft(
           undefined,
-          undefined,
           removed?.find(({ key }) => key === draftKey)?.revision,
         ),
       draftKey,
@@ -2476,8 +2552,7 @@ function Composer({
     // The draft restored on leaving an edit was hidden throughout it, so a
     // fully saved one follows wherever focus lands afterwards.
     reconcileDraft(
-      deferredRecovery.current?.draft,
-      deferredRecovery.current?.picks,
+      deferredRecovery.current,
       undefined,
       wasEditing.current && !editingDraft,
     );
@@ -2492,16 +2567,17 @@ function Composer({
   const receiveRecovery = useEffectEvent((recovered: RecoveredSend) => {
     const hidden = editing.target || replacingRef.current;
     if (hidden) deferredRecovery.current = recovered;
-    reconcileDraft(recovered.draft, recovered.picks);
+    reconcileDraft(recovered);
     if (!hidden) {
       takeMissedRecovery(session, recoveryKey);
       setError(errorForRecovery(recovered.preparationError));
     }
   });
   useEffect(() => {
-    const stop = subscribeRecovery(session, recoveryKey, (recovered) =>
-      receiveRecovery(recovered),
-    );
+    const stop = subscribeRecovery(session, recoveryKey, {
+      recover: (recovered) => receiveRecovery(recovered),
+      currentRows,
+    });
     // Recovery may have completed between unmount and this subscription. Replay
     // only if its saved caption still owns the draft; never attach an old error
     // to a replacement written while the composer was away.
@@ -2512,7 +2588,7 @@ function Composer({
       else takeMissedRecovery(session, recoveryKey);
     }
     return stop;
-  }, [session, recoveryKey, scope, draftKey]);
+  }, [session, recoveryKey, scope, draftKey, currentRows]);
   function resolveDraft(keep: boolean) {
     cancelDraftSave();
     const current = viewRevision(scope, draftKey);
@@ -3735,7 +3811,7 @@ function Composer({
     return { recipients, references };
   }
   async function send(human = false, at?: number) {
-    const broadcast = canBroadcast && alsoSendToChannel;
+    const broadcast = !quiet && canBroadcast && alsoSendToChannel;
     const replaced = replacingRef.current;
     if (replaced) at = replaced.at;
     if (
@@ -3921,6 +3997,16 @@ function Composer({
       }
     }
     const recipientsNow = sendRecipients();
+    if (
+      quiet &&
+      (!canAskQuietly ||
+        recipientsNow.length !== 1 ||
+        recipientsNow[0]?.pubkey !== canAskQuietly ||
+        !supportsQuiet(canAskQuietly))
+    ) {
+      setError("Check the agent for this quiet subthread and try again.");
+      return;
+    }
     if (needsRecipient && !recipientsNow.length) {
       setError(recipientHint);
       return;
@@ -4217,6 +4303,16 @@ function Composer({
         !sameAttachmentSelection(sendingFiles(), capturedAttachments)
       )
         return;
+      if (
+        quiet &&
+        (recipients.length !== 1 ||
+          recipients[0] !== canAskQuietly ||
+          !canAskQuietly ||
+          !supportsQuiet(canAskQuietly))
+      ) {
+        setError("Check the agent for this quiet subthread and try again.");
+        return;
+      }
       const preparedRevision = viewRevision(scope, draftKey);
       if (preparedRevision !== savedRevision) {
         diagnose("send-prepare-conflict", savedRevision, preparedRevision);
@@ -4330,7 +4426,7 @@ function Composer({
                 references,
                 sentPicks,
                 replaced ? replaced.mediaTargetUrl : mediaTargetUrl,
-                ...(broadcast ? [true] : []),
+                ...(quiet ? [false, true] : broadcast ? [true] : []),
               )
             : main.messages.sendTemplate(
                 channelId,
@@ -4462,15 +4558,22 @@ function Composer({
               references.length ||
               tuned ||
               mediaTargetUrl ||
-              broadcast
+              broadcast ||
+              quiet
                 ? [replyParentId]
                 : []),
-              ...(references.length || tuned || mediaTargetUrl || broadcast
+              ...(references.length ||
+              tuned ||
+              mediaTargetUrl ||
+              broadcast ||
+              quiet
                 ? [references]
                 : []),
-              ...(tuned || mediaTargetUrl || broadcast ? [sentPicks] : []),
-              ...(mediaTargetUrl || broadcast ? [mediaTargetUrl] : []),
-              ...(broadcast ? [true] : []),
+              ...(tuned || mediaTargetUrl || broadcast || quiet
+                ? [sentPicks]
+                : []),
+              ...(mediaTargetUrl || broadcast || quiet ? [mediaTargetUrl] : []),
+              ...(quiet ? [false, true] : broadcast ? [true] : []),
             )
           : references.length || tuned
             ? sender.messages.send(
@@ -4526,6 +4629,7 @@ function Composer({
                   ? { parentId: replyParentId }
                   : {}),
                 ...(broadcast ? { broadcast: true } : {}),
+                ...(quiet ? { quietSubthread: true } : {}),
                 text: content,
                 recipients,
                 references,
@@ -4705,6 +4809,7 @@ function Composer({
             notifyRecovered(session, recoveryKey, {
               draft: captured,
               picks: capturedPicks,
+              broadcast: !!broadcast,
               preparationError,
             });
             return true;
@@ -5852,6 +5957,18 @@ function Composer({
                   className={styles.composerSendGroup}
                   data-thread-broadcast={canBroadcast || undefined}
                 >
+                  {canAskQuietly && (
+                    <Checkbox
+                      variant="toolbar"
+                      size="sm"
+                      label="Ask in a quiet subthread"
+                      checked={quiet}
+                      disabled={
+                        editingDisabled || sendPending || alsoSendToChannel
+                      }
+                      onCheckedChange={chooseQuiet}
+                    />
+                  )}
                   {canBroadcast && (
                     <Checkbox
                       variant="toolbar"
@@ -5859,7 +5976,10 @@ function Composer({
                       label="Also send to channel"
                       checked={alsoSendToChannel}
                       disabled={editingDisabled || sendPending}
-                      onCheckedChange={setAlsoSendToChannel}
+                      onCheckedChange={(checked) => {
+                        if (checked) chooseQuiet(false);
+                        setAlsoSendToChannel(checked);
+                      }}
                     />
                   )}
                   <IconButton

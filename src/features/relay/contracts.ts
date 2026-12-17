@@ -133,6 +133,15 @@ export type MembershipChange = Readonly<{
   actor: string;
   target: string;
 }>;
+export type SessionBranch =
+  | string
+  | Readonly<{
+      id: string;
+      recipient: string;
+      signer: string;
+      nested: boolean;
+    }>;
+
 export type ChannelMessage = Readonly<{
   id: string;
   channelId: string;
@@ -158,6 +167,14 @@ export type ChannelMessage = Readonly<{
    * between agents, shown quietly; `details` is fuller material for people,
    * read in its own viewer. Absent means everyone; unknown values too. */
   audience?: "agents" | "details";
+  /** Visual fallback for a specific audience. Delivery is decided separately. */
+  outlinedAudience?: true;
+  /** Nearest explicit audience stops session inheritance for replies. */
+  sessionBoundary?: "agents" | "thread";
+  /** A sheet anchor can inherit a session from outside the displayed rows. Null means the main thread. */
+  inheritedSessionBranch?: SessionBranch | null;
+  /** Sole recipient of a verified quiet request. */
+  sessionRecipient?: string;
   /** Signed `relayed-from` tag: the signer's claim that this agent wrote the
    * text in another chat. `verified` when the signer is the author and the
    * agent's cryptographically verified owner; only then is it drawn as the agent's. */

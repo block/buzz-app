@@ -413,6 +413,14 @@ async function edit() {
   expect(screen.queryByRole("dialog", { name: "Edit message" })).toBeNull();
 }
 
+it("omits Minimize when the surface cannot show a title but still offers editing", async () => {
+  await fixture();
+  await screen.findByRole("menuitem", { name: "Edit message" });
+  expect(
+    screen.queryByRole("menuitem", { name: "Minimize for everyone" }),
+  ).toBeNull();
+});
+
 it("edits in the composer, retains a rejected change and retries the same operation", async () => {
   const h = await fixture();
   await edit();
@@ -581,9 +589,12 @@ it.each(["member", "guest"] as const)(
   },
 );
 
-it("does not expose edit or delete for another person's message", async () => {
+it("does not expose edit, minimize or delete for another person's message", async () => {
   await fixture(false);
   await screen.findByRole("menuitem", { name: /Mark as (unread|read)/ });
+  expect(
+    screen.queryByRole("menuitem", { name: "Minimize for everyone" }),
+  ).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Edit message" })).toBeNull();
   expect(screen.queryByRole("menuitem", { name: "Delete message" })).toBeNull();
 });

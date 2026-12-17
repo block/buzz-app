@@ -8941,3 +8941,26 @@ it("keeps focus on a selected message row when its menu closes with Escape", asy
     cleanup();
   }
 });
+
+it("keeps a custom audience message readable without a plugin", () => {
+  const author = keypair(),
+    relay = keypair();
+  onTestFinished(cleanup);
+  const [folded] = foldMessages("channel", relay.pubkey, [
+    message(author, "channel", "Check the schedule", 1, [
+      ["audience", "example:task"],
+    ]),
+  ]);
+  if (!folded) throw new Error("Missing message");
+  renderDom(
+    <MessageRow
+      row={folded}
+      profile={undefined}
+      media={() => undefined}
+      onOpenLink={() => false}
+      day={false}
+      retry={undefined}
+    />,
+  );
+  expect(screen.getByText("Check the schedule")).toBeVisible();
+});

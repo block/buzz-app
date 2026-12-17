@@ -92,6 +92,8 @@ import { createMessages } from "../relay/messages";
 import { ClaudeProcess } from "../../bundled/claude-code/claude";
 import { fakeSpawn } from "../../bundled/claude-code/claude-testing";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
+import { createSessionAdmissions } from "../agents/session-admission";
+import { memoryStorage } from "../agents/test-fakes";
 import { AgentsContext } from "../agents/react";
 import type { Agents, Models } from "../agents/service";
 import { ONLY_AGENTS_JOIN } from "../relay/direct-message-policy";
@@ -2153,6 +2155,7 @@ async function mountUploadComposer(
     allowChannelBroadcast?: boolean;
     sourceRootId?: string;
     sourceMessages?: boolean;
+    soloLink?: string;
     sourcePrivacy?: "private" | "dm" | "solo" | "public";
     destination?: string;
     mediaTimeSeconds?: number;
@@ -2207,7 +2210,37 @@ async function mountUploadComposer(
         uploadCalls.push({ file, signal, progress, result });
         return result.promise;
       },
+      ...(options.soloLink ? { channelDetails: { sign, publish } } : {}),
       async query(filters) {
+        const id = options.soloLink;
+        if (id && filters.some((filter) => filter["#d"]?.includes(id))) {
+          return [
+            metadata(relay, id, "My chat", 1700000000, [
+              ["t", "stream"],
+              ["t", "buzz.solo"],
+              ["private"],
+              ["P", viewer.pubkey],
+            ]),
+            signed(relay, {
+              kind: 39001,
+              created_at: 1700000000,
+              content: "",
+              tags: [
+                ["d", id],
+                ["p", viewer.pubkey, "owner"],
+              ],
+            }),
+            signed(relay, {
+              kind: 39002,
+              created_at: 1700000000,
+              content: "",
+              tags: [
+                ["d", id],
+                ["p", viewer.pubkey, "", "owner"],
+              ],
+            }),
+          ];
+        }
         const window = threadWindowQuery(
           {
             relay,
@@ -2263,16 +2296,18 @@ async function mountUploadComposer(
                           "channel",
                           "General",
                           1700000000,
-                          options.sourcePrivacy === "private"
-                            ? [["private"]]
-                            : options.sourcePrivacy === "dm"
-                              ? [["t", "dm"]]
-                              : options.sourcePrivacy === "solo"
-                                ? [
-                                    ["t", "stream"],
-                                    ["t", "buzz.solo"],
-                                  ]
-                                : [],
+                          options.soloLink
+                            ? [["t", "stream"]]
+                            : options.sourcePrivacy === "private"
+                              ? [["private"]]
+                              : options.sourcePrivacy === "dm"
+                                ? [["t", "dm"]]
+                                : options.sourcePrivacy === "solo"
+                                  ? [
+                                      ["t", "stream"],
+                                      ["t", "buzz.solo"],
+                                    ]
+                                  : [],
                         ),
                   ]
                 : [],
@@ -2300,6 +2335,11 @@ async function mountUploadComposer(
       { kinds: [39000], "#d": ["channel"], limit: 1 },
     ]),
   );
+  const linked = options.soloLink;
+  if (linked)
+    await act(() =>
+      owner.session.read([{ kinds: [39000, 39002], "#d": [linked], limit: 3 }]),
+    );
   if (options.destination === "other") await otherMembership(true);
   let destination = options.destination ?? "channel";
   const scope = `https://relay.example.test:${viewer.pubkey}`;
@@ -2309,6 +2349,8 @@ async function mountUploadComposer(
   let twin: boolean | undefined;
   // Work that runs in the commit that holds the composer.
   let onHeld: (() => (() => void) | undefined) | undefined;
+  let replyParentId = options.replyParentId;
+  let editMessages: readonly ChannelMessage[] | undefined;
   const one = (active: boolean, shown: boolean, probe = false) => (
     <StillHeld active={active}>
       <MessageComposer
@@ -2329,9 +2371,8 @@ async function mountUploadComposer(
           : {})}
         allowChannelBroadcast={options.allowChannelBroadcast ?? false}
         sourceRootId={options.sourceRootId}
-        {...(options.replyParentId
-          ? { replyParentId: options.replyParentId }
-          : {})}
+        replyParentId={replyParentId}
+        editMessages={editMessages}
         {...(options.onSend ? { onSend: options.onSend } : {})}
       />
       {probe && <InHeldCommit run={onHeld} />}
@@ -2369,6 +2410,15 @@ async function mountUploadComposer(
     otherMembership,
     retargetChannel: (id: string) => {
       destination = id;
+      view.rerender(composer());
+    },
+    showThread(rows: readonly ChannelMessage[], parent?: string) {
+      editMessages = rows;
+      replyParentId = parent;
+      view.rerender(composer());
+    },
+    reopen() {
+      view.rerender(<div />);
       view.rerender(composer());
     },
     present: (presented: boolean, shown = true) =>
@@ -4844,13 +4894,46 @@ const sessionAgents = (
   };
 };
 
-it("keeps task drafts and session controls separate while replying in their source thread", async () => {
+it("keeps task drafts separate while replying in their source thread", async () => {
   const agents = sessionAgents("channel");
   const source = "e".repeat(64);
+  const branch = "b".repeat(64);
   const task = editableMessage({
     id: "c".repeat(64),
     threadRootId: source,
+    inheritedSessionBranch: branch,
     mentions: [],
+  });
+  const ctx = new Context();
+  onTestFinished(async () => {
+    await ctx.fiber.dispose();
+  });
+  ctx.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const storage = memoryStorage();
+  const admissions = createSessionAdmissions(ctx, storage);
+  const key = (kind: string, id: string) =>
+    "buzz.agents.session-admission.v1:" +
+    JSON.stringify([kind, first.pubkey, "test/agent", "channel", id]);
+  const main = JSON.stringify({ sessionKey: "main" });
+  const savedTask = JSON.stringify({ sessionKey: "task" });
+  await storage.set(key("source", source), main);
+  await storage.set(key("source", branch), savedTask);
+  await storage.set(
+    key("route-conversation", branch),
+    JSON.stringify({ root: source, parent: branch, quiet: true }),
+  );
+  agents.session.mockImplementation(async (agent, place, action) => {
+    const target = admissions.controlSource(
+      agent,
+      "test/agent",
+      place,
+      place.replyBranch,
+    );
+    if (target && action === "new")
+      await admissions.reset(agent, "test/agent", target, async () => {});
   });
   const h = mount(
     { threadRootId: task.id },
@@ -4870,28 +4953,71 @@ it("keeps task drafts and session controls separate while replying in their sour
   await h.user.click(
     await screen.findByRole("button", { name: /Model.*effort/ }),
   );
-  await h.user.click(
+  expect(
     await screen.findByRole("button", { name: "Compact session" }),
-  );
-  expect(agents.session).toHaveBeenCalledWith(
-    first.pubkey,
-    { channelId: "channel", root: task.id },
-    "compact",
-  );
+  ).toBeEnabled();
   await h.user.click(
     screen.getByRole("button", { name: "Start a new session" }),
   );
-  expect(agents.session).toHaveBeenCalledWith(
-    first.pubkey,
-    { channelId: "channel", root: task.id },
-    "new",
+  await waitFor(() =>
+    expect(storage.get(key("source", branch))).not.toBe(savedTask),
   );
+  expect(storage.get(key("source", source))).toBe(main);
   await h.user.keyboard("{Escape}");
   h.submit();
   await waitFor(() => expect(h.messages.reply).toHaveBeenCalledOnce());
   expect(h.messages.reply.mock.calls[0]?.[1]).toBe(source);
   expect(h.messages.reply.mock.calls[0]?.[5]).toBe(task.id);
 });
+
+it.each([false, true])(
+  "rechecks the original reply when its quiet opener loads during upload (reopen %s)",
+  async (reopen) => {
+    const agents = sessionAgents("thread");
+    const root = "b".repeat(64);
+    const opener = editableMessage({
+      id: "d".repeat(64),
+      threadRootId: root,
+      replyParentId: root,
+      sessionBoundary: "agents",
+    });
+    const answer = editableMessage({
+      threadRootId: root,
+      replyParentId: opener.id,
+    });
+    const state = agents.sessionState;
+    vi.spyOn(agents, "sessionState").mockImplementation((key, place) =>
+      place.replyBranch === opener.id
+        ? state(key, place)
+        : place.replyBranch === null
+          ? "unavailable"
+          : "idle",
+    );
+    const h = await mountUploadComposer({
+      agents,
+      members: [first.pubkey],
+      defaultMention: first,
+      threadRootId: root,
+    });
+    h.showThread([answer], answer.id);
+    attachByPaste(h.input(), attachmentFile("waiting.txt"));
+    await userEvent.type(h.input(), "keep this caption");
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    await waitFor(() => expect(h.input()).toHaveValue(""));
+    if (reopen) h.reopen();
+    h.showThread([opener, answer]);
+    act(() => agents.setSessionState("compacting"));
+    await act(async () => {
+      h.uploadCalls[0]?.result.resolve(uploadDescriptor("waiting.txt"));
+    });
+    await waitFor(() =>
+      expect(h.input()).toHaveValue("keep this caption@Honey "),
+    );
+    expect(screen.getByText("waiting.txt")).toBeVisible();
+    expect(h.publish).not.toHaveBeenCalled();
+  },
+);
 
 it("restores an attachment draft instead of publishing when compaction starts during upload", async () => {
   const agents = sessionAgents("channel");
@@ -22885,3 +23011,264 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+async function quietDraft(
+  members = [first.pubkey, second.pubkey],
+  eligibility: "supported" | "other owner" | "unsupported" = "supported",
+  {
+    soloLink,
+    shareFirst = false,
+  }: { soloLink?: string; shareFirst?: boolean } = {},
+) {
+  const agents = sessionAgents("thread");
+  Object.assign(agents, { portable: async () => ({ agents: [] }) });
+  const h = await mountUploadComposer({
+    agents,
+    ...(soloLink ? { soloLink } : {}),
+    threadRootId: "b".repeat(64),
+    allowChannelBroadcast: true,
+    members,
+    ...(!shareFirst ? { defaultMention: first } : {}),
+  });
+  const agent = agents.find(first.pubkey);
+  const type = agents.types()[0];
+  if (!agent || !type) throw new Error("Missing agent fixture");
+  Object.assign(agent, {
+    owner:
+      eligibility === "other owner" ? second.pubkey : h.owner.session.viewer,
+  });
+  Object.assign(type, { invocationRouting: eligibility !== "unsupported" });
+  await userEvent.type(h.input(), "Check coverage");
+  if (shareFirst) {
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "Also send to channel" }),
+    );
+    act(() => h.input().insertText("", first));
+  }
+  return h;
+}
+
+it.each(["other owner", "unsupported"] as const)(
+  "sends ordinary mentions for %s",
+  async (eligibility) => {
+    const h = await quietDraft(undefined, eligibility);
+    expect(
+      screen.queryByRole("checkbox", { name: "Ask in a quiet subthread" }),
+    ).toBeNull();
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const tags = h.publish.mock.calls[0]?.[0].tags;
+    expect(tags).toContainEqual(["p", first.pubkey]);
+    expect(tags).not.toContainEqual([
+      "buzz:subthread-audience",
+      "agents",
+      "participants",
+    ]);
+  },
+);
+
+it("keeps a prefilled outside agent reference out of quiet delivery", async () => {
+  const h = await quietDraft([second.pubkey]);
+  expect(
+    screen.queryByRole("checkbox", { name: "Ask in a quiet subthread" }),
+  ).toBeNull();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const tags = h.publish.mock.calls[0]?.[0].tags;
+  expect(tags).not.toContainEqual(["p", first.pubkey]);
+  expect(tags).not.toContainEqual([
+    "buzz:subthread-audience",
+    "agents",
+    "participants",
+  ]);
+});
+
+async function quietComposer() {
+  const h = await quietDraft();
+  const control = await screen.findByRole("checkbox", {
+    name: "Ask in a quiet subthread",
+  });
+  expect(control).toBeChecked();
+  return { h, control };
+}
+
+it.each([
+  { broadcast: false, hidden: "never" },
+  { broadcast: false, hidden: "closed" },
+  { broadcast: true, hidden: "never" },
+  { broadcast: true, hidden: "during recovery" },
+  { broadcast: true, hidden: "after recovery" },
+])(
+  "keeps a quiet opt-out when retrying a failed upload (broadcast $broadcast, hidden $hidden)",
+  async ({ broadcast, hidden }) => {
+    const { h, control } = await quietComposer();
+    fireEvent.click(
+      broadcast
+        ? screen.getByRole("checkbox", { name: "Also send to channel" })
+        : control,
+    );
+    attachByPaste(h.input(), attachmentFile("retry.txt"));
+    await within(h.form()).findByText("retry.txt");
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    if (hidden === "during recovery") h.present(false, false);
+    await act(async () => {
+      h.uploadCalls[0]?.result.reject(new Error("relay down"));
+    });
+    if (hidden === "after recovery") {
+      await waitFor(() =>
+        expect(
+          screen.getByRole("checkbox", { name: "Also send to channel" }),
+        ).toBeChecked(),
+      );
+      h.present(false, false);
+    }
+    if (hidden === "closed") {
+      await screen.findByRole("button", { name: /Retry/ });
+      h.reopen();
+    } else if (hidden !== "never") h.present(true);
+    await userEvent.click(await screen.findByRole("button", { name: /Retry/ }));
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(2));
+    await act(async () => {
+      h.uploadCalls[1]?.result.resolve(uploadDescriptor("retry.txt"));
+    });
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const tags = h.publish.mock.calls[0]?.[0].tags;
+    expect(tags).toContainEqual(["p", first.pubkey]);
+    if (broadcast && hidden === "never")
+      expect(tags).toContainEqual(["broadcast", "1"]);
+    else expect(tags).not.toContainEqual(["broadcast", "1"]);
+    expect(tags).not.toContainEqual([
+      "buzz:subthread-audience",
+      "agents",
+      "participants",
+    ]);
+  },
+);
+
+it.each([false, true])(
+  "keeps quiet off after reopening a shared draft (share first %s)",
+  async (shareFirst) => {
+    const h = await quietDraft(undefined, "supported", { shareFirst });
+    if (!shareFirst)
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Also send to channel" }),
+      );
+    h.reopen();
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const tags = h.publish.mock.calls[0]?.[0].tags;
+    expect(tags).toContainEqual(["p", first.pubkey]);
+    expect(tags).not.toContainEqual(["broadcast", "1"]);
+    expect(tags).not.toContainEqual([
+      "buzz:subthread-audience",
+      "agents",
+      "participants",
+    ]);
+  },
+);
+
+it.each([false, true])(
+  "keeps quiet off after cancelling a Solo link broadcast (share first %s)",
+  async (shareFirst) => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    const h = await quietDraft(undefined, "supported", {
+      soloLink: id,
+      shareFirst,
+    });
+    const end = h.input().value.length;
+    act(() => {
+      h.input().setSelectionRange(end, end);
+      h.input().insertText(` buzz://channel/${id}`);
+    });
+    if (!shareFirst)
+      fireEvent.click(
+        screen.getByRole("checkbox", { name: "Also send to channel" }),
+      );
+    fireEvent.click(h.send());
+    const dialog = await screen.findByRole("alertdialog", {
+      name: "Share this chat?",
+    });
+    await userEvent.click(
+      within(dialog).getByRole("button", { name: "Cancel" }),
+    );
+    act(() => {
+      const input = h.input();
+      input.focus();
+      input.setSelectionRange(end, input.value.length);
+      input.insertText(" again");
+    });
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const tags = h.publish.mock.calls[0]?.[0].tags;
+    expect(tags).toContainEqual(["p", first.pubkey]);
+    expect(tags).not.toContainEqual(["broadcast", "1"]);
+    expect(tags).not.toContainEqual([
+      "buzz:subthread-audience",
+      "agents",
+      "participants",
+    ]);
+  },
+);
+
+it("defaults a single supported agent mention to a quiet subthread", async () => {
+  const { h } = await quietComposer();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(h.publish.mock.calls[0]?.[0].tags).toEqual(
+    expect.arrayContaining([
+      ["e", "b".repeat(64), "", "reply"],
+      ["p", first.pubkey],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]),
+  );
+});
+
+it.each([false, true])(
+  "can opt out of quiet delivery (broadcast %s)",
+  async (broadcast) => {
+    const { h, control } = await quietComposer();
+    fireEvent.click(
+      broadcast
+        ? screen.getByRole("checkbox", { name: "Also send to channel" })
+        : control,
+    );
+    expect(control).not.toBeChecked();
+    await userEvent.type(h.input(), " again");
+    expect(control).not.toBeChecked();
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+    const tags = h.publish.mock.calls[0]?.[0].tags;
+    expect(tags).not.toContainEqual([
+      "buzz:subthread-audience",
+      "agents",
+      "participants",
+    ]);
+    if (broadcast) expect(tags).toContainEqual(["broadcast", "1"]);
+    else expect(tags).not.toContainEqual(["broadcast", "1"]);
+    h.reopen();
+    await userEvent.type(h.input(), "Next request");
+    expect(
+      await screen.findByRole("checkbox", { name: "Ask in a quiet subthread" }),
+    ).toBeChecked();
+  },
+);
+
+it("keeps a request addressed to an agent and a person in the main thread", async () => {
+  const { h, control } = await quietComposer();
+  act(() => {
+    h.input().insertText("", { pubkey: second.pubkey, name: "Jo" });
+  });
+  expect(control).not.toBeInTheDocument();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const tags = h.publish.mock.calls[0]?.[0].tags;
+  expect(tags).toContainEqual(["p", first.pubkey]);
+  expect(tags).toContainEqual(["p", second.pubkey]);
+  expect(tags).not.toContainEqual([
+    "buzz:subthread-audience",
+    "agents",
+    "participants",
+  ]);
+});

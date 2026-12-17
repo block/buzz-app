@@ -1,15 +1,17 @@
 import { Context } from "@deepseek-ai/cordis";
 import { afterEach, expect, it, vi } from "vitest";
 import { SessionControls } from "../agent-harness/session-control";
+import { foldMessages } from "../relay/fold";
+import { replySessionPlace } from "../relay/subthread-audience";
 import { eventDto } from "../relay/events";
-import { keypair, message } from "../relay/testing";
+import { keypair, message, signed } from "../relay/testing";
 import type { AgentKey } from "./membership";
 import {
   createSessionAdmissions,
   type AgentSessionAdmission,
   type AgentSessionRouter,
 } from "./session-admission";
-import { loadAgentStorage, type AgentStore } from "./state";
+import { loadAgentStorage, UNCOPIED_PREFIXES, type AgentStore } from "./state";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 
 const roots: Context[] = [];
@@ -40,6 +42,7 @@ function gate() {
 async function setup(
   callbacks: Partial<AgentSessionRouter> = {},
   storage: AgentStore = memoryStorage(),
+  ancestor?: Parameters<typeof createSessionAdmissions>[2],
 ) {
   const root = new Context();
   roots.push(root);
@@ -47,7 +50,7 @@ async function setup(
     isActive: () => true,
     subscribe: () => () => {},
   });
-  const admissions = createSessionAdmissions(root, storage);
+  const admissions = createSessionAdmissions(root, storage, ancestor);
   const prepare = vi.fn(async (input: AgentSessionAdmission) => ({
     association: input.association ?? { task: input.sessionKey },
     context: "Session context",
@@ -422,4 +425,326 @@ it("keeps saved receipts through a first move, so after New a restart refuses th
   expect(
     await restarted.admissions.route({ ...request("first"), resumed: true }),
   ).toEqual(route);
+});
+
+it("routes an owner's quiet request under itself with a prepare-only router, including after restart", async () => {
+  const owner = keypair();
+  const event = eventDto(
+    message(owner, source.channelId, "Check this", 1700000001, [
+      ["e", source.root, "", "reply"],
+      ["p", agent],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]),
+  );
+  const input = { ...request(event.id), owner: owner.pubkey, event };
+  const first = await setup();
+  await expect(
+    first.admissions.route({ ...input, owner: keypair().pubkey }),
+  ).resolves.toBeUndefined();
+  const route = { root: source.root, parent: event.id };
+  await expect(first.admissions.route(input)).resolves.toEqual(route);
+  await first.admissions.prepare(input);
+  const next = await setup({}, first.storage);
+  await expect(
+    next.admissions.route({ ...input, resumed: true }),
+  ).resolves.toEqual(route);
+});
+
+it.each([false, true])("restores quiet replies (intent %s)", async (marked) => {
+  const owner = keypair();
+  const reply = (parent: string, time: number, tags: string[][] = []) =>
+    eventDto(
+      message(owner, source.channelId, "Check this", time, [
+        ["e", source.root, "", "root"],
+        ["e", parent, "", "reply"],
+        ["p", agent],
+        ...(marked ? [["buzz:invocation-intent", "1", agent]] : []),
+        ...tags,
+      ]),
+    );
+  const ask = reply(source.root, 11, [
+    ["buzz:subthread-audience", "agents", "participants"],
+  ]);
+  const answer = eventDto(
+    signed(keypair(), {
+      kind: 40002,
+      created_at: 12,
+      content: "Answer",
+      tags: [
+        ["h", source.channelId],
+        ["e", source.root, "", "root"],
+        ["e", ask.id, "", "reply"],
+      ],
+    }),
+  );
+  const input = (event: typeof ask) => ({
+    ...request(event.id),
+    owner: owner.pubkey,
+    event,
+  });
+  const declines = {
+    invocationIntent: () => true,
+    route: async () => undefined,
+  };
+  const first = await setup(declines);
+  const route = { root: source.root, parent: ask.id };
+  const read = vi.fn(async (): Promise<typeof ask | undefined> => {
+    throw new Error("Parent unavailable");
+  });
+  const retry = await setup(declines, first.storage, read);
+  const followUp = input(reply(answer.id, 16));
+  expect(
+    await retry.admissions.route(input(reply(answer.id, 10))),
+  ).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+  await first.admissions.rememberQuietRequest(
+    agent,
+    owner.pubkey,
+    source.channelId,
+    ask,
+  );
+  const add = first.storage.add;
+  vi.spyOn(first.storage, "add")
+    .mockImplementationOnce(add)
+    .mockRejectedValueOnce(new Error("Interrupted save"));
+  await expect(first.admissions.route(input(ask))).rejects.toThrow(
+    "Interrupted save",
+  );
+  read.mockResolvedValueOnce(ask);
+  expect(await retry.admissions.route(input(reply(ask.id, 18)))).toEqual(route);
+  expect(await first.admissions.route(input(ask))).toEqual(route);
+  expect(
+    first.admissions.controlSource(
+      agent,
+      request(ask.id).harness,
+      source,
+      ask.id,
+    )?.root,
+  ).toBe(ask.id);
+  const pin = vi.fn();
+  await expect(
+    retry.admissions.route(followUp, undefined, pin),
+  ).rejects.toThrow("Parent unavailable");
+  read.mockResolvedValueOnce(undefined);
+  await expect(
+    retry.admissions.route(followUp, undefined, pin),
+  ).rejects.toThrow(/parent/i);
+  expect(pin).not.toHaveBeenCalled();
+  read.mockResolvedValueOnce(answer).mockResolvedValueOnce(ask);
+  expect(await retry.admissions.route(followUp)).toEqual(route);
+
+  const next = await setup(declines, first.storage, async (_, id) =>
+    [ask, answer].find((e) => e.id === id),
+  );
+  expect(await next.admissions.route(input(reply(ask.id, 13)))).toEqual(route);
+  const switched = { ...input(reply(answer.id, 17)), harness: "example/other" };
+  expect(
+    next.admissions.controlSource(agent, switched.harness, source, ask.id)
+      ?.root,
+  ).toBe(ask.id);
+  expect(await next.admissions.route(switched)).toEqual(route);
+  const nested = input(reply(answer.id, 14));
+  expect(await next.admissions.route(nested)).toEqual(route);
+  const restarted = await setup(declines, first.storage);
+  expect(await restarted.admissions.route(nested)).toEqual(route);
+  const forged = await setup(declines, first.storage, async () => ({
+    ...answer,
+  }));
+  expect(
+    await forged.admissions.route(input(reply(answer.id, 15))),
+  ).toBeUndefined();
+});
+
+it.each([
+  ["example:task", "participants"],
+  ["agents", "thread"],
+])("leaves placement alone for %s with %s delivery", async (name, delivery) => {
+  const owner = keypair();
+  const event = eventDto(
+    message(owner, source.channelId, "Check this", 1700000001, [
+      ["e", source.root, "", "reply"],
+      ["p", agent],
+      ["buzz:subthread-audience", name, delivery],
+    ]),
+  );
+  const first = await setup();
+  await expect(
+    first.admissions.route({
+      ...request(event.id),
+      owner: owner.pubkey,
+      event,
+    }),
+  ).resolves.toBeUndefined();
+});
+
+it("keeps plugin placement separate from host quiet sessions", async () => {
+  const owner = keypair();
+  const events = new Map<string, ReturnType<typeof eventDto>>();
+  const turn = (
+    parent: string,
+    tags: string[][] = [],
+    author = owner,
+    channel = source.channelId,
+    recipient = agent,
+  ) => {
+    const event = eventDto(
+      message(author, channel, "Check", events.size + 1, [
+        ["e", source.root, "", "root"],
+        ["e", parent, "", "reply"],
+        ["p", recipient],
+        ...tags,
+      ]),
+    );
+    events.set(event.id, event);
+    return {
+      ...request(event.id),
+      agent: recipient,
+      event,
+      owner: owner.pubkey,
+    };
+  };
+  const quiet = [["buzz:subthread-audience", "agents", "participants"]];
+  const read = async (_: AgentKey, id: string) => events.get(id);
+  const host = await setup({}, memoryStorage(), read);
+  const ask = turn(source.root, quiet);
+  const branch = { root: source.root, parent: ask.event.id };
+  expect(await host.admissions.route(ask)).toEqual(branch);
+  const second = "c".repeat(64) as AgentKey;
+  const mentionSecond = () =>
+    turn(ask.event.id, [], owner, source.channelId, second);
+  expect(await host.admissions.route(mentionSecond())).toBeUndefined();
+  const peer = turn(source.root, quiet, keypair());
+  const mentionUnderPeer = () =>
+    turn(peer.event.id, [], owner, source.channelId, second);
+  expect(await host.admissions.route(mentionUnderPeer())).toBeUndefined();
+  const secondAsk = turn(source.root, quiet, owner, source.channelId, second);
+  expect(await host.admissions.route(secondAsk)).toEqual({
+    root: source.root,
+    parent: secondAsk.event.id,
+  });
+  expect(await host.admissions.route(mentionSecond())).toBeUndefined();
+  expect(await host.admissions.route(mentionUnderPeer())).toBeUndefined();
+  const nestedPeer = turn(secondAsk.event.id, quiet, keypair());
+  await expect(
+    host.admissions.route(
+      turn(nestedPeer.event.id, [], owner, source.channelId, second),
+    ),
+  ).rejects.toThrow(/verify/);
+  const nested = turn(secondAsk.event.id, quiet);
+  await host.admissions.route(nested);
+  const follow = turn(nested.event.id, [], owner, source.channelId, second);
+  expect(await host.admissions.route(follow)).toBeUndefined();
+  const rows = foldMessages(
+    source.channelId,
+    keypair().pubkey,
+    [...events.values()],
+    { includeReplies: true },
+  );
+  const controls = (parent: string, target = second) => {
+    const place = replySessionPlace(
+      rows,
+      source.channelId,
+      source.root,
+      undefined,
+      parent,
+    );
+    return host.admissions.controlSource(
+      target,
+      ask.harness,
+      place,
+      place.replyBranch,
+      owner.pubkey,
+    );
+  };
+  expect(await host.admissions.route(turn(peer.event.id))).toBeUndefined();
+  expect(controls(peer.event.id, agent)?.root).toBe(source.root);
+  expect(controls(nested.event.id)?.root).toBe(source.root);
+  expect(controls(nestedPeer.event.id)).toBeUndefined();
+  const plugin = turn(source.root, quiet);
+  const task = { root: source.root, parent: plugin.event.id };
+  const routed = await setup(
+    { invocationIntent: () => true, route: async () => task },
+    host.storage,
+    read,
+  );
+  expect(await routed.admissions.route(plugin)).toEqual(task);
+  const marked = turn(source.root, [
+    ...quiet,
+    ["buzz:invocation-intent", "1", agent],
+  ]);
+  await routed.admissions.rememberQuietRequest(
+    agent,
+    owner.pubkey,
+    source.channelId,
+    marked.event,
+  );
+  expect(await routed.admissions.route(marked)).toEqual(task);
+  expect(await host.admissions.route(turn(marked.event.id))).toBeUndefined();
+  // After restart the per-invocation decision lives only on disk. A plugin
+  // placement alone must not make ordinary follow-ups depend on the relay.
+  const disk = memoryStorage();
+  const pluginOnly = await setup(
+    { invocationIntent: () => true, route: async () => task },
+    disk,
+  );
+  await pluginOnly.admissions.rememberQuietRequest(
+    agent,
+    owner.pubkey,
+    source.channelId,
+    marked.event,
+  );
+  expect(await pluginOnly.admissions.route(marked)).toEqual(task);
+  const copied = (key: string) =>
+    !UNCOPIED_PREFIXES.some((prefix) => key.startsWith(prefix));
+  const restarted = await setup(
+    {},
+    {
+      ...disk,
+      keys: () => disk.keys().filter(copied),
+      get: (key) => (copied(key) ? disk.get(key) : null),
+    },
+    async () => {
+      throw new Error("Offline");
+    },
+  );
+  expect(
+    await restarted.admissions.route(turn(marked.event.id)),
+  ).toBeUndefined();
+  expect(await host.admissions.route(turn(plugin.event.id))).toBeUndefined();
+  expect(
+    host.admissions.controlSource(agent, ask.harness, source, plugin.event.id),
+  ).toBeUndefined();
+  const answer = turn(ask.event.id);
+  events.set(answer.event.id, { ...answer.event });
+  expect(await host.admissions.route(turn(answer.event.id))).toBeUndefined();
+  const wrong = turn(source.root, quiet);
+  await host.storage.set(
+    "buzz.agents.session-admission.v1:" +
+      JSON.stringify([
+        "route-conversation",
+        agent,
+        ask.harness,
+        source.channelId,
+        wrong.event.id,
+      ]),
+    JSON.stringify({ ...branch, quiet: true }),
+  );
+  expect(await host.admissions.route(turn(wrong.event.id))).toBeUndefined();
+  const other = turn(ask.event.id, quiet, keypair());
+  await expect(host.admissions.route(turn(other.event.id))).rejects.toThrow(
+    /verify/,
+  );
+  expect(
+    host.admissions.controlSource(agent, ask.harness, source, other.event.id),
+  ).toBeUndefined();
+  const forwarded = turn(source.root, [...quiet, ["relayed-from", agent]]);
+  expect(await host.admissions.route(forwarded)).toBeUndefined();
+  expect(
+    await host.admissions.route(turn(ask.event.id, [], keypair())),
+  ).toBeUndefined();
+  const foreign = turn(ask.event.id, [], owner, "different");
+  expect(await host.admissions.route(turn(foreign.event.id))).toBeUndefined();
+  let parent = ask.event.id;
+  for (let i = 0; i < 32; i++) parent = turn(parent).event.id;
+  await expect(host.admissions.route(turn(parent))).rejects.toThrow(/deep/);
 });

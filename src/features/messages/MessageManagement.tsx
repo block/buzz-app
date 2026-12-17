@@ -1,5 +1,7 @@
 import { viewerMember } from "../relay/membership";
 import {
+  ArrowsInIcon,
+  ArrowsOutIcon,
   BellMinusIcon,
   BellPlusIcon,
   EnvelopeIcon,
@@ -39,6 +41,7 @@ import { usePinnedMessages } from "./use-pins";
 import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
 import { useAfterMessageMenuClose } from "./MessageActionBar";
 import { lastEditableMessage, useCloseAfterPaint } from "./useMessageEdit";
+import { canClaimThreadTitle } from "./thread-title-line";
 import { readingDocumentActive } from "./use-reading";
 import styles from "./Messages.module.css";
 
@@ -572,6 +575,7 @@ export function MessageManagementItems({
   row: ChannelMessage;
   session: RelaySession;
   group: "more" | "edit";
+  canShowTitle?: boolean;
 }) {
   if (unsent(props.row))
     return group === "edit" ? <UnsentMessageItems {...props} /> : null;
@@ -729,9 +733,11 @@ function PinMessageItem({
 }
 
 function EditMessageItems({
+  canShowTitle,
   row,
   session,
 }: {
+  canShowTitle?: boolean;
   row: ChannelMessage;
   session: RelaySession;
 }) {
@@ -762,8 +768,8 @@ function EditMessageItems({
       item.event.tags.some(([name, id]) => name === "e" && id === row.id),
   );
   const own = row.authorId === session.viewer && !archived;
-  const canEdit =
-    writable && own && editor?.current && lastEditableMessage(session, [row]);
+  const editable = writable && own && lastEditableMessage(session, [row]);
+  const canEdit = editable && editor?.current;
   const authorization =
     row.authorId !== session.viewer &&
     session.viewer &&
@@ -771,12 +777,42 @@ function EditMessageItems({
     ownership.owner === session.viewer
       ? { agentId: row.authorId, ownerId: session.viewer }
       : undefined;
+  const canToggleTitle =
+    editable &&
+    (row.signerId ?? row.authorId) === session.viewer &&
+    !row.threadRootId &&
+    !row.messageData &&
+    (row.threadTitle || (canShowTitle && canClaimThreadTitle(row)));
   const canDelete =
     ((writable && own) || !!authorization) && session.outbox?.supports(5);
   const act = (action: () => void) =>
     afterClose ? afterClose(action) : action();
   return (
     <>
+      {canToggleTitle && (
+        <MenuItem
+          disabled={busy}
+          onClick={() => {
+            management.report(undefined);
+            session.messages
+              .setThreadTitle(row, !row.threadTitle)
+              .catch((cause: unknown) =>
+                management.report(
+                  cause instanceof Error
+                    ? cause.message
+                    : "Could not update the thread title. Try again.",
+                ),
+              );
+          }}
+        >
+          <MenuIcon>
+            {row.threadTitle ? <ArrowsOutIcon /> : <ArrowsInIcon />}
+          </MenuIcon>
+          {row.threadTitle
+            ? "Show in full for everyone"
+            : "Minimize for everyone"}
+        </MenuItem>
+      )}
       {canEdit && (
         <MenuItem
           disabled={

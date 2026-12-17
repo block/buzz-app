@@ -66,7 +66,7 @@ import type { DefinedIcon } from "../../shared/design-system/icons";
 import type { Contribution } from "../../plugins/contributions";
 import type { SyncState } from "./team-migration";
 import type { Communities } from "../communities/service";
-import type { ChannelSummary } from "../relay/contracts";
+import type { ChannelSummary, SessionBranch } from "../relay/contracts";
 import type { RelayEvent } from "../relay/events";
 import type { RelaySession } from "../relay/session";
 import type { ModelRouter, TurnPick } from "./model-routes";
@@ -1037,6 +1037,9 @@ export type SessionAction = "compact" | "new";
 /** Immediate controls for an existing conversation; separate from run picks. */
 export type SessionControlAction = SessionAction | "interrupt";
 export type SessionPlace = Readonly<{
+  /** Nearest agent request, or null when the reply ancestry is incomplete. */
+  replyBranch?: SessionBranch | null | undefined;
+  sheetAnchor?: string | undefined;
   channelId: string;
   root?: string;
   community?: true;

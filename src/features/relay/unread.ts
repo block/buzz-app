@@ -3,6 +3,7 @@ import {
   type ActivityRow,
   type ActivityTarget,
 } from "./activity-api";
+import { subthreadAudience } from "./subthread-audience";
 import { cachedByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
@@ -808,6 +809,17 @@ export function createUnread({
    * each becoming its own row. `indexEvidence` drops replies no longer held
    * or deleted, and their roots with the last of them. */
   const verifiedRoots = new Map<string, string>();
+  // Keep only the opener identity, never its body. A fetched parent can
+  // leave the structural cache before the reply or membership witness.
+  const verifiedBranches = new Map<
+    string,
+    {
+      channel: string;
+      rootId: string;
+      id: string;
+      pubkey: string;
+    }
+  >();
   const rootChannels = new Map<string, string>();
   /** Records a held reply's verified root, in the reply's channel. */
   function recordRoot(event: EventData, rootId: string) {
@@ -839,17 +851,38 @@ export function createUnread({
       current = next;
     }
   }
-  /** Records the verified root of every held reply while its root can still
-   * be walked to: before the evidence window or the structural cache drops
-   * what a root walk needs. An index rebuild would do the same, but none may
-   * have run since these replies arrived. */
+  /** Preserve verified roots and quiet branches before eviction breaks
+   * the paths used by held replies and participation witnesses. */
   function verifyHeldRoots() {
-    for (const event of events.values())
-      if (contentKind(event) && threadReference(event)) root(event);
+    for (const event of events.values()) {
+      if (!contentKind(event)) continue;
+      const reference = threadReference(event);
+      if (!reference) continue;
+      root(event);
+      if (reference.parentId !== reference.rootId) rememberBranch(event);
+    }
+    for (const event of witnesses.values()) rememberBranch(event);
+  }
+  function rememberBranch(event: RelayEvent) {
+    if (verifiedBranches.has(event.id)) return;
+    const channel = channelOf(event);
+    const rootId = threadReference(event)?.rootId;
+    if (!channel || !rootId) return;
+    const branch = quietBranchRoot(event, channel, rootId);
+    if (branch && branch.id !== event.id)
+      verifiedBranches.set(event.id, {
+        channel,
+        rootId,
+        id: branch.id,
+        pubkey: branch.pubkey,
+      });
   }
   function pruneRoots() {
     for (const id of verifiedRoots.keys())
       if (!events.has(id) || tombstones.has(id)) verifiedRoots.delete(id);
+    for (const id of verifiedBranches.keys())
+      if ((!events.has(id) && !witnesses.has(id)) || tombstones.has(id))
+        verifiedBranches.delete(id);
     const held = new Set(verifiedRoots.values());
     for (const id of rootChannels.keys())
       if (!held.has(id)) rootChannels.delete(id);
@@ -1029,6 +1062,7 @@ export function createUnread({
   // replies to one parent.
   const own = new Map<string, string>();
   const joined = new Set<string>();
+  const joinedBranches = new Set<string>();
   // `channel:root` of every thread the viewer wrote or replied in, from
   // retained messages and lookup witnesses: the automatic follow.
   const ownThreads = new Set<string>();
@@ -1043,7 +1077,21 @@ export function createUnread({
   // kept. Deleting the witness ends the membership, or asks again if `more`.
   // One witness per lookup keeps every positive lookup within the witness
   // bound, however many replies one batch returns.
+  // Keep the parent link with the lookup, so eviction of the body cannot
+  // turn a successful read into a cached miss for a later sibling.
+  function parentLink(row: RelayEvent, channel: string) {
+    if (!contentKind(row) || channelOf(row) !== channel) return;
+    const ref = threadReference(row);
+    if (!ref) return;
+    return {
+      ...ref,
+      id: row.id,
+      pubkey: row.pubkey,
+      delivery: subthreadAudience(row)?.delivery,
+    };
+  }
   type Lookup = {
+    link?: ReturnType<typeof parentLink>;
     channelId: string;
     done: boolean;
     failed?: boolean;
@@ -1080,10 +1128,7 @@ export function createUnread({
   const previewMembership = new Map<string, boolean>();
   const queued = new Map<
     string,
-    {
-      channelId: string;
-      parentId: string;
-      rootId: string | undefined;
+    Target & {
       ids: Set<string>;
       structuralOnly: boolean;
     }
@@ -1200,7 +1245,7 @@ export function createUnread({
     const parentId = reference?.parentId;
     if (event.pubkey === viewer) {
       own.set(event.id, channel);
-      ownThreads.add(conversationKey(channel, reference?.rootId ?? event.id));
+      joinThread(event, channel, reference?.rootId);
       if (parentId) {
         joined.add(`${channel}:${parentId}`);
         // A later reply of the viewer outlives the window that showed it.
@@ -1246,6 +1291,7 @@ export function createUnread({
     referenced.clear();
     own.clear();
     joined.clear();
+    joinedBranches.clear();
     ownThreads.clear();
     for (const event of events.values()) {
       markReferenced(event);
@@ -1272,13 +1318,7 @@ export function createUnread({
     for (const { channelId, evidence } of lookups.values()) {
       const event =
         evidence === undefined ? undefined : witnesses.get(evidence);
-      if (event)
-        ownThreads.add(
-          conversationKey(
-            channelId,
-            threadReference(event)?.rootId ?? event.id,
-          ),
-        );
+      if (event) joinThread(event, channelId, threadReference(event)?.rootId);
     }
   }
   function deleted(event: RelayEvent): boolean {
@@ -1339,16 +1379,96 @@ export function createUnread({
     threadRootId === undefined
       ? undefined
       : choices().get(conversationKey(channelId, threadRootId));
+  const ancestryKey = (channel: string, id: string) =>
+    `${conversationKey(channel, id)}:ancestry`;
+  // Resolve the same nearest branch for the viewer's replies and incoming
+  // messages. A nested reply joins siblings too, up to a delivery override.
+  function branchAncestry(
+    event: RelayEvent,
+    channel: string,
+    rootId: string,
+    resolve = structural,
+  ) {
+    const known = verifiedBranches.get(event.id);
+    if (known && known.channel === channel && known.rootId === rootId)
+      return known;
+    let current = parentLink(event, channel);
+    for (let depth = 0; current && depth < 32; depth++) {
+      if (current.rootId !== rootId) break;
+      if (current.delivery)
+        return current.delivery === "participants" ? current : undefined;
+      const parent = current.parentId;
+      if (parent === rootId) break;
+      const row = resolve(parent);
+      if (row) {
+        current = parentLink(row, channel);
+        continue;
+      }
+      const membership = lookups.get(conversationKey(channel, parent));
+      const ancestry = lookups.get(ancestryKey(channel, parent));
+      current = membership?.link ?? ancestry?.link;
+      if (!current && !membership?.done && !ancestry?.done)
+        return { missing: parent };
+    }
+    return undefined;
+  }
+  function quietBranchRoot(
+    event: RelayEvent,
+    channel: string,
+    rootId: string,
+    resolve = structural,
+  ) {
+    const branch = branchAncestry(event, channel, rootId, resolve);
+    return branch && "missing" in branch ? undefined : branch;
+  }
+  function joinThread(event: RelayEvent, channel: string, rootId?: string) {
+    ownThreads.add(conversationKey(channel, rootId ?? event.id));
+    if (!rootId) return;
+    const branch = quietBranchRoot(event, channel, rootId);
+    if (branch) joinedBranches.add(conversationKey(channel, branch.id));
+  }
+  // Following the root alone doesn't subscribe someone to a quiet branch.
+  const quietBranch = (entry: Evidence, resolve = structural) => {
+    if (!entry.threadRootId || entry.broadcast || entry.mentioned)
+      return undefined;
+    return branchAncestry(
+      entry.event,
+      entry.channelId,
+      entry.threadRootId,
+      resolve,
+    );
+  };
+  // A positive parent lookup can be backed by any reply in the thread.
+  // A quiet branch needs its own witness and its own negative cache.
+  const branchKey = (channel: string, id: string) =>
+    `${conversationKey(channel, id)}:branch`;
+  const membershipKey = (entry: Evidence, branch = quietBranch(entry)) => {
+    if (!branch) return conversationKey(entry.channelId, entry.parentId ?? "");
+    if ("id" in branch) return branchKey(entry.channelId, branch.id);
+    // Ordinary membership reads already fetch the parent. Reuse their key
+    // so a full window drains even when the structural cache evicts it.
+    return chosen(entry) === true
+      ? ancestryKey(entry.channelId, branch.missing)
+      : conversationKey(entry.channelId, branch.missing);
+  };
   /** The reply is in a conversation the viewer is part of in its own channel:
    * the viewer follows its thread, or (without an explicit choice) wrote or
    * replied anywhere in that thread, wrote the parent, or also replied to the
    * same parent. Undecided parents are not members until their lookup finishes.
-   * A finished lookup counts only through `ownThreads`, under the root its
+   * A finished lookup counts through the thread or branch its
    * witness names, so the reply's own root decides it and the label and the
    * effect read one set even if replies to one parent disagree on its root. */
-  const conversation = (entry: Evidence) => {
+  const conversation = (entry: Evidence, resolve = structural) => {
     const { parentId, channelId, threadRootId } = entry;
     if (!parentId) return false;
+    const branch = quietBranch(entry, resolve);
+    if (branch && "missing" in branch) return false;
+    if (branch)
+      return (
+        chosen(entry) !== false &&
+        (branch.pubkey === viewer ||
+          joinedBranches.has(conversationKey(channelId, branch.id)))
+      );
     const explicit = chosen(entry);
     if (explicit !== undefined) return explicit;
     return (
@@ -1419,8 +1539,8 @@ export function createUnread({
     !dm &&
     !entry.mentioned &&
     !conversation(entry) &&
-    chosen(entry) === undefined &&
-    !lookups.get(conversationKey(entry.channelId, entry.parentId))?.done;
+    chosen(entry) !== false &&
+    !lookups.get(membershipKey(entry))?.done;
   /** Retained evidence cannot decide whether this reply counts yet. A
    * broadcast counts either way: its lookup decides only its attention, so
    * its unread state never waits on it. */
@@ -1713,10 +1833,7 @@ export function createUnread({
     // ineligible to thread attention, but its unread state never waits.
     const open = undecided(entry, dm);
     if (open) want(entry, dm);
-    const pending =
-      open &&
-      lookups.get(conversationKey(channelId, entry.parentId ?? ""))?.done ===
-        false;
+    const pending = open && lookups.get(membershipKey(entry))?.done === false;
     const viewing = [...views.values()].some(
       (view) =>
         view.channelId === channelId &&
@@ -3219,8 +3336,10 @@ export function createUnread({
     // reads a broadcast only by its root, so fetch a root the sampled window
     // dropped for a followed thread or for an unread reply in it that lights
     // activity or shows in the timeline.
+    const branch = quietBranch(entry);
     const structuralRootId =
       !entry.rootId &&
+      (!branch || !unknownConversation(entry, dm)) &&
       (chosen(entry) === true ||
         ((activityEvidence(entry) || entry.broadcast) &&
           isUnread(entry, reads.state(), dm)))
@@ -3229,7 +3348,7 @@ export function createUnread({
     const structuralRecovery = structuralRootId !== undefined;
     const key = structuralRecovery
       ? `${conversationKey(channelId, structuralRootId)}:structure`
-      : conversationKey(channelId, parentId);
+      : membershipKey(entry, branch);
     if (
       lookups.has(key) ||
       (!structuralRecovery &&
@@ -3247,15 +3366,22 @@ export function createUnread({
     // fetched (so a reply still groups and opens, and the viewer may have
     // written it) and its replies are asked for (the viewer may have replied
     // on another branch).
-    const rootId = threadRootId === parentId ? undefined : threadRootId;
-    const ids = new Set(structuralRecovery ? [structuralRootId] : [parentId]);
+    const missing = branch && "missing" in branch ? branch.missing : undefined;
+    const branchId = branch && "id" in branch ? branch.id : undefined;
+    const lookupParent = structuralRootId ?? missing ?? branchId ?? parentId;
+    const rootId = threadRootId === lookupParent ? undefined : threadRootId;
+    const ids = new Set([structuralRootId ?? missing ?? parentId]);
     if (rootId && !structural(rootId)) ids.add(rootId);
     queued.set(key, {
       channelId,
-      parentId: structuralRootId ?? parentId,
+      parentId: lookupParent,
       rootId,
       ids,
-      structuralOnly: structuralRecovery,
+      // A follower only needs the ancestor first. If it reveals a quiet
+      // branch, its own lookup will check for participation.
+      structuralOnly:
+        structuralRecovery || (missing !== undefined && chosen(entry) === true),
+      branchId,
     });
     if (scheduled || retry) return;
     scheduled = true;
@@ -3296,10 +3422,24 @@ export function createUnread({
     }
   }
   const contentKinds = [9, 40002, 40008];
-  type Target = { parentId: string; rootId: string | undefined };
-  /** The viewer's reply decides this lookup: it answers the parent, or is
-   * anywhere in the parent's thread. */
-  const decides = (event: RelayEvent, { parentId, rootId }: Target) => {
+  type Target = {
+    channelId: string;
+    parentId: string;
+    rootId: string | undefined;
+    branchId: string | undefined;
+  };
+  /** A quiet lookup needs a reply in that branch. Ordinary lookups accept
+   * any reply to the parent or in its thread. */
+  const decides = (
+    event: RelayEvent,
+    { channelId, parentId, rootId, branchId }: Target,
+    resolve = structural,
+  ) => {
+    if (branchId)
+      return (
+        quietBranchRoot(event, channelId, rootId ?? parentId, resolve)?.id ===
+        branchId
+      );
     const reference = threadReference(event);
     return (
       reference !== undefined &&
@@ -3366,6 +3506,56 @@ export function createUnread({
       ...(await viewerReplies(channelId, parents, oldest, pages + 1)),
     ];
   }
+  // A viewer's reply can name a different parent than the incoming reply.
+  // Recover those paths together before caching a miss for a quiet branch.
+  async function recoverReplyParents(
+    channel: string,
+    targets: readonly Target[],
+    fetched: readonly RelayEvent[],
+    replies: readonly RelayEvent[],
+    lookup = structural,
+  ) {
+    const roots = new Set(
+      targets.filter((t) => t.branchId).map((t) => t.rootId),
+    );
+    for (const row of fetched) {
+      if (subthreadAudience(row)?.delivery === "participants")
+        roots.add(threadReference(row)?.rootId);
+    }
+    if (!roots.size) return fetched;
+    const candidates = replies.flatMap((row) => {
+      const root = threadReference(row)?.rootId;
+      return row.pubkey === viewer && root && roots.has(root)
+        ? [{ row, root }]
+        : [];
+    });
+    const known = new Map(fetched.map((row) => [row.id, row]));
+    const resolve = (id: string) => known.get(id) ?? lookup(id);
+    const asked = new Set<string>();
+    const result = [...fetched];
+    // Share the subthread reader’s round and ID budget across all replies.
+    for (let depth = 0; depth < 4 && asked.size < 32; depth++) {
+      const missing = new Set<string>();
+      for (const { row, root } of candidates) {
+        const branch = branchAncestry(row, channel, root, resolve);
+        if (branch && "missing" in branch && !asked.has(branch.missing))
+          missing.add(branch.missing);
+        if (missing.size + asked.size >= 32) break;
+      }
+      if (!missing.size) break;
+      const ids = [...missing];
+      for (const id of ids) asked.add(id);
+      const rows = await reader.read(
+        [{ kinds: contentKinds, ids, include_aux: true, limit: ids.length }],
+        { signal: lookupSignal(), priority: "background" },
+      );
+      for (const row of rows) {
+        if (ids.includes(row.id)) known.set(row.id, row);
+        result.push(row);
+      }
+    }
+    return result;
+  }
   let resolving = false;
   async function resolveConversations() {
     if (closed || resolving || !queued.size) return;
@@ -3411,6 +3601,13 @@ export function createUnread({
           replies = needReplies.length
             ? await viewerReplies(channelId, needReplies)
             : [];
+          if (closed) return;
+          fetched = await recoverReplyParents(
+            channelId,
+            parents,
+            fetched,
+            replies,
+          );
         } catch {
           if (closed) return;
           requeue();
@@ -3450,36 +3647,47 @@ export function createUnread({
           !ownRetracted(event);
         // Once per batch, before the cache can drop a root a held reply needs.
         if (lookupEvents.size + fetched.length > 1024) verifyHeldRoots();
+        // Capture target links before recovery rows can evict their bodies.
+        const links = new Map(
+          fetched
+            .filter(live)
+            .map((row) => [row.id, parentLink(row, channelId)]),
+        );
         for (const event of fetched) if (live(event)) keep(event);
         const mine = replies.filter(
           (event) => event.pubkey === viewer && live(event),
         );
-        for (const target of parents) {
+        for (const [key, target] of chunk) {
+          const parent = structural(target.parentId);
+          const link =
+            links.get(target.parentId) ??
+            (parent && parentLink(parent, channelId));
           if (target.structuralOnly) {
-            remember(
-              `${conversationKey(channelId, target.parentId)}:structure`,
-              {
-                channelId,
-                done: true,
-                evidence: undefined,
-                more: false,
-              },
-            );
+            remember(key, {
+              link,
+              channelId,
+              done: true,
+              evidence: undefined,
+              more: false,
+            });
             continue;
           }
           const found = mine.filter((event) => decides(event, target));
           // The viewer's own parent or root, live and in this channel.
-          const authored = [target.parentId, target.rootId].flatMap((id) => {
-            const event = id === undefined ? undefined : structural(id);
-            return event?.pubkey === viewer && live(event) ? [event] : [];
-          });
+          const authored = target.branchId
+            ? []
+            : [target.parentId, target.rootId].flatMap((id) => {
+                const event = id === undefined ? undefined : structural(id);
+                return event?.pubkey === viewer && live(event) ? [event] : [];
+              });
           const lookup: Lookup = {
+            link,
             channelId,
             done: true,
             evidence: undefined,
             more: found.length + authored.length > 1,
           };
-          remember(conversationKey(channelId, target.parentId), lookup);
+          remember(key, lookup);
           // The viewer's own parent or root is the witness when there is one:
           // it may come from the structural cache, which a later lookup
           // reuses, so its deletion must stay observable. Replies are always
@@ -3491,6 +3699,24 @@ export function createUnread({
           );
           const chosen = authored[0] ?? newest;
           if (chosen) witness(lookup, chosen);
+        }
+        // Fetching a missing parent can reveal a quiet branch for the first
+        // time. Keep its witness independently of the ordinary root witness.
+        for (const reply of mine) {
+          const rootId = threadReference(reply)?.rootId;
+          if (!rootId) continue;
+          const branch = quietBranchRoot(reply, channelId, rootId);
+          if (!branch) continue;
+          const key = branchKey(channelId, branch.id);
+          const lookup = lookups.get(key) ?? {
+            channelId,
+            done: true,
+            evidence: undefined,
+            more: false,
+          };
+          if (!lookup.done) continue;
+          remember(key, lookup);
+          witness(lookup, reply);
         }
         indexed = false;
         // A background lookup, not a user action: its batches share one
@@ -5118,6 +5344,18 @@ export function createUnread({
     }
     return { pending, failed };
   }
+  const previewParent = (id: string) => structural(id) ?? previewEvents.get(id);
+  // A thread follow, root authorship or a cached reply elsewhere in the
+  // thread cannot establish participation in a quiet preview.
+  function previewScope(entry: Evidence, rootId: string) {
+    const branch = quietBranch(entry, previewParent);
+    if (branch && "missing" in branch) return branch;
+    const branchId = branch?.id;
+    const key = branchId
+      ? branchKey(entry.channelId, branchId)
+      : conversationKey(entry.channelId, rootId);
+    return { key, branchId };
+  }
   function sharedPreviewUnreadOf(
     channelId: string,
     messageId: string,
@@ -5157,12 +5395,14 @@ export function createUnread({
         byId.get(rootId)?.event ??
         lookupEvents.get(rootId) ??
         previewEvents.get(rootId);
-      const key = conversationKey(channelId, rootId);
+      const scope = previewScope(entry, rootId);
+      if ("missing" in scope) return undefined;
+      const { key, branchId } = scope;
       const inThread =
-        explicitChoice === true ||
+        (!branchId &&
+          (explicitChoice === true || rootEvent?.pubkey === viewer)) ||
         entry.mentioned ||
-        conversation(entry) ||
-        rootEvent?.pubkey === viewer ||
+        conversation(entry, previewParent) ||
         previewMembership.get(key) === true;
       if (inThread) return afterFrontier(entry, state, dm);
       if (previewMembership.get(key) === false) return false;
@@ -5222,8 +5462,9 @@ export function createUnread({
       messageId: string;
       rootId?: string;
     }>[],
-  ): Promise<boolean> {
-    if (closed || !targets.length) return true;
+  ): Promise<Set<string> | undefined> {
+    const deferred = new Set<string>();
+    if (closed || !targets.length) return deferred;
     indexEvidence();
     const wanted = new Map<string, string>();
     const wantedRoots = new Set<string>();
@@ -5246,11 +5487,8 @@ export function createUnread({
     }
     const ids = [...wanted.keys()];
     const generation = epoch;
-    const fetchedAll = await readIdsInBatches(
-      ids,
-      contentKinds,
-      true,
-      (fetched, batch) => {
+    const fetchPreviews = (batchIds: string[]) =>
+      readIdsInBatches(batchIds, contentKinds, true, (fetched, batch) => {
         const deletions = collectDeletions(fetched);
         for (const event of fetched) {
           if (!contentKind(event)) continue;
@@ -5275,15 +5513,39 @@ export function createUnread({
             missingRoots.add(id);
           }
         }
-      },
-    );
-    if (!fetchedAll) return false;
+      });
+    if (!(await fetchPreviews(ids))) return undefined;
+    // A missing parent can hide a quiet boundary. Batch the same bounded
+    // ancestry walk used for participation before consulting thread follows.
+    let remaining = 32;
+    for (let depth = 0; depth < 4 && remaining; depth++) {
+      const parents: string[] = [];
+      for (const { channelId, messageId, rootId } of targets) {
+        if (!rootId || !allowed(channelId)) continue;
+        const event = previewParent(messageId);
+        if (!event || channelOf(event) !== channelId) continue;
+        const branch = quietBranch(
+          byId.get(messageId) ?? evidenceOf(event, channelId),
+          previewParent,
+        );
+        if (
+          !branch ||
+          !("missing" in branch) ||
+          wanted.has(branch.missing) ||
+          tombstones.has(branch.missing)
+        )
+          continue;
+        wanted.set(branch.missing, channelId);
+        parents.push(branch.missing);
+        if (parents.length === remaining) break;
+      }
+      if (!parents.length) break;
+      remaining -= parents.length;
+      if (!(await fetchPreviews(parents))) return undefined;
+    }
     for (const { channelId, messageId, rootId } of targets) {
       if (!rootId || !allowed(channelId)) continue;
-      if (closed || generation !== epoch) return false;
-      const key = conversationKey(channelId, rootId);
-      if (previewMembership.has(key)) continue;
-      if (choices().get(key) !== undefined) continue;
+      if (closed || generation !== epoch) return undefined;
       const previewEvent =
         byId.get(messageId)?.event ??
         previewEvents.get(messageId) ??
@@ -5297,26 +5559,51 @@ export function createUnread({
         entry.quiet ||
         (entry.agentQuiet && !agentMention(entry)) ||
         entry.mentioned ||
-        conversation(entry)
+        conversation(entry, previewParent)
       )
         continue;
-      const rootEvent =
-        byId.get(rootId)?.event ??
-        lookupEvents.get(rootId) ??
-        previewEvents.get(rootId);
-      if (rootEvent?.pubkey === viewer) continue;
+      const scope = previewScope(entry, rootId);
+      if ("missing" in scope) {
+        // Exhausting the batch or depth budget isn't an empty relay read.
+        if (!wanted.has(scope.missing) && !tombstones.has(scope.missing))
+          deferred.add(previewTargetKey(channelId, messageId, rootId));
+        continue;
+      }
+      const { key, branchId } = scope;
+      const choice = choices().get(conversationKey(channelId, rootId));
+      if (previewMembership.has(key) || choice === false) continue;
+      if (!branchId) {
+        const rootEvent =
+          byId.get(rootId)?.event ??
+          lookupEvents.get(rootId) ??
+          previewEvents.get(rootId);
+        if (choice === true || rootEvent?.pubkey === viewer) continue;
+      }
       if (byId.has(messageId) && !isDm(channelId)) continue;
       const target: Target = {
+        channelId,
         parentId: reference.parentId,
         rootId,
+        branchId,
       };
       let replies: readonly RelayEvent[];
+      const parents = new Map<string, RelayEvent>();
       try {
         replies = await viewerReplies(channelId, [target]);
+        if (branchId) {
+          const path = await recoverReplyParents(
+            channelId,
+            [target],
+            [previewEvent],
+            replies,
+            previewParent,
+          );
+          for (const row of path) parents.set(row.id, row);
+        }
       } catch {
-        return false;
+        return undefined;
       }
-      if (closed || generation !== epoch) return false;
+      if (closed || generation !== epoch) return undefined;
       const replyDeletions = collectDeletions(replies);
       const participated = replies.some(
         (event) =>
@@ -5325,11 +5612,11 @@ export function createUnread({
           channelOf(event) === channelId &&
           !deletedBy(replyDeletions, event) &&
           !retracted.has(event.id) &&
-          decides(event, target),
+          decides(event, target, (id) => parents.get(id) ?? previewParent(id)),
       );
       previewMembership.set(key, participated);
     }
-    return true;
+    return deferred;
   }
   async function resolveUnattributedReceipts(): Promise<boolean> {
     if (closed) return true;
@@ -5941,11 +6228,11 @@ export function createUnread({
           }
         }
         if (needPreviews.length) {
-          const ok = await resolvePreviewsForCarryover(needPreviews).catch(
-            () => false,
-          );
+          const deferred = await resolvePreviewsForCarryover(
+            needPreviews,
+          ).catch(() => undefined);
           if (closed) return { kind: "wait" };
-          if (!ok) return { kind: "retry" };
+          if (!deferred) return { kind: "retry" };
           for (const target of needPreviews) {
             const key = previewTargetKey(
               target.channelId,
@@ -5959,7 +6246,7 @@ export function createUnread({
               target.rootId,
               muted.has(target.channelId),
             );
-            if (resolved !== undefined) {
+            if (resolved !== undefined || deferred.has(key)) {
               emptyPreviews.delete(key);
               missingPreviews.delete(key);
             } else {
@@ -6229,6 +6516,7 @@ export function createUnread({
       indexed = false;
       events.clear();
       verifiedRoots.clear();
+      verifiedBranches.clear();
       rootChannels.clear();
       inboxChannels.clear();
       forget();
@@ -6284,6 +6572,7 @@ export function createUnread({
       receiptChannels.reset();
       events.clear();
       verifiedRoots.clear();
+      verifiedBranches.clear();
       rootChannels.clear();
       clearInboxTimer();
       inboxSnapshot = undefined;

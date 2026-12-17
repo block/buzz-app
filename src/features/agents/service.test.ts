@@ -1,3 +1,6 @@
+import { foldMessages } from "../relay/fold";
+import { subthreadMessages } from "../relay/subthread";
+import { replySessionPlace } from "../relay/subthread-audience";
 import { createHuddleVoices } from "../huddle/voice";
 import {
   createInstallSchedule,
@@ -6549,6 +6552,199 @@ it.each(["mention", "watch"] as const)(
     }
   },
 );
+
+it.each([true, false])(
+  "targets controls for a prior harness's quiet request (routing: %s)",
+  async (invocationRouting) => {
+    const root = "a".repeat(64);
+    const parent = "b".repeat(64);
+    const target = { channelId: channel, root, replyBranch: parent };
+    const expected = invocationRouting
+      ? { channelId: channel, root: parent, isolated: true }
+      : { channelId: channel, root };
+    const run = vi.fn(async () => {});
+    const controls = {
+      scope: () =>
+        invocationRouting ? ("community" as const) : ("thread" as const),
+      state: (_agent: unknown, place: unknown) => {
+        expect(place).toEqual(expected);
+        return "idle" as const;
+      },
+      run,
+    };
+    const { service, storage } = await setup({
+      invocationRouting,
+      sessionControls: controls,
+    });
+    await storage.set(
+      "buzz.agents.session-admission.v1:" +
+        JSON.stringify([
+          "route-conversation",
+          bot,
+          "example/previous",
+          channel,
+          parent,
+        ]),
+      JSON.stringify({ root, parent, quiet: true }),
+    );
+    await service.create({ type: "example/echo", name: "Echo" });
+    await vi.waitFor(() =>
+      expect(service.sessionState(bot, target)).toBe("idle"),
+    );
+    await service.session(bot, target, "new");
+    expect(run).toHaveBeenCalledWith(
+      expect.anything(),
+      expected,
+      "new",
+      undefined,
+    );
+  },
+);
+
+it("keeps New and compaction checks on the saved quiet branch", async () => {
+  const author = keypair();
+  const discussion = message(author, channel, "Main", 1);
+  const root = discussion.id;
+  const reply = (id: string, time: number, delivery?: string) =>
+    message(author, channel, "Reply", time, [
+      ["e", root, "", "root"],
+      ["e", id, "", "reply"],
+      ...(delivery ? [["buzz:subthread-audience", "agents", delivery]] : []),
+    ]);
+  const other = eventDto(
+    message(author, channel, "Other agent", 6, [
+      ["e", root, "", "reply"],
+      ["p", keypair().pubkey],
+      ["buzz:subthread-audience", "agents", "participants"],
+    ]),
+  );
+  // The accepted outbox row still projects the unsigned event until read-back.
+  const ask = message(author, channel, "Reply", 2, [
+    ["e", root, "", "reply"],
+    ["p", bot],
+    ["buzz:subthread-audience", "agents", "participants"],
+  ]);
+  const accepted = {
+    event: {
+      id: ask.id,
+      pubkey: viewer,
+      kind: ask.kind,
+      created_at: ask.created_at,
+      content: ask.content,
+      tags: ask.tags,
+    },
+    delivery: "accepted" as const,
+  };
+  const parent = ask.id;
+  const answer = reply(parent, 3);
+  const shared = reply(answer.id, 4, "thread");
+  const nested = reply(shared.id, 5);
+  const rows = foldMessages(
+    channel,
+    keypair().pubkey,
+    [discussion, accepted.event, answer, shared, nested, other],
+    { includeReplies: true },
+  );
+  const projected = rows.map((row) =>
+    row.id === parent ? { ...row, delivery: accepted.delivery } : row,
+  );
+  const targetFor = (id: string) =>
+    replySessionPlace(projected, channel, root, undefined, id);
+  const sheet = replySessionPlace(
+    subthreadMessages(rows, answer.id),
+    channel,
+    answer.id,
+    root,
+    answer.id,
+  );
+  let compacting = true;
+  const { service, storage } = await setup({
+    sessionAdmission: true,
+    invocationRouting: true,
+    sessionControls: {
+      state: (_, place) =>
+        place.root === parent || !compacting ? "idle" : "compacting",
+      async run(_, _place, action, reset) {
+        if (action === "new") await reset?.(async () => {});
+      },
+    },
+  });
+  const pointer = (id: string) =>
+    "buzz.agents.session-admission.v1:" +
+    JSON.stringify(["source", bot, "example/echo", channel, id]);
+  const main = JSON.stringify({ sessionKey: "main" });
+  await storage.set(pointer(root), main);
+  await storage.set(pointer(parent), JSON.stringify({ sessionKey: "branch" }));
+  await service.create({ type: "example/echo", name: "Echo" });
+  const receipt = (id: string) =>
+    "buzz.agents.session-admission.v1:" +
+    JSON.stringify(["route-conversation", bot, "example/echo", channel, id]);
+  const checkOther = async () => {
+    compacting = false;
+    await vi.waitFor(() =>
+      expect(service.sessionState(bot, targetFor(other.id))).toBe("idle"),
+    );
+    compacting = true;
+    expect(service.sessionState(bot, targetFor(other.id))).toBe("compacting");
+  };
+  await checkOther();
+  const opening = {
+    channelId: channel,
+    root,
+    replyBranch: { id: parent, signer: viewer, recipient: bot, nested: false },
+  };
+  compacting = false;
+  for (const target of [targetFor(parent), opening]) {
+    await expect(service.session(bot, target, "new")).rejects.toThrow();
+    expect(storage.get(pointer(root))).toBe(main);
+    expect(service.sessionState(bot, target)).toBe("unavailable");
+  }
+  await storage.set(
+    receipt(parent),
+    JSON.stringify({ root, parent, quiet: true }),
+  );
+  await checkOther();
+  const place = { channelId: channel, root };
+  for (const target of [
+    opening,
+    targetFor(parent),
+    targetFor(answer.id),
+    sheet,
+  ]) {
+    await vi.waitFor(() =>
+      expect(service.sessionState(bot, target)).toBe("idle"),
+    );
+    const prior = JSON.parse(storage.get(pointer(parent)) ?? "null");
+    await service.session(bot, target, "new");
+    const current = JSON.parse(storage.get(pointer(parent)) ?? "null");
+    expect(current).toEqual({ sessionKey: expect.any(String) });
+    expect(current.sessionKey).not.toBe(prior.sessionKey);
+    expect(storage.get(pointer(root))).toBe(main);
+  }
+  // A plugin can route the sheet to its own task, even under a quiet branch.
+  const task = JSON.stringify({ sessionKey: "task" });
+  const before = storage.get(pointer(parent));
+  await storage.set(pointer(answer.id), task);
+  await storage.set(
+    receipt(answer.id),
+    JSON.stringify({ root, parent: answer.id }),
+  );
+  await service.session(bot, sheet, "new");
+  expect(JSON.parse(storage.get(pointer(answer.id)) ?? "null")).toEqual({
+    sessionKey: expect.any(String),
+  });
+  expect(storage.get(pointer(answer.id))).not.toBe(task);
+  expect(storage.get(pointer(parent))).toBe(before);
+  expect(storage.get(pointer(root))).toBe(main);
+  expect(service.sessionState(bot, place)).toBe("compacting");
+  const ordinary = targetFor(nested.id);
+  expect(service.sessionState(bot, ordinary)).toBe("compacting");
+  const branch = storage.get(pointer(parent));
+  await service.session(bot, ordinary, "new");
+  expect(storage.get(pointer(parent))).toBe(branch);
+  expect(storage.get(pointer(root))).not.toBe(main);
+  expect(service.sessionState(bot, targetFor("missing"))).toBe("unavailable");
+});
 
 it.each([false, new Error("Custody unavailable")])(
   "rechecks native custody before an immediate session mutation: %s",
@@ -14831,6 +15027,60 @@ describe("a turn closing or reloading the app stopped", () => {
       gate.mockRestore();
     }
   });
+
+  it.each([false, true])(
+    "recovers the opener when startup fails before routing a quiet request (through note: %s)",
+    async (throughNote) => {
+      const app = await setup({ identities: [echo], invocationRouting: true });
+      const root = "a".repeat(64);
+      const owned = (id: string, parent: string, tags: string[][] = []) => {
+        const row = {
+          ...event(id, {
+            tags: [
+              ["h", channel],
+              ["p", bot],
+              ["e", root, "", "root"],
+              ["e", parent, "", "reply"],
+              ...tags,
+            ],
+          }),
+          pubkey: viewer,
+        };
+        proven.add(row);
+        return row;
+      };
+      const ask = owned("b".repeat(64), root, [
+        ["buzz:subthread-audience", "agents", "participants"],
+      ]);
+      const note = event("d".repeat(64), {
+        tags: [
+          ["h", channel],
+          ["e", root, "", "root"],
+          ["e", ask.id, "", "reply"],
+        ],
+      });
+      proven.add(note);
+      const follow = owned("c".repeat(64), throughNote ? note.id : ask.id);
+      app.native.query.mockImplementation(async (_, filters) =>
+        [ask, note].filter((row) =>
+          (filters as { ids?: string[] }[])[0]?.ids?.includes(row.id),
+        ),
+      );
+      app.run.mockRejectedValueOnce(new Error("harness failed to start"));
+      app.emit({ events: [ask], channelId: channel });
+      await vi.waitFor(() => expect(app.run).toHaveBeenCalledOnce());
+      await settle();
+      const routed = vi.fn();
+      app.run.mockImplementationOnce(async ({ routeConversation }) => {
+        const source = { channelId: channel, root };
+        routed(await routeConversation?.({ source, conversation: source }));
+      });
+      app.emit({ events: [follow], channelId: channel });
+      await vi.waitFor(() =>
+        expect(routed).toHaveBeenCalledWith({ root, parent: ask.id }),
+      );
+    },
+  );
 
   it("keeps a root mention's startup context out of other requests in the same channel session", async () => {
     const app = await setup({ identities: [echo], invocationRouting: true });

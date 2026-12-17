@@ -296,21 +296,16 @@ function agentIdentities(library: NonNullable<RelaySession["agentLibrary"]>) {
   return stable;
 }
 
-function decodePercentEscapes(text: string) {
-  if (!text.includes("%")) return text;
-  return text.replace(/(?:%[0-9a-fA-F]{2})+/g, (match) => {
-    try {
-      return decodeURIComponent(match);
-    } catch {
-      return match;
-    }
-  });
-}
-
 /** Whether markdown entities or backslash escapes could spell a `#name` or URL
  * differently after parsing; callers keep the original shared directory then. */
 const hasMarkdownEscapes = (texts: readonly string[]) =>
   texts.some((text) => /[\\&]/.test(text));
+
+/** Whether any text can carry a Buzz or community `/open/` destination (including
+ * scheme-less bare hosts like `example.com/open/...`). External-only URLs like
+ * `https://example.org/docs` skip joined-channel subscriptions completely. */
+const hasBuzzLink = (texts: readonly string[]) =>
+  texts.some((text) => /buzz:|\/open(?:[/?#]|$)/i.test(text));
 
 /** `read`, narrowed to the `#name` channels `texts` actually mention using the
  * shared Aho-Corasick index on the directory. Plain prose without `#` skips
@@ -341,17 +336,11 @@ function narrowedNamed(
   };
 }
 
-/** `read`, narrowed to explicit `channelIds` (O(1) via `channelAt`) and any
- * channel IDs that appear inside URLs in `texts`. Plain prose without `://`
- * skips scanning completely. */
+/** `read`, narrowed to explicit `channelIds` in O(1) via `channelAt`. */
 function narrowedChannelsById(
   read: () => readonly ReferenceChannel[],
-  texts: readonly string[],
   channelIds: readonly string[],
 ) {
-  const urlTexts = texts
-    .filter((text) => text.includes("://"))
-    .map(decodePercentEscapes);
   let source: readonly ReferenceChannel[] | undefined;
   let result: readonly ReferenceChannel[] = emptyChannels;
   return () => {
@@ -365,15 +354,6 @@ function narrowedChannelsById(
         if (channel && !seen.has(channel.id)) {
           seen.add(channel.id);
           matched.push(channel);
-        }
-      }
-      if (urlTexts.length) {
-        for (const channel of all) {
-          if (seen.has(channel.id)) continue;
-          if (urlTexts.some((text) => text.includes(channel.id))) {
-            seen.add(channel.id);
-            matched.push(channel);
-          }
         }
       }
       result = matched.length ? retained(matched, result) : emptyChannels;
@@ -429,11 +409,10 @@ export function useReferenceDirectory(
       : channelsSnapshot;
     if (textsKey === undefined && !idsKey) return read;
     const texts = textsKey ? textsKey.split("\0") : [];
-    if (hasMarkdownEscapes(texts)) return read;
+    if (hasMarkdownEscapes(texts) || hasBuzzLink(texts)) return read;
     const ids = idsKey ? idsKey.split("\0") : [];
-    if (!ids.length && !texts.some((text) => text.includes("://")))
-      return channelsSnapshot;
-    return narrowedChannelsById(read, texts, ids);
+    if (!ids.length) return channelsSnapshot;
+    return narrowedChannelsById(read, ids);
   }, [queries, textsKey, idsKey]);
 
   const readNamed = useMemo(() => {

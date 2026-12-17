@@ -229,6 +229,25 @@ it("skips channel subscriptions for plain prose and keeps the shared array on es
   const full = renderHook(() => useReferenceDirectory(h.session));
   expect(escaped.result.current.named).toBe(full.result.current.named);
 
+  // External-only URLs skip joined-channel subscriptions too.
+  const external = renderHook(() =>
+    useReferenceDirectory(h.session, undefined, [
+      "Read https://example.org/docs",
+    ]),
+  );
+  expect(external.result.current.channels).toEqual([]);
+  expect(external.result.current.named).toEqual([]);
+
+  // Scheme-less community /open/ links reuse the shared joined array directly.
+  const bareCommunity = renderHook(() =>
+    useReferenceDirectory(h.session, undefined, [
+      "See community.example/open/channel/design-id",
+    ]),
+  );
+  expect(bareCommunity.result.current.channels).toBe(
+    full.result.current.channels,
+  );
+
   const relayed = renderHook(() =>
     useReferenceDirectory(h.session, undefined, {
       texts: [],

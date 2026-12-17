@@ -3279,18 +3279,38 @@ export class AgentsService extends Service implements Agents {
       return access === "unavailable" ? "unknown" : access;
     },
     postsWhenSigning: (operation) => !!this.hostedSender(operation.caller),
-    sign: async (operation, template, id) => {
+    sign: async (operation, template, id, allowed) => {
       const sender = this.messageSender(operation);
       if (sender?.provider) {
         const { member, binding, provider } = sender;
+        // The provider posts here, so it must also stop when access ends.
+        const ended = new AbortController();
+        const recheck = () => {
+          if (!allowed()) ended.abort();
+        };
+        const stops = [
+          this.subscribe(recheck),
+          binding.session.channels.subscribeList(recheck),
+          this.addedTools.subscribe(recheck),
+          this.ctx.pluginStatus.subscribe(recheck),
+        ];
         const posted = eventDto(
-          await provider.publish({
-            pubkey: member.pubkey,
-            community: member.relay,
-            operation: `message:${operation.plugin}:${id}`,
-            event: { ...template, tags: template.tags ?? [] },
-            signal: binding.controller.signal,
-          }),
+          await (async () => {
+            try {
+              return await provider.publish({
+                pubkey: member.pubkey,
+                community: member.relay,
+                operation: `message:${operation.plugin}:${id}`,
+                event: { ...template, tags: template.tags ?? [] },
+                signal: AbortSignal.any([
+                  binding.controller.signal,
+                  ended.signal,
+                ]),
+              });
+            } finally {
+              for (const off of stops) off();
+            }
+          })(),
         );
         if (!postedAs(posted, member.pubkey, template))
           throw new Error("The provider posted a different message");

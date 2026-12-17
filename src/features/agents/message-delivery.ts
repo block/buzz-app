@@ -77,10 +77,12 @@ type DeliveryHost = Readonly<{
   /** Whether `sign` also posts, as for a caller whose provider holds its
    * key. Its `sign` must answer the same event again for the same `id`. */
   postsWhenSigning?(operation: Operation): boolean;
+  /** A signer that also posts must stop when `allowed` turns false. */
   sign(
     operation: Operation,
     template: AgentEventTemplate,
     id: string,
+    allowed: () => boolean,
   ): Promise<RelayEvent>;
   confirmed(operation: Operation, event: RelayEvent): Promise<boolean>;
   post(
@@ -192,12 +194,17 @@ export class AgentMessageOutbox {
     });
   }
 
-  private async prepare(operation: Operation, row: MessageDeliveryRow) {
+  private async prepare(
+    operation: Operation,
+    row: MessageDeliveryRow,
+    access: () => LocalAccess,
+  ) {
     if (row.signed) return row.signed;
     const signed = await this.host.sign(
       operation,
       messageTemplate(row),
       row.receipt.operationId,
+      () => access() === "allowed",
     );
     const saved = await messageJournal().change(row.key, (current) => {
       if (!pending(row, current)) return current;
@@ -269,7 +276,7 @@ export class AgentMessageOutbox {
       row.attempted &&
       !row.signed &&
       (row.queuedAt ?? Number.POSITIVE_INFINITY) < Date.now() - WRITE_WINDOW_MS;
-    const signed = await this.prepare(operation, row).catch(
+    const signed = await this.prepare(operation, row, access).catch(
       (error: unknown) => {
         if (!stale || signal.aborted) throw error;
         return null;

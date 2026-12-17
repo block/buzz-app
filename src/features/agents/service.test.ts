@@ -20683,6 +20683,43 @@ it("does not post a hosted agent's queued message when access ends before its pr
   expect(publish).not.toHaveBeenCalled();
 });
 
+it("stops a provider's post of a hosted agent's queued message when access ends", async () => {
+  hostedJournal();
+  let access: "allowed" | "denied" = "allowed";
+  const { plugin, service, call, publish, request, rosterChanged } =
+    await toolCaller({
+      extend: ({ native, session }) => {
+        Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
+        Object.assign(session, { agentMessageAccess: () => access });
+      },
+    });
+  const stopped = deferred<boolean>();
+  publish.mockImplementationOnce(
+    (input) =>
+      new Promise((_, reject) => {
+        const { signal } = input as { signal?: AbortSignal };
+        signal?.addEventListener("abort", () => {
+          stopped.resolve(true);
+          reject(new Error("Stopped"));
+        });
+      }),
+  );
+  call.mockImplementationOnce(async (client) => {
+    await client.queueMessage?.({
+      operationId: "report-5",
+      channel: hostedChannel,
+      text: "Review done",
+    });
+    return "queued";
+  });
+  await plugin.agents.callHostedTool(request);
+  drain(service);
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+  access = "denied";
+  rosterChanged();
+  await expect(stopped.promise).resolves.toBe(true);
+});
+
 it("queues a hosted agent's message from a tool of another plugin than its provider", async () => {
   hostedJournal();
   const { ctx, plugin, service, publish, request } = await toolCaller(

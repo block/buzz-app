@@ -10112,9 +10112,6 @@ function listed(channels: RelaySession["channels"], signal: AbortSignal) {
   });
 }
 
-/** The membership's community, as its owner knows it. */
-/** The origin of the agent's home community, as native saved it on the row:
- * the community it was first in, where its membership's key is its pubkey. */
 /** Whether `posted` is `template` signed by `pubkey`; a provider may add tags. */
 function postedAs(
   posted: Readonly<{
@@ -10139,6 +10136,9 @@ function postedAs(
   );
 }
 
+/** The membership's community, as its owner knows it. */
+/** The origin of the agent's home community, as native saved it on the row:
+ * the community it was first in, where its membership's key is its pubkey. */
 function homeOf(row: Pick<AgentIdentity, "relay" | "home">) {
   const relay = row.home ?? row.relay;
   return storedOrigin(relay) ?? relay;

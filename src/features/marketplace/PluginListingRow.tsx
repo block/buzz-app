@@ -1,4 +1,6 @@
 import {
+  useEffect,
+  useRef,
   useState,
   type ComponentPropsWithRef,
   type MouseEvent,
@@ -8,6 +10,7 @@ import { PuzzleIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
+import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 import { listingImageUrl } from "./media-url";
 import { pluginMediaImages, type PluginMediaSource } from "./PluginMedia";
 import styles from "./PluginListingRow.module.css";
@@ -166,19 +169,34 @@ export function PluginListingRow({
   onOpen(event: MouseEvent<HTMLButtonElement>): void;
 }) {
   const [hovered, setHovered] = useState(false);
+  const [resting, setResting] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  function waitForRest() {
+    if (!previewMedia || resting) return;
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setResting(true), PREVIEW_REST_MS);
+  }
+  function leaveRow() {
+    window.clearTimeout(timer.current);
+    setResting(false);
+    setHovered(false);
+  }
   const control = typeof action === "function" ? action(hovered) : action;
   return (
     <article
       className={styles.row}
       onPointerEnter={(event) => {
-        if (
-          (previewMedia || typeof action === "function") &&
-          event.pointerType === "mouse"
-        )
-          setHovered(true);
+        if (event.pointerType !== "mouse") return;
+        if (typeof action === "function") setHovered(true);
+        waitForRest();
       }}
-      onPointerLeave={() => setHovered(false)}
-      onPointerCancel={() => setHovered(false)}
+      onPointerMove={(event) => {
+        if (event.pointerType === "mouse") waitForRest();
+      }}
+      onPointerLeave={leaveRow}
+      onPointerCancel={leaveRow}
     >
       <button
         type="button"
@@ -190,6 +208,10 @@ export function PluginListingRow({
             .join(". ") || undefined
         }
         {...buttonProps}
+        onFocus={(event) =>
+          setFocused(event.currentTarget.matches(":focus-visible"))
+        }
+        onBlur={() => setFocused(false)}
         onClick={onOpen}
       >
         <PluginRowContent
@@ -202,7 +224,9 @@ export function PluginListingRow({
           icon={<PluginListingIcon logo={logo} fallback={fallbackIcon} />}
           trailing={trailing}
         />
-        {hovered && previewMedia && <RowThumbnails media={previewMedia} />}
+        {(focused || resting) && previewMedia && (
+          <RowThumbnails media={previewMedia} />
+        )}
       </button>
       {control && <div className={styles.action}>{control}</div>}
     </article>

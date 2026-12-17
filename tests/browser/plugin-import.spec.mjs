@@ -3160,7 +3160,7 @@ publisherTest(
 
 publisherTest(
   "a separate recommendation shelf stays searchable and opens its demo in details",
-  async ({ page, app }) => {
+  async ({ page, app, browserName }) => {
     await page.addInitScript(captureClipboard);
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.addInitScript(() => {
@@ -3327,6 +3327,22 @@ publisherTest(
     await expect(chartsRow.getByText("By Buzz", { exact: true })).toBeVisible();
     await page.setViewportSize({ width: 2240, height: 950 });
     const thumbnails = chartsRow.locator("img[src*='buzz.charts']");
+    const tab =
+      browserName === "webkit" && process.platform === "darwin"
+        ? "Alt+Tab"
+        : "Tab";
+    await expect(coreOrder).toBeFocused();
+    await chartsRow.focus();
+    await page.keyboard.press(`Shift+${tab}`);
+    await page.keyboard.press(tab);
+    await expect(chartsRow).toBeFocused();
+    await expect(thumbnails.last()).toBeVisible();
+    await page.keyboard.press(tab);
+    await expect(thumbnails).toHaveCount(0);
+    await chartsRow.hover();
+    expect(await thumbnails.count()).toBe(0);
+    await button(page, "View Golf details").hover();
+    await expect(thumbnails).toHaveCount(0);
     await chartsRow.hover();
     await expect(thumbnails).toHaveCount(4);
     await expect(thumbnails.last()).toBeVisible();

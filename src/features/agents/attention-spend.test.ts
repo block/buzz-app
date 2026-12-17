@@ -130,6 +130,7 @@ it("keeps another copy's removal and records handoffs across restart, then expir
       enabled: true,
     },
   } as const;
+  expect(await runner.recentActivity()).toEqual([]);
   const firing = runner.activity(watch, { event: "fired", wake: "first" });
   now++;
   await Promise.all([
@@ -159,7 +160,8 @@ it("keeps another copy's removal and records handoffs across restart, then expir
   expect(await reopened.recentActivity()).toMatchObject(expected);
   // A copy that remained open while the membership was cleared must not
   // write its cached entries back on the next fire for the same day.
-  await removeAttentionWakes(storage, AGENT);
+  await removeAttentionWakes(open(), AGENT);
+  expect(await reopened.recentActivity()).toEqual([]);
   await runner.activity(
     { ...watch, slug: "watch/new" },
     {

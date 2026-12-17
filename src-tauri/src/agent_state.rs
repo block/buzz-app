@@ -18,7 +18,8 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -38,6 +39,9 @@ const RECORD_PREFIX: &str = "buzz.agent.v1:";
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// Starts the name of a file that holds its key. `encode` never writes `~`.
 const HASHED: char = '~';
+/// Bound reuse even on a file system with coarse directory timestamps.
+const PREFIX_CACHE_AGE: Duration = Duration::from_secs(5);
+const PREFIX_CACHE_LIMIT: usize = 8;
 
 #[tauri::command]
 pub(crate) fn app_agent_take_page_recovery<R: tauri::Runtime>(
@@ -61,6 +65,43 @@ struct Hashed<'a> {
 #[derive(Clone)]
 pub(crate) struct AgentState {
     dir: Result<PathBuf, String>,
+    prefixes: Arc<Mutex<Option<CachedPrefixes>>>,
+}
+
+struct CachedPrefixes {
+    stamp: DirectoryStamp,
+    since: Instant,
+    items: HashMap<String, HashMap<String, String>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct DirectoryStamp {
+    modified: SystemTime,
+    #[cfg(unix)]
+    identity_and_change: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: SystemTime,
+}
+
+impl DirectoryStamp {
+    fn read(dir: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = fs::metadata(dir).ok()?;
+        Some(Self {
+            modified: metadata.modified().ok()?,
+            #[cfg(unix)]
+            identity_and_change: (
+                metadata.dev(),
+                metadata.ino(),
+                metadata.ctime(),
+                metadata.ctime_nsec(),
+            ),
+            #[cfg(windows)]
+            created: metadata.created().ok()?,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -113,7 +154,10 @@ impl Drop for KeyLock {
 impl AgentState {
     /// `dir` is `agents/state`.
     pub(crate) fn new(dir: Result<PathBuf, String>) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            prefixes: Arc::default(),
+        }
     }
 
     fn dir(&self) -> Result<&Path, String> {
@@ -131,6 +175,48 @@ impl AgentState {
     #[cfg(test)]
     pub(crate) fn load(&self) -> Result<HashMap<String, String>, String> {
         self.load_where(|_| true)
+    }
+
+    /// Reuse a display scan while the directory stays unchanged. Saves and
+    /// deletes change its metadata even when an older app does the writing.
+    fn load_cached_prefix(
+        &self,
+        prefix: &str,
+        scan: impl FnOnce() -> Result<HashMap<String, String>, String>,
+    ) -> Result<HashMap<String, String>, String> {
+        let dir = self.dir()?;
+        let Ok(mut cache) = self.prefixes.lock() else {
+            return scan();
+        };
+        let Some(stamp) = DirectoryStamp::read(dir) else {
+            *cache = None;
+            return scan();
+        };
+        let now = Instant::now();
+        let cached = cache.as_mut().filter(|cached| {
+            cached.stamp == stamp && now.duration_since(cached.since) < PREFIX_CACHE_AGE
+        });
+        if let Some(values) = cached.as_ref().and_then(|cached| cached.items.get(prefix)) {
+            return Ok(values.clone());
+        }
+        let values = scan()?;
+        // A scan that overlapped a write must not seed later reads.
+        if DirectoryStamp::read(dir).as_ref() != Some(&stamp) {
+            *cache = None;
+            return Ok(values);
+        }
+        let cached = match cached {
+            Some(cached) => cached,
+            None => cache.insert(CachedPrefixes {
+                stamp,
+                since: now,
+                items: HashMap::new(),
+            }),
+        };
+        if cached.items.len() < PREFIX_CACHE_LIMIT {
+            cached.items.insert(prefix.to_owned(), values.clone());
+        }
+        Ok(values)
     }
 
     /// The keys `wanted` accepts, and their values. Unreadable or foreign
@@ -525,6 +611,7 @@ pub(crate) async fn app_agent_state_load(
     key: Option<String>,
     prefix: Option<String>,
     skip: Option<Vec<String>>,
+    cache: Option<bool>,
 ) -> Result<HashMap<String, String>, String> {
     if let Some(key) = key {
         return Ok(state
@@ -535,6 +622,10 @@ pub(crate) async fn app_agent_state_load(
     }
     let prefix = prefix.unwrap_or_default();
     let skip = skip.unwrap_or_default();
+    if cache == Some(true) && !prefix.is_empty() && skip.is_empty() {
+        return state
+            .load_cached_prefix(&prefix, || state.load_where(|key| key.starts_with(&prefix)));
+    }
     state.load_where(|key| {
         key.starts_with(&prefix) && !skip.iter().any(|skip| key.starts_with(skip.as_str()))
     })
@@ -1189,6 +1280,34 @@ mod tests {
                 (long.clone(), long.clone()),
             ])
         );
+    }
+
+    #[test]
+    fn cached_prefix_skips_the_scan_until_another_copy_writes_or_removes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let reader = AgentState::new(Ok(dir.clone()));
+        let writer = AgentState::new(Ok(dir));
+        let prefix = "buzz.attention-wakes.v1:agent:";
+        let key = format!("{prefix}{}", "k".repeat(NAME_LIMIT));
+        let scan = || reader.load_where(|key| key.starts_with(prefix));
+        let load = || reader.load_cached_prefix(prefix, scan).unwrap();
+        writer.set("unrelated", Some("state")).unwrap();
+        assert!(load().is_empty());
+        writer.set(&key, Some("fire")).unwrap();
+        let expected = HashMap::from([(key.clone(), "fire".to_owned())]);
+        assert_eq!(load(), expected);
+        assert_eq!(
+            reader
+                .load_cached_prefix(prefix, || panic!("cache hit scanned the directory"))
+                .unwrap(),
+            expected
+        );
+
+        writer.set(&key, Some("fire and handoff")).unwrap();
+        assert_eq!(load()[&key], "fire and handoff");
+        writer.set(&key, None).unwrap();
+        assert!(load().is_empty());
     }
 
     #[test]

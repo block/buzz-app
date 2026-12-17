@@ -5445,6 +5445,15 @@ it.each(["more button", "context menu"] as const)(
           );
         },
       },
+      {
+        ...entry("Pin"),
+        placement: "toolbar" as const,
+        component: ({ close }: { close(): void }) => (
+          <button type="button" onClick={close}>
+            Close pin
+          </button>
+        ),
+      },
     ];
     const none: never[] = [];
     const empty = { snapshot: () => none, subscribe: () => () => {} };
@@ -5497,7 +5506,7 @@ it.each(["more button", "context menu"] as const)(
         : fireEvent.click(
             screen.getByRole("button", { name: "More message actions" }),
           );
-    const openPopover = async () => {
+    const chooseOtherLanguage = async () => {
       const trigger = await screen.findByRole("menuitem", {
         name: "Translate",
       });
@@ -5508,6 +5517,9 @@ it.each(["more button", "context menu"] as const)(
           await screen.findByRole("menu", { name: "Translate" }),
         ).getByRole("menuitem", { name: "Other language…" }),
       );
+    };
+    const openPopover = async () => {
+      await chooseOtherLanguage();
       return screen.findByRole("dialog", { name: "Other language" });
     };
     try {
@@ -5529,6 +5541,26 @@ it.each(["more button", "context menu"] as const)(
       expect(
         screen.getByRole("button", { name: "More message actions" }),
       ).toHaveFocus();
+
+      // An action opened while the menu closes stays open.
+      openMenu();
+      const menu = (await screen.findAllByRole("menu")).find(
+        (popup) => !popup.matches('[aria-label="Translate"]'),
+      );
+      let release!: () => void;
+      const finished = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const animations = vi.fn(() => [{ finished }]);
+      Object.defineProperty(menu, "getAnimations", { value: animations });
+      await chooseOtherLanguage();
+      await waitFor(() => expect(animations).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+      const closePin = await screen.findByRole("button", { name: "Close pin" });
+      await act(async () => release());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      fireEvent.click(closePin);
 
       openMenu();
       await openPopover();

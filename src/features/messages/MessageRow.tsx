@@ -935,6 +935,9 @@ function MessageRowContent({
      * component mounts. */
     popoverAt?: DOMRect;
   }>();
+  /** Counts actions opened, so a popover waiting on its menu's close can
+   * tell that another action opened first. */
+  const activations = useRef(0);
   const openedAction = openAction?.action;
   const [stillOpen] = useRowActions(
     openedAction && extensions?.actions,
@@ -1048,6 +1051,7 @@ function MessageRowContent({
     } catch {
       return false; // A failed matcher makes this action unavailable.
     }
+    activations.current += 1;
     setOpenAction({
       action,
       session,
@@ -1093,7 +1097,14 @@ function MessageRowContent({
                 row={rowRef}
                 openPopover={
                   action.popover
-                    ? (at) => activateAction(action, at)
+                    ? (at) => {
+                        const seen = activations.current;
+                        // An action opened while the menu closes stays open.
+                        return () => {
+                          if (activations.current === seen)
+                            activateAction(action, at);
+                        };
+                      }
                     : undefined
                 }
               />
@@ -3322,8 +3333,9 @@ function MenuActionMount({
   registry: NonNullable<ConversationExtensions["actions"]>;
   props: { message: ChannelMessage; session: RelaySession; close(): void };
   row: RefObject<HTMLElement | null>;
-  /** Takes where the chosen item is, relative to `row`. */
-  openPopover: ((at: DOMRect) => void) | undefined;
+  /** Takes where the chosen item is, relative to `row`, and returns what
+   * opens the popover once the menu has closed. */
+  openPopover: ((at: DOMRect) => () => void) | undefined;
 }) {
   const afterClose = useAfterMessageMenuClose();
   return (
@@ -3342,7 +3354,7 @@ function MenuActionMount({
               item.width,
               item.height,
             );
-            const open = () => openPopover(at);
+            const open = openPopover(at);
             if (afterClose) afterClose(open);
             else open();
           }),

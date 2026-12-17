@@ -173,6 +173,7 @@ import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import {
   useChannelList,
+  sameRosterChannel,
   useChannelRoster,
   useRelayConnection,
 } from "../../features/relay/react";
@@ -721,12 +722,40 @@ function ChannelWorkspace({
         : undefined;
   // Unlisted public previews are excluded from the joined roster, so subscribe
   // to that preview's own metadata while it is open (e.g. an admin archiving it).
+  // `channels.get` allocates a fresh summary on each call, so cache the last
+  // snapshot by non-activity roster equality for useSyncExternalStore stability.
+  const lastPreview = useRef<
+    | {
+        queries: RelaySession["channels"];
+        id: string;
+        summary: ChannelSummary | undefined;
+      }
+    | undefined
+  >(undefined);
+  const readPreview = useCallback(() => {
+    if (!previewChannelId) return undefined;
+    const next = queries.channels.get?.(previewChannelId);
+    const prior = lastPreview.current;
+    if (
+      prior?.queries === queries.channels &&
+      prior.id === previewChannelId &&
+      (prior.summary === next ||
+        (prior.summary !== undefined &&
+          next !== undefined &&
+          sameRosterChannel(prior.summary, next)))
+    )
+      return prior.summary;
+    lastPreview.current = {
+      queries: queries.channels,
+      id: previewChannelId,
+      summary: next,
+    };
+    return next;
+  }, [queries.channels, previewChannelId]);
   const previewChannel = useSyncExternalStore(
     previewChannelId ? queries.channels.subscribeList : noSubscribe,
-    () =>
-      previewChannelId ? queries.channels.get?.(previewChannelId) : undefined,
-    () =>
-      previewChannelId ? queries.channels.get?.(previewChannelId) : undefined,
+    readPreview,
+    readPreview,
   );
   const requestedDestination = emptyDestination
     ? undefined

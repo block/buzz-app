@@ -366,7 +366,7 @@ function fixture({
       },
       get: (channelId: string) =>
         removal?.preview?.id === channelId && !removal.reloading
-          ? removal.preview
+          ? { ...removal.preview }
           : owner.session.channels.get?.(channelId),
     },
     sidebarPreferences: {

@@ -102,6 +102,22 @@ impl DirectoryStamp {
             created: metadata.created().ok()?,
         })
     }
+
+    fn settled(&self) -> bool {
+        // A second write in the same timestamp tick can leave the same stamp.
+        // Allow for the Linux and Windows clock ticks and for file systems
+        // that round modification times to whole seconds.
+        let whole_seconds = self
+            .modified
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .is_ok_and(|time| time.subsec_nanos() == 0);
+        let margin = if whole_seconds {
+            Duration::from_secs(2)
+        } else {
+            Duration::from_millis(50)
+        };
+        self.modified.elapsed().is_ok_and(|age| age >= margin)
+    }
 }
 
 #[derive(Serialize)]
@@ -188,7 +204,9 @@ impl AgentState {
         let Ok(mut cache) = self.prefixes.lock() else {
             return scan();
         };
-        let Some(stamp) = DirectoryStamp::read(dir) else {
+        // Only keep a scan when a write made after it began would advance
+        // the stamp, even if several writes land in the same clock tick.
+        let Some(stamp) = DirectoryStamp::read(dir).filter(DirectoryStamp::settled) else {
             *cache = None;
             return scan();
         };
@@ -1287,15 +1305,38 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("state");
         let reader = AgentState::new(Ok(dir.clone()));
-        let writer = AgentState::new(Ok(dir));
+        let writer = AgentState::new(Ok(dir.clone()));
         let prefix = "buzz.attention-wakes.v1:agent:";
         let key = format!("{prefix}{}", "k".repeat(NAME_LIMIT));
         let scan = || reader.load_where(|key| key.starts_with(prefix));
         let load = || reader.load_cached_prefix(prefix, scan).unwrap();
         writer.set("unrelated", Some("state")).unwrap();
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+            };
+            options
+                .access_mode(FILE_WRITE_ATTRIBUTES)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
+        }
+        let directory = options.open(dir).unwrap();
+        // Give each snapshot a settled stamp without depending on the clock
+        // tick between operations, or sleeping until real timestamps settle.
+        let settle = || {
+            directory
+                .set_modified(SystemTime::now() - Duration::from_secs(3))
+                .unwrap();
+        };
+        settle();
         assert!(load().is_empty());
         writer.set(&key, Some("fire")).unwrap();
         let expected = HashMap::from([(key.clone(), "fire".to_owned())]);
+        assert_eq!(load(), expected);
+        settle();
         assert_eq!(load(), expected);
         assert_eq!(
             reader
@@ -1305,6 +1346,8 @@ mod tests {
         );
 
         writer.set(&key, Some("fire and handoff")).unwrap();
+        assert_eq!(load()[&key], "fire and handoff");
+        settle();
         assert_eq!(load()[&key], "fire and handoff");
         writer.set(&key, None).unwrap();
         assert!(load().is_empty());

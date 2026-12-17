@@ -100,6 +100,9 @@ it("counts each watch's wakes in the week and forgets older days", async () => {
 
 it("keeps another copy's removal and records handoffs across restart, then expires the history", async () => {
   const files = new Map<string, string>();
+  const scan = vi.fn(async (prefix: string) =>
+    Object.fromEntries([...files].filter(([key]) => key.startsWith(prefix))),
+  );
   const open = () =>
     fileStore(
       new Map(files),
@@ -109,10 +112,7 @@ it("keeps another copy's removal and records handoffs across restart, then expir
       },
       undefined,
       async (key) => files.get(key) ?? null,
-      async (prefix) =>
-        Object.fromEntries(
-          [...files].filter(([key]) => key.startsWith(prefix)),
-        ),
+      scan,
     );
   let now = NOW;
   await writeRecord(open(), { pubkey: AGENT, attention: {}, config: {} });
@@ -131,6 +131,8 @@ it("keeps another copy's removal and records handoffs across restart, then expir
     },
   } as const;
   expect(await runner.recentActivity()).toEqual([]);
+  const prefix = `${WAKES_PREFIX}${AGENT}:`;
+  expect(scan).toHaveBeenLastCalledWith(prefix, { cache: true });
   const firing = runner.activity(watch, { event: "fired", wake: "first" });
   now++;
   await Promise.all([
@@ -161,6 +163,7 @@ it("keeps another copy's removal and records handoffs across restart, then expir
   // A copy that remained open while the membership was cleared must not
   // write its cached entries back on the next fire for the same day.
   await removeAttentionWakes(open(), AGENT);
+  expect(scan).toHaveBeenLastCalledWith(prefix, undefined);
   expect(await reopened.recentActivity()).toEqual([]);
   await runner.activity(
     { ...watch, slug: "watch/new" },

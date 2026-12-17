@@ -104,6 +104,7 @@ import {
 } from "./activity-storage";
 import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
+import { nipRsSettled } from "./activity-carryover";
 import {
   createShadowComparer,
   emptyShadowSummary,
@@ -2027,9 +2028,7 @@ export function createRelaySession(
       : undefined;
   if (relayActivity) {
     const syncNipRsSettled = () => {
-      const sync = reads.snapshot();
-      if (sync.capability === "unsupported" || sync.completeness !== "unknown")
-        relayActivity.setNipRsSettled(true);
+      if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
     };
     syncNipRsSettled();
     const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
@@ -3846,6 +3845,9 @@ export function createRelaySession(
       relayActivity && activityMode !== "off"
         ? {
             mode: activityMode,
+            get carried() {
+              return relayActivity.isCarried;
+            },
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
           }
@@ -5120,15 +5122,63 @@ export function createRelaySession(
     }
   };
   const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
+  const mutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    // A relay without sidebar preferences has no mutes to move.
+    if (preferences.status === "unsupported") return new Set<string>();
+    return preferences.status === "ready" && !preferences.cached
+      ? new Set(preferences.data?.muted ?? [])
+      : undefined;
+  };
+  const followerMutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    if (preferences.status === "unsupported") return new Set<string>();
+    // After an initial confirmed read, `setMute()` can still succeed while
+    // `status` stays `"error"` from a failed refresh (`!cached && data`).
+    return !preferences.cached && preferences.data
+      ? new Set(preferences.data.muted)
+      : undefined;
+  };
   relayBinding =
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
-      viewer: transport?.viewer ?? "",
-      channels: () =>
-        channels.queries.list().channels.map((channel) => channel.id),
+      followerMuted: followerMutedPreference,
+      source: {
+        viewer: transport?.viewer ?? "",
+        base: unread.capability,
+        planCarryover: unread.planCarryover,
+        subscribeEvidence: unread.subscribeEvidence,
+        muted: mutedPreference,
+        channels: () =>
+          channels.queries
+            .list()
+            .channels.filter(
+              (channel) =>
+                !channel.huddle &&
+                !channel.metadataPending &&
+                !channel.archived &&
+                (channel.channelType === "dm" || !channel.hidden) &&
+                viewerMember(channel, transport?.viewer ?? ""),
+            )
+            .map((channel) => ({
+              id: channel.id,
+              dm: channel.channelType === "dm",
+            })),
+        // Wait for a complete roster AND all channel metadata so archived/hidden
+        // status is known before carryover commits.
+        confirmed: () => {
+          const list = channels.queries.list();
+          return (
+            list.rosterAsOf !== undefined &&
+            !list.channels.some((channel) => channel.metadataPending)
+          );
+        },
+      },
       subscribeRoster: (listener) =>
         channels.queries.subscribeList(listener, { traffic: false }),
+      subscribeMuted: (listener) =>
+        sidebarPreferences.queries.subscribe(listener),
     });
   const shadowComparer =
     relayActivity && activityMode !== "off"
@@ -5165,6 +5215,7 @@ export function createRelaySession(
                       ? "solo"
                       : "channel",
                 muted: muted.has(channel.id),
+                name: channel.name,
               }));
           },
           subscribeMembers: (listener) =>
@@ -5206,6 +5257,14 @@ export function createRelaySession(
                 };
               })()
             : {}),
+          ...(quietAgents
+            ? {
+                quietAgents: (channelId: string, rootId?: string) =>
+                  Boolean(quietAgents.match(channelId, rootId)),
+              }
+            : {}),
+          otherDeviceRead: (channelId, rootId) =>
+            reads.hasRemoteOnlyFrontier(channelId, rootId),
         })
       : undefined;
   const stopShadowReport =
@@ -5218,20 +5277,26 @@ export function createRelaySession(
                   relay: relayActivity.relayStatus,
                   carryover: relayActivity.isCarried ? "done" : "held",
                   summary: shadowComparer.snapshot(),
+                  health: relayActivity.healthSnapshot(),
+                  recentMismatches: shadowComparer.recentMismatches(),
                 }),
                 subscribe: (listener) => {
                   let lastStatus = relayActivity.relayStatus;
                   let lastCarried = relayActivity.isCarried;
+                  let lastHealth = relayActivity.healthVersion;
                   const stopStore = relayActivity.subscribe(() => {
                     const nextStatus = relayActivity.relayStatus;
                     const nextCarried = relayActivity.isCarried;
+                    const nextHealth = relayActivity.healthVersion;
                     if (
                       nextStatus === lastStatus &&
-                      nextCarried === lastCarried
+                      nextCarried === lastCarried &&
+                      nextHealth === lastHealth
                     )
                       return;
                     lastStatus = nextStatus;
                     lastCarried = nextCarried;
+                    lastHealth = nextHealth;
                     listener();
                   });
                   const stopComparer = shadowComparer.subscribe(listener);

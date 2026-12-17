@@ -185,6 +185,7 @@ import type { ShortcutsService } from "../features/shortcuts/service";
 import type { ShortcutBindings } from "../features/shortcuts/preferences";
 import { ShortcutSettings } from "./ShortcutSettings";
 import { DeveloperSettings } from "./DeveloperSettings";
+import type { ShadowReportRegistry } from "../features/relay/activity-shadow";
 import { AgentSettings } from "./AgentSettings";
 import { pluginSection as replaceableSection } from "../features/agent-harness/sections";
 import type { SettingsCards } from "../features/settings/service";
@@ -1159,6 +1160,7 @@ export function Settings({
   shortcuts,
   shortcutBindings,
   notifications,
+  shadowReports,
   updates,
   installSchedule,
   navigation,
@@ -1195,6 +1197,7 @@ export function Settings({
   shortcuts: ShortcutsService;
   shortcutBindings: ShortcutBindings;
   notifications: NotificationsService;
+  shadowReports?: ShadowReportRegistry | undefined;
   updates: Updates;
   installSchedule?: InstallSchedule | undefined;
   navigation?:
@@ -2988,7 +2991,9 @@ export function Settings({
         )}
         {developerMode && (
           <div hidden={selected !== "developer"}>
-            {visited.has("developer") && <DeveloperSettings />}
+            {visited.has("developer") && (
+              <DeveloperSettings shadowReports={shadowReports} />
+            )}
           </div>
         )}
         <div

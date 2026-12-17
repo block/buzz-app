@@ -114,7 +114,7 @@ Each line is the main call. Read the types for every field.
 | `settingsCards` | A Settings destination | `ctx.settingsCards.register({ id, title, component })`. The host supplies navigation and the column, not a heading. |
 | `accountActions` | An account menu entry | `ctx.accountActions.register({ id, title, component })` |
 | `sidebarSections` (optional) | A sidebar card, below | `registerCard({ id, title, component, icon?, actions?, state?, collapsible?, header?, padding? })`, or `register({ version: 1, id, title, icon, rows, select })` for a card of rows |
-| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview), `registerLinkPreview` (props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
+| `conversation` | Composer and message UI | `registerAccessory` (`placement: "summary"` puts it on a message's reply summary line; see [Summary accessories](#summary-accessories)), `registerTool` (a composer toolbar control; `placement: "send"` puts it just before Send, see [Tools beside Send](#tools-beside-send)), `registerMessage` (with `ownsSurface: true`, a renderer that draws the whole message gets no bubble padding or fill; the host keeps the row's author, time and actions, and puts the bubble back when the renderer fails. Default false; older hosts ignore it; separately, a message carries `messageData`, the JSON string of its current event's one `message-data` tag, for structured cards; like the text, it is whatever the author signed, so parse it defensively. An edit signed by a different key than the original, such as an agent owner's, carries no `messageData`, so the message's `signerId ?? authorId` is always the key that signed it), `registerMessageAction` (optional `group`: `primary`, `share` or the default `more`, and `order`, place it in the message menu; optional `pressed(message, session)` makes it a toggle such as Save: while it answers true the toolbar button shows pressed and the menu entry checked, `icon` gets `{ pressed }` to draw that state, and `subscribe` tells rows to read it again; older hosts ignore `pressed` and show a plain action; `placement: "toolbar"` adds a hover-toolbar button, and `placement: "open"` makes the action what a tap on a one-line thread title row does instead of opening the thread, while Reply and the reply count still open it. On other rows, such as the title in full in its thread or a reply, an `open` action shows only at its `openFallback`: `toolbar` or `menuItem`. Check `conversation.messageOpenActions === true` first; older hosts list an `open` action in the menu), `registerLink` (props `{ url, written, messageId?, interactive, dismiss? }`; `written` is `"bare"`, `"angle"` or `"labeled"`, and `"angle"` means no preview; a `buzz://plugin?id=<id>` link goes only to plugin `<id>`'s renderers, then Buzz's own, whatever another plugin's `order`), `registerLinkPreview` (offered HTTPS links and, on current hosts, `buzz://plugin?id=<id>` links, which only plugin `<id>` may claim; props include `dismiss?`, present only when the viewer may edit the message; it rewrites that link to `<url>`, or a labeled one to `[label](<url>)`, which gets no card either, and `report?(content)`, where a card says it is `"loading"`, `"found"` or `"empty"`; the host hides empty cards beside one that found something and keeps only the first when all are empty, and a card that never reports counts as found. A message previews only the first five links a renderer claims, and the rest stay plain links. With `drafts: true` the card also previews a link in the composer before it's sent, where `messageId` is absent and `dismiss` rewrites the draft; without it the card waits for the sent message, and the draft shows no card for that link. A link-preview renderer that needs setup first adds `status()`, `subscribe(listener)` and `settings`, its Settings card id; while `status()` is `"needs-setup"` the host draws a card that opens that Settings card; the host draws its cards in a fixed slot, and `sizes(url)` says whether a link's card can draw large, see [Message cards](#message-cards)), `registerSendGate`, `registerDetailsPolicy` (see [Open details messages](#open-details-messages)), `registerComposerDefault` (see [Default composer recipient](#default-composer-recipient)), and host components under `ctx.conversation.ui` (Markdown, MessageBody for a message's body without its row, with an optional `lines` clamp, SmallCard, DocumentEditor, ImageViewer, MembersDialog, Workspace) |
 | `agents` | Agent tools and instructions | `ctx.agents.addTool({ name, description, inputSchema, call })`; `addInstructions({ id, text })`; `wake`; `registerAvatarSource({ id, title, icon, image, component })` adds an avatar picker tab: the component calls `choose(seed)` and the host draws that seed once with `image(seed)` for the preview and Save (see `AgentAvatarSource`); hooks need `host.agentHooks` |
 | `shortcuts` | Key bindings and keymap scopes | `ctx.shortcuts.register({ id, title, binding, run })`, `ctx.shortcuts.pushScope(handler)` |
 | `shortcuts` | Observe ordinary Reload Buzz from any screen | `ctx.shortcuts.onReload?.(listener)` in `apply`, below. Older hosts lack it. |
@@ -199,6 +199,15 @@ temporary failures, and reuses the same signed event on recovery.
 The host returns after the local journal commits. Reuse the same ID for a
 retry. It belongs to this plugin, community, account and calling agent.
 Changing any part of the intent under the same ID fails.
+
+To learn before other work whether a message can be admitted, call
+`messageDelivery.postingAccess?.(caller, { channel, root?, replyTo? })`. It
+answers `allowed`, `denied` or `unknown` for one of the owner's agents and
+that exact conversation, with the same checks as admission. It reads only
+what this device has applied and makes no relay request, so `unknown` means
+the device cannot tell yet. The answer can change before admission, which
+checks again. It throws for a malformed route or a caller that is not the
+owner's agent here. Older hosts omit the method.
 
 In background work, use `messageDelivery.status(caller, operationId)` to get
 `queued`, `confirmed`, `refused` or `unknown`. A queued post can already
@@ -1554,6 +1563,51 @@ reads them.
 - Older hosts ignore `remote.attention` and lack `hostedAttention`. Call it as
   `ctx.agents.hostedAttention?.(agentKey)` and treat a missing method as no
   attention.
+
+## Added tools for hosted agents
+
+A hosted agent runs at its provider, so it has no added tools by default. A
+provider can hand a hosted agent's tool calls to the owner's open app, which
+runs the tool on this device and posts through the provider as the agent.
+
+- The tool's plugin opts in with `hosted: true` on `ctx.agents.addTool`. The
+  provider's type opts in with `remote.tools = { names, publish }`. A call
+  needs both; any other tool is refused.
+- The provider reports each call with `ctx.agents.callHostedTool({ id, turn,
+  pubkey, channel, root?, name, args }, signal)`. Only the plugin that
+  registered the agent's type may call it. State only what the provider itself
+  verified: the agent and the conversation of the turn that made the call.
+  Leave `root` out for a whole-channel conversation.
+- Buzz runs the call only while the agent is set up here under this owner and
+  is a member of `channel`. If that ends during the call, `client.signal`
+  aborts and further posts are refused.
+- The tool gets `client.pubkey`, `client.key`, `client.owner`, `client.signal`
+  and `client.publish`. Reads, uploads, memory and settings reject or are
+  absent: the tool acts with the agent's own access, never the owner's.
+  `context.channel` and `context.root` (or `context.wholeChannel`) are the
+  turn's conversation, and `context.hosted` is `{ call, turn }` as reported.
+- `publish({ pubkey, community, operation, event, signal })` signs `event` as
+  the agent and posts it. `operation` names one post. Asked again with the
+  same `operation`, answer the same event and post nothing more.
+- Where the host has message delivery, the tool also gets
+  `client.queueMessage`. Buzz saves the receipt first, then posts through
+  `publish` under the operation `message:<plugin>:<operationId>`, and
+  confirms the post by a read. That `publish` call's `signal` aborts when
+  the message loses its posting access, and after 60 seconds, when Buzz
+  stops waiting and asks again later with the same operation. The receipt
+  survives a restart, and
+  `messageDelivery.status` and `messageDelivery.wake` work as for an agent
+  on this device. The agent must be allowed to post at the destination.
+- A repeat of `id` while the call runs joins it; one that differs in
+  conversation, name or arguments is refused. After the call settles, or
+  after a restart, a repeat runs the tool again. Posts then keep their
+  operations (`<id>:<n>` in call order, or the queued message's own), so the
+  provider posts nothing twice.
+- A queued message that the provider never posts settles as `unknown` after
+  15 minutes of failed attempts.
+- Older hosts ignore `hosted` and `remote.tools` and lack `callHostedTool`.
+  Call it as `ctx.agents.callHostedTool?.(call)` and treat a missing method as
+  no hosted tools.
 
 ## Embedded New chat
 

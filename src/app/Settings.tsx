@@ -1494,7 +1494,10 @@ export function Settings({
       plugin.manifest.id,
     );
   };
-  const publisherSlug = marketplaceSlug(navigation?.target);
+  const publisherSlug =
+    publisherCatalogEnabled && !linkedPlugin
+      ? marketplaceSlug(navigation?.target)
+      : undefined;
   const publisherCategory = pluginsPage
     ? marketplaceCategory(navigation?.target)
     : undefined;
@@ -3176,11 +3179,7 @@ export function Settings({
                     catalog={catalog}
                     busy={busy}
                     source={urlLink}
-                    requester={
-                      publisherSlug !== undefined
-                        ? publisherCatalogName
-                        : "A link"
-                    }
+                    requester={linkedListing ? publisherCatalogName : "A link"}
                     holdReview={installRequests?.holdReview}
                     returnFocus={() => pluginSection.current}
                     onOpenInstalled={openInstalledPlugin}

@@ -1782,6 +1782,7 @@ function pluginSectionsFixture(
   };
 }
 type Visit = {
+  route?: { version: 1; params: { marketplace: true; slug?: string } };
   entryId?: string;
   traversal?: true;
   pluginId?: string;
@@ -1984,6 +1985,57 @@ const linkedImport = (id: string, install = Promise.resolve(true)) => ({
     })),
     discard: vi.fn(async () => {}),
   },
+});
+
+it("keeps a URL import attributed to its link despite marketplace route metadata", async () => {
+  const id = "example.notes";
+  const sha256 = "c".repeat(64);
+  const url = "https://plugins.example.org/notes.json";
+  pluginHost(
+    {
+      imports: {
+        discard: vi.fn(async () => {}),
+        url: async () => ({
+          token: "notes",
+          commit: null,
+          warnings: [],
+          source: url,
+          candidates: [
+            {
+              path: ".",
+              revision: sha256,
+              manifest: { id, name: "Notes", apiVersion: 1 },
+            },
+          ],
+        }),
+      },
+    },
+    {
+      route: { version: 1, params: { marketplace: true } },
+      pluginImport: { id, url, sha256 },
+    },
+  );
+  expect(await screen.findByText(/Requested by A link/)).toBeVisible();
+});
+
+it("leaves bundled plugins usable when restoring a listing without a publisher catalog", () => {
+  const fixture = pluginSectionsFixture(
+    registry([]).cards,
+    undefined,
+    undefined,
+    undefined,
+    true,
+  );
+  render(
+    fixture.view("plugins", undefined, {
+      traversal: true,
+      route: { version: 1, params: { marketplace: true, slug: "notes" } },
+    }),
+  );
+  expect(screen.queryByRole("dialog", { name: "Plugin details" })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "View Codex details" }),
+  ).toBeVisible();
 });
 
 it("shows the list on Back to a visit that closed its details", () => {

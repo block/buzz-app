@@ -4303,8 +4303,8 @@ publisherTest(
       const toast = page.locator("[data-sonner-toast]").filter({ has: notice });
       await expect(toast).toHaveAttribute("data-mounted", "true");
       await animationsSettled(toast, { subtree: true });
-      await toast.hover();
-      await button(page, "Dismiss automatic plugin changes").click();
+      // The hover-only close target overlaps the toast's navigation action in WebKit.
+      await button(toast, "Dismiss automatic plugin changes").press("Enter");
       await expect(notice).toBeHidden();
       await openSettings(page);
       await selectSettingsSection(page, "Manage plugins");

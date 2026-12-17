@@ -757,11 +757,14 @@ initial local journal write for that event commits and rejects if that save
 fails. It can settle while signing, verification, a delivery slot, or the
 relay is still pending. The receipt records local persistence only.
 
+If `persisted` rejects, the event can remain in the outbox and a later save
+can write it. Keep the ID so you can retry or dismiss that event.
+
 The arguments and delivery rules match `sendHeld`. Each attempt waits for
 `hold(id)` after signing and runs the normal publication checks, including
-the final `active` check if supplied. To retry, use the same event ID. Supply
-a new hold on retry after a reload. On older hosts, `sendHeld` can still queue
-a held event and return its ID. If you require the local receipt, check for
+the final `active` check if supplied. Supply a new hold on retry after a reload.
+On older hosts, `sendHeld` can still queue a held event and return its ID.
+If you require the local receipt, check for
 `sendHeldWithReceipt` and stop before enqueue when it is absent.
 
 ### Send a message that waits for the relay

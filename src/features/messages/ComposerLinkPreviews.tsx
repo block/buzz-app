@@ -40,43 +40,47 @@ export function draftLinkSource(draft: {
 function markedLinkSource(doc: EditorNode) {
   const projection = projectComposerDocument(doc);
   const draft = projection.draft.text;
-  const { link, literal, spoiler } = composerSchema.marks;
+  const { code, link, literal, spoiler } = composerSchema.marks;
+  // Spans Send writes differently from the draft's text: a marked link, or
+  // text it sends hidden or defused, which no reader sees as a link.
   const spans: {
     start: number;
     end: number;
-    href: string;
-    hidden: boolean;
+    href?: string;
     plain: boolean;
   }[] = [];
   doc.descendants((node, position) => {
+    if (!node.isInline) return;
     const mark = link.isInSet(node.marks);
-    if (!node.isInline || !mark) return;
+    const hidden = [spoiler, code, literal].some(
+      (type) => type.isInSet(node.marks) && (type !== literal || !mark),
+    );
+    if (!mark && !hidden) return;
+    // A destination Markdown can only write in the `<url>` form gets no card.
+    const href =
+      hidden || /[\s<>]/.test(mark?.attrs.href) ? undefined : mark?.attrs.href;
     const start = projection.source(position);
     const end = projection.source(position + node.nodeSize);
-    const hidden = !!spoiler.isInSet(node.marks);
     const plain =
       node.isText &&
       node.marks.every((item) => item.type === link || item.type === literal);
     const last = spans.at(-1);
-    if (last?.end === start && last.href === mark.attrs.href) {
+    if (last?.end === start && last.href === href) {
       last.end = end;
-      last.hidden ||= hidden;
       last.plain &&= plain;
-    } else spans.push({ start, end, href: mark.attrs.href, hidden, plain });
+    } else spans.push({ start, end, href, plain });
   });
   let text = "";
   let offset = 0;
   const written: ((typeof spans)[number] & { from: number; to: number })[] = [];
   for (const span of spans) {
-    // A destination Markdown can only write in the `<url>` form gets no card.
-    if (/[\s<>]/.test(span.href)) continue;
     text += draft.slice(offset, span.start);
     const from = text.length;
-    // The label is the draft's own text; only the destination matters here.
-    // A spoiler's link stays hidden, and its label must not read as a link.
-    text += span.hidden
-      ? "x".repeat(span.end - span.start)
-      : `[link](${span.href.replace(/[\\()]/g, "\\$&")})`;
+    // A link's label is the draft's own text; only the destination matters.
+    text +=
+      span.href === undefined
+        ? "x".repeat(span.end - span.start)
+        : `[link](${span.href.replace(/[\\()]/g, "\\$&")})`;
     written.push({ ...span, from, to: text.length });
     offset = span.end;
   }
@@ -100,7 +104,7 @@ function markedLinkSource(doc: EditorNode) {
       // Written out as text, a label keeps only its characters, so one with
       // formatting or a chip stays a link.
       if (
-        span.hidden ||
+        span.href === undefined ||
         !span.plain ||
         edit.start !== span.from ||
         edit.end !== span.to

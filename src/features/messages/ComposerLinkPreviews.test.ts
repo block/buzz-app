@@ -39,16 +39,16 @@ const dismiss = (value: ReturnType<typeof draft>, url: string) => {
 };
 
 describe("draftLinkSource", () => {
-  it("keeps a spoiler's link hidden", () => {
-    expect(
-      cards(
-        draft({
-          text: "https://example.com/label",
-          marks: ["spoiler"],
-          href: "https://example.com/hidden",
-        }),
-      ),
-    ).toEqual([]);
+  // A link label of an old address must not read as that address either.
+  it.each([
+    ["a spoiler's link", { marks: ["spoiler"], href: "https://example.com/b" }],
+    ["a link Markdown can't write", { href: "buzz://plugin?id=beta&q=a b" }],
+    ["literal text", { marks: ["literal"] }],
+    ["code", { marks: ["code"] }],
+  ])("gives %s no card", (_, part) => {
+    expect(cards(draft({ text: "buzz://plugin?id=alpha", ...part }))).toEqual(
+      [],
+    );
   });
 
   it("writes a dismissed link's plain label out literally", () => {

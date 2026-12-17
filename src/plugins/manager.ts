@@ -381,6 +381,7 @@ export function createPluginManager(
       };
     },
     imports: storage.imports,
+    publisherCatalog: storage.publisherCatalog,
     installImport: (token: string, path: string) =>
       update(
         () => {

@@ -68,7 +68,7 @@ impl AgentState {
 
     /// Every key and its value.
     #[cfg(test)]
-    fn load(&self) -> Result<HashMap<String, String>, String> {
+    pub(crate) fn load(&self) -> Result<HashMap<String, String>, String> {
         self.load_where(|_| true)
     }
 

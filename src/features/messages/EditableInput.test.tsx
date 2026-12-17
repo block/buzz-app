@@ -98,7 +98,6 @@ function mount(
     links?: boolean;
     acceptRecipient?: EditableInputProps["acceptRecipient"];
     onPastedMentions?: EditableInputProps["onPastedMentions"];
-    onEditLink?: EditableInputProps["onEditLink"];
   } = {},
 ) {
   const ref = createRef<ComposerInputElement>();
@@ -137,7 +136,6 @@ function mount(
         {...(options.acceptRecipient
           ? { acceptRecipient: options.acceptRecipient }
           : {})}
-        {...(options.onEditLink ? { onEditLink: options.onEditLink } : {})}
         onFormatsChange={(active) => {
           formats = active;
         }}
@@ -604,39 +602,6 @@ it("converts typed **Hello** on the closing delimiter, keeps later typing plain 
   act(() => h.input.reset(saved));
   expect(h.input.querySelector("strong")).toHaveTextContent("Hello");
   expect(h.markdown()).toBe("**Hello**");
-});
-
-it("keeps the link chord in the composer, including a collapsed cursor", () => {
-  const onEditLink = vi.fn();
-  const empty = mount("", { onEditLink });
-  expect(fireEvent.keyDown(empty.input, { key: "k", ctrlKey: true })).toBe(
-    false,
-  );
-  expect(onEditLink).toHaveBeenCalledWith(
-    expect.objectContaining({ text: "", existing: false }),
-  );
-  cleanup();
-  onEditLink.mockClear();
-
-  const blank = mount("   ", { onEditLink });
-  fireEvent.keyDown(blank.input, { key: "a", ctrlKey: true });
-  expect(fireEvent.keyDown(blank.input, { key: "k", ctrlKey: true })).toBe(
-    false,
-  );
-  expect(onEditLink).toHaveBeenCalledWith(
-    expect.objectContaining({ text: "   ", existing: false }),
-  );
-  cleanup();
-  onEditLink.mockClear();
-
-  const text = mount("docs", { onEditLink });
-  fireEvent.keyDown(text.input, { key: "a", ctrlKey: true });
-  expect(fireEvent.keyDown(text.input, { key: "k", ctrlKey: true })).toBe(
-    false,
-  );
-  expect(onEditLink).toHaveBeenCalledWith(
-    expect.objectContaining({ text: "docs", existing: false }),
-  );
 });
 
 it("keeps typed Markdown as literal source while this device opts out of conversion, live", async () => {

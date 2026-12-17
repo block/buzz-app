@@ -1180,6 +1180,7 @@ export function Settings({
   pluginsPage = false,
   linkedDetails,
   activePluginTab = "installed",
+  backgroundCategory,
   onPluginTabChange,
   onInstalledRoute,
   onMarketplaceRoute,
@@ -1219,6 +1220,7 @@ export function Settings({
   pluginsPage?: boolean;
   linkedDetails?: LinkedInstalledDetails | undefined;
   activePluginTab?: PluginPageTab;
+  backgroundCategory?: string | undefined;
   onPluginTabChange?: (tab: PluginPageTab) => void;
   onInstalledRoute?: (pluginId?: string) => void;
   onMarketplaceRoute?: (slug: string | null, source?: UrlPluginSource) => void;
@@ -1522,7 +1524,7 @@ export function Settings({
       ? marketplaceSlug(navigation?.target)
       : undefined;
   const publisherCategory = pluginsPage
-    ? marketplaceCategory(navigation?.target)
+    ? (backgroundCategory ?? marketplaceCategory(navigation?.target))
     : undefined;
   const marketplaceVisit = publisherSlug !== undefined;
   const [localPluginFilter, setLocalPluginFilter] = useState<

@@ -833,6 +833,26 @@ publisherTest(
     await expect(
       button(page, "View Example publisher plugin listing"),
     ).toHaveCount(0);
+    const installLink = `buzz://plugin-install?id=${id}&url=${encodeURIComponent(url)}&sha256=${sha256}`;
+    const background = page.locator(".buzz-settings-page");
+    // History records the offset on scroll, after the property changes.
+    await background.evaluate(
+      (el) =>
+        new Promise((resolve) => {
+          el.addEventListener("scroll", () => resolve(), { once: true });
+          el.scrollTop = el.scrollTop === 120 ? 80 : 120;
+        }),
+    );
+    const offset = await catalogScroll();
+    expect(offset).toBeGreaterThan(0);
+    await page.evaluate((link) => window.deliverPluginLink(link), installLink);
+    await expect(product).toBeVisible();
+    await expect(background.locator("h1")).toHaveText("Work management");
+    expect(await background.evaluate((el) => el.scrollTop)).toBe(offset);
+    await button(product, "Close").click();
+    await expect(categoryPage).toBeVisible();
+    await expect.poll(catalogScroll).toBe(offset);
+
     await button(categoryPage, "View Another publisher plugin listing").click();
     await expect(product).toBeVisible();
     await button(product, "Close").click();
@@ -974,7 +994,6 @@ publisherTest(
     await search.fill("Engineering");
     await expect(communityResults).toHaveCount(0);
     await expect(search).toBeFocused();
-    const installLink = `buzz://plugin-install?id=${id}&url=${encodeURIComponent(url)}&sha256=${sha256}`;
     await page.evaluate((link) => window.deliverPluginLink(link), installLink);
     await expect(product).toBeVisible();
     await expect(page.getByPlaceholder("Search plugins…")).toBeVisible();
@@ -3699,61 +3718,79 @@ publisherTest(
   },
 );
 
-publisherTest(
-  "a pinned installation omits setup commands from a different published release",
-  async ({ page, app }) => {
-    const link = `buzz://plugin-install?id=example.artifact&url=${encodeURIComponent(artifactUrl)}&sha256=${artifactSha}`;
-    await page.addInitScript(
-      ({ url, sha256 }) => {
-        window.publisherMarketplaceCatalog = {
-          schemaVersion: 1,
-          plugins: [
-            {
-              slug: "artifact",
-              id: "example.artifact",
-              name: "Artifact",
-              tagline: "A later release",
-              artifact: { url, sha256 },
-              setup: [{ title: "Upgrade the CLI", command: "example upgrade" }],
-            },
-          ],
-        };
-      },
-      {
-        url: artifactUrl.replace(artifactSha, "b".repeat(64)),
-        sha256: "b".repeat(64),
-      },
-    );
-    await nativeImports(page, artifactPlugin, { warnings: [] }, [link]);
-    await servesArtifact(page);
-    await page.goto(app.origin);
-    const product = page.getByRole("dialog", { name: "Plugin details" });
-    await expect(product.getByText("A later release")).toBeVisible();
-    await expect(
-      product.getByText("Example Publisher Plugins", { exact: true }),
-    ).toHaveCount(0);
-    await expect(product.getByText(/more steps after installing/)).toHaveCount(
-      0,
-    );
-    await button(product, "Install").click();
-    await expect(
-      page.getByRole("dialog", { name: "Review Artifact Plugin access" }),
-    ).toContainText("Requested by A link");
-    await button(page, "Install plugin").click();
-    const success = page.getByRole("dialog", { name: "Artifact installed" });
-    await expect(success).toBeVisible();
-    await expect(success.getByText("example upgrade")).toHaveCount(0);
-    await expect(button(success, "Copy to clipboard")).toHaveCount(0);
-    await button(success, "View plugin details").click();
-    await button(product, "More plugin actions").click();
-    await expect(
-      page.getByRole("menuitem", { name: "Review access" }),
-    ).toBeVisible();
-    await expect(
-      page.getByRole("menuitem", { name: "Review setup steps" }),
-    ).toHaveCount(0);
-  },
-);
+for (const ambiguous of [false, true]) {
+  publisherTest(
+    `a pinned installation omits setup commands from ${ambiguous ? "ambiguous listings" : "a different published release"}`,
+    async ({ page, app }) => {
+      const link = `buzz://plugin-install?id=example.artifact&url=${encodeURIComponent(artifactUrl)}&sha256=${artifactSha}`;
+      await page.addInitScript(
+        ({ url, sha256, ambiguous }) => {
+          window.publisherMarketplaceCatalog = {
+            schemaVersion: 1,
+            plugins: (ambiguous ? ["artifact", "other"] : ["artifact"]).map(
+              (slug) => ({
+                slug,
+                id: "example.artifact",
+                name: "Artifact",
+                tagline: "A later release",
+                artifact: { url, sha256 },
+                setup: [
+                  {
+                    title: "Upgrade the CLI",
+                    command: "example upgrade " + slug,
+                  },
+                ],
+              }),
+            ),
+          };
+        },
+        {
+          ambiguous,
+          url: ambiguous
+            ? artifactUrl
+            : artifactUrl.replace(artifactSha, "b".repeat(64)),
+          sha256: ambiguous ? artifactSha : "b".repeat(64),
+        },
+      );
+      await nativeImports(page, artifactPlugin, { warnings: [] }, [link]);
+      await servesArtifact(page);
+      await page.goto(app.origin);
+      const product = page.getByRole("dialog", { name: "Plugin details" });
+      await expect(product.getByText("A later release")).toBeVisible();
+      await expect(
+        product.getByText("Example Publisher Plugins", { exact: true }),
+      ).toHaveCount(ambiguous ? 1 : 0);
+      await expect(
+        product.getByText(/more steps after installing/),
+      ).toHaveCount(0);
+      await button(product, "Install").click();
+      await expect(
+        page.getByRole("dialog", { name: "Review Artifact Plugin access" }),
+      ).toContainText(
+        ambiguous
+          ? "Requested by Example Publisher Plugins"
+          : "Requested by A link",
+      );
+      await button(page, "Install plugin").click();
+      const success = page.getByRole("dialog", { name: "Artifact installed" });
+      await expect(success).toBeVisible();
+      await expect(success.getByText("example upgrade")).toHaveCount(0);
+      await expect(button(success, "Copy to clipboard")).toHaveCount(0);
+      await button(success, "View plugin details").click();
+      if (ambiguous) {
+        await expect(button(product, "Manage")).toBeVisible();
+        return;
+      }
+      await button(product, "More plugin actions").click();
+      await expect(
+        page.getByRole("menuitem", { name: "Review access" }),
+      ).toBeVisible();
+      await expect(
+        page.getByRole("menuitem", { name: "Review setup steps" }),
+      ).toHaveCount(0);
+    },
+  );
+}
 
 test("an artifact link reviews and installs the pinned URL", async ({
   page,

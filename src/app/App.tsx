@@ -1,4 +1,5 @@
 import {
+  marketplaceCategory,
   marketplaceCategoryRoute,
   marketplaceRoute,
 } from "../features/marketplace/publisher-catalog";
@@ -1291,6 +1292,9 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
       pluginsPage={pluginsPage || !!linkedDetails}
       linkedDetails={linkedDetails}
       activePluginTab={linkedDetails ? "installed" : activePluginTab}
+      backgroundCategory={
+        linkedDetails ? undefined : marketplaceCategory(pluginsBehindLink)
+      }
       onPluginTabChange={openPluginsRoute}
       onInstalledRoute={(id) => openPluginsRoute("installed", id)}
       onMarketplaceRoute={(slug: string | null, source?: UrlPluginSource) =>

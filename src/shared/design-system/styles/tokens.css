@@ -836,6 +836,10 @@
   --backdrop-hover-fill: rgb(0 0 0 / 6%);
   --backdrop-pressed-fill: rgb(0 0 0 / 10%);
 
+  /* Translucent halo fills for decorative ambient countdown rims over glass. */
+  --ambient-rim-glow-fill: rgb(0 0 0 / 11%);
+  --ambient-rim-glow-paused-fill: rgb(0 0 0 / 6%);
+
   /* Chip overlays let the bubble's own color show through. A shade sits on
      light and mid-tone fills, a tint on dark ones. Same values in both modes.
      Light text needs a stronger overlay to show: the tint always sits under
@@ -1006,6 +1010,9 @@
 
   --backdrop-hover-fill: rgb(255 255 255 / 10%);
   --backdrop-pressed-fill: rgb(255 255 255 / 16%);
+
+  --ambient-rim-glow-fill: rgb(255 255 255 / 30%);
+  --ambient-rim-glow-paused-fill: rgb(255 255 255 / 16%);
 
   --glass-1: #1c1c1c5c;
   --glass-2: #1c1c1c85;
@@ -1346,6 +1353,11 @@
   --affordance-floating-control-pressed: var(--neutral-5);
   --affordance-floating-selected: var(--affordance-subtle-pressed);
   --border-floating-control: var(--border-prominent);
+  /* Ambient countdown rim on floating arrival previews; decorative timer cue, not a control boundary. */
+  --border-ambient-rim: var(--neutral-3);
+  --border-ambient-rim-paused: var(--neutral-quiet-hover);
+  --border-ambient-rim-glow: var(--ambient-rim-glow-fill);
+  --border-ambient-rim-glow-paused: var(--ambient-rim-glow-paused-fill);
   --affordance-selected: var(--neutral-3);
   --affordance-disabled: var(--neutral-4);
   --surface-onboarding: var(--brand-chartreuse);
@@ -1535,6 +1547,10 @@
   --affordance-floating-control-pressed: var(--neutral-8);
   --affordance-floating-selected: var(--neutral-6);
   --border-floating-control: var(--neutral-9);
+  --border-ambient-rim: var(--neutral-7);
+  --border-ambient-rim-paused: var(--neutral-6);
+  --border-ambient-rim-glow: var(--ambient-rim-glow-fill);
+  --border-ambient-rim-glow-paused: var(--ambient-rim-glow-paused-fill);
   --affordance-selected: var(--neutral-5);
   --affordance-disabled: var(--neutral-5);
   --surface-onboarding: var(--brand-chartreuse-dimmed);
@@ -2317,6 +2333,10 @@
   --border-color-prominent: var(--border-prominent);
   --border-color-drop-line: var(--border-drop-line);
   --border-color-floating-control: var(--border-floating-control);
+  --border-color-ambient-rim: var(--border-ambient-rim);
+  --border-color-ambient-rim-paused: var(--border-ambient-rim-paused);
+  --border-color-ambient-rim-glow: var(--border-ambient-rim-glow);
+  --border-color-ambient-rim-glow-paused: var(--border-ambient-rim-glow-paused);
   --border-color-focus: var(--border-focus);
   --border-color-danger: var(--border-danger);
   --border-color-warning: var(--border-warning);

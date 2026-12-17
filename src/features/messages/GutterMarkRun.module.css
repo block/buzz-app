@@ -383,10 +383,8 @@
 }
 
 .arrivalRim {
-  --arrival-rim-glow-color: var(--text-quiet-control);
-  --arrival-rim-core-color: var(--text-quiet-control);
-  --arrival-rim-glow-opacity: 0.22;
-  --arrival-rim-core-opacity: 0.12;
+  --arrival-rim-glow: var(--border-ambient-rim-glow);
+  --arrival-rim-core: var(--border-ambient-rim);
   position: absolute;
   inset: 0;
   width: 100%;
@@ -395,13 +393,6 @@
   pointer-events: none;
   z-index: 2;
   display: block;
-}
-
-:where(:root[data-color-mode="dark"], [data-color-mode="dark"]) .arrivalRim {
-  --arrival-rim-glow-color: var(--text-standard);
-  --arrival-rim-core-color: var(--text-standard);
-  --arrival-rim-glow-opacity: 0.3;
-  --arrival-rim-core-opacity: 0.14;
 }
 
 .arrivalRimGroup[data-empty] {
@@ -415,31 +406,22 @@
 }
 
 .arrivalCallout[data-paused] .arrivalRim {
-  --arrival-rim-glow-opacity: 0.12;
-  --arrival-rim-core-opacity: 0.08;
-}
-
-:where(:root[data-color-mode="dark"], [data-color-mode="dark"])
-  .arrivalCallout[data-paused]
-  .arrivalRim {
-  --arrival-rim-glow-opacity: 0.16;
-  --arrival-rim-core-opacity: 0.1;
+  --arrival-rim-glow: var(--border-ambient-rim-glow-paused);
+  --arrival-rim-core: var(--border-ambient-rim-paused);
 }
 
 .arrivalRimGlow {
-  stroke: var(--arrival-rim-glow-color);
-  stroke-opacity: var(--arrival-rim-glow-opacity);
+  stroke: var(--arrival-rim-glow);
 }
 
 .arrivalRimArc {
-  stroke: var(--arrival-rim-core-color);
-  stroke-opacity: var(--arrival-rim-core-opacity);
+  stroke: var(--arrival-rim-core);
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .arrivalRimGlow,
   .arrivalRimArc {
-    transition: stroke-opacity var(--duration-state) var(--easing-state);
+    transition: stroke var(--duration-state) var(--easing-state);
   }
 }
 
@@ -450,7 +432,6 @@
 
   .arrivalRimArc {
     stroke: Highlight;
-    stroke-opacity: 1;
   }
 }
 

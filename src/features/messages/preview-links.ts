@@ -169,8 +169,9 @@ function findPreviewLinks(
       return;
     }
     const children = node.children ?? [];
-    const own = hiddenRanges(children);
-    for (const child of children) visit(child, own);
+    // A spoiler hides its whole span, so a link nested in it stays hidden too.
+    const ranges = [...hidden, ...hiddenRanges(children)];
+    for (const child of children) visit(child, ranges);
   };
   visit(scan.tree as Node, []);
   return Object.freeze(found);

@@ -8114,10 +8114,20 @@ it("previews a draft's links for renderers that opt in and sends a removed one a
       linkPreviews: { snapshot: () => previews, subscribe: () => () => {} },
     },
   });
+  const old = "https://example.com/old";
   await h.user.type(
     h.input(),
-    "see https://example.com/a and https://approve.example/1 now",
+    `see https://example.com/a and https://approve.example/1 now ${old}`,
   );
+  // Pointing a link elsewhere keeps its text; its card follows the destination.
+  const at = h.input().value.indexOf(old);
+  act(() => h.input().setSelectionRange(at, at + old.length));
+  fireEvent.click(screen.getByRole("button", { name: "Toggle formatting" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Link/ }));
+  fireEvent.change(screen.getByRole("textbox", { name: "URL" }), {
+    target: { value: "https://example.com/new" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save" }));
   await h.user.click(
     await screen.findByRole("button", {
       name: "Remove https://example.com/a",
@@ -8127,14 +8137,20 @@ it("previews a draft's links for renderers that opt in and sends a removed one a
   // doesn't stand in for it.
   expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
   expect(h.input()).toHaveValue(
-    "see <https://example.com/a> and https://approve.example/1 now",
+    `see <https://example.com/a> and https://approve.example/1 now ${old}`,
   );
   expect(h.input()).toHaveFocus();
+  expect(screen.queryByRole("button", { name: `Remove ${old}` })).toBeNull();
+  await h.user.click(
+    screen.getByRole("button", { name: "Remove https://example.com/new" }),
+  );
+  const sent = `see <https://example.com/a> and https://approve.example/1 now [${old}](<https://example.com/new>)`;
+  expect(h.input()).toHaveValue(sent);
   expect(screen.queryByRole("button", { name: /^Remove/ })).toBeNull();
   await h.user.click(screen.getByRole("button", { name: "Send message" }));
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
-    "see <https://example.com/a> and https://approve.example/1 now",
+    sent,
     [],
     [],
   );

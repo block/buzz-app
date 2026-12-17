@@ -41,6 +41,7 @@ describe("previewLinks", () => {
           "||[twist](https://plot.example.com/twist)|| and https://after.example.com",
           "before ||https://bare.example.com/hidden|| https://shown.example.com",
           "*||https://emphasis.example.com||* https://also.example.com",
+          "||**[answer](https://nested.example.com)**|| https://beside.example.com",
           "|| unclosed https://open.example.com",
         ].join("\n\n"),
       ),
@@ -48,6 +49,7 @@ describe("previewLinks", () => {
       "https://after.example.com/",
       "https://shown.example.com/",
       "https://also.example.com/",
+      "https://beside.example.com/",
       "https://open.example.com/",
     ]);
   });

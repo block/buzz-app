@@ -1,3 +1,4 @@
+import type { Node as EditorNode } from "prosemirror-model";
 import { useEffect, useState } from "react";
 import type {
   ContributionReader,
@@ -8,6 +9,11 @@ import {
   type LinkDismissal,
   LinkDismissContext,
 } from "../conversation/LinkLabelContext";
+import {
+  composerSchema,
+  projectComposerDocument,
+  readComposerSnapshot,
+} from "./composer-document";
 import { angleLinkEdit, linkAt } from "./link-forms";
 import { LinkPreviews } from "./LinkPreviews";
 import { mayHavePreviewLinks, previewCards, previewUrl } from "./preview-links";
@@ -16,6 +22,76 @@ import { mayHavePreviewLinks, previewCards, previewUrl } from "./preview-links";
 export const SETTLE_MS = 600;
 
 type Edit = Readonly<{ start: number; end: number; text: string }>;
+
+/** The draft as its previews read it. The draft's text holds only a link
+ * mark's label, but Send links the label to the mark's destination, so here a
+ * marked span reads as a Markdown link to that destination. `edit` maps an edit
+ * of this text back onto the draft's text; dismissing a marked link's card
+ * writes it out in the `<url>` form, keeping its label. */
+export function draftLinkSource(draft: {
+  text: string;
+  document?: unknown;
+}): Readonly<{ text: string; edit(edit: Edit): Edit | undefined }> {
+  const doc = readComposerSnapshot(draft.document);
+  if (!doc) return { text: draft.text, edit: (edit) => edit };
+  return markedLinkSource(doc);
+}
+
+function markedLinkSource(doc: EditorNode) {
+  const projection = projectComposerDocument(doc);
+  const draft = projection.draft.text;
+  const spans: { start: number; end: number; href: string }[] = [];
+  doc.descendants((node, position) => {
+    const mark = composerSchema.marks.link.isInSet(node.marks);
+    if (!node.isInline || !mark) return;
+    const start = projection.source(position);
+    const end = projection.source(position + node.nodeSize);
+    const last = spans.at(-1);
+    if (last?.end === start && last.href === mark.attrs.href) last.end = end;
+    else spans.push({ start, end, href: mark.attrs.href });
+  });
+  let text = "";
+  let offset = 0;
+  const written: ((typeof spans)[number] & { from: number; to: number })[] = [];
+  for (const span of spans) {
+    // A destination Markdown can only write in the `<url>` form gets no card.
+    if (/[\s<>]/.test(span.href)) continue;
+    text += draft.slice(offset, span.start);
+    const from = text.length;
+    // The label is the draft's own text; only the destination matters here.
+    text += `[link](${span.href.replace(/[\\()]/g, "\\$&")})`;
+    written.push({ ...span, from, to: text.length });
+    offset = span.end;
+  }
+  text += draft.slice(offset);
+  const onDraft = (at: number) =>
+    written.reduce(
+      (shifted, span) =>
+        at >= span.to
+          ? shifted + span.end - span.start - (span.to - span.from)
+          : shifted,
+      at,
+    );
+  return {
+    text,
+    edit(edit: Edit) {
+      const span = written.find(
+        (item) => edit.start < item.to && edit.end > item.from,
+      );
+      if (!span)
+        return { ...edit, start: onDraft(edit.start), end: onDraft(edit.end) };
+      if (edit.start !== span.from || edit.end !== span.to) return undefined;
+      const label = draft
+        .slice(span.start, span.end)
+        .replace(/[\\[\]]/g, "\\$&");
+      return {
+        start: span.start,
+        end: span.end,
+        text: `[${label}](<${span.href}>)`,
+      };
+    },
+  };
+}
 
 /** The draft's text once typing pauses, or "" while it has no links. Pass
  * `undefined` while the composer holds something else, such as an edit. A

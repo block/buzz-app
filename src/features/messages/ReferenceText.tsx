@@ -93,6 +93,7 @@ export function ProfileMention({
   signed = false,
   reference = false,
   handles,
+  hideAvatar,
   media,
 }: {
   text: string;
@@ -108,7 +109,8 @@ export function ProfileMention({
   viewer: string | undefined;
   resolveName: (pubkey: string, fallback: string) => string;
   onOpen?: ((target: string) => unknown) | undefined;
-  /** Without it the chip keeps its icon. */
+  /** Suppress even inline pictures in text-only previews. */
+  hideAvatar?: boolean;
   media?: ((url: string, size: "small") => string | undefined) | undefined;
 }) {
   const key = profileKey(target);
@@ -146,9 +148,10 @@ export function ProfileMention({
               ? (profiles.get(key)?.name ?? shown)
               : shown,
         );
-  const avatar = key
-    ? avatarMedia(profiles.get(key)?.picture, media)
-    : undefined;
+  const avatar =
+    key && !hideAvatar
+      ? avatarMedia(profiles.get(key)?.picture, media)
+      : undefined;
   const Mention = onOpen ? "button" : "span";
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (

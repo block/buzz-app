@@ -806,6 +806,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           onOpen={clickable ? onOpenLink : undefined}
           signed={signed}
           handles={frozenHandles}
+          hideAvatar={!!previewLink}
           media={media}
         />
       );

@@ -370,8 +370,10 @@ it("opens only locally readable preview links through the caller or session navi
   };
   let revoked = false;
   const refer = vi.fn();
+  const media = vi.fn(() => undefined);
   const session = {
     viewer,
+    media,
     scope: `https://example.org:${viewer}`,
     channels: {
       list: () => list,
@@ -385,30 +387,53 @@ it("opens only locally readable preview links through the caller or session navi
   } as unknown as RelaySession;
   const user = userEvent.setup();
   const onOpenLink = vi.fn((url: string) => url.endsWith("/docs"));
-  render(
+  const view = render(
     <MessageBody
       preview
       session={session}
+      participantProfiles={
+        new Map([
+          [
+            viewer,
+            {
+              name: "Morgan",
+              picture:
+                "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+            },
+          ],
+        ])
+      }
       scope={`https://other.example.org:${viewer}`}
-      row={message(
-        "link",
-        [
-          "[1](buzz://channel/general)",
-          "[web](https://example.org/docs)",
-          "[private](https://example.org/open/channel/private)",
-          "[unknown](buzz://unknown)",
-          "[malformed](https://example.org/open/channel/)",
-          "[unsafe](javascript:alert)",
-        ].join(" "),
-      )}
-      media={() => undefined}
+      row={{
+        ...message(
+          "link",
+          [
+            "[1](buzz://channel/general)",
+            "@Morgan in #general",
+            "[web](https://example.org/docs)",
+            "[private](https://example.org/open/channel/private)",
+            "[unknown](buzz://unknown)",
+            "[malformed](https://example.org/open/channel/)",
+            "[unsafe](javascript:alert)",
+          ].join(" "),
+        ),
+        mentions: [viewer],
+      }}
+      media={media}
       onOpenLink={onOpenLink}
       canOpenLink={() => false}
     />,
   );
   const channel = screen.getByRole("link", { name: "1" });
   const web = screen.getByRole("link", { name: "web" });
-  expect(screen.getAllByRole("link")).toHaveLength(2);
+  expect(screen.getAllByRole("link")).toHaveLength(3);
+  expect(screen.getByRole("link", { name: "#general" })).toHaveAttribute(
+    "href",
+    "buzz://channel/general",
+  );
+  expect(view.container).toHaveTextContent("Morgan");
+  expect(view.container.querySelector("img")).toBeNull();
+  expect(media).not.toHaveBeenCalled();
   await user.hover(channel);
   await user.tab();
   expect(channel).toHaveFocus();

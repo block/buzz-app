@@ -1307,6 +1307,7 @@ test("opening a profile over a narrow conversation keeps the board in place", as
 
 test("chat status hugs short text and scrolls only at the width limit", async ({
   page,
+  browserName,
 }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   for (const long of [false, true]) {
@@ -1347,10 +1348,15 @@ test("chat status hugs short text and scrolls only at the width limit", async ({
       await expect(view).toHaveAccessibleDescription(/Working EST/);
       await ticker.click();
       await expect(card).toBeVisible();
+      // macOS WebKit uses Option+Tab to include buttons in keyboard traversal.
+      const tab =
+        browserName === "webkit" && process.platform === "darwin"
+          ? "Alt+Tab"
+          : "Tab";
       await ticker.focus();
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(tab);
       await expect(view).toBeFocused();
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(tab);
       await expect(ticker).not.toBeFocused();
     }
   }

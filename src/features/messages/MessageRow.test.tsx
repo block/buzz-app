@@ -5443,6 +5443,7 @@ it.each(["more button", "context menu"] as const)(
     type MenuProps = {
       openPopover?: ((from: Element) => void) | undefined;
     };
+    let retainedOpenPopover: MenuProps["openPopover"];
     let closeFlag: (() => void) | undefined;
     const entry = (id: string) => ({
       id,
@@ -5456,16 +5457,21 @@ it.each(["more button", "context menu"] as const)(
     const actions = [
       {
         ...entry("Translate"),
-        component: ({ openPopover }: MenuProps) => (
-          <MenuSubmenu>
-            <MenuSubmenuTrigger>Translate</MenuSubmenuTrigger>
-            <MenuSubmenuPopup aria-label="Translate">
-              <MenuItem onClick={(event) => openPopover?.(event.currentTarget)}>
-                Other language…
-              </MenuItem>
-            </MenuSubmenuPopup>
-          </MenuSubmenu>
-        ),
+        component: ({ openPopover }: MenuProps) => {
+          retainedOpenPopover = openPopover;
+          return (
+            <MenuSubmenu>
+              <MenuSubmenuTrigger>Translate</MenuSubmenuTrigger>
+              <MenuSubmenuPopup aria-label="Translate">
+                <MenuItem
+                  onClick={(event) => openPopover?.(event.currentTarget)}
+                >
+                  Other language…
+                </MenuItem>
+              </MenuSubmenuPopup>
+            </MenuSubmenu>
+          );
+        },
         popover: {
           title: "Other language",
           component: ({ close }: { close(): void }) => (
@@ -5583,6 +5589,15 @@ it.each(["more button", "context menu"] as const)(
       expect(
         screen.getByRole("button", { name: "More message actions" }),
       ).toHaveFocus();
+
+      // A call from something not on the page shows nothing.
+      openMenu();
+      const menuItem = await screen.findByRole("menuitem", { name: "Flag" });
+      act(() => retainedOpenPopover?.(document.createElement("div")));
+      fireEvent.keyDown(menuItem, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(screen.queryByRole("dialog")).toBeNull();
 
       // An action opened while the menu closes stays open.
       openMenu();

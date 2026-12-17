@@ -3362,6 +3362,13 @@ function MenuActionMount({
   openPopover: ((at: DOMRect) => () => void) | undefined;
 }) {
   const afterClose = useAfterMessageMenuClose();
+  const live = useRef(false);
+  useLayoutEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
   return (
     <WithTargetOpener
       component={action.component}
@@ -3370,6 +3377,13 @@ function MenuActionMount({
         openPopover:
           openPopover &&
           ((from: Element) => {
+            // Only an item of the open menu has a place to show it beside.
+            if (
+              !live.current ||
+              !(from instanceof Element) ||
+              !from.isConnected
+            )
+              return;
             const item = from.getBoundingClientRect();
             const origin = row.current?.getBoundingClientRect();
             const at = new DOMRect(

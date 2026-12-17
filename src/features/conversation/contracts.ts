@@ -526,7 +526,8 @@ export type MessageAction = Readonly<{
       session: RelaySession;
       close(): void;
       /** Shows this action's `popover` beside `from`, the menu item that
-       * asked, once the menu has closed. Absent on older hosts and on actions
+       * asked, once the menu has closed. Ignored once the menu is gone or
+       * when `from` isn't on the page. Absent on older hosts and on actions
        * without `popover`. */
       openPopover?: ((from: Element) => void) | undefined;
     }

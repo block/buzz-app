@@ -37,6 +37,18 @@ export function draftLinkSource(draft: {
   return markedLinkSource(doc);
 }
 
+// Labels a marked link `edit` can't write out, so its card offers no dismiss.
+// Typed text rarely holds U+FFFC, and a link labeled with it only loses that.
+const kept = "\uFFFC";
+
+/** The cards a draft's preview text earns. */
+export const draftCards = (text: string, communityOrigin?: string) =>
+  previewCards(text, [], communityOrigin).map((card) =>
+    card.at !== undefined && text.startsWith(`[${kept}]`, card.at)
+      ? { url: card.url }
+      : card,
+  );
+
 function markedLinkSource(doc: EditorNode) {
   const projection = projectComposerDocument(doc);
   const draft = projection.draft.text;
@@ -80,7 +92,7 @@ function markedLinkSource(doc: EditorNode) {
     text +=
       span.href === undefined
         ? "x".repeat(span.end - span.start)
-        : `[link](${span.href.replace(/[\\()]/g, "\\$&")})`;
+        : `[${span.plain ? "link" : kept}](${span.href.replace(/[\\()]/g, "\\$&")})`;
     written.push({ ...span, from, to: text.length });
     offset = span.end;
   }
@@ -189,7 +201,7 @@ export function ComposerLinkPreviews({
   return (
     <LinkDismissContext.Provider value={dismiss}>
       <LinkPreviews
-        links={previewCards(settled, [], communityOrigin)}
+        links={draftCards(settled, communityOrigin)}
         registry={registry}
         settings={settings}
         onOpenLink={onOpenLink}

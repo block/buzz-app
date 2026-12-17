@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draftLinkSource } from "./ComposerLinkPreviews";
+import { draftCards, draftLinkSource } from "./ComposerLinkPreviews";
 import { previewCards } from "./preview-links";
 
 type Text = { text: string; marks?: string[]; href?: string };
@@ -63,12 +63,13 @@ describe("draftLinkSource", () => {
     });
   });
 
-  it("leaves a formatted label's link as it is", () => {
+  it("offers no dismiss for a link whose label has formatting", () => {
     const value = draft(
       { text: "Read ", href: "https://example.com/a" },
       { text: "this", marks: ["bold"], href: "https://example.com/a" },
     );
-    expect(cards(value)).toEqual(["https://example.com/a"]);
-    expect(dismiss(value, "https://example.com/a")).toBeUndefined();
+    expect(draftCards(draftLinkSource(value).text)).toEqual([
+      { url: "https://example.com/a" },
+    ]);
   });
 });

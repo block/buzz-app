@@ -1126,6 +1126,7 @@ function Timeline({
   const [geometry] = useState(() => geometryFor(queries.channels));
   const [focusedMessageId, setFocusedMessageId] = useState<string>();
   const [focusedActivityId, setFocusedActivityId] = useState<string>();
+  const [focusedMember, setFocusedMember] = useState<string>();
   // Folding, stacking, and cached measurements share the same visibility.
   const foldedActivity = new Set(
     [...hiddenActivity].filter(
@@ -1136,10 +1137,22 @@ function Timeline({
     const element = scroller.current;
     if (
       !element ||
-      !focusedActivityId ||
-      !rows.some((row) => row.id === focusedActivityId) ||
       element.ownerDocument.activeElement !== element.ownerDocument.body
     )
+      return;
+    // A live title moves a standalone notice into a new disclosure. Focus
+    // the same member, even when the notice names several people.
+    if (!focusedActivityId && focusedMessageId && focusedMember) {
+      const notice = noticeIds.get(focusedMessageId);
+      if (notice)
+        element
+          .querySelector<HTMLButtonElement>(
+            `[data-message-id="${CSS.escape(notice)}"] [data-membership-profile="${CSS.escape(focusedMember)}"]`,
+          )
+          ?.focus({ preventScroll: true });
+      return;
+    }
+    if (!focusedActivityId || !rows.some((row) => row.id === focusedActivityId))
       return;
     const group = [
       ...element.querySelectorAll<HTMLElement>("[data-activity-group-id]"),
@@ -1147,7 +1160,7 @@ function Timeline({
     group
       ?.querySelector<HTMLButtonElement>("button")
       ?.focus({ preventScroll: true });
-  }, [rows, focusedActivityId]);
+  }, [rows, focusedActivityId, focusedMessageId, focusedMember, noticeIds]);
   // Only read at mount and unmount, so build it on demand.
   const signature = () =>
     `${geometrySignature(visibleRows, profiles, resolveName)}:${titlePresentation}:${JSON.stringify([...foldedActivity].sort())}`;
@@ -2990,6 +3003,10 @@ function Timeline({
         savePosition();
       }}
       onFocus={(event) => {
+        setFocusedMember(
+          event.target.closest<HTMLElement>("[data-membership-profile]")
+            ?.dataset.membershipProfile,
+        );
         // Focus in the body portal belongs to the mark. Keep its virtual row
         // mounted through the focus handoff when scrolling dismisses the card.
         setFocusedActivityId(
@@ -3008,6 +3025,7 @@ function Timeline({
         if (!event.currentTarget.contains(event.relatedTarget)) {
           setFocusedMessageId(undefined);
           setFocusedActivityId(undefined);
+          setFocusedMember(undefined);
         }
       }}
       tabIndex={0}

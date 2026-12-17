@@ -194,6 +194,7 @@ function clearObstacles(
   y: number,
   total: number,
   height: number,
+  expanded: boolean,
   gap: Gap,
 ) {
   const clear = 2;
@@ -228,6 +229,14 @@ function clearObstacles(
         .map((box) => box.bottom),
       line && line.top < y ? line.bottom : undefined,
     ].filter((edge): edge is number => edge !== undefined);
+    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
+    if (expanded) {
+      // The tray separates the mark from the row below. Its top edge
+      // still needs room for the mark above the first title.
+      if (above !== undefined)
+        gap.before = Math.max(gap.before, Math.ceil(above + clear + up));
+      continue;
+    }
     if (after) {
       const edge = paintedEdge(after, band, false);
       nextEdges[side].paint = edge === undefined ? undefined : edge - y - total;
@@ -236,7 +245,6 @@ function clearObstacles(
       nextEdges[side].paint,
       line && line.top >= y ? line.top - y - total : undefined,
     ].filter((edge): edge is number => edge !== undefined);
-    const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
     const below = belowEdges.length ? Math.min(...belowEdges) : undefined;
     const origin = gap.before + height / 2;
     let at = origin + gap[side];
@@ -355,7 +363,7 @@ export function GutterMarkRun({
   const root = useRef<HTMLDivElement>(null);
   const notice = expanded ? undefined : combinedNotice(memberships);
   const noticeRef = useRef<HTMLDivElement>(null);
-  const hasNotice = !!notice;
+  const hasNotice = memberships.length > 0;
   const [gap, setGap] = useState(emptyGap);
   const appliedGap = useRef(emptyGap);
   const refreshGap = useRef<() => boolean>(() => true);
@@ -494,7 +502,7 @@ export function GutterMarkRun({
     const nextEdges: NextEdges = { left: {}, right: {} };
     let measured: (number | string | undefined)[] | undefined;
     const update = () => {
-      if (expanded) return true;
+      if (expanded && !hasNotice) return true;
       const previous = find(previousId, before);
       const next = find(nextId, after);
       if (previous !== before || next !== after) {
@@ -586,7 +594,18 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
-      clearObstacles(line, node, before, after, nextEdges, y, total, height, result);
+      clearObstacles(
+        line,
+        node,
+        before,
+        after,
+        nextEdges,
+        y,
+        total,
+        height,
+        expanded,
+        result,
+      );
       const unchanged = Object.keys(result).every(
         (key) =>
           appliedGap.current[key as keyof Gap] === result[key as keyof Gap],
@@ -796,7 +815,7 @@ export function GutterMarkRun({
       className={styles.run}
       data-gutter-run={first.id}
       data-gutter-next-message={nextId}
-      data-with-notice={hasNotice || undefined}
+      data-with-notice={!!notice || undefined}
       data-expanded={expanded || undefined}
       style={
         {

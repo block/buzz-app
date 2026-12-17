@@ -487,6 +487,8 @@ export type MessageComposerProps = {
     sendButton?: false;
     /** Below the composer's own limit when the host's payload is smaller. */
     maxLength?: number;
+    /** Hears while a send prepares, before it submits. */
+    onPending?: (pending: boolean) => void;
     /** `addressed`: the toolbar's agents, when they are held apart from the text. */
     submit: (
       draft: MentionDraft,
@@ -781,6 +783,8 @@ function Composer({
   const sendHeld = useRef(replyHeld);
   sendHeld.current = replyHeld;
   const [sending, setSending] = useState(false);
+  const onPending = submission?.onPending;
+  useEffect(() => onPending?.(sending), [onPending, sending]);
   const sendAttempt = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
@@ -4063,17 +4067,27 @@ function Composer({
       // off as before: a tag there only refers to someone.
       const chat = solo ? mentionChannel(session, channelId) : undefined;
       const member = (key: string) => !!chat?.members?.includes(key);
+      const known = () => [
+        ...session.agentChoices.snapshot().identities,
+        ...(pickedAgents(session.agentChoices) ?? []),
+      ];
+      // Admission reads agents again before adding anyone outside the chat; a
+      // new chat's start only for a name it doesn't know. Read as it will, so
+      // the offer and the delivery agree on which names are yours.
       if (
         solo &&
-        !pickedAgents(session.agentChoices) &&
-        capturedRecipients.some((person) => !member(person.pubkey))
+        capturedRecipients.some(
+          (person) =>
+            !member(person.pubkey) &&
+            (!submission ||
+              !known().some((agent) => agent.pubkey === person.pubkey)),
+        )
       ) {
-        // Only a complete agent read tells whether an outside name is yours.
         setSending(true);
         await session.agentChoices.refresh();
         attempt.signal.throwIfAborted();
       }
-      const yours = pickedAgents(session.agentChoices);
+      const yours = known();
       const lookup = oldAgents.find(
         submission && !solo
           ? []
@@ -4081,7 +4095,7 @@ function Composer({
             ? capturedRecipients.filter(
                 (person) =>
                   member(person.pubkey) ||
-                  yours?.some((agent) => agent.pubkey === person.pubkey),
+                  yours.some((agent) => agent.pubkey === person.pubkey),
               )
             : capturedRecipients,
       );
@@ -4089,7 +4103,7 @@ function Composer({
       if (lookup instanceof Promise) setSending(true);
       let old = lookup instanceof Promise ? await lookup : lookup;
       const notYours = (key: string) =>
-        !yours?.some((agent) => agent.pubkey === key);
+        !yours.some((agent) => agent.pubkey === key);
       if (solo && !submission && old.some((agent) => notYours(agent.pubkey))) {
         // Only the cached roster made these candidates; a fresh one decides.
         const fresh = await session.channelWrites.refreshMembership(channelId);

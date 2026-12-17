@@ -18553,53 +18553,59 @@ it("sends only to a restored agent chip a cold partial read has not listed yet",
   expect(h.messages.send.mock.calls[0]?.[5] ?? []).toEqual([]);
 });
 
-it("offers to import a restored agent chip a cold partial read has not listed yet", async () => {
-  // Another test declines `second` for the rest of the run.
-  const bea = { pubkey: "c7".repeat(32), name: "Bea" };
-  const before = mountSoloAgents({ members: [first.pubkey] });
-  act(() => {
-    before.h.commands().insertMention(bea);
-    before.h.commands().insertText("hi");
-  });
-  before.h.unmount();
-  writeView("scope", "draft:channel:agents", [before.ada]);
-  const { agents } = oldBuzzAgents([bea]);
-  const h = mount({}, undefined, "viewer", agents);
-  h.setLibrary([first], "ready", "Relay inventory unavailable");
-  h.setProfiles(
-    new Map([
-      [first.pubkey, { name: "Ada", isAgent: true }],
-      [bea.pubkey, { name: "Bea", isAgent: true }],
-    ]),
-  );
-  const list = {
-    ...soloList,
-    channels: [{ ...soloList.channels[0], members: [first.pubkey] }],
-  };
-  h.retarget({
-    soloConversation: true,
-    session: {
-      ...h.session,
-      viewer: "viewer",
-      channels: { ...h.session.channels, list: () => list },
-      channelWrites: {
-        refreshMembership: async () => ({
-          id: "channel",
-          channelType: "solo",
-          members: [first.pubkey],
-        }),
-        addAgents: vi.fn(),
-      },
-    } as unknown as RelaySession,
-  });
-  expect(h.input()).toHaveTextContent("@Bea hi");
-  vi.mocked(h.session.agentLibrary.refresh).mockImplementation(async () =>
-    h.setLibrary([first, bea]),
-  );
-  h.submit();
-  await screen.findByRole("dialog", { name: "Import Bea?" });
-  expect(h.messages.send).not.toHaveBeenCalled();
-});
+it.each([
+  undefined,
+  "Local library unavailable; showing relay inventory. Refresh agents to include local identities.",
+])(
+  "offers to import a restored agent chip a cold partial read has not listed yet (refresh error: %s)",
+  async (refreshError) => {
+    // Another test declines `second` for the rest of the run.
+    const bea = { pubkey: "c7".repeat(32), name: "Bea" };
+    const before = mountSoloAgents({ members: [first.pubkey] });
+    act(() => {
+      before.h.commands().insertMention(bea);
+      before.h.commands().insertText("hi");
+    });
+    before.h.unmount();
+    writeView("scope", "draft:channel:agents", [before.ada]);
+    const { agents } = oldBuzzAgents([bea]);
+    const h = mount({}, undefined, "viewer", agents);
+    h.setLibrary([first], "ready", "Relay inventory unavailable");
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Ada", isAgent: true }],
+        [bea.pubkey, { name: "Bea", isAgent: true }],
+      ]),
+    );
+    const list = {
+      ...soloList,
+      channels: [{ ...soloList.channels[0], members: [first.pubkey] }],
+    };
+    h.retarget({
+      soloConversation: true,
+      session: {
+        ...h.session,
+        viewer: "viewer",
+        channels: { ...h.session.channels, list: () => list },
+        channelWrites: {
+          refreshMembership: async () => ({
+            id: "channel",
+            channelType: "solo",
+            members: [first.pubkey],
+          }),
+          addAgents: vi.fn(),
+        },
+      } as unknown as RelaySession,
+    });
+    expect(h.input()).toHaveTextContent("@Bea hi");
+    vi.mocked(h.session.agentLibrary.refresh).mockImplementation(async () =>
+      h.setLibrary([first, bea], "ready", refreshError),
+    );
+    h.submit();
+    await screen.findByRole("dialog", { name: "Import Bea?" });
+    expect(h.messages.send).not.toHaveBeenCalled();
+  },
+);
 
 it("does not seed the pill with another person's agent outside the Solo chat", () => {
   setDefaultAgent("scope", first.pubkey);

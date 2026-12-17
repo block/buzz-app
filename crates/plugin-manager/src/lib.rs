@@ -1588,9 +1588,10 @@ impl Manager {
             *in_use = plugins;
         }
     }
-    /// Whether [`Self::apply_same_source_updates`] has a listed plugin to read now.
-    pub fn same_source_updates_due(&self, catalog: &Catalog) -> bool {
-        !self.external_plugins_paused() && same_source::due(&self.same_source, catalog)
+    /// Whether [`Self::apply_same_source_updates`] has a listed plugin to read now, with
+    /// `managed` as [`Self::managed`] reads it.
+    pub fn same_source_updates_due(&self, managed: &managed::Managed, catalog: &Catalog) -> bool {
+        !self.external_plugins_paused() && same_source::due(&self.same_source, managed, catalog)
     }
     /// Files that decide what Buzz installs without review, which protected workers
     /// must not write: the policy file and the packaged policy's stored copy, each

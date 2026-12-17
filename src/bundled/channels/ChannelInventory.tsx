@@ -826,10 +826,17 @@ export function ChannelInventory({
     if (promotedDm) showDm([promotedDm]);
   }, [promotedDm, showDm]);
   const lifecycle = queries.channelLifecycle;
-  const dmVisibility = useSyncExternalStore(
+  // Each visibility refresh emits loading, then ready around an unchanged
+  // list; the sidebar reads only the list and whether the refresh failed.
+  const visibilityHidden = useSyncExternalStore(
     lifecycle.subscribe,
-    lifecycle.snapshot,
-    lifecycle.snapshot,
+    () => lifecycle.snapshot().hidden,
+    () => lifecycle.snapshot().hidden,
+  );
+  const visibilityFailed = useSyncExternalStore(
+    lifecycle.subscribe,
+    () => lifecycle.snapshot().status === "error",
+    () => lifecycle.snapshot().status === "error",
   );
   const visibilityRequest = useRef<AbortController | undefined>(undefined);
   // Roster commits join an in-flight refresh; only unmount or a new lifecycle
@@ -1055,7 +1062,7 @@ export function ChannelInventory({
       sidebarSections(
         sidebarChannels,
         preferences.data,
-        new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
+        new Set([...hiddenDms.hiddenIds, ...visibilityHidden]),
         chatsOnly,
         new Set<string>(JSON.parse(activeDraftSections)),
         regions.managed,
@@ -1066,7 +1073,7 @@ export function ChannelInventory({
       sidebarChannels,
       preferences.data,
       hiddenDms.hiddenIds,
-      dmVisibility.hidden,
+      visibilityHidden,
       chatsOnly,
       activeDraftSections,
       regions.managed,
@@ -2790,7 +2797,7 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
-        {!cached && dmVisibility.status === "error" && (
+        {!cached && visibilityFailed && (
           <div role="alert">
             Hidden conversations could not be refreshed.{" "}
             <Button

@@ -1268,6 +1268,8 @@ publisherTest(
     await button(update, "Cancel").click();
     await expect(button(listing, "Update")).toBeFocused();
     await button(product, "Close").click();
+    await expect(product).toBeHidden();
+    await expect(publisherListing).toBeFocused();
     await page.evaluate((link) => window.deliverPluginLink(link), installLink);
     await button(listing, "Update").click();
     await expect(button(update, catalogRevision)).toBeVisible();

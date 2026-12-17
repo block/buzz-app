@@ -272,9 +272,14 @@ export class AgentMessageOutbox {
           );
     if (!pending(queued, row)) return;
     // Access can end during that write, and nothing guards the signer's post.
-    const pausedBeforeSign =
-      row !== queued &&
-      this.pauseDelivery(access(), queued.attempted ? row : queued);
+    const beforeSign = row === queued ? "allowed" : access();
+    // Nothing was posted yet, so a first attempt stays unattempted.
+    if (beforeSign === "unknown" && !queued.attempted)
+      return this.defer(queued, false);
+    const pausedBeforeSign = this.pauseDelivery(
+      beforeSign,
+      queued.attempted ? row : queued,
+    );
     if (pausedBeforeSign) return pausedBeforeSign;
     // A signer that also posts may fail for good. Without an event, only the
     // row's age can settle it, and the signer may still have posted.

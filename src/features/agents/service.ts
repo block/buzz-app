@@ -3195,16 +3195,34 @@ export class AgentsService extends Service implements Agents {
     );
   }
 
+  /** The hosted agent with this key in a connected community. A queued
+   * message outlives the view, so this does not ask which one is selected. */
+  private hostedCaller(caller: AgentKey) {
+    for (const origin of this.bound.keys()) {
+      const agent = this.listedAgents(origin).find(
+        (entry) => entry.key === caller && entry.place === "hosted",
+      );
+      if (agent) return agent;
+    }
+    return undefined;
+  }
+
   /** A set-up hosted agent whose provider posts for it. */
   private hostedSender(caller: AgentKey) {
-    const agent = this.state.agents.find(
-      (entry) =>
-        entry.key === caller && entry.place === "hosted" && !entry.unfinished,
-    );
+    const agent = this.hostedCaller(caller);
     const provider =
       agent &&
+      !agent.unfinished &&
       this.types().find((entry) => entry.key === agent.type)?.remote?.tools;
     return agent && provider ? { agent, provider } : undefined;
+  }
+
+  /** Whether the agent records of the operation's community are read, so
+   * that a hosted caller missing from them is gone. */
+  private hostedCallersKnown(partition: string) {
+    for (const [origin, { binding }] of this.bound)
+      if (binding?.scope === partition) return this.listings.has(origin);
+    return false;
   }
 
   private messageOperation(plugin: string, caller: AgentKey) {
@@ -3253,9 +3271,8 @@ export class AgentsService extends Service implements Agents {
       !this.reclaiming.has(caller) &&
       !this.reclaiming.has(pubkeyOf(caller)) &&
       !this.liveMember(caller) &&
-      !this.state.agents.some(
-        (entry) => entry.key === caller && entry.place === "hosted",
-      )
+      !this.hostedCaller(caller) &&
+      this.hostedCallersKnown(operation.partition)
     )
       return "denied";
     const sender = this.messageSender(operation);
@@ -3295,19 +3312,32 @@ export class AgentsService extends Service implements Agents {
           this.addedTools.subscribe(recheck),
           this.ctx.pluginStatus.subscribe(recheck),
         ];
+        // One provider that never answers must not hold the community's
+        // other queued messages. The operation names the post for a retry.
+        const stop = AbortSignal.any([
+          binding.controller.signal,
+          ended.signal,
+          AbortSignal.timeout(PROVIDER_POST_MS),
+        ]);
+        const stopped = new Promise<never>((_, reject) => {
+          const fail = () => reject(stop.reason);
+          if (stop.aborted) fail();
+          else stop.addEventListener("abort", fail, { once: true });
+        });
+        stopped.catch(() => {});
         const posted = eventDto(
           await (async () => {
             try {
-              return await provider.publish({
-                pubkey: member.pubkey,
-                community: member.relay,
-                operation: `message:${operation.plugin}:${id}`,
-                event: { ...template, tags: template.tags ?? [] },
-                signal: AbortSignal.any([
-                  binding.controller.signal,
-                  ended.signal,
-                ]),
-              });
+              return await Promise.race([
+                stopped,
+                provider.publish({
+                  pubkey: member.pubkey,
+                  community: member.relay,
+                  operation: `message:${operation.plugin}:${id}`,
+                  event: { ...template, tags: template.tags ?? [] },
+                  signal: stop,
+                }),
+              ]);
             } finally {
               for (const off of stops) off();
             }
@@ -10141,6 +10171,9 @@ function listed(channels: RelaySession["channels"], signal: AbortSignal) {
     check();
   });
 }
+
+/** How long the host waits for a provider to post one queued message. */
+const PROVIDER_POST_MS = 60_000;
 
 /** Whether `posted` is `template` signed by `pubkey`; a provider may add tags. */
 function postedAs(

@@ -113,11 +113,12 @@ it("restores saved approval and closes only the session on unload", async () => 
   expect(pairing.mock.calls.map((call) => call[0])).not.toContain("revoke");
 });
 
-it.each(["revoked", "proof", "viewer", "scope", "widened scope"])(
+it.each(["missing", "revoked", "proof", "viewer", "scope", "widened scope"])(
   "refuses %s resume before connection",
   async (reason) => {
     const connect = vi.fn(async () => transport());
     const pairing = vi.fn(async (operation: string) => {
+      if (reason === "missing") return null;
       if (operation === "get") return savedPairing;
       if (reason === "revoked") return null;
       if (reason === "proof") throw new Error("Invalid pairing proof");
@@ -135,10 +136,10 @@ it.each(["revoked", "proof", "viewer", "scope", "widened scope"])(
       reason === "viewer" ? "other-viewer" : "viewer",
     );
     await vi.waitFor(() =>
-      expect(connection.snapshot().error).toBe(
-        "Cannot restore this connection. The saved approval no longer works. Revoke access, then start setup again in the external app.",
-      ),
+      expect(connection.snapshot().error).toMatch(/start setup again/),
     );
+    // Revoking could remove a different app's working approval.
+    expect(connection.snapshot().error).not.toMatch(/revoke/i);
     expect(connect).not.toHaveBeenCalled();
     expect(connection.snapshot().pending).toBeUndefined();
   },

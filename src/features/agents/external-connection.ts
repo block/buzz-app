@@ -322,7 +322,7 @@ export function createExternalApps() {
           ...state,
           error: `Cannot restore this connection. ${
             !approved
-              ? "The saved approval no longer works. Revoke access, then start setup again in the external app."
+              ? `Buzz did not accept the saved approval from ${incoming.request.client}. Try again from ${incoming.request.client}, or start setup again there.`
               : error instanceof Error
                 ? error.message
                 : "Check that the agent is running and its community is selected."

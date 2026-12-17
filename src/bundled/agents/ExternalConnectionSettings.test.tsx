@@ -253,9 +253,10 @@ it("says why a saved approval could not be restored", async () => {
     ),
   );
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Cannot restore this connection. This agent is not running in this copy of Buzz.",
+    "This agent is not running in this copy of Buzz.",
   );
-  expect(screen.getByText("Approved.")).toBeVisible();
+  expect(screen.getByText("Saved client")).toBeVisible();
+  expect(screen.queryByText(/can restore this connection/)).toBeNull();
 });
 
 it("does not show an earlier, unrelated error inside the confirmation", async () => {

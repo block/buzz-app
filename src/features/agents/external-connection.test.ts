@@ -147,6 +147,22 @@ it.each(["missing", "revoked", "proof", "viewer", "scope", "widened scope"])(
   },
 );
 
+it("shows its own advice when a restore is aborted mid-connect", async () => {
+  const connection = createExternalApps();
+  connection.bind({
+    connect: async () => {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    },
+    deny: async () => {},
+    pairing: async () => savedPairing,
+  });
+  connection.open(resumeRequest, "viewer");
+  await vi.waitFor(() =>
+    expect(connection.snapshot().error).toMatch(/agent is running/),
+  );
+  expect(connection.snapshot().error).not.toMatch(/aborted/);
+});
+
 it("closes a resume result that arrives after revoke", async () => {
   const result = deferred<HostMcpServer>();
   const started = deferred<void>();

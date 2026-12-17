@@ -16,10 +16,12 @@ export function installedPackages<
   listings: readonly T[],
   checkPackages = true,
 ) {
-  const releases = new Map<string, T | null>();
+  const releases = new Map<string, T[]>();
   for (const listing of listings) {
     const id = listing.artifact.id;
-    releases.set(id, releases.has(id) ? null : listing);
+    const group = releases.get(id);
+    if (group) group.push(listing);
+    else releases.set(id, [listing]);
   }
   const matched = new Map<string, T>();
   const updates = new Map<string, InstalledPackage>();
@@ -29,7 +31,18 @@ export function installedPackages<
     const id = plugin.manifest.id;
     const source = plugin.updateSource;
     if (plugin.source !== "external" || !source || !("url" in source)) continue;
-    const listing = releases.get(id);
+    const group = releases.get(id);
+    // A unique saved release identifies its setup, not which sibling to update to.
+    if (group && group.length > 1) {
+      const exact = group.filter(
+        ({ artifact }) =>
+          artifact.url === source.url && artifact.sha256 === source.sha256,
+      );
+      if (exact.length === 1 && exact[0]) matched.set(id, exact[0]);
+      if (checkPackages && !managedBy(managed, id)) incomplete = true;
+      continue;
+    }
+    const listing = group?.[0];
     const artifact = listing?.artifact;
     // A matching ID alone must never redirect a private download to the catalog.
     // Accept the saved URL or its content-addressed sibling from the same publisher.

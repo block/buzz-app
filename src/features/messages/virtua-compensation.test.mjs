@@ -994,13 +994,16 @@ it.each([
   { action: "swipe", top: 200 },
   { action: "swipe", top: 50 },
   { action: "swipe", top: 0 },
-  { action: "swipe", top: 0, growth: true },
-  { action: "Home", top: 0, growth: true },
+  { action: "swipe", top: 0, growth: true, landed: 200 },
+  { action: "Home", top: 0, growth: true, tail: -10 },
+  { action: "Home", top: 0, growth: true, tail: -10, gap: true, landed: 200 },
+  { action: "Home", top: 0, growth: true, down: true, tail: 10 },
+  { action: "Home", top: 0, growth: true, down: true, tail: -10, landed: 200 },
   { action: "Home", top: 0, growth: true, delayed: true },
 ])(
   "fills the viewport at the top after %o",
-  ({ action, top, growth, delayed }) => {
-    const c = setup({ offset: 350 });
+  ({ action, top, growth, delayed, down, tail, gap, landed = 0 }) => {
+    const c = setup({ offset: down ? 300 : 350 });
     c.store.h(2);
     let mounted;
     c.store.M((mask) => {
@@ -1010,33 +1013,41 @@ it.each([
         c.driver.te();
       }
     });
-    pixelWheel(c.viewport, -50);
-    c.viewport.scrollTop = 300;
+    const delta = down ? 50 : -50;
+    pixelWheel(c.viewport, delta);
+    c.viewport.scrollTop += delta;
     c.viewport.dispatchEvent(new Event("scroll"));
     // Hold a 200px shrink (100px of measured list left above us) or growth.
-    if (growth) c.store.h(3, [[0, 300]]);
+    if (growth) c.store.h(3, [[down ? 3 : 0, 300]]);
     else
       c.store.h(3, [
         [0, 0],
         [1, 0],
       ]);
-    const home = action === "Home";
-    if (home)
+    if (action === "Home")
       c.viewport.dispatchEvent(
         Object.assign(new Event("keydown"), { key: "Home" }),
       );
-    if (home && !delayed) pixelWheel(c.viewport, -10); // trailing momentum
+    if (gap) {
+      // Native Home keeps scrolling while wheel input pauses between gestures.
+      vi.advanceTimersByTime(100);
+      c.viewport.scrollTop = 150;
+      c.viewport.dispatchEvent(new Event("scroll"));
+      vi.advanceTimersByTime(100);
+    }
+    if (tail) pixelWheel(c.viewport, tail);
     c.viewport.scrollTop = top;
     if (delayed) vi.advanceTimersByTime(150);
     else c.viewport.dispatchEvent(new Event("scroll"));
     // A clamped write at zero may never deliver another scroll event.
     // Growth keeps the swiped row anchored, but Home shows the entire first row.
-    const anchored = growth && !home;
-    expect(c.store.i(growth ? 0 : 2) - c.viewport.scrollTop).toBe(
-      anchored ? -200 : 0,
-    );
+    expect(c.viewport.scrollTop).toBe(landed);
+    expect(c.store.i(growth ? 0 : 2)).toBe(0);
     expect(mounted[0]).toBeLessThanOrEqual(growth ? 0 : 2);
-    expect(mounted[1]).toBeGreaterThanOrEqual(growth ? (anchored ? 4 : 2) : 6);
+    const last = mounted[1];
+    expect(
+      c.store.i(last) + c.sizes.m(last) - c.viewport.scrollTop,
+    ).toBeGreaterThanOrEqual(c.store.o());
     c.driver.U();
   },
 );

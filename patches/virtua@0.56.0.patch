@@ -174,12 +174,12 @@ diff --git a/lib/index.js b/lib/index.js
              }
              d && (u = 1 + (2147483647 & u), R.forEach(e => {
                  e(d, f);
-@@ -415,26 +492,54 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -415,26 +492,58 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, j = (e, t, o, n, r, s, l, i) => {
 -    let c, f, a = !1, u = !1, d = !1, h = !1;
-+    let c, f, a = !1, u = !1, d = !1, h = !1, jumped = 0, jumpBase, landed, wheeling = !1, armed = null, armedAt = 0, layoutAdjust = !1, home;
++    let c, f, a = !1, u = !1, d = !1, h = !1, jumped = 0, jumpBase, landed, wheeling = !1, armed = null, armedAt = 0, layoutAdjust = !1, wheelDelta = 0, home;
 +    const mac = !r && !!l && isMacWebKit();
 +    // Capture observes keys before application handlers can prevent the native jump.
 +    const observe = adjusting => e.h(1, m(), i && i(), adjusting, home && !home.defaultPrevented);
@@ -211,7 +211,11 @@ diff --git a/lib/index.js b/lib/index.js
 +        // Compare against the last observed scroll, and leave mouse glides
 +        // (fractional notches or non-pixel modes) to wheel-smoothing.
 +        const trackpad = mac && !t.defaultPrevented && t.deltaMode === 0 && Number.isInteger(t.deltaX) && Number.isInteger(t.deltaY);
++        // Momentum can trail Home in either direction. A reversal or a new
++        // gesture (the 200ms gap in wheel-smoothing) hands control back.
++        if (home && t.deltaY && (!trackpad || t.deltaY * wheelDelta < 0 || Date.now() - armedAt >= 200)) home = null;
 +        if (!r && t.deltaY && (trackpad || isLinuxWebKit())) {
++            wheelDelta = t.deltaY;
 +            if (!wheeling) armed = trackpad ? e.O() : m();
 +            armedAt = Date.now(), a = !0;
 +        }
@@ -236,13 +240,12 @@ diff --git a/lib/index.js b/lib/index.js
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +551,47 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +555,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
 +        cancel: t => {
-+            // Upward momentum can continue through a native Home scroll.
-+            if ("wheel" !== t.type || t.deltaY > 0) home = mac && wheeling && ("Home" === t.key || t.metaKey && "ArrowUp" === t.key) ? t : null;
++            if ("wheel" !== t.type) home = mac && wheeling && ("Home" === t.key || t.metaKey && "ArrowUp" === t.key) ? t : null;
 +            c && c();
 +        },
          G: () => {
@@ -289,7 +292,7 @@ diff --git a/lib/index.js b/lib/index.js
              }
              return o;
          },
-@@ -488,7 +620,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +623,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -318,7 +321,7 @@ diff --git a/lib/index.js b/lib/index.js
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +654,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +657,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -333,7 +336,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +668,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +671,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -343,7 +346,7 @@ diff --git a/lib/index.js b/lib/index.js
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +771,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +774,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -353,7 +356,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -713,7 +873,7 @@
+@@ -713,7 +876,7 @@
          get viewportSize() {
              return L.o();
          },
@@ -362,7 +365,7 @@ diff --git a/lib/index.js b/lib/index.js
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1267,5 +1427,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1267,5 +1430,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
  });
  

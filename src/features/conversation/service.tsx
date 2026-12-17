@@ -584,7 +584,19 @@ export class ConversationService extends Service implements Conversation {
     // An unknown group is not an error: an older host files it under `more`.
     if (value.order !== undefined && typeof value.order !== "number")
       throw new Error("A message action order must be a number");
-    this.actionEntries.register(this.ctx, value);
+    // Kept as validated: the popover's title names its dialog.
+    this.actionEntries.register(
+      this.ctx,
+      popover
+        ? {
+            ...value,
+            popover: Object.freeze({
+              title: popover.title,
+              component: popover.component,
+            }),
+          }
+        : value,
+    );
   }
   registerIdentityMark(value: IdentityMark) {
     validate(value);

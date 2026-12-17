@@ -52,10 +52,10 @@ type Demand = {
   state: NameReads;
 };
 type NameReads = {
-  pending: number;
+  reading: ReadonlyMap<string, number>;
   failed: Set<string>;
 };
-const noNameReads: NameReads = { pending: 0, failed: new Set() };
+const noNameReads: NameReads = { reading: new Map(), failed: new Set() };
 const demands = new WeakMap<ComposerSession, Demand>();
 const nameReadListeners = new WeakMap<ComposerSession, Set<() => void>>();
 function demandStale(demand: Demand, profiles: ComposerSession["profiles"]) {
@@ -68,7 +68,7 @@ function demandStale(demand: Demand, profiles: ComposerSession["profiles"]) {
     return true;
   // Keep joining an active read until a shrink actually cancels it. A
   // transient reservation must not replace the batch before cancellation.
-  if (demand.state.pending) return false;
+  if (demand.state.reading.size > 0) return false;
   return (
     demand.limit !== profiles.limit?.() ||
     demand.evictions !== profiles.evictions?.()
@@ -101,17 +101,20 @@ function settle(
 ) {
   // A reset demand starts over; its old outcome is stale.
   if (currentDemand(session) !== demand) return;
-  // Don't restart on evictions from this read. At capacity, a page can trade
-  // one roster name for another without making any room for the rest.
-  const pending = demand.state.pending - 1;
-  if (pending === 0) demand.evictions = session.profiles.evictions?.();
+  const reading = new Map(demand.state.reading);
   const failures = new Set(demand.state.failed);
   for (const id of ids) {
+    const count = reading.get(id) ?? 0;
+    if (count > 1) reading.set(id, count - 1);
+    else reading.delete(id);
     // A batch that failed may still have answered for some of its names.
     if (failed && !session.profiles.snapshot().has(id)) failures.add(id);
     else failures.delete(id);
   }
-  demand.state = { pending, failed: failures };
+  // Don't restart on evictions from this read. At capacity, a page can trade
+  // one roster name for another without making any room for the rest.
+  if (reading.size === 0) demand.evictions = session.profiles.evictions?.();
+  demand.state = { reading, failed: failures };
   for (const listener of nameReadListeners.get(session) ?? []) listener();
 }
 export function MentionCompletion({
@@ -157,8 +160,7 @@ export function MentionCompletion({
         const demand = currentDemand(session);
         const members = channel?.members ?? [];
         return (
-          (!!demand?.state.pending &&
-            members.some((id) => demand.ids.has(id))) ||
+          members.some((id) => demand?.state.reading.has(id)) ||
           unaskedMemberNames(session, demand, members).length > 0
         );
       },
@@ -225,7 +227,7 @@ export function MentionCompletion({
         cancelledReads: session.profiles.cancelledReads?.(),
         limit: session.profiles.limit?.(),
         ids: new Set(),
-        state: { pending: 0, failed: new Set() },
+        state: { reading: new Map(), failed: new Set() },
       };
       demands.set(session, demand);
       for (const listener of nameReadListeners.get(session) ?? []) listener();
@@ -240,13 +242,17 @@ export function MentionCompletion({
       ? roster.slice(0, limit)
       : unaskedMemberNames(session, demand, roster);
     if (!ids.length) return;
-    for (const id of ids) requested.add(id);
+    const reading = new Map(demand.state.reading);
+    for (const id of ids) {
+      requested.add(id);
+      reading.set(id, (reading.get(id) ?? 0) + 1);
+    }
     // Retry is explicit: a foreground read rereads known absences. The
     // outcome belongs to the session's demand, not this keystroke's mount.
     const current = demand;
     current.state = {
       ...current.state,
-      pending: current.state.pending + 1,
+      reading,
     };
     for (const listener of nameReadListeners.get(session) ?? []) listener();
     void session.profiles

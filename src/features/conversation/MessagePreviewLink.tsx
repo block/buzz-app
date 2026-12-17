@@ -13,7 +13,7 @@ import { splitPartition } from "../relay/partition";
 import type { RelaySession } from "../relay/session";
 import { useConversationPresentation } from "./ConversationPresentation";
 
-const noop = () => () => {};
+const subscribeNever = () => () => {};
 
 /** No lookups, renderer claims, menus or hover work. Only local evidence can
  * make a channel link actionable. Recheck that evidence on activation too. */
@@ -53,22 +53,20 @@ export function MessagePreviewLink({
       : !!channelAt(channels.list().channels, id);
   };
   const available = useSyncExternalStore(
-    (id && channels?.subscribeList) || noop,
+    (id && channels?.subscribeList) || subscribeNever,
     readable,
     readable,
   );
   const href = internal ? (target ? url : undefined) : safeLinkUrl(url);
-  // A malformed URL on this community's /open/ front is not an external link.
-  const web = !internal && href ? new URL(href) : undefined;
-  if (
-    !active ||
-    !available ||
-    !href ||
-    (web &&
-      web.origin === scope?.communityOrigin &&
-      /^\/open(?:\/|$)/.test(web.pathname)) ||
-    (target && !navigation && canOpenLink && !canOpenLink(url))
-  )
+  if (!active || !available || !href) return <span>{children}</span>;
+  const web = internal ? undefined : new URL(href);
+  const malformedCommunityLink =
+    web &&
+    web.origin === scope?.communityOrigin &&
+    /^\/open(?:\/|$)/.test(web.pathname);
+  const unavailableRoute =
+    target && !navigation && canOpenLink && !canOpenLink(url);
+  if (malformedCommunityLink || unavailableRoute)
     return <span>{children}</span>;
 
   const activate = (event: MouseEvent<HTMLAnchorElement>) => {

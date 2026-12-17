@@ -111,6 +111,7 @@ export function ProfileMention({
   onOpen?: ((target: string) => unknown) | undefined;
   /** Suppress even inline pictures in text-only previews. */
   hideAvatar?: boolean;
+  /** Resolves remote avatars. Inline pictures need no media lookup. */
   media?: ((url: string, size: "small") => string | undefined) | undefined;
 }) {
   const key = profileKey(target);

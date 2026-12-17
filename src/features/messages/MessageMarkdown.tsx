@@ -578,9 +578,8 @@ export function MessageMarkdown({
 }) {
   const resolveName = useChannelIdentityNames(session, row.channelId);
   const prepared = useMemo(() => preparedMarkdown(row.content), [row.content]);
-  if (prepared.kind === "plain" && previewLink)
-    return <div className={styles.plainText}>Message</div>;
-  if (prepared.kind === "plain")
+  if (prepared.kind === "plain") {
+    if (previewLink) return <div className={styles.plainText}>Message</div>;
     return (
       <div key={prepared.content} className={styles.plainText}>
         {renderPlainFallback(
@@ -591,6 +590,7 @@ export function MessageMarkdown({
         {edited && <EditedMarker />}
       </div>
     );
+  }
   return (
     <LinkMessageIdContext value={interactive ? row.id : undefined}>
       <PreparedMessageMarkdown
@@ -696,18 +696,10 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         source?: { url: string; occurrence: number } | undefined;
       },
     ) => {
+      const directoryLabel = () =>
+        channelLinkLabel(url, directory.channels, resolvedCommunityOrigin);
       if (previewLink)
-        return previewLink(
-          url,
-          children ??
-            label ??
-            channelLinkLabel(
-              url,
-              directory.channels,
-              resolvedCommunityOrigin,
-            ) ??
-            url,
-        );
+        return previewLink(url, children ?? label ?? directoryLabel() ?? url);
       const channel = channelForLink(
         url,
         directory.channels,
@@ -717,11 +709,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         <MessageLink
           url={url}
           label={label}
-          directoryLabel={channelLinkLabel(
-            url,
-            directory.channels,
-            resolvedCommunityOrigin,
-          )}
+          directoryLabel={directoryLabel()}
           registry={extensions?.links}
           panels={extensions?.linkPanels}
           onOpenLink={onOpenLink}
@@ -941,9 +929,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         : [],
     [body, prepared.content, prepared.spoilerDelimiters],
   );
-  if (body === null && previewLink)
-    return <div className={styles.plainText}>Message</div>;
-  if (body === null)
+  if (body === null) {
+    if (previewLink) return <div className={styles.plainText}>Message</div>;
     return (
       <div key={prepared.content} className={styles.plainText}>
         {renderPlainFallback(
@@ -954,6 +941,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         {edited && <EditedMarker />}
       </div>
     );
+  }
   const markdown = (
     <MessageComponentsContext value={components}>
       {body}

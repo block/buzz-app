@@ -147,7 +147,7 @@ describe("watchThreadMeasurements", () => {
       delivered,
       ac.signal,
     );
-    const added = measurements.sync();
+    const { added } = measurements.sync();
 
     expect(added.has("m0")).toBe(true);
     expect(observed.has(pane)).toBe(true);

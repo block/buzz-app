@@ -38,6 +38,9 @@ export function scrollCover(pane: HTMLElement, row: HTMLElement): number {
   );
 }
 
+const hiddenFromReader = (node: HTMLElement): boolean =>
+  !!node.closest("[hidden], [data-held-root]");
+
 export function messageElement(
   pane: HTMLElement,
   id: string,
@@ -49,7 +52,7 @@ export function messageElement(
         )
       : pane.querySelectorAll<HTMLElement>("[data-message-id]");
   for (const row of candidates) {
-    if (row.dataset.messageId === id && !row.closest("[hidden]")) return row;
+    if (row.dataset.messageId === id && !hiddenFromReader(row)) return row;
   }
   return undefined;
 }
@@ -83,7 +86,7 @@ export function firstReadingRow(pane: HTMLElement): HTMLElement | undefined {
 
   for (const row of pane.querySelectorAll<HTMLElement>("[data-message-id]")) {
     const box = row.getBoundingClientRect();
-    if (box.bottom <= viewport.top || row.closest("[hidden]")) continue;
+    if (box.bottom <= viewport.top || hiddenFromReader(row)) continue;
     if (box.top >= viewport.bottom) {
       firstBelow ??= row;
       continue;
@@ -112,7 +115,7 @@ export function captureLandmark(
   line = false,
 ): Landmark | undefined {
   const row = preferred ?? firstReadingRow(pane);
-  if (!row || row.closest("[hidden]")) return undefined;
+  if (!row || hiddenFromReader(row)) return undefined;
   const owner = row.closest<HTMLElement>("[data-owner]");
   const id = line
     ? (owner?.dataset.owner ??
@@ -135,7 +138,7 @@ export function captureLandmark(
     const message =
       owner &&
       [...owner.querySelectorAll<HTMLElement>("[data-message-id]")].find(
-        (node) => !node.closest("[hidden]"),
+        (node) => !hiddenFromReader(node),
       );
     if (message?.dataset.messageId) {
       anchor.messagePlace = {

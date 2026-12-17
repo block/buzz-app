@@ -1,6 +1,9 @@
 import type { ChannelMessage } from "../../relay/contracts";
 import { relayedRuns } from "../activity-groups";
-import { activityPresentation } from "../activity-presentation";
+import {
+  type ActivityPresentation,
+  activityPresentation,
+} from "../activity-presentation";
 import {
   continuesMessageGroup,
   publicMessageNeighbor,
@@ -26,6 +29,9 @@ export type ThreadReplyItemsOptions = Readonly<{
   joinsLive: boolean;
   lastMessageId: string | undefined;
   rowOwnsSurface?: ((row: ChannelMessage) => boolean) | undefined;
+  stabilizeGroup?:
+    | ((group: ActivityPresentation) => ActivityPresentation)
+    | undefined;
   unread: (id: string) => boolean;
 }>;
 
@@ -39,6 +45,7 @@ export function projectThreadReplyItems(
   const { root, tree, expanded, expandedActivity, lineRow } = options;
   const rootId = root?.id;
   const ownerOf = new Map<string, string>();
+  const activityGroups: ActivityPresentation[] = [];
   let previousReply: ChannelMessage | undefined = root;
   let previousParent: string | undefined;
   let previousDay = root
@@ -64,12 +71,16 @@ export function projectThreadReplyItems(
       (failure) => !tree.children.get(failure.id)?.length,
       options.loadedRows,
     );
+    const shows = (group: { ids: readonly string[] }) =>
+      group.ids.every((id) => !tree.children.get(id)?.length);
+    const levelActivityGroups = presentation.groups
+      .filter(shows)
+      .map((group) => options.stabilizeGroup?.(group) ?? group);
+    for (const group of levelActivityGroups) activityGroups.push(group);
     const groups = [
-      ...presentation.groups,
-      ...relayedRuns(siblings, lineRow ?? undefined),
-    ].filter((group) =>
-      group.ids.every((id) => !tree.children.get(id)?.length),
-    );
+      ...levelActivityGroups,
+      ...relayedRuns(siblings, lineRow ?? undefined).filter(shows),
+    ];
     const grouped = new Map(
       groups.flatMap((group) => group.ids.map((id) => [id, group] as const)),
     );
@@ -214,5 +225,5 @@ export function projectThreadReplyItems(
     for (const id of trail) ownerOf.set(id, resolved);
   }
 
-  return { items, ownerOf };
+  return { items, ownerOf, activityGroups };
 }

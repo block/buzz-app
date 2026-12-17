@@ -58,6 +58,8 @@ export type ThreadProjection = Readonly<{
   items: readonly ThreadReplyItem[];
   /** Maps every loaded reply messageId (including folded-run members and collapsed/expanded branch descendants) to its top-level unit id. */
   ownerOf: ReadonlyMap<string, string>;
+  /** Stabilized activity groups shown across all projected levels. */
+  activityGroups: readonly ActivityPresentation[];
 }>;
 
 export type ThreadLayoutModel = Readonly<{

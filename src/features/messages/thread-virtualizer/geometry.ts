@@ -99,7 +99,7 @@ export class ThreadGeometry {
       if (!count || sum === undefined) continue;
       const mean = Math.max(
         MIN_CALIBRATED_PX,
-        Math.min(MAX_CALIBRATED_PX, Math.round(sum / count)),
+        Math.min(MAX_CALIBRATED_PX, sum / count),
       );
       if (this.calibrated[kind] !== mean) {
         this.calibrated[kind] = mean;

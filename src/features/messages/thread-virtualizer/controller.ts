@@ -255,6 +255,7 @@ export class ThreadScrollController {
       contentResizeRaf = 0;
       events.abort();
       this.activeInput = false;
+      this.visible = false;
       this.appliedHeight = 0;
       this.followGap = 0;
       this.tailHeight = 0;
@@ -288,7 +289,9 @@ export class ThreadScrollController {
     this.wasActive = active;
     this.commitOptions = options;
 
-    const added = this.measurements?.sync();
+    const synced = this.measurements?.sync();
+    const added = synced?.added;
+    const extrasChanged = !!synced?.extrasChanged;
     const hasAdded = !this.isUnlaidOut() && !!added && added.size > 0;
 
     // Idempotent zero-scrollHeight-read fast path when nothing changed.
@@ -300,6 +303,7 @@ export class ThreadScrollController {
       !activeChanged &&
       !optionsChanged &&
       !hasAdded &&
+      !extrasChanged &&
       !this.dirty
     ) {
       return;
@@ -314,6 +318,7 @@ export class ThreadScrollController {
       !activeChanged &&
       !optionsChanged &&
       !hasAdded &&
+      !extrasChanged &&
       !wasDirty &&
       pinsChanged
     ) {
@@ -326,6 +331,7 @@ export class ThreadScrollController {
       modelChanged ||
       reshown ||
       hasAdded ||
+      extrasChanged ||
       pinsChanged ||
       optionsChanged ||
       wasDirty
@@ -929,7 +935,6 @@ export class ThreadScrollController {
       !unlaidOut &&
       !anchor?.line &&
       model.deferScrollCorrection &&
-      glideTarget(el) === undefined &&
       !!(ownerElement(row ?? null) || (!row && firstId));
 
     // During an active gesture the solve can absorb a shrinking list into

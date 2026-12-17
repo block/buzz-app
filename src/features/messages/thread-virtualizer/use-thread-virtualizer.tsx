@@ -66,6 +66,7 @@ export type UseThreadVirtualizerOptions = {
   rowsRef: RefObject<HTMLDivElement | null>;
   listRef: RefObject<HTMLOListElement | null>;
   endRef: RefObject<HTMLDivElement | null>;
+  attached?: boolean | undefined;
   projection: ThreadProjection;
   onNavigate?: (() => void) | undefined;
   tallLatest?: ((pane: HTMLElement) => HTMLElement | undefined) | undefined;
@@ -90,6 +91,7 @@ export function useThreadVirtualizer({
   rowsRef,
   listRef,
   endRef,
+  attached = true,
   projection,
   onNavigate,
   tallLatest,
@@ -130,12 +132,13 @@ export function useThreadVirtualizer({
   );
 
   useLayoutEffect(() => {
+    if (!attached) return;
     const pane = scroller.current;
     const rows = rowsRef.current;
     const list = listRef.current;
     if (!pane || !rows || !list) return;
     return controller.attach(pane, rows, list, endRef.current);
-  }, [controller, scroller, rowsRef, listRef, endRef]);
+  }, [controller, scroller, rowsRef, listRef, endRef, attached]);
 
   return {
     controller,

@@ -494,13 +494,16 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
   const restoring = client.status === "loading" || !!connection.restoring;
   const settings = route.target.kind === "settings";
   const linkedOverview = linkedPluginOverview(route.target);
+  const pluginsBehindLink =
+    linkedOverview && !route.failure ? route.pluginsOpener : undefined;
   const pluginsPage =
-    route.target.kind === "settings" &&
-    route.target.section === "plugins" &&
-    !linkedOverview;
+    !!pluginsBehindLink ||
+    (route.target.kind === "settings" &&
+      route.target.section === "plugins" &&
+      !linkedOverview);
   const settingsModal =
     settings && !pluginsPage && (!linkedOverview || !!route.failure);
-  const activePluginTab = pluginPageTab(route.target);
+  const activePluginTab = pluginPageTab(pluginsBehindLink ?? route.target);
   const openPluginsRoute = useCallback(
     (tab: PluginPageTab, pluginId?: string) => {
       const tabRoute = pluginPageRoute(tab);
@@ -1359,7 +1362,10 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           hidden={settingsBlocked}
           inert={settingsBlocked}
         >
-          <Presented store={route.presented} resolve={route.requestFor}>
+          <Presented
+            store={route.presented}
+            resolve={pluginsBehindLink ? noRequest : route.requestFor}
+          >
             {renderSettings}
           </Presented>
         </div>

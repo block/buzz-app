@@ -71,10 +71,19 @@ export function managedPluginListing(
   listings: readonly PublisherMarketplaceListing[] | null | undefined,
 ) {
   if (!("sha256" in entry)) return undefined;
-  return listings?.find(
+  const candidates = listings?.filter(
     ({ artifact }) =>
       artifact.id === entry.id && artifact.sha256 === entry.sha256,
   );
+  if (!candidates?.length) return undefined;
+  const exact = candidates.filter(({ artifact }) => artifact.url === entry.url);
+  if (exact.length === 1) return exact[0];
+  // A single mirror can supply metadata, but setup is outside the artifact digest.
+  if (candidates.length === 1 && candidates[0]) {
+    const { setup: _setup, ...metadata } = candidates[0];
+    return metadata;
+  }
+  return undefined;
 }
 
 export function searchManagedPlugins(
@@ -118,7 +127,7 @@ export function ManagedPlugins({
   managed: ManagedPolicy | undefined;
   detailId?: string;
   matchingRows?: readonly ManagedEntry[];
-  onBrowse?: ((id: string, label: string) => void) | undefined;
+  onBrowse?: ((id: string, trigger: HTMLButtonElement) => void) | undefined;
   installCounts?: ReadonlyMap<string, number> | undefined;
   listings?: readonly PublisherMarketplaceListing[] | null | undefined;
   catalog: Catalog;
@@ -215,7 +224,7 @@ export function ManagedPlugins({
         data-plugin-install-action={renderProduct ? "" : undefined}
         onClick={(event) => {
           trigger.current = event.currentTarget;
-          if (onBrowse) onBrowse(entry.id, name);
+          if (onBrowse) onBrowse(entry.id, event.currentTarget);
           else {
             reviewed.current = true;
             setReviewingId(entry.id);
@@ -386,7 +395,7 @@ export function ManagedPlugins({
                 label={`View ${name} recommendation`}
                 logo={row?.logo}
                 previewMedia={listing}
-                onOpen={() => onBrowse(entry.id, name)}
+                onOpen={(event) => onBrowse(entry.id, event.currentTarget)}
                 action={
                   entry.state === "other"
                     ? undefined

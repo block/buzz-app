@@ -833,6 +833,7 @@ export function useAppNavigation(
     pages,
     page,
     presented,
+    pluginsOpener: settingsOpeners.current.get(state.entry.id),
     requestFor,
     workspaceRequestFor,
     select,

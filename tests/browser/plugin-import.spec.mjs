@@ -974,6 +974,14 @@ publisherTest(
     await search.fill("Engineering");
     await expect(communityResults).toHaveCount(0);
     await expect(search).toBeFocused();
+    const installLink = `buzz://plugin-install?id=${id}&url=${encodeURIComponent(url)}&sha256=${sha256}`;
+    await page.evaluate((link) => window.deliverPluginLink(link), installLink);
+    await expect(product).toBeVisible();
+    await expect(page.getByPlaceholder("Search plugins…")).toBeVisible();
+    await button(product, "Close").click();
+    await expect(product).toBeHidden();
+    await expect(search).toHaveValue("Engineering");
+
     await expect(publisherListing).toBeVisible();
     const listingBounds = await publisherListing.boundingBox();
     const installBounds = await installRowAction.boundingBox();
@@ -1046,10 +1054,12 @@ publisherTest(
     await expect(demo).toBeVisible();
     await button(media, "Next media").click();
     await expect(demo).toHaveCount(0);
-    await button(media, "Open Example screenshot image").click();
+    const screenshotTrigger = button(media, "Open Example screenshot image");
+    await screenshotTrigger.click();
     const image = page.getByRole("dialog", { name: "Image viewer" });
     await expect(image).toBeVisible();
     await button(image, "Close fullscreen viewer").click();
+    await expect(screenshotTrigger).toBeFocused();
     await button(media, "Previous media").click();
     const inlineVideo = demo.locator("video");
     await button(demo, "Play video").click();
@@ -1137,7 +1147,6 @@ publisherTest(
 
     await page.goto(`${app.origin}/?linked=1`);
     await openPage(page, "Messages");
-    const installLink = `buzz://plugin-install?id=${id}&url=${encodeURIComponent(url)}&sha256=${sha256}`;
     await page.evaluate((link) => {
       window.heldPublisherCatalog = new Promise(() => {});
       window.deliverPluginLink(link);
@@ -3525,6 +3534,16 @@ publisherTest(
     await expect(review).toBeHidden();
     await page.keyboard.press("Escape");
     await expect(instructions).toBeHidden();
+    // The installed recommendation is gone. Focus stays in the originating list.
+    const explore = page.getByRole("region", {
+      name: "Explore plugins",
+      exact: true,
+    });
+    await expect
+      .poll(() =>
+        explore.evaluate((section) => section.contains(document.activeElement)),
+      )
+      .toBe(true);
 
     // On another visit the fixture starts with Charts disabled again.
     await page.goto(`${app.origin}/?shared-core=1`);

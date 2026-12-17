@@ -258,6 +258,7 @@ function MarketplaceDemo({
             />
           ) : (
             <ImageViewer
+              restoreFocus={trigger}
               src={artwork}
               name={title}
               media={(url) => url}

@@ -19,7 +19,12 @@ import type {
   ManagedPlugins as Policy,
 } from "../plugins/types";
 import { createPluginInstallRequests } from "../plugins/installer";
-import { ManagedPlugins, UrlPluginInstallReview } from "./ManagedPlugins";
+import { installedPackages } from "../features/marketplace/installed-packages";
+import {
+  managedPluginListing,
+  ManagedPlugins,
+  UrlPluginInstallReview,
+} from "./ManagedPlugins";
 
 const { bootstrapSource } = vi.hoisted(() => {
   const bootstrapSource = "Bootstrap example";
@@ -283,6 +288,54 @@ it("reviews a URL recommendation from its pinned artifact without Git", async ()
       ".",
     ),
   );
+});
+
+it("uses the pinned recommendation's setup at checkout and when reopened", () => {
+  const sha256 = "a".repeat(64);
+  const listing = (name: string) => ({
+    slug: name,
+    name,
+    tagline: "",
+    description: "",
+    category: "",
+    owner: "",
+    demo: undefined,
+    artwork: undefined,
+    artifact: {
+      id: manifest.id,
+      url: `https://example.org/${name}.json`,
+      sha256,
+    },
+    setup: [{ title: "Connect", detail: "", command: `${name} connect` }],
+  });
+  const alpha = listing("alpha");
+  const beta = listing("beta");
+  const policy = { ...beta.artifact, state: "missing" as const };
+  const plugin = {
+    ...installed,
+    revision: sha256,
+    updateSource: beta.artifact,
+  };
+  for (const feed of [
+    [alpha, beta],
+    [beta, alpha],
+  ]) {
+    const checkout = managedPluginListing(policy, feed);
+    const reopened = installedPackages(
+      [plugin],
+      ready([policy]),
+      feed,
+    ).matched.get(policy.id);
+    expect(checkout).toEqual(beta);
+    expect(reopened).toEqual(checkout);
+  }
+  expect(managedPluginListing(policy, [alpha])).not.toHaveProperty("setup");
+  expect(
+    managedPluginListing(policy, [alpha, listing("gamma")]),
+  ).toBeUndefined();
+  expect(
+    managedPluginListing(policy, [beta, { ...alpha, artifact: beta.artifact }]),
+  ).toBeUndefined();
 });
 
 it("refuses a URL artifact that is a different plugin", async () => {

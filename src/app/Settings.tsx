@@ -3422,8 +3422,11 @@ export function Settings({
                               <ManagedPlugins
                                 onBrowse={
                                   pluginsPage
-                                    ? (id) =>
-                                        openPluginProduct(`recommended:${id}`)
+                                    ? (id, trigger) =>
+                                        openPluginProduct(
+                                          `recommended:${id}`,
+                                          trigger,
+                                        )
                                     : undefined
                                 }
                                 matchingRows={recommendationRows}
@@ -3556,6 +3559,10 @@ export function Settings({
     : pluginProduct?.startsWith("installed:") && productId
       ? installedById.get(productId)
       : undefined;
+  const productFinalFocus = () =>
+    productOpener.current?.isConnected
+      ? productOpener.current
+      : ((productId ? pluginRow(productId) : null) ?? pluginSection.current);
   const renderProduct = (body: ReactNode, returning = false) => (
     <PluginProductDialog
       key={pluginProduct}
@@ -3585,11 +3592,7 @@ export function Settings({
         if (!open) closePluginProduct();
       }}
       onEscape={() => behindModal(productContent.current)}
-      finalFocus={() =>
-        productOpener.current?.isConnected
-          ? productOpener.current
-          : ((productId ? pluginRow(productId) : null) ?? pluginSection.current)
-      }
+      finalFocus={productFinalFocus}
     >
       <div ref={productContent} data-plugin-product="" tabIndex={-1}>
         {announcement}
@@ -3607,6 +3610,7 @@ export function Settings({
     (completedSetup ? (
       <PluginSetupDialog
         setup={completedSetup}
+        finalFocus={productFinalFocus}
         container={productHost}
         visit={pluginProduct === addressedProduct}
         enabled={installedById.get(completedSetup.id)?.enabled}

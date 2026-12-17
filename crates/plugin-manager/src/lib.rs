@@ -1431,6 +1431,7 @@ fn same_source_listed() -> BTreeSet<String> {
     listed
 }
 type CatalogSlots = BTreeMap<String, (String, Vec<secret_slots::SecretSlot>)>;
+type CatalogAgentEnv = BTreeMap<String, (String, bool)>;
 
 #[derive(Clone)]
 pub struct Manager {
@@ -1453,6 +1454,8 @@ pub struct Manager {
     buzz_version: Option<BuzzVersion>,
     /// Only the current revision per plugin. Never used to authorize a request.
     catalog_slots: std::sync::Arc<std::sync::Mutex<CatalogSlots>>,
+    /// Only the current revision per plugin. Never used to authorize a request.
+    catalog_agent_env: std::sync::Arc<std::sync::Mutex<CatalogAgentEnv>>,
 }
 /// The `(slot, policy)` pairs a manifest's credential slots authorize.
 fn slot_policies(manifest: &Manifest) -> Vec<(String, String)> {
@@ -1500,6 +1503,7 @@ impl Manager {
             forgot: None,
             buzz_version: None,
             catalog_slots: Default::default(),
+            catalog_agent_env: Default::default(),
         })
     }
     /// Refuse to install a plugin, or update, reload or roll one back, when its
@@ -1542,7 +1546,7 @@ impl Manager {
                 if let Some(installed) = catalog.plugins.iter().find(|plugin| {
                     plugin.manifest.id == entry.plugin.id && plugin.source == "external"
                 }) {
-                    if self.needs_agent_env_review(&installed.manifest.id, &installed.revision) {
+                    if self.needs_agent_env_review(installed) {
                         entry.state = managed::ManagedState::Outdated;
                     }
                 }
@@ -1865,18 +1869,46 @@ impl Manager {
             }
         }
     }
+    /// Whether the hash-verified artifact at `(id, revision)` declares
+    /// `host.processes[].agentEnv`, cached once per content hash so catalog
+    /// polling never re-reads or re-hashes artifacts.
+    fn artifact_declares_agent_env(&self, id: &str, revision: &str) -> bool {
+        if let Ok(cache) = self.catalog_agent_env.lock() {
+            if let Some((saved, declared)) = cache.get(id) {
+                if saved == revision {
+                    return *declared;
+                }
+            }
+        }
+        let Ok(artifact) = self.read_raw_artifact(id, revision) else {
+            return false;
+        };
+        let declared = artifact
+            .manifest
+            .host
+            .is_some_and(|host| host.processes.iter().any(|process| process.agent_env));
+        if let Ok(mut cache) = self.catalog_agent_env.lock() {
+            cache.insert(id.to_owned(), (revision.to_owned(), declared));
+        }
+        declared
+    }
     /// Whether an installed external plugin's hash-verified artifact declared
     /// `host.processes[].agentEnv` but lacks the per-revision migration marker,
     /// so managed entries at the current pin still offer a Settings review even
     /// after later registry saves persist the stripped grant.
-    fn needs_agent_env_review(&self, id: &str, revision: &str) -> bool {
-        if self.has_agent_env_marker(id, revision) {
+    fn needs_agent_env_review(&self, installed: &PluginInfo) -> bool {
+        if installed
+            .manifest
+            .host
+            .as_ref()
+            .is_none_or(|host| host.processes.is_empty())
+        {
             return false;
         }
-        self.read_raw_artifact(id, revision)
-            .ok()
-            .and_then(|artifact| artifact.manifest.host)
-            .is_some_and(|host| host.processes.iter().any(|process| process.agent_env))
+        if self.has_agent_env_marker(&installed.manifest.id, &installed.revision) {
+            return false;
+        }
+        self.artifact_declares_agent_env(&installed.manifest.id, &installed.revision)
     }
     /// Writes the per-revision migration marker when an install or reload accepts
     /// a manifest with `host.processes[].agentEnv`.
@@ -2004,6 +2036,15 @@ impl Manager {
         }
         drop(lock);
         self.catalog_slots
+            .lock()
+            .map_err(err)?
+            .retain(|id, (revision, _)| {
+                registry
+                    .installed
+                    .get(id)
+                    .is_some_and(|p| p.current == *revision)
+            });
+        self.catalog_agent_env
             .lock()
             .map_err(err)?
             .retain(|id, (revision, _)| {
@@ -4915,11 +4956,23 @@ mod tests {
         sign_source(&git_src);
         manager.install(&git_src).unwrap();
 
+        let plain_src = temp.path().join("plain-harness");
+        fs::create_dir(&plain_src).unwrap();
+        fs::write(plain_src.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            plain_src.join("manifest.json"),
+            r#"{"id":"example.managed.plain","name":"Managed Plain","apiVersion":1,"host":{"processes":[{"id":"agent","program":"echo","args":["ok"]}]}}"#,
+        )
+        .unwrap();
+        sign_source(&plain_src);
+        manager.install(&plain_src).unwrap();
+
         let commit = "0123456789abcdef0123456789abcdef01234567";
         let repo = "https://github.com/acme/plugins";
         let mut registry = manager.read().unwrap();
         let url_rev = registry.installed["example.managed.url"].current.clone();
         let git_rev = registry.installed["example.managed.git"].current.clone();
+        let plain_rev = registry.installed["example.managed.plain"].current.clone();
         registry
             .installed
             .get_mut("example.managed.url")
@@ -4938,12 +4991,21 @@ mod tests {
             path: ".".into(),
             commit: Some(commit.into()),
         }));
+        registry
+            .installed
+            .get_mut("example.managed.plain")
+            .unwrap()
+            .current_source = Some(InstallSource::Url(UrlSource {
+            url: "https://plugins.example/plain-harness.zip".into(),
+            sha256: plain_rev.clone(),
+        }));
         manager.save(&registry).unwrap();
 
         let policy = format!(
             r#"{{"version":2,"source":"Acme IT","plugins":[
                 {{"id":"example.managed.url","url":"https://plugins.example/url-harness.zip","sha256":"{url_rev}"}},
-                {{"id":"example.managed.git","repository":"{repo}","reference":"v1","commit":"{commit}","path":"."}}
+                {{"id":"example.managed.git","repository":"{repo}","reference":"v1","commit":"{commit}","path":"."}},
+                {{"id":"example.managed.plain","url":"https://plugins.example/plain-harness.zip","sha256":"{plain_rev}"}}
             ]}}"#
         );
         fs::write(temp.path().join(managed::FILE_NAME), policy).unwrap();
@@ -4960,7 +5022,10 @@ mod tests {
                     .collect()
             };
 
-        // With markers present, both pins are current.
+        // With markers present, all pins are current, including a managed pin with no agentEnv and no marker.
+        assert!(!manager
+            .agent_env_path("example.managed.plain", &plain_rev)
+            .exists());
         let initial = states(&manager);
         assert_eq!(
             initial["example.managed.url"],
@@ -4970,9 +5035,21 @@ mod tests {
             initial["example.managed.git"],
             managed::ManagedState::Current
         );
+        assert_eq!(
+            initial["example.managed.plain"],
+            managed::ManagedState::Current
+        );
+        assert_eq!(
+            manager
+                .catalog_agent_env
+                .lock()
+                .unwrap()
+                .get("example.managed.plain"),
+            Some(&(plain_rev.clone(), false))
+        );
 
         // Removing the migration markers simulates pre-upgrade installs: both surface as outdated,
-        // even after a subsequent registry save persists the stripped grant.
+        // even after a subsequent registry save persists the stripped grant, while plain stays current.
         fs::remove_file(manager.agent_env_path("example.managed.url", &url_rev)).unwrap();
         fs::remove_file(manager.agent_env_path("example.managed.git", &git_rev)).unwrap();
         manager.change("enable", "example.managed.url").unwrap();
@@ -4986,6 +5063,36 @@ mod tests {
             unreviewed["example.managed.git"],
             managed::ManagedState::Outdated
         );
+        assert_eq!(
+            unreviewed["example.managed.plain"],
+            managed::ManagedState::Current
+        );
+        assert_eq!(
+            manager
+                .catalog_agent_env
+                .lock()
+                .unwrap()
+                .get("example.managed.url"),
+            Some(&(url_rev.clone(), true))
+        );
+        // Once cached per content hash, subsequent polls do not re-read the artifact file.
+        let plain_artifact = manager.artifact_path("example.managed.plain", &plain_rev);
+        let url_artifact = manager.artifact_path("example.managed.url", &url_rev);
+        let plain_bytes = fs::read(&plain_artifact).unwrap();
+        let url_bytes = fs::read(&url_artifact).unwrap();
+        fs::remove_file(&plain_artifact).unwrap();
+        fs::remove_file(&url_artifact).unwrap();
+        let cached = states(&manager);
+        assert_eq!(
+            cached["example.managed.plain"],
+            managed::ManagedState::Current
+        );
+        assert_eq!(
+            cached["example.managed.url"],
+            managed::ManagedState::Outdated
+        );
+        fs::write(&plain_artifact, plain_bytes).unwrap();
+        fs::write(&url_artifact, url_bytes).unwrap();
 
         // Re-approving via the install path writes the markers, restores agentEnv, and returns both pins to current.
         let url_source = InstallSource::Url(UrlSource {

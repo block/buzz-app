@@ -209,6 +209,38 @@ it("keeps a scoped row current for the channels its text names, and leaves it be
   ]);
 });
 
+it("skips channel subscriptions for plain prose and keeps the shared array on escapes", () => {
+  const h = session([
+    { id: "design-id", name: "design" },
+    { id: "other-id", name: "other" },
+  ]);
+  const plain = renderHook(() =>
+    useReferenceDirectory(h.session, undefined, ["hello world"]),
+  );
+  expect(plain.result.current.channels).toEqual([]);
+  expect(plain.result.current.named).toEqual([]);
+  const beforePlain = plain.result.current;
+  act(() => h.rename([{ id: "design-id", name: "hello" }]));
+  expect(plain.result.current).toBe(beforePlain);
+
+  const escaped = renderHook(() =>
+    useReferenceDirectory(h.session, undefined, ["R&D #hello"]),
+  );
+  const full = renderHook(() => useReferenceDirectory(h.session));
+  expect(escaped.result.current.named).toBe(full.result.current.named);
+
+  const relayed = renderHook(() =>
+    useReferenceDirectory(h.session, undefined, {
+      texts: [],
+      channelIds: ["design-id"],
+    }),
+  );
+  expect(relayed.result.current.channels.map(({ id }) => id)).toEqual([
+    "design-id",
+  ]);
+  expect(relayed.result.current.named).toEqual([]);
+});
+
 it("links a scoped row's #name once its channel is renamed to, or listed under, that name", () => {
   const h = session([{ id: "joined", name: "design" }]);
   render(<ScopedBody text="Ask in #release." session={h.session} />);

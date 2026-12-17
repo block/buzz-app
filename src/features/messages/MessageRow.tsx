@@ -2740,11 +2740,10 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
   }, [open, keepMounted, row.id]);
   const resolveName = useChannelIdentityNames(references, row.channelId);
   // It reads only the chat the agent relayed from.
-  const directory = useReferenceDirectory(
-    references,
-    participantProfiles,
-    source?.channelId === undefined ? [] : [source.channelId],
-  );
+  const directory = useReferenceDirectory(references, participantProfiles, {
+    texts: [],
+    channelIds: source?.channelId === undefined ? [] : [source.channelId],
+  });
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   // The button's name carries the full date, so it follows time zone changes.
   useLocalDay();

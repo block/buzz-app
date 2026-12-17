@@ -1,4 +1,5 @@
-import { publishStable } from "../../shared/freeze-array.ts";
+import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
+import { channelAt } from "../relay/list-index";
 import { checkedHandle } from "./profile-mentions";
 import { useChannelIdentityNames } from "../identity-names/react";
 import { useMemo, useSyncExternalStore, type ReactNode } from "react";
@@ -8,7 +9,7 @@ import { avatarMedia } from "../../shared/avatar-source";
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "./composer-session";
 import type { ChannelList, ChannelSummary, Profile } from "../relay/contracts";
-import { messageReferences } from "./message-references";
+import { mentionedChannels, messageReferences } from "./message-references";
 import { MessageLink } from "../conversation/MessageLink";
 import type { ConversationExtensions } from "../conversation/contracts";
 import { parseBuzzLink } from "../navigation/buzz-links";
@@ -254,9 +255,11 @@ function referenceChannels(queries: ChannelLists) {
       )
     : channels;
   const named =
-    combined === prior?.named || combined === channels
+    combined === prior?.named
       ? combined
-      : publishStable(combined);
+      : isStableArray(combined)
+        ? combined
+        : publishStable(combined);
   const entry = { list, open, channels, named };
   referenced.set(queries, entry);
   return entry;
@@ -293,10 +296,6 @@ function agentIdentities(library: NonNullable<RelaySession["agentLibrary"]>) {
   return stable;
 }
 
-/** Whether a text, written as the author typed it, can name or link a channel.
- * Over-inclusive on purpose: a channel is a `#name` in prose or its id in a
- * link, possibly percent-encoded. A text with a backslash or an entity can
- * spell a name another way once parsed, so it keeps every channel. */
 function decodePercentEscapes(text: string) {
   if (!text.includes("%")) return text;
   return text.replace(/(?:%[0-9a-fA-F]{2})+/g, (match) => {
@@ -308,42 +307,94 @@ function decodePercentEscapes(text: string) {
   });
 }
 
-function channelsReferencedBy(texts: readonly string[]) {
-  if (texts.length === 0) return () => false;
-  if (texts.some((text) => /[\\&]/.test(text))) return () => true;
-  const decoded = texts.map(decodePercentEscapes);
-  return (channel: ReferenceChannel) =>
-    texts.some((text) => text.includes(channel.name)) ||
-    decoded.some((text) => text.includes(channel.id));
-}
+/** Whether markdown entities or backslash escapes could spell a `#name` or URL
+ * differently after parsing; callers keep the original shared directory then. */
+const hasMarkdownEscapes = (texts: readonly string[]) =>
+  texts.some((text) => /[\\&]/.test(text));
 
-/** `read`, narrowed to the channels `texts` can reference and retained while
- * those channels are unchanged. A rename elsewhere in the community then
- * leaves this reader's snapshot, and so its component, untouched. */
-function narrowedChannels(
+/** `read`, narrowed to the `#name` channels `texts` actually mention using the
+ * shared Aho-Corasick index on the directory. Plain prose without `#` skips
+ * scanning completely, and texts with escapes keep the original shared array. */
+function narrowedNamed(
   read: () => readonly ReferenceChannel[],
   texts: readonly string[],
 ) {
-  const referenced = channelsReferencedBy(texts);
   let source: readonly ReferenceChannel[] | undefined;
   let result: readonly ReferenceChannel[] = emptyChannels;
   return () => {
     const all = read();
     if (all !== source) {
       source = all;
-      result = retained(all.filter(referenced), result);
+      const seen = new Set<string>();
+      const matched: ReferenceChannel[] = [];
+      for (const text of texts) {
+        if (!text.includes("#")) continue;
+        for (const channel of mentionedChannels(text, all)) {
+          if (seen.has(channel.id)) continue;
+          seen.add(channel.id);
+          matched.push(channel);
+        }
+      }
+      result = matched.length ? retained(matched, result) : emptyChannels;
     }
     return result;
   };
 }
 
+/** `read`, narrowed to explicit `channelIds` (O(1) via `channelAt`) and any
+ * channel IDs that appear inside URLs in `texts`. Plain prose without `://`
+ * skips scanning completely. */
+function narrowedChannelsById(
+  read: () => readonly ReferenceChannel[],
+  texts: readonly string[],
+  channelIds: readonly string[],
+) {
+  const urlTexts = texts
+    .filter((text) => text.includes("://"))
+    .map(decodePercentEscapes);
+  let source: readonly ReferenceChannel[] | undefined;
+  let result: readonly ReferenceChannel[] = emptyChannels;
+  return () => {
+    const all = read();
+    if (all !== source) {
+      source = all;
+      const seen = new Set<string>();
+      const matched: ReferenceChannel[] = [];
+      for (const id of channelIds) {
+        const channel = channelAt(all, id);
+        if (channel && !seen.has(channel.id)) {
+          seen.add(channel.id);
+          matched.push(channel);
+        }
+      }
+      if (urlTexts.length) {
+        for (const channel of all) {
+          if (seen.has(channel.id)) continue;
+          if (urlTexts.some((text) => text.includes(channel.id))) {
+            seen.add(channel.id);
+            matched.push(channel);
+          }
+        }
+      }
+      result = matched.length ? retained(matched, result) : emptyChannels;
+    }
+    return result;
+  };
+}
+
+export type ReferenceDirectoryScope = {
+  texts?: readonly string[];
+  channelIds?: readonly string[];
+};
+
 /** The people, channels and agents a message's references resolve against.
- * Pass `texts` when the reader renders only those texts: it then re-renders
- * for a channel change only when a channel they can reference changed. */
+ * Pass `scope` when the reader renders only known texts or channel IDs: plain
+ * prose skips directory scans on mount, `#name` lookups reuse the shared
+ * directory index, and unrelated channel changes leave the row untouched. */
 export function useReferenceDirectory(
   session: RelaySession | ComposerSession | undefined,
   selectedProfiles?: ReadonlyMap<string, Profile>,
-  texts?: readonly string[],
+  scope?: readonly string[] | ReferenceDirectoryScope,
 ) {
   const profiles = useSyncExternalStore(
     selectedProfiles ? noop : (session?.profiles?.subscribe ?? noop),
@@ -353,41 +404,57 @@ export function useReferenceDirectory(
     profilesSnapshot,
   );
   const queries = session?.channels;
-  const scope =
-    texts === undefined
+  const isScopeObject = (
+    value: typeof scope,
+  ): value is ReferenceDirectoryScope =>
+    value !== undefined && !Array.isArray(value);
+  const scopedTexts = isScopeObject(scope) ? scope.texts : scope;
+  const scopedIds = isScopeObject(scope) ? scope.channelIds : undefined;
+  const textsKey =
+    scopedTexts === undefined
       ? undefined
-      : texts.length === 0
+      : scopedTexts.length === 0
         ? null
-        : texts.join("\0");
+        : scopedTexts.join("\0");
+  const idsKey =
+    scopedIds === undefined || scopedIds.length === 0
+      ? ""
+      : scopedIds.join("\0");
+
   // Two snapshots: each list stays identical while its labels are unchanged,
   // so a message that only replaces the joined list re-renders no row.
   const readChannels = useMemo(() => {
     const read = queries?.list
       ? () => referenceChannels(queries).channels
       : channelsSnapshot;
-    return scope === undefined
-      ? read
-      : scope === null
-        ? channelsSnapshot
-        : narrowedChannels(read, scope.split("\0"));
-  }, [queries, scope]);
+    if (textsKey === undefined && !idsKey) return read;
+    const texts = textsKey ? textsKey.split("\0") : [];
+    if (hasMarkdownEscapes(texts)) return read;
+    const ids = idsKey ? idsKey.split("\0") : [];
+    if (!ids.length && !texts.some((text) => text.includes("://")))
+      return channelsSnapshot;
+    return narrowedChannelsById(read, texts, ids);
+  }, [queries, textsKey, idsKey]);
+
   const readNamed = useMemo(() => {
     const read = queries?.list
       ? () => referenceChannels(queries).named
       : channelsSnapshot;
-    return scope === undefined
-      ? read
-      : scope === null
-        ? channelsSnapshot
-        : narrowedChannels(read, scope.split("\0"));
-  }, [queries, scope]);
+    if (textsKey === undefined) return read;
+    if (textsKey === null) return channelsSnapshot;
+    const texts = textsKey.split("\0");
+    if (hasMarkdownEscapes(texts)) return read;
+    if (!texts.some((text) => text.includes("#"))) return channelsSnapshot;
+    return narrowedNamed(read, texts);
+  }, [queries, textsKey]);
+
   const channels = useSyncExternalStore(
-    queries?.subscribeList ?? noop,
+    readChannels === channelsSnapshot ? noop : (queries?.subscribeList ?? noop),
     readChannels,
     channelsSnapshot,
   );
   const named = useSyncExternalStore(
-    queries?.subscribeList ?? noop,
+    readNamed === channelsSnapshot ? noop : (queries?.subscribeList ?? noop),
     readNamed,
     channelsSnapshot,
   );
@@ -404,7 +471,6 @@ export function useReferenceDirectory(
   );
 }
 
-/** Buzz links carry no community, so they always name a channel in the receiving one. */
 export function channelForLink(
   url: string,
   channels: readonly ReferenceChannel[],

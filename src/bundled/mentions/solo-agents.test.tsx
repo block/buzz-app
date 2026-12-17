@@ -3110,6 +3110,21 @@ it("owns Enter and Tab while a Solo chooser waits with no matching rows, then se
   }
 });
 
+it("lets Enter through after dismissing a Solo mention as prose while a member name is loading", async () => {
+  const h = soloMentionOrderFixture("zed is");
+  try {
+    await h.finishDirectory();
+    await h.finishAgents([]);
+    expect(h.nameReads.map((read) => read.ids)).toEqual([[h.member]]);
+    expect(screen.queryAllByRole("option")).toEqual([]);
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(h.enter()).toBeUndefined();
+    expect(h.replace).not.toHaveBeenCalled();
+  } finally {
+    h.dispose();
+  }
+});
+
 it("releases a Solo directory reference after a shrink's replacement name read settles quietly", async () => {
   const h = soloMentionOrderFixture("sam");
   try {

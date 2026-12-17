@@ -14209,19 +14209,23 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
   try {
     const { rerender } = render(results(true));
     await screen.findByRole("group", { name: "Docs" });
-    await act(async () => {
+    act(() => {
+      // The change notice retires the answer before React renders it busy.
       changed();
+      enter();
     });
     await waitFor(() => expect(calls).toBe(2));
-    // The row stays put, marked busy, while the plugin answers again. Enter
-    // on it waits for that answer.
+    // The row stays put while the Enter press waits for the refreshed answer.
     expect(screen.getByRole("group", { name: "Docs" })).toHaveTextContent(
       "Searching…",
     );
-    enter();
     expect(open).not.toHaveBeenCalled();
     await act(async () => answer({ items: [row] }));
     await waitFor(() => expect(open).toHaveBeenCalledOnce());
+    expect(open).toHaveBeenCalledWith(entry, {
+      ...row.target,
+      scope: { ...scope, communityOrigin: "https://relay.test" },
+    });
     expect(screen.getByRole("group", { name: "Docs" })).not.toHaveTextContent(
       "Searching…",
     );
@@ -14242,8 +14246,22 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
     await waitFor(() => expect(calls).toBe(4));
     await act(async () => answer({ items: [row] }));
     await screen.findByRole("group", { name: "Docs" });
-    // Its page unregistered: the only match is gone, and search says so.
+    // Reusing the row ID for a different route cannot redirect a held Enter.
+    const retargeted = {
+      ...row,
+      target: { ...row.target, route: { version: 1, params: "different" } },
+    };
+    await act(async () => changed());
+    await waitFor(() => expect(calls).toBe(5));
+    enter();
+    await act(async () => answer({ items: [retargeted] }));
+    expect(open).toHaveBeenCalledOnce();
+    // If the selected page unregisters while the answer is pending, it cannot open.
+    await act(async () => changed());
+    await waitFor(() => expect(calls).toBe(6));
+    enter();
     rerender(results(false));
+    await act(async () => answer({ items: [retargeted] }));
     await waitFor(() =>
       expect(screen.queryByRole("group", { name: "Docs" })).toBeNull(),
     );
@@ -14252,6 +14270,7 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
         /No /,
       ),
     );
+    expect(open).toHaveBeenCalledOnce();
   } finally {
     cleanup();
     owner.dispose();

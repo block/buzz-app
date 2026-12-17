@@ -52,6 +52,9 @@ export type SupplementAnswer = Readonly<{
    * registration, and no change notice came after its request. A row from an
    * answer that is no longer current must not open. */
   current: () => boolean;
+  /** Whether this request is still active but a change notice retired the
+   * answer. Read at selection time because React may not have rendered yet. */
+  refreshing: () => boolean;
 }>;
 
 type Answer = Readonly<{
@@ -455,6 +458,11 @@ export function useSearchSupplements({
   });
   return shown.map(({ answer, kept, retired }) => {
     const { entry, generation, request: asked } = answer;
+    const sameRequest = () =>
+      latest.current.request === asked &&
+      latest.current.entries.includes(entry);
+    const sameGeneration = () =>
+      (generations.current.get(entry.key) ?? 0) === generation;
     // An answer a change notice retired keeps the rows last shown, but its
     // plugin is answering again.
     const state = retired ? ("pending" as const) : answer.state;
@@ -467,10 +475,8 @@ export function useSearchSupplements({
         !(ended?.entry === entry && ended.request === asked),
       rows: kept.rows,
       ...(kept.status !== undefined ? { status: kept.status } : {}),
-      current: () =>
-        latest.current.request === asked &&
-        latest.current.entries.includes(entry) &&
-        (generations.current.get(entry.key) ?? 0) === generation,
+      current: () => sameRequest() && sameGeneration(),
+      refreshing: () => sameRequest() && !sameGeneration(),
     };
   });
 }

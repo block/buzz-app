@@ -3,16 +3,27 @@ import { scanMarkdown, MAX_MARKDOWN_LENGTH } from "../relay/message-content";
 import { buzzOpenUrl } from "../navigation/buzz-links";
 import { parseOpenTarget } from "../navigation/targets";
 import { splitPartition } from "../relay/partition";
-import { bindsProfileMentions, profileMentionParts } from "./profile-mentions";
+import { profileKey } from "../profiles/target";
+import {
+  bindsProfileMentions,
+  namedWithoutNotifying,
+  profileMentionParts,
+} from "./profile-mentions";
+import { escapeHtml } from "./selection-copy";
 import { isLiteralMarkdownContext } from "./markdown-preparation";
 import { rendersAsText } from "./MessageMarkdown";
 
-export function messageCopyText(
+type CopyPart = { text: string; link?: { label: string; target: string } };
+
+/** The message's prose as parts: names chat draws as chips become links to
+ * the person, and its attachments' original destinations follow. */
+function copyParts(
   row: ChannelMessage,
   profiles: Parameters<typeof profileMentionParts>[1],
   agents: Parameters<typeof profileMentionParts>[2],
-): string {
-  let content = row.content;
+): CopyPart[] {
+  const content = row.content;
+  let parts: CopyPart[] = [{ text: content }];
   // Without a name to bind, Copy keeps the text, so it needs no parse.
   if (bindsProfileMentions(row) && content.length <= MAX_MARKDOWN_LENGTH) {
     const scan = scanMarkdown(content);
@@ -31,25 +42,65 @@ export function messageCopyText(
         } else if ("children" in node) pending.push(...node.children);
       }
       let offset = 0;
-      content = profileMentionParts(row, profiles, agents)
-        .map((part) => {
-          const start = offset;
-          offset += part.text.length;
-          if (
-            !part.target ||
-            ranges.some((range) => start < range.end && offset > range.start)
-          )
-            return part.text;
-          const label = part.text.replace(/[\\[\]]/g, "\\$&");
-          return `[${label}](${part.target})`;
-        })
-        .join("");
+      parts = profileMentionParts(row, profiles, agents).map((part) => {
+        const start = offset;
+        offset += part.text.length;
+        return !part.target ||
+          ranges.some((range) => start < range.end && offset > range.start)
+          ? { text: part.text }
+          : {
+              text: part.text,
+              link: { label: part.text, target: part.target },
+            };
+      });
     }
   }
   // Projection separates attachments from prose. Keep their original destinations.
-  return [content, ...row.attachments.map((attachment) => attachment.url)]
-    .filter(Boolean)
-    .join("\n\n");
+  const urls = row.attachments.map((attachment) => attachment.url);
+  return [
+    ...(content ? parts : []),
+    ...urls.filter(Boolean).map((url, index) => ({
+      text: content || index ? `\n\n${url}` : url,
+    })),
+  ];
+}
+
+export function messageCopyText(
+  row: ChannelMessage,
+  profiles: Parameters<typeof profileMentionParts>[1],
+  agents: Parameters<typeof profileMentionParts>[2],
+): string {
+  return copyParts(row, profiles, agents)
+    .map(({ text, link }) =>
+      link
+        ? `[${link.label.replace(/[\\[\]]/g, "\\$&")}](${link.target})`
+        : text,
+    )
+    .join("");
+}
+
+/** This app's own clipboard HTML for a message whose names include one it
+ * named without notifying, so a paste keeps that name quiet: its plain-text
+ * link would paste as a recipient. Undefined when no name is quiet. */
+export function messageCopyHtml(
+  row: ChannelMessage,
+  profiles: Parameters<typeof profileMentionParts>[1],
+  agents: Parameters<typeof profileMentionParts>[2],
+): string | undefined {
+  const parts = copyParts(row, profiles, agents);
+  const quiet = (part: CopyPart) =>
+    !!part.link && namedWithoutNotifying(row, profileKey(part.link.target));
+  if (!parts.some(quiet)) return undefined;
+  // Each source line is one editor paragraph.
+  const lines = parts
+    .map((part) =>
+      part.link
+        ? `<a${quiet(part) ? " data-buzz-quiet" : ""} href="${escapeHtml(part.link.target)}">${escapeHtml(part.link.label)}</a>`
+        : escapeHtml(part.text),
+    )
+    .join("")
+    .split("\n");
+  return `<div data-buzz-copy>${lines.map((line) => `<p>${line}</p>`).join("")}</div>`;
 }
 
 function messageTarget(row: ChannelMessage, scope: string | undefined) {

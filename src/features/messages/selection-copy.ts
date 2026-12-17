@@ -501,7 +501,7 @@ function text(value: string, format: CopyFormat): string {
   return format === "html" ? escapeHtml(value) : value;
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(
     /[&<>"]/g,
     (character) =>

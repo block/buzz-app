@@ -16509,10 +16509,12 @@ it("locks the composer until the sent draft's cleanup succeeds, keeping the reme
   expect(h.messages.send).toHaveBeenCalledOnce();
 });
 
-it("batch insertion deduplicates exact keys and sends individual recipients", async () => {
+it("batch insertion deduplicates exact keys and sends individual recipients, notifying even a name a plugin tool asks to keep quiet", async () => {
   const h = mount();
+  // Quiet names aren't in the tool contract; a plugin tool can't make one.
+  const quiet = { ...second, quiet: true } as typeof second;
   act(() =>
-    expect(h.commands().insertMentions([first, second, first])).toBe(true),
+    expect(h.commands().insertMentions([first, quiet, first])).toBe(true),
   );
   expect(h.input()).toHaveValue("@Honey @Honey ");
   h.submit();

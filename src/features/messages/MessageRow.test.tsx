@@ -38,6 +38,8 @@ import {
   SPRING_LOAD_GRACE_MS,
 } from "./spring-loaded-drag";
 import { serializeSelection } from "./selection-copy";
+import { buzzCopyDocument } from "./composer-clipboard";
+import { projectComposerDocument } from "./composer-document";
 import { useShowingDraft } from "./draft-places";
 import { markThreadRoot } from "./missing-thread-roots";
 import { clearView, writeView } from "../../shared/view-state";
@@ -6260,6 +6262,62 @@ it("shows a message for agents as one line from its author to whom it addresses"
     expect(line.parentElement?.querySelector("time:not(.sr-only)")).toBeNull();
   } finally {
     cleanup();
+  }
+});
+
+it("copies a name the message didn't notify so a paste keeps it unnotified", async () => {
+  const mic = "b".repeat(64);
+  const written: Record<string, Blob>[] = [];
+  vi.stubGlobal(
+    "ClipboardItem",
+    class {
+      constructor(readonly items: Record<string, Blob>) {
+        written.push(items);
+      }
+    },
+  );
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { write: async () => {} },
+  });
+  try {
+    renderDom(
+      <ToastProvider>
+        <MessageRow
+          row={{
+            ...row,
+            content: "Ask @Mic about it",
+            mentions: [],
+            mentionReferences: [mic],
+          }}
+          profile={{ name: "Morgarita" }}
+          participantProfiles={new Map([[mic, { name: "Mic" }]])}
+          media={() => undefined}
+          onOpenLink={() => false}
+          day={false}
+          retry={undefined}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.contextMenu(screen.getByText(/about it/), {
+      clientX: 20,
+      clientY: 20,
+      button: 2,
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Copy message" }),
+    );
+    await waitFor(() => expect(written).toHaveLength(1));
+    const html = await written[0]?.["text/html"]?.text();
+    const pasted = buzzCopyDocument(html ?? "");
+    expect(pasted && projectComposerDocument(pasted).draft).toMatchObject({
+      text: "Ask @Mic about it",
+      recipients: [],
+      quiet: [{ pubkey: mic }],
+    });
+  } finally {
+    cleanup();
+    vi.unstubAllGlobals();
   }
 });
 

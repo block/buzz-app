@@ -14271,6 +14271,41 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
       ),
     );
     expect(open).toHaveBeenCalledOnce();
+    rerender(results(true));
+    const other = { ...row, id: "other", label: "Zebra release notes" };
+    const items = [row, other];
+    const press = (key: string) =>
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+        key,
+      });
+    for (const key of ["Escape", "ArrowDown"]) {
+      const nextCall = calls + 1;
+      await act(async () => changed());
+      await waitFor(() => expect(calls).toBe(nextCall));
+      await act(async () => answer({ items }));
+      fireEvent.click(screen.getByRole("button", { name: /^Docs/ }));
+      expect(
+        screen.getByRole("button", { name: /^Docs/, pressed: true }),
+      ).toBeVisible();
+      await act(async () => changed());
+      await waitFor(() => expect(calls).toBe(nextCall + 1));
+      enter();
+      press(key);
+      if (key === "Escape") {
+        expect(
+          screen.getByRole("button", { name: /^Top results/, pressed: true }),
+        ).toBeVisible();
+      } else {
+        expect(
+          screen.getByRole("option", {
+            name: "Zebra release notes",
+            selected: true,
+          }),
+        ).toBeVisible();
+      }
+      await act(async () => answer({ items }));
+      expect(open).toHaveBeenCalledOnce();
+    }
   } finally {
     cleanup();
     owner.dispose();

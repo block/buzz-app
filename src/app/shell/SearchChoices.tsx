@@ -280,6 +280,7 @@ export function SearchChoices({
   views,
   highlightEmpty = false,
   onRowsShown,
+  onCancelPendingChoice,
   peek,
   completing = false,
   completionPending = false,
@@ -309,6 +310,9 @@ export function SearchChoices({
   /** Hears the keys of rows scrolled into (or near) view, for details worth
    * reading only for the rows someone can see. */
   onRowsShown?: ((keys: readonly string[]) => void) | undefined;
+  /** Drops a choice the caller is holding when the user changes groups or
+   * changes their choice within a group. */
+  onCancelPendingChoice?: (() => void) | undefined;
   peek?: SearchPeek | undefined;
   /** The rows complete an unfinished filter, such as `in:` or `from:`, so
    * Tab chooses the highlighted one as Enter does. */
@@ -469,6 +473,7 @@ export function SearchChoices({
             };
           });
   const showScope = (label: string | undefined, focusInput = true) => {
+    onCancelPendingChoice?.();
     setPeekScope(label);
     const first = (
       label ? ranked.find((group) => group.label === label) : ranked[0]
@@ -512,6 +517,7 @@ export function SearchChoices({
     // waiting for results never runs one of its rows.
     query: onBack ? `\u0000${query}` : query,
     keys,
+    onCancelPendingChoice,
     onChoose: (key) => {
       // Choosing acts on the order shown: a later rerank must not move it.
       peek?.onMove?.();

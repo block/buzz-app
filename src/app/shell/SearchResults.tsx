@@ -3343,6 +3343,9 @@ export function SearchResults({
             : undefined
         }
         groups={groups}
+        onCancelPendingChoice={() => {
+          heldPick.current = undefined;
+        }}
         open={open}
         highlightEmpty={
           guideOpen || (!scopedChannelId && !query.trim() && unread.length > 0)

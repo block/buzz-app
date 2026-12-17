@@ -26,6 +26,7 @@ export function useSearchHighlight({
   query,
   keys,
   onChoose,
+  onCancelPendingChoice,
   open = true,
   onOpen,
   highlightEmpty = false,
@@ -42,6 +43,9 @@ export function useSearchHighlight({
   /** Row keys, in display order. */
   keys: readonly string[];
   onChoose: (key: string) => void;
+  /** Drops a choice the caller is holding when the user moves to another
+   * row, makes a new choice, or presses Escape. */
+  onCancelPendingChoice?: (() => void) | undefined;
   /** Whether the rows are showing, for a picker in a popup. Reopening
    * scrolls the highlighted row back into view. */
   open?: boolean;
@@ -131,6 +135,7 @@ export function useSearchHighlight({
   if (awaiting !== undefined && awaiting !== query) setAwaiting(undefined);
   const choose = (key: string | undefined) => {
     setAwaiting(undefined);
+    onCancelPendingChoice?.();
     if (key) onChoose(key);
   };
   // biome-ignore lint/correctness/useExhaustiveDependencies: choose calls the latest onChoose.
@@ -141,6 +146,7 @@ export function useSearchHighlight({
   /** Highlights a row for the user, which drops a waiting Enter. */
   const select = (key: string, pointer = false) => {
     setAwaiting(undefined);
+    if (key !== active) onCancelPendingChoice?.();
     setSelection((previous) => ({
       query,
       key,
@@ -290,6 +296,7 @@ export function useSearchHighlight({
           keys.includes(key)
         ) {
           setAwaiting(undefined);
+          if (key !== active) onCancelPendingChoice?.();
           setSelection((previous) => ({
             ...previous,
             query,
@@ -347,7 +354,10 @@ export function useSearchHighlight({
         choose(active);
         return true;
       }
-      if (event.key === "Escape") setAwaiting(undefined);
+      if (event.key === "Escape") {
+        setAwaiting(undefined);
+        onCancelPendingChoice?.();
+      }
       if (arrow && keys.length) {
         event.preventDefault();
         select(step(down));

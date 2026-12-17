@@ -23,10 +23,10 @@ import type { PullStates } from "./pull-states";
 import { parseGitHubReference } from "./references";
 import styles from "./GitHub.module.css";
 
-// A pull request's changes page is the same link to a reader, so it is named
-// as the pull request.
+// A pull request's changes/files page is the same link to a reader, so it is
+// named as the pull request.
 const changesPage =
-  /^(https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/[^/?#]+)\/changes\/?(?=[?#]|$)/;
+  /^(https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/[^/?#]+)\/(?:changes|files)\/?(?=[?#]|$)/;
 
 /** A pull request or issue link in a message: the Links label with its state
  * as its icon, in place of the GitHub logo, and a pasted link named by its

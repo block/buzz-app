@@ -299,6 +299,7 @@ export type MessageRowProps = {
 
 // A thread keeps its request across row remounts. Plugins pass numbers.
 type InternalMessageRowProps = MessageRowProps & {
+  localOnly?: boolean | undefined;
   mediaSeek?: MediaSeek | undefined;
   /** The summary of the row's reply branch, from the host that draws the
    * branch, only while the branch shows one. It follows the message, above
@@ -473,6 +474,7 @@ function PresenceAvatarButton({
 }
 
 function MessageRowContent({
+  localOnly,
   row,
   broadcastRoot,
   broadcastExcerpt,
@@ -1243,7 +1245,9 @@ function MessageRowContent({
     attachmentCards({
       ...attachmentList,
       renderers: attachmentRenderers,
-      attachments: copiedGroups(copied).filter(inRail).flat(),
+      attachments: copiedGroups(copied)
+        .filter((group) => inRail(group, attachmentRenderers))
+        .flat(),
       onLent: trackLent,
     });
   const railProps = {
@@ -1256,10 +1260,14 @@ function MessageRowContent({
   const copiedCards = railCards(true);
   const cards = railCards();
   const attachmentContent = (copied = false) =>
-    copiedGroups(copied).some((group) => !inRail(group)) && (
+    copiedGroups(copied).some(
+      (group) => !inRail(group, attachmentRenderers),
+    ) && (
       <MessageAttachments
         {...attachmentList}
-        groups={copiedGroups(copied).filter((group) => !inRail(group))}
+        groups={copiedGroups(copied).filter(
+          (group) => !inRail(group, attachmentRenderers),
+        )}
         forwarded={copied}
         // A forward keeps its list.
         masonry={!copied}
@@ -1478,7 +1486,7 @@ function MessageRowContent({
     session && overflowItems === undefined ? (
       <MessageManagementItems row={row} session={session} group={group} />
     ) : undefined;
-  const messageActions = (target?: ReactElement, withToolbar?: boolean) => (
+  const renderActions = (target?: ReactElement, withToolbar?: boolean) => (
     <MessageActionBar
       withToolbar={withToolbar}
       rowRef={rowRef}
@@ -1602,6 +1610,9 @@ function MessageRowContent({
   };
   const popoverAt = openAction?.popoverAt;
   const openedPopover = popoverAt ? opened?.popover : undefined;
+  const messageActions = localOnly
+    ? (target?: ReactElement) => target ?? null
+    : renderActions;
   const overlays = (
     <>
       {opened && session && extensions?.actions && (

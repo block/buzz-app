@@ -109,12 +109,19 @@ export function messageEditDraft(content: string): MentionDraft {
 
 /** What the timeline draws from a GFM parse: its tree without source
  * positions. Chat shows a soft line break as a hard one, so both are a
- * newline in the text around them. */
+ * newline in the text around them. A loose list item only wraps its text in a
+ * paragraph whose margins collapse into the item's, so it draws like a tight
+ * one. */
 function renderedShape({ tree, tooDeep }: GfmParse): string | undefined {
   if (tooDeep) return;
   const shape = (node: MarkdownNode): Record<string, unknown> => {
-    const { position: _, ...rest } = node as MarkdownNode & {
+    const {
+      position: _,
+      spread: __,
+      ...rest
+    } = node as MarkdownNode & {
       children?: MarkdownNode[];
+      spread?: boolean;
     };
     if (node.type === "break") return { type: "text", value: "\n" };
     if (!rest.children) return rest;

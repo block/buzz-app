@@ -239,6 +239,8 @@ describe("messageEditDraft", () => {
     ["1) paren", "1. paren"],
     ["**bold** and *italic*", "**bold** and _italic_"],
     ["intro\n- one", "intro\n\n- one"],
+    ["- item\n\n- loose", "- item\n- loose"],
+    ["- alpha\n  - nested", "- alpha\n  \n  - nested"],
   ])(
     "opens %j formatted and saves it in the form the composer sends",
     (content, sent) => {
@@ -247,14 +249,12 @@ describe("messageEditDraft", () => {
     },
   );
 
-  // The chat composer has no heading, table or task item, and sends a nested
-  // list loose, so these show and send exactly as typed.
+  // The chat composer has no heading, table or task item, so these show and
+  // send exactly as typed.
   it.each([
     "# Heading\ntext",
     "| a | b |\n| --- | --- |\n| 1 | 2 |",
     "- [ ] task\n- [x] done",
-    "- item\n\n- loose",
-    "- alpha\n  - nested",
   ])("opens %j as its typed source", (content) => {
     const draft = messageEditDraft(content);
     expect(draft.text).toBe(content);

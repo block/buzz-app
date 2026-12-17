@@ -1849,6 +1849,7 @@ mod tests {
                 Some(check_only),
                 None,
                 None,
+                None,
             ))
             .err()
             .unwrap()
@@ -1857,7 +1858,7 @@ mod tests {
         assert!(check(true).contains("branch or tag"));
         drop(pending);
         assert!(check(true).contains("branch or tag"));
-        let pinned = |commit: &str, check_only| {
+        let pinned = |commit: Option<&str>, check_only, follow| {
             tauri::async_runtime::block_on(super::plugin_import_git(
                 app.state(),
                 app.state(),
@@ -1867,8 +1868,9 @@ mod tests {
                 "main".into(),
                 None,
                 Some(check_only),
-                Some(commit.into()),
+                commit.map(Into::into),
                 None,
+                Some(follow),
             ))
             .err()
             .unwrap()
@@ -1885,6 +1887,7 @@ mod tests {
                 Some(check_only),
                 None,
                 Some(path.into()),
+                None,
             ))
             .err()
             .unwrap()
@@ -1895,12 +1898,19 @@ mod tests {
             }
         }
         for commit in ["main", "abc123", &"a".repeat(41), &"g".repeat(40)] {
-            for check_only in [false, true] {
+            for (check_only, follow) in [(false, false), (true, false), (false, true), (true, true)]
+            {
                 assert!(
-                    pinned(commit, check_only).contains("Required commit"),
+                    pinned(Some(commit), check_only, follow).contains("Required commit"),
                     "{commit}"
                 );
             }
+        }
+        for check_only in [false, true] {
+            assert_eq!(
+                pinned(None, check_only, true),
+                "A followed reference needs the commit to verify"
+            );
         }
         assert_eq!(
             imports.0.lock().unwrap().as_ref().unwrap().preview.token,

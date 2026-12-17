@@ -266,7 +266,7 @@
   @media (forced-colors: active) {
     border: 1px solid CanvasText;
   }
-  overflow: hidden;
+  overflow: visible;
   pointer-events: auto;
   transform-origin: left var(--arrival-origin-y, 18px);
 }
@@ -383,21 +383,79 @@
 }
 
 .arrivalRim {
+  --arrival-rim-glow-color: var(--text-quiet-control);
+  --arrival-rim-core-color: var(--text-quiet-control);
+  --arrival-rim-glow-opacity: 0.22;
+  --arrival-rim-core-opacity: 0.34;
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  overflow: visible;
   pointer-events: none;
   z-index: 2;
   display: block;
 }
 
-.arrivalRimTrack {
-  stroke: var(--border-standard);
+:where(:root[data-color-mode="dark"], [data-color-mode="dark"]) .arrivalRim {
+  --arrival-rim-glow-color: var(--text-standard);
+  --arrival-rim-core-color: var(--text-standard);
+  --arrival-rim-glow-opacity: 0.26;
+  --arrival-rim-core-opacity: 0.32;
+}
+
+.arrivalRimGroup {
+  opacity: 1;
+}
+
+.arrivalRimGroup[data-empty] {
+  opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .arrivalRimGroup {
+    transition: opacity var(--duration-state) var(--easing-state);
+  }
+}
+
+.arrivalCallout[data-paused] .arrivalRim {
+  --arrival-rim-glow-opacity: 0.16;
+  --arrival-rim-core-opacity: 0.26;
+}
+
+:where(:root[data-color-mode="dark"], [data-color-mode="dark"])
+  .arrivalCallout[data-paused]
+  .arrivalRim {
+  --arrival-rim-glow-opacity: 0.19;
+  --arrival-rim-core-opacity: 0.24;
+}
+
+.arrivalRimGlow {
+  stroke: var(--arrival-rim-glow-color);
+  stroke-opacity: var(--arrival-rim-glow-opacity);
 }
 
 .arrivalRimArc {
-  stroke: var(--border-floating-control);
+  stroke: var(--arrival-rim-core-color);
+  stroke-opacity: var(--arrival-rim-core-opacity);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .arrivalRimGlow,
+  .arrivalRimArc {
+    transition: stroke-opacity var(--duration-state) var(--easing-state);
+  }
+}
+
+@media (forced-colors: active) {
+  .arrivalRimGlow {
+    display: none;
+  }
+
+  .arrivalRimArc {
+    stroke: Highlight;
+    stroke-opacity: 1;
+  }
 }
 
 .arrivalItem {

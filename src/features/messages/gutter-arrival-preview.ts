@@ -138,7 +138,7 @@ export function buildRoundedPerimeterPath(
   side: GutterArrivalSide,
   hingeY: number,
 ): string {
-  const ins = 0.85;
+  const ins = 0.5;
   const x0 = ins;
   const y0 = ins;
   const x1 = Math.max(x0 + 1, width - ins);

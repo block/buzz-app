@@ -914,6 +914,7 @@ export function GutterMarkRun({
                     anchorRef={markRef}
                     side={side}
                     phase={state.phase}
+                    paused={interactive && state.paused}
                     rows={arrivalRows(state)}
                     contributions={contributions}
                     session={session}

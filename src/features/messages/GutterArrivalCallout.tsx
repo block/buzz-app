@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   type CSSProperties,
@@ -36,12 +37,14 @@ import styles from "./GutterMarkRun.module.css";
 const SIDE_OFFSET = 8;
 const EDGE_INSET = 8;
 const TOP_INSET = 6;
+const RIM_FILTER_PAD = 16;
 
 export type GutterArrivalCalloutProps = {
   anchorRef: RefObject<HTMLButtonElement | null>;
   version: number;
   side: GutterArrivalSide;
   phase: GutterArrivalPhase;
+  paused?: boolean | undefined;
   rows: readonly ChannelMessage[];
   contributions: readonly Contribution<GutterMark>[];
   session: RelaySession;
@@ -68,6 +71,7 @@ export function GutterArrivalCallout({
   version,
   side,
   phase,
+  paused = false,
   rows,
   contributions,
   session,
@@ -82,11 +86,15 @@ export function GutterArrivalCallout({
   onDismiss,
   onPauseChange,
 }: GutterArrivalCalloutProps) {
+  const glowFilterId = useId();
   const positionerRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
-  const trackPathRef = useRef<SVGPathElement>(null);
+  const filterRef = useRef<SVGFilterElement>(null);
+  const rimGroupRef = useRef<SVGGElement>(null);
+  const glowPathRef = useRef<SVGPathElement>(null);
   const arcPathRef = useRef<SVGPathElement>(null);
+  const rimGeometryRef = useRef<string>("");
   const progressRef = useRef(initialProgress);
   progressRef.current = initialProgress;
   const originYRef = useRef(18);
@@ -117,31 +125,51 @@ export function GutterArrivalCallout({
           return;
         }
       }
-      if (reducedMotion) return;
+      if (reducedMotion) {
+        rimGeometryRef.current = "";
+        return;
+      }
       const card = cardRef.current;
       const svg = svgRef.current;
-      const track = trackPathRef.current;
+      const rimGroup = rimGroupRef.current;
+      const glow = glowPathRef.current;
       const arc = arcPathRef.current;
-      if (!card || !svg || !track || !arc) return;
+      if (!card || !svg || !rimGroup || !glow || !arc) {
+        rimGeometryRef.current = "";
+        return;
+      }
       const width = card.clientWidth;
       const height = card.clientHeight;
       if (!width || !height) return;
-      const radius =
-        Number.parseFloat(getComputedStyle(card).borderTopLeftRadius) || 16;
-      svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-      const d = buildRoundedPerimeterPath(
-        width,
-        height,
-        radius,
-        side,
-        originYRef.current,
-      );
-      track.setAttribute("d", d);
-      arc.setAttribute("d", d);
+      const geometryKey = `${width}:${height}:${side}:${originYRef.current}`;
+      if (rimGeometryRef.current !== geometryKey || !arc.hasAttribute("d")) {
+        rimGeometryRef.current = geometryKey;
+        const radius =
+          Number.parseFloat(getComputedStyle(card).borderTopLeftRadius) || 16;
+        svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+        const filter = filterRef.current;
+        if (filter) {
+          filter.setAttribute("x", `${-RIM_FILTER_PAD}`);
+          filter.setAttribute("y", `${-RIM_FILTER_PAD}`);
+          filter.setAttribute("width", `${width + RIM_FILTER_PAD * 2}`);
+          filter.setAttribute("height", `${height + RIM_FILTER_PAD * 2}`);
+        }
+        const d = buildRoundedPerimeterPath(
+          width,
+          height,
+          radius,
+          side,
+          originYRef.current,
+        );
+        glow.setAttribute("d", d);
+        arc.setAttribute("d", d);
+      }
       const dash = rimStrokeDash(progress);
+      glow.setAttribute("stroke-dasharray", dash.dasharray);
+      glow.setAttribute("stroke-dashoffset", dash.dashoffset);
       arc.setAttribute("stroke-dasharray", dash.dasharray);
       arc.setAttribute("stroke-dashoffset", dash.dashoffset);
-      arc.setAttribute("stroke-opacity", dash.visible ? "1" : "0");
+      rimGroup.toggleAttribute("data-empty", !dash.visible);
     },
     [anchorRef, reducedMotion, side],
   );
@@ -580,6 +608,7 @@ export function GutterArrivalCallout({
         data-gutter-arrival={interactive ? "active" : "settling"}
         data-side={side}
         data-phase={phase}
+        data-paused={paused ? "" : undefined}
         style={
           { "--arrival-origin-y": `${originYRef.current}px` } as CSSProperties
         }
@@ -653,20 +682,34 @@ export function GutterArrivalCallout({
             data-gutter-arrival-rim=""
             aria-hidden="true"
           >
-            <path
-              ref={trackPathRef}
-              className={styles.arrivalRimTrack}
-              fill="none"
-              strokeWidth="1.25"
-            />
-            <path
-              ref={arcPathRef}
-              className={styles.arrivalRimArc}
-              pathLength={1000}
-              fill="none"
-              strokeWidth="1.35"
-              strokeLinecap="round"
-            />
+            <defs>
+              <filter
+                ref={filterRef}
+                id={glowFilterId}
+                filterUnits="userSpaceOnUse"
+              >
+                <feGaussianBlur stdDeviation="2.4" />
+              </filter>
+            </defs>
+            <g ref={rimGroupRef} className={styles.arrivalRimGroup}>
+              <path
+                ref={glowPathRef}
+                className={styles.arrivalRimGlow}
+                pathLength={1000}
+                fill="none"
+                strokeWidth="3.4"
+                strokeLinecap="round"
+                filter={`url(#${glowFilterId})`}
+              />
+              <path
+                ref={arcPathRef}
+                className={styles.arrivalRimArc}
+                pathLength={1000}
+                fill="none"
+                strokeWidth="0.95"
+                strokeLinecap="round"
+              />
+            </g>
           </svg>
         )}
         {visible.map((row) => {

@@ -451,6 +451,7 @@ export function useGutterArrivalPreview({
           current.paused = true;
           current.lastTick = now;
           emitProgress(current);
+          setActive(snapshot(current));
         }
         return;
       }
@@ -465,6 +466,7 @@ export function useGutterArrivalPreview({
       );
       current.lastTick = performance.now();
       emitProgress(current);
+      setActive(snapshot(current));
       if (current.phase !== "exit") startLoop();
     },
     [emitProgress, startLoop, stopLoop],

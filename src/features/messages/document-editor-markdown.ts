@@ -5,8 +5,8 @@ import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import type { Mark, Node as EditorNode } from "prosemirror-model";
-import type { RootContent } from "mdast";
+import type { Mark, MarkType, Node as EditorNode } from "prosemirror-model";
+import type { Heading, Link, ListItem, Paragraph, RootContent } from "mdast";
 import { TextSelection, type Transaction } from "prosemirror-state";
 import {
   composerMarkdownContext,
@@ -25,189 +25,204 @@ import {
 } from "../markdown/document-profile";
 import { MARKDOWN_IMAGE_LIMIT } from "../markdown/image-options";
 
-/** Use the existing editor schema; unsupported syntax remains editable source. */
-export function documentEditorDraft(markdown: string, renderImages = false) {
-  if (markdown.length > DOCUMENT_DRAFT_LENGTH) return mentionDraft(markdown);
-  const scan = scanMarkdown(markdown);
-  const { tooDeep } = scan;
-  if (tooDeep) return mentionDraft(markdown);
-  const tree = fromMarkdown(markdown, {
-    extensions: [gfmStrikethrough(), gfmTable(), gfmTaskListItem()],
-    mdastExtensions: [
-      gfmStrikethroughFromMarkdown(),
-      gfmTableFromMarkdown(),
-      gfmTaskListItemFromMarkdown(),
-    ],
-  });
-  const raw = (node: RootContent) =>
-    markdown.slice(
+const inlineMarks: ReadonlyMap<string, MarkType> = new Map([
+  ["strong", schema.marks.bold],
+  ["emphasis", schema.marks.italic],
+  ["delete", schema.marks.strike],
+]);
+
+// Link labels serialize as escaped text. Keep the whole source link when a
+// label needs syntax that the link mark cannot represent (code or images).
+const linkLabel = (node: RootContent): boolean =>
+  node.type === "text" ||
+  node.type === "break" ||
+  (inlineMarks.has(node.type) &&
+    "children" in node &&
+    node.children.every(linkLabel));
+
+const editableLink = (node: RootContent): node is Link =>
+  node.type === "link" &&
+  !!composerLinkUrl(node.url) &&
+  node.title == null &&
+  node.children.length > 0 &&
+  node.children.every(linkLabel);
+
+const text = (value: string, marks: readonly Mark[] = []) =>
+  value ? [schema.text(value, marks)] : [];
+
+/** Editor nodes for the Markdown tree of one source. */
+class DraftReader {
+  #remainingImages: number;
+
+  constructor(
+    private readonly markdown: string,
+    renderImages: boolean,
+  ) {
+    this.#remainingImages = renderImages ? MARKDOWN_IMAGE_LIMIT : 0;
+  }
+
+  raw(node: RootContent) {
+    return this.markdown.slice(
       node.position?.start.offset ?? 0,
       node.position?.end.offset ?? 0,
     );
-  const text = (value: string, marks: readonly Mark[] = []) =>
-    value ? [schema.text(value, marks)] : [];
-  // Link labels serialize as escaped text. Keep the whole source link when a
-  // label needs syntax that the link mark cannot represent (code or images).
-  const linkLabel = (node: RootContent): boolean =>
-    node.type === "text" ||
-    node.type === "break" ||
-    ((node.type === "strong" ||
-      node.type === "emphasis" ||
-      node.type === "delete") &&
-      node.children.every(linkLabel));
-  let remainingImages = renderImages ? MARKDOWN_IMAGE_LIMIT : 0;
-  const inline = (
+  }
+
+  inline(
     node: RootContent,
     marks: readonly Mark[] = [],
     previewImages = true,
-  ): EditorNode[] => {
+  ): EditorNode[] {
     if (node.type === "text")
       return text(
         node.value.replace(/\n/g, " "),
-        raw(node) === node.value
+        this.raw(node) === node.value
           ? marks
           : [...marks, schema.marks.literal.create()],
       );
     if (node.type === "inlineCode")
       return marks.length
-        ? text(raw(node), marks)
+        ? text(this.raw(node), marks)
         : text(node.value, [schema.marks.code.create()]);
     if (node.type === "break")
       return [schema.nodes.hard_break.create(null, null, marks)];
-    if (previewImages && remainingImages > 0) {
-      // The editor keeps the whole link when it wraps a single image.
-      // References stay editable source because their definitions can change.
-      const image =
-        node.type === "link" && node.children.length === 1
-          ? node.children[0]
-          : node;
-      if (image?.type === "image") {
-        const source = raw(node);
-        const url = safeMessageUrl(image.url);
-        if (url && !/[\r\n]/.test(source)) {
-          remainingImages--;
-          return [
-            schema.nodes.markdown_image.create(
-              {
-                source,
-                url,
-                alt: image.alt ?? "",
-                title: image.title,
-              },
-              null,
-              marks,
-            ),
-          ];
-        }
-      }
-    }
-    const mark =
-      node.type === "strong"
-        ? schema.marks.bold
-        : node.type === "emphasis"
-          ? schema.marks.italic
-          : node.type === "delete"
-            ? schema.marks.strike
-            : undefined;
+    const image = previewImages && this.imagePreview(node, marks);
+    if (image) return [image];
+    const mark = inlineMarks.get(node.type);
     if (mark && "children" in node)
       return node.children.flatMap((child) =>
-        inline(child, mark.create().addToSet(marks), previewImages),
+        this.inline(child, mark.create().addToSet(marks), previewImages),
       );
-    if (
-      node.type === "link" &&
-      composerLinkUrl(node.url) &&
-      node.title == null &&
-      node.children.length > 0 &&
-      node.children.every(linkLabel)
-    )
+    if (editableLink(node))
       return node.children.flatMap((child) =>
-        inline(
+        this.inline(
           child,
           [...marks, schema.marks.link.create({ href: node.url })],
           previewImages,
         ),
       );
-    return text(raw(node), marks);
-  };
-  // A descendant's source slice still includes continuation-line quote/list
-  // prefixes. Fall back at the root container so serialization cannot add them
-  // a second time. Fully supported containers keep their rich structure.
-  const supportedBlock = (node: RootContent): boolean =>
-    ((node.type === "paragraph" || node.type === "heading") &&
-      node.children
-        .flatMap((child) => inline(child, [], false))
-        .every(
-          (child) => !child.isText || !child.textContent.includes("\n"),
-        )) ||
-    (node.type === "code" && node.meta == null) ||
-    (node.type === "blockquote" && node.children.every(supportedBlock)) ||
-    (node.type === "list" &&
+    return text(this.raw(node), marks);
+  }
+
+  /** The editor keeps the whole link when it wraps a single image.
+   * References stay editable source because their definitions can change. */
+  imagePreview(node: RootContent, marks: readonly Mark[]) {
+    if (this.#remainingImages <= 0) return;
+    const image =
+      node.type === "link" && node.children.length === 1
+        ? node.children[0]
+        : node;
+    if (image?.type !== "image") return;
+    const source = this.raw(node);
+    const url = safeMessageUrl(image.url);
+    if (!url || /[\r\n]/.test(source)) return;
+    this.#remainingImages--;
+    return schema.nodes.markdown_image.create(
+      { source, url, alt: image.alt ?? "", title: image.title },
+      null,
+      marks,
+    );
+  }
+
+  singleLine(node: Paragraph | Heading) {
+    return node.children
+      .flatMap((child) => this.inline(child, [], false))
+      .every((child) => !child.isText || !child.textContent.includes("\n"));
+  }
+
+  /** A descendant's source slice still includes continuation-line quote/list
+   * prefixes. Fall back at the root container so serialization cannot add
+   * them a second time. Fully supported containers keep their rich structure. */
+  supportedBlock(node: RootContent): boolean {
+    if (node.type === "paragraph" || node.type === "heading")
+      return this.singleLine(node);
+    if (node.type === "code") return node.meta == null;
+    if (node.type === "blockquote")
+      return node.children.every((child) => this.supportedBlock(child));
+    return (
+      node.type === "list" &&
       node.children.every(
         (item) =>
           (item.children.length === 0 ||
             item.children[0]?.type === "paragraph") &&
-          item.children.every(supportedBlock),
-      ));
-  const block = (node: RootContent): EditorNode => {
-    if (node.type === "heading")
-      return schema.nodes.heading.create(
+          item.children.every((child) => this.supportedBlock(child)),
+      )
+    );
+  }
+
+  #blocks: {
+    [Type in RootContent["type"]]?: (
+      node: Extract<RootContent, { type: Type }>,
+    ) => EditorNode;
+  } = {
+    heading: (node) =>
+      schema.nodes.heading.create(
         { level: node.depth },
-        node.children.flatMap((child) => inline(child)),
-      );
-    if (node.type === "paragraph")
-      return schema.nodes.paragraph.create(
+        node.children.flatMap((child) => this.inline(child)),
+      ),
+    paragraph: (node) =>
+      schema.nodes.paragraph.create(
         null,
-        node.children.flatMap((child) => inline(child)),
-      );
-    if (node.type === "code")
-      return schema.nodes.code_block.create(
+        node.children.flatMap((child) => this.inline(child)),
+      ),
+    code: (node) =>
+      schema.nodes.code_block.create(
         { language: node.lang ?? null },
         text(node.value),
-      );
-    if (node.type === "blockquote")
-      return schema.nodes.blockquote.create(
+      ),
+    blockquote: (node) =>
+      schema.nodes.blockquote.create(
         null,
         node.children.length
-          ? node.children.map(block)
+          ? node.children.map((child) => this.block(child))
           : schema.nodes.paragraph.create(),
-      );
-    if (node.type === "list")
-      return schema.nodes[node.ordered ? "ordered_list" : "bullet_list"].create(
+      ),
+    list: (node) =>
+      schema.nodes[node.ordered ? "ordered_list" : "bullet_list"].create(
         {
           ...(node.ordered ? { order: node.start ?? 1 } : {}),
           spread: node.spread,
         },
-        node.children.map((item) => {
-          const first = item.children[0];
-          const label =
-            first?.type === "paragraph" && first.children.length === 1
-              ? first.children[0]
-              : undefined;
-          const emptyTask =
-            item.checked != null &&
-            label?.type === "text" &&
-            raw(label) === EMPTY_TASK_LABEL;
-          return schema.nodes.list_item.create(
-            { spread: item.spread, checked: item.checked ?? null },
-            item.children.length
-              ? item.children.map((child, index) =>
-                  emptyTask && index === 0
-                    ? schema.nodes.paragraph.create()
-                    : block(child),
-                )
-              : schema.nodes.paragraph.create(),
-          );
-        }),
-      );
-    return schema.nodes.paragraph.create(null, text(raw(node)));
+        node.children.map((item) => this.listItem(item)),
+      ),
   };
-  const withinTableBudget =
-    !tree.children.some((node) => node.type === "table") ||
-    fitsDocumentRenderBudget(markdown, undefined, DOCUMENT_MARKDOWN_LENGTH);
-  const blocks = tree.children.map((node) => {
-    if (supportedBlock(node)) return block(node);
-    const source = raw(node);
-    if (node.type === "table" && withinTableBudget) {
+
+  block(node: RootContent): EditorNode {
+    const build = this.#blocks[node.type] as
+      | ((node: RootContent) => EditorNode)
+      | undefined;
+    return build
+      ? build(node)
+      : schema.nodes.paragraph.create(null, text(this.raw(node)));
+  }
+
+  listItem(item: ListItem): EditorNode {
+    const first = item.children[0];
+    const label =
+      first?.type === "paragraph" && first.children.length === 1
+        ? first.children[0]
+        : undefined;
+    const emptyTask =
+      item.checked != null &&
+      label?.type === "text" &&
+      this.raw(label) === EMPTY_TASK_LABEL;
+    return schema.nodes.list_item.create(
+      { spread: item.spread, checked: item.checked ?? null },
+      item.children.length
+        ? item.children.map((child, index) =>
+            emptyTask && index === 0
+              ? schema.nodes.paragraph.create()
+              : this.block(child),
+          )
+        : schema.nodes.paragraph.create(),
+    );
+  }
+
+  /** An unsupported top-level block: a table the editor can show whole, or
+   * its source as text. */
+  sourceBlock(node: RootContent, tables: boolean): EditorNode {
+    const source = this.raw(node);
+    if (node.type === "table" && tables) {
       const columns = node.children[0]?.children.length ?? 0;
       // GFM pads short rows and hides extra cells. Keep excessive expansion
       // and any cells the grid would hide visible in the source fallback.
@@ -218,7 +233,30 @@ export function documentEditorDraft(markdown: string, renderImages = false) {
         return schema.nodes.markdown_table.create({ source });
     }
     return schema.nodes.paragraph.create(null, text(source));
+  }
+}
+
+/** Use the existing editor schema; unsupported syntax remains editable source. */
+export function documentEditorDraft(markdown: string, renderImages = false) {
+  if (markdown.length > DOCUMENT_DRAFT_LENGTH) return mentionDraft(markdown);
+  if (scanMarkdown(markdown).tooDeep) return mentionDraft(markdown);
+  const tree = fromMarkdown(markdown, {
+    extensions: [gfmStrikethrough(), gfmTable(), gfmTaskListItem()],
+    mdastExtensions: [
+      gfmStrikethroughFromMarkdown(),
+      gfmTableFromMarkdown(),
+      gfmTaskListItemFromMarkdown(),
+    ],
   });
+  const reader = new DraftReader(markdown, renderImages);
+  const tables =
+    !tree.children.some((node) => node.type === "table") ||
+    fitsDocumentRenderBudget(markdown, undefined, DOCUMENT_MARKDOWN_LENGTH);
+  const blocks = tree.children.map((node) =>
+    reader.supportedBlock(node)
+      ? reader.block(node)
+      : reader.sourceBlock(node, tables),
+  );
   const doc = schema.nodes.doc.create(
     null,
     blocks.length ? blocks : schema.nodes.paragraph.create(),

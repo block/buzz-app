@@ -65,6 +65,10 @@ function textEdge(row: HTMLElement, last: boolean) {
 }
 
 type Gap = { before: number; after: number; left: number; right: number };
+type NextEdges = Record<
+  "left" | "right",
+  { face?: number | undefined; paint?: number | undefined }
+>;
 
 const clips = (style: CSSStyleDeclaration) =>
   style.overflowX !== "visible" ||
@@ -184,6 +188,7 @@ function clearObstacles(
   node: HTMLElement,
   before: HTMLElement | undefined,
   after: HTMLElement | undefined,
+  nextEdges: NextEdges,
   y: number,
   total: number,
   gap: Gap,
@@ -220,14 +225,16 @@ function clearObstacles(
         .map((box) => box.bottom),
       line && line.top < y ? line.bottom : undefined,
     ].filter((edge): edge is number => edge !== undefined);
+    if (after) {
+      const edge = paintedEdge(after, band, false);
+      nextEdges[side].paint = edge === undefined ? undefined : edge - y - total;
+    }
     const belowEdges = [
-      after && paintedEdge(after, band, false),
-      line && line.top >= y ? line.top : undefined,
+      nextEdges[side].paint,
+      line && line.top >= y ? line.top - y - total : undefined,
     ].filter((edge): edge is number => edge !== undefined);
     const above = aboveEdges.length ? Math.max(...aboveEdges) - y : undefined;
-    const below = belowEdges.length
-      ? Math.min(...belowEdges) - y - total
-      : undefined;
+    const below = belowEdges.length ? Math.min(...belowEdges) : undefined;
     let at = gap.before + gap[side];
     if (above !== undefined && at - up < above + clear)
       at = Math.ceil(above + clear + up);
@@ -456,6 +463,10 @@ export function GutterMarkRun({
       }
       return next;
     };
+    // Scrolling up can unmount the next row while its mark is still visible.
+    // Dropping its clearance would bring that row back, over and over. Keep
+    // its edges relative to the run's bottom until it returns or its ID changes.
+    const nextEdges: NextEdges = { left: {}, right: {} };
     let measured: (number | string | undefined)[] | undefined;
     const update = () => {
       if (expanded) return true;
@@ -525,8 +536,9 @@ export function GutterMarkRun({
             ?.getBoundingClientRect();
           return face ? (last ? face.bottom : face.top - total) - y : undefined;
         };
-        const p = faceEdge(before, true),
-          n = faceEdge(after, false);
+        if (after) nextEdges[side].face = faceEdge(after, false);
+        const p = faceEdge(before, true);
+        const n = nextEdges[side].face;
         const nearP = p !== undefined && -p < 14;
         const nearN = n !== undefined && n < 14;
         result.before = Math.max(result.before, nearP ? 6 : 0);
@@ -539,7 +551,7 @@ export function GutterMarkRun({
               ? Math.min(0, (n ?? 0) - 16 + result.after)
               : 0;
       }
-      clearObstacles(line, node, before, after, y, total, result);
+      clearObstacles(line, node, before, after, nextEdges, y, total, result);
       const unchanged = Object.keys(result).every(
         (key) =>
           appliedGap.current[key as keyof Gap] === result[key as keyof Gap],

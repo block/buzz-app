@@ -405,8 +405,9 @@ for (const density of ["default", "compact"]) {
       page,
     }) => {
       await page.setViewportSize({ width: 860, height: 700 });
+      const checkScroll = density === "default" && query === "relayed-neighbor";
       await page.goto(
-        `/tests/fixtures/activity-groups.html?thread-title&gutter&${query}`,
+        `/tests/fixtures/activity-groups.html?thread-title&gutter&${query}${checkScroll ? "&tail-history" : ""}`,
       );
       await page
         .getByRole("button", {
@@ -446,6 +447,40 @@ for (const density of ["default", "compact"]) {
             }, obstacle),
           )
           .toBe(0);
+      }
+      if (checkScroll) {
+        // Scroll the following message just below the viewport. The focused
+        // mark is still visible and should travel with the message above it.
+        const mark = history.locator("[data-gutter-side]");
+        await mark.focus();
+        await virtuaIdle(page, history);
+        const positions = await history.evaluate(async (element, selector) => {
+          const mark = element.querySelector("[data-gutter-side]");
+          const before = element.querySelector(
+            `[data-message-id="${"5".repeat(64)}"]`,
+          );
+          const after = element.querySelector(selector).closest("li");
+          const bottom = element.getBoundingClientRect().bottom;
+          const offset = () => {
+            const box = mark.getBoundingClientRect();
+            if (!box.height || box.top >= bottom)
+              throw new Error("The mark left the viewport");
+            return box.top - before.getBoundingClientRect().bottom;
+          };
+          const samples = [offset()];
+          const deltaY =
+            Math.floor(after.getBoundingClientRect().top - bottom) - 1;
+          element.dispatchEvent(
+            new WheelEvent("wheel", { deltaY, bubbles: true }),
+          );
+          element.scrollTop += deltaY;
+          for (let i = 0; i < 12; i++) {
+            await new Promise(requestAnimationFrame);
+            samples.push(offset());
+          }
+          return samples;
+        }, obstacle);
+        expect(Math.max(...positions) - Math.min(...positions)).toBeLessThan(1);
       }
     });
   }

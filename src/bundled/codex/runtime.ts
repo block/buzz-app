@@ -915,6 +915,12 @@ export class CodexRuntime {
       throw new Error("Invalid saved execution session");
     return value;
   }
+  /** Keeps this remote runtime's session open across an update of its
+   * execution provider until `work` settles. */
+  private holding<T>(work: Promise<T>): Promise<T> {
+    this.target?.workingUntil(work);
+    return work;
+  }
   private async connection(
     agent: AgentKey,
     scope: string,
@@ -1156,7 +1162,7 @@ export class CodexRuntime {
         conversation,
         lifetime,
       );
-      return runtime.session(agent, place, action);
+      return runtime.holding(runtime.session(agent, place, action));
     }
     if (!reads) throw new Error("Connect to the agent's community first.");
     const key = this.controlKey(agent, place);
@@ -3099,14 +3105,21 @@ export class CodexRuntime {
           const accepted = handover
             ? AbortSignal.any([lifetime, handover])
             : lifetime;
-          await runtime.run({
-            ...delivery,
-            routeConversation: async () => route,
-            ...(admitted
-              ? { session: admitted.session, sessionContext: admitted.context }
-              : {}),
-            signal: accepted,
-          });
+          await runtime.holding(
+            runtime.run({
+              ...delivery,
+              workingUntil: (done) =>
+                delivery.workingUntil(runtime.holding(Promise.resolve(done))),
+              routeConversation: async () => route,
+              ...(admitted
+                ? {
+                    session: admitted.session,
+                    sessionContext: admitted.context,
+                  }
+                : {}),
+              signal: accepted,
+            }),
+          );
         },
       );
       if (handoff.deferred && !reserved) {
@@ -3530,9 +3543,11 @@ export class CodexRuntime {
           key,
           turnSignal,
         );
-        return runtime.runOnce(
-          { delivery, key, signal: turnSignal, prompt },
-          published,
+        return runtime.holding(
+          runtime.runOnce(
+            { delivery, key, signal: turnSignal, prompt },
+            published,
+          ),
         );
       }
       if (this.disposed) throw new Error("Codex runtime is disposed");
@@ -3607,12 +3622,9 @@ export class CodexRuntime {
           conversation,
           turnSignal,
         );
-        return await runtime.runOnce({
-          delivery,
-          key,
-          signal: turnSignal,
-          prompt,
-        });
+        return await runtime.holding(
+          runtime.runOnce({ delivery, key, signal: turnSignal, prompt }),
+        );
       } finally {
         this.remote.delete(storageKey);
         runtime?.dispose();

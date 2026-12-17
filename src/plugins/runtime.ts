@@ -152,14 +152,21 @@ export class PluginRuntime {
         previous.plugin.revision === plugin.revision
       )
         continue;
+      // A draining copy of the same revision (a quick roll back) shares its
+      // contribution keys, so it stops before the new copy starts.
+      const replaced = [...this.draining].filter(
+        (other) =>
+          other.plugin.manifest.id === id &&
+          other.plugin.revision === plugin.revision,
+      );
+      if (previous && !this.draining.has(previous)) replaced.push(previous);
       const entry: Entry = {
         plugin,
         cancelled: false,
         failed: false,
-        predecessor:
-          previous && !this.draining.has(previous)
-            ? this.stop(previous)
-            : Promise.resolve(),
+        predecessor: Promise.all(replaced.map((other) => this.stop(other))).then(
+          () => {},
+        ),
       };
       this.entries.set(id, entry);
       this.update(entry, "starting", null);

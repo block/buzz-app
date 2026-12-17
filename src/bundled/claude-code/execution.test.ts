@@ -32,6 +32,7 @@ async function guestFixture() {
     signal: new AbortController().signal,
     resolveDirectory: async (path) => path,
     readFile: async () => new Uint8Array(),
+    workingUntil: () => {},
     dispose: async () => {
       for (const child of children) child.kill();
       await Promise.all(
@@ -271,6 +272,9 @@ async function remoteFixture(readyReads?: ClaudeReady) {
   };
   const sessions: { key: string; intent: string }[] = [];
   const disposed: string[] = [];
+  /** Work handed to the execution's `workingUntil`: running now, and the
+   * most at once. */
+  const work = { running: 0, most: 0 };
   const connect: Agents["execution"] = async (_agent, session) => {
     sessions.push({ key: session.key, intent: session.intent });
     await control.open();
@@ -278,6 +282,11 @@ async function remoteFixture(readyReads?: ClaudeReady) {
     return {
       ...guest.guest,
       signal: lifetime.signal,
+      workingUntil: (done) => {
+        work.most = Math.max(work.most, ++work.running);
+        const settled = () => void work.running--;
+        Promise.resolve(done).then(settled, settled);
+      },
       dispose: async () => {
         disposed.push(session.key);
         lifetime.abort();
@@ -358,6 +367,7 @@ async function remoteFixture(readyReads?: ClaudeReady) {
     waits,
     sessions,
     disposed,
+    work,
     control,
     local,
     readRemote,
@@ -383,6 +393,21 @@ async function remoteFixture(readyReads?: ClaudeReady) {
     },
   };
 }
+
+it("holds a remote session open across a provider update until its turn and compaction end", async () => {
+  const f = await remoteFixture();
+  try {
+    await f.deliver();
+    expect(f.work.most).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(f.work.running).toBe(0));
+    f.work.most = 0;
+    await f.runtime.session(f.agent, { channelId: "room" }, "compact");
+    expect(f.work.most).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(f.work.running).toBe(0));
+  } finally {
+    await f.cleanup();
+  }
+});
 
 it("resumes a saved target before its first post-restart compaction and gives New a fresh key", async () => {
   const f = await remoteFixture();

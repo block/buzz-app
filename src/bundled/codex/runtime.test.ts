@@ -3016,6 +3016,48 @@ it.each([
   );
 });
 
+it("holds a remote Codex session open across a provider update until its turn ends", async () => {
+  const lifetime = new AbortController();
+  let f!: ReturnType<typeof fixture>;
+  let running = 0;
+  const target: AgentExecution = {
+    workspace: "/guest/project",
+    signal: lifetime.signal,
+    spawn: vi.fn(async (_program, options) => {
+      options?.onStdout?.(
+        `${JSON.stringify({ buzzCodexHook: "ready", url: "http://127.0.0.1:1234" })}\n`,
+      );
+      return f.spawn("app-server", options);
+    }),
+    resolveDirectory: vi.fn(async (path) => path),
+    readFile: vi.fn(async () => new Uint8Array()),
+    workingUntil: (done) => {
+      running++;
+      const settled = () => void running--;
+      Promise.resolve(done).then(settled, settled);
+    },
+    dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
+  };
+  f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => target,
+  );
+  try {
+    await f.runtime.run(f.delivery("first"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    expect(running).toBeGreaterThan(0);
+    failFirstTurn(f, "stopped");
+    await vi.waitFor(() => expect(running).toBe(0));
+  } finally {
+    await target.dispose();
+  }
+});
+
 it("starts a remote Codex thread fresh after the provider's invalid request, without asking for a new session", async () => {
   const lifetime = new AbortController();
   let f!: ReturnType<typeof fixture>;
@@ -3030,6 +3072,7 @@ it("starts a remote Codex thread fresh after the provider's invalid request, wit
     }),
     resolveDirectory: vi.fn(async (path) => path),
     readFile: vi.fn(async () => new Uint8Array()),
+    workingUntil: () => {},
     dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
   };
   f = fixture(
@@ -9653,6 +9696,7 @@ it("rejects an execution open that completes after the agent retires", async () 
     spawn: f.spawn,
     resolveDirectory: async (path) => path,
     readFile: async () => new Uint8Array(),
+    workingUntil: () => {},
     dispose: vi.fn(async () => {
       lifetime.abort();
       cleaning.resolve();
@@ -9695,6 +9739,7 @@ it("runs bound Codex tools in the guest workspace, resumes, and stops on provide
       }),
       resolveDirectory: vi.fn(async (path) => path),
       readFile: vi.fn(async () => new TextEncoder().encode("GUEST FILE")),
+      workingUntil: () => {},
       dispose: vi.fn(async () => {
         lifetime.abort(new Error("Provider unloaded"));
       }),
@@ -15362,6 +15407,7 @@ describe("gateway turns", () => {
       }),
       resolveDirectory: vi.fn(async (path) => path),
       readFile: vi.fn(async () => new TextEncoder().encode("")),
+      workingUntil: () => {},
       dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
     };
     const routing = routed(undefined, async () => target);

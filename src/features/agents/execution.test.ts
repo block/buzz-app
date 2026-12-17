@@ -4,7 +4,6 @@ import {
   createAgentExecutions,
   type AgentExecutionProvider,
   type AgentExecutionTarget,
-  type AgentWork,
 } from "./execution";
 import { memoryStorage, sharedFiles } from "./test-fakes";
 import type { AgentStore } from "./store";
@@ -26,10 +25,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) await root.fiber.dispose();
 });
 
-async function setup(
-  storage: AgentStore = memoryStorage(),
-  work?: () => AgentWork,
-) {
+async function setup(storage: AgentStore = memoryStorage()) {
   const root = new Context();
   roots.push(root);
   let active = true;
@@ -42,7 +38,7 @@ async function setup(
       return () => listeners.delete(listener);
     },
   });
-  const registry = createAgentExecutions(root, storage, work);
+  const registry = createAgentExecutions(root, storage);
   const ended = deferred<number | null>();
   const process = {
     write: vi.fn(async () => {}),
@@ -111,26 +107,6 @@ async function setup(
       revision = "2";
       for (const listener of listeners) listener();
     },
-  };
-}
-
-function agentWork() {
-  const busy = new Set<string>();
-  const listeners = new Set<() => void>();
-  return {
-    busy,
-    set(agent: string, working: boolean) {
-      if (working) busy.add(agent);
-      else busy.delete(agent);
-      for (const listener of listeners) listener();
-    },
-    work: (): AgentWork => ({
-      busy: (agent) => busy.has(agent),
-      subscribe: (listener) => {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-    }),
   };
 }
 
@@ -447,23 +423,28 @@ it("reuses a parsed binding until its saved text changes", async () => {
   expect(f.registry.read(agent)).toBeUndefined();
 });
 
-it("lets a running turn finish on its revision across an update, then opens again on the new one", async () => {
-  const turns = agentWork();
-  const f = await setup(memoryStorage(), turns.work);
+it("lets a session's running work finish on its revision across an update, while the agent's idle session moves to the new one", async () => {
+  const f = await setup();
   await f.registry.bind(f.plugin, agent, harness, input);
-  const idle = "b".repeat(64);
-  await f.registry.bind(f.plugin, idle, harness, input);
   const running = await f.registry.open(f.native, agent, harness, session);
-  const resting = await f.registry.open(f.native, idle, harness, session);
+  const resting = await f.registry.open(f.native, agent, harness, {
+    ...session,
+    key: "other-conversation",
+  });
   if (!running || !resting) throw new Error("Missing bound execution");
   const process = await running.spawn("node");
-  turns.set(agent, true);
+  const turn = deferred<void>();
+  running.workingUntil(turn.promise);
+  const settled = deferred<void>();
+  resting.workingUntil(settled.promise);
+  settled.resolve();
+  await settled.promise;
 
   const drained = f.registry.drain("internal");
   const newer = { ...f.target, workspace: "/work/updated" };
   await f.update(async () => newer);
-  // The idle agent's session ends at once; the busy one keeps working on
-  // revision 1, which stays loaded.
+  // The session with no work running ends at once, though its agent is
+  // busy in the other one; that one keeps working on revision 1.
   expect(resting.signal.aborted).toBe(true);
   expect(running.signal.aborted).toBe(false);
   await expect(process.write("more")).resolves.toBeUndefined();
@@ -471,13 +452,13 @@ it("lets a running turn finish on its revision across an update, then opens agai
     new Uint8Array([1, 2]),
   );
   expect(f.registry.inUse()).toEqual(["internal"]);
-  const fresh = await f.registry.open(f.native, idle, harness, {
-    ...session,
+  const fresh = await f.registry.open(f.native, agent, harness, {
+    key: "other-conversation",
     intent: "existing",
   });
   expect(fresh?.workspace).toBe("/work/updated");
 
-  turns.set(agent, false);
+  turn.resolve();
   await drained;
   expect(running.signal.aborted).toBe(true);
   expect(f.process.kill).toHaveBeenCalled();
@@ -489,12 +470,11 @@ it("lets a running turn finish on its revision across an update, then opens agai
 });
 
 it("ends a draining session when its old revision unloads", async () => {
-  const turns = agentWork();
-  const f = await setup(memoryStorage(), turns.work);
+  const f = await setup();
   await f.registry.bind(f.plugin, agent, harness, input);
   const running = await f.registry.open(f.native, agent, harness, session);
   if (!running) throw new Error("Missing bound execution");
-  turns.set(agent, true);
+  running.workingUntil(deferred<void>().promise);
   const drained = f.registry.drain("internal");
   await f.update(async () => f.target);
   expect(running.signal.aborted).toBe(false);

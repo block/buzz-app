@@ -47,6 +47,10 @@ export type AgentExecutionProvider = Readonly<{
 export type AgentExecution = AgentExecutionTarget &
   Readonly<{
     signal: AbortSignal;
+    /** Keeps this session open until `done` settles when its provider's
+     * plugin updates. A session with no such work ends at the update, and
+     * the next open starts on the new revision. */
+    workingUntil(done: PromiseLike<unknown>): void;
   }>;
 
 const PREFIX = "buzz.agent.execution.v1:";
@@ -61,31 +65,22 @@ function validate(binding: AgentExecutionBinding) {
     throw new Error("Invalid agent execution selection");
 }
 
-/** Which agents have a turn running now, and a call at each change. */
-export type AgentWork = Readonly<{
-  busy(agent: AgentKey): boolean;
-  subscribe(listener: () => void): () => void;
-}>;
-
-export function createAgentExecutions(
-  root: Context,
-  storage: AgentStore,
-  work?: () => AgentWork,
-) {
+export function createAgentExecutions(root: Context, storage: AgentStore) {
   let stopped = false;
   const providers = createContributions<AgentExecutionProvider>(root);
   const bindingInFlight = new Set<AgentKey>();
   const opened = new Map<
     string,
     {
-      agent: AgentKey;
       harness: string;
       provider: string;
       pluginId: string;
       revision: string;
       /** Set when a newer revision of the provider's plugin takes new
-       * sessions: this one ends at its agent's next idle moment. */
+       * sessions: this one ends once `working` reaches zero. */
       draining: boolean;
+      /** Work handed to `workingUntil` that has not settled. */
+      working: number;
       lifetime: AbortController;
       signal: AbortSignal;
       promise: Promise<AgentExecution>;
@@ -93,17 +88,12 @@ export function createAgentExecutions(
     }
   >();
   type Entry = NonNullable<ReturnType<typeof opened.get>>;
-  /** Ends each draining session whose agent has no turn running. */
-  const closeIdle = () => {
-    const busy = work?.().busy;
-    for (const entry of [...opened.values()])
-      if (entry.draining && !busy?.(entry.agent))
-        entry.lifetime.abort(
-          new Error("The agent execution provider was updated"),
-        );
+  const closeIfIdle = (entry: Entry) => {
+    if (entry.draining && !entry.working)
+      entry.lifetime.abort(
+        new Error("The agent execution provider was updated"),
+      );
   };
-  let unsubscribeWork: (() => void) | undefined;
-  root.effect(() => () => unsubscribeWork?.());
   /** Each validated agent's last parsed binding with its text: name lookups
    * read every agent's binding per label, so unchanged text skips the parse. */
   const parsed = new Map<
@@ -190,22 +180,25 @@ export function createAgentExecutions(
       ),
     ],
     inspect,
-    /** Keeps plugin `id`'s open sessions on their revision while a newer one
-     * takes new sessions. Each ends when its agent has no turn running, and
-     * opens again on the newer revision. Resolves once they all end, or
-     * returns nothing when none is open. The old revision must stay loaded
-     * until then; when it unloads, its sessions end with it. */
+    /** Keeps plugin `id`'s sessions that have work running on their
+     * revision while a newer one takes new sessions; the rest end now. Each
+     * ends when its work settles, and the next open starts on the newer
+     * revision. Resolves once they all end, or returns nothing when none
+     * has work. The old revision must stay loaded until then; when it
+     * unloads, its sessions end with it. */
     drain(id: string): Promise<void> | undefined {
       const entries = [...opened.values()].filter(
         (entry) =>
           entry.pluginId === id && !entry.draining && !entry.signal.aborted,
       );
-      if (!entries.length) return;
-      for (const entry of entries) entry.draining = true;
-      // After the runner's own bookkeeping for the change that woke it.
-      unsubscribeWork ??= work?.().subscribe(() => queueMicrotask(closeIdle));
-      const ended = Promise.all(
-        entries.map(
+      for (const entry of entries) {
+        entry.draining = true;
+        closeIfIdle(entry);
+      }
+      const running = entries.filter((entry) => !entry.signal.aborted);
+      if (!running.length) return;
+      return Promise.all(
+        running.map(
           (entry) =>
             new Promise<void>((resolve) =>
               entry.signal.addEventListener("abort", () => resolve(), {
@@ -213,14 +206,7 @@ export function createAgentExecutions(
               }),
             ),
         ),
-      ).then(() => {
-        if (![...opened.values()].some((entry) => entry.draining)) {
-          unsubscribeWork?.();
-          unsubscribeWork = undefined;
-        }
-      });
-      closeIdle();
-      return ended;
+      ).then(() => undefined);
     },
     register(ctx: Context, provider: AgentExecutionProvider) {
       if (
@@ -340,12 +326,12 @@ export function createAgentExecutions(
         ? AbortSignal.any([lifetime.signal, session.signal])
         : lifetime.signal;
       const entry: Entry = {
-        agent,
         harness,
         provider: provider.key,
         pluginId: provider.pluginId,
         revision: provider.revision,
         draining: false,
+        working: 0,
         lifetime,
         signal,
         promise: undefined as unknown as Promise<AgentExecution>,
@@ -465,6 +451,17 @@ export function createAgentExecutions(
             const directory = await target.resolveDirectory(path);
             check();
             return directory;
+          },
+          workingUntil: (done) => {
+            if (signal.aborted) return;
+            entry.working++;
+            const settled = () => {
+              entry.working--;
+              closeIfIdle(entry);
+            };
+            // Registered before the caller's own continuation, so a turn that
+            // ends closes a draining session before the next one can reuse it.
+            Promise.resolve(done).then(settled, settled);
           },
           dispose: () => {
             disposed ??= Promise.resolve()

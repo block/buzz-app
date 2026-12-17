@@ -451,6 +451,24 @@ test("a replaced plugin with agent work stays loaded beside the new revision unt
   await h.dispose();
 });
 
+test("rolling back to a draining revision replaces that copy", async () => {
+  const { h, stopped, work, active } = draining();
+  h.runtime.reconcile(desired([plugin()]));
+  await active("one");
+  work.set("example.page", deferred());
+  h.runtime.reconcile(desired([plugin("example.page", "two")]));
+  await active("two");
+  work.delete("example.page");
+  h.runtime.reconcile(desired([plugin("example.page", "one")]));
+  await active("one");
+  assert.deepEqual(stopped.sort(), ["one", "two"]);
+  assert.deepEqual(
+    h.pages.snapshot().map((page) => page.title),
+    ["one"],
+  );
+  await h.dispose();
+});
+
 test("a draining revision stops at the limit", async () => {
   const { h, stopped, work, active } = draining();
   h.runtime.reconcile(desired([plugin()]));

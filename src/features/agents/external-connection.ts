@@ -316,14 +316,17 @@ export function createExternalApps() {
         update({ ...state, grant: { ...grant, phase: "ended" } });
       });
     } catch (error) {
-      // Past the approval check, the agent checks say what to fix.
+      // The agent checks before connecting say what to fix; later failures,
+      // such as a cancelled authorization, leave the approval valid.
       if (generation === attemptGeneration)
         update({
           ...state,
           error: `Cannot restore this connection. ${
             !approved
               ? "Buzz did not accept the saved approval. If you started this request, try again or start setup again in the app you used."
-              : error instanceof Error && error.name !== "AbortError"
+              : !candidate &&
+                  error instanceof Error &&
+                  error.name !== "AbortError"
                 ? error.message
                 : "Check that the agent is running and its community is selected."
           }`,

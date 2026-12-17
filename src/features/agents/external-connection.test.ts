@@ -189,7 +189,9 @@ it("closes a resume result that arrives after revoke", async () => {
 
 it("closes a failed resume without revoking saved approval", async () => {
   const server = transport();
-  server.authorize.mockRejectedValueOnce(new Error("Callback lost"));
+  server.authorize.mockRejectedValueOnce(
+    new Error("Buzz approval is cancelled"),
+  );
   const pairing = vi.fn(async (_operation: string) => savedPairing);
   const connection = createExternalApps();
   connection.bind({
@@ -199,8 +201,10 @@ it("closes a failed resume without revoking saved approval", async () => {
   });
   connection.open(resumeRequest, "viewer");
   await vi.waitFor(() =>
-    expect(connection.snapshot().error).toContain("Cannot restore"),
+    expect(connection.snapshot().error).toMatch(/agent is running/),
   );
+  // The saved approval stays valid, so the alert must not call it cancelled.
+  expect(connection.snapshot().error).not.toMatch(/cancelled/);
   expect(server.close).toHaveBeenCalled();
   expect(pairing.mock.calls.map((call) => call[0])).not.toContain("revoke");
 });

@@ -491,6 +491,7 @@ function setup(
     ),
     forget: vi.fn(),
     removeFromBuzz: vi.fn(),
+    removeElsewhere: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),
     ensure: vi.fn(),

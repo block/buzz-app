@@ -972,6 +972,7 @@ function PluginDetails({
       {core ? (
         <PluginOverview
           bundled
+          icon={<PluginIcon plugin={plugin} size={40} />}
           listing={{
             name: plugin.manifest.name,
             tagline: plugin.manifest.description ?? "",

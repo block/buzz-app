@@ -428,6 +428,12 @@ test("bundled plugin details show captioned screenshots", async ({
     await button(page, `View ${name} details`).click();
     const details = page.getByRole("dialog", { name: "Plugin details" });
     const media = details.getByRole("region", { name: `${name} media` });
+    await expect(
+      details
+        .getByRole("heading", { name, exact: true })
+        .locator("..")
+        .locator("img"),
+    ).toBeVisible();
     const slides = gallery[`buzz.${name.toLowerCase()}`];
     expect(slides).toHaveLength(4);
     for (const [index, { caption }] of slides.entries()) {
@@ -474,6 +480,12 @@ publisherTest(
     const catalogRevision = "b".repeat(64);
     const video = "https://plugins.example/publisher-demo.mp4";
     const avatar = "https://github.com/example-github.png?size=64";
+    await page.route("https://plugins.example/planner.png", (route) =>
+      route.fulfill({
+        contentType: "image/png",
+        path: "src/bundled/charts/icon.png",
+      }),
+    );
     await page.route(avatar, (route) =>
       route.fulfill({
         contentType: "image/png",
@@ -592,6 +604,7 @@ publisherTest(
               id: `example.planner-${index + 1}`,
               name: `Planner ${index + 1}`,
               tagline: "Organize your work",
+              logo: "https://plugins.example/planner.png",
               lifecycle: {
                 firstPublished: {
                   at: `2025-01-0${index + 1}T00:00:00Z`,
@@ -728,6 +741,12 @@ publisherTest(
     await button(work, "View Planner 8 overview").click();
     await expect(
       product.getByRole("heading", { name: "Planner 8", exact: true }),
+    ).toBeVisible();
+    await expect(
+      product
+        .getByRole("heading", { name: "Planner 8", exact: true })
+        .locator("..")
+        .locator('img[src="https://plugins.example/planner.png"]'),
     ).toBeVisible();
     await button(product, "Close").click();
     await expect(button(work, "View Planner 8 overview")).toBeFocused();
@@ -951,7 +970,12 @@ publisherTest(
       exact: true,
     });
     await expect(listing.getByText("Read the plugin guide.")).toBeVisible();
-    await expect(listing.getByText("Engineering")).toBeVisible();
+    const categoryLabel = listing.getByText("Engineering", { exact: true });
+    await expect(categoryLabel).toBeVisible();
+    await expect(categoryLabel.locator("svg")).toHaveCount(0);
+    await expect(
+      categoryLabel.locator('[data-category="engineering"]'),
+    ).toBeVisible();
     const maintainerLink = listing.getByRole("link", {
       name: "@example-github",
     });

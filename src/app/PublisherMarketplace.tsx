@@ -69,10 +69,10 @@ function requestPublisherCatalog() {
 
 export function PublisherCategoryIcon({
   category,
-  size = 20,
+  colorOnly = false,
 }: {
   category: string;
-  size?: number;
+  colorOnly?: boolean;
 }) {
   const Icon = pluginCategoryIcon(category);
   return (
@@ -84,7 +84,7 @@ export function PublisherCategoryIcon({
       }
       data-category={category}
     >
-      <Icon size={size} />
+      {!colorOnly && <Icon size={20} />}
     </span>
   );
 }
@@ -95,7 +95,7 @@ function PublisherPluginIcon({
 }: Pick<PublisherMarketplaceListing, "logo" | "category">) {
   return (
     <span className={settingsStyles.publisherPluginIcon} aria-hidden="true">
-      <PublisherCategoryIcon category={category} />
+      <PublisherCategoryIcon category={category} colorOnly />
       {logo && (
         <img
           key={logo}
@@ -185,7 +185,7 @@ export function PublisherPluginOverview({
       action={action}
       maintainers={maintainers}
       icon={
-        bundled ? (
+        bundled || item.logo ? (
           <PublisherPluginIcon logo={item.logo} category={item.category} />
         ) : null
       }
@@ -287,16 +287,14 @@ export function PluginOverview({
                 <div className="flex flex-wrap items-center gap-x-2">
                   <dt className="text-metadata">Category</dt>
                   <dd className="m-0 flex items-center gap-1">
-                    {!icon && (
-                      <span
-                        className={`${settingsStyles.publisherPluginIcon} size-6 shrink-0`}
-                      >
-                        <PublisherCategoryIcon
-                          category={item.category}
-                          size={14}
-                        />
-                      </span>
-                    )}
+                    <span
+                      className={`${settingsStyles.publisherPluginIcon} size-[6px] shrink-0`}
+                    >
+                      <PublisherCategoryIcon
+                        category={item.category}
+                        colorOnly
+                      />
+                    </span>
                     {category}
                   </dd>
                 </div>

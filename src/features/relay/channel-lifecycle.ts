@@ -8,7 +8,12 @@ import { retryRead } from "./read-retry";
 import { yieldToHost } from "./yield";
 import { hasTag, newer, type ReadFilter, type RelayEvent } from "./events";
 import { openMetadata } from "./discovery";
-import { decidedFrom, settledRoster, type HeldAnswer } from "./held-answer";
+import {
+  decidedFrom,
+  newestRoster,
+  settledRoster,
+  type HeldAnswer,
+} from "./held-answer";
 import { FRESH_FOR } from "./store";
 import {
   channelTypeTag,
@@ -98,7 +103,7 @@ export function createChannelLifecycle({
   writer,
   viewer,
   relayAuthor,
-  rosterSigner,
+  rosterAuthors,
   held,
   confirmLeft,
   canAccess,
@@ -110,12 +115,14 @@ export function createChannelLifecycle({
   writer?: RelayWriter | undefined;
   viewer: string;
   relayAuthor: string;
-  /** Who signs a channel's kind:39002 (its membership authority under NIP-MA,
-   * else the relay), once the channel's chain has caught up with the relay.
-   * Rejects while it hasn't, or can't be settled: membership is then unknown,
-   * and the caller reports the change as unconfirmed, to retry. */
-  rosterSigner?:
-    | ((id: string, signal?: AbortSignal) => Promise<string>)
+  /** The keys whose kind:39002 can be a channel's roster (its membership
+   * authority under NIP-MA, else the relay; during a handoff the outgoing
+   * authority too, until the next one publishes), once the channel's chain has
+   * caught up with the relay. Rejects while it hasn't, or can't be settled:
+   * membership is then unknown, and the caller reports the change as
+   * unconfirmed, to retry. */
+  rosterAuthors?:
+    | ((id: string, signal?: AbortSignal) => Promise<readonly string[]>)
     | undefined;
   /** What discovery holds for a channel's roster, to decide from after a
    * response was applied; without it the response itself decides. */
@@ -205,9 +212,9 @@ export function createChannelLifecycle({
     member = false,
     strong = false,
     priority: "foreground" | "background" = "foreground",
-    /** The roster's signer, looked up once by the operation that validates
+    /** The roster's authors, looked up once by the operation that validates
      * what this read returns. */
-    signer = relayAuthor,
+    authors: readonly string[] = [relayAuthor],
   ) {
     if (!reader)
       throw new Error("Channel actions are unavailable on this connection");
@@ -215,9 +222,9 @@ export function createChannelLifecycle({
       kinds.map((kind) => ({
         kinds: [kind],
         ...(strong ? { consistency: "strong" as const } : {}),
-        authors: [kind === 39002 ? signer : relayAuthor],
+        authors: kind === 39002 ? [...authors] : [relayAuthor],
         "#d": [id],
-        limit: 1,
+        limit: kind === 39002 ? authors.length : 1,
         ...(member ? { "#p": [viewer] } : {}),
       })),
       { signal, fresh: true, priority },
@@ -253,7 +260,9 @@ export function createChannelLifecycle({
     strong = false,
   ) {
     assertAccess(id);
-    const signer = rosterSigner ? await rosterSigner(id, signal) : relayAuthor;
+    const authors = rosterAuthors
+      ? await rosterAuthors(id, signal)
+      : [relayAuthor];
     const read3 =
       records ??
       (await read(
@@ -263,15 +272,25 @@ export function createChannelLifecycle({
         false,
         strong,
         "foreground",
-        signer,
+        authors,
       ));
     // Permissions come from the roster discovery holds once the response is
     // applied; a refused or changing answer is unconfirmed, not a "no".
-    const events = records
-      ? read3
-      : decidedFrom(held, acceptDiscovery, id, signer, read3);
+    const decided = records
+      ? {
+          events: read3,
+          signer: newestRoster(read3, id, authors)?.pubkey ?? relayAuthor,
+        }
+      : decidedFrom(held, acceptDiscovery, id, authors, relayAuthor, read3);
+    const events = decided.events;
     assertAccess(id);
-    const settings = lifecycleSettings(events, id, viewer, relayAuthor, signer);
+    const settings = lifecycleSettings(
+      events,
+      id,
+      viewer,
+      relayAuthor,
+      decided.signer,
+    );
     const metadata = lifecycleRecord(events, 39000, id, relayAuthor);
     const archived =
       !!metadata && exactLifecycleTag(metadata, "archived") === "true";
@@ -555,27 +574,30 @@ export function createChannelLifecycle({
             // evidence, or a handoff is being followed) has no confirmed
             // membership: the join is a request the channel's authority
             // decides, so it is still sent, never skipped as "already a member".
-            const signer = rosterSigner
-              ? await rosterSigner(id, signal).catch((error: unknown) => {
-                  if (signal.aborted) throw error;
-                  return undefined;
-                })
-              : relayAuthor;
+            const authors = rosterAuthors
+              ? await reread(signal, () => rosterAuthors(id, signal)).catch(
+                  (error: unknown) => {
+                    if (signal.aborted) throw error;
+                    return undefined;
+                  },
+                )
+              : [relayAuthor];
             const [metadata, roster] = await Promise.all([
               read([39000], id, signal),
-              signer
-                ? read([39002], id, signal, true, false, "foreground", signer)
+              authors
+                ? read([39002], id, signal, true, false, "foreground", authors)
                 : Promise.resolve([] as readonly RelayEvent[]),
             ]);
             const channel = lifecycleRecord(metadata, 39000, id, relayAuthor);
-            const membership = signer
-              ? lifecycleRecord(roster, 39002, id, signer)
+            const membership = authors
+              ? newestRoster(roster, id, authors)
               : undefined;
-            if (signer && membership && hasTag(membership, "p", viewer)) {
+            const listing = membership && hasTag(membership, "p", viewer);
+            if (listing) {
               acceptDiscovery(channel ? [channel, membership] : [membership]);
               // "Already listed" is what discovery took: a list it refused (the
               // wrong community, its budget) doesn't suppress the join.
-              const taken = held ? settledRoster(held, id, signer) : membership;
+              const taken = held ? settledRoster(held, id) : membership;
               if (taken && hasTag(taken, "p", viewer)) return true;
             }
             if (
@@ -584,6 +606,11 @@ export function createChannelLifecycle({
               exactLifecycleTag(channel, "archived") === "true"
             )
               throw new Error("This conversation can’t be joined right now.");
+            // A roster miss still leaves signed metadata to apply: a
+            // viewer-scoped read of the outgoing authority is empty once the
+            // channel handed off, and the metadata is what says so, so the
+            // readback follows it before confirming membership.
+            if (!listing) acceptDiscovery([channel]);
             return false;
           };
           // The relay accepts the auto-join flag only from community owners
@@ -686,17 +713,47 @@ export function createChannelLifecycle({
               );
               if (hidden.includes(id)) return;
             } else if (action === "join") {
-              const signer = rosterSigner
-                ? await rosterSigner(id, signal)
-                : relayAuthor;
-              const events = await reread(signal, () =>
-                read([39002], id, signal, true, true, "foreground", signer),
-              );
-              const roster = lifecycleRecord(events, 39002, id, signer);
+              // The signer lookup can share a read the session retires too:
+              // it is part of the confirmation, not a step before it.
+              const [authors, events] = await reread(signal, async () => {
+                const asked = rosterAuthors
+                  ? await rosterAuthors(id, signal)
+                  : [relayAuthor];
+                return [
+                  asked,
+                  await read(
+                    [39002],
+                    id,
+                    signal,
+                    true,
+                    true,
+                    "foreground",
+                    asked,
+                  ),
+                ] as const;
+              });
+              const roster = newestRoster(events, id, authors);
               if (roster && hasTag(roster, "p", viewer)) {
                 acceptDiscovery([roster]);
-                const taken = held ? settledRoster(held, id, signer) : roster;
+                const taken = held ? settledRoster(held, id) : roster;
                 if (taken && hasTag(taken, "p", viewer)) return;
+              }
+              // A miss can be the outgoing authority's: the channel may have
+              // moved to another since this was sent. The writer's metadata
+              // says so; applying it makes the next readback follow the change
+              // to the signer now in charge, instead of asking the old keys
+              // again.
+              if (held) {
+                const metadata = await reread(signal, () =>
+                  read([39000], id, signal, false, true),
+                );
+                const channel = lifecycleRecord(
+                  metadata,
+                  39000,
+                  id,
+                  relayAuthor,
+                );
+                if (channel) acceptDiscovery([channel]);
               }
             } else if (action === "leave" && confirmLeft) {
               // A viewer-scoped answer from one signer says nothing once an
@@ -711,12 +768,10 @@ export function createChannelLifecycle({
               }
             } else {
               const kind = action === "leave" ? 39002 : 39000;
-              const signer =
-                action === "leave"
-                  ? rosterSigner
-                    ? await rosterSigner(id, signal)
-                    : relayAuthor
-                  : relayAuthor;
+              const authors =
+                action === "leave" && rosterAuthors
+                  ? await rosterAuthors(id, signal)
+                  : [relayAuthor];
               const events = await reread(signal, () =>
                 read(
                   [kind],
@@ -725,15 +780,13 @@ export function createChannelLifecycle({
                   action === "leave",
                   true,
                   "foreground",
-                  signer,
+                  authors,
                 ),
               );
-              const record = lifecycleRecord(
-                events,
-                kind,
-                id,
-                kind === 39002 ? signer : relayAuthor,
-              );
+              const record =
+                kind === 39002
+                  ? newestRoster(events, id, authors)
+                  : lifecycleRecord(events, kind, id, relayAuthor);
               if (action === "auto-join-on" || action === "auto-join-off") {
                 // Readback is the bare effective-state tag, not the written value.
                 if (

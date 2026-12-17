@@ -1,10 +1,13 @@
-import type { RelayEvent } from "./events";
+import { newer, type RelayEvent } from "./events";
+import { exactLifecycleTag } from "./channel-lifecycle-protocol";
 
-/** What discovery holds for a channel's roster once a response was applied:
- * the roster it took, and whether its answer about the channel is final. */
+/** What discovery says about a channel's roster once a response was applied
+ * (`currentRoster`): whether its answer is final, the keys a read asks, and
+ * the list that counts now. */
 export type HeldAnswer = (id: string) =>
   | Readonly<{
       status: "settled" | "transition" | "unknown";
+      authors: readonly string[];
       roster: RelayEvent | undefined;
     }>
   | undefined;
@@ -12,35 +15,61 @@ export type HeldAnswer = (id: string) =>
 export const MEMBERSHIP_UNCONFIRMED =
   "Channel membership is changing; refresh and retry";
 
-/** The roster discovery holds for `id`, signed by `signer`, if its answer is
- * final: `undefined` when discovery refused newer evidence, is following a
- * handoff, or holds another signer's list. A caller that decides from a
- * response (an action's permissions, "already a member", "no longer a member")
- * applies it first and reads this; `undefined` is unconfirmed, never a "no". */
+/** The newest roster in `events` for `id`. A read that asks several authors
+ * (`HeldAnswer.authors`: a handoff's outgoing authority and the next one) can
+ * return a list from each; the newer is the answer. A list from a key it
+ * didn't ask for, or for another channel, is not a response to it. */
+export function newestRoster(
+  events: readonly RelayEvent[],
+  id: string,
+  authors: readonly string[],
+): RelayEvent | undefined {
+  let selected: RelayEvent | undefined;
+  for (const event of events) {
+    if (event.kind !== 39002) continue;
+    if (!authors.includes(event.pubkey) || exactLifecycleTag(event, "d") !== id)
+      throw new Error("Channel state did not match the requested authority");
+    selected = newer(selected, event);
+  }
+  return selected;
+}
+
+/** The roster that counts for `id` once a response was applied: the one
+ * discovery holds when its answer is final, signed by one of the keys the
+ * read asked (a handoff list still counts until the next authority publishes).
+ * `undefined` when discovery refused newer evidence or is following a
+ * handoff: unconfirmed, never a "no". A caller that decides from a response
+ * (an action's permissions, "already a member", "no longer a member") applies
+ * it first and reads this. */
 export function settledRoster(
   held: HeldAnswer,
   id: string,
-  signer: string,
 ): RelayEvent | undefined {
-  const answer = held(id);
-  return answer?.status === "settled" && answer.roster?.pubkey === signer
-    ? answer.roster
-    : undefined;
+  return held(id)?.roster;
 }
 
 /** Applies a response's metadata and roster, then returns its events with the
- * roster replaced by the one discovery holds, or throws if the answer isn't
- * final. Without `held` (nothing to ask) the response stands. */
+ * roster replaced by the one that counts, with that roster's signer, or
+ * throws if the answer isn't final. Without `held` (nothing to ask) the
+ * response stands: its newest roster, from one of `authors`. */
 export function decidedFrom(
   held: HeldAnswer | undefined,
   apply: (events: readonly RelayEvent[]) => void,
   id: string,
-  signer: string,
+  authors: readonly string[],
+  relayAuthor: string,
   events: readonly RelayEvent[],
-): readonly RelayEvent[] {
-  if (!held) return events;
+): Readonly<{ events: readonly RelayEvent[]; signer: string }> {
+  const others = events.filter((event) => event.kind !== 39002);
+  if (!held) {
+    const roster = newestRoster(events, id, authors);
+    return {
+      events: roster ? [...others, roster] : others,
+      signer: roster?.pubkey ?? relayAuthor,
+    };
+  }
   apply(events.filter((event) => event.kind === 39000 || event.kind === 39002));
-  const roster = settledRoster(held, id, signer);
+  const roster = settledRoster(held, id);
   if (!roster) throw new Error(MEMBERSHIP_UNCONFIRMED);
-  return events.map((event) => (event.kind === 39002 ? roster : event));
+  return { events: [...others, roster], signer: roster.pubkey };
 }

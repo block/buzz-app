@@ -344,8 +344,14 @@ export function useAppNavigation(
     failure,
   ]);
   const owner = useMemo(
-    () => ({ attempt: state.attempt, page, waiting, failure }),
-    [state.attempt, page, waiting, failure],
+    () => ({
+      attempt: state.attempt,
+      page,
+      community: client.selected,
+      waiting,
+      failure,
+    }),
+    [state.attempt, page, client.selected, waiting, failure],
   );
   // The page's request reaches only its subscribers, not the whole shell.
   const [presented] = useState(() => {
@@ -640,6 +646,22 @@ export function useAppNavigation(
     retained && !retained.presentation.request.signal.aborted
       ? retained.presentation.request
       : undefined;
+  // A new visit to the page on screen leaves the page its last request, already
+  // withdrawn, until the layout effect above presents the next one in the same
+  // commit: the page renders once for the visit, not first without a request.
+  const handingOver = (
+    presentation: NonNullable<ReturnType<typeof presented.get>>,
+  ) =>
+    !settings &&
+    !waiting &&
+    !failure &&
+    !!page &&
+    presentation.owner.page === page &&
+    presentation.owner.community === client.selected &&
+    !projection &&
+    !retained?.projection &&
+    !parkedWorkspace &&
+    !restoringWorkspace;
   const requestFor = (presentation: ReturnType<typeof presented.get>) =>
     presentation?.owner === owner
       ? presentation.request
@@ -647,7 +669,9 @@ export function useAppNavigation(
         ? settingsBeneath(settingsView.current, state.attempt)
         : !settings && sameWorkspaceVisit
           ? retainedRequest
-          : undefined;
+          : presentation && handingOver(presentation)
+            ? presentation.request
+            : undefined;
   const workspacePage = covered
     ? retainedRequest && retained?.owner.page
     : page;

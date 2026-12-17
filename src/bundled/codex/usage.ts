@@ -15,11 +15,15 @@ import type {
 } from "../../features/agents/service";
 import {
   limited,
+  revisions,
   type UsageCache,
   withRevision,
 } from "../../features/agents/session-usage";
 import type { Host } from "../../features/host/service";
-import { readGrowing, type Tail } from "../../features/agents/transcript-tail";
+import {
+  readGrowing,
+  type TranscriptTails,
+} from "../../features/agents/transcript-tail";
 import { READ_LIMIT } from "../../buzz-mcp/app-client";
 import type { AppServer, Spawn } from "./rpc";
 import { withServer } from "./transcript";
@@ -110,6 +114,10 @@ function buzzStart(prompt: string) {
 /** What a rollout's lines say, read in order: its model responses, and
  * whose it is: Buzz's agent's when its developer instructions open with the
  * agent's pubkey. */
+type Responses = Readonly<{
+  previous: Responses | undefined;
+  observations: readonly UsageObservation[];
+}>;
 type Rollout = Readonly<{
   mine: boolean;
   start: ReturnType<typeof buzzStart>;
@@ -117,7 +125,7 @@ type Rollout = Readonly<{
   first: number;
   last: number;
   unreadable: number;
-  observations: readonly UsageObservation[];
+  responses: Responses | undefined;
 }>;
 const UNREAD: Rollout = {
   mine: false,
@@ -126,7 +134,7 @@ const UNREAD: Rollout = {
   first: Number.POSITIVE_INFINITY,
   last: 0,
   unreadable: 0,
-  observations: [],
+  responses: undefined,
 };
 
 /** `from` with the lines of `file` read on, for the agent with `pubkey`.
@@ -140,7 +148,7 @@ function readOn(from: Rollout, file: string, pubkey: string): Rollout {
     "m",
   );
   let { mine, start, model, first, last, unreadable } = from;
-  const observations = [...from.observations];
+  const observations: UsageObservation[] = [];
   const lines = file.split("\n");
   for (const [index, line] of lines.entries()) {
     if (!line.trim()) continue;
@@ -187,7 +195,27 @@ function readOn(from: Rollout, file: string, pubkey: string): Rollout {
       },
     });
   }
-  return { mine, start, model, first, last, unreadable, observations };
+  if (
+    !observations.length &&
+    mine === from.mine &&
+    start === from.start &&
+    model === from.model &&
+    first === from.first &&
+    last === from.last &&
+    unreadable === from.unreadable
+  )
+    return from;
+  return {
+    mine,
+    start,
+    model,
+    first,
+    last,
+    unreadable,
+    responses: observations.length
+      ? { previous: from.responses, observations }
+      : from.responses,
+  };
 }
 
 /** A thread's usage from its rollout's reading and those of the subagent
@@ -212,13 +240,22 @@ function threadUsage(
     gaps.push(
       `${unreadable} rollout line${unreadable === 1 ? "" : "s"} unreadable`,
     );
+  const observations: UsageObservation[] = [];
+  for (const read of all) {
+    const chunks: Responses[] = [];
+    for (let chunk = read.responses; chunk; chunk = chunk.previous)
+      chunks.push(chunk);
+    for (const chunk of chunks.reverse())
+      for (const observation of chunk.observations)
+        observations.push(observation);
+  }
   return {
     id,
     ...thread.start.place,
     startedAt: Math.min(...all.map((read) => read.first)),
     lastAt: Math.max(...all.map((read) => read.last)),
     gaps,
-    observations: all.flatMap((read) => read.observations),
+    observations,
   };
 }
 
@@ -296,12 +333,13 @@ export type UsageHost = Readonly<{
 type Agent = Readonly<{ pubkey: string }>;
 /** Per host, where the latest read of each rollout stopped, by agent: whose
  * a rollout is depends on whom it is read for. */
-const tails = new WeakMap<Spawn, Map<string, Tail<Rollout>>>();
+const tails = new WeakMap<Spawn, TranscriptTails<Rollout>>();
+const revised = revisions<SessionUsage | undefined>();
 
 /** Where the latest reads of rollouts on `spawn` stopped, by `stopOf` their
  * path; of the agent's, only those of `threads` are kept. */
 function stopsOf(spawn: Spawn, { pubkey }: Agent, threads: readonly Thread[]) {
-  const stops = tails.get(spawn) ?? new Map<string, Tail<Rollout>>();
+  const stops = tails.get(spawn) ?? new Map();
   tails.set(spawn, stops);
   const stopOf = (path: string | null) => `${pubkey} ${path}`;
   const covered = new Set(threads.map(({ path }) => stopOf(path)));
@@ -309,14 +347,6 @@ function stopsOf(spawn: Spawn, { pubkey }: Agent, threads: readonly Thread[]) {
     if (key.startsWith(stopOf("")) && !covered.has(key)) stops.delete(key);
   return { stops, stopOf };
 }
-
-/** Reads bytes `start` to `end` of the rollout at `path` on `host`. */
-const pages =
-  (host: UsageHost, path: string) => async (start: number, end: number) => {
-    const page = await host.readFilePage?.(path, start, end);
-    if (!page) throw new Error("No page reads");
-    return page.bytes;
-  };
 
 /** Reads `agent`'s rollouts on `host`: each on from where
  * its last read stopped while it has only grown, else whole; undefined for one
@@ -333,14 +363,16 @@ function rolloutReader(
     readOn(state, text, agent.pubkey);
   const read = (path: string) =>
     readGrowing(stops, stopOf(path), {
-      readPage: pages(host, path),
+      ...(host.readFilePage && {
+        readPage: host.readFilePage.bind(host, path),
+      }),
       readWhole: async () => {
         const file = await host.readFile(path);
         signal.throwIfAborted();
         return file;
       },
       limit: READ_LIMIT,
-      unread: UNREAD,
+      unread: () => UNREAD,
       readOn: readFrom,
     });
   return async ({ path }: Thread) => {
@@ -413,8 +445,16 @@ export async function readUsage(
         const file = await rollout(next.thread);
         if (file === undefined) continue;
         const subagents = await Promise.all(next.subagents.map(rollout));
-        const session = threadUsage(next.thread.id, file, subagents, agent);
-        read = { stamp, session: session && (await withRevision(session)) };
+        const session = await revised(
+          file,
+          agent.key,
+          [next.thread.id, ...subagents],
+          async () => {
+            const usage = threadUsage(next.thread.id, file, subagents, agent);
+            return usage && withRevision(usage);
+          },
+        );
+        read = { stamp, session };
       }
       // A thread updated within the last moments is read again next time.
       if (

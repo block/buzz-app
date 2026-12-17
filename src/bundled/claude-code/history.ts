@@ -36,7 +36,7 @@ export type Project = {
    * file the directory no longer has stays while its digest is kept. */
   files: Map<string, number>;
   /** The files the latest listing found. */
-  listed: ReadonlySet<string>;
+  listed?: ReadonlySet<string>;
   /** Each session's subagent transcripts, by path. */
   subagents: ReadonlyMap<string, readonly string[]>;
   /** Where each session file's first prompt says it was started. */
@@ -207,7 +207,7 @@ async function refresh(
 ) {
   const listed = await native.list(projectDir(project));
   for (const [path, at] of state.files) {
-    if (listed.get(path) === at) continue;
+    if (listed.get(path) === at && (state.listed?.has(path) ?? true)) continue;
     if (!listed.has(path) && state.kept.has(path)) continue;
     state.files.delete(path);
     state.starts.delete(path);
@@ -273,7 +273,6 @@ export async function readProject(
   if (!state) {
     state = {
       files: new Map(),
-      listed: new Set(),
       subagents: new Map(),
       starts: new Map(),
       unstarted: new Set(),

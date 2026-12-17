@@ -15,7 +15,10 @@ import {
   type UsageCache,
   withRevision,
 } from "../../features/agents/session-usage";
-import { readGrowing, type Tail } from "../../features/agents/transcript-tail";
+import {
+  readGrowing,
+  type TranscriptTails,
+} from "../../features/agents/transcript-tail";
 import { READ_LIMIT } from "../../buzz-mcp/app-client";
 import { keep, type Project, readProject } from "./history";
 import type { ClaudeNative } from "./native";
@@ -172,7 +175,10 @@ type Digesting = {
 
 /** A file's digest, built from its text in order: whole, or a page of whole
  * lines at a time, carrying on from `from` when given. */
-function digester(from?: Readonly<Digesting>) {
+function digester(
+  from?: Readonly<Digesting>,
+  preview?: ReturnType<typeof lines>,
+) {
   const state: Digesting = {
     ...from,
     unreadable: from?.unreadable ?? 0,
@@ -181,45 +187,59 @@ function digester(from?: Readonly<Digesting>) {
     unkeyed: new Set(from?.unkeyed),
     names: [...(from?.names ?? [])],
   };
+  let digest: Digest | undefined;
+  const add = ({ entries, unreadable }: ReturnType<typeof lines>) => {
+    if (!entries.length && !unreadable) return;
+    digest = undefined;
+    state.unreadable += unreadable;
+    for (const entry of entries) {
+      state.opening ??= prompted(entry)
+        ? { start: buzzStart([entry]) }
+        : undefined;
+      const at = Date.parse(str(entry.timestamp));
+      if (at > 0) {
+        state.times ??= { first: at, last: at };
+        state.times.first = Math.min(state.times.first, at);
+        state.times.last = Math.max(state.times.last, at);
+      }
+      if (entry.type === "ai-title" && str(entry.aiTitle).trim())
+        state.title = str(entry.aiTitle).trim();
+    }
+    observe(entries, state.seen, state.unkeyed);
+    state.names.push(...spawned(entries));
+  };
+  if (preview) add(preview);
   return {
     add(text: string) {
-      const read = lines(text);
-      state.unreadable += read.unreadable;
-      for (const entry of read.entries) {
-        state.opening ??= prompted(entry)
-          ? { start: buzzStart([entry]) }
-          : undefined;
-        const at = Date.parse(str(entry.timestamp));
-        if (at > 0) {
-          state.times ??= { first: at, last: at };
-          state.times.first = Math.min(state.times.first, at);
-          state.times.last = Math.max(state.times.last, at);
-        }
-        if (entry.type === "ai-title" && str(entry.aiTitle).trim())
-          state.title = str(entry.aiTitle).trim();
-      }
-      observe(read.entries, state.seen, state.unkeyed);
-      state.names.push(...spawned(read.entries));
+      add(lines(text));
     },
     /** Counts a line left unread. */
     skip() {
       state.unreadable += 1;
+      digest = undefined;
     },
-    /** A digester that carries on from here, leaving this one as it is. */
-    fork: () => digester(state),
+    /** A valid final line counts for this read. Apply it to a snapshot until
+     * it is terminated, so the next read can process it again. */
+    preview(text: string) {
+      const read = lines(text);
+      if (!read.entries.length) return undefined;
+      return digester(state, read);
+    },
     digest(): Digest {
       const { opening, title, unreadable, times, seen, unkeyed, names } = state;
-      return {
+      digest ??= {
         start: opening?.start,
         ...(title ? { title } : {}),
         unreadable,
         ...(times && { times: { ...times } }),
-        observations: [...seen].map(
+        observations: Array.from(
+          seen,
           ([key, value]) =>
             [unkeyed.has(key) ? undefined : key, value] as const,
         ),
         spawned: [...names],
       };
+      return digest;
     },
   };
 }
@@ -230,13 +250,6 @@ function digest(file: string): Digest {
   digesting.add(file);
   return digesting.digest();
 }
-
-/** `digesting` with `text` read on, leaving `digesting` as it is. */
-const readOn = (digesting: Digester, text: string) => {
-  const next = digesting.fork();
-  next.add(text);
-  return next;
-};
 
 /** The digest of a file in `~/.claude/projects` too large for the app to read
  * whole, read a page at a time. A line larger than the app's read is not
@@ -380,7 +393,7 @@ const gone = (error: unknown) => {
   throw error;
 };
 
-type Stops = Map<string, Tail<Digester>>;
+type Stops = TranscriptTails<Digester>;
 /** Per project, where the latest read of each transcript stopped. */
 const tails = new WeakMap<Project, Stops>();
 /** Each session as combined from its files' digests, by agent. */
@@ -398,17 +411,22 @@ async function readTranscript(
 ) {
   try {
     const read = await readGrowing(stops, path, {
-      readPage: (start, end) =>
-        native.readPage(
+      readPage: (start, end, hash) =>
+        native.readVerifiedPage(
           `./${project}/${path}`,
           "~/.claude/projects",
           start,
           end,
+          hash,
         ),
       readWhole: () => native.readFile(`~/.claude/projects/${project}/${path}`),
       limit: READ_LIMIT,
-      unread: digester(),
-      readOn,
+      unread: digester,
+      readOn: (state, text, complete) => {
+        if (!complete) return state.preview(text) ?? state;
+        state.add(text);
+        return state;
+      },
     });
     return read.digest();
   } catch (error) {
@@ -450,7 +468,7 @@ export async function readUsage(
   tails.set(current, stops);
   // A deleted file's digest is kept, but it is not read again.
   for (const path of stops.keys())
-    if (!current.listed.has(path)) stops.delete(path);
+    if (!current.listed?.has(path)) stops.delete(path);
   const read = (path: string) => {
     let pending = current.digests.get(path);
     if (pending) return pending;

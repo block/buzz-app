@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -413,7 +414,7 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
     id: "mine",
     name: "Buzz #dev · Sol",
     path,
-    updatedAt: (hour + 1000) / 1000,
+    updatedAt: Date.now() / 1000,
   };
   const spawn = processes((params) => ({
     data: params.parentThreadId ? [] : [thread],
@@ -426,11 +427,23 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
       whole.push(basename(file));
       return new Uint8Array(await readFile(file));
     },
-    readFilePage: async (file: string, start: number, end: number) => {
-      const bytes = await readFile(file);
+    readFilePage: async (
+      file: string,
+      start: number,
+      end: number,
+      prefix?: string,
+    ) => {
+      const contents = await readFile(file);
+      const hash = createHash("sha256").update(contents.subarray(0, start));
+      if (hash.copy().digest("hex") !== prefix)
+        throw new Error("Transcript prefix changed");
+      const bytes = contents.subarray(start, end);
       return {
-        bytes: new Uint8Array(bytes.subarray(start, end)),
-        size: bytes.length,
+        bytes,
+        size: contents.length,
+        prefixSha256: hash
+          .update(bytes.subarray(0, bytes.lastIndexOf(10) + 1))
+          .digest("hex"),
       };
     },
   };
@@ -439,9 +452,9 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
     change();
     thread.updatedAt += 60;
   };
-  const read = async () => {
+  const read = async (fileHost: Parameters<typeof readUsage>[0] = host) => {
     const [session] = await readUsage(
-      host,
+      fileHost,
       { ...sol, name: "Sol" },
       hour - HOUR,
       new AbortController().signal,
@@ -485,6 +498,7 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
     "gpt-6-luna",
   ]);
   expect(grown?.gaps).toEqual(["1 rollout line unreadable"]);
+  expect(await read()).toBe(grown);
   // Rewritten: read whole.
   write(() =>
     writeFileSync(
@@ -494,6 +508,23 @@ it("reads a growing rollout on from where it stopped, and whole again once rewri
   );
   expect((await read())?.observations).toHaveLength(1);
   expect(whole).toEqual(["mine.jsonl", "mine.jsonl"]);
+
+  const pad = `${JSON.stringify({ text: "x".repeat(8192) })}\n`;
+  const middle = record(2000, 6, 0, 2);
+  const history = `${instructions()}\n${prompt}\n${pad}${middle}\n${pad}`;
+  write(() => writeFileSync(path, history));
+  await read();
+  write(() =>
+    writeFileSync(path, history.replace(middle, record(2000, 6, 0, 8))),
+  );
+  expect((await read())?.observations[0]?.tokens.output).toBe(8);
+  expect(whole).toHaveLength(4);
+
+  write(() => appendFileSync(path, `${record(3000, 9, 0, 7)}\n`));
+  expect(
+    (await read({ spawn, readFile: host.readFile }))?.observations,
+  ).toHaveLength(2);
+  expect(whole).toHaveLength(5);
 });
 
 it("lists the agent's threads by update, stopping at the first page past the period", async () => {

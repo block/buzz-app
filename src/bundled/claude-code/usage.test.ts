@@ -3,6 +3,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   utimesSync,
   writeFileSync,
@@ -498,6 +499,8 @@ it("reads again only the files changed since the last read", async () => {
     join(project, "one.jsonl"),
     `\n${reply(2000, "m3", usage(7, 8))}`,
   );
+  const previousTime = new Date(Math.floor(Date.now() / 1000) * 1000);
+  utimesSync(join(project, "one.jsonl"), previousTime, previousTime);
   const [one] = await read();
   expect(new Set(reads)).toEqual(new Set(["one.jsonl"]));
   expect(one?.observations.map((entry) => entry.tokens.input)).toEqual([
@@ -533,9 +536,7 @@ it("reads again only the files changed since the last read", async () => {
     "one.jsonl",
     `${threadPrompt()}\n${spawned}\n${reply(1000, "m1", usage(1, 2))}\n${reply(2000, "m3", usage(7, 8))}\n${reply(3000, "m4", usage(9, 9))}\n`,
   );
-  // Later than the deleted file's time: file times can be coarse.
-  const later = new Date(Date.now() + HOUR);
-  utimesSync(join(project, "one.jsonl"), later, later);
+  utimesSync(join(project, "one.jsonl"), previousTime, previousTime);
   expect((await read()).map(inputs)).toEqual([[5], [1, 7, 9, 3]]);
   expect(reads).toEqual(["one.jsonl"]);
 });
@@ -581,8 +582,6 @@ function growingTranscript() {
 
 it("reads a growing transcript on from where it stopped, and whole again once rewritten", async () => {
   const { host, write, read } = growingTranscript();
-  // Longer than the start a read keeps to check, so only what it keeps from
-  // where it stopped tells a rewrite.
   const opening = `${threadPrompt()}\n${JSON.stringify({
     type: "user",
     timestamp: at(500),
@@ -623,12 +622,31 @@ it("reads a growing transcript on from where it stopped, and whole again once re
   );
   expect(inputs(await read())).toEqual([8, 2]);
   expect(host.native.readFile).toHaveBeenCalledTimes(3);
+
+  // A replacement can preserve both ends of the old prefix and still rewrite
+  // usage in the middle before it appends more data.
+  const pad = `${JSON.stringify({ type: "padding", text: "x".repeat(8192) })}\n`;
+  const history = `${opening}\n${pad}${reply(2000, "m2", usage(3, 4))}\n${pad}`;
+  write((path) => writeFileSync(path, history));
+  await read();
+  write((path) => {
+    const rewritten = history.replace(
+      reply(2000, "m2", usage(3, 4)),
+      reply(2000, "m2", usage(8, 4)),
+    );
+    writeFileSync(
+      `${path}.replacement`,
+      `${rewritten}${reply(6000, "m6", usage(7, 1))}\n`,
+    );
+    renameSync(`${path}.replacement`, path);
+  });
+  expect(inputs(await read())).toEqual([8, 7]);
+  expect(host.native.readFile).toHaveBeenCalledTimes(5);
 });
 
 it("reads a growing transcript on from its first prompt's start, not a later prompt's", async () => {
   const { host, write, read } = growingTranscript();
-  // A first prompt without Buzz context, longer than the start a read keeps
-  // to check.
+  // A first prompt without Buzz context.
   const prompt = JSON.stringify({
     type: "user",
     timestamp: at(0),

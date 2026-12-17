@@ -9188,7 +9188,7 @@ it("shows tools who the draft mentions, keeping the list while only prose change
   expect(h.commands().recipients).toEqual([]);
 });
 
-it("serializes tool commands in one React batch and rejects malformed recipients", () => {
+it("serializes tool commands in one React batch, notifies even a name a plugin tool asks to keep quiet, and rejects malformed recipients", () => {
   const h = mount();
   h.fill("Hi ");
   act(() => {
@@ -9196,7 +9196,10 @@ it("serializes tool commands in one React batch and rejects malformed recipients
     expect(insertText("there ")).toBe(true);
     expect(insertMention(first)).toBe(true);
     expect(insertText("and ")).toBe(true);
-    expect(insertMention(second)).toBe(true);
+    // Quiet names aren't in the tool contract; a plugin tool can't make one.
+    expect(insertMention({ ...second, quiet: true } as typeof second)).toBe(
+      true,
+    );
     expect(insertMention({ pubkey: "wrong", name: "Honey" })).toBe(false);
     expect(insertMention({ ...first, name: "  " })).toBe(false);
     expect(insertMention(null as unknown as typeof first)).toBe(false);

@@ -406,18 +406,14 @@ fn configure_plugin_catalog(root: &std::path::Path) {
     let values = build_env::load(&local, &[KEY], |key| std::env::var(key).ok())
         .expect("Invalid plugin catalog build configuration");
     if let Some(value) = values.get(KEY).filter(|value| !value.is_empty()) {
-        let url = url::Url::parse(value).expect("Invalid plugin catalog lookup URL");
+        let url = url::Url::parse(value).expect("Invalid plugin catalog manifest URL");
         assert!(
             url.scheme() == "https"
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url.fragment().is_none()
-                && url.query() == Some("lastModified")
-                && url
-                    .path()
-                    .strip_prefix("/artifactory/api/storage/")
-                    .is_some_and(|path| path != "/" && path.ends_with('/')),
-            "Invalid plugin catalog lookup URL"
+                && url.query().is_none(),
+            "Expected an HTTPS plugin catalog manifest URL without credentials, query or fragment"
         );
         println!("cargo:rustc-env={KEY}={url}");
     }

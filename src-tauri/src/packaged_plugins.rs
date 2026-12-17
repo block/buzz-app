@@ -133,37 +133,9 @@ pub enum MarketplaceFeed {
 /// The renderer may select a feed but cannot supply a URL.
 #[tauri::command]
 pub async fn plugin_marketplace_catalog(feed: Option<MarketplaceFeed>) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-
     let endpoint = option_env!("BUZZ_BUILD_PLUGIN_CATALOG_URL")
         .ok_or("No plugin catalog configured for this build")?;
-    let mut url = reqwest::Url::parse(endpoint).map_err(|_| "Invalid plugin catalog URL")?;
-    if url.scheme() != "https"
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.query() != Some("lastModified")
-    {
-        return Err("Invalid plugin catalog lookup URL".into());
-    }
-    let feed = feed.unwrap_or(MarketplaceFeed::Catalog);
-    let directory = url
-        .path()
-        .strip_prefix("/artifactory/api/storage/")
-        .filter(|path| path.ends_with('/'))
-        .ok_or("Invalid plugin catalog directory")?
-        .to_owned();
-    let directory = match feed {
-        MarketplaceFeed::Catalog => directory,
-        MarketplaceFeed::Installs => {
-            let parent = directory
-                .strip_suffix("/catalog/")
-                .ok_or("No install counts configured for this catalog")?;
-            let sibling = format!("{parent}/installs/");
-            url.set_path(&format!("/artifactory/api/storage/{sibling}"));
-            sibling
-        }
-    };
+    let url = reqwest::Url::parse(endpoint).map_err(|_| "Invalid plugin catalog manifest URL")?;
     let client = reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
@@ -175,16 +147,8 @@ pub async fn plugin_marketplace_catalog(feed: Option<MarketplaceFeed>) -> Result
         .send()
         .await
         .map_err(|e| e.to_string())?;
-    let lookup: serde_json::Value =
-        serde_json::from_slice(&read(lookup, 16 * 1024, "Catalog lookup exceeds 16 KiB").await?)
-            .map_err(|e| e.to_string())?;
-    let name = lookup["uri"]
-        .as_str()
-        .and_then(|uri| uri.rsplit('/').next())
-        .ok_or("Missing plugin catalog filename")?;
-    let pin = marketplace_feed_pin(name, feed).ok_or("Invalid plugin publisher feed filename")?;
-    url.set_query(None);
-    url.set_path(&format!("/artifactory/{directory}{name}"));
+    let manifest = read(lookup, 16 * 1024, "Plugin catalog manifest exceeds 16 KiB").await?;
+    let (url, digest) = resolve_feed(&url, &manifest, feed.unwrap_or(MarketplaceFeed::Catalog))?;
     let response = client.get(url).send().await.map_err(|e| e.to_string())?;
     let body = read(
         response,
@@ -192,40 +156,113 @@ pub async fn plugin_marketplace_catalog(feed: Option<MarketplaceFeed>) -> Result
         "Plugin publisher feed exceeds 8 MiB",
     )
     .await?;
-    if !hex::encode(Sha256::digest(&body)).starts_with(pin) {
+    verify_feed(body, digest)
+}
+
+#[derive(serde::Deserialize)]
+struct PublisherManifest {
+    catalog: FeedFile,
+    installs: Option<FeedFile>,
+}
+
+#[derive(serde::Deserialize)]
+struct FeedFile {
+    path: String,
+    sha256: String,
+}
+
+fn resolve_feed(
+    manifest_url: &url::Url,
+    bytes: &[u8],
+    feed: MarketplaceFeed,
+) -> Result<(url::Url, [u8; 32]), String> {
+    let manifest: PublisherManifest = serde_json::from_slice(bytes)
+        .map_err(|e| format!("Invalid plugin catalog manifest: {e}"))?;
+    let file = match feed {
+        MarketplaceFeed::Catalog => manifest.catalog,
+        MarketplaceFeed::Installs => manifest.installs.ok_or("No install counts configured")?,
+    };
+    // Only plain relative paths under the manifest directory, even after URL parsing.
+    if file.path.split('/').any(|part| {
+        matches!(part, "" | "." | "..")
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b))
+    }) {
+        return Err("Invalid plugin publisher feed path".into());
+    }
+    let url = manifest_url
+        .join(&file.path)
+        .map_err(|_| "Invalid plugin publisher feed path")?;
+    let mut digest = [0; 32];
+    hex::decode_to_slice(file.sha256, &mut digest).map_err(|_| "Invalid publisher feed SHA-256")?;
+    Ok((url, digest))
+}
+
+fn verify_feed(body: Vec<u8>, digest: [u8; 32]) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    if Sha256::digest(&body)[..] != digest {
         return Err("Plugin publisher feed does not match its published SHA-256".into());
     }
     String::from_utf8(body).map_err(|e| e.to_string())
 }
 
-fn marketplace_feed_pin(name: &str, feed: MarketplaceFeed) -> Option<&str> {
-    let lower_hex = |value: &str| {
-        value
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
-    match feed {
-        MarketplaceFeed::Catalog => {
-            let filename = name.strip_prefix("catalog-")?.strip_suffix(".json")?;
-            let (hash, revision) = filename.split_once('-').unwrap_or((filename, ""));
-            (hash.len() == 64
-                && lower_hex(hash)
-                && (revision.is_empty() || (revision.len() == 12 && lower_hex(revision))))
-            .then_some(hash)
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const HASH: &str = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+
+    fn resolve(
+        value: serde_json::Value,
+        feed: MarketplaceFeed,
+    ) -> Result<(url::Url, [u8; 32]), String> {
+        let base = url::Url::parse("https://plugins.example/publisher/index.json").unwrap();
+        resolve_feed(&base, &serde_json::to_vec(&value).unwrap(), feed)
+    }
+
+    #[test]
+    fn resolves_static_feeds_and_checks_all_digest_bytes() {
+        let mut manifest = json!({"catalog":{"path":"releases/current.json","sha256":HASH}});
+        let (url, digest) = resolve(manifest.clone(), MarketplaceFeed::Catalog).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://plugins.example/publisher/releases/current.json"
+        );
+        assert_eq!(verify_feed(b"{}".to_vec(), digest).unwrap(), "{}");
+        assert!(verify_feed(b"[]".to_vec(), digest).is_err());
+        assert!(resolve(manifest.clone(), MarketplaceFeed::Installs).is_err());
+        manifest["installs"] = json!({"path":"popularity.json","sha256":HASH});
+        let (url, mut digest) = resolve(manifest, MarketplaceFeed::Installs).unwrap();
+        assert_eq!(
+            url.as_str(),
+            "https://plugins.example/publisher/popularity.json"
+        );
+        digest[31] ^= 1;
+        assert!(verify_feed(b"{}".to_vec(), digest).is_err());
+    }
+
+    #[test]
+    fn rejects_non_relative_paths_and_malformed_digests() {
+        for path in [
+            "",
+            "/other",
+            "//other.test/x",
+            "https://other.test/x",
+            "../x",
+            "a/../x",
+            "%2e%2e/x",
+            "a\\x",
+            "x?q",
+            "x#fragment",
+        ] {
+            let value = json!({"catalog":{"path":path,"sha256":HASH}});
+            assert!(resolve(value, MarketplaceFeed::Catalog).is_err(), "{path}");
         }
-        MarketplaceFeed::Installs => {
-            let filename = name.strip_prefix("installs-")?.strip_suffix(".json")?;
-            let (time, hash) = filename.split_once('-')?;
-            let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
-            (date.len() == 8
-                && clock.len() == 6
-                && date
-                    .bytes()
-                    .chain(clock.bytes())
-                    .all(|b| b.is_ascii_digit())
-                && hash.len() == 16
-                && lower_hex(hash))
-            .then_some(hash)
+        for hash in [&HASH[..16], &"z".repeat(64)] {
+            let value = json!({"catalog":{"path":"index.json","sha256":hash}});
+            assert!(resolve(value, MarketplaceFeed::Catalog).is_err());
         }
     }
 }

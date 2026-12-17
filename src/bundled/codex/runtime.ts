@@ -3105,11 +3105,14 @@ export class CodexRuntime {
           const accepted = handover
             ? AbortSignal.any([lifetime, handover])
             : lifetime;
-          await this.holding(runtime, 
+          await this.holding(
+            runtime,
             runtime.run({
               ...delivery,
               workingUntil: (done) =>
-                delivery.workingUntil(this.holding(runtime, Promise.resolve(done))),
+                delivery.workingUntil(
+                  this.holding(runtime, Promise.resolve(done)),
+                ),
               routeConversation: async () => route,
               ...(admitted
                 ? {
@@ -3543,7 +3546,8 @@ export class CodexRuntime {
           key,
           turnSignal,
         );
-        return this.holding(runtime, 
+        return this.holding(
+          runtime,
           runtime.runOnce(
             { delivery, key, signal: turnSignal, prompt },
             published,
@@ -3622,7 +3626,8 @@ export class CodexRuntime {
           conversation,
           turnSignal,
         );
-        return await this.holding(runtime, 
+        return await this.holding(
+          runtime,
           runtime.runOnce({ delivery, key, signal: turnSignal, prompt }),
         );
       } finally {

@@ -1617,11 +1617,14 @@ export class ClaudeRuntime {
           const accepted = handover
             ? AbortSignal.any([lifetime, handover])
             : lifetime;
-          await this.holding(runtime, 
+          await this.holding(
+            runtime,
             runtime.run({
               ...delivery,
               workingUntil: (done) =>
-                delivery.workingUntil(this.holding(runtime, Promise.resolve(done))),
+                delivery.workingUntil(
+                  this.holding(runtime, Promise.resolve(done)),
+                ),
               routeConversation: async () => route,
               ...(session ? { session } : {}),
               ...(sessionContext ? { sessionContext } : {}),
@@ -1992,7 +1995,8 @@ export class ClaudeRuntime {
       try {
         signal.throwIfAborted();
         const remote = await this.connection(agent.key, conversation, signal);
-        return await this.holding(remote, 
+        return await this.holding(
+          remote,
           remote.runOnce({ delivery, key, signal, prompt }, published),
         );
       } finally {

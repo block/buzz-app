@@ -164,9 +164,9 @@ export class PluginRuntime {
         plugin,
         cancelled: false,
         failed: false,
-        predecessor: Promise.all(replaced.map((other) => this.stop(other))).then(
-          () => {},
-        ),
+        predecessor: Promise.all(
+          replaced.map((other) => this.stop(other)),
+        ).then(() => {}),
       };
       this.entries.set(id, entry);
       this.update(entry, "starting", null);

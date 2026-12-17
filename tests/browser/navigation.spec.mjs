@@ -5,6 +5,7 @@ import {
   openExplorePlugins,
   openPage,
   openSettings,
+  pluginsPage,
   settingsDialog,
   settingsSections,
 } from "./navigation.mjs";
@@ -210,7 +211,7 @@ test("category returns to the same place in All and one more Back leaves Plugins
       await expect(category).toBeInViewport();
     }
     await button(page, "Go back").click();
-    await expect(page.getByRole("region", { name: "Plugins" })).toBeHidden();
+    await expect(pluginsPage(page)).toBeHidden();
   }
 });
 

@@ -58,22 +58,25 @@ type NameReads = {
 const noNameReads: NameReads = { pending: 0, failed: new Set() };
 const demands = new WeakMap<ComposerSession, Demand>();
 const nameReadListeners = new WeakMap<ComposerSession, Set<() => void>>();
-function currentDemand(session: ComposerSession) {
-  const demand = demands.get(session);
-  if (!demand) return undefined;
-  const invalidated =
-    demand.generation !== session.profiles.generation?.() ||
-    demand.cancelledReads !== session.profiles.cancelledReads?.();
-  if (invalidated) return undefined;
+function demandStale(demand: Demand, profiles: ComposerSession["profiles"]) {
+  // A shrink can cancel a read even if the limit returns to its previous value.
+  // Cancellation invalidates demand before settle() absorbs cache evictions.
+  if (
+    demand.generation !== profiles.generation?.() ||
+    demand.cancelledReads !== profiles.cancelledReads?.()
+  )
+    return true;
   // Keep joining an active read until a shrink actually cancels it. A
   // transient reservation must not replace the batch before cancellation.
-  if (demand.state.pending) return demand;
-  if (
-    demand.limit !== session.profiles.limit?.() ||
-    demand.evictions !== session.profiles.evictions?.()
-  )
-    return undefined;
-  return demand;
+  if (demand.state.pending) return false;
+  return (
+    demand.limit !== profiles.limit?.() ||
+    demand.evictions !== profiles.evictions?.()
+  );
+}
+function currentDemand(session: ComposerSession) {
+  const demand = demands.get(session);
+  return demand && !demandStale(demand, session.profiles) ? demand : undefined;
 }
 /** The same roster allowance drives first publication and admission. */
 function unaskedMemberNames(
@@ -214,9 +217,6 @@ export function MentionCompletion({
     // The base stays free for names outside this roster.
     const cacheLimit = session.profiles.limit?.() ?? PROFILE_CACHE_BASE;
     const limit = profileRosterRoom(cacheLimit);
-    // A shrink can cancel an active read even if the limit returns to its
-    // previous value. Unlike cache churn, cancellation invalidates in-flight
-    // demand and must survive settle() absorbing the combined eviction count.
     let demand = currentDemand(session);
     if (!demand) {
       demand = {

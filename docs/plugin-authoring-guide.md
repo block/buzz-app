@@ -664,9 +664,10 @@ ctx.conversation.registerMessageAction({
   its heading and accessible name. Render only the form, with `ui` controls
   and no popup frame of your own.
 - It closes on Escape, a press outside, `close()`, when the action stops
-  matching, when the row goes away, when the conversation is hidden or when
-  another of the row's actions opens. Focus returns to the row's actions
-  button.
+  matching, when the row goes away, when the conversation is hidden, when
+  another of the row's actions opens or when its component throws. Focus
+  returns to the row's actions button, or to the message if the row hasn't
+  shown that button yet.
 - Older hosts ignore `popover` and pass no `openPopover`: leave out the item
   that would open it.
 

@@ -582,6 +582,17 @@ test("Marketplace opens the native install review from the Plugins tab", async (
   ).toBeVisible();
 });
 
+function captureClipboard() {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      writeText: async (text) => {
+        window.lastCopy = text;
+      },
+    },
+  });
+}
+
 const publisherTest = test.extend({
   publisherCatalog: {
     name: "Example Publisher Plugins",
@@ -592,6 +603,7 @@ const publisherTest = test.extend({
 publisherTest(
   "a publisher catalog opens a legacy listing and installs its pinned artifact",
   async ({ page, app }) => {
+    await page.addInitScript(captureClipboard);
     const id = "example.publisher-listing";
     const sha256 = "a".repeat(64);
     const url = `https://plugins.example/artifacts/publisher-listing-${sha256}.json`;
@@ -619,14 +631,6 @@ publisherTest(
       "buzz://plugin?id=example.legacy-marketplace&page=marketplace&route.slug=publisher-listing";
     await page.addInitScript(
       ({ id, sha256, url, video }) => {
-        Object.defineProperty(navigator, "clipboard", {
-          configurable: true,
-          value: {
-            writeText: async (text) => {
-              window.lastCopy = text;
-            },
-          },
-        });
         window.installedPlugins = [
           {
             manifest: {
@@ -3239,6 +3243,7 @@ publisherTest(
 publisherTest(
   "a separate recommendation shelf stays searchable and opens its demo in details",
   async ({ page, app }) => {
+    await page.addInitScript(captureClipboard);
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await page.addInitScript(() => {
       window.installedPlugins = [
@@ -3703,7 +3708,10 @@ test("an artifact link reviews and installs the pinned URL", async ({
     .getByRole("button", { name: "Install plugin", exact: true })
     .click();
   await expect(review).toBeHidden();
-  await button(overview, "Close").click();
+  await button(
+    page.getByRole("dialog", { name: "Artifact installed" }),
+    "Close",
+  ).click();
   await openNativePlugins(page, app.origin);
   await openPluginView(page, "Installed plugins");
   await pluginsPage(page)
@@ -5399,6 +5407,10 @@ installOnlyTest.describe("install-only recommendations", () => {
       ).toEqual([]);
       await button(review, "Install plugin").click();
       await expect(review).toBeHidden();
+      await button(
+        page.getByRole("dialog", { name: "Artifact installed" }),
+        "Close",
+      ).click();
       await expect(button(page, "Install example.artifact")).toHaveCount(0);
       await expect(pluginsPage(page)).toBeVisible();
       await openPluginView(page, "Installed plugins");

@@ -212,7 +212,6 @@ export function apply(ctx: Context) {
   ctx.agents.register({
     id: "example",
     title: "Example",
-    agentEnv: true,
     defaults: () => ({ config: {} }),
     async run(delivery: Delivery) {
       const conversation: HarnessConversation | undefined = await harness.conversation(delivery, "thread");

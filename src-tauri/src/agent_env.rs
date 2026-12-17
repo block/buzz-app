@@ -595,10 +595,6 @@ impl AgentEnvs {
             turn: Mutex::new(()),
         }
     }
-    /// Serializes ownership changes against agent-env reads during spawn.
-    pub(crate) async fn lock_turn(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.turn.lock().await
-    }
     /// The list under `key`: `DEVICE` or an agent's pubkey.
     fn list(&self, key: &str) -> Arc<AgentEnv> {
         let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
@@ -892,26 +888,34 @@ fn spawn_access(
     })
 }
 
-/// Re-verifies that `pubkey` is still an eligible unprotected local agent of
-/// `plugin`'s own type, failing closed if ownership or eligibility changed.
-pub(crate) async fn ensure_eligible_owner(
+/// Acquires the cross-process agent identity lock and verifies that `pubkey`
+/// is an eligible unprotected local agent of `plugin`'s own type, returning
+/// the lock guard to hold across synchronous process launch.
+pub(crate) async fn lock_eligible_owner(
     agents: &crate::app_agents::AppAgentHost,
     pubkey: &str,
     plugin: &str,
-) -> Result<(), String> {
-    if !eligible_here(agents, pubkey, Some(plugin)).await? {
-        return Err("That agent can't have environment variables of its own".into());
-    }
-    Ok(())
+) -> Result<std::fs::File, String> {
+    let agents = agents.agents()?;
+    let pubkey = pubkey.to_owned();
+    let plugin = plugin.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let (rows, lock) = agents.lock_list().map_err(|error| error.to_string())?;
+        if !owns_eligible(&rows, &pubkey, &plugin) {
+            return Err("That agent can't have environment variables of its own".into());
+        }
+        Ok(lock)
+    })
+    .await
+    .map_err(|_| "Agents are unavailable".to_string())?
 }
 
 /// The lists a spawn gets: only an unprotected process that asks for them with
 /// `SECRET` and whose validated manifest declares `agentEnv`. Without
 /// `env_agent` it gets the device list alone; with one, that agent must be an
 /// eligible local agent of `plugin`'s own type here. MCP slot values remain
-/// bundled plugins only (`revision == "bundled"`). Decided before any list is
-/// read, and revalidated after loading so concurrent ownership changes never
-/// expose another plugin's variables.
+/// bundled plugins only (`revision == "bundled"`). Pre-checked before touching
+/// OS stores; the spawn command revalidates under the identity lock at launch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn for_spawn(
     envs: &AgentEnvs,
@@ -930,13 +934,10 @@ pub(crate) async fn for_spawn(
         SpawnAccess::Agent => {
             let agent =
                 env_agent.ok_or("That agent can't have environment variables of its own")?;
-            // Fast pre-check before taking the turn lock or touching OS stores.
-            ensure_eligible_owner(agents, agent, plugin).await?;
-            let _turn = envs.lock_turn().await;
-            ensure_eligible_owner(agents, agent, plugin).await?;
-            let lists = envs.for_process(Some(agent), mcp_slots).await;
-            ensure_eligible_owner(agents, agent, plugin).await?;
-            Ok(lists)
+            if !eligible_here(agents, agent, Some(plugin)).await? {
+                return Err("That agent can't have environment variables of its own".into());
+            }
+            Ok(envs.for_process(Some(agent), mcp_slots).await)
         }
     }
 }

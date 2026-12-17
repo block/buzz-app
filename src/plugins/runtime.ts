@@ -198,6 +198,10 @@ export class PluginRuntime {
           ),
           agentInstructionReads:
             entry.plugin.manifest.host?.agentInstructionReads === true,
+          agentEnv:
+            entry.plugin.manifest.host?.processes?.some(
+              (process) => process.agentEnv === true,
+            ) === true,
         }),
       );
       // The loader runs only the host's own module for a bundled source.

@@ -1131,6 +1131,8 @@ export type AgentVoicePipe = Omit<
 >;
 export type HostedAgentType = Omit<AgentType, "voice"> & {
   voice?(seat: AgentVoicePipe): Promise<AgentVoiceConnection>;
+  /** Derived by the host from an approved `host.processes[].agentEnv` grant. */
+  readonly agentEnv?: true;
 };
 export type AgentVoiceConnection = Readonly<{
   /** Owner-only 48 kHz mono frames of up to 5760 samples (native plays out 10 ms frames). Borrowed for this call. */
@@ -1357,13 +1359,6 @@ export type AgentType<Config = unknown> = {
   conversationFolders?: true;
   /** Supports the device-local outbox option for a missing assigned folder. */
   turnFolderFallback?: true;
-  /** Starts its unprotected local agents with their saved environment
-   * variables (`host.spawn` with `secrets: ["agent-env"]` and `envAgent`),
-   * so Buzz shows the per-agent Environment variables editor for them.
-   * This only shows the editor; process delivery still requires
-   * `agentEnv: true` on the process in `manifest.host.processes`. Without it,
-   * the editor is hidden. */
-  agentEnv?: true;
   /** Builds each conversation session's base prompt with
    * `AgentHandle.promptSections` for that conversation, so
    * `Agents.setConversationSections` applies to its agents. Without it, the

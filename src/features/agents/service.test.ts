@@ -10,7 +10,7 @@ import { AcpProcess } from "../agent-harness/acp/process";
 import { forwardRef, lazy, memo } from "react";
 import { GOOSE } from "../../bundled/goose/goose";
 import { fakeSpawn } from "../../bundled/goose/goose-testing";
-import { bundledOwner } from "../../plugins/provenance";
+import { bundledOwner, issuedOwner } from "../../plugins/provenance";
 import type { ModelRouteRequest } from "./model-routes";
 import { UnattestedProfile } from "../relay/identity-archives";
 import { createSidebarPreferencesStore } from "../relay/sidebar-preferences-store";
@@ -35172,4 +35172,50 @@ it("moves the progress of every stream of an agent with many watches on a tick w
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("derives RegisteredAgentType.agentEnv only from an issued pluginOwner grant", async () => {
+  const { ctx, service } = await setup();
+  const base = {
+    id: "custom",
+    title: "Custom",
+    defaults: () => ({ config: {} }),
+    run: async () => {},
+  };
+  ctx
+    .extend({
+      pluginOwner: issuedOwner(
+        Object.freeze({
+          id: "example.granted",
+          revision: "one",
+          agentEnv: true,
+        }),
+      ),
+    })
+    .agents.register(base);
+  ctx
+    .extend({
+      pluginOwner: issuedOwner(
+        Object.freeze({
+          id: "example.plain",
+          revision: "one",
+          agentEnv: false,
+        }),
+      ),
+    })
+    .agents.register({ ...base, agentEnv: true } as typeof base);
+  ctx
+    .extend({
+      pluginOwner: Object.freeze({
+        id: "example.forged",
+        revision: "one",
+        agentEnv: true,
+      }),
+    })
+    .agents.register(base);
+
+  const byKey = new Map(service.types().map((type) => [type.key, type]));
+  expect(byKey.get("example.granted/custom")?.agentEnv).toBe(true);
+  expect(byKey.get("example.plain/custom")?.agentEnv).toBeUndefined();
+  expect(byKey.get("example.forged/custom")?.agentEnv).toBeUndefined();
 });

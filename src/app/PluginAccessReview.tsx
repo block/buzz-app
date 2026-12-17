@@ -466,6 +466,8 @@ function hostDeclarations(
             <p className="mb-0 mt-2">
               May receive the device-wide agent environment variables and the
               environment variables saved for this plugin’s own local agents.
+              These variables often hold API keys and other secrets, and the
+              plugin can read them through its spawned process.
             </p>
           )}
           {!process.chosen && (

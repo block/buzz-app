@@ -308,7 +308,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
     turnFolderFallback: true,
     conversationSections: true,
     conversationAddsAttention: true,
-    agentEnv: true,
     notes: true,
     skillFolders: ["$CODEX_HOME/skills", "~/.agents/skills"],
     voice: async (seat) => {

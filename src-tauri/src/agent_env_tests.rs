@@ -6,13 +6,9 @@ pub(crate) struct FakeStore {
     pub(crate) text: StdMutex<Option<String>>,
     unreadable: StdMutex<bool>,
     pub(crate) unwritable: StdMutex<bool>,
-    on_read: StdMutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 impl KeyStore for Arc<FakeStore> {
     fn read(&self) -> Result<Option<Zeroizing<String>>, String> {
-        if let Some(hook) = self.on_read.lock().unwrap().take() {
-            hook();
-        }
         if *self.unreadable.lock().unwrap() {
             return Err("locked".into());
         }
@@ -1069,8 +1065,8 @@ async fn an_external_plugin_with_agent_env_gets_only_device_and_its_own_agents_l
     .await
     .is_err());
 
-    // A pre-existing external install without the affirmative-consent sidecar
-    // gets neither device variables nor its own agent's variables.
+    // A pre-existing external install without the migration marker gets neither
+    // device variables nor its own agent's variables.
     std::fs::remove_file(
         manager
             .storage_root()
@@ -1101,52 +1097,41 @@ async fn an_external_plugin_with_agent_env_gets_only_device_and_its_own_agents_l
 }
 
 #[tokio::test]
-async fn an_ownership_change_mid_load_is_refused() {
-    let (seeded, stores) = envs();
-    seeded
-        .set_device(vec![set("DEVICE_ONLY", "shared")])
-        .await
-        .unwrap();
-    seeded
-        .set(BO, vec![set("OWN_SECRET", "bo")], || Ok(true))
-        .await
-        .unwrap();
-    // Fresh AgentEnvs over the same stores so for_process reads from BO's store.
-    let stores_for_open = stores.clone();
-    let fresh = AgentEnvs::with(Box::new(move |key| {
-        Box::new(
-            stores_for_open
-                .lock()
-                .unwrap()
-                .entry(key.to_owned())
-                .or_default()
-                .clone(),
-        )
-    }));
-    let (_dir, host) = host_with(&[agent_row_of(BO, "test.claimant/custom")]);
-    let (_root, manager, revision) = manager_with_claimant();
-    let declared =
-        crate::host_process::declared_process(&manager, "test.claimant", &revision, "goose")
-            .unwrap();
-    let agents_for_hook = host.agents().unwrap();
-    *stores.lock().unwrap()[BO].on_read.lock().unwrap() = Some(Box::new(move || {
-        agents_for_hook.set_type(BO, "buzz.goose/goose").unwrap();
-    }));
+async fn launch_lock_serializes_and_refuses_ownership_or_protection_changes_from_another_handle() {
+    let (dir, host) = host_with(&[agent_row_of(BO, "test.claimant/custom")]);
+    let peer = buzz_agent_controller::AppAgents::open(dir.path().join("identities.json"));
 
-    let result = for_spawn(
-        &fresh,
-        &host,
-        &[SECRET.to_string()],
-        Some(BO),
-        &[],
-        &declared,
-        "test.claimant",
-        &revision,
-        false,
-    )
-    .await;
-    assert!(stores.lock().unwrap()[BO].on_read.lock().unwrap().is_none());
-    assert!(result.is_err());
+    // Holding the launch lock blocks competing writers (such as a second Buzz process).
+    let guard = lock_eligible_owner(&host, BO, "test.claimant")
+        .await
+        .unwrap();
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.path().join("identities.lock"))
+        .unwrap();
+    assert!(probe.try_lock().is_err());
+    drop(guard);
+    assert!(probe.try_lock().is_ok());
+    drop(probe);
+
+    // An ownership change committed through a second registry handle is refused at launch.
+    peer.set_type(BO, "buzz.goose/goose").unwrap();
+    assert!(lock_eligible_owner(&host, BO, "test.claimant")
+        .await
+        .is_err());
+
+    // A protection change committed through a second registry handle is also refused at launch.
+    peer.set_type(BO, "test.claimant/custom").unwrap();
+    assert!(lock_eligible_owner(&host, BO, "test.claimant")
+        .await
+        .is_ok());
+    peer.upgrade_protection_storage().unwrap();
+    peer.set_protection(BO, 0, "example.protection", Some(serde_json::json!({})))
+        .unwrap();
+    assert!(lock_eligible_owner(&host, BO, "test.claimant")
+        .await
+        .is_err());
 }
 
 #[tokio::test]

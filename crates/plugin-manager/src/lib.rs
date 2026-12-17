@@ -1831,9 +1831,9 @@ impl Manager {
             .join(id)
             .join(format!("{revision}.agent-instruction-reads"))
     }
-    /// Marks an artifact whose `host.processes[].agentEnv` was installed on a
-    /// Buzz build that discloses it; pre-existing installs lack this sidecar
-    /// and stay without `agentEnv` until affirmatively reviewed.
+    /// Migration marker for external artifacts whose `host.processes[].agentEnv`
+    /// was written by a Buzz build that discloses it; pre-existing installs lack
+    /// this regular file and have `agentEnv` stripped until reinstalled/reloaded.
     fn agent_env_path(&self, id: &str, revision: &str) -> PathBuf {
         self.root
             .join("artifacts")
@@ -1841,11 +1841,24 @@ impl Manager {
             .join(format!("{revision}.agent-env"))
     }
     fn strip_unreviewed_agent_env(&self, id: &str, revision: &str, host: &mut HostGrants) {
-        if !self.agent_env_path(id, revision).exists() {
+        if !fs::symlink_metadata(self.agent_env_path(id, revision)).is_ok_and(|meta| meta.is_file())
+        {
             for process in &mut host.processes {
                 process.agent_env = false;
             }
         }
+    }
+    /// Writes the per-revision migration marker when an install or reload accepts
+    /// a manifest with `host.processes[].agentEnv`.
+    fn save_agent_env_marker(&self, manifest: &Manifest, revision: &str) -> Result<()> {
+        if manifest
+            .host
+            .as_ref()
+            .is_some_and(|host| host.processes.iter().any(|process| process.agent_env))
+        {
+            atomic_write(&self.agent_env_path(&manifest.id, revision), b"")?;
+        }
+        Ok(())
     }
     fn save_min_buzz_version(&self, manifest: &Manifest, revision: &str) -> Result<()> {
         // An artifact's revision is its hash, so an existing file is already right.
@@ -1855,13 +1868,6 @@ impl Manager {
             .is_some_and(|host| host.agent_instruction_reads)
         {
             atomic_write(&self.instruction_reads_path(&manifest.id, revision), b"")?;
-        }
-        if manifest
-            .host
-            .as_ref()
-            .is_some_and(|host| host.processes.iter().any(|process| process.agent_env))
-        {
-            atomic_write(&self.agent_env_path(&manifest.id, revision), b"")?;
         }
         match &manifest.min_buzz_version {
             Some(version) => atomic_write(
@@ -2139,6 +2145,7 @@ impl Manager {
         });
         atomic_write(&self.artifact_path(&manifest.id, &revision), bytes)?;
         self.save_min_buzz_version(&manifest, &revision)?;
+        self.save_agent_env_marker(&manifest, &revision)?;
         registry.installed.insert(
             manifest.id.clone(),
             Installed {
@@ -2418,6 +2425,7 @@ impl Manager {
             };
             atomic_write(&self.artifact_path(&manifest.id, &revision), &release.bytes)?;
             self.save_min_buzz_version(&manifest, &revision)?;
+            self.save_agent_env_marker(&manifest, &revision)?;
             plugin.manifest = manifest;
             plugin.current = revision;
             plugin.current_signature = release.signature;
@@ -4722,8 +4730,9 @@ mod tests {
                 .agent_env
         );
 
-        // Simulate an install made on an older host that never wrote the consent sidecar.
-        fs::remove_file(manager.agent_env_path("example.harness", &revision)).unwrap();
+        // Simulate an install made on an older host that never wrote the migration marker.
+        let marker = manager.agent_env_path("example.harness", &revision);
+        fs::remove_file(&marker).unwrap();
         let unreviewed = installed(&manager);
         assert!(!unreviewed.manifest.host.as_ref().unwrap().processes[0].agent_env);
         assert!(
@@ -4733,6 +4742,50 @@ mod tests {
                 .processes[0]
                 .agent_env
         );
+
+        // A directory at the marker path (e.g. from a process cwd) must not activate agentEnv.
+        fs::create_dir(&marker).unwrap();
+        assert!(
+            !installed(&manager)
+                .manifest
+                .host
+                .as_ref()
+                .unwrap()
+                .processes[0]
+                .agent_env
+        );
+        assert!(
+            !manager
+                .host_grants("example.harness", &revision)
+                .unwrap()
+                .processes[0]
+                .agent_env
+        );
+        fs::remove_dir(&marker).unwrap();
+
+        #[cfg(unix)]
+        {
+            let target = temp.path().join("decoy-marker");
+            fs::write(&target, b"").unwrap();
+            std::os::unix::fs::symlink(&target, &marker).unwrap();
+            assert!(
+                !installed(&manager)
+                    .manifest
+                    .host
+                    .as_ref()
+                    .unwrap()
+                    .processes[0]
+                    .agent_env
+            );
+            assert!(
+                !manager
+                    .host_grants("example.harness", &revision)
+                    .unwrap()
+                    .processes[0]
+                    .agent_env
+            );
+            fs::remove_file(&marker).unwrap();
+        }
 
         // Silent updates and non-review reloads must refuse until the user reviews agentEnv.
         let candidate = crate::imports::Candidate {
@@ -4752,7 +4805,7 @@ mod tests {
         let err = manager.reload("example.harness").err().unwrap();
         assert!(err.contains("Host access changed"), "{err}");
 
-        // Re-installing through the review path writes the sidecar and enables agentEnv.
+        // Re-installing through the review path writes the marker and enables agentEnv.
         manager.install(&source).unwrap();
         manager.change("enable", "example.harness").unwrap();
         let reviewed = installed(&manager);
@@ -4767,6 +4820,37 @@ mod tests {
         assert!(crate::automatic::keeps_access_and_publisher(
             &candidate, &reviewed
         ));
+
+        // Reading an unmigrated artifact that fails minBuzzVersion must not write the marker.
+        let gated_dir = temp.path().join("gated-harness");
+        fs::create_dir(&gated_dir).unwrap();
+        fs::write(gated_dir.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            gated_dir.join("manifest.json"),
+            r#"{"id":"example.gated","name":"Gated","apiVersion":1,"minBuzzVersion":"1.4.0","host":{"processes":[{"id":"agent","program":"echo","args":["ok"],"agentEnv":true}]}}"#,
+        )
+        .unwrap();
+        sign_source(&gated_dir);
+        let newer = Manager::open(Some(temp.path().into()), "test", false)
+            .unwrap()
+            .with_buzz_version("1.4.0");
+        newer.install(&gated_dir).unwrap();
+        newer.change("enable", "example.gated").unwrap();
+        let gated_rev = newer
+            .catalog()
+            .unwrap()
+            .plugins
+            .into_iter()
+            .find(|p| p.manifest.id == "example.gated")
+            .unwrap()
+            .revision;
+        let gated_marker = newer.agent_env_path("example.gated", &gated_rev);
+        fs::remove_file(&gated_marker).unwrap();
+        let older = Manager::open(Some(temp.path().into()), "test", false)
+            .unwrap()
+            .with_buzz_version("1.3.0");
+        assert!(older.host_grants("example.gated", &gated_rev).is_err());
+        assert!(!gated_marker.exists());
     }
 
     #[test]

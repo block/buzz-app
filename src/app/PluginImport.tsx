@@ -23,6 +23,7 @@ import { FolderOpenIcon } from "../shared/design-system/icons/index";
 import {
   PluginAccessReview,
   PluginBatchAccessReview,
+  pluginAccessIncreases,
 } from "./PluginAccessReview";
 import {
   sharedPluginUpdateChecks,
@@ -592,22 +593,33 @@ export function PluginImport({
     : requested && !conflict
       ? existing
       : undefined;
+  const releaseTarget = updateId ? currentPlugin : existing;
+  const increasesEffectiveAccess = (
+    next: ImportCandidate | undefined,
+    previous: PluginInfo | undefined,
+  ) =>
+    !!next &&
+    !!previous &&
+    pluginAccessIncreases(next.manifest, previous.manifest);
   const upToDate =
     !conflict &&
     !pinError &&
     !changesReference &&
-    // An identical package can still establish a missing source. Native keeps
-    // its enabled state and existing rollback target for the same revision.
+    // An identical package can still establish a missing source or grant
+    // previously stripped access (such as `agentEnv` after an upgrade). Native
+    // keeps its enabled state and existing rollback target for the same revision.
     !(updateId && !savedSource) &&
+    !increasesEffectiveAccess(candidate, releaseTarget) &&
     !!existing &&
-    samePluginRelease(candidate, updateId ? currentPlugin : existing);
+    samePluginRelease(candidate, releaseTarget);
   const updateAvailable =
     !error &&
     !(checkError && !preview) &&
     (preview
       ? !upToDate
       : checkedRelease !== undefined
-        ? !samePluginRelease(checkedRelease, currentPlugin)
+        ? !samePluginRelease(checkedRelease, currentPlugin) ||
+          increasesEffectiveAccess(sourceCheck?.candidate, currentPlugin)
         : initialUpdateAvailable);
   useEffect(() => {
     if (!reviewRequested || loading) return;

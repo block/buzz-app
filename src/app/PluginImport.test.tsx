@@ -4664,3 +4664,70 @@ it("shows a link's folder as read-only and sends it with the pinned commit", asy
     "Pinned to commit 0123456789ab on v1. Nothing is installed unless that commit is verified to be on it. Plugin folder: plugins/b. Only this folder is read.",
   );
 });
+
+it("offers review and Update for a same-revision install whose effective agentEnv access increased", async () => {
+  const user = userEvent.setup();
+  const manifestWith = (agentEnv: boolean) => ({
+    id: "example.harness",
+    name: "Example Harness",
+    apiVersion: 1 as const,
+    host: {
+      processes: [{ id: "agent", program: "example-agent", agentEnv }],
+    },
+  });
+  const installed: PluginInfo = {
+    ...rememberedPlugin,
+    manifest: manifestWith(false),
+    revision: "rev-same",
+    updateSource: { root: "/plugins", path: "dist" },
+  };
+  const candidate = {
+    path: "dist",
+    manifest: manifestWith(true),
+    revision: "rev-same",
+  };
+  const preview: ImportPreview = {
+    token: "tok-agent-env",
+    source: "/plugins",
+    commit: null,
+    candidates: [candidate],
+    warnings: [],
+  };
+  const installedCalls: Array<readonly [string, string]> = [];
+  const props = {
+    plugins: {
+      imports: {
+        checkFolder: async () => candidate,
+        previewFolder: async () => preview,
+        discard: async () => {},
+      },
+      installImport: async (token: string, path: string) => {
+        installedCalls.push([token, path]);
+        return true;
+      },
+      change: async () => true,
+    } as unknown as PluginManager,
+    catalog: {
+      profile: "test",
+      location: "test",
+      plugins: [installed],
+    },
+    busy: false,
+    updateId: installed.manifest.id,
+  };
+  const checks = createPluginUpdateChecks(props.plugins.imports);
+  await checks.check(installed);
+
+  render(<PluginImport {...props} updateChecks={checks} />);
+  expect(screen.queryByText("Up to date")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Update" }));
+  const dialog = await screen.findByRole("dialog", {
+    name: "Update Example Harness",
+  });
+  const confirm = within(dialog).getByRole("button", { name: "Update" });
+  expect(confirm).toBeVisible();
+  await user.click(confirm);
+  await waitFor(() =>
+    expect(installedCalls).toEqual([["tok-agent-env", "dist"]]),
+  );
+});

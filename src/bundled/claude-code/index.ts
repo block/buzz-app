@@ -350,7 +350,6 @@ export const apply: PluginModule["apply"] = (ctx) => {
     conversationFolders: true,
     conversationSections: true,
     conversationAddsAttention: true,
-    agentEnv: true,
     notes: true,
     skillFolders: ["~/.claude/skills"],
     hooks: { events: CLAUDE_HOOK_EVENTS },

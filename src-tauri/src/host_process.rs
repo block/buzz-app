@@ -696,14 +696,11 @@ pub(crate) async fn plugin_host_process_spawn<R: tauri::Runtime>(
     #[cfg(unix)]
     command.as_std_mut().process_group(0);
 
-    // Final ownership revalidation with zero awaits before command.spawn(),
-    // serialized against app_agent_set_type.
-    let envs = app.state::<crate::agent_env::AgentEnvs>();
-    let _env_turn = if secrets.iter().any(|s| s == crate::agent_env::SECRET) {
+    // Authoritative ownership and eligibility check under the cross-process
+    // agent identity lock, held synchronously across command.spawn().
+    let _agent_lock = if secrets.iter().any(|s| s == crate::agent_env::SECRET) {
         if let Some(agent) = env_agent.as_deref() {
-            let turn = envs.lock_turn().await;
-            crate::agent_env::ensure_eligible_owner(&app.state(), agent, &plugin).await?;
-            Some(turn)
+            Some(crate::agent_env::lock_eligible_owner(&app.state(), agent, &plugin).await?)
         } else {
             None
         }

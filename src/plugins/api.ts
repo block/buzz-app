@@ -174,6 +174,8 @@ declare module "@deepseek-ai/cordis" {
       webhookGateway?: boolean;
       deviceSettingWrites?: boolean;
       agentInstructionReads?: boolean;
+      /** Derived from an approved `host.processes[].agentEnv` grant in the manifest. */
+      agentEnv?: boolean;
     }>;
   }
 }

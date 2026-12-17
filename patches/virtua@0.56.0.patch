@@ -33,7 +33,7 @@ diff --git a/lib/index.js b/lib/index.js
 +    // Mac trackpad scrolling keeps the native range in the same coordinates
 +    // as the translated rows. Otherwise a run of zero-height titles can
 +    // shrink the end past the reader and clamp the very next wheel step.
-+    const held = () => wheel && isMacWebKit() ? _ : 0;
++    const held = (delta = 0) => wheel && isMacWebKit() ? _ + delta : 0;
 +    const shiftPending = () => {
 +        for (let e = h(I[0], 0), t = d(I[1], shiftEnd - 1, l() - 1); e <= t; e++) if (unmeasured(e)) return !0;
 +        return !1;
@@ -100,9 +100,9 @@ diff --git a/lib/index.js b/lib/index.js
 -                    S = 0, o || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 +                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 -                    const r = O();
-+                    const r = O() + held();
++                    const hold = held(), r = O() + hold;
 +                    // Don't scroll into empty space above the first row.
-+                    if (held() && (r <= 0 || O() <= 0)) {
++                    if (hold && (r <= 0 || O() <= 0)) {
 +                        release(), d |= 1, f = !0;
 +                        break;
 +                    }
@@ -131,7 +131,7 @@ diff --git a/lib/index.js b/lib/index.js
 -                    r(n, $), C(o(e) - t), d = 3, f = !0;
 +                    r(n, $);
 +                    const delta = o(e) - t;
-+                    const offset = O() + (wheel && isMacWebKit() ? _ + delta : 0);
++                    const offset = O() + held(delta);
 +                    // Release at the edge if the new range would clamp us.
 +                    wheel && 0 === z && offset >= 0 && offset <= s() - $ ? _ += delta : C(delta), d = 3, f = !0;
 +                    // A scroll-end deferred above lands once the shift's

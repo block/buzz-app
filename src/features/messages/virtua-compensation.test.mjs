@@ -719,16 +719,16 @@ it("holds the top rows when a removal past the held range lands before a flushed
   c.driver.U();
 });
 
+function pixelWheel(viewport, deltaY) {
+  viewport.dispatchEvent(
+    Object.assign(new Event("wheel"), { deltaMode: 0, deltaX: 0, deltaY }),
+  );
+}
+
 it("keeps the upward buffer when a message and a gutter gap measure before one scroll event", () => {
   const c = setup({ offset: 1000 });
   // A fractional Mac mouse notch still needs corrections during the glide.
-  c.viewport.dispatchEvent(
-    Object.assign(new Event("wheel"), {
-      deltaMode: 0,
-      deltaX: 0,
-      deltaY: -100.25,
-    }),
-  );
+  pixelWheel(c.viewport, -100.25);
   c.viewport.scrollTop = 900;
   c.viewport.dispatchEvent(new Event("scroll"));
   const readingUp = c.store.$(200);
@@ -960,9 +960,7 @@ it("keeps Mac trackpad momentum through shrinking gutter rows and the finger lif
   const move = (deltaY) => {
     // WKWebView can already have moved before the wheel listener runs.
     c.viewport.scrollTop += deltaY;
-    c.viewport.dispatchEvent(
-      Object.assign(new Event("wheel"), { deltaMode: 0, deltaX: 0, deltaY }),
-    );
+    pixelWheel(c.viewport, deltaY);
     c.viewport.dispatchEvent(new Event("scroll"));
   };
   const onScreen = () => c.store.i(15) - c.viewport.scrollTop;
@@ -998,9 +996,7 @@ it("lands at the first row when a trackpad reaches the top before idle", () => {
   c.store.M((mask) => {
     if (mask & 1) c.driver.te();
   });
-  c.viewport.dispatchEvent(
-    Object.assign(new Event("wheel"), { deltaMode: 0, deltaX: 0, deltaY: -50 }),
-  );
+  pixelWheel(c.viewport, -50);
   c.viewport.scrollTop = 300;
   c.viewport.dispatchEvent(new Event("scroll"));
   c.store.h(3, [
@@ -1172,13 +1168,7 @@ it.each(["MacIntel", "Linux x86_64"])(
     c.store.M((mask) => {
       if (mask & 1) c.viewport.max = c.store.t() - c.store.o();
     });
-    c.viewport.dispatchEvent(
-      Object.assign(new Event("wheel"), {
-        deltaMode: 0,
-        deltaX: 0,
-        deltaY: -50,
-      }),
-    );
+    pixelWheel(c.viewport, -50);
     c.viewport.scrollTop = 1250;
     c.viewport.dispatchEvent(new Event("scroll"));
     c.store.h(3, [[0, 150]]);

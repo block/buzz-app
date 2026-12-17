@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import {
   newMessageTarget,
   starredMessageTarget,
@@ -3714,7 +3715,7 @@ export function ChannelInventory({
             session={queries}
             finalFocus={createSectionTrigger}
             close={() => setCreatingSection(false)}
-            create={preferences.createSection}
+            create={(section) => preferences.createSection(section)}
             onCreated={(id) => sidebar.toggle(`group:${id}`, true)}
           />
         )}
@@ -3722,16 +3723,21 @@ export function ChannelInventory({
           <NewWorkspace
             session={queries}
             moveConversation
-            create={(section) => {
+            create={(section, retry) => {
               creatingFor.surface?.signal?.throwIfAborted();
               const refusal = prepareSoloMove(queries, creatingFor.channel.id);
               if (refusal) return Promise.reject(new Error(refusal));
-              return preferences.createAndAssign(creatingFor.channel.id, {
-                ...section,
-                ...(creatingFor.position
-                  ? { position: creatingFor.position }
-                  : {}),
-              });
+              return preferences.createAndAssign(
+                creatingFor.channel.id,
+                {
+                  ...section,
+                  ...(creatingFor.position
+                    ? { position: creatingFor.position }
+                    : {}),
+                },
+                undefined,
+                retry,
+              );
             }}
             onCreated={(id) => {
               if (creatingFor.channel.channelType !== "solo")
@@ -3757,7 +3763,11 @@ export function ChannelInventory({
           finalFocus={createChannelTrigger}
           session={queries}
           agents={agents}
-          destinations={preferences.data?.sections ?? []}
+          destinations={
+            preferences.data?.sections.filter(
+              ({ id }) => !isAskWorkspace(id),
+            ) ?? []
+          }
           initialGroup={initialGroup}
           initialStarred={initialStarred}
           groupsReady={preferences.writable}

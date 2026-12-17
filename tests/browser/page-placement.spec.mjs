@@ -630,7 +630,7 @@ test("Search keeps the centered title bar layout without plugin controls", async
   await page.setViewportSize({ width: legacy.viewport, height: 900 });
   await expect
     .poll(async () => {
-      const bounds = await search.boundingBox();
+      const bounds = await page.locator(".shell-menu-search").boundingBox();
       return (
         bounds && {
           width: Math.abs(bounds.width - legacy.width) < 1,
@@ -665,21 +665,26 @@ test.describe("Plugin toolbar", () => {
       await expect(search.getByText("Search", { exact: true })).toBeVisible();
       await expect
         .poll(async () => {
-          const [toolbar, capsule] = await Promise.all([
+          const [toolbar, capsule, group] = await Promise.all([
             controls.boundingBox(),
             search.boundingBox(),
+            page.locator(".shell-menu-search").boundingBox(),
           ]);
-          if (!toolbar || !capsule) return null;
+          if (!toolbar || !capsule || !group) return null;
           const min = await search.evaluate((button) =>
             parseFloat(getComputedStyle(button.parentElement).minWidth),
           );
           return {
-            readable: capsule.width >= min,
+            readable:
+              group.width >= min &&
+              (await search.evaluate(
+                (button) => button.scrollWidth <= button.clientWidth,
+              )),
             firstRow:
               Math.abs(
                 toolbar.y + toolbar.height / 2 - capsule.y - capsule.height / 2,
               ) < 2,
-            clearOfControls: toolbar.x + toolbar.width <= capsule.x,
+            clearOfControls: toolbar.x + toolbar.width <= group.x,
           };
         })
         .toEqual({ readable: true, firstRow: true, clearOfControls: true });
@@ -785,6 +790,9 @@ test("sidebar page rows and titlebar controls remain reachable through scale and
         exact: true,
       });
       await expect(search).toBeInViewport({ ratio: 1 });
+      await expect(
+        page.getByRole("button", { name: "Ask an agent", exact: true }),
+      ).toBeInViewport({ ratio: 1 });
       if (width >= 480 * scale) {
         await expect
           .poll(() =>
@@ -813,17 +821,22 @@ test("sidebar page rows and titlebar controls remain reachable through scale and
 
       await expect
         .poll(async () => {
-          const box = await search.boundingBox();
+          const box = await page.locator(".shell-menu-search").boundingBox();
+          const gap = await page
+            .locator(".shell-header")
+            .evaluate((header) =>
+              parseFloat(getComputedStyle(header).columnGap),
+            );
           const history = await page.locator(".shell-history").boundingBox();
           const actions = await page.locator(".shell-actions").boundingBox();
           const sameRow =
             Math.abs(box.y + box.height / 2 - history.y - history.height / 2) <
             1;
           if (width < 1024 * scale && sameRow) {
-            // Compact Search fills the available track, retaining the requested 24pt gaps.
+            // Search and Ask share the compact track between the controls.
             return Math.max(
-              Math.abs(box.x - history.x - history.width - 24 * scale),
-              Math.abs(actions.x - box.x - box.width - 24 * scale),
+              Math.abs(box.x - history.x - history.width - gap),
+              Math.abs(actions.x - box.x - box.width - gap),
             );
           }
           return Math.abs(box.x + box.width / 2 - width / 2);

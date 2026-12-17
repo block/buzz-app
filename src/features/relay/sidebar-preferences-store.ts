@@ -1,9 +1,13 @@
+import { AskFilingError, writeChatAssignment } from "./ask-chat-assignment";
+import type { ChannelDetailsCapability } from "./channel-details";
+import { isAskWorkspace } from "../solo/ask-workspace-id";
 import type { HeadPersistence } from "./persistence";
 import { isTransientFailure } from "./errors";
 import { projectSidebarPreferences } from "./sidebar-preferences";
 import { defaultSidebarSort } from "./sidebar-sort";
 import type {
   SidebarAssignmentMutator,
+  SidebarMoveRetry,
   SidebarAssignmentIntent,
   SidebarSectionOrderMutator,
   SidebarGroups,
@@ -67,6 +71,8 @@ const PREFERENCES_RESAVE_MS = 600_000;
 export function createSidebarPreferencesStore({
   read,
   readAfterWrite = read,
+  channelDetails,
+  hasAskLabel,
   available,
   write,
   writeStar,
@@ -85,6 +91,8 @@ export function createSidebarPreferencesStore({
   readAfterWrite?:
     | ((signal?: AbortSignal) => Promise<SidebarPreferences>)
     | undefined;
+  channelDetails?: ChannelDetailsCapability | undefined;
+  hasAskLabel?: (channelId: string) => boolean;
   available: boolean;
   write?: SidebarAssignmentMutator | undefined;
   writeStar?: SidebarStarMutator | undefined;
@@ -102,6 +110,31 @@ export function createSidebarPreferencesStore({
   const empty = (): Snapshot =>
     Object.freeze({ status: available ? "idle" : "unsupported" });
   let snapshot = empty();
+  // Preserve the full record for writes while keeping internal filing out of
+  // workspace lists, ordering, templates and agent tools.
+  let visible = snapshot;
+  function visibleSnapshot(source: Snapshot): Snapshot {
+    const data = source.data;
+    if (!data?.sections.some(({ id }) => isAskWorkspace(id))) return source;
+    return Object.freeze({
+      ...source,
+      data: Object.freeze({
+        ...data,
+        sections: freezeArray(
+          data.sections.filter(({ id }) => !isAskWorkspace(id)),
+        ),
+        ...(data.sectionOrder
+          ? {
+              sectionOrder: freezeArray(
+                data.sectionOrder.filter(
+                  (key) => !key.startsWith("group:ask-agent:"),
+                ),
+              ),
+            }
+          : {}),
+      }),
+    });
+  }
   let closed = false;
   let active:
     | { controller: AbortController; promise: Promise<void> }
@@ -176,8 +209,10 @@ export function createSidebarPreferencesStore({
         if (destination.starred) starred.add(channelId);
         else starred.delete(channelId);
       } else {
-        starred.delete(channelId);
         const created = destination.createSection;
+        // Only expose a history filing once its conditional write succeeds.
+        if (isAskWorkspace(created?.id ?? destination.sectionId)) continue;
+        starred.delete(channelId);
         if (created && !sections.some(({ id }) => id === created.id)) {
           const section = {
             id: created.id,
@@ -340,6 +375,7 @@ export function createSidebarPreferencesStore({
       ...(moves.length ? { moves: freezeArray(moves) } : {}),
       ...(failedOrder ? { orderError: failedOrder } : {}),
     });
+    visible = visibleSnapshot(snapshot);
     for (const listener of listeners) notify(listener);
   };
   // Both optimistic families overlay one confirmed snapshot. A completion only
@@ -489,6 +525,28 @@ export function createSidebarPreferencesStore({
     }
     return job.promise;
   }
+  function guardedDestination(
+    channelId: string,
+    destination: MoveDestination,
+    retry?: SidebarMoveRetry,
+  ): MoveDestination {
+    if ("starred" in destination || destination.expectedSectionId !== undefined)
+      return destination;
+    if (retry?.expectedSectionId !== undefined)
+      return { ...destination, expectedSectionId: retry.expectedSectionId };
+    const target = destination.createSection?.id ?? destination.sectionId;
+    const source = confirmed?.assignments[channelId];
+    if (isAskWorkspace(target))
+      return { ...destination, expectedSectionId: null };
+    if (
+      !target ||
+      !(isAskWorkspace(source) || (!source && hasAskLabel?.(channelId)))
+    )
+      return destination;
+    const expectedSectionId = source ?? null;
+    if (retry) retry.expectedSectionId = expectedSectionId;
+    return { ...destination, expectedSectionId };
+  }
   // Optimistic placement is a projection over confirmed data. Persistence keeps
   // assignment/create before Star removal. A failed
   // older intent cannot undo a later move or replace its retry state.
@@ -496,6 +554,7 @@ export function createSidebarPreferencesStore({
     channelId: string,
     destination: MoveDestination,
     signal?: AbortSignal,
+    retry?: SidebarMoveRetry,
   ): Promise<SidebarPreferences> {
     if (signal?.aborted) return Promise.reject(signal.reason);
     const intent: MoveIntent = { id: ++nextMove, channelId, destination };
@@ -514,6 +573,7 @@ export function createSidebarPreferencesStore({
         latestMove.set(channelId, intent.id);
         failedMoves.set(channelId, {
           ...intent,
+          destination: guardedDestination(channelId, destination, retry),
           id: previous?.id ?? intent.id,
           error,
         });
@@ -543,25 +603,54 @@ export function createSidebarPreferencesStore({
           check();
           if (creationUncertain && "createSection" in destination)
             throw new Error("Section creation is unavailable");
+          // Earlier queued moves may have failed. Decide from their confirmed
+          // outcome, and retain this source when retrying the same request.
+          destination = guardedDestination(channelId, destination, retry);
           const starring = "starred" in destination;
           // Always check the fresh assignment head on removal, even if cached
           // placement has no assignment. Another device may have changed it.
-          const groups = starring
+          const filing = starring
             ? undefined
-            : await write({ channelId, ...destination }, writeSignal);
-          check();
-          const stars = await writeStar(
-            { channelId, starred: starring && destination.starred },
-            writeSignal,
-          );
+            : await writeChatAssignment(
+                { channelId, ...destination },
+                write,
+                readAfterWrite,
+                channelDetails,
+                writeSignal,
+              );
           check();
           if (!confirmed)
             throw new Error("Sidebar group moves are unavailable");
-          confirmed = {
-            ...confirmed,
-            ...groups,
-            starred: stars,
-          };
+          const groups = filing?.groups;
+          // Initial history filing is conditional and never changes Favorites.
+          if (
+            !("starred" in destination) &&
+            isAskWorkspace(
+              destination.createSection?.id ?? destination.sectionId,
+            )
+          ) {
+            confirmed = { ...confirmed, ...groups };
+            return retained(confirmed);
+          }
+          const stars = await writeStar(
+            {
+              channelId,
+              starred: "starred" in destination && destination.starred,
+            },
+            writeSignal,
+          ).catch((error) => {
+            check();
+            if (filing?.kept && confirmed) {
+              // A kept Ask chat remains visibly filed even if Favorites fails.
+              confirmed = { ...confirmed, ...groups };
+              throw new AskFilingError(
+                "Workspace saved. Couldn’t confirm Favorites. Retry the move.",
+              );
+            }
+            throw error;
+          });
+          check();
+          confirmed = { ...confirmed, ...groups, starred: stars };
           return retained(confirmed);
         } catch (error) {
           if (
@@ -572,6 +661,7 @@ export function createSidebarPreferencesStore({
           )
             failedMoves.set(channelId, {
               ...intent,
+              destination,
               error: error instanceof Error ? error.message : String(error),
             });
           throw error;
@@ -1161,8 +1251,9 @@ export function createSidebarPreferencesStore({
         channelId: string,
         section: NonNullable<SidebarAssignmentIntent["createSection"]>,
         signal?: AbortSignal,
+        retry?: SidebarMoveRetry,
       ) {
-        return move(channelId, { createSection: section }, signal);
+        return move(channelId, { createSection: section }, signal, retry);
       },
       get removeSectionWritable() {
         return (
@@ -1188,7 +1279,9 @@ export function createSidebarPreferencesStore({
       },
       // Keep explicit one-shot reads compatible; views use the retained snapshot.
       read,
-      snapshot: () => snapshot,
+      snapshot: () => visible,
+      hasSection: (id: string) =>
+        snapshot.data?.sections.some((section) => section.id === id) ?? false,
       subscribe(listener: () => void) {
         if (closed) return () => {};
         listeners.add(listener);
@@ -1251,6 +1344,7 @@ export function createSidebarPreferencesStore({
       active?.controller.abort();
       active = undefined;
       snapshot = empty();
+      visible = snapshot;
       listeners.clear();
     },
   };

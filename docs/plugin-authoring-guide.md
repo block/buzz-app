@@ -1545,7 +1545,9 @@ runs the tool on this device and posts through the provider as the agent.
   `client.queueMessage`. Buzz saves the receipt first, then posts through
   `publish` under the operation `message:<plugin>:<operationId>`, and
   confirms the post by a read. That `publish` call's `signal` aborts when
-  the message loses its posting access. The receipt survives a restart, and
+  the message loses its posting access, and after 60 seconds, when Buzz
+  stops waiting and asks again later with the same operation. The receipt
+  survives a restart, and
   `messageDelivery.status` and `messageDelivery.wake` work as for an agent
   on this device. The agent must be allowed to post at the destination.
 - A repeat of `id` while the call runs joins it; one that differs in

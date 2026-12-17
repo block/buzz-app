@@ -20720,6 +20720,82 @@ it("stops a provider's post of a hosted agent's queued message when access ends"
   await expect(stopped.promise).resolves.toBe(true);
 });
 
+it("keeps a hosted agent's queued message while its community's agent records are unread", async () => {
+  const rows = hostedJournal();
+  const { plugin, service, call, publish, request } =
+    await toolCaller(deliversMessages);
+  call.mockImplementationOnce(async (client) => {
+    await client.queueMessage?.({
+      operationId: "report-6",
+      channel: hostedChannel,
+      text: "Review done",
+    });
+    return "queued";
+  });
+  await plugin.agents.callHostedTool(request);
+  const agent = service
+    .snapshot()
+    .agents.find(({ pubkey }) => pubkey === hostedKey);
+  assert.exists(agent);
+  // As after a reconnect: the device's list is settled, the records are not.
+  const internals = service as unknown as {
+    listings: Map<string, unknown>;
+    update(): void;
+  };
+  const read = [...internals.listings];
+  internals.listings.clear();
+  internals.update();
+  expect(
+    service.snapshot().agents.some(({ pubkey }) => pubkey === hostedKey),
+  ).toBe(false);
+  drain(service);
+  await vi.waitFor(() =>
+    expect([...rows.values()][0]?.retries).toBeGreaterThan(0),
+  );
+  expect([...rows.values()][0]).toMatchObject({
+    text: "Review done",
+    receipt: { operationId: "report-6", status: "queued" },
+  });
+  expect(publish).not.toHaveBeenCalled();
+  for (const [origin, listed] of read) internals.listings.set(origin, listed);
+});
+
+it("stops waiting for a provider that never posts a hosted agent's queued message", async () => {
+  const rows = hostedJournal();
+  const limit = new AbortController();
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockReturnValue(limit.signal);
+  onTestFinished(() => timeout.mockRestore());
+  const { plugin, service, call, publish, request } =
+    await toolCaller(deliversMessages);
+  publish.mockImplementationOnce(() => new Promise(() => {}));
+  call.mockImplementationOnce(async (client) => {
+    await client.queueMessage?.({
+      operationId: "report-7",
+      channel: hostedChannel,
+      text: "Review done",
+    });
+    return "queued";
+  });
+  await plugin.agents.callHostedTool(request);
+  drain(service);
+  await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1));
+  const [{ signal }] = publish.mock.calls[0] as unknown as [
+    { signal: AbortSignal },
+  ];
+  limit.abort(new DOMException("Timed out", "TimeoutError"));
+  expect(signal.aborted).toBe(true);
+  // The row waits for a retry under the same operation, still uncertain.
+  await vi.waitFor(() =>
+    expect([...rows.values()][0]).toMatchObject({
+      attempted: true,
+      retries: 1,
+      receipt: { operationId: "report-7", status: "queued" },
+    }),
+  );
+});
+
 it("queues a hosted agent's message from a tool of another plugin than its provider", async () => {
   hostedJournal();
   const { ctx, plugin, service, publish, request } = await toolCaller(

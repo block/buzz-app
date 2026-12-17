@@ -303,10 +303,12 @@ export function GutterMarkRun({
   onOpenThread,
   previousId,
   nextId,
+  unreadAfter = false,
   onReveal,
   gutterMarks,
   arrival,
 }: {
+  unreadAfter?: boolean;
   /** Place the mark and report whether its virtual neighbors have measured. */
   onReveal?(target: HTMLElement): boolean;
   gutterMarks?: ConversationExtensions["gutterMarks"] | undefined;
@@ -478,17 +480,15 @@ export function GutterMarkRun({
         after = watch(after, next);
         observeMutations();
       }
-      // Read committed padding: a second measurement can precede React's
-      // commit of the result from the first one.
-      const {
-        top: y,
-        height: total,
-        width,
-        left,
-      } = node.getBoundingClientRect();
-      const line = list
-        .querySelector("[data-new-messages-boundary]")
-        ?.getBoundingClientRect();
+      const { top: y, height, width, left } = node.getBoundingClientRect();
+      const boundary = list.querySelector("[data-new-messages-boundary]");
+      // Virtua can still place the unread divider using the old tray height
+      // after React commits new padding. When the divider follows this run,
+      // measure from its item's top so the pending change can't feed back
+      // into the gap.
+      const nextItem = unreadAfter ? boundary?.closest("li") : undefined;
+      const total = nextItem ? nextItem.getBoundingClientRect().top - y : height;
+      const line = boundary?.getBoundingClientRect();
       // Virtua changes list height and mounts unrelated rows as we scroll.
       // Only walk painted descendants when something changed at this seam.
       // Use relative positions so moving the entire group costs no text ranges.
@@ -598,7 +598,7 @@ export function GutterMarkRun({
       mutations?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [compact, sides, previousId, nextId, expanded]);
+  }, [compact, sides, previousId, nextId, expanded, unreadAfter]);
   useLayoutEffect(() => {
     if (expanded) {
       focusAfterCollapse.current = false;

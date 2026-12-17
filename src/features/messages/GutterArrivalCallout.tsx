@@ -700,7 +700,7 @@ export function GutterArrivalCallout({
                 className={styles.arrivalRimArc}
                 pathLength={1000}
                 fill="none"
-                strokeWidth="0.95"
+                strokeWidth="1"
                 strokeLinecap="round"
               />
             </g>

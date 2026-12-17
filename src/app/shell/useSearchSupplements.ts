@@ -52,8 +52,8 @@ export type SupplementAnswer = Readonly<{
    * registration, and no change notice came after its request. A row from an
    * answer that is no longer current must not open. */
   current: () => boolean;
-  /** Whether this request is still active but a change notice retired the
-   * answer. Read at selection time because React may not have rendered yet. */
+  /** Whether a change notice retired this answer and Enter can still wait
+   * for its replacement. Read at selection time before React renders. */
   refreshing: () => boolean;
 }>;
 
@@ -174,6 +174,7 @@ export function useSearchSupplements({
   query,
   scope,
   hasPage,
+  onWaitExpired,
 }: {
   entries: readonly RegisteredSearchSupplement[];
   /** The typed text, or empty when search should not ask. */
@@ -181,6 +182,8 @@ export function useSearchSupplements({
   scope: NavigationScope;
   /** Whether a target names a page its plugin registered. */
   hasPage: (target: PageTarget) => boolean;
+  /** Drops a held choice when this supplement's shared wait expires. */
+  onWaitExpired?: (entry: RegisteredSearchSupplement) => void;
 }): readonly SupplementAnswer[] {
   const text = query.trim();
   const request = text
@@ -198,6 +201,8 @@ export function useSearchSupplements({
   });
   const hasPageRef = useRef(hasPage);
   hasPageRef.current = hasPage;
+  const onWaitExpiredRef = useRef(onWaitExpired);
+  onWaitExpiredRef.current = onWaitExpired;
   // Each change notice counts here at once, before search asks again: rows
   // from before it stay in place while the new answer loads, but cannot
   // open, since the item they name may be gone.
@@ -263,6 +268,7 @@ export function useSearchSupplements({
         entry: RegisteredSearchSupplement;
         request: string;
         timer: ReturnType<typeof setTimeout>;
+        expired: boolean;
       }
     >(),
   );
@@ -325,17 +331,19 @@ export function useSearchSupplements({
       const wait = waits.current.get(entry.key);
       if (wait?.entry !== entry || wait.request !== request) {
         endWait(entry.key);
-        waits.current.set(entry.key, {
+        const nextWait = {
           entry,
           request,
-          timer: setTimeout(
-            () =>
-              setOver((before) =>
-                new Map(before).set(entry.key, { entry, request }),
-              ),
-            SUPPLEMENT_WAIT,
-          ),
-        });
+          expired: false,
+          timer: setTimeout(() => {
+            nextWait.expired = true;
+            onWaitExpiredRef.current?.(entry);
+            setOver((before) =>
+              new Map(before).set(entry.key, { entry, request }),
+            );
+          }, SUPPLEMENT_WAIT),
+        };
+        waits.current.set(entry.key, nextWait);
       }
       const generation = generations.current.get(entry.key) ?? 0;
       // A change notice retires this run at once, before React aborts it.
@@ -476,7 +484,14 @@ export function useSearchSupplements({
       rows: kept.rows,
       ...(kept.status !== undefined ? { status: kept.status } : {}),
       current: () => sameRequest() && sameGeneration(),
-      refreshing: () => sameRequest() && !sameGeneration(),
+      refreshing: () => {
+        const wait = waits.current.get(entry.key);
+        return (
+          sameRequest() &&
+          !sameGeneration() &&
+          !(wait?.entry === entry && wait.request === asked && wait.expired)
+        );
+      },
     };
   });
 }

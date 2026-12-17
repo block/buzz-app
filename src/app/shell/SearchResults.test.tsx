@@ -13690,6 +13690,18 @@ it.each([
       viewer: viewer.pubkey,
       communityOrigin: "wss://relay.test",
     };
+    const doc = {
+      id: "doc",
+      label: "Release",
+      target: {
+        version: 1 as const,
+        kind: "page" as const,
+        pluginId: "example.docs",
+        pageId: "doc",
+        scope,
+      },
+    };
+    let changed = () => {};
     let answer = (_: SearchSupplementResult) => {};
     const entry = {
       key: "example.docs/docs",
@@ -13699,9 +13711,17 @@ it.each([
       title: "Docs",
       search: () =>
         new Promise<SearchSupplementResult>((resolve) => (answer = resolve)),
+      subscribe: (listener: () => void) => {
+        changed = listener;
+        return () => {};
+      },
     };
     const open = vi.fn();
     const openConversation = vi.fn();
+    const enter = () =>
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
+        key: "Enter",
+      });
     const groupNames = () =>
       within(screen.getByRole("listbox"))
         .getAllByRole("group")
@@ -13729,28 +13749,10 @@ it.each([
       expect(groupNames().slice(0, 2)).toEqual(["Chats", "Channels"]);
       // Enter with the chat showing, before the plugin answers: it waits
       // only where the plugin could still take Enter.
-      fireEvent.keyDown(screen.getByRole("combobox", { name: "Search Buzz" }), {
-        key: "Enter",
-      });
+      enter();
       expect(openConversation).toHaveBeenCalledTimes(opens === "chat" ? 1 : 0);
       expect(open).not.toHaveBeenCalled();
-      await act(async () =>
-        answer({
-          items: [
-            {
-              id: "doc",
-              label: "Release",
-              target: {
-                version: 1,
-                kind: "page",
-                pluginId: "example.docs",
-                pageId: "doc",
-                scope,
-              },
-            },
-          ],
-        }),
-      );
+      await act(async () => answer({ items: [doc] }));
       await screen.findByRole("group", { name: "Docs" });
       // Only the plugin moves, and only past a lone exact chat; the host
       // groups keep their order.
@@ -13758,6 +13760,22 @@ it.each([
       if (opens === "plugin") {
         await waitFor(() => expect(open).toHaveBeenCalledOnce());
         expect(openConversation).not.toHaveBeenCalled();
+        const moved = {
+          ...doc,
+          target: { ...doc.target, route: { version: 1, params: "new" } },
+        };
+        for (const items of [[moved], []]) {
+          await act(async () => changed());
+          const docs = screen.getByRole("group", { name: "Docs" });
+          expect(docs).toHaveTextContent("Searching…");
+          expect(
+            within(docs).getByRole("option", { selected: true }),
+          ).toBeVisible();
+          enter();
+          await act(async () => answer({ items }));
+          expect(open).toHaveBeenCalledOnce();
+          expect(openConversation).not.toHaveBeenCalled();
+        }
       } else {
         expect(openConversation).toHaveBeenCalledOnce();
         expect(open).not.toHaveBeenCalled();
@@ -14306,6 +14324,55 @@ it("opens a plugin row chosen while its data refreshes only once the next answer
       await act(async () => answer({ items }));
       expect(open).toHaveBeenCalledOnce();
     }
+    const firstRow = () =>
+      screen.getByRole("option", { name: "Zebra release", selected: true });
+    const secondRow = screen.getByRole("option", {
+      name: "Zebra release notes",
+    });
+    press("ArrowUp");
+    expect(firstRow()).toBeVisible();
+    fireEvent.pointerMove(secondRow, { clientX: 1, clientY: 1 });
+    fireEvent.pointerMove(secondRow, { clientX: 2, clientY: 1 });
+    expect(secondRow).toHaveAttribute("aria-selected", "true");
+    await act(async () => changed());
+    enter();
+    fireEvent.pointerOut(secondRow, { relatedTarget: document.body });
+    expect(firstRow()).toBeVisible();
+    await act(async () => answer({ items }));
+    expect(open).toHaveBeenCalledOnce();
+
+    await act(async () => changed());
+    enter();
+    // jsdom's empty row bounds place it outside the scrollport on scroll.
+    const scroller = firstRow().closest(".search-palette-scroll");
+    assert(scroller);
+    fireEvent.scroll(scroller);
+    expect(screen.queryByRole("option", { selected: true })).toBeNull();
+    await act(async () => answer({ items }));
+    expect(open).toHaveBeenCalledOnce();
+
+    vi.useFakeTimers();
+    press("ArrowDown");
+    expect(firstRow()).toBeVisible();
+    const beforeRefresh = calls;
+    await act(async () => {
+      changed();
+      enter();
+    });
+    expect(calls).toBe(beforeRefresh + 1);
+    await act(async () => vi.advanceTimersByTimeAsync(750));
+    await act(async () => changed());
+    expect(calls).toBe(beforeRefresh + 2);
+    await act(async () => vi.advanceTimersByTimeAsync(SUPPLEMENT_WAIT - 750));
+    expect(screen.getByRole("group", { name: "Docs" })).toHaveTextContent(
+      "Searching…",
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(200));
+    await act(async () => answer({ items }));
+    expect(screen.getByRole("group", { name: "Docs" })).not.toHaveTextContent(
+      "Searching…",
+    );
+    expect(open).toHaveBeenCalledOnce();
   } finally {
     cleanup();
     owner.dispose();

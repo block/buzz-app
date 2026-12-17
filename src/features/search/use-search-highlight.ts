@@ -32,7 +32,7 @@ export function useSearchHighlight({
   highlightEmpty = false,
   wrap = false,
   pending = false,
-  holdFirst = false,
+  holdFirst,
   isAction,
   passOver,
   initial,
@@ -44,7 +44,7 @@ export function useSearchHighlight({
   keys: readonly string[];
   onChoose: (key: string) => void;
   /** Drops a choice the caller is holding when the user moves to another
-   * row, makes a new choice, or presses Escape. */
+   * row, clears the highlight, makes a new choice, or presses Escape. */
   onCancelPendingChoice?: (() => void) | undefined;
   /** Whether the rows are showing, for a picker in a popup. Reopening
    * scrolls the highlighted row back into view. */
@@ -60,10 +60,9 @@ export function useSearchHighlight({
   wrap?: boolean;
   /** A row that should lead may still arrive for this text. */
   pending?: boolean;
-  /** The first row may still give way to another for this text: Enter on
-   * the automatic highlight waits, as for `pending`, then chooses the row
-   * first by then. With no row highlighted, Enter does nothing. */
-  holdFirst?: boolean;
+  /** While set, the first row may still give way to another for this text.
+   * The predicate identifies which automatic highlight starts that wait. */
+  holdFirst?: ((key: string) => boolean) | undefined;
   /** Whether a row acts on the search, such as narrowing it, rather than
    * being a result. */
   isAction?: ((key: string) => boolean) | undefined;
@@ -138,10 +137,11 @@ export function useSearchHighlight({
     onCancelPendingChoice?.();
     if (key) onChoose(key);
   };
+  const holdingFirst = !!holdFirst;
   // biome-ignore lint/correctness/useExhaustiveDependencies: choose calls the latest onChoose.
   useEffect(() => {
-    if (open && awaiting === query && !pending && !holdFirst) choose(first);
-  }, [open, awaiting, query, first, pending, holdFirst]);
+    if (open && awaiting === query && !pending && !holdingFirst) choose(first);
+  }, [open, awaiting, query, first, pending, holdingFirst]);
   const rowId = (key: string) => `${id}-${key}`;
   /** Highlights a row for the user, which drops a waiting Enter. */
   const select = (key: string, pointer = false) => {
@@ -225,6 +225,7 @@ export function useSearchHighlight({
      * An Enter waiting for its row is dropped too. */
     clear: () => {
       setAwaiting(undefined);
+      onCancelPendingChoice?.();
       setSelection((previous) => ({
         ...previous,
         query,
@@ -254,6 +255,7 @@ export function useSearchHighlight({
         const key = keys.includes(selection.resting)
           ? selection.resting
           : fallback;
+        if (key !== active) onCancelPendingChoice?.();
         setSelection((previous) =>
           previous.pointer ? { ...previous, key, cleared: !key } : previous,
         );
@@ -342,7 +344,7 @@ export function useSearchHighlight({
       if (
         event.key === "Enter" &&
         !(valid && (selection.moves || selection.pointer)) &&
-        ((holdFirst && index >= 0) ||
+        ((index >= 0 && holdFirst?.(active)) ||
           (pending && keys.every((key) => isAction?.(key) || passOver?.(key))))
       ) {
         event.preventDefault();

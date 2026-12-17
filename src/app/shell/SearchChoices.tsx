@@ -275,7 +275,7 @@ export function SearchChoices({
   inlineSettings,
   open = true,
   pending = false,
-  holdFirst = false,
+  holdFirst,
   isAction,
   views,
   highlightEmpty = false,
@@ -299,7 +299,7 @@ export function SearchChoices({
    * text, so Enter that no one moved waits like `pending`, even with rows
    * showing. One group shown whole keeps its order, so its Enter never
    * waits. */
-  holdFirst?: boolean;
+  holdFirst?: ((key: string) => boolean) | undefined;
   /** Whether a row acts on the search rather than being a result, so Enter
    * on it can wait for `pending` like Enter before any row. */
   isAction?: (key: string) => boolean;
@@ -525,7 +525,7 @@ export function SearchChoices({
     },
     open,
     pending,
-    holdFirst: holdFirst && !scoped,
+    holdFirst: scoped ? undefined : holdFirst,
     isAction,
     passOver: (key) => passed.has(key),
     highlightEmpty,

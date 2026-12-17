@@ -933,6 +933,9 @@ export function SearchResults({
     query: supplementQuery,
     scope: supplements?.scope ?? NO_SCOPE,
     hasPage: (target) => !!supplements?.pagePresentation(target),
+    onWaitExpired: (entry) => {
+      if (heldPick.current?.entry === entry) heldPick.current = undefined;
+    },
   });
   const personDirectory = usePersonDirectory(
     session,
@@ -3374,7 +3377,11 @@ export function SearchResults({
         // While a plugin still answers, an exact chat that leads alone may
         // yet give way to an exact plugin row, so an untouched Enter waits
         // for the plugin. A row the user highlighted opens at once.
-        holdFirst={!asking && !guideOpen && pluginPending && !!exactChats}
+        holdFirst={
+          !asking && !guideOpen && pluginPending && exactChats
+            ? (key) => key === exactChats.destinations[0]?.key
+            : undefined
+        }
         isAction={isSearchAction}
         // The guide's rows add filters; Tab doesn't complete into them.
         completing={

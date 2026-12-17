@@ -540,9 +540,13 @@ if that desktop app is up and running.
   If settings change elsewhere while you’re reviewing a switch, choose
   **Reload settings**, then pick the harness again to review the updated preview.
 - **Settings → Agent details → Environment variables** sets variables one local
-  Claude Code, Codex, Goose or Pi agent starts with, such as API keys. They're
-  kept in the OS credential store on this computer, never synced, and values
-  aren't shown again after saving. Protected agents don't get them, and a
+  Claude Code, Codex, Goose, Pi or approved external agent plugin starts with,
+  such as API keys. They're kept in the OS credential store on this computer,
+  never synced, and values aren't shown again after saving. External agent
+  plugins must declare `agentEnv` on a process and be reviewed in Settings; a
+  plugin installed before Buzz disclosed this grant needs a Settings update
+  review before the editor and variables turn on, and can read those variables
+  through its spawned process. Protected agents don't get them, and a
   harness's own variables win, except that a saved `ANTHROPIC_API_KEY` wins over
   the shared Claude key. Names that choose a model, provider or endpoint,
   `PATH`, and `BUZZ_*`/`NOSTR_*` are refused. A save applies to agent processes
@@ -558,8 +562,9 @@ if that desktop app is up and running.
   error and offers **Remove from Buzz anyway**. That takes the agent out of
   Buzz only, so its provider may still hold it.
 - **Settings → Agent setup → Environment variables**, below **Harness
-  defaults**, is one list every local agent on this device except custom ACP
-  agents starts with. An
+  defaults**, is one list every local bundled agent (except custom ACP agents)
+  and every approved external agent plugin with `agentEnv` on this device starts
+  with. An
   agent's own list wins over it for a variable with the same name. **Restart
   agents** asks first, then reloads Buzz, which ends calls and turns in
   progress, so every local agent's next message starts it with the saved list.

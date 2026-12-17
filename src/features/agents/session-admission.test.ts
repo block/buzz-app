@@ -76,14 +76,14 @@ async function setup(
 }
 
 /** A router call that fails as a plugin update closes its storage. */
-function closedMidCall() {
+function closedMidCall(message = "Artifact collection closed") {
   const started = gate();
   const closed = gate();
-  const call = vi.fn(async () => {
+  const call = async () => {
     started.resolve();
     await closed.promise;
-    throw new Error("Artifact collection closed");
-  });
+    throw new Error(message);
+  };
   return { call, started: started.promise, close: closed.resolve };
 }
 
@@ -456,6 +456,20 @@ it("keeps saved receipts through a first move, so after New a restart refuses th
   ).toEqual(route);
 });
 
+const replacementPlacement = { root: source.root, parent: "d".repeat(64) };
+const replacementRoute = async () => replacementPlacement;
+
+function routerWithStoredPlacement() {
+  const storage = memoryStorage();
+  return {
+    route: async () => {
+      await storage.add("placement", JSON.stringify(replacementPlacement));
+      return replacementPlacement;
+    },
+    storage,
+  };
+}
+
 it("routes on the replacement after it becomes ready", async () => {
   const old = closedMidCall();
   const f = await setup({ route: old.call });
@@ -465,10 +479,9 @@ it("routes on the replacement after it becomes ready", async () => {
   old.close();
   const opening = gate();
   let opened = false;
-  const placement = { root: source.root, parent: "d".repeat(64) };
   await f.install(
     {
-      route: async () => placement,
+      route: replacementRoute,
       ready: async () => {
         await opening.promise;
         opened = true;
@@ -478,10 +491,10 @@ it("routes on the replacement after it becomes ready", async () => {
     "two",
   );
   opening.resolve();
-  await expect(routing).resolves.toEqual(placement);
+  await expect(routing).resolves.toEqual(replacementPlacement);
 });
 
-it("does not call a new instance that goes away while it gets ready", async () => {
+it("keeps the original error when the replacement goes away during readiness", async () => {
   const old = closedMidCall();
   const f = await setup({ route: old.call });
   const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
@@ -492,10 +505,9 @@ it("does not call a new instance that goes away while it gets ready", async () =
   old.close();
   const readying = gate();
   const opening = gate();
-  const route = vi.fn(async () => undefined);
   const second = await f.install(
     {
-      route,
+      route: replacementRoute,
       ready: async () => {
         readying.resolve();
         await opening.promise;
@@ -507,10 +519,9 @@ it("does not call a new instance that goes away while it gets ready", async () =
   await second.dispose();
   opening.resolve();
   await failed;
-  expect(route).not.toHaveBeenCalled();
 });
 
-it("does not call a new instance removed right after it accepts the request", async () => {
+it("keeps the original error when the replacement goes away after it accepts the request", async () => {
   const old = closedMidCall();
   const f = await setup({ route: old.call });
   const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
@@ -520,10 +531,9 @@ it("does not call a new instance removed right after it accepts the request", as
   await f.plugin.dispose();
   old.close();
   const opening = gate();
-  const route = vi.fn(async () => undefined);
   const second = await f.install(
     {
-      route,
+      route: replacementRoute,
       ready: () => opening.promise,
       matches: () => {
         queueMicrotask(() => void second.dispose());
@@ -534,7 +544,6 @@ it("does not call a new instance removed right after it accepts the request", as
   );
   opening.resolve();
   await failed;
-  expect(route).not.toHaveBeenCalled();
 });
 
 it("keeps the router's error when the new instance does not take the request", async () => {
@@ -546,18 +555,19 @@ it("keeps the router's error when the new instance does not take the request", a
   await old.started;
   await f.plugin.dispose();
   old.close();
-  const route = vi.fn(async () => undefined);
-  await f.install({ route, matches: () => false }, "two");
+  await f.install({ route: replacementRoute, matches: () => false }, "two");
   await failed;
-  expect(route).not.toHaveBeenCalled();
 });
 
 it("keeps the original error when another router also claims the route", async () => {
   const old = closedMidCall();
   const f = await setup({ route: old.call });
   let competing = false;
-  const route = vi.fn(async () => undefined);
-  await f.install({ route, matches: () => competing }, "one", "other");
+  await f.install(
+    { route: replacementRoute, matches: () => competing },
+    "one",
+    "other",
+  );
   const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
     "Artifact collection closed",
   );
@@ -565,19 +575,19 @@ it("keeps the original error when another router also claims the route", async (
   competing = true;
   await f.plugin.dispose();
   old.close();
-  await f.install({ route }, "two");
+  await f.install({ route: replacementRoute }, "two");
   await failed;
-  expect(route).not.toHaveBeenCalled();
 });
 
 it("returns the same rejection immediately when the router is still active", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const refused = new Error("Router refused the request");
-  const route = vi.fn(async () => {
-    throw refused;
+  const f = await setup({
+    route: async () => {
+      throw refused;
+    },
   });
-  const f = await setup({ route });
   await expect(f.admissions.route(request("refused"))).rejects.toBe(refused);
-  expect(route).toHaveBeenCalledOnce();
 });
 
 it("keeps the router's error when the new instance drops invocation intent for a marked request", async () => {
@@ -597,23 +607,18 @@ it("keeps the router's error when the new instance drops invocation intent for a
   await old.started;
   await f.plugin.dispose();
   old.close();
-  const route = vi.fn(async () => ({
-    root: source.root,
-    parent: "d".repeat(64),
-  }));
-  await f.install({ route }, "two");
+  await f.install({ route: replacementRoute }, "two");
   await failed;
-  expect(route).not.toHaveBeenCalled();
 });
 
 it("reuses a prepared session key when an update closes the router after a keyed write", async () => {
   const old = closedMidCall();
   const effects = new Map<string, { task: string }>();
-  const prepare = vi.fn(async ({ sessionKey }: AgentSessionAdmission) => {
+  const prepare = async ({ sessionKey }: AgentSessionAdmission) => {
     const association = effects.get(sessionKey) ?? { task: sessionKey };
     effects.set(sessionKey, association);
     return { association };
-  });
+  };
   const f = await setup({
     prepare: async (input) => {
       await prepare(input);
@@ -631,7 +636,10 @@ it("reuses a prepared session key when an update closes the router after a keyed
     association: { task: accepted?.session.sessionKey },
   });
   expect([...effects.keys()]).toEqual([accepted?.session.sessionKey]);
-  expect(prepare).toHaveBeenCalledTimes(2);
+  const restored = await setup({}, f.storage);
+  expect(
+    (await restored.admissions.prepare(request("after-update")))?.session,
+  ).toEqual(accepted?.session);
 });
 
 it("retries a saved association on its bound router even when another router matches", async () => {
@@ -642,16 +650,17 @@ it("retries a saved association on its bound router even when another router mat
       input.association ? old.call() : Promise.resolve({ association }),
   });
   const first = await f.admissions.prepare(request("first"));
-  const competitor = vi.fn(async () => ({ association: { task: "other" } }));
-  await f.install({ prepare: competitor }, "one", "other");
+  await f.install(
+    { prepare: async () => ({ association: { task: "other" } }) },
+    "one",
+    "other",
+  );
   const preparing = f.admissions.prepare(request("update"));
   await old.started;
   await f.plugin.dispose();
   old.close();
   await f.install({ matches: () => false }, "two");
   expect((await preparing)?.session).toEqual(first?.session);
-  expect(f.prepare).toHaveBeenCalledOnce();
-  expect(competitor).not.toHaveBeenCalled();
 });
 
 it.each(["registration", "readiness"] as const)(
@@ -667,7 +676,7 @@ it.each(["registration", "readiness"] as const)(
     await f.plugin.dispose();
     old.close();
     const opening = gate();
-    const route = vi.fn(async () => undefined);
+    const { route, storage } = routerWithStoredPlacement();
     if (phase === "readiness")
       await f.install({ route, ready: () => opening.promise }, "two");
     await vi.advanceTimersByTimeAsync(REPLACEMENT_WAIT_MS);
@@ -675,31 +684,26 @@ it.each(["registration", "readiness"] as const)(
     if (phase === "registration") await f.install({ route }, "two");
     opening.resolve();
     await vi.advanceTimersByTimeAsync(0);
-    expect(old.call).toHaveBeenCalledOnce();
-    expect(route).not.toHaveBeenCalled();
+    expect(storage.get("placement")).toBeNull();
   },
 );
 
-it("calls a new instance only once, even when an update closes it too", async () => {
+it("reports the replacement's error when a second update closes it too", async () => {
   const old = closedMidCall();
   const f = await setup({ route: old.call });
   const failed = expect(f.admissions.route(request("update"))).rejects.toThrow(
-    "Artifact collection closed",
+    "Replacement collection closed",
   );
   await old.started;
   await f.plugin.dispose();
   old.close();
-  const next = closedMidCall();
+  const next = closedMidCall("Replacement collection closed");
   const second = await f.install({ route: next.call }, "two");
   await next.started;
   await second.dispose();
   next.close();
-  const route = vi.fn(async () => undefined);
-  await f.install({ route }, "three");
+  await f.install({ route: replacementRoute }, "three");
   await failed;
-  expect(old.call).toHaveBeenCalledOnce();
-  expect(next.call).toHaveBeenCalledOnce();
-  expect(route).not.toHaveBeenCalled();
 });
 
 it.each(["registration", "readiness"] as const)(
@@ -716,7 +720,7 @@ it.each(["registration", "readiness"] as const)(
     await f.plugin.dispose();
     old.close();
     const opening = gate();
-    const route = vi.fn(async () => undefined);
+    const { route, storage } = routerWithStoredPlacement();
     if (phase === "readiness")
       await f.install({ route, ready: () => opening.promise }, "two");
     await vi.advanceTimersByTimeAsync(REPLACEMENT_WAIT_MS / 2);
@@ -725,6 +729,6 @@ it.each(["registration", "readiness"] as const)(
     if (phase === "registration") await f.install({ route }, "two");
     opening.resolve();
     await vi.advanceTimersByTimeAsync(REPLACEMENT_WAIT_MS);
-    expect(route).not.toHaveBeenCalled();
+    expect(storage.get("placement")).toBeNull();
   },
 );

@@ -1199,12 +1199,20 @@ test("live membership changes move the gutter mark with its title callout and ne
   await expect(profile).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.locator("output")).toHaveText("Opened profile Jordan");
-  await expect(
-    history
-      .locator("[data-gutter-run]")
-      .last()
-      .locator("[data-membership-row]"),
-  ).toBeVisible();
+  const notice = shared.last().locator("[data-membership-row]");
+  const avery = notice.getByRole("button", { name: "View Avery profile" });
+  await avery.focus();
+  await page
+    .getByRole("button", { name: "Add member" })
+    .evaluate((button) => button.click());
+  await expect(notice).toHaveText(/Morgan Longfellow.*Avery/);
+  await expect(avery).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("output")).toHaveText("Opened profile Avery");
+  await expect(shared.last().locator("[data-gutter-side]")).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
   await page.getByRole("button", { name: "Arrive chat" }).click();
   await arrive.click();
   const mark = history.locator("[data-gutter-side]").last();

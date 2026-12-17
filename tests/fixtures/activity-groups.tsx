@@ -432,6 +432,22 @@ function Fixture() {
                       appendLiveRow({
                         content: "",
                         membership: {
+                          type: "member_joined",
+                          actor: viewer.pubkey,
+                          target: peerTwo,
+                        },
+                      })
+                    }
+                  >
+                    Add member
+                  </Button>
+                )}
+                {notices && (
+                  <Button
+                    onClick={() =>
+                      appendLiveRow({
+                        content: "",
+                        membership: {
                           type: "member_removed",
                           actor: viewer.pubkey,
                           target: agent,

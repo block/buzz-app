@@ -1140,17 +1140,17 @@ function Timeline({
       element.ownerDocument.activeElement !== element.ownerDocument.body
     )
       return;
-    // A live title moves a standalone notice into a new disclosure. Focus
-    // the same member, even when the notice names several people.
-    if (!focusedActivityId && focusedMessageId && focusedMember) {
-      const notice = noticeIds.get(focusedMessageId);
-      if (notice)
-        element
-          .querySelector<HTMLButtonElement>(
-            `[data-message-id="${CSS.escape(notice)}"] [data-membership-profile="${CSS.escape(focusedMember)}"]`,
-          )
-          ?.focus({ preventScroll: true });
-      return;
+    // Live arrivals can move a notice into a run or reorder its names.
+    // Prefer the same member while their profile is still visible.
+    const notice = focusedMessageId && noticeIds.get(focusedMessageId);
+    if (notice && focusedMember) {
+      const profile = element.querySelector<HTMLButtonElement>(
+        `[data-message-id="${CSS.escape(notice)}"] [data-membership-profile="${CSS.escape(focusedMember)}"]`,
+      );
+      if (profile) {
+        profile.focus({ preventScroll: true });
+        return;
+      }
     }
     if (!focusedActivityId || !rows.some((row) => row.id === focusedActivityId))
       return;
@@ -3153,6 +3153,8 @@ function Timeline({
                   calendarDay(row.createdAt);
             const toggleDisclosure = () => {
               if (!disclosure) return;
+              // Closing the tray hands focus back to its mark.
+              if (disclosure.expanded) setFocusedMember(undefined);
               intent.current++;
               // A tray on the latest message opens or closes at the end a
               // following reader keeps: positioning aligns it again.

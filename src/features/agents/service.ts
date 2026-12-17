@@ -6073,37 +6073,59 @@ export class AgentsService extends Service implements Agents {
       binding.controller.signal,
       ended.signal,
     ]);
-    const check = () => {
-      lifetime.throwIfAborted();
-      const now = this.hostedListing(call.pubkey);
-      const channels = binding.session.channels;
+    const channels = binding.session.channels;
+    const available = () => {
+      const now = this.state.agents.find(
+        (entry) => entry.pubkey === call.pubkey && entry.place === "hosted",
+      );
       const summary =
         channels.list().channels.find((item) => item.id === call.channel) ??
         channels.get?.(call.channel);
-      if (
-        now.binding !== binding ||
-        now.remote?.tools !== provider ||
-        now.agent.unfinished ||
-        now.agent.type !== agent.type ||
-        now.agent.owner !== binding.viewer ||
-        this.communities.snapshot().viewer !== binding.viewer ||
-        !this.ctx.pluginStatus.isActive(owner.id, owner.revision) ||
-        !this.addedTools.snapshot().includes(tool) ||
-        !summary ||
-        summary.cached ||
-        !hasMember(summary.members, agent.pubkey)
-      ) {
-        ended.abort();
-        throw new Error("The hosted agent's conversation is unavailable");
-      }
+      return (
+        !!now &&
+        this.bindingOf(now) === binding &&
+        this.types().find((entry) => entry.key === now.type)?.remote?.tools ===
+          provider &&
+        !now.unfinished &&
+        now.type === agent.type &&
+        now.owner === binding.viewer &&
+        this.communities.snapshot().viewer === binding.viewer &&
+        this.ctx.pluginStatus.isActive(owner.id, owner.revision) &&
+        this.addedTools.snapshot().includes(tool) &&
+        !!summary &&
+        !summary.cached &&
+        hasMember(summary.members, agent.pubkey)
+      );
     };
-    const stop = this.subscribe(() => {
+    const check = () => {
+      lifetime.throwIfAborted();
+      let current = false;
+      try {
+        current = available();
+      } finally {
+        // Any failed check ends the call, so the tool sees its signal.
+        if (!current) ended.abort();
+      }
+      if (!current)
+        throw new Error("The hosted agent's conversation is unavailable");
+    };
+    const recheck = () => {
       try {
         check();
       } catch {
-        // `check` ended the call; the tool sees its signal.
+        // `check` ended the call.
       }
-    });
+    };
+    // The agent list, the channel roster and each plugin can change apart.
+    const stops = [
+      this.subscribe(recheck),
+      channels.subscribeList(recheck),
+      this.addedTools.subscribe(recheck),
+      this.ctx.pluginStatus.subscribe(recheck),
+    ];
+    const stop = () => {
+      for (const off of stops) off();
+    };
     const unavailable = () =>
       Promise.reject(new Error("A hosted agent has none on this device"));
     let posts = 0;

@@ -20472,6 +20472,16 @@ async function toolCaller(
       { id: hostedChannel, name: "Reviews", members: roster.members },
     ],
   }));
+  const rosterListeners = new Set<() => void>();
+  vi.spyOn(fixture.session.channels, "subscribeList").mockImplementation(
+    (listener) => {
+      rosterListeners.add(listener);
+      return () => void rosterListeners.delete(listener);
+    },
+  );
+  const rosterChanged = () => {
+    for (const listener of [...rosterListeners]) listener();
+  };
   const publish = vi.fn(
     async ({
       event,
@@ -20514,7 +20524,7 @@ async function toolCaller(
     name: "notes_add",
     args: { text: "hi" },
   };
-  return { ...fixture, roster, publish, call, request };
+  return { ...fixture, roster, rosterChanged, publish, call, request };
 }
 
 it("runs a hosted agent's tool call as that agent in its provider's conversation", async () => {
@@ -20777,7 +20787,8 @@ it("refuses a provider's post that differs from the hosted tool's event", async 
 });
 
 it("refuses a hosted tool call outside what its provider, tool and channel allow", async () => {
-  const { plugin, ctx, service, call, roster, request } = await toolCaller();
+  const { plugin, ctx, service, call, roster, rosterChanged, request } =
+    await toolCaller();
   const run = (patch: object, agents = plugin.agents) =>
     Promise.resolve().then(() =>
       agents.callHostedTool({ ...request, id: crypto.randomUUID(), ...patch }),
@@ -20819,8 +20830,26 @@ it("refuses a hosted tool call outside what its provider, tool and channel allow
   const running = run({});
   await vi.waitFor(() => expect(signal).toBeDefined());
   roster.members.splice(1);
+  rosterChanged();
+  expect(signal?.aborted).toBe(true);
   gate.resolve();
-  await expect(running).rejects.toThrow(/unavailable/);
+  await expect(running).rejects.toThrow();
+});
+
+it("ends a hosted tool call when its agent is removed", async () => {
+  const { plugin, service, call, request } = await toolCaller();
+  let signal: AbortSignal | undefined;
+  call.mockImplementationOnce(
+    (client) =>
+      new Promise((_, reject) => {
+        signal = client.signal;
+        client.signal?.addEventListener("abort", () => reject(signal?.reason));
+      }),
+  );
+  const running = plugin.agents.callHostedTool(request);
+  await vi.waitFor(() => expect(signal).toBeDefined());
+  await service.remove(hostedKey);
+  await expect(running).rejects.toThrow();
   expect(signal?.aborted).toBe(true);
 });
 

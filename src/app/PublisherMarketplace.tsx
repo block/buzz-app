@@ -286,9 +286,9 @@ export function PluginOverview({
               {category && (
                 <div className="flex flex-wrap items-center gap-x-2">
                   <dt className="text-metadata">Category</dt>
-                  <dd className="m-0 flex items-center gap-1">
+                  <dd className="m-0 flex items-center gap-2">
                     <span
-                      className={`${settingsStyles.publisherPluginIcon} size-[6px] shrink-0`}
+                      className={`${settingsStyles.publisherPluginIcon} size-2 shrink-0`}
                     >
                       <PublisherCategoryIcon
                         category={item.category}

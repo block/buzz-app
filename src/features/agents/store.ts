@@ -738,8 +738,10 @@ export function withTimerOnto(
  * none when it `restarted` it; false when it edits one another copy removed,
  * as the edit no longer applies. In a file that holds attention, a reminder
  * keeps its Interest as saved, unless this program changed that Interest;
- * false when it removed it, as the reminder would then run without it.
- * Undefined when either can't be read. */
+ * false when it removed it, as the reminder would then run without it, or
+ * when this program changed a reminder or its Interest another copy changed
+ * too since `edit.base`, as rearming or pausing it, which the edit would
+ * undo. Undefined when either can't be read. */
 export function withSavedRuns(
   text: string | null,
   key: AgentKey,
@@ -754,6 +756,16 @@ export function withSavedRuns(
   const local = ours.attentionStorage !== "relay";
   const isTimer = (record: AgentRecord, slug: string) =>
     record.attention[slug]?.value.type === "timer";
+  const definition = (record: AgentRecord | undefined, slug: string) =>
+    JSON.stringify(record?.attention[slug]?.value);
+  // As saved, as `saved` and `ours` are read.
+  const before = base && asSaved(base);
+  const conflicts = (slug: string) =>
+    local &&
+    !!before &&
+    definition(saved, slug) !== definition(before, slug) &&
+    definition(ours, slug) !== definition(before, slug) &&
+    definition(ours, slug) !== definition(saved, slug);
   const attention = { ...ours.attention };
   const timers = { ...ours.timers };
   const slugs = new Set([
@@ -764,7 +776,9 @@ export function withSavedRuns(
   ]);
   for (const slug of slugs) {
     if (!untouched(slug)) {
-      if (!isTimer(ours, slug) || restarted.includes(slug)) continue;
+      if (!isTimer(ours, slug)) continue;
+      if (conflicts(slug)) return false;
+      if (restarted.includes(slug)) continue;
       const seen = base?.timers?.[slug];
       const state = saved.timers?.[slug];
       const mine = ours.timers?.[slug];
@@ -801,7 +815,7 @@ export function withSavedRuns(
       const interest = saved.attention[parent];
       if (!interest) continue;
       if (untouched(parent)) attention[parent] = interest;
-      else if (!attention[parent]) return false;
+      else if (!attention[parent] || conflicts(parent)) return false;
     }
   return recordText({ ...ours, attention, timers });
 }

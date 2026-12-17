@@ -4379,8 +4379,11 @@ export class AgentRunners {
     // A save that reported failure but landed is found on the next try,
     // which then leaves the timer as it is.
     for (let delay = 5; spending(); delay = Math.min(300, delay * 2)) {
+      // Whether the save spent it, rather than leaving the timer as it was.
+      let spent = false;
       try {
         await this.reminderSave(key, custody, slug, (record) => {
+          spent = false;
           const object = record.attention[slug]?.value;
           const state = record.timers?.[slug];
           if (
@@ -4389,7 +4392,8 @@ export class AgentRunners {
             (state && !sameTimerState(state, due))
           )
             return record;
-          const spent = {
+          spent = true;
+          const skip = {
             ...due,
             used: due.used + 1,
             nextDue:
@@ -4398,9 +4402,14 @@ export class AgentRunners {
                 ? next.nextDue
                 : nextOccurrence(object, seconds()),
           };
-          return { ...record, timers: { ...record.timers, [slug]: spent } };
+          return { ...record, timers: { ...record.timers, [slug]: skip } };
         });
-        pending.cancelled?.settle(true);
+        // A save that left it as it was spent nothing: only what is saved
+        // tells.
+        pending.cancelled?.settle(
+          spent || (await this.cancelSettled(key, custody, slug, due)),
+        );
+        if (!spent) this.followSaved(runner, key, slug);
         return;
       } catch (error) {
         console.warn("Cancelled reminder was not saved", error);
@@ -5805,12 +5814,16 @@ export class AgentRunners {
             );
           // Once another copy has held the agent, this copy's record may be
           // stale, so it no longer writes it, even after custody returns.
+          // Whether the save settled the handoff, rather than leaving the
+          // timer as it was.
+          let settledHere = false;
           const settle = () =>
             this.reminderSave(
               agent.key,
               custody,
               slug,
               (record) => {
+                settledHere = false;
                 const state = record.timers?.[slug];
                 const { due, next } = timerHandoff;
                 if (
@@ -5840,6 +5853,7 @@ export class AgentRunners {
                 ) {
                   settled = { ...finished, delivery: "uncertain" };
                 }
+                settledHere = true;
                 return {
                   ...record,
                   timers: { ...record.timers, [slug]: settled },
@@ -5859,8 +5873,19 @@ export class AgentRunners {
           ) {
             try {
               await settle();
-              // Settled skipped, the occurrence is spent.
-              if (pending.skipped) pending.cancelled?.settle(true);
+              // Settled skipped, the occurrence is spent; a save that left it
+              // as it was spent nothing, so only what is saved tells.
+              if (pending.skipped)
+                pending.cancelled?.settle(
+                  settledHere ||
+                    (await this.cancelSettled(
+                      agent.key,
+                      custody,
+                      slug,
+                      timerHandoff.due,
+                      !attempted,
+                    )),
+                );
               break;
             } catch (error) {
               console.warn("Reminder handoff was not settled", error);

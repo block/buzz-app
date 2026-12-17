@@ -8029,10 +8029,11 @@ export class AgentsService extends Service implements Agents {
             }, WRITTEN_MS);
           }
         }
-        await this.commit(key, base, next, until, restarted);
-        saved?.(next);
+        // As saved, which may keep what another copy saved since.
+        const committed = await this.commit(key, base, next, until, restarted);
+        saved?.(committed);
         this.update();
-        return next;
+        return committed;
       } finally {
         const left = (this.changing.get(key) ?? 1) - 1;
         if (left) this.changing.set(key, left);
@@ -8262,18 +8263,18 @@ export class AgentsService extends Service implements Agents {
     });
     return run;
   }
-  /** Saves `next` over `base` in the membership's own key, then keeps it.
-   * Only this key: others may be another program's to change. A record
-   * other than the agent's home record keeps no config, which is the
-   * agent's, never one community's. */
+  /** Saves `next` over `base` in the membership's own key, then keeps it
+   * and returns it as kept. Only this key: others may be another program's
+   * to change. A record other than the agent's home record keeps no config,
+   * which is the agent's, never one community's. */
   private async commit(
     key: AgentKey,
     base: AgentRecord | undefined,
     given: AgentRecord | null,
     until?: SaveOnto,
     restarted: readonly string[] = [],
-  ) {
-    if (given === base) return;
+  ): Promise<AgentRecord | null> {
+    if (given === base) return given;
     const next = given && key !== pubkeyOf(key) ? ownRecord(key, given) : given;
     // A change that leaves a reminder and its run state as they were saves
     // them as saved, as the copy holding the agent may have run, spent or
@@ -8327,6 +8328,7 @@ export class AgentsService extends Service implements Agents {
         : saved;
     const { [key]: _, ...others } = this.records;
     this.records = kept ? { ...others, [key]: kept } : others;
+    return kept ?? null;
   }
   /** The agent's timers as shown: a handoff no turn here is still running or
    * settling has an unknown outcome, as it has after a restart (readRecord).

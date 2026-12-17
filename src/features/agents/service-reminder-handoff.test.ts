@@ -6,6 +6,7 @@ import { bot, channel, event } from "./service-testing";
 import { fileStore } from "./state";
 import { type AgentStore, StaleWrite } from "./store";
 import { sharedFiles } from "./test-fakes";
+import type { AttentionValue } from "./attention";
 import type { AgentIdentity } from "./native";
 import type { ReadFilter, RelayEvent } from "../relay/events";
 import { callAttentionTool } from "../../buzz-mcp/attention";
@@ -4157,6 +4158,7 @@ type Lost = "its last community disconnects" | "another copy takes the agent";
 async function heldOneShot(
   cancelSave: (files: Map<string, string>, value: string) => void = () => {},
   read?: () => Promise<void> | void,
+  object: AttentionValue = oneShot,
 ) {
   const root = "e".repeat(64);
   const lookup = { fails: true };
@@ -4182,7 +4184,7 @@ async function heldOneShot(
   });
   await f.service.save(bot, {
     attentionEnabled: true,
-    attention: { "watch/tick": { ...oneShot, channel, root } },
+    attention: { "watch/tick": { ...object, channel, root } as AttentionValue },
   });
   await vi.advanceTimersByTimeAsync(61_000);
   const attention = f.plugin.agents.handle(bot)?.attention;
@@ -4769,6 +4771,248 @@ it("refuses to confirm cancelling a held one-shot reminder whose deadline anothe
   } finally {
     reading.resolve();
     warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it.each([
+  ["rearmed and spent the reminder", "rewords it"],
+  ["rearmed and spent the reminder", "clears its thread root"],
+  ["paused the reminder", "rewords it"],
+  ["paused its Interest", "rewords the Interest"],
+] as const)(
+  "refuses a waiting copy's stale edit once another copy %s, and a copy opened later never runs it past either deadline, when it %s",
+  async (theirs, edit) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    const news = {
+      type: "interest",
+      instructions: "Summarise the news.",
+    } as const;
+    const hourly = {
+      ...timer,
+      interest_id: "news",
+      interval_secs: 3_600,
+      max_occurrences: 1,
+      ...(edit === "clears its thread root" && { channel, root }),
+    };
+    const { root: _cleared, ...rootless } = { root: undefined, ...hourly };
+    const first = await setup({ identities: [echo], storage: open() });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "interest/news": news, "watch/tick": hourly },
+    });
+    const second = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      if (theirs === "rearmed and spent the reminder") {
+        await first.service.save(bot, {
+          attention: {
+            "watch/tick": { ...hourly, interval_secs: 60, armed_at: 1_060 },
+          },
+        });
+        // Its held occurrence cancelled, as the copy holding it saves it.
+        const saved = snapshot();
+        saved.timers["watch/tick"] = {
+          ...saved.timers["watch/tick"],
+          used: 1,
+          nextDue: 1_180,
+        };
+        disk.set(record, JSON.stringify(saved));
+      } else if (theirs === "paused the reminder")
+        await first.service.save(bot, {
+          attention: { "watch/tick": { ...hourly, enabled: false } },
+        });
+      else
+        await first.service.save(bot, {
+          attention: { "interest/news": { ...news, paused: true } },
+        });
+      const before = snapshot();
+      await first.ctx.fiber.dispose();
+      await expect(
+        second.service.save(bot, {
+          attention:
+            edit === "rewords the Interest"
+              ? { "interest/news": { ...news, instructions: "Reworded." } }
+              : edit === "clears its thread root"
+                ? { "watch/tick": rootless }
+                : { "watch/tick": { ...hourly, prompt: "reworded" } },
+        }),
+      ).rejects.toBeInstanceOf(StaleWrite);
+      expect(snapshot().attention).toEqual(before.attention);
+      expect(snapshot().timers).toEqual(before.timers);
+      // Shown as saved, to be edited again from there.
+      const slug =
+        edit === "rewords the Interest" ? "interest/news" : "watch/tick";
+      expect(second.service.find(bot)?.attention[slug]?.value).toEqual(
+        before.attention[slug].value,
+      );
+    } finally {
+      await second.ctx.fiber.dispose();
+      await first.ctx.fiber.dispose();
+    }
+    const reopened = await setup({ identities: [echo], storage: open() });
+    try {
+      await vi.advanceTimersByTimeAsync(4_000_000);
+      expect(reopened.run).not.toHaveBeenCalled();
+    } finally {
+      await reopened.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("refuses to confirm cancelling a held calendar reminder whose deadline this copy moves while its failed skip waits to be saved again, so it runs once then", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let failures = 1;
+  const { f, lookup, attention, cancel, used } = await heldOneShot(
+    () => {
+      if (failures <= 0) return;
+      failures--;
+      throw new Error("cancel write failure");
+    },
+    undefined,
+    calendar,
+  );
+  try {
+    const answered = cancel().then(
+      () => "confirmed",
+      (error: unknown) => String(error),
+    );
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Moved later while the failed skip waits, with the same arming.
+    const shown = await attention.show("watch/tick");
+    await callAttentionTool(attention, "watch_update", {
+      id: "tick",
+      interest: "default",
+      expected_state: shown.expected_state,
+      schedule: { time: "00:40", time_zone: "UTC" },
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await answered).toMatch(/isn't saved yet/);
+    expect(used()).toBe(0);
+    lookup.fails = false;
+    await vi.advanceTimersByTimeAsync(1_800_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+  } finally {
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("refuses to confirm cancelling a reminder being put back once another copy takes the agent before its save recovers, leaving its handoff as saved", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let recovered = false;
+  const { f, files } = await unstarted(() => recovered, {
+    "watch/tick": { ...timer, max_occurrences: 3 },
+    "watch/a": watch,
+  });
+  try {
+    f.emit({ events: [event("e1", { content: "e1", created_at: 1_061 })] });
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    const attention = f.run.mock.calls[0]?.[0].agent.attention;
+    if (!attention) throw new Error("Expected a run");
+    const answered = callAttentionTool(attention, "wake_cancel", {
+      wake: "timer/tick@1060",
+    }).then(
+      () => "confirmed",
+      (error: unknown) => String(error),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    const claims = f.native.claim.mock.calls.length;
+    f.native.claim.mockResolvedValue(false);
+    await vi.waitFor(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+      expect(f.native.claim.mock.calls.length).toBeGreaterThan(claims);
+    });
+    recovered = true;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await answered).toMatch(/isn't saved yet/);
+    expect(
+      JSON.parse(files.get(record) ?? "{}").timers["watch/tick"],
+    ).toMatchObject({ delivery: "handing-off" });
+  } finally {
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("answers a reminder edit with the record as saved after another copy spent it, as watch_show then shows it, so the next edit applies", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { f, files, attention } = await heldOneShot();
+  try {
+    // Another copy cancelled the held occurrence, on the same schedule.
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    theirs.timers["watch/tick"] = {
+      ...theirs.timers["watch/tick"],
+      used: 1,
+    };
+    files.set(record, JSON.stringify(theirs));
+    const before = await attention.show("watch/tick");
+    const answer = JSON.parse(
+      (await callAttentionTool(attention, "watch_update", {
+        id: "tick",
+        interest: "default",
+        expected_state: before.expected_state,
+        clear: ["root"],
+      })) as string,
+    );
+    const shown = JSON.parse(
+      (await callAttentionTool(attention, "watch_show", {
+        id: "tick",
+      })) as string,
+    );
+    expect(
+      JSON.parse(files.get(record) ?? "{}").timers["watch/tick"],
+    ).toMatchObject({ used: 1 });
+    expect(answer.object).toEqual(shown.object);
+    expect(answer.expected_state).toBe(shown.expected_state);
+    expect(answer.state).toEqual(shown.state);
+    await callAttentionTool(attention, "watch_update", {
+      id: "tick",
+      interest: "default",
+      expected_state: answer.expected_state,
+      prompt: "reworded",
+    });
+    expect(
+      JSON.parse(files.get(record) ?? "{}").attention["watch/tick"].value,
+    ).toMatchObject({ prompt: "reworded" });
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("saves a single copy's next edit to an Interest it resumed", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { disk, open } = sharedFiles();
+  const news = { type: "interest", instructions: "v1", paused: true } as const;
+  const f = await setup({ identities: [echo], storage: open() });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/news": news,
+        "watch/tick": { ...timer, interest_id: "news", interval_secs: 3_600 },
+      },
+    });
+    await f.service.save(bot, {
+      attention: { "interest/news": { ...news, paused: false } },
+    });
+    await f.service.save(bot, {
+      attention: {
+        "interest/news": { ...news, paused: false, instructions: "v2" },
+      },
+    });
+    expect(
+      JSON.parse(disk.get(record) ?? "{}").attention["interest/news"].value,
+    ).toEqual({ type: "interest", instructions: "v2" });
+  } finally {
     await f.ctx.fiber.dispose();
   }
 });

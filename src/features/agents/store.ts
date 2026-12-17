@@ -741,7 +741,8 @@ export function withTimerOnto(
  * false when it removed it, as the reminder would then run without it, or
  * when this program changed a reminder or its Interest another copy changed
  * too since `edit.base`, as rearming or pausing it, which the edit would
- * undo. Undefined when either can't be read. */
+ * undo. One saved again just as this program had it is kept as saved, as
+ * one it didn't touch is. Undefined when either can't be read. */
 export function withSavedRuns(
   text: string | null,
   key: AgentKey,
@@ -766,6 +767,16 @@ export function withSavedRuns(
     definition(saved, slug) !== definition(before, slug) &&
     definition(ours, slug) !== definition(before, slug) &&
     definition(ours, slug) !== definition(saved, slug);
+  // Saved again just as this program had it, which changes nothing, so it
+  // stays as saved, like one it didn't touch.
+  const unchanged = (slug: string) =>
+    untouched(slug) ||
+    (local &&
+      !!before &&
+      !!saved.attention[slug] &&
+      definition(ours, slug) === definition(before, slug) &&
+      JSON.stringify(ours.timers?.[slug]) ===
+        JSON.stringify(before.timers?.[slug]));
   const attention = { ...ours.attention };
   const timers = { ...ours.timers };
   const slugs = new Set([
@@ -775,7 +786,7 @@ export function withSavedRuns(
     ...Object.keys(attention).filter((slug) => isTimer(ours, slug)),
   ]);
   for (const slug of slugs) {
-    if (!untouched(slug)) {
+    if (!unchanged(slug)) {
       if (!isTimer(ours, slug)) continue;
       if (conflicts(slug)) return false;
       if (restarted.includes(slug)) continue;
@@ -814,7 +825,7 @@ export function withSavedRuns(
       const parent = `interest/${object.value.interest_id}`;
       const interest = saved.attention[parent];
       if (!interest) continue;
-      if (untouched(parent)) attention[parent] = interest;
+      if (unchanged(parent)) attention[parent] = interest;
       else if (!attention[parent] || conflicts(parent)) return false;
     }
   return recordText({ ...ours, attention, timers });

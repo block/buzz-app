@@ -5016,3 +5016,83 @@ it("saves a single copy's next edit to an Interest it resumed", async () => {
     await f.ctx.fiber.dispose();
   }
 });
+
+it.each([
+  ["rearmed and spent the reminder", "its prompt"],
+  ["paused the reminder", "its prompt"],
+  ["paused its Interest", "the Interest's instructions"],
+] as const)(
+  "keeps what another copy saved when it %s and a waiting copy saves %s unchanged, and a copy opened later never runs it past either deadline",
+  async (theirs, edit) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const { disk, open } = sharedFiles();
+    const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+    const news = {
+      type: "interest",
+      instructions: "Summarise the news.",
+    } as const;
+    const hourly = {
+      ...timer,
+      interest_id: "news",
+      interval_secs: 3_600,
+      max_occurrences: 1,
+    };
+    const first = await setup({ identities: [echo], storage: open() });
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "interest/news": news, "watch/tick": hourly },
+    });
+    const second = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      if (theirs === "rearmed and spent the reminder") {
+        await first.service.save(bot, {
+          attention: {
+            "watch/tick": { ...hourly, interval_secs: 60, armed_at: 1_060 },
+          },
+        });
+        const saved = snapshot();
+        saved.timers["watch/tick"] = {
+          ...saved.timers["watch/tick"],
+          used: 1,
+          nextDue: 1_180,
+        };
+        disk.set(record, JSON.stringify(saved));
+      } else if (theirs === "paused the reminder")
+        await first.service.save(bot, {
+          attention: { "watch/tick": { ...hourly, enabled: false } },
+        });
+      else
+        await first.service.save(bot, {
+          attention: { "interest/news": { ...news, paused: true } },
+        });
+      const before = snapshot();
+      await first.ctx.fiber.dispose();
+      await second.service.save(bot, {
+        attention:
+          edit === "its prompt"
+            ? { "watch/tick": { ...hourly, prompt: hourly.prompt } }
+            : { "interest/news": { ...news, instructions: news.instructions } },
+      });
+      expect(snapshot().attention).toEqual(before.attention);
+      expect(snapshot().timers).toEqual(before.timers);
+      const slug = edit === "its prompt" ? "watch/tick" : "interest/news";
+      expect(second.service.find(bot)?.attention[slug]?.value).toEqual(
+        before.attention[slug].value,
+      );
+    } finally {
+      await second.ctx.fiber.dispose();
+      await first.ctx.fiber.dispose();
+    }
+    const reopened = await setup({ identities: [echo], storage: open() });
+    try {
+      await vi.advanceTimersByTimeAsync(4_000_000);
+      expect(reopened.run).not.toHaveBeenCalled();
+    } finally {
+      await reopened.ctx.fiber.dispose();
+    }
+  },
+);

@@ -104,6 +104,7 @@ import {
 } from "./activity-storage";
 import { createActivityUnread } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
+import { nipRsSettled } from "./activity-carryover";
 import {
   createShadowComparer,
   emptyShadowSummary,
@@ -2027,9 +2028,7 @@ export function createRelaySession(
       : undefined;
   if (relayActivity) {
     const syncNipRsSettled = () => {
-      const sync = reads.snapshot();
-      if (sync.capability === "unsupported" || sync.completeness !== "unknown")
-        relayActivity.setNipRsSettled(true);
+      if (nipRsSettled(reads.snapshot())) relayActivity.setNipRsSettled(true);
     };
     syncNipRsSettled();
     const stopNipRsSettled = reads.subscribe(syncNipRsSettled);
@@ -3846,6 +3845,9 @@ export function createRelaySession(
       relayActivity && activityMode !== "off"
         ? {
             mode: activityMode,
+            get carried() {
+              return relayActivity.isCarried;
+            },
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
           }
@@ -4281,12 +4283,26 @@ export function createRelaySession(
         subthread?: boolean;
         /** A person reads this view: see createThreadView's `recover`. */
         reading?: boolean;
+        /** Project held history from local evidence without starting relay reads. */
+        localOnly?: boolean;
       },
     ) {
       if (closed || views.size >= 64)
         throw new Error("Relay view capacity unavailable");
       if (!/^[0-9a-f]{64}$/.test(messageId))
         throw new Error("Thread needs a valid message ID");
+      const canDisplay = () => {
+        if (closed || !canAccess(channelId)) return false;
+        if (!options?.localOnly) return true;
+        const channel = channels.queries.get?.(channelId);
+        return (
+          !!channel &&
+          !channel.cached &&
+          !channel.pending &&
+          !channel.metadataPending &&
+          viewerMember(channel, transport?.viewer)
+        );
+      };
       // Exact selection is available to an existing ordinary thread too; its
       // raw evidence keeps the same access, cap and atomic-admission checks.
       const targetReader: RelayReader = {
@@ -4322,12 +4338,25 @@ export function createRelaySession(
           return events.filter((event) => event.kind !== PRODUCT_FEEDBACK_KIND);
         },
       };
-      const seed = recent.peek(messageId)?.event ?? retainedEvent(messageId);
       const retained = recent.entries().map(([, item]) => item.event);
-      const saved = options?.exact
+      const localHistory = options?.localOnly
+        ? [
+            ...channels.localHistory(channelId),
+            ...retained,
+            ...retainedThreadEvents(),
+          ]
+        : undefined;
+      const seed = localHistory
         ? undefined
-        : resumes.get(`${channelId}:${messageId}`);
-      const resume = saved && resumeAfter(saved, retained);
+        : (recent.peek(messageId)?.event ?? retainedEvent(messageId));
+      const resumeId = localHistory
+        ? (options?.openedRoot ?? messageId)
+        : messageId;
+      const saved =
+        options?.exact && !localHistory
+          ? undefined
+          : resumes.get(`${channelId}:${resumeId}`);
+      const resume = saved && resumeAfter(saved, localHistory ?? retained);
       const thread = createThreadView({
         channelId,
         messageId,
@@ -4344,16 +4373,17 @@ export function createRelaySession(
         admit: options?.exact ? (events) => accept(events, false) : undefined,
         seed,
         resume,
+        localHistory,
         local: localViews,
         clock,
-        canAccess: () => !closed && canAccess(channelId),
+        canAccess: canDisplay,
         canRefresh: () => !closed && canReadRemote(channelId),
         visible: (events) => events.filter(visibility(events)),
         notify,
         dropped: streamDropped,
         now: storeNow,
         recover:
-          options?.reading && recovery && !storeCachedOnly
+          options?.reading && !options.localOnly && recovery && !storeCachedOnly
             ? () => threadRecovery()
             : undefined,
       });
@@ -4363,7 +4393,7 @@ export function createRelaySession(
       // Without its root retained, a first open admits none of these; a view
       // shown from a resume must not either, or a reply the relay no longer
       // returns would outlive its refresh.
-      if (seed || !resume) thread.receive(retained);
+      if (!localHistory && (seed || !resume)) thread.receive(retained);
       const receive = (events: readonly RelayEvent[]) => {
         const frame = runtimePerformance.begin("view.thread");
         try {
@@ -4383,7 +4413,7 @@ export function createRelaySession(
         if (disposed) return;
         disposed = true;
         // Exact views neither use nor replace an ordinary thread's resume.
-        if (!options?.exact) {
+        if (!options?.exact && !options?.localOnly) {
           const key = `${channelId}:${messageId}`;
           const resume =
             !closed && !cacheClearing && canAccess(channelId)
@@ -5092,15 +5122,63 @@ export function createRelaySession(
     }
   };
   const stopWarmPreferences = sidebarPreferences.queries.subscribe(warmRoster);
+  const mutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    // A relay without sidebar preferences has no mutes to move.
+    if (preferences.status === "unsupported") return new Set<string>();
+    return preferences.status === "ready" && !preferences.cached
+      ? new Set(preferences.data?.muted ?? [])
+      : undefined;
+  };
+  const followerMutedPreference = () => {
+    const preferences = sidebarPreferences.queries.snapshot();
+    if (preferences.status === "unsupported") return new Set<string>();
+    // After an initial confirmed read, `setMute()` can still succeed while
+    // `status` stays `"error"` from a failed refresh (`!cached && data`).
+    return !preferences.cached && preferences.data
+      ? new Set(preferences.data.muted)
+      : undefined;
+  };
   relayBinding =
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
-      viewer: transport?.viewer ?? "",
-      channels: () =>
-        channels.queries.list().channels.map((channel) => channel.id),
+      followerMuted: followerMutedPreference,
+      source: {
+        viewer: transport?.viewer ?? "",
+        base: unread.capability,
+        planCarryover: unread.planCarryover,
+        subscribeEvidence: unread.subscribeEvidence,
+        muted: mutedPreference,
+        channels: () =>
+          channels.queries
+            .list()
+            .channels.filter(
+              (channel) =>
+                !channel.huddle &&
+                !channel.metadataPending &&
+                !channel.archived &&
+                (channel.channelType === "dm" || !channel.hidden) &&
+                viewerMember(channel, transport?.viewer ?? ""),
+            )
+            .map((channel) => ({
+              id: channel.id,
+              dm: channel.channelType === "dm",
+            })),
+        // Wait for a complete roster AND all channel metadata so archived/hidden
+        // status is known before carryover commits.
+        confirmed: () => {
+          const list = channels.queries.list();
+          return (
+            list.rosterAsOf !== undefined &&
+            !list.channels.some((channel) => channel.metadataPending)
+          );
+        },
+      },
       subscribeRoster: (listener) =>
         channels.queries.subscribeList(listener, { traffic: false }),
+      subscribeMuted: (listener) =>
+        sidebarPreferences.queries.subscribe(listener),
     });
   const shadowComparer =
     relayActivity && activityMode !== "off"
@@ -5137,6 +5215,7 @@ export function createRelaySession(
                       ? "solo"
                       : "channel",
                 muted: muted.has(channel.id),
+                name: channel.name,
               }));
           },
           subscribeMembers: (listener) =>
@@ -5178,6 +5257,14 @@ export function createRelaySession(
                 };
               })()
             : {}),
+          ...(quietAgents
+            ? {
+                quietAgents: (channelId: string, rootId?: string) =>
+                  Boolean(quietAgents.match(channelId, rootId)),
+              }
+            : {}),
+          otherDeviceRead: (channelId, rootId) =>
+            reads.hasRemoteOnlyFrontier(channelId, rootId),
         })
       : undefined;
   const stopShadowReport =
@@ -5190,20 +5277,26 @@ export function createRelaySession(
                   relay: relayActivity.relayStatus,
                   carryover: relayActivity.isCarried ? "done" : "held",
                   summary: shadowComparer.snapshot(),
+                  health: relayActivity.healthSnapshot(),
+                  recentMismatches: shadowComparer.recentMismatches(),
                 }),
                 subscribe: (listener) => {
                   let lastStatus = relayActivity.relayStatus;
                   let lastCarried = relayActivity.isCarried;
+                  let lastHealth = relayActivity.healthVersion;
                   const stopStore = relayActivity.subscribe(() => {
                     const nextStatus = relayActivity.relayStatus;
                     const nextCarried = relayActivity.isCarried;
+                    const nextHealth = relayActivity.healthVersion;
                     if (
                       nextStatus === lastStatus &&
-                      nextCarried === lastCarried
+                      nextCarried === lastCarried &&
+                      nextHealth === lastHealth
                     )
                       return;
                     lastStatus = nextStatus;
                     lastCarried = nextCarried;
+                    lastHealth = nextHealth;
                     listener();
                   });
                   const stopComparer = shadowComparer.subscribe(listener);

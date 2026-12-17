@@ -78,7 +78,7 @@ import type { RelayData } from "../../features/relay/service";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { useChannelRoster } from "../../features/relay/react";
-import { useMentionArchives } from "../../features/messages/use-mention-archives";
+import { useArchivedKeys } from "../../features/messages/use-mention-archives";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
 import {
@@ -828,10 +828,17 @@ export function ChannelInventory({
     if (promotedDm) showDm([promotedDm]);
   }, [promotedDm, showDm]);
   const lifecycle = queries.channelLifecycle;
-  const dmVisibility = useSyncExternalStore(
+  // Each visibility refresh emits loading, then ready around an unchanged
+  // list; the sidebar reads only the list and whether the refresh failed.
+  const visibilityHidden = useSyncExternalStore(
     lifecycle.subscribe,
-    lifecycle.snapshot,
-    lifecycle.snapshot,
+    () => lifecycle.snapshot().hidden,
+    () => lifecycle.snapshot().hidden,
+  );
+  const visibilityFailed = useSyncExternalStore(
+    lifecycle.subscribe,
+    () => lifecycle.snapshot().status === "error",
+    () => lifecycle.snapshot().status === "error",
   );
   const visibilityRequest = useRef<AbortController | undefined>(undefined);
   // Roster commits join an in-flight refresh; only unmount or a new lifecycle
@@ -844,13 +851,22 @@ export function ChannelInventory({
   }, [lifecycle]);
   // A completed roster refresh also refreshes per-viewer visibility. One new
   // chat commits the roster several times; a recent read answers the repeats.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each roster commit is a trigger.
+  // Read from the store: a commit that changes no channel leaves `list` alone.
   useEffect(() => {
-    if (list.status === "ready")
+    let seen: number | undefined;
+    const refresh = () => {
+      const { status, asOf } = queries.channels.list();
+      const commit = status === "ready" ? (asOf ?? -1) : undefined;
+      if (commit === seen) return;
+      seen = commit;
+      if (commit === undefined) return;
       void lifecycle.refreshVisibility(visibilityRequest.current?.signal, {
         ifStale: true,
       });
-  }, [lifecycle, list.asOf, list.status]);
+    };
+    refresh();
+    return queries.channels.subscribeList(refresh, { traffic: false });
+  }, [queries, lifecycle]);
   // A confirmed open asks the relay to unhide its DM, so a recent read is out
   // of date.
   useEffect(
@@ -945,10 +961,7 @@ export function ChannelInventory({
         !channel.metadataPending &&
         !channel.huddle,
     );
-  const { archived } = useMentionArchives(
-    queries,
-    archiveDemand && archiveConnected && "background",
-  );
+  const archived = useArchivedKeys(queries, archiveDemand && archiveConnected);
   const archivedKeys = useMemo(() => new Set(archived), [archived]);
   const archivedDmUnread = useSidebarRowUnread(
     queries.unread,
@@ -1057,7 +1070,7 @@ export function ChannelInventory({
       sidebarSections(
         sidebarChannels,
         preferences.data,
-        new Set([...hiddenDms.hiddenIds, ...dmVisibility.hidden]),
+        new Set([...hiddenDms.hiddenIds, ...visibilityHidden]),
         chatsOnly,
         new Set<string>(JSON.parse(activeDraftSections)),
         regions.managed,
@@ -1068,7 +1081,7 @@ export function ChannelInventory({
       sidebarChannels,
       preferences.data,
       hiddenDms.hiddenIds,
-      dmVisibility.hidden,
+      visibilityHidden,
       chatsOnly,
       activeDraftSections,
       regions.managed,
@@ -2801,7 +2814,7 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
-        {!cached && dmVisibility.status === "error" && (
+        {!cached && visibilityFailed && (
           <div role="alert">
             Hidden conversations could not be refreshed.{" "}
             <Button

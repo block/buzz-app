@@ -1845,6 +1845,27 @@ function Composer({
       : value.recipients.filter((person) => referenced(person.pubkey));
   const outsidePlace =
     place?.channelType === "dm" ? "DM" : solo ? "chat" : "channel";
+  /** Recipients the draft sends as references, so it names them without
+   * notifying them. */
+  const mutedRecipients =
+    outsidePlace !== "channel"
+      ? [
+          ...namedOnly.map((person) => person.pubkey),
+          ...(editing.target || submission ? [] : outside.muted),
+        ]
+      : editing.target || submission
+        ? undefined
+        : outside.muted;
+  /** Who the message notifies, so the draft draws their names as the sent
+   * message will: an edit keeps the recipients it was sent with, and a draft
+   * notifies its recipients but the muted ones. */
+  const notified = editing.target
+    ? "mentions" in editing.target
+      ? editing.target.mentions
+      : []
+    : value.recipients
+        .map((person) => person.pubkey)
+        .filter((key) => !mutedRecipients?.includes(key));
   const named = routing
     ? recipients.filter((person) => !referenced(person.pubkey))
     : recipients;
@@ -5464,22 +5485,9 @@ function Composer({
                 channelId={channelId}
                 extensions={extensions}
                 emoji={emojiCatalog.entries}
-                muted={
-                  outsidePlace !== "channel"
-                    ? [
-                        ...namedOnly.map((person) => person.pubkey),
-                        ...(editing.target || submission ? [] : outside.muted),
-                      ]
-                    : editing.target || submission
-                      ? undefined
-                      : outside.muted
-                }
+                muted={mutedRecipients}
                 mutedPlace={outsidePlace}
-                notified={
-                  editing.target && "mentions" in editing.target
-                    ? editing.target.mentions
-                    : undefined
-                }
+                notified={notified}
                 onRemoveMention={leadingCommands.removeMention}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);

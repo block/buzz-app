@@ -148,8 +148,9 @@ export function RichComposerInput({
   muted?: readonly string[] | undefined;
   /** What those recipients are outside of. */
   mutedPlace?: "channel" | "DM" | "chat" | undefined;
-  /** Who the message being edited already notified: an edit carries no
-   * tags, so their names stay notified and their chips stay solid. */
+  /** Who the message notifies: the draft's recipients, or while editing the
+   * ones the message was sent with, since an edit carries no tags. A profile
+   * link to one of them stays solid, as the sent message draws it. */
   notified?: readonly string[] | undefined;
   /** A stable callback; each recipient chip offers it while editable. */
   onRemoveMention?: ((pubkey: string) => void) | undefined;

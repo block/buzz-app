@@ -638,6 +638,7 @@ import type {
   PluginInstallationArtifactHash,
   PluginInstaller,
   PluginUpdateBatchOutcome,
+  PluginUpdateBatchResult,
   UiContext,
   UiContextSnapshot,
   UrlPluginUpdateOffer,
@@ -649,7 +650,10 @@ type OptionalArtifactHash = {} extends Pick<
   ? true
   : false;
 const artifactHashRemainsOptional: OptionalArtifactHash = true;
-type OptionalUpdateBatch = {} extends Pick<PluginInstaller, "requestUpdateBatch">
+type OptionalUpdateBatch = {} extends Pick<
+  PluginInstaller,
+  "requestUpdateBatch" | "requestUpdateBatchWithResults"
+>
   ? true
   : false;
 const updateBatchRemainsOptional: OptionalUpdateBatch = true;
@@ -674,6 +678,15 @@ export function observePlugin(ctx: Context) {
     // @ts-expect-error The current installation's digest is required too.
     { id: updateOffer.id, url: updateOffer.url, sha256: updateOffer.sha256 },
   ]);
+  const reviewWithResults: Promise<PluginUpdateBatchResult> | undefined =
+    installer?.requestUpdateBatchWithResults?.([updateOffer]);
+  reviewWithResults?.then((result) => {
+    if (result.outcome !== "completed") return;
+    const confirmed: readonly string[] = result.updatedIds;
+    // @ts-expect-error Buzz supplies the confirmed IDs; plugins can't add to them.
+    result.updatedIds.push(updateOffer.id);
+    void confirmed;
+  });
   void [review, updateBatchRemainsOptional];
   if (hash?.status === "available") {
     const sha256: string = hash.sha256;

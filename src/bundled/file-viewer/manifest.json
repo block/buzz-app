@@ -3,5 +3,5 @@
   "name": "File viewer",
   "apiVersion": 1,
   "description": "Read the PDFs, Markdown, code, text and CSV files shared in a conversation, beside the thread.",
-  "discovery": { "category": "productivity" }
+  "discovery": { "category": "docs-files" }
 }

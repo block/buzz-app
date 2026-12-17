@@ -2,6 +2,8 @@
 // Everything reads Buzz design tokens so light, dark and accent themes follow the host.
 export const styles = `
 .bm-page { height: 100%; overflow-y: auto; color: var(--text-standard); font-family: var(--font-sans); }
+.bm-page[data-embedded] { height: auto; overflow: visible; }
+.bm-page[data-embedded] .bm-inner { max-width: none; padding: 0; }
 .bm-inner { max-width: 1120px; margin: 0 auto; padding: var(--space-8) var(--space-8) var(--space-16); }
 .bm-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-6); margin-bottom: var(--space-6); }
 .bm-title { margin: 0; font-size: var(--text-title); font-weight: var(--text-title--font-weight); letter-spacing: var(--text-title--letter-spacing); line-height: var(--text-title--line-height); }
@@ -21,7 +23,7 @@ export const styles = `
 .bm-media img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: top left; }
 .bm-art { position: absolute; inset: 0; display: grid; place-items: center; color: white; }
 .bm-art span { font-size: var(--text-title); font-weight: var(--font-weight-semibold); letter-spacing: -.02em; text-shadow: 0 2px 12px rgba(0,0,0,.18); }
-.bm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: var(--space-4); }
+.bm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: var(--space-4); }
 .bm-card { position: relative; display: grid; grid-template-rows: auto 1fr; grid-template-columns: minmax(0, 1fr); min-width: 0; border-radius: var(--radius-panel); overflow: hidden; background: var(--surface-panel);
   border: 1px solid var(--border-standard); cursor: pointer; text-align: start; padding: 0; color: inherit; font: inherit; transition: transform 160ms ease, box-shadow 160ms ease; }
 .bm-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-sm); }

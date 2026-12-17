@@ -897,17 +897,33 @@
   justify-self: start;
 }
 
+.linkedPluginOverview {
+  container-type: inline-size;
+}
+
 .publisherProductHero {
   display: grid;
   align-items: center;
   gap: var(--space-6);
 }
 
-.publisherProductHero:has(> .publisherMediaCarousel) {
+.publisherProductHero:has(> .publisherMediaCarousel),
+.linkedPluginOverview .publisherProductHero[data-media],
+.publisherProductHero:has(> .publisherMediaCarousel),
+.linkedPluginOverview .publisherProductHero[data-media] {
   --publisher-preview-max-width: 24rem;
   grid-template-columns:
     minmax(0, 1fr)
     minmax(0, min(48%, var(--publisher-preview-max-width)));
+}
+
+.publisherSkeletonBlock {
+  border-radius: var(--radius-row);
+  background: var(--surface-control);
+}
+
+.publisherSkeletonBlock[data-action] {
+  border-radius: var(--radius-pill);
 }
 
 .publisherMediaCarousel .pluginMediaImage {
@@ -931,7 +947,8 @@
 }
 
 @container (max-width: 38rem) {
-  .publisherProductHero:has(> .publisherMediaCarousel) {
+  .publisherProductHero:has(> .publisherMediaCarousel),
+  .linkedPluginOverview .publisherProductHero[data-media] {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -943,7 +960,8 @@
 
 /* Matches the full-description breakpoint in PluginReadme.tsx. */
 @media (max-height: 44rem) {
-  .publisherProductHero:has(> .publisherMediaCarousel) {
+  .publisherProductHero:has(> .publisherMediaCarousel),
+  .linkedPluginOverview .publisherProductHero[data-media] {
     grid-template-columns: minmax(0, 1fr);
   }
 

@@ -111,6 +111,7 @@ function show(
     busy?: boolean;
     strict?: boolean;
     holdReview?: () => () => void;
+    listings?: Parameters<typeof ManagedPlugins>[0]["listings"];
   } = {},
 ) {
   const ui = (
@@ -120,6 +121,7 @@ function show(
       catalog={catalog(plugins)}
       busy={extra.busy ?? false}
       holdReview={extra.holdReview}
+      listings={extra.listings}
     />
   );
   return render(extra.strict ? <StrictMode>{ui}</StrictMode> : ui);
@@ -152,7 +154,7 @@ it("lists pending recommendations under their source without installing anything
   });
   expect(
     within(group).getByRole("button", {
-      name: "Review and install example.managed",
+      name: "Install example.managed",
     }),
   ).toBeEnabled();
   expect(
@@ -184,7 +186,7 @@ it("reviews at the pinned commit, then installs and enables only after confirmat
   const { manager, git, imports } = harness();
   show(manager, ready([entry("missing")]), [], { strict: true });
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog", {
     name: "Review Managed example Plugin access",
@@ -239,13 +241,30 @@ it("reviews a URL recommendation from its pinned artifact without Git", async ()
       },
     ]),
     [],
-    { strict: true },
+    {
+      strict: true,
+      listings: [
+        {
+          slug: "managed-example",
+          name: "Managed example",
+          tagline: "An example from the catalog.",
+          description: "",
+          category: "",
+          owner: "",
+          demo: undefined,
+          artwork: undefined,
+          artifact: {
+            id: "example.managed",
+            url: "https://catalog.example.com/example.managed.json",
+            sha256,
+          },
+        },
+      ],
+    },
   );
-  expect(
-    screen.getByText("https://cdn.example.com/example.managed.json"),
-  ).toBeVisible();
+  expect(screen.getByText("An example from the catalog.")).toBeVisible();
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install Managed example" }),
   );
   const dialog = await screen.findByRole("dialog", {
     name: "Review Managed example Plugin access",
@@ -293,7 +312,7 @@ it("refuses a URL artifact that is a different plugin", async () => {
     ]),
   );
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog");
   expect(
@@ -321,7 +340,7 @@ it("holds install requests off while a managed review is open, including one alr
   const admitted = requests.request(source, market);
   const id = requests.snapshot()?.id ?? 0;
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog");
   expect(requests.claim(id)).toBe(false);
@@ -339,7 +358,7 @@ it("keeps a new plugin disabled when the user opts out", async () => {
   const { manager } = harness();
   show(manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(
@@ -357,7 +376,7 @@ it("discards the preview when the review is cancelled", async () => {
   const { manager, imports } = harness();
   show(manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog");
   const cancel = await within(dialog).findByRole("button", { name: "Cancel" });
@@ -404,7 +423,7 @@ it("refuses a moved reference and lets the user try again", async () => {
   const { manager } = harness({ git });
   show(manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog");
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
@@ -431,7 +450,7 @@ it("rejects a commit without the recommended plugin at the recommended path", as
   });
   show(manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "dist: No built plugin.js beside manifest.json",
@@ -455,7 +474,7 @@ it("rejects a different plugin ID at the recommended path", async () => {
   });
   show(manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "example.other, not example.managed",
@@ -471,7 +490,7 @@ it("keeps a failed installation open with its reason", async () => {
   });
   show(manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog");
   fireEvent.click(
@@ -487,7 +506,7 @@ it("disables reviews while plugin management is busy", () => {
   const { manager } = harness();
   show(manager, ready([entry("missing")]), [], { busy: true });
   expect(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   ).toBeDisabled();
 });
 
@@ -527,7 +546,7 @@ it("refuses a preview whose commit is not the pinned one, even when the host ign
   });
   show(manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const dialog = await screen.findByRole("dialog");
   expect(await within(dialog).findByRole("alert")).toHaveTextContent(
@@ -546,7 +565,7 @@ it("refuses a preview without a commit and accepts the pin in any letter case", 
   });
   const first = show(missing.manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   expect(await screen.findByRole("alert")).toHaveTextContent("unknown");
   first.unmount();
@@ -556,7 +575,7 @@ it("refuses a preview without a commit and accepts the pin in any letter case", 
   });
   show(upper.manager, ready([entry("missing")]));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   expect(
     await screen.findByRole("button", { name: "Install plugin" }),
@@ -589,7 +608,7 @@ it.each(["Example Org", bootstrapSource])(
     });
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Review and install example.managed",
+        name: "Install example.managed",
       }),
     );
     fireEvent.click(
@@ -624,7 +643,7 @@ it("reviews again when the recommendation changes while the review is open", asy
   );
   const { rerender } = render(view(ready([entry("missing")])));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   await screen.findByText(`Commit: ${commit}`);
   rerender(view(ready([entry("missing", { commit: other })])));
@@ -664,7 +683,7 @@ it("cannot install a preview for a recommendation that has since changed", async
   );
   const { rerender } = render(view(ready([entry("missing")])));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   await screen.findByText(`Commit: ${commit}`);
   rerender(view(ready([entry("missing", { commit: other })])));
@@ -689,7 +708,7 @@ it("closes the review when the policy no longer lists the plugin", async () => {
   );
   const { rerender } = render(view(ready([entry("missing")])));
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   await screen.findByText(`Commit: ${commit}`);
   rerender(view(ready([])));
@@ -713,7 +732,7 @@ it.each(["Example Org", bootstrapSource])(
     const { rerender } = render(view([]));
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Review and install example.managed",
+        name: "Install example.managed",
       }),
     );
     await screen.findByRole("switch", { name: "Enable plugin" });
@@ -740,7 +759,7 @@ it("rechecks the manager's latest catalog before confirming an install-only reco
   const { manager } = harness();
   show(manager, { ...ready([entry("missing")]), source: bootstrapSource });
   fireEvent.click(
-    screen.getByRole("button", { name: "Review and install example.managed" }),
+    screen.getByRole("button", { name: "Install example.managed" }),
   );
   const install = await screen.findByRole("button", { name: "Install plugin" });
   manager.snapshot.mockReturnValue({

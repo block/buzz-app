@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { PuzzleIcon } from "../../shared/design-system/icons";
-
+import { Button } from "../../shared/design-system/ui/Button";
 import { Badge } from "../../shared/design-system/ui/Badge";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import { bundledMediaUrl, listingImageUrl } from "./media-url";
@@ -157,6 +157,25 @@ function PluginRowContent({
       }
       trailing={trailing}
     />
+  );
+}
+
+export function pluginRowAction(
+  label: "Install" | "Update" | "Manage",
+  name: string,
+  onClick: (event: MouseEvent<HTMLButtonElement>) => void,
+  disabled = false,
+) {
+  return (hovered: boolean) => (
+    <Button
+      size="sm"
+      variant={hovered ? "prominent" : "subtle"}
+      aria-label={`${label} ${name}`}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {label}
+    </Button>
   );
 }
 

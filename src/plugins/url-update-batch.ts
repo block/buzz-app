@@ -1,4 +1,4 @@
-import type { PluginInstallOrigin, UrlPluginInstallSource } from "./installer";
+import type { UrlPluginInstallSource } from "./installer";
 import type { PluginManager } from "./manager";
 import type {
   ConfigurationState,
@@ -34,9 +34,11 @@ type Result = { row: ReadyRow } & (
   | { status: "updated" }
   | { status: "not-updated" | "unconfirmed"; reason: string }
 );
+type BatchOrigin = { name: string; id?: string };
 type View = {
-  origin: PluginInstallOrigin;
+  origin: BatchOrigin;
   focus: HTMLElement | null;
+  container: HTMLElement | null;
 } & (
   | { stage: "checking"; position: number; count: number }
   | { stage: "review"; rows: readonly (ReadyRow | BlockedRow)[] }
@@ -88,7 +90,7 @@ async function reviewRow(
   plugins: Plugins,
   imports: NonNullable<Plugins["imports"]>,
   offer: UrlPluginUpdateOffer,
-  origin: PluginInstallOrigin,
+  origin: BatchOrigin,
 ): Promise<ReadyRow | BlockedRow> {
   if (offer.id === origin.id)
     return {
@@ -249,8 +251,9 @@ export function createUrlUpdateBatchRequests(
     request(
       plugins: Plugins,
       offers: readonly UrlPluginUpdateOffer[],
-      origin: PluginInstallOrigin,
+      origin: BatchOrigin,
       lifetime: (end: () => void) => () => void,
+      container: HTMLElement | null = null,
     ): Promise<PluginUpdateBatchResult> {
       const imports = plugins.imports;
       if (!imports || !listeners.size || plugins.snapshot().busy)
@@ -262,6 +265,7 @@ export function createUrlUpdateBatchRequests(
       const focused = document.activeElement;
       const chrome = {
         origin,
+        container,
         focus: focused instanceof HTMLElement ? focused : null,
       };
       return new Promise((resolve) => {

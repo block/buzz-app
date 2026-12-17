@@ -1,3 +1,4 @@
+import { linkedPluginOverview } from "./navigation";
 import type { Navigation, OpenResult } from "../features/navigation/controller";
 
 /**
@@ -8,7 +9,15 @@ import type { Navigation, OpenResult } from "../features/navigation/controller";
 export function openPluginsForRequest(
   navigation: Navigation,
 ): Promise<OpenResult & { leave?: () => void }> {
-  const from = navigation.snapshot().entry;
+  const { entry: from, status } = navigation.snapshot();
+  // Keep the active listing and its inline review in the same Plugins visit.
+  if (
+    status === "opened" &&
+    from.target.kind === "settings" &&
+    from.target.section === "plugins" &&
+    !linkedPluginOverview(from.target)
+  )
+    return Promise.resolve({ status: "opened" });
   const opening = navigation.open({
     version: 1,
     kind: "settings",

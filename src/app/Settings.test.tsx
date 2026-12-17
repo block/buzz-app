@@ -487,7 +487,7 @@ it.each([false, true])("groups plugins (Essentials=%s)", async (essentials) => {
   ).toHaveTextContent(/^Channels$/);
   expect(
     within(content).queryAllByRole("img", { name: "Essential" }),
-  ).toHaveLength(0);
+  ).toHaveLength(essentials ? 3 : 0);
   expect(
     within(content).queryByText("Essential", {
       selector: "span:not(.sr-only)",
@@ -1090,41 +1090,39 @@ it("confirms rollback in plugin details and retains failures for retry", async (
   expect(screen.queryByRole("alertdialog")).toBeNull();
 });
 
-it("keeps bundled Essentials visible in a shortened Explore category", () => {
-  const onPluginCategory = vi.fn();
-  const { snapshot, publish } = reviewPluginFixture({
-    pluginsPage: true,
-    activePluginTab: "all",
-    onPluginCategory,
-  });
-  const bundled = snapshot.configuration.catalog.plugins[0];
-  if (!bundled) throw new Error("Missing bundled fixture");
-  snapshot.configuration.catalog.plugins = ["A", "B", "C", "D", "E", "Z"].map(
-    (name) => ({
-      ...bundled,
-      manifest: {
-        ...bundled.manifest,
-        name,
-        id: `example.${name.toLowerCase()}`,
-        discovery: {
-          category: "agents",
-          tags: name === "Z" ? [" Essentials "] : [],
+it.each(["all", "core"] as const)(
+  "shows every bundled plugin with Essentials first in %s",
+  (activePluginTab) => {
+    const { snapshot, publish } = reviewPluginFixture({
+      pluginsPage: true,
+      activePluginTab,
+      onMarketplaceCategory: () => {},
+    });
+    const bundled = snapshot.configuration.catalog.plugins[0];
+    if (!bundled) throw new Error("Missing bundled fixture");
+    snapshot.configuration.catalog.plugins = ["A", "B", "C", "D", "E", "Z"].map(
+      (name) => ({
+        ...bundled,
+        manifest: {
+          ...bundled.manifest,
+          name,
+          id: `example.${name.toLowerCase()}`,
+          discovery: {
+            category: "agents",
+            tags: name === "Z" ? [" Essentials "] : [],
+          },
         },
-      },
-    }),
-  );
-  act(publish);
-  const group = screen.getByRole("region", { name: /Agents.*6.*plugins/ });
-  const rows = within(group).getAllByRole("button", {
-    name: /^View .* details$/,
-  });
-  expect(rows).toHaveLength(5);
-  expect(rows[0]).toHaveAccessibleName("View Z details");
-  fireEvent.click(
-    within(group).getByRole("button", { name: /Show more.*Agents/ }),
-  );
-  expect(onPluginCategory).toHaveBeenCalledWith("agents");
-});
+      }),
+    );
+    act(publish);
+    const rows = screen.getAllByRole("button", { name: /^View .* details$/ });
+    expect(rows).toHaveLength(6);
+    expect(rows[0]).toHaveAccessibleName("View Z details");
+    expect(
+      screen.queryByRole("button", { name: "Explore all · Core 6 plugins" }),
+    ).toBeNull();
+  },
+);
 
 it("sorts names alphabetically regardless of legacy Essentials tags", () => {
   const { snapshot, publish, external } = reviewPluginFixture();
@@ -3676,7 +3674,7 @@ it("recommends managed plugins in Settings and points to them from navigation", 
   });
   fireEvent.click(
     within(group).getByRole("button", {
-      name: "Review and install example.managed0",
+      name: "Install example.managed0",
     }),
   );
   const dialog = await screen.findByRole("dialog", {

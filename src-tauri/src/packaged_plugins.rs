@@ -121,3 +121,111 @@ async fn read(
     }
     Ok(body)
 }
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MarketplaceFeed {
+    Catalog,
+    Installs,
+}
+
+/// Reads a publisher feed from the HTTPS origin configured at build time.
+/// The renderer may select a feed but cannot supply a URL.
+#[tauri::command]
+pub async fn plugin_marketplace_catalog(feed: Option<MarketplaceFeed>) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+
+    let endpoint = option_env!("BUZZ_BUILD_PLUGIN_CATALOG_URL")
+        .ok_or("No plugin catalog configured for this build")?;
+    let mut url = reqwest::Url::parse(endpoint).map_err(|_| "Invalid plugin catalog URL")?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+        || url.query() != Some("lastModified")
+    {
+        return Err("Invalid plugin catalog lookup URL".into());
+    }
+    let feed = feed.unwrap_or(MarketplaceFeed::Catalog);
+    let directory = url
+        .path()
+        .strip_prefix("/artifactory/api/storage/")
+        .filter(|path| path.ends_with('/'))
+        .ok_or("Invalid plugin catalog directory")?
+        .to_owned();
+    let directory = match feed {
+        MarketplaceFeed::Catalog => directory,
+        MarketplaceFeed::Installs => {
+            let parent = directory
+                .strip_suffix("/catalog/")
+                .ok_or("No install counts configured for this catalog")?;
+            let sibling = format!("{parent}/installs/");
+            url.set_path(&format!("/artifactory/api/storage/{sibling}"));
+            sibling
+        }
+    };
+    let client = reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let lookup = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let lookup: serde_json::Value =
+        serde_json::from_slice(&read(lookup, 16 * 1024, "Catalog lookup exceeds 16 KiB").await?)
+            .map_err(|e| e.to_string())?;
+    let name = lookup["uri"]
+        .as_str()
+        .and_then(|uri| uri.rsplit('/').next())
+        .ok_or("Missing plugin catalog filename")?;
+    let pin = marketplace_feed_pin(name, feed).ok_or("Invalid plugin publisher feed filename")?;
+    url.set_query(None);
+    url.set_path(&format!("/artifactory/{directory}{name}"));
+    let response = client.get(url).send().await.map_err(|e| e.to_string())?;
+    let body = read(
+        response,
+        8 * 1024 * 1024,
+        "Plugin publisher feed exceeds 8 MiB",
+    )
+    .await?;
+    if !hex::encode(Sha256::digest(&body)).starts_with(pin) {
+        return Err("Plugin publisher feed does not match its published SHA-256".into());
+    }
+    String::from_utf8(body).map_err(|e| e.to_string())
+}
+
+fn marketplace_feed_pin(name: &str, feed: MarketplaceFeed) -> Option<&str> {
+    let lower_hex = |value: &str| {
+        value
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    };
+    match feed {
+        MarketplaceFeed::Catalog => {
+            let filename = name.strip_prefix("catalog-")?.strip_suffix(".json")?;
+            let (hash, revision) = filename.split_once('-').unwrap_or((filename, ""));
+            (hash.len() == 64
+                && lower_hex(hash)
+                && (revision.is_empty() || (revision.len() == 12 && lower_hex(revision))))
+            .then_some(hash)
+        }
+        MarketplaceFeed::Installs => {
+            let filename = name.strip_prefix("installs-")?.strip_suffix(".json")?;
+            let (time, hash) = filename.split_once('-')?;
+            let (date, clock) = time.strip_suffix('Z')?.split_once('T')?;
+            (date.len() == 8
+                && clock.len() == 6
+                && date
+                    .bytes()
+                    .chain(clock.bytes())
+                    .all(|b| b.is_ascii_digit())
+                && hash.len() == 16
+                && lower_hex(hash))
+            .then_some(hash)
+        }
+    }
+}

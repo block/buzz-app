@@ -2,6 +2,7 @@ import { useReducedMotion } from "motion/react";
 import {
   createContext,
   useContext,
+  useEffect,
   useRef,
   useState,
   type ComponentPropsWithoutRef,
@@ -42,6 +43,13 @@ export function PluginRowPreview({
   const [width, setWidth] = useState(0);
   const group = useContext(PreviewGroup);
   const reduced = useReducedMotion();
+  // WebKit can keep the trigger hovered after the preview loses its gutter.
+  useEffect(() => {
+    if (!width) return;
+    const close = () => setWidth(0);
+    window.addEventListener("resize", close);
+    return () => window.removeEventListener("resize", close);
+  }, [width]);
   return (
     <PreviewCard
       trigger={trigger}

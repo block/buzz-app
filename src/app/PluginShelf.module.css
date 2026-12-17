@@ -1,5 +1,30 @@
 @reference "../shared/styles/globals.css";
 
+.shelves {
+  display: grid;
+  min-width: 0;
+  gap: calc(var(--space-section-gap) + var(--space-5));
+}
+
+.section {
+  min-width: 0;
+  container: plugin-shelf / inline-size;
+}
+
+.grid {
+  --preview-size: 5;
+  --column-gap: var(--space-5);
+  display: grid;
+  grid-template-columns: repeat(
+      auto-fill,
+      minmax(min(100%, max(13rem, (100% - 2 * var(--column-gap)) / 3)), 1fr)
+    );
+  gap: var(--column-gap);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .coreTitle::before {
   content: "";
   display: inline-block;
@@ -9,6 +34,222 @@
   vertical-align: -0.08em;
   background: currentColor;
   mask: url("/buzz-mark.svg") center / contain no-repeat;
+}
+
+.intro {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--space-3);
+  width: 100%;
+  height: 100%;
+  padding: var(--space-5);
+  border: 0;
+  background: transparent;
+  color: var(--text-standard);
+  border-radius: var(--radius-container);
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.intro::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  border-radius: var(--radius-container) var(--radius-container) 35%
+    var(--radius-container);
+  transform: skewY(-2deg);
+  background-color: color-mix(
+    in srgb,
+    var(--affordance-accent-prominent) 7%,
+    var(--affordance-subtle)
+  );
+  background-image: linear-gradient(
+    135deg,
+    transparent,
+    color-mix(in srgb, var(--affordance-subtle) 74%, transparent)
+  );
+  transition: background-color var(--duration-state) ease-out;
+}
+
+.intro:hover::before {
+  background-color: color-mix(
+    in srgb,
+    var(--affordance-accent-prominent) 12%,
+    var(--affordance-subtle)
+  );
+}
+
+.introTitle,
+.explore {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.introTitle {
+  max-width: 100%;
+  text-wrap: balance;
+}
+
+.explore {
+  margin-block-start: var(--space-2);
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .intro .explore > svg {
+    transition: transform var(--duration-fast) ease-out;
+  }
+
+  .intro:hover .explore > svg {
+    transform: translateX(var(--space-1));
+  }
+}
+
+/* Keep previews two rows high as the grid drops from three columns to one. */
+@container plugin-shelf (width < 42rem) {
+  .intro {
+    padding: var(--space-4);
+    gap: var(--space-2);
+  }
+
+  .introTitle {
+    @apply text-body-lg;
+  }
+
+  .grid {
+    --preview-size: 3;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .grid > li:nth-child(n + 5) {
+    display: none;
+  }
+}
+
+@container plugin-shelf (width < 28rem) {
+  .grid {
+    --preview-size: 1;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .grid > li:nth-child(n + 3) {
+    display: none;
+  }
+}
+
+.card {
+  --card-fill: var(--affordance-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-container);
+  background: transparent;
+  color: var(--text-standard);
+  cursor: pointer;
+  text-align: start;
+}
+
+.cardTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.intro:focus-visible,
+.card:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.card:active {
+  --card-fill: var(--affordance-subtle-pressed);
+}
+
+.copy {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-1);
+}
+
+.media {
+  --cover-radius: calc(var(--radius-row) / 2);
+  position: relative;
+  isolation: isolate;
+}
+
+.card > .media {
+  --cover-radius: var(--radius-row);
+}
+
+.cover {
+  display: grid;
+  position: relative;
+  place-items: center;
+  aspect-ratio: 2 / 1;
+  overflow: hidden;
+  border-radius: var(--cover-radius);
+  background: var(--surface-inset);
+}
+
+.installBadge {
+  position: absolute;
+  inset-block-end: var(--space-2);
+  inset-inline-end: var(--space-2);
+}
+
+.icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  inline-size: var(--size-control-sm);
+  block-size: var(--size-control-sm);
+  overflow: hidden;
+  place-items: center;
+}
+
+.media > .icon > * {
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+.media:not([data-fallback-badge]):has(.cover > :is(img, video):not([hidden]))
+  > .icon:not(:has(img:not([hidden]))) {
+  display: none;
+}
+
+.media:has(.cover > :is(img, video):not([hidden])) > .icon {
+  inset: auto;
+  inset-inline-start: var(--space-2);
+  inset-block-end: var(--space-2);
+  margin: 0;
+  inline-size: var(--size-control);
+  block-size: var(--size-control);
+}
+
+.cover > :is(img, video):not([hidden]) {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: var(--surface-inset);
+  object-fit: cover;
+}
+
+.media[data-installed] .cover {
+  opacity: 0.76;
 }
 
 .categoryRow:focus-visible {

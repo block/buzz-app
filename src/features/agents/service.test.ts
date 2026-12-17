@@ -21150,7 +21150,10 @@ it("posts a hosted agent's queued message through its provider and confirms it b
     {
       extend: ({ native, session }) => {
         Object.assign(native, { signMessage, postMessage: vi.fn() });
-        Object.assign(session, { agentMessageAccess: () => "allowed" });
+        Object.assign(session, {
+          agentMessageAccess: () => "allowed",
+          agentMessageAddress: () => "verified",
+        });
       },
     },
   );

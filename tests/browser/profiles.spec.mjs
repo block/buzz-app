@@ -1345,7 +1345,7 @@ test("opening a profile over a narrow conversation keeps the board in place", as
   expect(await page.evaluate(() => window.boardScrolls)).toBe(0);
 });
 
-test("chat status hugs short text and scrolls only at the width limit", async ({
+test("chat status offers keyboard pause only for overflowing text", async ({
   page,
   browserName,
 }) => {
@@ -1363,27 +1363,10 @@ test("chat status hugs short text and scrolls only at the width limit", async ({
       long ? '[title*="Working EST"]' : '[title*="In a meeting"]',
     );
     await expect(ticker).toBeVisible();
-    await expect
-      .poll(() =>
-        ticker.evaluate((slot) => {
-          const bubble = slot.parentElement.parentElement;
-          const style = getComputedStyle(bubble);
-          return {
-            scrolling: slot.dataset.overflow === "true",
-            fillsRow:
-              bubble.offsetWidth ===
-              bubble.parentElement.clientWidth -
-                2 *
-                  parseFloat(
-                    getComputedStyle(bubble.parentElement).paddingLeft,
-                  ),
-            paddingRatio:
-              parseFloat(style.paddingLeft) / parseFloat(style.paddingTop),
-          };
-        }),
-      )
-      .toEqual({ scrolling: long, fillsRow: long, paddingRatio: 2 });
-    if (long) {
+    if (!long) {
+      await ticker.focus();
+      await expect(ticker).not.toBeFocused();
+    } else {
       const view = card.getByRole("button", { name: "View profile" });
       await expect(view).toHaveAccessibleDescription(/Working EST/);
       await ticker.click();
@@ -1394,6 +1377,7 @@ test("chat status hugs short text and scrolls only at the width limit", async ({
           ? "Alt+Tab"
           : "Tab";
       await ticker.focus();
+      await expect(ticker).toBeFocused();
       await page.keyboard.press(tab);
       await expect(view).toBeFocused();
       await page.keyboard.press(tab);

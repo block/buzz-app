@@ -1,4 +1,4 @@
-import { useEffect, useState, useId, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { useClockPreference } from "../../shared/clock-preference";
 import { profileTimeZone } from "../../features/profiles/local-time";
 import { ProfileLocalTime } from "../../features/profiles/ProfileLocalTime";
@@ -7,9 +7,8 @@ import {
   GlobeIcon,
   ClockIcon,
   CopyIcon,
-  CheckIcon,
 } from "../../shared/design-system/icons";
-import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import { writeClipboardText } from "../../shared/clipboard";
 import styles from "./ProfileInfoBento.module.css";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
@@ -24,60 +23,41 @@ function CopyTile({
   icon: ReactNode;
 }) {
   const valueId = useId();
-  const notify = useToastNotification();
-  const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
-  useEffect(() => {
-    if (status !== "copied") return;
-    const timer = setTimeout(() => setStatus("idle"), 1500);
-    return () => clearTimeout(timer);
-  }, [status]);
+  const { copy, copied, failed, status } = useCopyFeedback({
+    reportsRefusal: true,
+  });
   return (
-    <button
-      type="button"
-      className={`${styles.tile} ${styles.copyTile}`}
-      aria-describedby={valueId}
-      aria-label={`Copy ${label.toLowerCase()}`}
-      onClick={() => {
-        setStatus("idle");
-        void writeClipboardText(value).then(
-          () => {
-            setStatus("copied");
-            notify(`${label} copied`, "success");
-          },
-          () => setStatus("error"),
-        );
-      }}
-    >
-      <span className={styles.icon}>{icon}</span>
-      <span className={styles.content}>
-        <span className={styles.label}>
-          <span className="text-body">{label}</span>
-        </span>
-        <span id={valueId} className={`${styles.value} text-body-sm`}>
-          {value}
-        </span>
-      </span>
-      <span className={styles.copyAction}>
-        <span
-          className={status === "error" ? "text-caption" : "sr-only"}
-          role="status"
-        >
-          {status === "copied"
-            ? "Copied"
-            : status === "error"
-              ? "Copy failed — try again"
-              : "Copy"}
+    <div>
+      <button
+        type="button"
+        className={`${styles.tile} ${styles.copyTile}`}
+        aria-describedby={valueId}
+        aria-label={`Copy ${label.toLowerCase()}`}
+        onClick={() => void copy(() => writeClipboardText(value))}
+      >
+        <span className={styles.icon}>{icon}</span>
+        <span className={styles.content}>
+          <span className={styles.label}>
+            <span className="text-body">{label}</span>
+          </span>
+          <span id={valueId} className={`${styles.value} text-body-sm`}>
+            {value}
+          </span>
         </span>
         <span
-          className={styles.copyGlyph}
-          data-copied={status === "copied"}
-          aria-hidden="true"
+          className={styles.copyAction}
+          data-idle={(!copied && !failed) || undefined}
         >
-          <CopyIcon size={16} />
-          <CheckIcon size={16} />
+          <CopyLabel
+            label="Copy"
+            icon={<CopyIcon size={16} aria-hidden="true" />}
+            copied={copied}
+            failed={failed}
+          />
         </span>
-      </span>
-    </button>
+      </button>
+      {status}
+    </div>
   );
 }
 

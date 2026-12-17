@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { it, expect, vi } from "vitest";
 import { setClockPreference } from "../../shared/clock-preference";
 import { ProfileInfoBento } from "./ProfileInfoBento";
@@ -28,5 +29,33 @@ it("shows shared time using the reader's clock and details preferences", () => {
     cleanup();
     setClockPreference({ hourCycle: "system", localTimeDetails: true });
     vi.useRealTimers();
+  }
+});
+
+it("reports username copy refusal and retry inside the same button", async () => {
+  const user = userEvent.setup();
+  const write = vi
+    .spyOn(navigator.clipboard, "writeText")
+    .mockRejectedValueOnce(new Error("Denied"))
+    .mockResolvedValueOnce(undefined);
+  try {
+    render(
+      <ProfileInfoBento
+        username="@alice"
+        about={undefined}
+        timeZone={undefined}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Copy username" });
+    await user.click(button);
+    expect(button).toHaveTextContent("Couldn’t copy");
+    await user.click(button);
+    expect(write).toHaveBeenLastCalledWith("alice");
+    expect(button).toHaveTextContent("Copied");
+    expect(screen.getByRole("status")).toHaveTextContent("Copied");
+    expect(button).toHaveAccessibleName("Copy username");
+  } finally {
+    write.mockRestore();
+    cleanup();
   }
 });

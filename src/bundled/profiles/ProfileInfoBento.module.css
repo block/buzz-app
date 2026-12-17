@@ -95,29 +95,11 @@
   outline: 2px solid currentColor;
   outline-offset: -2px;
 }
-.copyGlyph {
-  display: inline-grid;
-}
-.copyTile:not(:hover, :focus-visible) .copyGlyph[data-copied="false"] {
+.copyTile:not(:hover, :focus-visible) .copyAction[data-idle] {
   visibility: hidden;
 }
-.copyGlyph > svg {
-  grid-area: 1 / 1;
-  transition:
-    transform 150ms ease-out,
-    opacity 150ms ease-out;
-}
-.copyGlyph[data-copied="false"] > :last-child,
-.copyGlyph[data-copied="true"] > :first-child {
-  transform: scale(0.4);
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .copyGlyph > svg {
-    transition: none;
-  }
-}
 
-:where(:not(p)) + .aboutFacts > .tile:first-child {
+:where(:not(p)) + .aboutFacts > :first-child:is(.tile),
+:where(:not(p)) + .aboutFacts > :first-child > .tile {
   padding-block-start: 0;
 }

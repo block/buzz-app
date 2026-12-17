@@ -121,8 +121,8 @@ if that desktop app is up and running.
   then pick it from the @ suggestions, or type `@design-team` and a space, to
   add a group chip that mentions the group. Its members in the conversation
   are notified. In a public channel, members who aren't in it may be
-  notified too, but can't open the message there. Where you can add members,
-  turn on **Add when I send** above the composer to add them first.
+  notified too. Where you can add members, turn on **Add when I send** above
+  the composer to add them first.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
   that runs on this device, you can edit, add or delete entries there

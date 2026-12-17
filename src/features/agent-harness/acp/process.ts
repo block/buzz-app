@@ -137,7 +137,8 @@ export class AcpProcess {
   private readonly calls = new Map<number, Pending>();
   private requests = 0;
   private readonly parts: string[] = [];
-  private readonly chunks: string[] = [];
+  private reading = false;
+  private nested: string[] | undefined;
   private stderr = "";
   private alive = true;
   private code: number | null | undefined;
@@ -720,11 +721,18 @@ export class AcpProcess {
   private read(data: string) {
     // A notification can synchronously produce more stdout. Finish the
     // current chunk (including its partial line) before consuming it.
-    if (this.chunks.push(data) > 1) return;
+    if (this.reading) {
+      this.nested ??= [];
+      this.nested.push(data);
+      return;
+    }
+    this.reading = true;
     try {
-      for (const chunk of this.chunks) this.readChunk(chunk);
+      this.readChunk(data);
+      if (this.nested) for (const chunk of this.nested) this.readChunk(chunk);
     } finally {
-      this.chunks.length = 0;
+      this.reading = false;
+      this.nested = undefined;
     }
   }
   private readChunk(data: string) {

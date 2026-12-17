@@ -4229,7 +4229,16 @@ export class CodexRuntime {
       appClient(agent, {
         attentionSession: call.threadId,
         workspaceContext:
-          request?.conversation.community || spanning ? {} : context,
+          community ||
+          request?.conversation.community ||
+          answering.some(
+            (taken) =>
+              taken.unaddressed ||
+              taken.conversation.community ||
+              taken.conversation.channelId !== context.channel,
+          )
+            ? {}
+            : context,
         // Each message it posts carries its thread's context size.
         contextTokens: () => contextTokens,
         // Its tool registry reviews every call, Buzz's dynamic tools included.

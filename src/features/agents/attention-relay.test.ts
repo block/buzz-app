@@ -499,6 +499,19 @@ describe("one writer revision", () => {
       },
     ]);
     await expect(write).rejects.toThrow(/IANA time zone name/);
+    // Spelled other than the IANA database does, a strict reader skips it.
+    const alias = publishChanges(r.io, await r.set(), [
+      { slug: "interest/x", value: interest },
+      {
+        slug: "watch/cal",
+        value: {
+          ...timer,
+          interval_secs: undefined,
+          schedule: { time: "09:00", time_zone: "us/eastern" },
+        } as AttentionValue,
+      },
+    ]);
+    await expect(alias).rejects.toThrow(/IANA time zone name/);
     expect(r.sent).toHaveLength(0);
   });
 

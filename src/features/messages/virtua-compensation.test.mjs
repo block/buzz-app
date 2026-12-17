@@ -721,6 +721,14 @@ it("holds the top rows when a removal past the held range lands before a flushed
 
 it("keeps the upward buffer when a message and a gutter gap measure before one scroll event", () => {
   const c = setup({ offset: 1000 });
+  // A fractional Mac mouse notch still needs corrections during the glide.
+  c.viewport.dispatchEvent(
+    Object.assign(new Event("wheel"), {
+      deltaMode: 0,
+      deltaX: 0,
+      deltaY: -100.25,
+    }),
+  );
   c.viewport.scrollTop = 900;
   c.viewport.dispatchEvent(new Event("scroll"));
   const readingUp = c.store.$(200);
@@ -946,6 +954,67 @@ it("keeps coalesced upward scrolling when a row above shrinks near the bottom", 
   c.driver.U();
 });
 
+it("keeps Mac trackpad momentum through shrinking gutter rows and the finger lift", () => {
+  const c = setup({ offset: 1500 });
+  c.store.h(2);
+  const move = (deltaY) => {
+    // WKWebView can already have moved before the wheel listener runs.
+    c.viewport.scrollTop += deltaY;
+    c.viewport.dispatchEvent(
+      Object.assign(new Event("wheel"), { deltaMode: 0, deltaX: 0, deltaY }),
+    );
+    c.viewport.dispatchEvent(new Event("scroll"));
+  };
+  const onScreen = () => c.store.i(15) - c.viewport.scrollTop;
+  move(-30);
+  // The collapsed rows above would clamp a viewport only 30px from the end.
+  c.store.h(3, [
+    [0, 0],
+    [1, 0],
+  ]);
+  c.driver.te();
+  expect(c.store.t() - c.viewport.scrollTop).toBe(530);
+  expect(onScreen()).toBe(30);
+  expect(c.store.index(c.viewport.scrollTop)).toBe(14);
+  c.viewport.dispatchEvent(new Event("scrollend")); // finger lifts
+  c.driver.te();
+  expect(c.calls).toEqual([]);
+  move(-40); // native momentum continues
+  c.store.h(3, [[2, 6]]);
+  c.driver.te();
+  expect(onScreen()).toBe(70);
+  expect(c.calls).toEqual([]);
+  vi.advanceTimersByTime(150);
+  c.driver.te();
+  expect(c.calls).toHaveLength(1);
+  expect(c.viewport.scrollTop).toBe(1136);
+  expect(onScreen()).toBe(70);
+  c.driver.U();
+});
+
+it("lands at the first row when a trackpad reaches the top before idle", () => {
+  const c = setup({ offset: 350 });
+  c.store.h(2);
+  c.store.M((mask) => {
+    if (mask & 1) c.driver.te();
+  });
+  c.viewport.dispatchEvent(
+    Object.assign(new Event("wheel"), { deltaMode: 0, deltaX: 0, deltaY: -50 }),
+  );
+  c.viewport.scrollTop = 300;
+  c.viewport.dispatchEvent(new Event("scroll"));
+  c.store.h(3, [
+    [0, 0],
+    [1, 0],
+  ]);
+  // Only 100px remain above the viewport in the measured list.
+  c.viewport.scrollTop -= 100;
+  c.viewport.dispatchEvent(new Event("scroll"));
+  expect(c.viewport.scrollTop).toBe(0);
+  expect(c.store.i(2)).toBe(0);
+  c.driver.U();
+});
+
 it("holds Linux WebKit resize compensation until the wheel's scroll-end, then corrects the net once", () => {
   for (const release of ["scrollend", "idle"]) {
     const c = setup({ platform: "Linux x86_64", agent: "X11; Linux x86_64" });
@@ -1095,22 +1164,35 @@ it("lands a held Linux WebKit correction with a prepend during the wheel", () =>
   c.driver.U();
 });
 
-it("lands navigation to the last row at the rendered end with a correction held", async () => {
-  const c = linuxWheel();
-  const height = c.store.t() - 1500; // the viewport, from the end at 1500
-  c.scroll(1250);
-  c.store.h(3, [[0, 150]]);
-  c.driver.te();
-  expect(c.calls).toEqual([]);
-  c.viewport.max = c.store.t() - height; // the list renders the grown size
-  expect(c.viewport.max).toBe(1550);
-  await c.driver.ee(19, { align: "end" });
-  c.driver.te();
-  c.viewport.dispatchEvent(new Event("scroll"));
-  c.driver.te();
-  expect(c.viewport.scrollTop).toBe(1550);
-  c.driver.U();
-});
+it.each(["MacIntel", "Linux x86_64"])(
+  "lands navigation to the last row at the rendered end with a correction held on %s",
+  async (platform) => {
+    const c = setup({ platform });
+    c.store.h(2);
+    c.store.M((mask) => {
+      if (mask & 1) c.viewport.max = c.store.t() - c.store.o();
+    });
+    c.viewport.dispatchEvent(
+      Object.assign(new Event("wheel"), {
+        deltaMode: 0,
+        deltaX: 0,
+        deltaY: -50,
+      }),
+    );
+    c.viewport.scrollTop = 1250;
+    c.viewport.dispatchEvent(new Event("scroll"));
+    c.store.h(3, [[0, 150]]);
+    c.driver.te();
+    expect(c.calls).toEqual([]);
+    expect(c.viewport.max).toBe(platform === "MacIntel" ? 1500 : 1550);
+    await c.driver.ee(19, { align: "end" });
+    c.driver.te();
+    c.viewport.dispatchEvent(new Event("scroll"));
+    c.driver.te();
+    expect(c.viewport.scrollTop).toBe(1550);
+    c.driver.U();
+  },
+);
 
 it("renders a held Linux WebKit correction at scroll-end before a later navigation", async () => {
   const c = setup({

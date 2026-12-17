@@ -12,6 +12,7 @@ import {
   type Index,
   type Listing,
   loadIndex,
+  rank,
   search,
   shared,
   type Sort,
@@ -999,11 +1000,21 @@ export function createViews(
     const [category, setCategory] = useState<string | null>(null);
     const [sort, setSort] = useState<Sort>("updated");
     const visible = useMemo(
-      () => search(sorted(index, sort), query, category),
+      () =>
+        rank(
+          search(sorted(index, sort), query, category),
+          query,
+          index.plugins,
+        ),
       [index, sort, query, category],
     );
     const here = useMemo(
-      () => search(sorted({ plugins: community }, sort), query, category),
+      () =>
+        rank(
+          search(sorted({ plugins: community }, sort), query, category),
+          query,
+          community,
+        ),
       [community, sort, query, category],
     );
     const present = Object.keys(categories).filter((slug) =>
@@ -1012,7 +1023,7 @@ export function createViews(
       ),
     );
     const heading =
-      query || category
+      query.trim() || category
         ? `${visible.length} ${visible.length === 1 ? "plugin" : "plugins"}`
         : sorts.find((entry) => entry.id === sort)?.label;
     return (
@@ -1100,7 +1111,9 @@ export function createViews(
           </div>
         ) : (
           <p className="bm-empty">
-            {query || category ? "No plugins match." : "Nothing is listed yet."}
+            {query.trim() || category
+              ? "No plugins match."
+              : "Nothing is listed yet."}
           </p>
         )}
       </>

@@ -195,7 +195,7 @@ export const emptyReferenceDirectory = {
 const noop = () => () => {};
 const profilesSnapshot = () => emptyProfiles;
 const channelsSnapshot = () => emptyChannels;
-const agentsSnapshot = () => undefined;
+const agentsSnapshot = () => emptyAgents;
 type ChannelLists = Pick<RelaySession["channels"], "list" | "openDirectory">;
 const referenced = new WeakMap<
   ChannelLists,
@@ -262,9 +262,88 @@ function referenceChannels(queries: ChannelLists) {
   return entry;
 }
 
+const identitiesOf = new WeakMap<
+  object,
+  { source: AgentLibrary["identities"]; stable: AgentLibrary["identities"] }
+>();
+const sameIdentity = (
+  a: AgentLibrary["identities"][number],
+  b: AgentLibrary["identities"][number] | undefined,
+) =>
+  a.pubkey === b?.pubkey &&
+  a.name === b.name &&
+  a.avatar === b.avatar &&
+  a.definitionId === b.definitionId;
+/** Every inventory read replaces the identity list, and a read's own progress
+ * replaces the snapshot around it. Keep the prior list while every identity a
+ * reference reads is unchanged, so mounted rows render only for a real change. */
+function agentIdentities(library: NonNullable<RelaySession["agentLibrary"]>) {
+  const source = library.snapshot().identities;
+  const prior = identitiesOf.get(library);
+  if (prior?.source === source) return prior.stable;
+  const stable =
+    prior &&
+    prior.stable.length === source.length &&
+    source.every((identity, index) =>
+      sameIdentity(identity, prior.stable[index]),
+    )
+      ? prior.stable
+      : source;
+  identitiesOf.set(library, { source, stable });
+  return stable;
+}
+
+/** Whether a text, written as the author typed it, can name or link a channel.
+ * Over-inclusive on purpose: a channel is a `#name` in prose or its id in a
+ * link, possibly percent-encoded. A text with a backslash or an entity can
+ * spell a name another way once parsed, so it keeps every channel. */
+function decodePercentEscapes(text: string) {
+  if (!text.includes("%")) return text;
+  return text.replace(/(?:%[0-9a-fA-F]{2})+/g, (match) => {
+    try {
+      return decodeURIComponent(match);
+    } catch {
+      return match;
+    }
+  });
+}
+
+function channelsReferencedBy(texts: readonly string[]) {
+  if (texts.length === 0) return () => false;
+  if (texts.some((text) => /[\\&]/.test(text))) return () => true;
+  const decoded = texts.map(decodePercentEscapes);
+  return (channel: ReferenceChannel) =>
+    texts.some((text) => text.includes(channel.name)) ||
+    decoded.some((text) => text.includes(channel.id));
+}
+
+/** `read`, narrowed to the channels `texts` can reference and retained while
+ * those channels are unchanged. A rename elsewhere in the community then
+ * leaves this reader's snapshot, and so its component, untouched. */
+function narrowedChannels(
+  read: () => readonly ReferenceChannel[],
+  texts: readonly string[],
+) {
+  const referenced = channelsReferencedBy(texts);
+  let source: readonly ReferenceChannel[] | undefined;
+  let result: readonly ReferenceChannel[] = emptyChannels;
+  return () => {
+    const all = read();
+    if (all !== source) {
+      source = all;
+      result = retained(all.filter(referenced), result);
+    }
+    return result;
+  };
+}
+
+/** The people, channels and agents a message's references resolve against.
+ * Pass `texts` when the reader renders only those texts: it then re-renders
+ * for a channel change only when a channel they can reference changed. */
 export function useReferenceDirectory(
   session: RelaySession | ComposerSession | undefined,
   selectedProfiles?: ReadonlyMap<string, Profile>,
+  texts?: readonly string[],
 ) {
   const profiles = useSyncExternalStore(
     selectedProfiles ? noop : (session?.profiles?.subscribe ?? noop),
@@ -274,26 +353,50 @@ export function useReferenceDirectory(
     profilesSnapshot,
   );
   const queries = session?.channels;
+  const scope =
+    texts === undefined
+      ? undefined
+      : texts.length === 0
+        ? null
+        : texts.join("\0");
   // Two snapshots: each list stays identical while its labels are unchanged,
   // so a message that only replaces the joined list re-renders no row.
+  const readChannels = useMemo(() => {
+    const read = queries?.list
+      ? () => referenceChannels(queries).channels
+      : channelsSnapshot;
+    return scope === undefined
+      ? read
+      : scope === null
+        ? channelsSnapshot
+        : narrowedChannels(read, scope.split("\0"));
+  }, [queries, scope]);
+  const readNamed = useMemo(() => {
+    const read = queries?.list
+      ? () => referenceChannels(queries).named
+      : channelsSnapshot;
+    return scope === undefined
+      ? read
+      : scope === null
+        ? channelsSnapshot
+        : narrowedChannels(read, scope.split("\0"));
+  }, [queries, scope]);
   const channels = useSyncExternalStore(
     queries?.subscribeList ?? noop,
-    queries?.list
-      ? () => referenceChannels(queries).channels
-      : channelsSnapshot,
+    readChannels,
     channelsSnapshot,
   );
   const named = useSyncExternalStore(
     queries?.subscribeList ?? noop,
-    queries?.list ? () => referenceChannels(queries).named : channelsSnapshot,
+    readNamed,
     channelsSnapshot,
   );
-  const agents = useSyncExternalStore(
-    session?.agentLibrary?.subscribe ?? noop,
-    session?.agentLibrary?.snapshot ?? agentsSnapshot,
+  const library = session?.agentLibrary;
+  const identities = useSyncExternalStore(
+    library?.subscribe ?? noop,
+    library ? () => agentIdentities(library) : agentsSnapshot,
     agentsSnapshot,
   );
-  const identities = agents?.identities ?? emptyAgents;
   // One object per snapshot set, so memoized consumers skip unchanged renders.
   return useMemo(
     () => ({ profiles, channels, named, agents: identities }),

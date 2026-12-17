@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
   ChannelList,
@@ -145,6 +151,72 @@ it("lets the joined list own a name the directory also carries", () => {
   expect(screen.getByRole("link", { name: "#general" })).toHaveAttribute(
     "href",
     "buzz://channel/open-general",
+  );
+});
+
+/** A row's directory, scoped to the one text it renders. */
+function ScopedBody({
+  text,
+  session,
+}: {
+  text: string;
+  session: RelaySession;
+}) {
+  const directory = useReferenceDirectory(session, undefined, [text]);
+  return (
+    <ReferenceText
+      text={text}
+      mentions={[]}
+      directory={directory}
+      renderText={(part) => part}
+      onOpenLink={() => true}
+      session={session}
+    />
+  );
+}
+
+it("keeps a scoped row current for the channels its text names, and leaves it be for the rest", () => {
+  const h = session([
+    { id: "design-id", name: "design" },
+    { id: "other-id", name: "other" },
+  ]);
+  const { result } = renderHook(() =>
+    useReferenceDirectory(h.session, undefined, ["See #design and #later."]),
+  );
+  const first = result.current;
+  expect(first.named.map(({ id }) => id)).toEqual(["design-id"]);
+  // A rename, archive or new channel the text can't name is not this row's news.
+  act(() =>
+    h.rename([
+      { id: "design-id", name: "design" },
+      { id: "other-id", name: "renamed-other" },
+      { id: "new-id", name: "fresh" },
+    ]),
+  );
+  expect(result.current).toBe(first);
+  // Its own channel's rename, and a channel that arrives under a name it
+  // already wrote, are.
+  act(() =>
+    h.rename([
+      { id: "design-id", name: "design", private: true },
+      { id: "later-id", name: "later" },
+    ]),
+  );
+  expect(result.current).not.toBe(first);
+  expect(result.current.named.map(({ id }) => id)).toEqual([
+    "design-id",
+    "later-id",
+  ]);
+});
+
+it("links a scoped row's #name once its channel is renamed to, or listed under, that name", () => {
+  const h = session([{ id: "joined", name: "design" }]);
+  render(<ScopedBody text="Ask in #release." session={h.session} />);
+  expect(screen.queryByRole("link", { name: "#release" })).toBeNull();
+  act(() => h.rename([{ id: "joined", name: "release" }]));
+  expect(screen.getByRole("link", { name: "#release" })).toHaveAttribute(
+    "href",
+    "buzz://channel/joined",
   );
 });
 

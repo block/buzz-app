@@ -5635,6 +5635,7 @@ function Composer({
                 onRemoveMention={leadingCommands.removeMention}
                 onRemoveQuiet={leadingCommands.removeQuiet}
                 onQuietLimit={() => setError(QUIET_LIMIT)}
+                quietAsLinks={!!editing.target}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {

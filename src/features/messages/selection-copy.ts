@@ -364,6 +364,8 @@ export function copyDocument(
   node: Node,
   range?: Range,
   mode: ComposerMarkdownMode = "chat",
+  /** False pastes a quiet name as its profile link, as an edit inserts one. */
+  quiet = true,
 ): EditorNode {
   const container = (node.ownerDocument ?? document).createElement("div");
   container.innerHTML = serializeNode(node, "html", range);
@@ -458,6 +460,7 @@ export function copyDocument(
       getAttrs: (element) => {
         // The composer's own copy of a quiet name pastes back as one.
         const pubkey =
+          quiet &&
           element.hasAttribute("data-buzz-quiet") &&
           profileKey(element.getAttribute("href") ?? "");
         const name = element.textContent?.replace(/^@/, "");

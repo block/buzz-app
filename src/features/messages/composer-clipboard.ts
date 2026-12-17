@@ -253,6 +253,7 @@ export function buzzCopyDocument(
   html: string,
   mode: ComposerMarkdownMode = "chat",
   renderImages = false,
+  quiet = true,
 ): EditorNode | undefined {
   if (!html.includes("data-buzz-copy")) return;
   const copy = new DOMParser()
@@ -260,7 +261,11 @@ export function buzzCopyDocument(
     .querySelector("[data-buzz-copy]");
   return (
     (copy &&
-      sourced(copyDocument(copy, undefined, mode), mode, renderImages)) ??
+      sourced(
+        copyDocument(copy, undefined, mode, quiet),
+        mode,
+        renderImages,
+      )) ??
     undefined
   );
 }

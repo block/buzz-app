@@ -427,6 +427,9 @@ export type EditableInputProps = Omit<
   /** A paste or quote would name more people without notifying them than a
    * message can; nothing was inserted. */
   onQuietLimit?(): void;
+  /** A pasted or quoted quiet name becomes its profile link, as an edit's
+   * picker inserts one: an edit keeps the message's original notifications. */
+  quietAsLinks?: boolean | undefined;
   /** Handle semantic clipboard content only when prose paste permits it. */
   onSemanticPaste?(data: DataTransfer): boolean;
   /** Vet a pasted identity link as a notification recipient: the recipient under
@@ -505,6 +508,7 @@ export function EditableInput({
   onEditLink,
   onPasteTooLong,
   onQuietLimit,
+  quietAsLinks,
   onSemanticPaste,
   acceptRecipient,
   onPastedMentions,
@@ -537,6 +541,7 @@ export function EditableInput({
     onEditLink,
     onPasteTooLong,
     onQuietLimit,
+    quietAsLinks,
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
@@ -562,6 +567,7 @@ export function EditableInput({
     onEditLink,
     onPasteTooLong,
     onQuietLimit,
+    quietAsLinks,
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
@@ -1507,7 +1513,12 @@ export function EditableInput({
      * never notifies them. */
     const insertQuote = (html: string, sourceLinks: readonly string[] = []) => {
       if (!editable() || composing.current || editor.composing) return false;
-      const copy = buzzCopyDocument(html);
+      const copy = buzzCopyDocument(
+        html,
+        undefined,
+        undefined,
+        !current.current.quietAsLinks,
+      );
       if (!copy?.textContent.trim()) return false;
       const { nodes } = composerSchema;
       const tr = closeHistory(editor.state.tr);
@@ -3351,6 +3362,7 @@ export function EditableInput({
                   html,
                   current.current.markdownMode,
                   !!current.current.images,
+                  !current.current.quietAsLinks,
                 );
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.

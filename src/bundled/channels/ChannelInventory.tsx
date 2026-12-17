@@ -76,7 +76,7 @@ import type { RelayData } from "../../features/relay/service";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { useChannelRoster } from "../../features/relay/react";
-import { useMentionArchives } from "../../features/messages/use-mention-archives";
+import { useArchivedKeys } from "../../features/messages/use-mention-archives";
 import type { Navigation } from "../../features/navigation/controller";
 import type { OpenTarget } from "../../features/navigation/targets";
 import {
@@ -950,10 +950,7 @@ export function ChannelInventory({
         !channel.metadataPending &&
         !channel.huddle,
     );
-  const { archived } = useMentionArchives(
-    queries,
-    archiveDemand && archiveConnected && "background",
-  );
+  const archived = useArchivedKeys(queries, archiveDemand && archiveConnected);
   const archivedKeys = useMemo(() => new Set(archived), [archived]);
   const archivedDmUnread = useSidebarRowUnread(
     queries.unread,

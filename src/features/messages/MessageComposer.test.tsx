@@ -20872,6 +20872,12 @@ it.each([
       .soft(screen.queryByRole("option", { name: /Sam Examples/ }))
       .toBeNull();
 
+    if (outcome === "quiet") {
+      await h.user.keyboard("{Enter}");
+      expect.soft(h.messages.send).not.toHaveBeenCalled();
+      expect(h.input()).toHaveValue("@sam");
+    }
+
     await act(async () => {
       if (outcome === "named")
         h.setProfiles(

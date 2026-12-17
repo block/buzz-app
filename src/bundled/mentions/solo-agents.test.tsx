@@ -60,8 +60,10 @@ import {
 import { createProfileDirectory } from "../../features/relay/profile-directory";
 import type { RelayEvent } from "../../features/relay/events";
 import {
+  byteSize,
   PROFILE_CACHE_BASE,
   PROFILE_CACHE_MAX,
+  PROFILE_ENTRY_BYTES,
 } from "../../features/relay/budget";
 import {
   keypair,
@@ -2801,6 +2803,18 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
       inviteAgents
     />,
   );
+  const pressKey = (key: "Enter" | "Tab") => {
+    let handled: boolean | undefined;
+    act(() => {
+      handled = editor.keys.current?.({
+        key,
+        nativeEvent: new KeyboardEvent("keydown", { key }),
+        preventDefault() {},
+        stopPropagation() {},
+      } as Parameters<NonNullable<CompletionEditor["keys"]["current"]>>[0]);
+    });
+    return handled;
+  };
   return {
     member: t.member,
     replace,
@@ -2843,15 +2857,8 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
         }),
       );
     },
-    enter: () =>
-      act(() =>
-        editor.keys.current?.({
-          key: "Enter",
-          nativeEvent: new KeyboardEvent("keydown", { key: "Enter" }),
-          preventDefault() {},
-          stopPropagation() {},
-        } as Parameters<NonNullable<CompletionEditor["keys"]["current"]>>[0]),
-      ),
+    pressKey,
+    enter: () => pressKey("Enter"),
     dispose() {
       view.unmount();
       input.remove();
@@ -2943,6 +2950,32 @@ it.each(["named", "unnamed", "failed", "quiet"] as const)(
     }
   },
 );
+
+it("owns Enter and Tab while a Solo chooser waits with no matching rows, then selects after release", async () => {
+  const h = soloMentionOrderFixture("sam");
+  try {
+    await h.finishDirectory();
+    await h.finishAgents();
+    expect(screen.queryAllByRole("option")).toEqual([]);
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
+    expect
+      .soft({ Enter: h.pressKey("Enter"), Tab: h.pressKey("Tab") })
+      .toEqual({
+        Enter: true,
+        Tab: true,
+      });
+    expect(h.replace).not.toHaveBeenCalled();
+
+    await h.finishNames();
+    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Sam Examples");
+    expect(h.pressKey("Enter")).toBe(true);
+    expect(h.replace.mock.lastCall?.[0]).toMatchObject({
+      mention: { pubkey: "e".repeat(64), name: "Sam Examples" },
+    });
+  } finally {
+    h.dispose();
+  }
+});
 
 it("releases a Solo directory reference after a shrink's replacement name read settles quietly", async () => {
   const h = soloMentionOrderFixture("sam");
@@ -6139,10 +6172,13 @@ it("the resolver gives up at the wait bound", async () => {
 });
 /**
  * A real profile directory, so a member read that settles or fails is evidence
- * the chooser sees. The directory search never settles: only step 1 of the
- * Space rule can select here.
+ * the chooser sees. By default the directory search never settles: only
+ * step 1 of the Space rule can select here.
  */
-function unnamedMemberFixture() {
+function unnamedMemberFixture(solo?: {
+  members: readonly string[];
+  people: NonNullable<RelaySession["directMessages"]["people"]>;
+}) {
   const h = setup();
   const named = keypair();
   const reads: {
@@ -6162,8 +6198,8 @@ function unnamedMemberFixture() {
     channels: [
       {
         id: "parent",
-        channelType: "stream" as const,
-        members: [named.pubkey, otherMember],
+        channelType: solo ? ("solo" as const) : ("stream" as const),
+        members: [named.pubkey, ...(solo?.members ?? [otherMember])],
       },
     ],
   };
@@ -6184,12 +6220,14 @@ function unnamedMemberFixture() {
           channels: { ...h.session.channels, list: () => list },
           directMessages: {
             ...h.session.directMessages,
-            people: () => new Promise<DirectoryPage>(() => {}),
+            people:
+              solo?.people ?? (() => new Promise<DirectoryPage>(() => {})),
           },
         } as unknown as RelaySession
       }
       scope="space-test"
       channelId="parent"
+      inviteAgents={!!solo}
       observation={{ revision: 1, text: "@jose", start: 5, end: 5 }}
       query={{ start: 0, end: 5, query: "jose" }}
       publish={publish}
@@ -6212,6 +6250,57 @@ function unnamedMemberFixture() {
     },
   };
 }
+it("releases a Solo reference after a successful member read evicts the returned profile under the byte budget", async () => {
+  const profileCount = 32;
+  const budget = PROFILE_CACHE_BASE * PROFILE_ENTRY_BYTES;
+  const about = "x".repeat(Math.ceil(budget / profileCount));
+  const returned = unsignedProfiles(profileCount, "Returned ").map((event) => ({
+    ...event,
+    content: JSON.stringify({ name: "Returned Member", about }),
+  }));
+  const ids = returned.map((event) => event.pubkey);
+  const [target] = ids;
+  const outside = { pubkey: "f".repeat(64), name: "Jose Reference" };
+  const people = vi.fn(async () => ({ people: [outside], hasMore: false }));
+  const h = unnamedMemberFixture({
+    members: ids,
+    people,
+  });
+  try {
+    await waitFor(() =>
+      expect(h.reads.map((read) => read.authors)).toEqual([ids]),
+    );
+    await waitFor(() =>
+      expect(people).toHaveBeenCalledWith("jose", 1, expect.anything()),
+    );
+    expect(h.result()?.status).toBe("Loading recipients…");
+    expect(h.result()?.items.map((item) => item.id)).not.toContain(
+      outside.pubkey,
+    );
+    expect(returned.every((event) => byteSize(event) < budget)).toBe(true);
+    expect(
+      returned.reduce((bytes, event) => bytes + byteSize(event), 0),
+    ).toBeGreaterThan(budget);
+    const [read] = h.reads;
+    if (!target || !read) throw new Error("Expected a returned profile read");
+    const settled = h.directory.queries.ensure(ids, "background");
+    await act(async () => {
+      read.resolve(returned);
+      await expect(settled).resolves.toBeUndefined();
+    });
+    expect(h.directory.stats().entries).toBeLessThan(profileCount);
+    expect(h.directory.queries.snapshot().has(target)).toBe(false);
+    expect(h.directory.queries.unnamed?.().has(target)).toBe(false);
+    await waitFor(() =>
+      expect(h.result()?.items.map((item) => item.id)).toContain(
+        outside.pubkey,
+      ),
+    );
+  } finally {
+    h.dispose();
+  }
+});
+
 it("Space selects a member's name once a read finds no profile for another member", async () => {
   const h = unnamedMemberFixture();
   try {

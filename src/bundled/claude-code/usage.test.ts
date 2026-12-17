@@ -527,36 +527,42 @@ it("reads again only the files changed since the last read", async () => {
     1, 7, 3,
   ]);
   expect(reads).toEqual([]);
+  // The same path again, as if it only grew: read whole, since where the
+  // deleted file's read stopped is not kept with its usage.
+  write(
+    "one.jsonl",
+    `${threadPrompt()}\n${spawned}\n${reply(1000, "m1", usage(1, 2))}\n${reply(2000, "m3", usage(7, 8))}\n${reply(3000, "m4", usage(9, 9))}\n`,
+  );
+  // Later than the deleted file's time: file times can be coarse.
+  const later = new Date(Date.now() + HOUR);
+  utimesSync(join(project, "one.jsonl"), later, later);
+  expect((await read()).map(inputs)).toEqual([[5], [1, 7, 9, 3]]);
+  expect(reads).toEqual(["one.jsonl"]);
 });
 
-it("reads a growing transcript on from where it stopped, and whole again once rewritten", async () => {
+/** A transcript in a new home, each write moving its time as the listing
+ * sees a change by it; each `read` is checked against a whole read of it. */
+function growingTranscript() {
   home = mkdtempSync(join(tmpdir(), "claude-usage-"));
   const project = join(home, ".claude/projects/-Users-me--buzz");
   mkdirSync(project, { recursive: true });
   const path = join(project, "one.jsonl");
+  const host = desktop(home);
   let written = Date.now() - HOUR;
-  // Each write moves the file's time, as the listing sees a change by it.
   const write = (change: (path: string) => void) => {
     change(path);
     written += 1000;
     utimesSync(path, new Date(written), new Date(written));
   };
-  const host = desktop(home);
-  // Longer than the start a read keeps to check, so only what it keeps from
-  // where it stopped tells a rewrite.
-  const opening = `${threadPrompt()}\n${JSON.stringify({
-    type: "user",
-    timestamp: at(500),
-    message: { role: "user", content: "x".repeat(8000) },
-  })}`;
-  const read = async () => {
-    const [session] = await readUsage(
+  const read = async (standalone: string[] = []) => {
+    const found = await readUsage(
       host,
       "~/.buzz",
       agent,
       [],
       0,
       new AbortController().signal,
+      standalone,
     );
     const whole = sessionUsage(
       "one",
@@ -564,11 +570,24 @@ it("reads a growing transcript on from where it stopped, and whole again once re
       new Map(),
       agent,
       false,
+      standalone.length > 0,
     );
     // The same as a read of the whole file, revision included.
-    expect(session).toEqual(whole && (await withRevision(whole)));
-    return session;
+    expect(found).toEqual(whole ? [await withRevision(whole)] : []);
+    return found[0];
   };
+  return { host, write, read };
+}
+
+it("reads a growing transcript on from where it stopped, and whole again once rewritten", async () => {
+  const { host, write, read } = growingTranscript();
+  // Longer than the start a read keeps to check, so only what it keeps from
+  // where it stopped tells a rewrite.
+  const opening = `${threadPrompt()}\n${JSON.stringify({
+    type: "user",
+    timestamp: at(500),
+    message: { role: "user", content: "x".repeat(8000) },
+  })}`;
   const second = reply(2000, "m2", usage(3, 4));
   write((path) =>
     writeFileSync(
@@ -588,9 +607,7 @@ it("reads a growing transcript on from where it stopped, and whole again once re
   );
   const grown = await read();
   expect(host.native.readFile).toHaveBeenCalledTimes(1);
-  expect(grown?.observations.map((entry) => entry.tokens.input)).toEqual([
-    5, 3,
-  ]);
+  expect(inputs(grown)).toEqual([5, 3]);
   expect(grown?.gaps).toEqual(["1 transcript line unreadable"]);
   // Rewritten shorter, then rewritten as long with other usage before where
   // the last read stopped: each is read whole.
@@ -604,10 +621,29 @@ it("reads a growing transcript on from where it stopped, and whole again once re
       `${opening}\n${reply(1000, "m1", usage(8, 8))}\n${reply(5000, "m5", usage(2, 2))}\n`,
     ),
   );
-  expect(
-    (await read())?.observations.map((entry) => entry.tokens.input),
-  ).toEqual([8, 2]);
+  expect(inputs(await read())).toEqual([8, 2]);
   expect(host.native.readFile).toHaveBeenCalledTimes(3);
+});
+
+it("reads a growing transcript on from its first prompt's start, not a later prompt's", async () => {
+  const { host, write, read } = growingTranscript();
+  // A first prompt without Buzz context, longer than the start a read keeps
+  // to check.
+  const prompt = JSON.stringify({
+    type: "user",
+    timestamp: at(0),
+    message: { role: "user", content: "x".repeat(8000) },
+  });
+  write((path) =>
+    writeFileSync(path, `${prompt}\n${reply(1000, "m1", usage(1, 2))}\n`),
+  );
+  await read(["one"]);
+  // A later prompt with Buzz context does not make it a Buzz session.
+  const later = `${threadPrompt()}\n${reply(2000, "m2", usage(3, 4))}\n`;
+  write((path) => appendFileSync(path, later));
+  expect(inputs(await read(["one"]))).toEqual([1, 3]);
+  expect(host.native.readFile).toHaveBeenCalledTimes(1);
+  expect(await read()).toBeUndefined();
 });
 
 it("opens after a restart only the files changed since, and skips old ones", async () => {

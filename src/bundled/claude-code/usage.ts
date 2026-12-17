@@ -61,12 +61,14 @@ const promptText = (content: unknown) =>
         .map((block) => str(object(block)?.text))
         .join("\n");
 
+/** Whether the entry is a prompt, not one the harness or a subagent made. */
+const prompted = (entry: Json) =>
+  entry.type === "user" && !entry.isMeta && !entry.isSidechain;
+
 /** Where the session started in Buzz and for which agent, from its first
  * prompt's context; undefined when Buzz did not start it. */
 export function buzzStart(entries: readonly Json[]) {
-  const first = entries.find(
-    (entry) => entry.type === "user" && !entry.isMeta && !entry.isSidechain,
-  );
+  const first = entries.find(prompted);
   const context = promptSections(
     promptText(object(first?.message)?.content),
   ).find((section) => section.tag === "context")?.body;
@@ -157,7 +159,9 @@ const spawned = (entries: readonly Json[]) =>
 
 /** What a digester has taken in so far. */
 type Digesting = {
-  first?: Json | undefined;
+  /** Where its first prompt says it was started, once that prompt is read;
+   * the prompt itself is not kept. */
+  opening?: Readonly<{ start: ReturnType<typeof buzzStart> }> | undefined;
   title?: string | undefined;
   unreadable: number;
   times?: { first: number; last: number } | undefined;
@@ -182,8 +186,9 @@ function digester(from?: Readonly<Digesting>) {
       const read = lines(text);
       state.unreadable += read.unreadable;
       for (const entry of read.entries) {
-        if (entry.type === "user" && !entry.isMeta && !entry.isSidechain)
-          state.first ??= entry;
+        state.opening ??= prompted(entry)
+          ? { start: buzzStart([entry]) }
+          : undefined;
         const at = Date.parse(str(entry.timestamp));
         if (at > 0) {
           state.times ??= { first: at, last: at };
@@ -203,9 +208,9 @@ function digester(from?: Readonly<Digesting>) {
     /** A digester that carries on from here, leaving this one as it is. */
     fork: () => digester(state),
     digest(): Digest {
-      const { first, title, unreadable, times, seen, unkeyed, names } = state;
+      const { opening, title, unreadable, times, seen, unkeyed, names } = state;
       return {
-        start: buzzStart(first ? [first] : []),
+        start: opening?.start,
         ...(title ? { title } : {}),
         unreadable,
         ...(times && { times: { ...times } }),
@@ -443,8 +448,9 @@ export async function readUsage(
   const standaloneNames = names(standalone);
   const stops: Stops = tails.get(current) ?? new Map();
   tails.set(current, stops);
+  // A deleted file's digest is kept, but it is not read again.
   for (const path of stops.keys())
-    if (!current.files.has(path)) stops.delete(path);
+    if (!current.listed.has(path)) stops.delete(path);
   const read = (path: string) => {
     let pending = current.digests.get(path);
     if (pending) return pending;

@@ -35,6 +35,8 @@ export type Project = {
   /** Each file's modification time when its start or digest was found. A
    * file the directory no longer has stays while its digest is kept. */
   files: Map<string, number>;
+  /** The files the latest listing found. */
+  listed: ReadonlySet<string>;
   /** Each session's subagent transcripts, by path. */
   subagents: ReadonlyMap<string, readonly string[]>;
   /** Where each session file's first prompt says it was started. */
@@ -214,6 +216,7 @@ async function refresh(
     state.kept.delete(path);
   }
   for (const [path, at] of listed) state.files.set(path, at);
+  state.listed = new Set(listed.keys());
   const subagents = new Map<string, string[]>();
   for (const path of state.files.keys()) {
     const match = /^([\w-]+)\/subagents\/[^/]+\.jsonl$/.exec(path);
@@ -270,6 +273,7 @@ export async function readProject(
   if (!state) {
     state = {
       files: new Map(),
+      listed: new Set(),
       subagents: new Map(),
       starts: new Map(),
       unstarted: new Set(),

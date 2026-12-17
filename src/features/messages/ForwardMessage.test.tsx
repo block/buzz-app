@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { QUIET_LIMIT } from "./quiet-mentions";
+import { keypair } from "../relay/testing";
 import {
   act,
   cleanup,
@@ -939,6 +941,45 @@ it("refuses a note that names the one person it goes to without notifying them",
       )
     )[0],
   ).toBeVisible();
+  expect(messages.forward).not.toHaveBeenCalled();
+});
+it("refuses a note naming more than 32 people without notifying them before it opens the DM", async () => {
+  const user = userEvent.setup();
+  const { directMessages, messages } = setup();
+  const id = "00000000-0000-4000-8000-000000000001";
+  vi.spyOn(crypto, "randomUUID").mockReturnValue(id);
+  // 32 quiet names, the most a note holds, and someone tagged outside the
+  // DM, whom the forward names without notifying too.
+  let text = "fyi";
+  const span = (name: string) => {
+    const start = text.length + 1;
+    text += ` @${name}`;
+    return { start, end: text.length };
+  };
+  const quiet = Array.from({ length: 32 }, (_, index) => ({
+    pubkey: keypair().pubkey,
+    name: `Q${index}`,
+    quiet: true as const,
+    ...span(`Q${index}`),
+  }));
+  const morgan = { pubkey: "d".repeat(64), name: "Morgan Lee" };
+  const outside = { ...morgan, ...span(morgan.name) };
+  writeView(scope, `message:forward-note:${id}`, {
+    text,
+    recipients: [outside],
+    quiet,
+  });
+  await choose(user);
+  await waitFor(() =>
+    expect(
+      screen.getByRole("textbox", { name: "Note (optional)" }),
+    ).toHaveTextContent(/Morgan Lee$/),
+  );
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  );
+  expect((await screen.findAllByText(QUIET_LIMIT))[0]).toBeVisible();
+  expect(directMessages.open).not.toHaveBeenCalled();
   expect(messages.forward).not.toHaveBeenCalled();
 });
 it("tags a channel's members from the note, naming outsiders as references", async () => {

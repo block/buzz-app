@@ -1,3 +1,4 @@
+import { MAX_QUIET, QUIET_LIMIT } from "../messages/quiet-mentions";
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { linkedDraftKey, readLinkedChat, type LinkedChat } from "./linked-chat";
@@ -545,6 +546,8 @@ function SoloDraftEditor({
             .filter((key) => !recipients.includes(key)),
         ]),
       ];
+      // Before the chat exists, so a refused send leaves nothing behind.
+      if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
       // The workspace's agents join in the create with the tagged ones.
       const members = [...new Set([...recipients, ...(setup?.agents ?? [])])];
       // The agents already listed decide at once; only an unknown one waits

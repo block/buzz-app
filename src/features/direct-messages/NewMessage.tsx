@@ -1,3 +1,4 @@
+import { MAX_QUIET, QUIET_LIMIT } from "../messages/quiet-mentions";
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
@@ -594,18 +595,6 @@ export function NewMessage({
       }
       if (!current) {
         validateAgents();
-        onPreparing?.(recipients.map((person) => person.pubkey));
-        // The relay picks the DM of these people, which can differ from the
-        // one shown, and named agents join it with its history. The message
-        // goes where the relay says now: someone may have joined the DM it
-        // gave an earlier attempt, so every new message asks again.
-        const id = await session.directMessages.open(
-          recipients.map((person) => person.pubkey),
-          controller.signal,
-          true,
-        );
-        controller.signal.throwIfAborted();
-        validateAgents();
         // Anyone named outside the DM is a reference, as in a DM.
         const members = new Set([
           session.viewer,
@@ -622,6 +611,20 @@ export function NewMessage({
               .filter((key) => !mentions.includes(key)),
           ]),
         ];
+        // Before the DM is opened, so a refused send leaves nothing behind.
+        if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
+        onPreparing?.(recipients.map((person) => person.pubkey));
+        // The relay picks the DM of these people, which can differ from the
+        // one shown, and named agents join it with its history. The message
+        // goes where the relay says now: someone may have joined the DM it
+        // gave an earlier attempt, so every new message asks again.
+        const id = await session.directMessages.open(
+          recipients.map((person) => person.pubkey),
+          controller.signal,
+          true,
+        );
+        controller.signal.throwIfAborted();
+        validateAgents();
         const messageId = sendWithOwnerMentions(
           session,
           explicitRecipientIds?.filter((key) => members.has(key)),

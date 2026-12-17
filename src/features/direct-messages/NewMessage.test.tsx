@@ -49,6 +49,7 @@ import { keypair, profile, signed } from "../relay/testing";
 import { eventDto } from "../relay/events";
 import { NewMessage } from "./NewMessage";
 import { readView, writeView } from "../../shared/view-state";
+import { QUIET_LIMIT } from "../messages/quiet-mentions";
 import { mentionDraft } from "../messages/mention-draft";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
@@ -1303,6 +1304,41 @@ it("refuses to name the one person in To without notifying them, since the DM it
       "Person 1 already gets every message in this DM, so you can't name them without notifying them.",
     ),
   ).toBeVisible();
+  expect(t.messages.send).not.toHaveBeenCalled();
+});
+
+it("refuses a first message naming more than 32 people without notifying them before it opens the DM", async () => {
+  const t = setup();
+  const [first, , third] = people;
+  if (!first || !third) throw new Error("No people");
+  t.profiles.set(first.pubkey, { name: first.name });
+  // 32 quiet names, the most a draft holds, and someone tagged outside the
+  // DM, whom the message names without notifying too.
+  let text = "ask";
+  const span = (name: string) => {
+    const start = text.length + 1;
+    text += ` @${name}`;
+    return { start, end: text.length };
+  };
+  const quiet = Array.from({ length: 32 }, (_, index) => ({
+    pubkey: keypair().pubkey,
+    name: `Q${index}`,
+    quiet: true as const,
+    ...span(`Q${index}`),
+  }));
+  const outside = { ...third, ...span(third.name) };
+  writeView(scope, `direct-message:draft:${first.pubkey}`, {
+    text,
+    recipients: [outside],
+    quiet,
+  });
+  t.mount(undefined, first.pubkey);
+  await waitFor(() =>
+    expect(screen.getByRole("textbox")).toHaveTextContent(/Person 3$/),
+  );
+  await t.user.click(send());
+  expect(await screen.findByText(QUIET_LIMIT)).toBeVisible();
+  expect(t.directMessages.open).not.toHaveBeenCalled();
   expect(t.messages.send).not.toHaveBeenCalled();
 });
 

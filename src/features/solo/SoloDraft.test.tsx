@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { soloDraft } from "../channel-navigation/routes";
+import { QUIET_LIMIT } from "../messages/quiet-mentions";
 import {
   MESSAGE_TOKENS_TAG,
   signedMessageTokenTags,
@@ -1651,6 +1652,50 @@ it.each([true, false])(
     );
   },
 );
+
+it("refuses a first message naming more than 32 people without notifying them before it creates the chat", async () => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    user = userEvent.setup();
+  Object.assign(test.session.agentChoices.snapshot(), { complete: true });
+  // An agent to send to, 32 quiet names, the most a draft holds, and a
+  // person outside the chat, whom the message names without notifying too.
+  let text = "@Member agent ask";
+  const span = (name: string) => {
+    const start = text.length + 1;
+    text += ` @${name}`;
+    return { start, end: text.length };
+  };
+  const quiet = Array.from({ length: 32 }, (_, index) => ({
+    pubkey: keypair().pubkey,
+    name: `Q${index}`,
+    quiet: true as const,
+    ...span(`Q${index}`),
+  }));
+  const pat = { pubkey: "e".repeat(64), name: "Pat", ...span("Pat") };
+  writeView("test", "solo:new-draft", {
+    text,
+    recipients: [
+      { pubkey: "a".repeat(64), name: "Member agent", start: 0, end: 13 },
+      pat,
+    ],
+    quiet,
+  });
+  render(
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      onStarted={onStarted}
+      extensions={await bundledMentionExtensions()}
+    />,
+  );
+  await user.click(screen.getByRole("textbox"));
+  await user.keyboard("{Enter}");
+  expect(await screen.findByRole("alert")).toHaveTextContent(QUIET_LIMIT);
+  expect(test.channelWrites.create).not.toHaveBeenCalled();
+  expect(test.channelWrites.start).not.toHaveBeenCalled();
+  expect(test.messages.send).not.toHaveBeenCalled();
+});
 
 it("opens the chat and sends its message before the relay confirms the create", async () => {
   const test = setup(),

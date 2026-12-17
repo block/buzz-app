@@ -37,16 +37,20 @@ export function draftLinkSource(draft: {
   return markedLinkSource(doc);
 }
 
-// Labels a marked link `edit` can't write out, so its card offers no dismiss.
-// Typed text rarely holds U+FFFC, and a link labeled with it only loses that.
+// Stands in for text no reader sees as written, and labels a marked link
+// `edit` can't write out, so its card offers no dismiss. Typed text rarely
+// holds U+FFFC; a link that does only loses its card or its dismiss.
 const kept = "\uFFFC";
 
-/** The cards a draft's preview text earns. */
+/** The cards a draft's preview text earns. An address that runs into hidden
+ * text is not the one Send writes, so it gets none. */
 export const draftCards = (text: string, communityOrigin?: string) =>
-  previewCards(text, [], communityOrigin).map((card) =>
-    card.at !== undefined && text.startsWith(`[${kept}]`, card.at)
-      ? { url: card.url }
-      : card,
+  previewCards(text, [], communityOrigin).flatMap((card) =>
+    /\uFFFC|%EF%BF%BC/i.test(card.url)
+      ? []
+      : card.at !== undefined && text.startsWith(`[${kept}]`, card.at)
+        ? [{ url: card.url }]
+        : [card],
   );
 
 function markedLinkSource(doc: EditorNode) {
@@ -62,6 +66,15 @@ function markedLinkSource(doc: EditorNode) {
     plain: boolean;
   }[] = [];
   doc.descendants((node, position) => {
+    // Send fences a code block, so its text is never a link.
+    if (node.isTextblock && node.type.spec.code) {
+      spans.push({
+        start: projection.source(position + 1),
+        end: projection.source(position + node.nodeSize - 1),
+        plain: false,
+      });
+      return false;
+    }
     if (!node.isInline) return;
     const mark = link.isInSet(node.marks);
     const hidden = [spoiler, code, literal].some(
@@ -98,7 +111,7 @@ function markedLinkSource(doc: EditorNode) {
     // A link's label is the draft's own text; only the destination matters.
     text +=
       span.href === undefined
-        ? "x".repeat(span.end - span.start)
+        ? draft.slice(span.start, span.end).replace(/[^\r\n]/g, kept)
         : `[${span.plain ? "link" : kept}](${span.href.replace(/[\\()]/g, "\\$&")})`;
     written.push({ ...span, from, to: text.length });
     offset = span.end;

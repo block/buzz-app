@@ -51,6 +51,32 @@ describe("draftLinkSource", () => {
     );
   });
 
+  it("gives an address that runs into hidden text no card", () => {
+    const value = draft(
+      { text: "https://" },
+      { text: "docs", marks: ["code"] },
+      { text: ".example.org/guide https://example.org/shown" },
+    );
+    expect(draftCards(draftLinkSource(value).text)).toEqual([
+      { url: "https://example.org/shown", at: expect.any(Number) },
+    ]);
+  });
+
+  it("gives a code block's text no card", () => {
+    const text = "buzz://plugin?id=alpha";
+    const value = {
+      text,
+      document: {
+        version: 1,
+        content: {
+          type: "doc",
+          content: [{ type: "code_block", content: [{ type: "text", text }] }],
+        },
+      },
+    };
+    expect(draftCards(draftLinkSource(value).text)).toEqual([]);
+  });
+
   it("writes a dismissed link's plain label out literally", () => {
     const value = draft({
       text: "Read *this*",

@@ -5785,14 +5785,13 @@ export function createUnread({
           const covered = after && coveredIndividually(channel, preview.id);
           // History after the frontier decides when the preview itself cannot:
           // it is the viewer's own, covered by a per-message or thread read,
-          // read or not counted (an ordinary-message cut, a quiet agent: older
-          // messages may still be unread), or missing (e.g. a kind 45001 forum
-          // post).
+          // covered only by an ordinary-message cut, or missing (e.g. a kind
+          // 45001 forum post).
           const scan = own
             ? after
             : retained !== true &&
               (covered ||
-                (after && retained === false) ||
+                (after && underOrdinaryCut && retained === false) ||
                 (after &&
                   missingPreviews.has(
                     previewTargetKey(channel.id, preview.id),

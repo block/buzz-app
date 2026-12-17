@@ -9917,30 +9917,6 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
       kind: "ready",
       targets: [{ channelId: chUnseenBroadcast }],
     });
-
-    // Fourth pass: in a muted channel a retained ordinary preview does not
-    // count, which says nothing of older messages: history still finds the
-    // older mention.
-    const mutedOrdinaryAt350 = message(peer, chUnseenBroadcast, "plain", 350);
-    cutUnread.accept([mutedOrdinaryAt350]);
-    expect(
-      await cutUnread.planCarryover({
-        ...cutInput3,
-        rows: activityRows([
-          {
-            kind: "channel",
-            id: chUnseenBroadcast,
-            channelId: chUnseenBroadcast,
-            preview: {
-              id: mutedOrdinaryAt350.id,
-              pubkey: peer.pubkey,
-              createdAt: mutedOrdinaryAt350.created_at,
-            },
-          },
-        ]),
-        muted: new Set([chUnseenBroadcast]),
-      }),
-    ).toEqual({ kind: "ready", targets: [{ channelId: chUnseenBroadcast }] });
   } finally {
     cutUnread.dispose();
   }

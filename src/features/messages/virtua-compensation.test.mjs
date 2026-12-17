@@ -995,6 +995,8 @@ it.each([
   { action: "swipe", top: 50 },
   { action: "swipe", top: 0 },
   { action: "swipe", top: 0, growth: true, landed: 200 },
+  { action: "Home", top: 0 },
+  { action: "Command-Up", top: 0, margin: 32 },
   { action: "Home", top: 0, growth: true, tail: -10 },
   { action: "Home", top: 0, growth: true, tail: -10, gap: true, landed: 200 },
   { action: "Home", top: 0, growth: true, down: true, tail: 10 },
@@ -1002,14 +1004,25 @@ it.each([
   { action: "Home", top: 0, growth: true, delayed: true },
 ])(
   "fills the viewport at the top after %o",
-  ({ action, top, growth, delayed, down, tail, gap, landed = 0 }) => {
+  ({
+    action,
+    top,
+    growth,
+    delayed,
+    down,
+    tail,
+    gap,
+    landed = 0,
+    margin = 0,
+  }) => {
     const c = setup({ offset: down ? 300 : 350 });
+    c.store.h(7, margin);
     c.store.h(2);
     let mounted;
     c.store.M((mask) => {
       if (mask & 1) {
         mounted = c.store.$();
-        c.viewport.max = c.store.t() - c.store.o();
+        c.viewport.max = margin + c.store.t() - c.store.o();
         c.driver.te();
       }
     });
@@ -1024,10 +1037,30 @@ it.each([
         [0, 0],
         [1, 0],
       ]);
-    if (action === "Home")
+    if (action !== "swipe")
       c.viewport.dispatchEvent(
-        Object.assign(new Event("keydown"), { key: "Home" }),
+        Object.assign(
+          new Event("keydown"),
+          action === "Home"
+            ? { key: "Home" }
+            : { key: "ArrowUp", metaKey: true },
+        ),
       );
+    if (action !== "swipe" && !growth) {
+      // Native Home crosses the translated list start before reaching zero.
+      // Row 3 must never move back up or overshoot its final position.
+      const rowYAt = (offset) => {
+        c.viewport.scrollTop = offset;
+        c.viewport.dispatchEvent(new Event("scroll"));
+        return margin + c.store.i(3) - c.viewport.scrollTop;
+      };
+      expect(rowYAt(210 + margin)).toBe(90);
+      expect(rowYAt(190 + margin)).toBe(Math.min(110, 100 + margin));
+      // A resize below the reader must not interrupt Home in the margin.
+      c.store.h(3, [[5, 115]]);
+      expect(c.viewport.scrollTop).toBe(190 + margin);
+      expect(rowYAt(100)).toBe(100 + margin);
+    }
     if (gap) {
       // Native Home keeps scrolling while wheel input pauses between gestures.
       vi.advanceTimersByTime(100);
@@ -1046,7 +1079,7 @@ it.each([
     expect(mounted[0]).toBeLessThanOrEqual(growth ? 0 : 2);
     const last = mounted[1];
     expect(
-      c.store.i(last) + c.sizes.m(last) - c.viewport.scrollTop,
+      margin + c.store.i(last) + c.sizes.m(last) - c.viewport.scrollTop,
     ).toBeGreaterThanOrEqual(c.store.o());
     c.driver.U();
   },

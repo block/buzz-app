@@ -63,11 +63,23 @@ describe("draftLinkSource", () => {
     });
   });
 
-  it("offers no dismiss for a link whose label has formatting", () => {
-    const value = draft(
-      { text: "Read ", href: "https://example.com/a" },
-      { text: "this", marks: ["bold"], href: "https://example.com/a" },
-    );
+  it.each([
+    [
+      "has formatting",
+      [
+        { text: "Read ", href: "https://example.com/a" },
+        { text: "this", marks: ["bold"], href: "https://example.com/a" },
+      ],
+    ],
+    [
+      "follows formatting",
+      [
+        { text: "now", marks: ["bold"] },
+        { text: "Read", href: "https://example.com/a" },
+      ],
+    ],
+  ])("offers no dismiss for a link whose label %s", (_, parts) => {
+    const value = draft(...parts);
     expect(draftCards(draftLinkSource(value).text)).toEqual([
       { url: "https://example.com/a" },
     ]);

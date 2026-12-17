@@ -80,7 +80,14 @@ function markedLinkSource(doc: EditorNode) {
     if (last?.end === start && last.href === href) {
       last.end = end;
       last.plain &&= plain;
-    } else spans.push({ start, end, href, plain });
+    } else {
+      // Text written in at the span's start takes the formatting there.
+      const inherited = doc
+        .resolve(position)
+        .marks()
+        .some((item) => item.type !== link && item.type !== literal);
+      spans.push({ start, end, href, plain: plain && !inherited });
+    }
   });
   let text = "";
   let offset = 0;

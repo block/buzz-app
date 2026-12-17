@@ -124,6 +124,34 @@ it("keeps a pull request a plugin watches read, sharing reads with links", async
   expect(issue).not.toHaveBeenCalled();
 });
 
+it("tells a plugin that watches anew from its callback once per change", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  let draft = false;
+  const gh = vi.fn(async () => ({
+    r0: rollup("OPEN", draft),
+  })) as unknown as GitHubCli & ReturnType<typeof vi.fn>;
+  const states = createPullStates(gh);
+  const github = gitHubPulls(states);
+  // A link keeps the pull request's watchers alive across the plugin's renewals.
+  const unlink = states.watch(pull, () => {});
+  let calls = 0;
+  let release = () => {};
+  const renew = () => {
+    calls += 1;
+    if (calls > 5) throw new Error("told again in the same pass");
+    release();
+    release = github.watch(pull, renew);
+  };
+  release = github.watch(pull, renew);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(calls).toBe(1);
+  draft = true;
+  await vi.advanceTimersByTimeAsync(PULL_REFRESH_MS);
+  expect(calls).toBe(2);
+  release();
+  unlink();
+});
+
 it("ends every plugin's watch when the GitHub plugin stops", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   const gh = vi.fn(async () => ({

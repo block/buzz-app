@@ -33,8 +33,8 @@ export type GitHubPulls = Readonly<{
   /** Keeps the pull request `url` names read while held, as a link shown in
    * a message does: read at once when the app holds no state for it, then as
    * often as links are (not while the window is hidden, nor once merged), and
-   * kept while held. Watchers of one pull request share its reads, and every
-   * pull request due is read in one request. Calls `listener` when a read
+   * kept while held. Watchers of one pull request share its reads, and pull
+   * requests due together are read in batches. Calls `listener` when a read
    * changes its state; read `prState` then. Returns the release: call it once
    * the pull request is no longer shown; every watch ends when the GitHub
    * plugin stops. A `url` that is not a pull request's watches nothing. */

@@ -2021,6 +2021,7 @@ export function Settings({
     {
       state: null,
       community: [],
+      communityPending: true,
     },
   );
   const communityDetailOpen = pluginProduct?.startsWith("community:");

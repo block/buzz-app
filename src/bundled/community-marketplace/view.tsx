@@ -1506,7 +1506,10 @@ export function createViews(
     } | null>(null);
     const [manual, setManual] = useState<Listing | null>(null);
     const [adding, setAdding] = useState(false);
-    const [localCommunity, setCommunity] = useState<readonly Listing[]>([]);
+    const [discovery, setDiscovery] = useState<{
+      access: string;
+      listings: readonly Listing[];
+    }>();
     useEffect(() => {
       if (sharedDetail) return;
       let current = true;
@@ -1527,7 +1530,7 @@ export function createViews(
       () => (skipRepositories ? "" : accessKey(relay)),
     );
     useEffect(() => {
-      setCommunity([]);
+      setDiscovery(undefined);
       if (!access) return;
       let controller = new AbortController();
       let heard: ReadonlyMap<string, string> | null = null;
@@ -1540,9 +1543,12 @@ export function createViews(
           if (!mine.signal.aborted) heard = heads;
         }).then(
           (listings) => {
-            if (!mine.signal.aborted) setCommunity(listings);
+            if (!mine.signal.aborted) setDiscovery({ access, listings });
           },
-          () => {},
+          () => {
+            if (!mine.signal.aborted)
+              setDiscovery((previous) => previous ?? { access, listings: [] });
+          },
         );
       };
       // Announcements aren't pushed to this page, so it asks again: a repository that
@@ -1557,8 +1563,14 @@ export function createViews(
         for (const id of new Set([...before.keys(), ...next.keys()]))
           if (before.get(id) !== next.get(id)) changed.add(id);
         if (!changed.size) return;
-        setCommunity((listings) =>
-          listings.filter((item) => !changed.has(repositoryOf(item) ?? "")),
+        setDiscovery(
+          (previous) =>
+            previous && {
+              access,
+              listings: previous.listings.filter(
+                (item) => !changed.has(repositoryOf(item) ?? ""),
+              ),
+            },
         );
         refresh();
       };
@@ -1574,13 +1586,26 @@ export function createViews(
         controller.abort();
       };
     }, [access]);
+    const localCommunity =
+      discovery?.access === access ? discovery.listings : undefined;
+    const communityPending = !!access && !localCommunity;
     useEffect(() => {
       // Keep the previous index available until the refresh finishes.
       if (shared?.indexOnly && !localState) return;
-      publish?.({ state: localState, community: localCommunity });
-    }, [publish, localState, localCommunity, shared?.indexOnly]);
+      publish?.({
+        state: localState,
+        community: localCommunity ?? [],
+        communityPending,
+      });
+    }, [
+      publish,
+      localState,
+      localCommunity,
+      communityPending,
+      shared?.indexOnly,
+    ]);
     const state = shared?.snapshot?.state ?? localState;
-    const community = shared?.snapshot?.community ?? localCommunity;
+    const community = shared?.snapshot?.community ?? localCommunity ?? [];
     const embedded = useContext(MarketplaceNavigation);
     if (shared?.indexOnly) return null;
     const slug = embedded ? embedded.slug : slugFromTarget(navigation?.target);
@@ -1617,7 +1642,11 @@ export function createViews(
               />
             </div>
           )}
-          {!state ? (
+          {!state ||
+          (shared?.snapshot?.communityPending &&
+            slug?.startsWith("shared-") &&
+            !outdated &&
+            !listing) ? (
             <p className="bm-empty">Loading the marketplace…</p>
           ) : listing ? (
             <Detail key={listing.slug} listing={listing} onManual={setManual} />

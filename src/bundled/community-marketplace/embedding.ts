@@ -9,6 +9,7 @@ export const PAGE_ID = "marketplace";
 export type MarketplaceSnapshot = {
   state: { index: Index; live: boolean } | null;
   community: readonly Listing[];
+  communityPending: boolean;
 };
 export const MarketplaceData = createContext<{
   indexOnly?: boolean;

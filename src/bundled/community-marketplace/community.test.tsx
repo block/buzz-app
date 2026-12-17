@@ -26,6 +26,7 @@ import {
   shortKey,
 } from "./community";
 import { apply } from "./index";
+import { MarketplaceData, type MarketplaceSnapshot } from "./embedding";
 
 const desktop = vi.hoisted(() => ({ tauri: true }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => desktop.tauri }));
@@ -1122,6 +1123,46 @@ describe("channel access", () => {
     ).toBeTruthy();
     expect(screen.getByRole("status").textContent).toMatch(/out of date/);
     expect(screen.queryByText("About the shelf.")).toBeNull();
+  });
+
+  it("keeps a shared link loading after the public index arrives until discovery settles", async () => {
+    const listing = (await load(relayWith(repos).relay))[0]!;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const Page = pageFor(relayWith(repos, { hold }).relay);
+    function LinkedPage() {
+      const [snapshot, publish] = React.useState<MarketplaceSnapshot>();
+      return (
+        <>
+          <MarketplaceData.Provider value={{ publish }}>
+            <Page />
+          </MarketplaceData.Provider>
+          {snapshot?.state && (
+            <section aria-label="Linked listing">
+              <MarketplaceData.Provider value={{ snapshot }}>
+                <Page
+                  navigation={{
+                    target: { route: { params: { slug: listing.slug } } },
+                  }}
+                />
+              </MarketplaceData.Provider>
+            </section>
+          )}
+        </>
+      );
+    }
+    render(<LinkedPage />);
+    const detail = within(
+      await screen.findByRole("region", { name: "Linked listing" }),
+    );
+    expect(detail.getByText("Loading the marketplace…")).toBeTruthy();
+    expect(detail.queryByText("This listing is unavailable.")).toBeNull();
+    await act(async () => {
+      release();
+    });
+    expect(await detail.findByText("About the shelf.")).toBeTruthy();
   });
 
   it("opens a listing directly from its hashed route", async () => {

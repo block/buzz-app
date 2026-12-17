@@ -233,7 +233,14 @@ describe("messageEditDraft", () => {
       "**example&#46;org**\n\n**bold**",
       ["paragraph: **example&#46;org**", "paragraph: ", "paragraph: bold"],
     ],
-    ["Use \\|\\| before ||secret||", ["paragraph: Use \\|\\| before secret"]],
+    [
+      "Use \\|\\| before ||secret||",
+      ["paragraph: Use \\|\\| before ||secret||"],
+    ],
+    [
+      "||example&#46;org||\n\n**bold**",
+      ["paragraph: ||example&#46;org||", "paragraph: ", "paragraph: bold"],
+    ],
     [
       "||secret|| and ||**bold secret**||",
       ["paragraph: secret and bold secret"],

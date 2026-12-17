@@ -164,7 +164,8 @@ class DraftReader {
   }
 
   /** Serializing marked text decodes its escapes and entities, so chat keeps
-   * a paragraph as source when its marked text has any. */
+   * a paragraph as source when its marked text has any. Spoilers are paired
+   * after this, so any text in a paragraph with a delimiter may be marked. */
   escapedInMark(node: RootContent, marked = false): boolean {
     if (node.type === "text") return marked && this.typed(node) !== node.value;
     return (
@@ -231,7 +232,9 @@ class DraftReader {
   supportedBlock(node: RootContent): boolean {
     // Chat text keeps its newlines, so it has no folded source to tell apart.
     if (node.type === "paragraph")
-      return this.#chat ? !this.escapedInMark(node) : this.singleLine(node);
+      return this.#chat
+        ? !this.escapedInMark(node, this.raw(node).includes(SPOILER))
+        : this.singleLine(node);
     // The chat composer formats no headings or task items.
     if (node.type === "heading") return !this.#chat && this.singleLine(node);
     if (node.type === "code") return node.meta == null;

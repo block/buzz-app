@@ -2804,7 +2804,7 @@ it("shows an agent's running work under the message its thread places it at, onc
       "View agent activity: Bubbles, working",
     );
     expect(under("first")).toHaveAccessibleName(
-      "View agent activity: Blossom, Reading file.ts",
+      "View agent activity: Blossom, working",
     );
     // Under Blossom's own message the work is the next row of that message's
     // group: it joins the group, has no name of its own, and leaves the

@@ -158,7 +158,7 @@ fn page(path: &Path, start: u64, end: u64, prefix: Option<&str>) -> Result<Vec<u
             hash.update(&buffer[..count]);
             remaining -= count as u64;
         }
-        if format!("{:x}", hash.clone().finalize()) != prefix {
+        if hex::encode(hash.clone().finalize()) != prefix {
             return Err("Transcript prefix changed".into());
         }
         Some((before, hash))
@@ -284,7 +284,7 @@ mod tests {
         let path = dir.path().join("t.jsonl");
         let prefix = b"head\nmiddle\nend\n";
         let start = prefix.len() as u64;
-        let expected = format!("{:x}", Sha256::digest(prefix));
+        let expected = hex::encode(Sha256::digest(prefix));
         std::fs::write(&path, b"head\nmiddle\nend\nlast\npartial").unwrap();
         let data = page(&path, start, 100, Some(&expected)).unwrap();
         assert_eq!(&data[..12], b"last\npartial");

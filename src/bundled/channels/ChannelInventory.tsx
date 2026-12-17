@@ -2799,6 +2799,7 @@ export function ChannelInventory({
     ),
     team: (children) => (
       <ChannelSidebarDnd
+        scope={queries.scope}
         writable={placementWritable}
         onMove={(channelId, sectionKey) => {
           if (prepareSoloMove(queries, channelId)) return;

@@ -3,6 +3,7 @@ import {
   PointerSensor,
   type CollisionDetection,
   type PointerSensorProps,
+  type DragMoveEvent,
   type Modifier,
   pointerWithin,
   useDndContext,
@@ -34,6 +35,7 @@ import { NavigationSectionHeading } from "../../shared/design-system/ui/Navigati
 import { Panel } from "../../shared/design-system/ui/Panel";
 import styles from "../../bundled/channels/Channels.module.css";
 import { ROW_CLICK_SLOP } from "./pressed-row-click";
+import { trackAskChannelDrop } from "../solo/ask-channel-drop";
 
 const Writable = createContext(false);
 
@@ -161,12 +163,14 @@ const headerUnderPointer: Modifier[] = [
  * moves; those menus remain the keyboard path.
  */
 export function ChannelSidebarDnd({
+  scope,
   writable,
   onMove,
   onReorder,
   overlay,
   children,
 }: {
+  scope?: string;
   writable: boolean;
   onMove: (channelId: string, sectionKey: string) => void;
   onReorder: (sectionKey: string, overKey: string) => void;
@@ -181,6 +185,33 @@ export function ChannelSidebarDnd({
   }>();
   const sensors = useSensors(
     useSensor(SidebarPointerSensor, pointerSensorOptions),
+  );
+  const pointer = useRef<{ x: number; y: number } | undefined>(undefined);
+  useEffect(() => {
+    // Collision detection runs with React's drag render, which can trail the
+    // last physical move. Capture the release before the sensor handles it so
+    // a quick drop uses its actual viewport position, also after scrolling.
+    const remember = (event: globalThis.PointerEvent) => {
+      if (event.isPrimary)
+        pointer.current = { x: event.clientX, y: event.clientY };
+    };
+    document.addEventListener("pointermove", remember, true);
+    document.addEventListener("pointerup", remember, true);
+    return () => {
+      document.removeEventListener("pointermove", remember, true);
+      document.removeEventListener("pointerup", remember, true);
+    };
+  }, []);
+  const trackAsk = (event: DragMoveEvent) =>
+    trackAskChannelDrop(
+      scope,
+      event.active.data.current?.group ? undefined : pointer.current,
+    );
+  useEffect(
+    () => () => {
+      trackAskChannelDrop(scope);
+    },
+    [scope],
   );
   return (
     <DndContext
@@ -198,9 +229,20 @@ export function ChannelSidebarDnd({
           unpadded: !!active.data.current?.unpadded,
         })
       }
-      onDragCancel={() => setDragging(undefined)}
-      onDragEnd={({ active, over }) => {
+      onDragMove={trackAsk}
+      onDragCancel={() => {
         setDragging(undefined);
+        trackAskChannelDrop(scope);
+      }}
+      onDragEnd={(event) => {
+        const { active, over } = event;
+        setDragging(undefined);
+        const ask = trackAsk(event);
+        trackAskChannelDrop(scope);
+        if (ask) {
+          ask.drop(String(active.id));
+          return;
+        }
         if (!over) return;
         if (active.data.current?.group) {
           if (over.id !== active.id)

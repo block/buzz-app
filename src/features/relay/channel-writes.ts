@@ -979,6 +979,7 @@ export function createChannelWrites(
       active?: () => boolean,
       labels: readonly string[] = [],
       recovery?: OutboxRecovery,
+      description?: string,
     ) {
       writer();
       identifier(id);
@@ -986,6 +987,9 @@ export function createChannelWrites(
       if (!channelIdentity) throw channelIdentityUnsupported();
       if (!title.trim() || [...title].length > 120)
         throw new Error("Use a session title between 1 and 120 characters.");
+      const about = description?.trim();
+      if (about && [...about].length > 1000)
+        throw new Error("Keep the channel description under 1,000 characters.");
       if (
         ttlSeconds !== undefined &&
         (!Number.isInteger(ttlSeconds) ||
@@ -1002,6 +1006,7 @@ export function createChannelWrites(
             ["name", title],
             ["visibility", "private"],
             ["channel_type", "stream"],
+            ...(about ? [["about", about]] : []),
             ...(ttlSeconds !== undefined ? [["ttl", String(ttlSeconds)]] : []),
             ...channelLabelTags([
               SOLO_LABEL,
@@ -1031,6 +1036,7 @@ export function createChannelWrites(
       setup?: { canvas: string; apply(): Promise<unknown> },
       options?: {
         labels?: readonly string[];
+        description?: string | undefined;
         active?: () => boolean;
         admins?: readonly string[];
       },
@@ -1047,6 +1053,7 @@ export function createChannelWrites(
         options?.active,
         options?.labels,
         recovery,
+        options?.description,
       );
       channels.start?.({
         id,
@@ -1058,6 +1065,9 @@ export function createChannelWrites(
           ...(options?.labels ?? []),
         ],
         ttlSeconds,
+        ...(options?.description
+          ? { description: options.description.trim() }
+          : {}),
       });
       // The relay adds the members in the create, so the chat takes events
       // once the create is OK.

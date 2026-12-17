@@ -744,3 +744,48 @@ test("a plugin's process agentEnv grant reaches its owner only when declared", a
     await h.dispose();
   }
 });
+
+test("reconcile restarts an active plugin when a same-revision approval changes its agentEnv grant", async () => {
+  const owners = [];
+  let disposed = 0;
+  const h = harness(async () => ({
+    apply(ctx) {
+      owners.push(ctx.pluginOwner.agentEnv);
+      ctx.effect(() => () => {
+        disposed += 1;
+      });
+      ctx.pages.register({ id: "main", title: "Main", component: Page });
+    },
+  }));
+  const withAgentEnv = (agentEnv) => ({
+    ...plugin("example.harness", "same-rev"),
+    manifest: {
+      ...plugin("example.harness", "same-rev").manifest,
+      host: {
+        processes: [{ id: "agent", program: "example-agent", agentEnv }],
+      },
+    },
+  });
+  try {
+    h.runtime.reconcile(desired([withAgentEnv(false)]));
+    await h.wait((s) => s["example.harness"]?.status === "active");
+    assert.deepEqual(owners, [false]);
+    assert.equal(disposed, 0);
+
+    // Same-revision re-review flips effective agentEnv from false to true.
+    h.runtime.reconcile(desired([withAgentEnv(true)]));
+    await h.wait(
+      (s) => s["example.harness"]?.status === "active" && owners.length === 2,
+    );
+    assert.deepEqual(owners, [false, true]);
+    assert.equal(disposed, 1);
+
+    // A repeat reconcile with unchanged effective grants keeps the running plugin.
+    h.runtime.reconcile(desired([withAgentEnv(true)]));
+    await settle();
+    assert.deepEqual(owners, [false, true]);
+    assert.equal(disposed, 1);
+  } finally {
+    await h.dispose();
+  }
+});

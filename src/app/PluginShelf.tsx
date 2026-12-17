@@ -91,14 +91,14 @@ export function useShelfSize(
   }, [section, active]);
   return limit;
 }
-export function shelfPicks<T extends { id: string }>(
+export function shelfPicks<T extends { id: string; installed?: boolean }>(
   cards: readonly T[],
   featured: Set<string>,
   previewLimit: number,
 ) {
   const picks: T[] = [];
   for (const card of cards) {
-    if (featured.has(card.id)) continue;
+    if (card.installed || featured.has(card.id)) continue;
     picks.push(card);
     featured.add(card.id);
     if (picks.length === previewLimit) break;
@@ -132,7 +132,9 @@ export function CategoryShelves({
   const groups = pluginCategoryDefinitions
     .flatMap((category) => {
       const all = distinct.filter((card) => card.category === category.id);
-      const remaining = all.filter((card) => !featured.has(card.id));
+      const remaining = all.filter(
+        (card) => !card.installed && !featured.has(card.id),
+      );
       return remaining.length
         ? [{ category, count: all.length, remaining }]
         : [];

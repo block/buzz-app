@@ -2072,7 +2072,7 @@ export function Settings({
           id: plugin.manifest.id,
           category: pluginCategory(plugin.manifest.discovery?.category).id,
 
-          required: isRequiredPlugin(plugin),
+          installed: plugin.enabled || isRequiredPlugin(plugin),
           essential: isEssential(plugin),
         }))
         .sort(
@@ -2083,11 +2083,7 @@ export function Settings({
   const pluginSection = useRef<HTMLElement>(null);
   const shelfSize = useShelfSize(pluginSection, marketplacePreview);
   const featured = new Set<string>();
-  const bundledCards = shelfPicks(
-    coreCards.filter((card) => !card.required),
-    featured,
-    shelfSize,
-  );
+  const bundledCards = shelfPicks(coreCards, featured, shelfSize);
   const recommendedIds = new Set(recommendationCards.map((card) => card.id));
   const publisherCards: DiscoveryCard[] = marketplacePreview
     ? sortPublisherListings(
@@ -2109,10 +2105,8 @@ export function Settings({
   const publisherPicks = marketplacePreview
     ? shelfPicks(
         [
-          ...recommendationCards.filter((card) => !card.installed),
-          ...publisherCards.filter(
-            (card) => !card.installed && !recommendedIds.has(card.id),
-          ),
+          ...recommendationCards,
+          ...publisherCards.filter((card) => !recommendedIds.has(card.id)),
         ],
         featured,
         shelfSize,

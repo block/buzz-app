@@ -751,8 +751,8 @@ you approve or decline.
 Without a marketplace, **All** lists every bundled plugin directly. Sort by
 category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
 by preview cards grouped by source and then by category.
-Each plugin gets one preview. Choose **Explore all** to see the full list,
-including plugins featured above. Core lists put Essentials first unless you
+Previews skip installed plugins and show each remaining plugin at most once.
+Choose **Explore all** to see the full list, including installed plugins. Core lists put Essentials first unless you
 choose alphabetical order. Search across sources from **All**.
 Groups, search results, and **Installed** show rows with actions for each
 plugin. Sort publisher listings by **Most adopted**, **Alphabetical**, **Newest**,

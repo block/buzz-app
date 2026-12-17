@@ -1245,7 +1245,7 @@ publisherTest(
     await openExplorePlugins(page);
     await expect(marketplaceHeading).toBeVisible();
     await expect(
-      button(publisher, "View Example publisher plugin overview"),
+      button(marketplace, "View Example publisher plugin overview"),
     ).toHaveCount(0);
     await marketplaceHeading.click();
     await expect(publisherListing).toBeVisible();
@@ -3317,8 +3317,12 @@ publisherTest(
     const previewCards = bundledShelf.getByRole("button", {
       name: /^View .* overview$/,
     });
-    await expect(previewCards).toHaveCount(5);
-    await expect(button(bundledShelf, "View Golf overview")).toHaveCount(0);
+    await expect(previewCards).toHaveText([/Charts/, /Zulu/]);
+    await expect(
+      page.getByRole("button", {
+        name: /^View (Alpha|Golf|Already installed) overview$/,
+      }),
+    ).toHaveCount(0);
     const shelfHeading = bundledShelf.getByRole("button", {
       name: /^Explore all · Core [0-9]+ plugins$/,
     });
@@ -3360,10 +3364,7 @@ publisherTest(
     await expect(button(page, "View Golf details")).toBeVisible();
     await page.getByRole("tab", { name: "All", exact: true }).click();
     await expect(card).toBeVisible();
-    const shelfCards = bundledShelf.getByRole("button", {
-      name: /^View (Charts|Alpha|Zulu) overview$/,
-    });
-    await expect(shelfCards).toHaveText([/Charts/, /Zulu/, /Alpha/]);
+    await expect(previewCards).toHaveText([/Charts/, /Zulu/]);
     const rows = allPlugins.getByRole("button", {
       name: /^View .* (listing|overview)$/,
     });
@@ -3474,8 +3475,7 @@ publisherTest(
     await button(bundled, "Enable").click();
     await expect(button(bundled, "Disable")).toBeVisible();
     await button(bundled, "Close").click();
-    await expect(charts.getByText("Installed", { exact: true })).toBeVisible();
-    await expect(shelfCards).toHaveText([/Zulu/, /Alpha/, /Charts/]);
+    await expect(previewCards).toHaveText([/Zulu/]);
     await openPluginView(page, "Installed plugins");
     const installed = page.getByRole("region", {
       name: "Installed plugins",
@@ -3485,7 +3485,7 @@ publisherTest(
     await expect(button(installed, "Disable Charts")).toBeVisible();
     await openPluginView(page, "Explore plugins");
 
-    await expect(charts.getByText("Installed", { exact: true })).toBeVisible();
+    await expect(button(page, "View Charts overview")).toHaveCount(0);
     await card.click();
     const overview = page.getByRole("dialog", { name: "Plugin details" });
     await expect(button(overview, "Play video")).toBeVisible();

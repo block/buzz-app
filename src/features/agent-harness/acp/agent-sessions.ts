@@ -1764,7 +1764,7 @@ export class AgentSessions<S = unknown> {
       ) {
         // Settings saved while it opened: it would work with the old ones.
         void this.close(live);
-        return this.open(key, title, use, named, pinned, untimed);
+        return this.open(key, title, use, named, pinned, untimed, signal);
       }
     }
     this.options.started?.(

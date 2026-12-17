@@ -127,6 +127,9 @@ async fn install_with_path(
     let minimum = if require_version8 { 8 } else { 0 };
     match encoder(path, minimum).await {
         Encoder::Ready(_, major) if major >= minimum => return Ok(()),
+        // A recording can use the full conversion deadline even if -version
+        // timed out. Retry the original draft without invoking Homebrew.
+        Encoder::Inconclusive(_) if !require_version8 => return Ok(()),
         Encoder::Inconclusive(_) if repair => {
             return Err("FFmpeg took too long to respond. Try again.".into())
         }
@@ -192,6 +195,9 @@ async fn install_with_path(
         if matches!(installed, Encoder::Ready(_, major) if major >= minimum) {
             return Ok(());
         }
+        if status.success() && !require_version8 && matches!(installed, Encoder::Inconclusive(_)) {
+            return Ok(());
+        }
         if !status.success() {
             return Err("Installation didn’t finish. Check your connection and any system approval prompt, then try again.".into());
         }
@@ -249,6 +255,24 @@ mod tests {
                 program(path, false).await,
                 Some(directory.path().join("ffmpeg"))
             );
+            // A manually replaced encoder needs no package manager.
+            install_with_path(path, false, true, "macos").await.unwrap();
+            let bin = directory.path().join("ffmpeg");
+            std::fs::rename(&bin, directory.path().join("slow")).unwrap();
+            write(
+                "brew",
+                r##"#!/bin/sh
+case "$*" in
+  "list --versions ffmpeg") exit 0 ;;
+  "reinstall ffmpeg") exec /bin/mv "$PATH/slow" "$PATH/ffmpeg" ;;
+  *) exit 1 ;;
+esac
+"##,
+            );
+            install_with_path(path, false, true, "macos").await.unwrap();
+            assert!(bin.is_file());
+            std::fs::remove_file(directory.path().join("brew")).unwrap();
+            install_with_path(path, false, true, "macos").await.unwrap();
             tokio::time::resume();
             write("ffmpeg", "#!/bin/sh\nexit 134\n");
             assert!(program(path, false).await.is_none());

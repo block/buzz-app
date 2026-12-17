@@ -1560,10 +1560,19 @@ posts and relayed messages. The value can change as history and profiles load.
 
 A policy can hide the choice even when another person has posted. To hide
 only until that happens, return `!hasOtherHuman` in the threads you select.
-Any true answer hides the choice and clears a check. Returning false leaves
-the usual eligibility rules and other policies in effect. Call the listener
-from `subscribe(listener)` when your answer may change and return an
-unsubscribe function.
+Any one policy that returns exactly `true` hides the choice and clears a
+check, and Buzz then asks no further policy. Any other answer leaves the usual
+eligibility rules and other policies in effect. Policies can only hide: none
+can show a choice Buzz would not offer.
+
+Buzz calls `hide` while it renders a thread, so answer at once from local
+state and expect to be asked often, including where Buzz offers no choice.
+Call the listener from `subscribe(listener)` when your answer may
+change and return an unsubscribe function.
+
+A `hide` that throws counts as false and is logged, so a policy that fails
+does not hide the choice: it shows wherever Buzz offers it, unless another
+policy hides it.
 
 ## Default composer recipient
 

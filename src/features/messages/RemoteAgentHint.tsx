@@ -89,7 +89,7 @@ export function AgentOwnerBadge({
   );
 }
 
-/** An `<Owner>’s agent` badge beside any agent with a verified owner. */
+/** `Your agent` or `<Owner>’s agent` beside any agent with a verified owner. */
 export function AgentOwnerHint({
   session,
   viewer,

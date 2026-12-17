@@ -1104,6 +1104,14 @@ function ThreadMessages({
   const profiles = useRowProfiles(session.profiles, rows);
   const agentPubkeys = useKnownAgentPubkeys(session, profiles);
   const rootId = snapshot.root?.id;
+  const hideBroadcast = useThreadBroadcastPolicy(
+    extensions?.threadBroadcastPolicies,
+    channelId,
+    canBroadcast && !subthreadId ? rootId : undefined,
+    rows,
+    session.viewer,
+    agentPubkeys,
+  );
   const rootPresentation = useMemo(
     () =>
       activityPresentation(
@@ -3286,6 +3294,7 @@ function ThreadMessages({
             threadRootId={composerRoot.id}
             allowChannelBroadcast={
               canBroadcast &&
+              !hideBroadcast &&
               !subthreadId &&
               !composerRoot.threadRootId &&
               !composerRoot.audience
@@ -3410,6 +3419,78 @@ function HeldRoot({
     </div>
   );
 }
+
+function useThreadBroadcastPolicy(
+  reader: ConversationExtensions["threadBroadcastPolicies"],
+  channelId: string,
+  eligibleRoot: string | undefined,
+  rows: readonly ChannelMessage[],
+  viewer: string | undefined,
+  agentPubkeys: ReadonlySet<string>,
+) {
+  const policies = useSyncExternalStore(
+    reader?.subscribe ?? noSubscribe,
+    reader?.snapshot ?? noContributions,
+    noContributions,
+  );
+  const active = !!eligibleRoot && policies.length > 0;
+  const hasOtherHuman = useMemo(
+    () =>
+      active &&
+      rows.some(
+        (row) =>
+          row.authorId !== viewer &&
+          !row.agentEnvelope &&
+          !agentPubkeys.has(row.authorId) &&
+          !row.workflowOwnerId &&
+          !row.relayedFrom,
+      ),
+    [active, rows, viewer, agentPubkeys],
+  );
+  return useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => {
+        if (!eligibleRoot) return noSubscribe();
+        const cleanup = policies.map((policy) => {
+          try {
+            return policy.subscribe(listener);
+          } catch (error) {
+            console.warn("Thread broadcast subscription failed", error);
+            return undefined;
+          }
+        });
+        return () => {
+          for (const off of cleanup) {
+            try {
+              off?.();
+            } catch (error) {
+              console.warn("Thread broadcast unsubscribe failed", error);
+            }
+          }
+        };
+      },
+      [eligibleRoot, policies],
+    ),
+    () =>
+      !!eligibleRoot &&
+      policies.some((policy) => {
+        try {
+          return (
+            policy.hide({
+              channelId,
+              threadRootId: eligibleRoot,
+              hasOtherHuman,
+            }) === true
+          );
+        } catch (error) {
+          console.warn("Thread broadcast policy failed", error);
+          return false;
+        }
+      }),
+    () => false,
+  );
+}
+
 const noSubscribe = () => () => {};
 const emptyContributions: readonly never[] = [];
 const noContributions = () => emptyContributions;

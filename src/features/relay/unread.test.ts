@@ -1908,6 +1908,67 @@ it("previews a details message by its brief in activity and the Inbox", () => {
   expect(previews.join()).not.toContain("Appendix marker.");
 });
 
+it("treats an author's edit that newly mentions the viewer as new mention attention until the message is read", async () => {
+  const h = setup();
+  h.grant("room");
+  h.emit([metadata(h.relay, "room", "room", 11, [["t", "stream"]])]);
+  const ask = message(h.alice, "room", "Can someone look?", 12);
+  h.emit([ask]);
+  const attention = () => h.session.unread.attention("room", ask.id);
+  await h.session.unread.markMessageRead("room", ask.id);
+  expect(attention()).toMatchObject({ unread: false });
+  expect(attention().category).toBeUndefined();
+  const edit = (
+    key: typeof h.alice,
+    created_at: number,
+    target = ask,
+    channelId = "room",
+  ) =>
+    signed(key, {
+      kind: 40003,
+      created_at,
+      content: `${target.content} @Viewer`,
+      tags: [
+        ["h", channelId],
+        ["e", target.id],
+        ["p", h.viewer.pubkey],
+      ],
+    });
+  // Only the message's author can address the viewer through it.
+  h.emit([edit(keypair(), 13)]);
+  expect(attention().category).toBeUndefined();
+  h.emit([edit(h.alice, 14)]);
+  expect(attention()).toMatchObject({
+    category: "mention",
+    mentioned: true,
+    unread: true,
+  });
+  expect(h.session.unread.activity("room").mentions).toEqual([
+    expect.objectContaining({ messageId: ask.id, createdAt: 14 }),
+  ]);
+  // Reading the message reads through the mention, not just the message.
+  await h.session.unread.markMessageRead("room", ask.id);
+  expect(attention()).toMatchObject({ category: "mention", unread: false });
+  expect(h.session.unread.activity("room").mentions).toEqual([]);
+
+  // Seeing a DM again reads the added mention with no later message.
+  h.grant("dm");
+  h.emit([metadata(h.relay, "dm", "DM", 15, [["t", "dm"]])]);
+  const direct = message(h.alice, "dm", "Around?", 16);
+  h.emit([direct]);
+  const seen = h.session.unread.reading("dm");
+  await seen.observe([direct.id]);
+  seen.dispose();
+  const directAttention = () => h.session.unread.attention("dm", direct.id);
+  expect(directAttention()).toMatchObject({ unread: false });
+  h.emit([edit(h.alice, 18, direct, "dm")]);
+  expect(directAttention()).toMatchObject({ mentioned: true, unread: true });
+  const again = h.session.unread.reading("dm");
+  await again.observe([direct.id]);
+  again.dispose();
+  expect(directAttention()).toMatchObject({ unread: false });
+});
+
 it("lists a top-level mention that cites or quotes a message, and keeps the snapshot through an unrelated publish", () => {
   const h = setup();
   h.grant("room");

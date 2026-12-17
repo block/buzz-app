@@ -16,7 +16,7 @@ export type CodexStatus =
   | Readonly<{ state: "missing" }>
   | Readonly<{ state: "signed-out"; version: string }>
   | Readonly<{ state: "ready"; version: string }>
-  | Readonly<{ state: "error"; message: string }>;
+  | Readonly<{ state: "error"; message: string; version?: string }>;
 
 const CHECK_TIMEOUT_MS = 15_000;
 export type Request = (input: HostRequest) => Promise<HostResponse>;
@@ -131,8 +131,10 @@ export async function checkCodex(spawn: Spawn): Promise<CodexStatus> {
       await rpc.close();
     }
   } catch (error) {
-    // Too many processes to check is not a sign-in to fix.
-    if (error === PROCESS_LIMIT) return { state: "error", message: error };
+    // Too many processes to check is not a sign-in to fix, and the copy that
+    // answered `--version` is still there.
+    if (error === PROCESS_LIMIT)
+      return { state: "error", message: error, version };
     return { state: "signed-out", version };
   }
 }

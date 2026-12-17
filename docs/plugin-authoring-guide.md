@@ -1509,6 +1509,19 @@ breakage** tier (see [Plugins](plugins.md)), so this contract may change.
 - There is no plugin storage API. To let people turn your policy on or off,
   keep the choice in `localStorage` and offer it on a `settingsCards` card.
 
+## Composer completion waits
+
+A composer completion provider can publish `{ items: [], waiting: true }`
+while results are still arriving and none can be shown. When its props include
+`holdsKeysWhileWaiting === true`, the host keeps Enter and Tab during that
+empty wait if the provider owns completion at the caret. With rows, those
+keys select the highlighted choice.
+
+An older host omits the marker, so it reads as `undefined`; compare with
+`=== true` before relying on the guarantee. Older hosts drop `waiting` from
+completion results, so Enter and Tab fall through during an empty wait and
+Enter can send the draft.
+
 ## Default composer recipient
 
 `ctx.conversation.registerComposerDefault({ id, recipient, subscribe })` names

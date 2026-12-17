@@ -802,6 +802,9 @@ export type ComposerCompletionProps = CompletionContext &
   Readonly<{
     observation: ComposerObservation;
     query: CompletionQuery;
+    /** The host keeps Enter and Tab while this provider's result is `waiting`
+     * and shows no rows. */
+    holdsKeysWhileWaiting?: true;
     /** Publishes only for this query/lifetime; returns false after revocation.
      * Cleanup of the returned disposer withdraws that exact publication. */
     publish(result: CompletionResult): (() => void) | false;

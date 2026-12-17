@@ -805,9 +805,7 @@ it("tells completion providers that the host holds keys while waiting", () => {
   const { providerProps } = mountSources([
     people({ items: [], spaceId: undefined, waiting: true }),
   ]);
-  const received = providerProps.get("people") as
-    | (ComposerCompletionProps & { holdsKeysWhileWaiting?: true })
-    | undefined;
+  const received = providerProps.get("people");
   expect(received).toBeDefined();
   expect(received?.holdsKeysWhileWaiting).toBe(true);
 });

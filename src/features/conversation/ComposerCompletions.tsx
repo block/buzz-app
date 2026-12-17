@@ -756,6 +756,7 @@ function OwnedCompletion({
               {...context}
               observation={observation}
               query={source.query}
+              holdsKeysWhileWaiting={true}
               publish={publish}
             />,
           );

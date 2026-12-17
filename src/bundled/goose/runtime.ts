@@ -2103,6 +2103,7 @@ export class GooseRuntime {
       const client = () =>
         handle &&
         appClient(handle, {
+          attentionSession: conversation,
           signal,
           callSignal: signal,
           // Operation-backed tools need a native call. A forwarded turn's

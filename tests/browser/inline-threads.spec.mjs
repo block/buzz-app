@@ -1,3 +1,4 @@
+import { heldAnimations, trackAnimations } from "./animations.mjs";
 import { test, expect } from "./fixture.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 import { anchor, clickRow, expectAnchor, open, settle } from "./timeline.mjs";
@@ -59,17 +60,6 @@ const showMore = (scope, text) =>
     .getByRole("button", { name: "Show more", exact: true });
 const close = (scope) =>
   scope.getByRole("button", { name: "Close", exact: true }).first();
-/** WebKit keeps a script animation, and the element it moves, for as long as
- * the animation has a timeline. Counts the ones that would keep an element
- * that has left the document. Call `held.track` before the page loads. */
-const held = (page) =>
-  page.evaluate(
-    () =>
-      window.scriptAnimations.filter(
-        (animation) =>
-          animation.timeline && !animation.effect?.target?.isConnected,
-      ).length,
-  );
 /** How many script animations moved a sheet, open or closed. */
 const sheetMotions = (page) =>
   page.evaluate(
@@ -78,16 +68,6 @@ const sheetMotions = (page) =>
         animation.effect?.target?.matches("[data-details-sheet-surface]"),
       ).length,
   );
-held.track = (page) =>
-  page.addInitScript(() => {
-    window.scriptAnimations = [];
-    const animate = Element.prototype.animate;
-    Element.prototype.animate = function (...options) {
-      const animation = animate.apply(this, options);
-      window.scriptAnimations.push(animation);
-      return animation;
-    };
-  });
 /** In a thread, Show more expands the details in place: no sheet or dialog
  * opens over the view, so its reply box stays in reach, and Show less folds
  * them back. `dialogs` counts the dialogs the view itself is drawn in. */
@@ -221,17 +201,28 @@ test.describe("Inline", () => {
     ).toBeVisible();
     await expect(sheet(page)).toHaveCount(0);
     // Opening another thread replaces the inline one; Escape closes it.
-    await clickRow(page, viewThread(page, roots(app)[1]));
+    const second = roots(app)[1];
+    await clickRow(page, viewThread(page, second));
     await expect(sheet(page).getByText("Unread reply 1")).toBeVisible();
+    await expect(reply(sheet(page))).toBeFocused();
+    await page.keyboard.type("Draft before closing");
     await page.keyboard.press("Escape");
     await expect(sheet(page)).toHaveCount(0);
+    await clickRow(page, viewThread(page, second));
+    await expect(reply(sheet(page))).toBeFocused();
+    await expect(reply(sheet(page))).toHaveText("Draft before closing");
+    await page.keyboard.press("End");
+    await page.keyboard.type(" and after reopening");
+    await expect(reply(sheet(page))).toHaveText(
+      "Draft before closing and after reopening",
+    );
   });
 
   test("a closed sheet lets go of its motion, also when closed mid-entrance", async ({
     page,
     app,
   }) => {
-    await held.track(page);
+    await trackAnimations(page);
     await page.emulateMedia({ reducedMotion: "no-preference" });
     await open(page, app);
     const [first, second] = roots(app);
@@ -256,7 +247,7 @@ test.describe("Inline", () => {
     await close(sheet(page)).click();
     await expect(sheet(page)).toHaveCount(0);
     expect(await sheetMotions(page)).toBe(2);
-    expect(await held(page)).toBe(0);
+    expect(await heldAnimations(page)).toBe(0);
   });
 
   test("the conversation's jump control hides under the sheet, not the sheet's own", async ({

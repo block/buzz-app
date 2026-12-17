@@ -1240,20 +1240,30 @@ it("pages past an own or individually read reply until history or a thread-wide 
   h.unmount();
   cleanup();
 
-  // Past the page limit the first unread reply is unknown: no line.
+  // Past the page limit the first unread reply is unknown: no line. The
+  // reply the opener showed is still revealed in its branch.
   const limited = messagesHarness(ordinaryNavigation());
   const limits = unreadReplies(limited);
-  limits.unread.add("later unread");
+  const shown = {
+    ...limits.reply("shown unread", 5),
+    replyParentId: "later unread",
+  };
+  limits.unread.add("later unread").add(shown.id);
+  Object.assign(limited.props, { revealReply: shown.id });
   limited.snapshot.direction = "older";
   limited.snapshot.limited = true;
   limited.snapshot.replies = [
     limits.reply("own", 3),
     limits.reply("later unread", 4),
+    shown,
   ];
   limited.render();
   expect(limited.view.loadMore).not.toHaveBeenCalled();
   expect(screen.queryByRole("separator", { name: "New messages" })).toBeNull();
   expect(limited.element).not.toHaveAttribute("data-positioning");
+  expect(
+    limited.element.querySelector(`[data-message-id="${shown.id}"]`),
+  ).not.toBeNull();
 });
 it("leaves focus the person moved while the first unread reply loads", () => {
   const h = messagesHarness(ordinaryNavigation());
@@ -1552,6 +1562,71 @@ it("waits for resumed rows to refresh and a failed read to recover before decidi
     ) & Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(h.element.scrollTop).toBe(300);
+});
+// Reply IDs are their names.
+it.each([
+  [
+    "its tab",
+    () => {
+      const navigation = ordinaryNavigation();
+      return messagesHarness({
+        ...navigation,
+        target: { ...navigation.target, revealReply: "other unread" },
+      });
+    },
+  ],
+  [
+    "the inline sheet",
+    () => {
+      const h = messagesHarness();
+      Object.assign(h.props, { revealReply: "other unread" });
+      return h;
+    },
+  ],
+])(
+  "reveals the reply its opener showed below the line in %s, and only that branch",
+  (_, harness) => {
+    const h = harness();
+    const { reply, unread } = unreadReplies(h);
+    const top = reply("read", 2);
+    const nested = { ...reply("nested unread", 4), replyParentId: top.id };
+    const other = reply("other read", 3);
+    const otherNested = {
+      ...reply("other unread", 5),
+      replyParentId: other.id,
+    };
+    unread.add(nested.id);
+    unread.add(otherNested.id);
+    h.snapshot.direction = "older";
+    h.snapshot.replies = [top, other, nested, otherNested];
+    h.render();
+    const line = screen.getByRole("separator", { name: "New messages" });
+    const shown = h.element.querySelector(
+      `[data-message-id="${otherNested.id}"]`,
+    );
+    expect(shown).not.toBeNull();
+    expect(
+      line.compareDocumentPosition(shown as Node) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      h.element.querySelector(`[data-message-id="${nested.id}"]`),
+    ).toBeNull();
+  },
+);
+it("keeps an ordinary opening's unread branch collapsed", () => {
+  const h = messagesHarness(ordinaryNavigation());
+  const { reply, unread } = unreadReplies(h);
+  const top = reply("read", 2);
+  const nested = { ...reply("nested unread", 4), replyParentId: top.id };
+  unread.add(nested.id);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [top, nested];
+  h.render();
+  screen.getByRole("separator", { name: "New messages" });
+  expect(
+    h.element.querySelector(`[data-message-id="${nested.id}"]`),
+  ).toBeNull();
 });
 it("keeps a place the reader chose after a failed read when it recovers", () => {
   const h = messagesHarness(ordinaryNavigation());
@@ -2557,11 +2632,13 @@ it.each([false, true])(
     h.snapshot.root = undefined;
     h.snapshot.replies = [reply];
     h.resize(600);
-    const observe = vi.fn(async () => {});
-    const catchUp = vi.fn(async (_id: string, rootId?: string) => {
-      if (rootId !== physicalRoot)
-        throw new Error("The reply belongs to a different thread");
-    });
+    const observe = vi.fn(async () => undefined);
+    const catchUp = vi.fn(
+      async (_id: string, rootId?: string): Promise<undefined> => {
+        if (rootId !== physicalRoot)
+          throw new Error("The reply belongs to a different thread");
+      },
+    );
     h.props.session = {
       ...h.session,
       unread: {
@@ -2626,7 +2703,7 @@ it("never reads a held root in view, and reads it once the oldest reply shows it
   h.snapshot.canLoadMore = true;
   h.snapshot.replies = [reply];
   h.resize(600);
-  const observe = vi.fn(async () => {});
+  const observe = vi.fn(async () => undefined);
   h.props.session = {
     ...h.session,
     unread: {
@@ -2638,7 +2715,7 @@ it("never reads a held root in view, and reads it once the oldest reply shows it
       reading: () => ({
         view() {},
         observe,
-        catchUp: vi.fn(async () => {}),
+        catchUp: vi.fn(async () => undefined),
         dispose() {},
       }),
       leave() {},
@@ -2685,7 +2762,7 @@ it("a closed relayed group at the bottom catches up through its latest reply, sa
   }));
   h.snapshot.replies = relayed;
   h.resize(600);
-  const catchUp = vi.fn(async () => {});
+  const catchUp = vi.fn(async () => undefined);
   h.props.session = {
     ...h.session,
     unread: {
@@ -3181,6 +3258,43 @@ it("a workspace diverts a wrong-root link without replacing its confirmed reader
   expect(h.thread).toHaveBeenCalledOnce();
   expect(screen.getByRole("region", { name: "Composer" })).toBe(editor);
   expect(next.complete).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["takes focus", false],
+  ["leaves focus where the person moved it meanwhile", true],
+])("an inline opening's reply that loads late %s", async (_, interrupted) => {
+  const h = messagesHarness();
+  const reply = { ...row, id: "d".repeat(64), content: "the reply" };
+  // Inline, the opening is presented, not routed: there is no navigation.
+  const opening = { interrupted: false };
+  Object.assign(h.props as ThreadPanelProps, {
+    messageId: reply.id,
+    revealSelected: true,
+    opening,
+  });
+  h.snapshot.replies = [reply];
+  h.snapshot.targetStatus = "loading";
+  h.render();
+  const header = screen.getByRole("button", { name: "Close thread" });
+  if (interrupted) {
+    header.focus();
+    opening.interrupted = true;
+  }
+  h.snapshot.target = reply;
+  h.snapshot.targetStatus = "ready";
+  h.render();
+  const shown = () =>
+    h.element.querySelector<HTMLElement>(`[data-message-id="${reply.id}"]`);
+  await waitFor(() =>
+    expect(
+      vi
+        .mocked(HTMLElement.prototype.scrollIntoView)
+        .mock.contexts.some((context) => context === shown()),
+    ).toBe(true),
+  );
+  if (interrupted) expect(header).toHaveFocus();
+  else await waitFor(() => expect(shown()).toHaveFocus());
 });
 
 it("a retained reader reveals its exact selected message, again for each new request", async () => {
@@ -3892,6 +4006,55 @@ it("a withdrawn reader shown again records where it then reads", async () => {
   await act(async () => h.rerenderProps());
   expect(h.view.retarget).toHaveBeenCalledOnce();
   expect(h.element.scrollTop).toBe(2000);
+});
+
+it("a covered reader reads no layout for live replies and is shown again at its place", () => {
+  const replies = ["d", "e", "f"].map((id) => threadReply(id, row.id));
+  layOutRows([row.id, ...replies.map((reply) => reply.id)]);
+  const h = messagesHarness(ordinaryNavigation());
+  h.snapshot.replies = replies.slice(0, 1);
+  h.render();
+  h.scroll(1000);
+  // Layout reads on the reader's own rows are the cost a covered tab, which
+  // the browser skips, must not pay for each live reply.
+  const reads = () =>
+    [
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect"),
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get"),
+      vi.spyOn(HTMLElement.prototype, "scrollHeight", "get"),
+    ].flatMap((spy) =>
+      spy.mock.contexts.filter((element) =>
+        h.element.contains(element as Node),
+      ),
+    );
+  const clearReads = () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockClear();
+    vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockClear();
+    vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockClear();
+  };
+  clearReads();
+  h.snapshot.replies = replies.slice(0, 2);
+  h.render();
+  expect(reads().length).toBeGreaterThan(0);
+
+  const pane = h.element.parentElement as HTMLElement;
+  pane.setAttribute("data-covered", "");
+  h.props.active = false;
+  h.rerenderProps();
+  clearReads();
+  h.snapshot.replies = replies;
+  h.render();
+  expect(
+    h.element.querySelector(`[data-message-id="${replies[2]?.id}"]`),
+  ).not.toBeNull();
+  expect(reads()).toEqual([]);
+
+  // WebKit drops the covered reader's scroll offset.
+  h.element.scrollTop = 0;
+  pane.removeAttribute("data-covered");
+  h.props.active = true;
+  h.rerenderProps();
+  expect(h.element.scrollTop).toBe(1000);
 });
 
 it("a reader first shown while its route retargets stays hidden until the route restores its place", async () => {

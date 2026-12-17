@@ -29,6 +29,21 @@ type Authorize = (
   repository: string,
 ) => Promise<{ repository: string; token: string } | null>;
 
+const matchesInstalledPin = (
+  entry: ManagedEntry,
+  installed: PluginInfo | undefined,
+) => {
+  if (installed?.source !== "external") return false;
+  if ("url" in entry) return installed.revision === entry.sha256;
+  const source = installed.updateSource;
+  return (
+    !!source &&
+    "repository" in source &&
+    source.path === entry.path &&
+    source.commit?.toLowerCase() === entry.commit.toLowerCase()
+  );
+};
+
 /** An agent's request for a local folder, which the review reads again. */
 type FolderEntry = Readonly<{
   id: string;
@@ -175,37 +190,47 @@ export function ManagedPlugins({
         />
         {rows.length > 0 && (
           <SettingsGroup>
-            {rows.map((entry) => (
-              <PreferenceRow
-                key={entry.id}
-                title={entry.id}
-                subtitle={
-                  entry.state === "other"
-                    ? `Installed from a different source. Remove it to review the recommended version. ${location(entry)}`
-                    : `${entry.state === "outdated" ? "Update recommended. " : ""}${location(entry)}`
-                }
-                trailing={
-                  entry.state === "other" ? undefined : (
-                    <Button
-                      size="sm"
-                      variant={
-                        entry.state === "missing" ? "prominent" : "subtle"
-                      }
-                      disabled={busy}
-                      aria-label={`${entry.state === "missing" ? "Review and install" : "Review update"} ${entry.id}`}
-                      onClick={(event) => {
-                        trigger.current = event.currentTarget;
-                        setReviewingId(entry.id);
-                      }}
-                    >
-                      {entry.state === "missing"
-                        ? "Review and install"
-                        : "Review update"}
-                    </Button>
-                  )
-                }
-              />
-            ))}
+            {rows.map((entry) => {
+              const accessReview =
+                entry.state === "outdated" &&
+                matchesInstalledPin(
+                  entry,
+                  catalog.plugins.find(
+                    (plugin) => plugin.manifest.id === entry.id,
+                  ),
+                );
+              return (
+                <PreferenceRow
+                  key={entry.id}
+                  title={entry.id}
+                  subtitle={
+                    entry.state === "other"
+                      ? `Installed from a different source. Remove it to review the recommended version. ${location(entry)}`
+                      : `${accessReview ? "Access review required. " : entry.state === "outdated" ? "Update recommended. " : ""}${location(entry)}`
+                  }
+                  trailing={
+                    entry.state === "other" ? undefined : (
+                      <Button
+                        size="sm"
+                        variant={
+                          entry.state === "missing" ? "prominent" : "subtle"
+                        }
+                        disabled={busy}
+                        aria-label={`${entry.state === "missing" ? "Review and install" : "Review update"} ${entry.id}`}
+                        onClick={(event) => {
+                          trigger.current = event.currentTarget;
+                          setReviewingId(entry.id);
+                        }}
+                      >
+                        {entry.state === "missing"
+                          ? "Review and install"
+                          : "Review update"}
+                      </Button>
+                    )
+                  }
+                />
+              );
+            })}
           </SettingsGroup>
         )}
         {managed.problems.length > 0 && (
@@ -253,12 +278,20 @@ export function ManagedPluginUpdate({
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  const accessReview =
+    entry.state === "outdated" &&
+    matchesInstalledPin(
+      entry,
+      catalog.plugins.find((plugin) => plugin.manifest.id === entry.id),
+    );
   return (
     <section aria-label="Managed updates" className="flex flex-col gap-2">
       <p className="m-0 text-body-sm text-muted">
-        {entry.state === "outdated"
-          ? `${source} recommends a different version of this plugin.`
-          : `Updates follow the recommendation from ${source}.`}
+        {accessReview
+          ? "This version’s access needs review before it takes effect."
+          : entry.state === "outdated"
+            ? `${source} recommends a different version of this plugin.`
+            : `Updates follow the recommendation from ${source}.`}
       </p>
       {entry.state === "outdated" && (
         <div>

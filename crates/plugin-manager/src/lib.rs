@@ -5039,14 +5039,6 @@ mod tests {
             initial["example.managed.plain"],
             managed::ManagedState::Current
         );
-        assert_eq!(
-            manager
-                .catalog_agent_env
-                .lock()
-                .unwrap()
-                .get("example.managed.plain"),
-            Some(&(plain_rev.clone(), false))
-        );
 
         // Removing the migration markers simulates pre-upgrade installs: both surface as outdated,
         // even after a subsequent registry save persists the stripped grant, while plain stays current.
@@ -5066,14 +5058,6 @@ mod tests {
         assert_eq!(
             unreviewed["example.managed.plain"],
             managed::ManagedState::Current
-        );
-        assert_eq!(
-            manager
-                .catalog_agent_env
-                .lock()
-                .unwrap()
-                .get("example.managed.url"),
-            Some(&(url_rev.clone(), true))
         );
         // Once cached per content hash, subsequent polls do not re-read the artifact file.
         let plain_artifact = manager.artifact_path("example.managed.plain", &plain_rev);

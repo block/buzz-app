@@ -19,7 +19,11 @@ import type {
   ManagedPlugins as Policy,
 } from "../plugins/types";
 import { createPluginInstallRequests } from "../plugins/installer";
-import { ManagedPlugins, UrlPluginInstallReview } from "./ManagedPlugins";
+import {
+  ManagedPluginUpdate,
+  ManagedPlugins,
+  UrlPluginInstallReview,
+} from "./ManagedPlugins";
 
 const { bootstrapSource } = vi.hoisted(() => {
   const bootstrapSource = "Bootstrap example";
@@ -1177,6 +1181,8 @@ it("shows added agentEnv access instead of no-op copy when reviewing a same-revi
       updateSource: { url: artifact.url, sha256: artifact.sha256 },
     },
   ]);
+  expect(screen.getByText(/Access review required\./)).toBeVisible();
+  expect(screen.queryByText(/Update recommended\./)).toBeNull();
   fireEvent.click(
     screen.getByRole("button", { name: "Review update example.managed" }),
   );
@@ -1187,4 +1193,28 @@ it("shows added agentEnv access instead of no-op copy when reviewing a same-revi
   expect(within(dialog).queryByText(/keeps the plugin as it is/i)).toBeNull();
   fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
   await waitFor(() => expect(installedCalls).toEqual([["preview", "."]]));
+  cleanup();
+
+  render(
+    <ManagedPluginUpdate
+      plugins={manager as unknown as PluginManager}
+      catalog={catalog([
+        {
+          ...installed,
+          revision: artifact.sha256,
+          manifest: withAgentEnv(false),
+          updateSource: { url: artifact.url, sha256: artifact.sha256 },
+        },
+      ])}
+      busy={false}
+      source="Example Org"
+      entry={{ ...artifact, state: "outdated" }}
+    />,
+  );
+  expect(
+    screen.getByText(
+      /This version’s access needs review before it takes effect\./,
+    ),
+  ).toBeVisible();
+  expect(screen.queryByText(/recommends a different version/)).toBeNull();
 });

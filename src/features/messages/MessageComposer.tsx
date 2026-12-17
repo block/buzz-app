@@ -204,6 +204,11 @@ import { normalizeName } from "../search/person-match";
 import { ComposerAccessories } from "../conversation/ComposerAccessories";
 import { ComposerTools } from "../conversation/ComposerTools";
 import { ComposerLinkDialog } from "./ComposerLinkDialog";
+import {
+  canonicalDroppedLink,
+  carriesLinkDrag,
+  readLinkDrag,
+} from "../navigation/link-drag";
 import { ComposerLinkMenu } from "./ComposerLinkMenu";
 import { ComposerFormattingTools } from "./ComposerFormattingTools";
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
@@ -441,6 +446,12 @@ export type MessageComposerProps = {
   inviteAgents?: boolean | undefined;
   /** Narrows a submission's agents to those its owner accepts. */
   agentFilter?: ((pubkey: string) => boolean) | undefined;
+  /** The surrounding surface provides its own agent picker. */
+  promptAccessory?: ReactNode;
+  droppedLink?: { url: string; label?: string; onHandled(): void } | undefined;
+  queryPresentation?: boolean | undefined;
+  /** A compact follow-up field with an inline send control. */
+  compactPresentation?: boolean | undefined;
   onSend?: (id: string) => void;
   /** A plain slash command with no recipients or attachments may be consumed by
    * its conversation owner. Return false to send it as an ordinary message. */
@@ -767,6 +778,10 @@ function Composer({
   shown = true,
   requireMention = false,
   chatPresentation = false,
+  promptAccessory,
+  droppedLink,
+  queryPresentation = false,
+  compactPresentation = false,
   inviteAgents = false,
   trailingTool,
   workspace,
@@ -2770,6 +2785,39 @@ function Composer({
     !!input.current?.isConnected &&
     !input.current.disabled &&
     !input.current.readOnly;
+  function appendDroppedLink(raw: string, label?: string) {
+    if (!editable()) return false;
+    const url = canonicalDroppedLink(raw);
+    if (!url) return false;
+    const text = input.current?.value ?? "";
+    const end = text.length;
+    if (label && input.current) {
+      input.current.setSelectionRange(end, end);
+      if (text && !/\s$/.test(text) && !insert("\n")) return false;
+      const result = insertResource({ uri: url, label });
+      if (result !== true) setError(result);
+      return result === true;
+    }
+    return insert(
+      `${text && !/\s$/.test(text) ? "\n" : ""}${url} `,
+      undefined,
+      {
+        start: end,
+        end,
+        query: "",
+      },
+    );
+  }
+
+  const consumeDroppedLink = useEffectEvent(appendDroppedLink);
+  const handledDrop = useRef<typeof droppedLink>(undefined);
+  useEffect(() => {
+    if (!droppedLink || handledDrop.current === droppedLink) return;
+    if (!consumeDroppedLink(droppedLink.url, droppedLink.label)) return;
+    handledDrop.current = droppedLink;
+    droppedLink.onHandled();
+  });
+
   /** Like `insertTerminated`, counting a typed terminator alone as inserted. */
   function insert(...args: Parameters<typeof insertTerminated>) {
     return !!insertTerminated(...args);
@@ -4936,6 +4984,36 @@ function Composer({
       )}
     </div>
   );
+  const modelPicker = active &&
+    !editing.target &&
+    (!submission || ownSoloConversation) &&
+    !!addressedKeys.length && (
+      <ComposerModels
+        profiles={session.profiles}
+        media={session.media}
+        pubkeys={addressedKeys}
+        value={picks}
+        disabled={editingDisabled || pickReadFailed || !picksLoaded}
+        resettable={stickyPicks}
+        explicitOnly={!!submission && stickyPicks}
+        onChange={changePicks}
+        focusAfterPickerRemoval={() => input.current?.focus()}
+        onResolved={(next, error) => {
+          resolvedPicks.current =
+            next === undefined
+              ? undefined
+              : {
+                  source: picksSnapshot,
+                  pubkeys: addressedKeys,
+                  value: next,
+                  error,
+                };
+        }}
+        onRetryInventory={() => void session.agentChoices.refresh()}
+        startsThread={startsThread}
+        place={sessionPlace}
+      />
+    );
   // Several agents show as avatars that remove on hover, ahead of the
   // toolbar's agent menu; one stays, since a message always goes to someone.
   const severalAddressed = routing && addressed.length > 1;
@@ -5043,6 +5121,75 @@ function Composer({
         </ComposerDockSlot>
       </>
     );
+  const sendControl = submission?.sendButton !== false && (
+    <IconButton
+      variant={
+        compactPresentation
+          ? "ghost"
+          : draft.trim() ||
+              value.forward ||
+              chatCards?.length ||
+              gifs?.length ||
+              sentFiles.length
+            ? "primary"
+            : "ghost"
+      }
+      size={compactPresentation ? "sm" : "toolbar"}
+      type="submit"
+      onClick={(event) => {
+        if (!event.nativeEvent.isTrusted) return;
+        event.preventDefault();
+        void send(true);
+      }}
+      style={
+        editing.target || compactPresentation ? undefined : accentButtonStyle
+      }
+      aria-label={editing.target || replacing ? "Save changes" : "Send message"}
+      aria-describedby={
+        !editing.target && forwarded.disclosure
+          ? forwardDisclosureId
+          : undefined
+      }
+      title={
+        replyHeld
+          ? "Checking where replies go…"
+          : editing.target || replacing
+            ? "Save changes"
+            : compacting
+              ? "Wait for compaction to finish, or interrupt it."
+              : untagged
+                ? recipientHint
+                : "Send message"
+      }
+      focusableWhenDisabled={
+        replyHeld || untagged || (!editing.target && compacting) || undefined
+      }
+      disabled={
+        disabled ||
+        replyHeld ||
+        (!editing.target &&
+          stickyPicks &&
+          (pickReadPending || pickReadFailed)) ||
+        untagged ||
+        (!editing.target && compacting) ||
+        (!editing.target && (!!accepted || conflict || sendPending)) ||
+        (!!editing.target && (editing.locked || editDisabled)) ||
+        admitting ||
+        sending ||
+        submission?.disabled ||
+        (!editing.target && forwarded.blocked) ||
+        (!editing.target &&
+          (composerFiles.blocked || pendingImagePastes > 0)) ||
+        (!draft.trim() &&
+          !value.forward &&
+          !chatCards?.length &&
+          ((!!submission && !submission.allowAttachmentOnly) ||
+            (!sentFiles.length && !gifs?.length)) &&
+          !(editing.target && requestDeletion && session.outbox?.supports(5)))
+      }
+      icon={<ArrowUpIcon size={16} />}
+    />
+  );
   return (
     <SelectedMentionContext.Provider value={selectedRecipients}>
       {context}
@@ -5093,10 +5240,14 @@ function Composer({
           )}
         <form
           ref={form}
-          className={styles.composer}
+          className={`${styles.composer}${queryPresentation ? " palette-field" : ""}`}
+          data-palette-field={queryPresentation ? "" : undefined}
+          data-density={queryPresentation ? "compact" : undefined}
           data-composer-surface=""
           data-message-composer=""
           data-thread={!!threadRootId || undefined}
+          data-query-presentation={queryPresentation || undefined}
+          data-compact-presentation={compactPresentation || undefined}
           data-chat-presentation={chatPresentation || undefined}
           data-file-drag={dragging || undefined}
           data-editing={!!editing.target || undefined}
@@ -5122,6 +5273,27 @@ function Composer({
               } else if (!editing.busy) editing.close();
             }
           }}
+          onDragOver={
+            queryPresentation
+              ? (event) => {
+                  if (!editable() || !carriesLinkDrag(event.dataTransfer))
+                    return;
+                  event.preventDefault();
+                  event.dataTransfer.dropEffect = "copy";
+                }
+              : undefined
+          }
+          onDropCapture={
+            queryPresentation
+              ? (event) => {
+                  const link = readLinkDrag(event.dataTransfer);
+                  if (!link) return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  appendDroppedLink(link);
+                }
+              : undefined
+          }
           onPasteCapture={(event) => {
             const files = pastedFiles(event.clipboardData);
             if (!files.length) {
@@ -5329,7 +5501,17 @@ function Composer({
               replyContext
             )}
           </ComposerContext>
-          <div className={styles.composerContent}>
+          <div
+            className={styles.composerContent}
+            data-prompt-accessory={
+              !!(promptAccessory || (queryPresentation && modelPicker)) ||
+              undefined
+            }
+            data-leading-prompt-accessory={!!promptAccessory || undefined}
+            data-trailing-prompt-accessory={
+              (queryPresentation && !!modelPicker) || undefined
+            }
+          >
             {!editing.target && value.forward && (
               <ComposerForward
                 session={host}
@@ -5432,6 +5614,11 @@ function Composer({
                       }
                 }
               />
+            )}
+            {promptAccessory && (
+              <div className={styles.composerPromptAccessory}>
+                {promptAccessory}
+              </div>
             )}
             <ComposerLinkMenu
               active={presented}
@@ -5669,7 +5856,7 @@ function Composer({
                     return;
                   }
                   if (
-                    !sendWithModEnter &&
+                    (queryPresentation || !sendWithModEnter) &&
                     event.key === "Enter" &&
                     !event.shiftKey &&
                     !event.altKey &&
@@ -5703,6 +5890,20 @@ function Composer({
                 </span>
               )}
             </ComposerLinkMenu>
+            {compactPresentation && (
+              <div
+                className={styles.composerCompactSend}
+                hidden={voice.capturing}
+              >
+                {!queryPresentation && modelPicker}
+                {sendControl}
+              </div>
+            )}
+            {queryPresentation && modelPicker && (
+              <div className={styles.composerPromptAccessory}>
+                {modelPicker}
+              </div>
+            )}
           </div>
           {!editing.target &&
             threadRootId &&
@@ -5725,222 +5926,123 @@ function Composer({
             </div>
           )}
           {voice.element}
-          <div className={styles.composerActions} hidden={voice.capturing}>
-            <div className={styles.composerToolRow}>
-              {active && (
-                <ComposerFormattingTools
-                  formatting={!markdownAsTyped}
-                  disabled={editingDisabled}
-                  singleRow={chatPresentation || !!trailingTool}
-                  // Schedule follows the formatting toggle, then conversation
-                  // controls (Berd's project).
-                  trailing={
-                    !editing.target ? (
-                      <>
-                        {!replacing && schedulingSession?.scheduledSends && (
-                          <ScheduleSend
-                            scheduled={schedulingSession.scheduledSends}
-                            channelId={channelId}
-                            {...(threadRootId
-                              ? { rootId: sourceRootId ?? threadRootId }
-                              : {})}
-                            disabled={
-                              disabled ||
-                              replyHeld ||
-                              (stickyPicks &&
-                                (pickReadPending || pickReadFailed)) ||
-                              untagged ||
-                              compacting ||
-                              !!accepted ||
-                              conflict ||
-                              sendPending ||
-                              admitting ||
-                              sending ||
-                              attachments.blocked ||
-                              pendingImagePastes > 0 ||
-                              (!draft.trim() &&
-                                !chatCards?.length &&
-                                !attachments.items.length &&
-                                !gifs?.length)
-                            }
-                            onSchedule={(at) => void send(true, at)}
-                          />
-                        )}
-                        {trailingTool}
-                      </>
-                    ) : undefined
-                  }
-                  activeFormats={activeFormats}
-                  toggleFormat={(format) => input.current?.toggleFormat(format)}
-                  editLink={() => {
-                    const edit = input.current?.editLink();
-                    if (edit) setLinkEdit(edit);
-                  }}
-                >
-                  {extensions ? (
-                    <ComposerTools
-                      registry={extensions.tools}
-                      {...(canAttach && !editing.target && !replyHeld
-                        ? { capture: voiceCommands.capture }
-                        : {})}
-                      renderLeading={renderLeadingTools}
-                      session={session}
-                      scope={scope}
-                      channelId={channelId}
-                      threadRootId={threadRootId}
-                      disabled={editingDisabled}
-                      inviteAgents={agentChoices && !editing.target}
-                      recipients={recipients}
-                      audience={audience}
-                      {...toolCommands}
-                    />
-                  ) : (
-                    renderLeadingTools(null)
-                  )}
-                </ComposerFormattingTools>
-              )}
-              {active &&
-                !editing.target &&
-                (!submission || ownSoloConversation) &&
-                !!addressedKeys.length && (
-                  <ComposerModels
-                    profiles={session.profiles}
-                    media={session.media}
-                    pubkeys={addressedKeys}
-                    value={picks}
-                    disabled={editingDisabled || pickReadFailed || !picksLoaded}
-                    resettable={stickyPicks}
-                    explicitOnly={!!submission && stickyPicks}
-                    onChange={changePicks}
-                    focusAfterPickerRemoval={() => input.current?.focus()}
-                    onResolved={(next, error) => {
-                      resolvedPicks.current =
-                        next === undefined
-                          ? undefined
-                          : {
-                              source: picksSnapshot,
-                              pubkeys: addressedKeys,
-                              value: next,
-                              error,
-                            };
+          {!queryPresentation && !compactPresentation && (
+            <div className={styles.composerActions} hidden={voice.capturing}>
+              <div className={styles.composerToolRow}>
+                {active && (
+                  <ComposerFormattingTools
+                    formatting={!markdownAsTyped}
+                    disabled={editingDisabled}
+                    singleRow={chatPresentation || !!trailingTool}
+                    // Schedule follows the formatting toggle, then conversation
+                    // controls (Berd's project).
+                    trailing={
+                      !editing.target ? (
+                        <>
+                          {!replacing && schedulingSession?.scheduledSends && (
+                            <ScheduleSend
+                              scheduled={schedulingSession.scheduledSends}
+                              channelId={channelId}
+                              {...(threadRootId
+                                ? { rootId: sourceRootId ?? threadRootId }
+                                : {})}
+                              disabled={
+                                disabled ||
+                                replyHeld ||
+                                (stickyPicks &&
+                                  (pickReadPending || pickReadFailed)) ||
+                                untagged ||
+                                compacting ||
+                                !!accepted ||
+                                conflict ||
+                                sendPending ||
+                                admitting ||
+                                sending ||
+                                attachments.blocked ||
+                                pendingImagePastes > 0 ||
+                                (!draft.trim() &&
+                                  !chatCards?.length &&
+                                  !attachments.items.length &&
+                                  !gifs?.length)
+                              }
+                              onSchedule={(at) => void send(true, at)}
+                            />
+                          )}
+                          {trailingTool}
+                        </>
+                      ) : undefined
+                    }
+                    activeFormats={activeFormats}
+                    toggleFormat={(format) =>
+                      input.current?.toggleFormat(format)
+                    }
+                    editLink={() => {
+                      const edit = input.current?.editLink();
+                      if (edit) setLinkEdit(edit);
                     }}
-                    onRetryInventory={() => void session.agentChoices.refresh()}
-                    startsThread={startsThread}
-                    place={sessionPlace}
+                  >
+                    {extensions ? (
+                      <ComposerTools
+                        registry={extensions.tools}
+                        {...(canAttach && !editing.target && !replyHeld
+                          ? { capture: voiceCommands.capture }
+                          : {})}
+                        renderLeading={renderLeadingTools}
+                        session={session}
+                        scope={scope}
+                        channelId={channelId}
+                        threadRootId={threadRootId}
+                        disabled={editingDisabled}
+                        inviteAgents={agentChoices && !editing.target}
+                        recipients={recipients}
+                        audience={audience}
+                        {...toolCommands}
+                      />
+                    ) : (
+                      renderLeadingTools(null)
+                    )}
+                  </ComposerFormattingTools>
+                )}
+                {active && !editing.target && extensions && (
+                  <ComposerTools
+                    registry={extensions.tools}
+                    placement="send"
+                    {...(canAttach && !replyHeld
+                      ? { capture: voiceCommands.capture }
+                      : {})}
+                    session={session}
+                    scope={scope}
+                    channelId={channelId}
+                    threadRootId={threadRootId}
+                    disabled={editingDisabled}
+                    inviteAgents={agentChoices && !editing.target}
+                    recipients={recipients}
+                    audience={audience}
+                    {...toolCommands}
                   />
                 )}
-              {active && !editing.target && extensions && (
-                <ComposerTools
-                  registry={extensions.tools}
-                  placement="send"
-                  {...(canAttach && !replyHeld
-                    ? { capture: voiceCommands.capture }
-                    : {})}
-                  session={session}
-                  scope={scope}
-                  channelId={channelId}
-                  threadRootId={threadRootId}
-                  disabled={editingDisabled}
-                  inviteAgents={agentChoices && !editing.target}
-                  recipients={recipients}
-                  audience={audience}
-                  {...toolCommands}
-                />
-              )}
-              {submission?.sendButton !== false && (
-                <div
-                  className={styles.composerSendGroup}
-                  data-thread-broadcast={canBroadcast || undefined}
-                >
-                  {canBroadcast && (
-                    <Checkbox
-                      variant="toolbar"
-                      size="sm"
-                      label="Also send to channel"
-                      checked={alsoSendToChannel}
-                      disabled={editingDisabled || sendPending}
-                      onCheckedChange={setAlsoSendToChannel}
-                    />
-                  )}
-                  <IconButton
-                    variant={
-                      draft.trim() ||
-                      value.forward ||
-                      chatCards?.length ||
-                      gifs?.length ||
-                      sentFiles.length
-                        ? "primary"
-                        : "ghost"
-                    }
-                    size="toolbar"
-                    type="submit"
-                    onClick={(event) => {
-                      if (!event.nativeEvent.isTrusted) return;
-                      event.preventDefault();
-                      void send(true);
-                    }}
-                    style={editing.target ? undefined : accentButtonStyle}
-                    aria-label={
-                      editing.target || replacing
-                        ? "Save changes"
-                        : "Send message"
-                    }
-                    aria-describedby={
-                      !editing.target && forwarded.disclosure
-                        ? forwardDisclosureId
-                        : undefined
-                    }
-                    title={
-                      replyHeld
-                        ? "Checking where replies go…"
-                        : editing.target || replacing
-                          ? "Save changes"
-                          : compacting
-                            ? "Wait for compaction to finish, or interrupt it."
-                            : untagged
-                              ? recipientHint
-                              : "Send message"
-                    }
-                    focusableWhenDisabled={
-                      replyHeld ||
-                      untagged ||
-                      (!editing.target && compacting) ||
-                      undefined
-                    }
-                    disabled={
-                      disabled ||
-                      replyHeld ||
-                      (!editing.target &&
-                        stickyPicks &&
-                        (pickReadPending || pickReadFailed)) ||
-                      untagged ||
-                      (!editing.target && compacting) ||
-                      (!editing.target &&
-                        (!!accepted || conflict || sendPending)) ||
-                      (!!editing.target && (editing.locked || editDisabled)) ||
-                      admitting ||
-                      sending ||
-                      submission?.disabled ||
-                      (!editing.target && forwarded.blocked) ||
-                      (!editing.target &&
-                        (composerFiles.blocked || pendingImagePastes > 0)) ||
-                      (!draft.trim() &&
-                        !value.forward &&
-                        !chatCards?.length &&
-                        ((!!submission && !submission.allowAttachmentOnly) ||
-                          (!sentFiles.length && !gifs?.length)) &&
-                        !(
-                          editing.target &&
-                          requestDeletion &&
-                          session.outbox?.supports(5)
-                        ))
-                    }
-                    icon={<ArrowUpIcon size={16} />}
-                  />
-                </div>
-              )}
+                {modelPicker}
+                {sendControl && (
+                  <div
+                    className={styles.composerSendGroup}
+                    data-thread-broadcast={canBroadcast || undefined}
+                  >
+                    {canBroadcast && (
+                      <Checkbox
+                        variant="toolbar"
+                        size="sm"
+                        label="Also send to channel"
+                        checked={alsoSendToChannel}
+                        disabled={editingDisabled || sendPending}
+                        onCheckedChange={setAlsoSendToChannel}
+                      />
+                    )}
+                    {sendControl}
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
+          )}
           {!editing.target && compacting && (
             <p className={styles.composerStatus} role="status">
               Compacting session…

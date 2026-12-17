@@ -840,7 +840,7 @@ export function SearchChoices({
             }
             icon={
               <span
-                className="search-row-icon grid size-6 shrink-0 place-items-center"
+                className="search-row-icon palette-row-icon"
                 data-tile={(!avatar && !image) || undefined}
                 data-tone={kind}
               >
@@ -1343,7 +1343,7 @@ export function SearchChoices({
                             (!!headingStatus && !destinations.length) ||
                             undefined
                           }
-                          className="search-palette-group"
+                          className="search-palette-group palette-list"
                           data-tone={tone}
                         >
                           {summary && (

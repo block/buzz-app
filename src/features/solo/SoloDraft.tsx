@@ -7,7 +7,10 @@ import {
 } from "../relay/channel-details-protocol";
 import { startingChatTitle } from "./chat-title";
 import { splitPartition } from "../relay/partition";
-import { ChatNotStarted } from "../relay/channel-writes";
+import {
+  ChatNotStarted,
+  DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS,
+} from "../relay/channel-writes";
 import { DraftSettings } from "./DraftSettings";
 import {
   readSoloDraftHeader,
@@ -29,6 +32,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type ReactNode,
   useSyncExternalStore,
 } from "react";
 import { DraftSlot } from "./draft-slot";
@@ -40,7 +44,10 @@ import {
   subscribeView,
   viewRevision,
 } from "../../shared/view-state";
-import { MessageComposer } from "../messages/MessageComposer";
+import {
+  MessageComposer,
+  type MessageComposerProps,
+} from "../messages/MessageComposer";
 import { holdUnsavedEdits } from "../messages/unsaved-edits";
 import {
   parseSoloModelPicks,
@@ -204,6 +211,15 @@ const REGION_UNAVAILABLE =
 const PREPARE_START_TIMEOUT_MS = 3_000;
 
 type SoloDraftProps = {
+  /** A composer embedded in a picker that owns its recipient and placement. */
+  compact?: {
+    promptAccessory?: ReactNode;
+    droppedLink?: MessageComposerProps["droppedLink"];
+    draftKey: string;
+    recipient: MentionRecipient;
+    onBusyChange: (busy: boolean) => void;
+    onConfirmed: (channelId: string) => void;
+  };
   draft?: SoloDraftStart["draft"];
   /** The Solo region whose source opened this draft; its chat gets that label. */
   region?: string | undefined;
@@ -244,18 +260,26 @@ type SoloDraftProps = {
 };
 
 export function SoloDraft(props: SoloDraftProps) {
-  const { region, linkedId, projectId, starred, draft } = props;
-  const draftKey = region
-    ? regionDraftKey(region, projectId, draft?.key)
-    : linkedId
-      ? linkedDraftKey(linkedId)
-      : projectId
-        ? `solo:project:${projectId}`
-        : starred
-          ? "solo:starred"
-          : "solo";
-  const editor = <SoloDraftEditor {...props} draftKey={draftKey} />;
-  if (region || linkedId) return editor;
+  const { region, linkedId, projectId, starred, draft, compact } = props;
+  const draftKey =
+    compact?.draftKey ??
+    (region
+      ? regionDraftKey(region, projectId, draft?.key)
+      : linkedId
+        ? linkedDraftKey(linkedId)
+        : projectId
+          ? `solo:project:${projectId}`
+          : starred
+            ? "solo:starred"
+            : "solo");
+  const editor = (
+    <SoloDraftEditor
+      key={JSON.stringify([props.scope, draftKey, compact?.recipient.pubkey])}
+      {...props}
+      draftKey={draftKey}
+    />
+  );
+  if (region || linkedId || compact) return editor;
   const slot = JSON.stringify([props.scope, draftKey]);
   return (
     <DraftSlot key={slot} slot={slot}>
@@ -281,6 +305,7 @@ function SoloDraftEditor({
   canStart,
   onAdmitted,
   holdAfterStart,
+  compact,
   draftKey,
 }: SoloDraftProps & { draftKey: string }) {
   const notify = useToastNotification();
@@ -303,7 +328,11 @@ function SoloDraftEditor({
   const [settingsLifetime, setSettingsLifetime] = useState<number>();
   // New chats tag their agent in the draft: the one the route names, else the
   // default.
-  const defaultAgent = useDefaultAgent(session, scope, agent);
+  const defaultAgent = useDefaultAgent(
+    session,
+    scope,
+    compact?.recipient.pubkey ?? agent,
+  );
   const agentChoices = useSyncExternalStore(
     session.agentChoices.subscribe,
     session.agentChoices.snapshot,
@@ -386,10 +415,13 @@ function SoloDraftEditor({
     : undefined;
   const draftAgent = owner?.source.draftAgent;
   const ownerBinding = owner?.binding;
+  const fixedRecipient = compact?.recipient.pubkey;
   const agentFilter = useCallback(
     (pubkey: string) =>
-      !draftAgent || !ownerBinding || draftAgent(ownerBinding, pubkey),
-    [draftAgent, ownerBinding],
+      fixedRecipient
+        ? pubkey === fixedRecipient
+        : !draftAgent || !ownerBinding || draftAgent(ownerBinding, pubkey),
+    [draftAgent, fixedRecipient, ownerBinding],
   );
   const available = session.channelWrites.available && (!region || !!owner);
   const [channelId] = useState(() => crypto.randomUUID());
@@ -449,6 +481,7 @@ function SoloDraftEditor({
       return;
     submitting.current = true;
     setBusy(true);
+    compact?.onBusyChange(true);
     setError(undefined);
     const tagged = [
       ...new Set(
@@ -465,7 +498,10 @@ function SoloDraftEditor({
         ? canonicalDetailsName(draftSettings.name) ||
           startingChatTitle(draft, splitPartition(scope)?.communityOrigin)
         : draftSettings.name;
-    const ttlSeconds = draftLifetime(scope, draftSettings);
+    const lifetime = draftLifetime(scope, draftSettings);
+    const ttlSeconds = compact
+      ? Math.min(lifetime ?? Infinity, DEFAULT_TEMPORARY_CHANNEL_TTL_SECONDS)
+      : lifetime;
     const project = selectedProject;
     const canvas = draftCanvas;
     const draftModelPicksKey = soloModelPicksKey(`${draftKey}:new-draft`);
@@ -534,6 +570,11 @@ function SoloDraftEditor({
       if (!recipients.length) throw new Error("Tag an agent to send.");
       // The workspace's agents join in the create with the tagged ones.
       const members = [...new Set([...recipients, ...(setup?.agents ?? [])])];
+      if (
+        fixedRecipient &&
+        (members.length !== 1 || members[0] !== fixedRecipient)
+      )
+        throw new Error("Address this chat to the selected agent.");
       // The agents already listed decide at once; only an unknown one waits
       // for a fresh list.
       const selectable = () =>
@@ -661,7 +702,10 @@ function SoloDraftEditor({
               }
             : undefined,
           // Unguarded, so a restart can retry it like any New chat.
-          { admins, ...(region ? { labels: [region] } : {}) },
+          {
+            admins,
+            ...(region ? { labels: [region] } : {}),
+          },
         );
       } catch (reason) {
         if (startKey) writeView(scope, startKey, null);
@@ -782,7 +826,14 @@ function SoloDraftEditor({
         // Delivery retains its frozen choices; neither shared map is changed unlocked.
       }
       draftEdited(undefined);
-      if (mounted.current) onStarted(channelId);
+      if (mounted.current) {
+        onStarted(channelId);
+        if (compact)
+          void ready.then(
+            () => compact.onConfirmed(channelId),
+            () => {},
+          );
+      }
       onAdmitted?.(channelId, project || undefined, ready);
       if (clearedPicks === "failed")
         notify(
@@ -972,6 +1023,7 @@ function SoloDraftEditor({
         setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       submitting.current = false;
+      compact?.onBusyChange(false);
       if (mounted.current && !(holdAfterStart && admitted.current))
         setBusy(false);
     }
@@ -1005,13 +1057,21 @@ function SoloDraftEditor({
         scope={scope}
         channelId={channelId}
         channelName="this chat"
-        label="Message your agents"
+        label={
+          compact ? `Message ${compact.recipient.name}` : "Message your agents"
+        }
+        placeholder={
+          compact ? `Ask ${compact.recipient.name} anything…` : undefined
+        }
         inviteAgents
-        agentFilter={draftAgent ? agentFilter : undefined}
-        defaultMention={defaultAgent}
+        queryPresentation={!!compact}
+        promptAccessory={compact?.promptAccessory}
+        droppedLink={compact?.droppedLink}
+        agentFilter={fixedRecipient || draftAgent ? agentFilter : undefined}
+        defaultMention={compact?.recipient ?? defaultAgent}
         requireMention
         trailingTool={
-          session.sidebarPreferences ? (
+          !compact && session.sidebarPreferences ? (
             <WorkspaceControl
               session={session}
               value={selectedProject}
@@ -1021,7 +1081,7 @@ function SoloDraftEditor({
           ) : undefined
         }
         workspace={
-          session.sidebarPreferences && !busy
+          !compact && session.sidebarPreferences && !busy
             ? { preferences: session.sidebarPreferences, choose: chooseProject }
             : undefined
         }
@@ -1073,6 +1133,7 @@ function SoloDraftEditor({
       {error && <p role="alert">{error}</p>}
     </div>
   );
+  if (compact) return <div data-attachment-drop-zone="">{composer}</div>;
   const header = readSoloDraftHeader(owner, {
     ...(selectedProject ? { workspace: selectedProject } : {}),
     ...(regionDraft ? { draft: regionDraft } : {}),

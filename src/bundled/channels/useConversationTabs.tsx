@@ -971,15 +971,12 @@ export function useConversationTabs({
     const text = threadTabLabelText(root?.content ?? "");
     return text || (name ? `Thread · ${name}` : "Thread");
   }
-  // Open a thread's root in its conversation timeline. The thread keeps
-  // its tab or inline visit, where Back can return to it.
+  // The current conversation's own threads are already in its channel. A
+  // thread's channel opens at its root with the thread closed: nothing is
+  // read over the channel, and the tab stays beside the conversation it is
+  // in, where Back returns to it.
   function openInChannel(tab: Tab, target: ChannelSummary | undefined) {
-    if (
-      !target ||
-      !navigation ||
-      !viewer ||
-      (tab.kind !== "thread" && tab.channelId === currentId)
-    )
+    if (!target || !navigation || !viewer || tab.channelId === currentId)
       return;
     const visitScope = {
       viewer,
@@ -1003,7 +1000,6 @@ export function useConversationTabs({
   // DM keeps its name here, where no sender beside it already says it.
   const resolveName = useIdentityNames(queries.names);
   function parentOf(tab: Tab, target: ChannelSummary) {
-    if (tab.channelId === currentId) return;
     const open = openInChannel(tab, target);
     return (
       open && {
@@ -1032,7 +1028,6 @@ export function useConversationTabs({
       channel,
       /** Where the thread lives, when that is not the conversation shown. */
       parent: confirmed && parentOf(tab, confirmed),
-      jumpToStart: openInChannel(tab, confirmed),
     };
   }
   function tabItem(tab: Tab) {
@@ -1048,11 +1043,7 @@ export function useConversationTabs({
         ? [
             {
               label:
-                tab.kind === "thread"
-                  ? "Jump to thread start"
-                  : target?.channelType === "dm"
-                    ? "Open in DM"
-                    : "Open in channel",
+                target?.channelType === "dm" ? "Open in DM" : "Open in channel",
               run: openChannel,
             },
           ]

@@ -113,8 +113,7 @@
   white-space: nowrap;
 }
 /* The intro's pill reaches past the short title it highlights. */
-.name[data-spotlight],
-.name:focus-within {
+.name[data-spotlight] {
   overflow: visible;
 }
 .time {

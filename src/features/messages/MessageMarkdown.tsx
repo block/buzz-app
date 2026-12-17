@@ -556,6 +556,7 @@ export function MessageMarkdown({
   participantProfiles,
   largeEmoji = false,
   interactive = true,
+  previewLink,
   edited = false,
 }: {
   row: ChannelMessage;
@@ -570,11 +571,15 @@ export function MessageMarkdown({
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
   largeEmoji?: boolean | undefined;
   interactive?: boolean;
+  /** In a plugin preview only this host anchor can be interactive. */
+  previewLink?: ((url: string, label: ReactNode) => ReactNode) | undefined;
   /** Mark the body as replaced by an edit, after its last line. */
   edited?: boolean | undefined;
 }) {
   const resolveName = useChannelIdentityNames(session, row.channelId);
   const prepared = useMemo(() => preparedMarkdown(row.content), [row.content]);
+  if (prepared.kind === "plain" && previewLink)
+    return <div className={styles.plainText}>Message</div>;
   if (prepared.kind === "plain")
     return (
       <div key={prepared.content} className={styles.plainText}>
@@ -603,6 +608,7 @@ export function MessageMarkdown({
         resolveName={resolveName}
         largeEmoji={largeEmoji}
         interactive={interactive}
+        previewLink={previewLink}
         edited={edited}
       />
     </LinkMessageIdContext>
@@ -629,6 +635,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   resolveName,
   largeEmoji = false,
   interactive = true,
+  previewLink,
   edited = false,
 }: Parameters<typeof MessageMarkdown>[0] & {
   prepared: Extract<PreparedMarkdown, { kind: "markdown" }>;
@@ -689,6 +696,18 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         source?: { url: string; occurrence: number } | undefined;
       },
     ) => {
+      if (previewLink)
+        return previewLink(
+          url,
+          children ??
+            label ??
+            channelLinkLabel(
+              url,
+              directory.channels,
+              resolvedCommunityOrigin,
+            ) ??
+            url,
+        );
       const channel = channelForLink(
         url,
         directory.channels,
@@ -753,6 +772,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
               session={session}
               scope={scope}
               interactive={interactive}
+              previewLink={previewLink}
             />
           );
         });
@@ -854,7 +874,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         if ((props as Record<string, unknown>)["data-spoiler"] === "true")
           return (
             <MessageSpoiler key={row.content} interactive={interactive}>
-              {children}
+              {previewLink ? "[Spoiler]" : children}
             </MessageSpoiler>
           );
         const {
@@ -905,6 +925,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     verbatim,
     largeEmoji,
     interactive,
+    previewLink,
     edited,
   ]);
 
@@ -919,6 +940,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         : [],
     [body, prepared.content, prepared.spoilerDelimiters],
   );
+  if (body === null && previewLink)
+    return <div className={styles.plainText}>Message</div>;
   if (body === null)
     return (
       <div key={prepared.content} className={styles.plainText}>

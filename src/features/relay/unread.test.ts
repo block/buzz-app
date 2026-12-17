@@ -7478,9 +7478,9 @@ it("live content events extend the evidence index and match a full rebuild", () 
       for (const [id, label] of labels) text = text.split(id).join(label);
       return text;
     };
-    h.emit([root, ...old]);
-    read();
     if (live) {
+      h.emit([root, ...old]);
+      read();
       tagReads = 0;
       h.emit([m1]);
       h.session.unread.attention("room", m1.id);
@@ -7489,10 +7489,16 @@ it("live content events extend the evidence index and match a full rebuild", () 
       read();
       for (const event of sequence.slice(1)) {
         h.emit([event]);
+        if (event === own) {
+          // The viewer's own reply joins a conversation without a rebuild too.
+          tagReads = 0;
+          h.session.unread.attention("room", event.id);
+          expect(tagReads).toBe(0);
+        }
         read();
       }
     } else {
-      h.emit(sequence);
+      h.emit([root, ...old, ...sequence]);
     }
     return read();
   };

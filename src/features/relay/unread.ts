@@ -1131,17 +1131,13 @@ export function createUnread({
     return channel;
   }
   /** Adds a just-stored live event to a valid index as `indexEvidence` would
-   * after it, or says it cannot: only another person's content event that no
-   * stored or fetched event named first qualifies. Everything it could change
-   * (a tombstone, a reply's root, the viewer's own conversations and lookup
-   * witnesses) comes from such a reference or from the viewer's authorship. */
+   * after it, or says it cannot: only a content event that no stored or
+   * fetched event named first qualifies. Everything it could change (a
+   * tombstone, a reply's root) comes from such a reference. The viewer's own
+   * conversations and lookup witnesses it feeds are set by `indexContent`,
+   * and read per channel, which `accept` already marks changed. */
   function extendIndex(event: RelayEvent) {
-    if (
-      !contentKind(event) ||
-      event.pubkey === viewer ||
-      referenced.has(event.id)
-    )
-      return false;
+    if (!contentKind(event) || referenced.has(event.id)) return false;
     markReferenced(event);
     const channel = indexContent(event);
     indexFoldInput(event);

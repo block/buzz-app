@@ -40,6 +40,7 @@ import { CommunityShortcuts } from "./CommunityShortcuts";
 import { MarkAllReadShortcut } from "./MarkAllReadShortcut";
 import type { Appearance } from "../../shared/theme/service";
 import { PageSearch, type SearchServices } from "./PageSearch";
+import { AgentAsk } from "./AgentAsk";
 import { FindInPage } from "./FindInPage";
 import type {
   Navigation,
@@ -167,6 +168,9 @@ function AppShellContent({
   const [toolbarRoom] = useState(createToolbarRoom);
   const actionsRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
+  const connection = useRelayConnection(communities.relay);
+  const canAsk = !!searchServices && connection.status === "ready";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Adding Ask changes the minimum Search group width, even if the header itself did not resize.
   useLayoutEffect(() => {
     const element = header.current;
     const history = historyRef.current;
@@ -182,12 +186,26 @@ function AppShellContent({
         parseFloat(style.paddingLeft) -
         parseFloat(style.paddingRight);
       const searchStyle = getComputedStyle(search);
+      // Clear the compact override before measuring the regular column gap.
+      element.style.removeProperty("--shell-header-column-gap");
+      const gap = parseFloat(getComputedStyle(element).columnGap);
       const historyWidth = history.getBoundingClientRect().width;
       const pluginWidth =
         pluginControlsRef.current?.getBoundingClientRect().width ?? 0;
       const rightWidth = actions.getBoundingClientRect().width;
-      const gaps = 2 * parseFloat(style.columnGap);
+
       const searchMin = parseFloat(searchStyle.minWidth);
+      const gapBudget = Math.max(
+        0,
+        (available - history.offsetWidth - actions.offsetWidth - searchMin) / 2,
+      );
+      const effectiveGap = Math.min(gap, gapBudget);
+      if (effectiveGap < gap)
+        element.style.setProperty(
+          "--shell-header-column-gap",
+          `${effectiveGap}px`,
+        );
+      const gaps = 2 * effectiveGap;
       const buttonWidth =
         forwardRef.current?.getBoundingClientRect().width ?? 0;
       const controls = history.offsetWidth + actions.offsetWidth + gaps;
@@ -225,14 +243,13 @@ function AppShellContent({
       observer.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [toolbarRoom]);
+  }, [toolbarRoom, canAsk]);
   const fillsWorkspace = workspace || selected === "settings";
   const [creationContainer, setCreationContainer] =
     useState<HTMLDivElement | null>(null);
   const [creationOpen, setCreationOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const openSwitcher = useCallback(() => setSwitcherOpen(true), []);
-  const connection = useRelayConnection(communities.relay);
   const owner = navigationOwner(pages, selected);
   const hasNavigation =
     sidebarAvailable ?? legacySidebarAvailable(pages, selected);
@@ -401,6 +418,14 @@ function AppShellContent({
           )}
         </div>
         <div ref={searchRef} className="shell-menu-search">
+          {canAsk && (
+            <AgentAsk
+              key={connection.scope}
+              session={connection.session}
+              navigation={searchServices.navigation}
+              extensions={searchServices.conversation}
+            />
+          )}
           <PageSearch
             pages={pages}
             onSelect={onSelect}

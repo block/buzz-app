@@ -1,3 +1,4 @@
+import { isAskWorkspace } from "../../features/solo/ask-workspace";
 import {
   newMessageTarget,
   starredMessageTarget,
@@ -3757,7 +3758,11 @@ export function ChannelInventory({
           finalFocus={createChannelTrigger}
           session={queries}
           agents={agents}
-          destinations={preferences.data?.sections ?? []}
+          destinations={
+            preferences.data?.sections.filter(
+              ({ id }) => !isAskWorkspace(id),
+            ) ?? []
+          }
           initialGroup={initialGroup}
           initialStarred={initialStarred}
           groupsReady={preferences.writable}

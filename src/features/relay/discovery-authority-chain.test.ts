@@ -368,6 +368,26 @@ describe("a channel's authority chain", () => {
     expect(state.membership(channel).status).toBe("settled");
   });
 
+  it("won't settle on the relay's list while newer metadata names an authority the chain hasn't reached", () => {
+    const state = discovery();
+    state.accept(metadata());
+    const held = list(relay, T + 10, undefined, [creator, owner]);
+    state.accept(held);
+    state.accept(metadata(next, T + 30));
+    // The relay hides the upgrade's list and serves a newer list of its own.
+    const hiding = list(relay, T + 40, undefined, [creator, owner]);
+    expect(state.accept(hiding)).toBe(false);
+    expect(current(state)).toBe(held.id);
+    state.followed(channel, [relay.pubkey], true, true);
+    expect(state.membership(channel).status).toBe("transition");
+    // The authority's own list, or the upgrade, ends it, whatever the relay's
+    // list's date.
+    const upgrade = list(owner, T + 20, next);
+    state.accept(upgrade);
+    expect(current(state)).toBe(upgrade.id);
+    expect(state.membership(channel).signer).toBe(next.pubkey);
+  });
+
   it("follows an upgrade the metadata reports before its list arrives", () => {
     const state = discovery();
     state.accept(metadata());

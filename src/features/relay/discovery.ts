@@ -598,6 +598,12 @@ export class DiscoveryState {
     if (roster?.id === list.id) return true;
     const named = listMembershipAuthority(list);
     if (named === false) return false;
+    // NIP-MA ("trusting client"): while the relay's newer metadata names an
+    // authority the chain hasn't reached, a list the relay signs doesn't
+    // count: the relay may be hiding the upgrade's list. The channel stays in
+    // transition until that authority's list, or the upgrade, arrives.
+    if (list.pubkey === this.relayAuthor && this.upgradePending(id))
+      return false;
     if (list.pubkey === this.rosterSigner(id)) return true;
     if (chain.authority !== null || list.pubkey === this.relayAuthor)
       return false;
@@ -761,6 +767,15 @@ export class DiscoveryState {
   /** Records newer evidence discovery refused (see `refused`). A roster only
    * counts if its signer is one the chain could take lists from. */
   private refuse(id: string, event: RelayEvent) {
+    // A relay list ignored for a pending upgrade is not newer evidence: the
+    // channel is already in transition for the metadata, and the authority's
+    // own list must be able to end it.
+    if (
+      event.kind === 39002 &&
+      event.pubkey === this.relayAuthor &&
+      this.upgradePending(id)
+    )
+      return;
     const key = event.kind === 39000 ? "metadata" : "roster";
     const held =
       key === "metadata" ? this.metadata.get(id) : this.rosters.get(id);
@@ -811,6 +826,20 @@ export class DiscoveryState {
       this.hold(id, { event, cached, observedAt, receivedAt });
     return false;
   }
+  /** NIP-MA: the relay holds the channel, but metadata newer than the one the
+   * chain was last aligned with names an authority, which the chain hasn't
+   * reached (its list or the upgrade hasn't been seen). */
+  private upgradePending(id: string): boolean {
+    const chain = this.membershipAuthority ? this.chains.get(id) : undefined;
+    if (!chain?.settled || chain.authority !== null) return false;
+    const metadata = this.metadata.get(id);
+    if (!metadata || !metadataMembershipAuthority(metadata)) return false;
+    const pinned = chain.metadata;
+    return (
+      !pinned ||
+      (pinned.id !== metadata.id && newer(pinned, metadata) === metadata)
+    );
+  }
   /** NIP-MA: a list from an earlier step of its channel's chain, such as a
    * handoff the relay keeps serving, that a newer list from another key has
    * replaced. It says whom that step listed, not who is listed now, so it
@@ -851,9 +880,12 @@ export class DiscoveryState {
     return this.held.has(id);
   }
   /** Whether a viewer-scoped 39002 read, once applied, counts as listing its
-   * channel: it is the roster discovery took, or one held until the
-   * channel's metadata says whether its key signs the roster. Any other list
-   * (another key's, or an upgrade the chain didn't take) lists nothing. */
+   * channel, for keeping it when a complete scan omits others: it is the
+   * roster discovery took, one held until the channel's metadata says whether
+   * its key signs the roster, or an older list naming the viewer from the held
+   * roster's signer (or one the chain would take) while the held roster names
+   * them too. Any other list (another key's, or an upgrade the chain didn't
+   * take) lists nothing. */
   listed(event: RelayEvent): boolean {
     const id = event.kind === 39002 ? tag(event, "d") : undefined;
     if (!id) return false;
@@ -871,7 +903,22 @@ export class DiscoveryState {
       )
         this.recheck(id);
     }
-    return taken || !!this.held.get(id)?.has(event.pubkey);
+    if (taken || this.held.get(id)?.has(event.pubkey)) return true;
+    // A lagging replica can return an older list that still names the viewer
+    // while a newer one is held. It must keep the channel (omission from the
+    // complete set revokes it), but only for as long as the held list names
+    // the viewer too, and it is never the roster: what discovery takes is
+    // unchanged. An older list of another key, or one the chain wouldn't take
+    // from, is a stale step and keeps nothing (`superseded`).
+    const held = this.rosters.get(id);
+    return (
+      !!held &&
+      hasTag(held, "p", this.viewer) &&
+      hasTag(event, "p", this.viewer) &&
+      newer(held, event) === held &&
+      (event.pubkey === held.pubkey ||
+        this.rosterAuthors(id).includes(event.pubkey))
+    );
   }
   /** Whether a list hands its channel to another key, or back to the relay. */
   private handoff(list: RelayEvent): boolean {

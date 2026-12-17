@@ -704,18 +704,35 @@ function ChannelWorkspace({
     !!draft ||
     (navigation?.target.kind === "page" &&
       navigation.target.route?.params === "empty");
+  const listedDestination =
+    !emptyDestination && destinationChannel
+      ? (channels.find((channel) => channel.id === destinationChannel) ??
+        // The sidebar omits some joined channels that can still be opened.
+        list.channels.find((channel) => channel.id === destinationChannel))
+      : undefined;
+  const previewChannelId = emptyDestination
+    ? undefined
+    : destinationChannel
+      ? !listedDestination && previewAvailable
+        ? destinationChannel
+        : undefined
+      : !navigation
+        ? visiblePreviewChannel
+        : undefined;
+  // Unlisted public previews are excluded from the joined roster, so subscribe
+  // to that preview's own metadata while it is open (e.g. an admin archiving it).
+  const previewChannel = useSyncExternalStore(
+    previewChannelId ? queries.channels.subscribeList : noSubscribe,
+    () =>
+      previewChannelId ? queries.channels.get?.(previewChannelId) : undefined,
+    () =>
+      previewChannelId ? queries.channels.get?.(previewChannelId) : undefined,
+  );
   const requestedDestination = emptyDestination
     ? undefined
     : destinationChannel
-      ? (channels.find((channel) => channel.id === destinationChannel) ??
-        // The sidebar omits some joined channels that can still be opened.
-        list.channels.find((channel) => channel.id === destinationChannel) ??
-        (previewAvailable
-          ? queries.channels.get?.(destinationChannel)
-          : undefined))
-      : ((!navigation && visiblePreviewChannel
-          ? queries.channels.get?.(visiblePreviewChannel)
-          : undefined) ??
+      ? (listedDestination ?? previewChannel)
+      : (previewChannel ??
         channels.find((channel) => channel.id === selected) ??
         // A computed choice stays put while its channel is listed, so a channel
         // flagged or added later never swaps the one being read.
@@ -4362,3 +4379,5 @@ export function ConversationIcon({
     <Icon size="1rem" />
   );
 }
+
+const noSubscribe = () => () => {};

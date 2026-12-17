@@ -38,10 +38,6 @@ import {
 } from "./mention-candidates";
 import { useListedChannel } from "../../features/relay/listed-channel";
 import { useProfileGeneration } from "../../features/relay/react";
-import {
-  PROFILE_CACHE_BASE,
-  profileRosterRoom,
-} from "../../features/relay/budget";
 import { typedPublicKey } from "../../shared/identity/public-key";
 import { useNamesRevision } from "../../features/identity-names/react";
 import { splitChecked } from "../../features/search/checked-first";
@@ -85,41 +81,13 @@ const labeled = new WeakMap<
 >();
 const keySets = new WeakMap<readonly unknown[], ReadonlySet<string>>();
 const keyMaps = new WeakMap<readonly object[], ReadonlyMap<string, object>>();
-/** A failed read settles row ordering, but only a confirmed absence settles Space. */
+/** Only a known name or confirmed absence settles Space. */
 function unsettledMemberNames(
   members: readonly string[] | undefined,
   profiles: ReturnType<ComposerSession["profiles"]["snapshot"]>,
   unnamed: ReadonlySet<string> | undefined,
-  failed?: ReadonlySet<string>,
 ) {
-  return members?.some(
-    (key) => !profiles.has(key) && !unnamed?.has(key) && !failed?.has(key),
-  );
-}
-/** Inline Solo references wait only for names within the profile read budget. */
-function soloReferencesWaiting(
-  loading: boolean,
-  members: readonly string[] | undefined,
-  {
-    profiles,
-    unnamed,
-    failedNames,
-    limit,
-  }: {
-    profiles: ReturnType<ComposerSession["profiles"]["snapshot"]>;
-    unnamed: ReadonlySet<string> | undefined;
-    failedNames: ReadonlySet<string>;
-    limit: ComposerSession["profiles"]["limit"];
-  },
-) {
-  if (loading) return true;
-  const budget = profileRosterRoom(limit?.() ?? PROFILE_CACHE_BASE);
-  return unsettledMemberNames(
-    members?.slice(0, budget),
-    profiles,
-    unnamed,
-    failedNames,
-  );
+  return members?.some((key) => !profiles.has(key) && !unnamed?.has(key));
 }
 const byKey = <T extends { recipient: { pubkey: string } }>(
   choices: readonly T[],
@@ -334,12 +302,12 @@ export function useMentionChoices(
   addressed?: ReadonlySet<string>,
   {
     offerPeople = true,
-    failedNames,
+    namesLoading,
   }: {
     /** False for choosers that pick agents only, like the Solo agent menu. */
     offerPeople?: boolean;
-    /** Providing this opts into the inline Solo wait; failures do not settle Space. */
-    failedNames?: ReadonlySet<string> | undefined;
+    /** Inline demand, read against the same channel snapshot as the choices. */
+    namesLoading?: (channel: ChannelSummary | undefined) => boolean;
   } = {},
 ) {
   const draft = useContext(DraftMentionRoster);
@@ -690,21 +658,12 @@ export function useMentionChoices(
   // with them so that local rows stay above (README section 6). Ranked only
   // when read: a full set of installed rows never needs outside choices.
   const soloInline =
-    failedNames !== undefined && channel?.channelType === "solo";
+    namesLoading !== undefined && channel?.channelType === "solo";
   const outsidePending =
     open &&
     soloInline &&
     offerDirectoryPeople &&
-    soloReferencesWaiting(
-      pending || agentsPending,
-      roster ? undefined : channel.members,
-      {
-        profiles,
-        unnamed,
-        failedNames,
-        limit: session.profiles.limit,
-      },
-    );
+    (pending || agentsPending || namesLoading(channel));
   let outsideRows: readonly MentionChoice[] | undefined;
   const outside = () =>
     (outsideRows ??=

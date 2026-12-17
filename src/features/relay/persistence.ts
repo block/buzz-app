@@ -1,5 +1,5 @@
 import { createCacheDatabase, type CacheThen } from "./cache-idb";
-import { byteSize, cachedByteSize, listByteSize } from "./budget";
+import { byteSize, cachedByteSize } from "./budget";
 import {
   createChannelRosterPersistence,
   type LegacyRoster,
@@ -43,8 +43,8 @@ export interface HeadPersistence {
   /** Saves `events`, then the `optional` events that fit in the room the
    * startup store leaves, whole and in order; the earliest give way first. */
   writeProfiles?(
-    events: readonly object[],
-    optional?: readonly object[],
+    events: readonly unknown[],
+    optional?: readonly unknown[],
   ): Promise<void>;
   write(head: SavedHead): Promise<void>;
   remove(channelId: string): Promise<void>;
@@ -175,6 +175,12 @@ function readStartupBudget(
       );
   });
 }
+
+/** `byteSize`, cached for objects: saved events are frozen. */
+const memberSize = (value: unknown) =>
+  typeof value === "object" && value !== null
+    ? cachedByteSize(value)
+    : byteSize(value);
 
 export function createHeadPersistence(
   viewer: string,
@@ -352,11 +358,14 @@ export function createHeadPersistence(
             );
           // Signed events never change, so each is serialized once, not on
           // every rewrite of the mirror.
-          let bytes = listByteSize(events);
-          const kept: object[] = [];
+          let bytes = events.reduce<number>(
+            (sum, event, i) => sum + memberSize(event) + (i > 0 ? 1 : 0),
+            2,
+          );
+          const kept: unknown[] = [];
           for (const event of [...optional].reverse()) {
             // Its bytes, plus a comma once the list holds any.
-            const size = cachedByteSize(event) + (bytes > 2 ? 1 : 0);
+            const size = memberSize(event) + (bytes > 2 ? 1 : 0);
             if (bytes + size > room) continue;
             bytes += size;
             kept.push(event);

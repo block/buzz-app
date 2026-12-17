@@ -16,7 +16,11 @@ function displayable(content: string) {
   // A malformed envelope can survive folding. Err on the side of hiding
   // ambiguous object/array payloads, including partial ones.
   const text = visibleHtmlSource(content).trimStart();
-  if (/^(?:\{|\[\s*(?:[{"[\]]|(?:-?\d+|true|false|null)\s*[,\]]))/.test(text))
+  if (
+    /^(?:\{|\[\s*(?:[{"[\]]|(?:-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)\s*(?:,|\](?![([]))))/.test(
+      text,
+    )
+  )
     return false;
   return !!plainText(content, { gfm: true });
 }

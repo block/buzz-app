@@ -13,6 +13,7 @@ import { createElement, StrictMode, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "./service";
+import type { RelaySession } from "../relay/session";
 import type { ChannelMessage } from "../relay/contracts";
 
 import { stubAvatarBrowserApis } from "../agents/avatar-testing";
@@ -162,6 +163,19 @@ it("gives plugins the host image viewer for an image outside any message", async
   );
 });
 
+const message = (id: string, content: string): ChannelMessage => ({
+  id,
+  channelId: "general",
+  authorId: "author",
+  createdAt: 1,
+  content,
+  mentions: [],
+  attachments: [],
+  reactions: [],
+  replyCount: 0,
+  participants: [],
+});
+
 it("draws a message body with plugin renderers and no row chrome", async () => {
   const host = new Context();
   const plugin = {
@@ -175,6 +189,18 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   };
   const runtime = new PluginRuntime(host, async () => ({
     apply(ctx: Context) {
+      ctx.conversation.registerLink({
+        id: "docs",
+        title: "Docs",
+        matches: (url) => url === "https://example.org/docs",
+        component: () => <button type="button">Plugin docs</button>,
+      });
+      ctx.conversation.registerCodeBlock({
+        id: "diagram",
+        title: "Diagram",
+        matches: (language) => language === "diagram",
+        component: () => <button type="button">Plugin diagram</button>,
+      });
       ctx.conversation.registerInline({
         id: "tada",
         title: "Tada",
@@ -210,22 +236,9 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   await waitFor(() => expect(conversation.messages.snapshot()).toHaveLength(2));
 
   const opened: string[] = [];
-  const row = (id: string, content: string) =>
-    ({
-      id,
-      channelId: "general",
-      authorId: "author",
-      createdAt: 1,
-      content,
-      mentions: [],
-      attachments: [],
-      reactions: [],
-      replyCount: 0,
-      participants: [],
-    }) as ChannelMessage;
   const body = (content: string) =>
     createElement(conversation.ui.MessageBody, {
-      row: row(content, content),
+      row: message(content, content),
       media: () => undefined,
       onOpenLink: (url) => {
         opened.push(url);
@@ -253,6 +266,169 @@ it("draws a message body with plugin renderers and no row chrome", async () => {
   expect(screen.getByText("Card launch")).toBeInTheDocument();
   render(body("broken:launch"));
   expect(await screen.findByText("broken:launch")).toBeInTheDocument();
+  cleanup();
+
+  const { MessageBubble, MessageBody } = conversation.ui;
+  expect(MessageBody.supportsPreview).toBe(true);
+  if (!MessageBubble) throw new Error("Missing preview surface");
+  const media = vi.fn(() => "https://example.org/image.png");
+  const view = render(
+    <MessageBubble own>
+      <MessageBody
+        preview
+        row={message(
+          "preview",
+          [
+            "card: **tada** [docs](https://example.org/docs)",
+            "||secret [hidden](https://example.org/secret)||",
+            "![image](https://example.org/image.png)",
+            "```diagram\na -> b\n```",
+          ].join("\n\n"),
+        )}
+        media={media}
+        onOpenLink={() => true}
+      />
+    </MessageBubble>,
+  );
+  expect(screen.getByText("tada").tagName).toBe("STRONG");
+  expect(screen.getByText("a -> b").closest("pre")).not.toBeNull();
+  expect(screen.getByRole("link")).toHaveAccessibleName("docs");
+  expect(view.container).not.toHaveTextContent(/secret|hidden|🎉/);
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("img")).toBeNull();
+  expect(media).not.toHaveBeenCalled();
+});
+
+function previewService() {
+  const host = new Context();
+  const open = vi.fn();
+  host.provide("navigation", { open } as never);
+  const runtime = new PluginRuntime(host, async () => ({ apply() {} }));
+  const { MessageBody } = new ConversationService(host).ui;
+  dispose.push(async () => {
+    await runtime.dispose();
+    await host.fiber.dispose();
+  });
+  return { MessageBody, open };
+}
+
+it("shows only the brief and keeps a forwarded copy separate from the author's note", () => {
+  const { MessageBody } = previewService();
+  const preview = (row: ChannelMessage) => (
+    <MessageBody
+      preview
+      row={row}
+      media={() => undefined}
+      onOpenLink={() => false}
+    />
+  );
+  const row = message("one", "Notice\n\n⏱ 1:23 — **Brief**\n\nPrivate details");
+  const view = render(
+    preview({
+      ...row,
+      audience: "details",
+      relayedFrom: { agent: "agent", verified: true, notice: "Notice" },
+    }),
+  );
+  expect(view.container).toHaveTextContent(/^Brief$/);
+  view.rerender(
+    preview({
+      ...row,
+      forward: {
+        note: "Read [docs][ref]",
+        snapshot: {
+          ...message("copy", "Original copy\n\n[ref]: https://example.org"),
+          authorName: "Morgan",
+        },
+      },
+    }),
+  );
+  expect(screen.getByText("Original copy")).toBeVisible();
+  expect(screen.getByText("Read [docs][ref]")).toBeVisible();
+  expect(screen.queryByRole("link")).toBeNull();
+  for (const sensitive of [
+    { ...message("diff", "private patch"), diff: { truncated: false } },
+    {
+      ...message("raw", '{"text":"private payload"}'),
+      agentEnvelope: true as const,
+    },
+    message("data", '[0.5, {"private":true}]'),
+    { ...message("ordinary", "private notes"), audience: "agents" as const },
+  ]) {
+    view.rerender(preview(sensitive));
+    expect(view.container).toHaveTextContent(/\S/);
+    expect(view.container).not.toHaveTextContent(/private/i);
+  }
+});
+
+it("opens only locally readable preview links through the caller or session navigation", async () => {
+  const { MessageBody, open } = previewService();
+  const viewer = "a".repeat(64);
+  const list = {
+    status: "ready",
+    channels: [{ id: "general", name: "general", members: [viewer] }],
+  };
+  let revoked = false;
+  const refer = vi.fn();
+  const session = {
+    viewer,
+    scope: `https://example.org:${viewer}`,
+    channels: {
+      list: () => list,
+      subscribeList: () => () => {},
+      describe: (id: string) => ({
+        state: id === "general" ? "found" : "withheld",
+      }),
+      revoked: () => revoked,
+      refer,
+    },
+  } as unknown as RelaySession;
+  const user = userEvent.setup();
+  const onOpenLink = vi.fn((url: string) => url.endsWith("/docs"));
+  render(
+    <MessageBody
+      preview
+      session={session}
+      scope={`https://other.example.org:${viewer}`}
+      row={message(
+        "link",
+        [
+          "[1](buzz://channel/general)",
+          "[web](https://example.org/docs)",
+          "[private](https://example.org/open/channel/private)",
+          "[unknown](buzz://unknown)",
+          "[malformed](https://example.org/open/channel/)",
+          "[unsafe](javascript:alert)",
+        ].join(" "),
+      )}
+      media={() => undefined}
+      onOpenLink={onOpenLink}
+      canOpenLink={() => false}
+    />,
+  );
+  const channel = screen.getByRole("link", { name: "1" });
+  const web = screen.getByRole("link", { name: "web" });
+  expect(screen.getAllByRole("link")).toHaveLength(2);
+  await user.hover(channel);
+  await user.tab();
+  expect(channel).toHaveFocus();
+  expect(refer).not.toHaveBeenCalled();
+  expect(onOpenLink).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+  await user.keyboard("{Enter}");
+  expect(open).toHaveBeenCalledWith(
+    expect.objectContaining({
+      channelId: "general",
+      scope: { communityOrigin: "https://example.org", viewer },
+    }),
+  );
+  expect(fireEvent.click(web)).toBe(false);
+  expect(onOpenLink).toHaveBeenLastCalledWith("https://example.org/docs");
+  expect(fireEvent.click(web, { ctrlKey: true })).toBe(true);
+  revoked = true;
+  expect(fireEvent.click(channel)).toBe(false);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(onOpenLink).toHaveBeenCalledTimes(2);
 });
 
 function pluginVideo(scope: string) {

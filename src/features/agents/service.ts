@@ -3297,12 +3297,7 @@ export class AgentsService extends Service implements Agents {
 
   private messageAccess(
     operation: ReturnType<AgentsService["messageOperation"]>,
-    route: {
-      channel: string;
-      root: string | undefined;
-      replyTo: string | undefined;
-    },
-    admission?: true,
+    route: { channel: string; root: string | undefined },
   ) {
     const { caller } = operation;
     if (pluginInstalled(this.ctx, operation.plugin) === false) return "denied";
@@ -3328,15 +3323,24 @@ export class AgentsService extends Service implements Agents {
     return sender.binding.session.agentMessageAccess(
       sender.member.pubkey,
       route,
-      admission,
     );
   }
 
   private readonly messageOutbox = new AgentMessageOutbox({
     holdWakeClaim: () => runnersOf(this).holdWakeClaim(),
-    access: (operation, route, admission) => {
-      const access = this.messageAccess(operation, route, admission);
+    access: (operation, route) => {
+      const access = this.messageAccess(operation, route);
       return access === "unavailable" ? "unknown" : access;
+    },
+    address: (operation, route) =>
+      this.messageSender(operation)?.binding.session.agentMessageAddress(
+        route,
+      ) ?? "missing",
+    recoverAddress: (operation, route, signal) => {
+      const sender = this.messageSender(operation);
+      if (!sender)
+        throw new Error("The message's calling agent is unavailable");
+      return sender.binding.session.recoverAgentMessageAddress(route, signal);
     },
     postsWhenSigning: (operation) => !!this.hostedSender(operation.caller),
     sign: async (operation, template, id, allowed) => {
@@ -3370,6 +3374,8 @@ export class AgentsService extends Service implements Agents {
         const posted = eventDto(
           await (async () => {
             try {
+              recheck();
+              stop.throwIfAborted();
               return await Promise.race([
                 stopped,
                 provider.publish({
@@ -3445,12 +3451,20 @@ export class AgentsService extends Service implements Agents {
       },
       postingAccess: (caller, { channel, root, replyTo }) => {
         check();
-        const access = this.messageAccess(
-          this.messageOperation(owner.id, caller),
-          messageRoute({ channel, root, replyTo }),
-          true,
-        );
-        return access === "unavailable" ? "unknown" : access;
+        const operation = this.messageOperation(owner.id, caller);
+        const route = messageRoute({ channel, root, replyTo });
+        const access = this.messageAccess(operation, route);
+        if (access === "unavailable") return "unknown";
+        if (access !== "allowed" || !root) return access;
+        const address =
+          this.messageSender(operation)?.binding.session.agentMessageAddress(
+            route,
+          );
+        return address === "verified"
+          ? "allowed"
+          : address === "invalid"
+            ? "denied"
+            : "unknown";
       },
       wake: (caller, id, recipient, wake, options) => {
         check();

@@ -306,7 +306,16 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     ],
   });
   await owner.session.profiles.ensure([agent.pubkey]);
-  vi.spyOn(owner.session.presence, "status").mockReturnValue("online");
+  const status = vi
+    .spyOn(owner.session.presence, "status")
+    .mockReturnValue("online");
+  const presenceListeners = new Set<() => void>();
+  vi.spyOn(owner.session.presence, "subscribe").mockImplementation(
+    (_key, listener) => {
+      presenceListeners.add(listener);
+      return () => presenceListeners.delete(listener);
+    },
+  );
   let activity = owner.session.agentActivity.snapshot();
   const listeners = new Set<() => void>();
   const session = {
@@ -366,7 +375,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     expect(
       screen.getByRole("img", { name: "Thinking agent avatar, thinking" }),
     ).toBeVisible();
-    expect(screen.queryByText("Online", { exact: true })).toBeNull();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     await userEvent
       .setup()
       .click(screen.getByRole("tab", { name: "Channels" }));
@@ -376,7 +385,7 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     expect(
       screen.getByRole("img", { name: "Thinking agent avatar, thinking" }),
     ).toBeVisible();
-    expect(screen.queryByText("Online", { exact: true })).toBeNull();
+    expect(screen.getByText("Online", { exact: true })).toBeVisible();
     act(() => {
       activity = { ...activity, turns: [] };
       for (const listener of listeners) listener();
@@ -385,6 +394,15 @@ it("exposes thinking through the named profile avatar across tabs", async () => 
     expect(
       screen.getByRole("img", { name: "Thinking agent avatar, available" }),
     ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Enlarge profile photo" }),
+    ).toBeDisabled();
+    act(() => {
+      status.mockReturnValue("offline");
+      for (const listener of presenceListeners) listener();
+    });
+    expect(screen.getByText("Offline", { exact: true })).toBeVisible();
+    expect(screen.queryByText("Online", { exact: true })).toBeNull();
   } finally {
     cleanup();
     owner.dispose();

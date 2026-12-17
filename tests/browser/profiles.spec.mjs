@@ -527,19 +527,34 @@ test("a Profile opened after closing a thread and its Profile stays open with a 
   expect(errors.unexplained()).toEqual([]);
 });
 
-for (const placement of ["inline", "side"]) {
+for (const placement of ["inline", "side", "dialog"]) {
   test(`close enlarged profile photo in ${placement}`, async ({ page }) => {
     await page.addInitScript(
       (value) => localStorage.setItem("buzz-thread-placement.v1", value),
-      placement,
+      placement === "dialog" ? "inline" : placement,
     );
-    await page.goto("/tests/fixtures/profiles.html?member-message");
+    await page.goto(
+      placement === "dialog"
+        ? "/tests/fixtures/profiles.html?long-channels"
+        : "/tests/fixtures/profiles.html?member-message",
+    );
     await page
       .getByRole("button", { name: "View Viewer profile", exact: true })
       .click();
     const enlarge = page.getByRole("button", { name: "Enlarge profile photo" });
     await expect(enlarge).toBeEnabled();
-    if (placement === "inline")
+    if (placement === "dialog") {
+      const dialog = page.getByRole("dialog", { name: "Profile", exact: true });
+      await dialog.getByRole("tab", { name: "Channels" }).click();
+      await expect(
+        dialog.getByText("Shared channel 47", { exact: true }),
+      ).toBeAttached();
+      await expect
+        .poll(() =>
+          dialog.evaluate((node) => node.scrollHeight > node.clientHeight),
+        )
+        .toBe(true);
+    } else if (placement === "inline")
       await expect(
         page
           .locator("[data-details-sheet-surface]")
@@ -559,6 +574,9 @@ for (const placement of ["inline", "side"]) {
     expect(await originals()).toBe(0);
     await enlarge.click();
     await expect.poll(originals).toBeGreaterThan(0);
+    await expect(
+      page.getByRole("img", { name: "Viewer", exact: true }),
+    ).toBeInViewport({ ratio: 0.9 });
     await page.getByRole("button", { name: "Close photo" }).click();
     await expect(enlarge).toBeFocused();
   });

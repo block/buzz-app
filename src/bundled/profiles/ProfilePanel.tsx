@@ -746,8 +746,15 @@ function ProfileDetails({
       region.current.focus({ preventScroll: true });
       return;
     }
-    const scroller = viewport;
-    const host = scroller.parentElement ?? scroller;
+    // In a flow dialog the panel grows with its rows. The dialog owns
+    // scrolling and must also contain the portal for modal focus.
+    const dialog = viewport.closest<HTMLElement>('[role="dialog"]');
+    const scroller =
+      dialog && /^(auto|scroll)$/.test(getComputedStyle(dialog).overflowY)
+        ? dialog
+        : viewport;
+    const host =
+      scroller === dialog ? scroller : (scroller.parentElement ?? scroller);
     setPhotoHost(host);
     const position = host.style.position;
     if (getComputedStyle(host).position === "static")
@@ -758,8 +765,14 @@ function ProfileDetails({
       const rect = scroller.getBoundingClientRect();
       const origin = host.getBoundingClientRect();
       setPhotoBounds({
-        top: rect.top - origin.top - host.clientTop + host.scrollTop,
-        left: rect.left - origin.left - host.clientLeft + host.scrollLeft,
+        top:
+          host === scroller
+            ? host.scrollTop
+            : rect.top - origin.top - host.clientTop + host.scrollTop,
+        left:
+          host === scroller
+            ? host.scrollLeft
+            : rect.left - origin.left - host.clientLeft + host.scrollLeft,
         width: scroller.clientWidth,
         height: scroller.clientHeight,
       });
@@ -938,7 +951,7 @@ function ProfileDetails({
               canOpen={context && ((link) => context.canOpen(link))}
               open={context && (context.push ?? context.open)}
             />
-            {!displayAgent && presenceLabel && (
+            {presenceLabel && (
               <span className="text-body-sm text-secondary">
                 {presenceLabel}
               </span>

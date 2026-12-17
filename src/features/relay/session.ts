@@ -1,4 +1,4 @@
-import { threadReference } from "./thread-reference";
+import { threadChannel, threadReference } from "./thread-reference";
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
 import { mergeLegacyWorkspaces } from "./workspace-migration";
@@ -316,9 +316,7 @@ function checkAgentMessageAddress(
 ) {
   if (!root) return replyTo ? "invalid" : "verified";
   const inChannel = (item: EventData) =>
-    (item.kind === 9 || item.kind === 40002) &&
-    item.tags.filter(([name]) => name === "h").length === 1 &&
-    item.tags.some(([name, id]) => name === "h" && id === channel);
+    (item.kind === 9 || item.kind === 40002) && threadChannel(item) === channel;
   const head = event(root);
   if (head && (!inChannel(head) || threadReference(head))) return "invalid";
   const parent = replyTo ? event(replyTo) : undefined;

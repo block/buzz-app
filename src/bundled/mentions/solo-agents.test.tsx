@@ -2693,7 +2693,11 @@ it.each(["shared", "owner"] as const)(
   },
 );
 
-function soloMentionOrderFixture(query = "exam", knownMember = false) {
+function soloMentionOrderFixture(
+  query = "exam",
+  knownMember = false,
+  memberName = "Example Agent",
+) {
   vi.useFakeTimers();
   vi.stubGlobal(
     "ResizeObserver",
@@ -2716,11 +2720,17 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
   );
   void library.queries.refresh();
   let finishDirectory!: (page: DirectoryPage) => void;
+  let failDirectory!: (reason: Error) => void;
   const people = vi.fn(
-    () => new Promise<DirectoryPage>((resolve) => (finishDirectory = resolve)),
+    () =>
+      new Promise<DirectoryPage>((resolve, reject) => {
+        finishDirectory = resolve;
+        failDirectory = reject;
+      }),
   );
   const nameReads: {
     ids: readonly string[];
+    priority: "background" | "foreground";
     resolve: () => void;
     reject: (reason: Error) => void;
   }[] = [];
@@ -2753,9 +2763,9 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      ensure: (ids: readonly string[]) =>
+      ensure: (ids: readonly string[], priority: "background" | "foreground") =>
         new Promise<void>((resolve, reject) =>
-          nameReads.push({ ids, resolve, reject }),
+          nameReads.push({ ids, priority, resolve, reject }),
         ),
     },
     directMessages: { ...t.session.directMessages, people },
@@ -2837,11 +2847,12 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
       pressKey,
       enter: () => pressKey("Enter"),
       popup: () => {
-        const list = document.getElementById(
+        const listbox = document.getElementById(
           input.getAttribute("aria-controls") ?? "",
         );
-        if (!list?.parentElement) throw new Error("Missing completion popup");
-        return within(list.parentElement);
+        if (!listbox?.parentElement)
+          throw new Error("Missing completion popup");
+        return within(listbox.parentElement);
       },
     };
   };
@@ -2871,22 +2882,24 @@ function soloMentionOrderFixture(query = "exam", knownMember = false) {
           return;
         }
         if (outcome === "named")
-          profiles = new Map([
-            ...profiles,
-            [t.member, { name: "Example Agent" }],
-          ]);
+          profiles = new Map([...profiles, [t.member, { name: memberName }]]);
         else if (outcome === "unnamed") unnamed = new Set([t.member]);
         for (const listener of listeners) listener();
         read?.resolve();
       }),
-    finishDirectory: async () => {
+    finishDirectory: async (
+      outcome: "ready" | "failed" = "ready",
+      attempt = 1,
+    ) => {
       await act(() => vi.advanceTimersByTimeAsync(SEARCH_DEBOUNCE_MS));
-      expect(people).toHaveBeenCalledOnce();
+      expect(people).toHaveBeenCalledTimes(attempt);
       await act(async () =>
-        finishDirectory({
-          people: [{ pubkey: "e".repeat(64), name: "Sam Examples" }],
-          hasMore: false,
-        }),
+        outcome === "failed"
+          ? failDirectory(new Error("Directory unavailable"))
+          : finishDirectory({
+              people: [{ pubkey: "e".repeat(64), name: "Sam Examples" }],
+              hasMore: false,
+            }),
       );
     },
     dispose() {
@@ -2999,22 +3012,18 @@ it("releases each Solo composer's outside rows when its own member read settles 
     expect(b.popup().queryAllByRole("option")).toEqual([]);
 
     await a.finishNames("quiet", 1);
-    expect
-      .soft(
-        b.popup().queryByRole("option", {
-          name: /Sam Examples.*Not in chat · Will not be notified/,
-        }),
-      )
-      .toBeInTheDocument();
+    expect(
+      b.popup().queryByRole("option", {
+        name: /Sam Examples.*Not in chat · Will not be notified/,
+      }),
+    ).toBeInTheDocument();
     expect(b.enter()).toBe(true);
-    expect
-      .soft(b.replace)
-      .toHaveBeenCalledExactlyOnceWith(
-        { mention: { pubkey: "e".repeat(64), name: "Sam Examples" } },
-        { start: 0, end: 4, query: "sam" },
-        b.observation,
-        "Enter",
-      );
+    expect(b.replace).toHaveBeenCalledExactlyOnceWith(
+      { mention: { pubkey: "e".repeat(64), name: "Sam Examples" } },
+      { start: 0, end: 4, query: "sam" },
+      b.observation,
+      "Enter",
+    );
     expect(a.popup().queryAllByRole("option")).toEqual([]);
     expect(a.popup().getByRole("status")).toHaveTextContent(/Loading/);
     expect(a.enter()).toBe(true);
@@ -3031,6 +3040,47 @@ it("releases each Solo composer's outside rows when its own member read settles 
     );
   } finally {
     a.dispose();
+  }
+});
+
+it("holds outside Solo suggestions until the overlapping member retry settles", async () => {
+  const h = soloMentionOrderFixture("sam ex", false, "Sam Example Member");
+  try {
+    // A directory failure offers Retry before any member name is known.
+    await h.finishDirectory("failed");
+    await h.finishAgents([]);
+    fireEvent.click(screen.getByRole("option", { name: "Retry suggestions" }));
+    expect(h.nameReads.map(({ ids, priority }) => ({ ids, priority }))).toEqual(
+      [
+        { ids: [h.member], priority: "background" },
+        { ids: [h.member], priority: "foreground" },
+      ],
+    );
+
+    await h.finishNames("failed", 0);
+    expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
+    expect(screen.queryAllByRole("option")).toEqual([]);
+    expect(h.enter()).toBe(true);
+    expect(h.replace).not.toHaveBeenCalled();
+
+    await h.finishDirectory("ready", 2);
+    expect(screen.queryByRole("option", { name: /Sam Examples/ })).toBeNull();
+    await h.finishNames("named", 1);
+    const rows = screen.getAllByRole("option");
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveAccessibleName("Sam Example Member");
+    expect(rows[1]).toHaveAccessibleName(
+      rowName("Sam Examples", "Not in chat · Will not be notified"),
+    );
+    expect(h.enter()).toBe(true);
+    expect(h.replace).toHaveBeenCalledExactlyOnceWith(
+      { mention: { pubkey: h.member, name: "Sam Example Member" } },
+      { start: 0, end: 7, query: "sam ex" },
+      h.observation,
+      "Enter",
+    );
+  } finally {
+    h.dispose();
   }
 });
 

@@ -226,6 +226,19 @@ fn write_rolled_back(manager: &Manager, marks: &BTreeMap<String, String>) -> Res
     )
 }
 
+/// Clears `id`'s mark once the registry no longer shows its Roll back: after an install
+/// moves the plugin on, or after Remove, whose next fresh install has no previous revision
+/// either. Best effort, as the registry save has already committed.
+pub(crate) fn forget_roll_back(manager: &Manager, id: &str) {
+    let cleared = rolled_back(manager).and_then(|mut marks| match marks.remove(id) {
+        Some(_) => write_rolled_back(manager, &marks),
+        None => Ok(()),
+    });
+    if let Err(reason) = cleared {
+        eprintln!("Could not clear the roll back of plugin {id}: {reason}");
+    }
+}
+
 /// Before Roll back of `id` from `revision` saves, under the registry lock. A listed
 /// plugin's later updates with no review never install `revision` while it stays on the
 /// version it rolled back to.
@@ -327,13 +340,7 @@ fn apply_one(
     // The plugin moved on from the version it was rolled back from, so the mark is already
     // out of force; this only tidies the file, also for Buzz versions that read it alone.
     let forget_roll_back = || {
-        let cleared = rolled_back(manager).and_then(|mut marks| match marks.remove(id) {
-            Some(_) => write_rolled_back(manager, &marks),
-            None => Ok(()),
-        });
-        if let Err(reason) = cleared {
-            eprintln!("Could not clear the roll back of plugin {id}: {reason}");
-        }
+        forget_roll_back(manager, id);
         Ok(())
     };
     // The install retires the plugin's credential requests before its locked check, so
@@ -622,6 +629,15 @@ mod tests {
         // The install saved, but clearing the mark failed.
         write_rolled_back(&manager, &BTreeMap::from([(ID.to_owned(), second)])).unwrap();
         // The plugin moved on, so version 2 comes back with the branch.
+        fixture.hosted.commit("main", &files("2", UPDATES));
+        assert_eq!(fixture.apply().len(), 1);
+        assert!(fixture.code().contains("// 2"));
+        // Remove ends a Roll back too: a fresh reviewed install has no previous revision,
+        // like a Roll back, but holds nothing.
+        manager.change("rollback", ID).unwrap();
+        manager.change("remove", ID).unwrap();
+        fixture.hosted.commit("main", &files("3", UPDATES));
+        fixture.install("main");
         fixture.hosted.commit("main", &files("2", UPDATES));
         assert_eq!(fixture.apply().len(), 1);
         assert!(fixture.code().contains("// 2"));

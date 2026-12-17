@@ -2270,6 +2270,7 @@ impl Manager {
             }
             self.save(&registry)?;
             if action == "remove" {
+                same_source::forget_roll_back(self, id);
                 // Commit removal first. A cleanup failure cannot re-enable the plugin.
                 let path = self.root.join("artifacts").join(id);
                 if path.exists() {

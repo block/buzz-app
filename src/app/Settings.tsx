@@ -202,6 +202,7 @@ import { SettingsSectionLink } from "../features/navigation/SettingsSectionLink"
 
 import {
   pluginCategory,
+  categoryRank,
   pluginCategoryDefinitions,
   pluginCategoryLabel,
   pluginCategoryIcon,
@@ -470,7 +471,7 @@ function PluginCategoryTiles({
       };
     })
     .filter(({ count }) => count)
-    .sort((a, b) => b.count - a.count);
+    .sort((a, b) => categoryRank(b.id, b.count) - categoryRank(a.id, a.count));
   if (!groups.length) return null;
   return (
     <section aria-label="Categories">
@@ -1806,7 +1807,11 @@ export function Settings({
       const categories = groupPlugins(matches, { core: true });
       return query
         ? categories
-        : categories.sort((a, b) => b.plugins.length - a.plugins.length);
+        : categories.sort(
+            (a, b) =>
+              categoryRank(b.id, b.plugins.length) -
+              categoryRank(a.id, a.plugins.length),
+          );
     }
     if (!installedView && !alphabetical)
       return groupPlugins(matches, { core: searchingCore });
@@ -2035,7 +2040,7 @@ export function Settings({
                 name: listing?.name ?? entry.id,
                 description: listing?.tagline || listing?.description,
                 listing,
-                icon: <PluginListingIcon />,
+                icon: <PluginListingIcon logo={listing?.logo} />,
               };
           return {
             ...card,
@@ -2097,7 +2102,7 @@ export function Settings({
         product: `publisher:${listing.slug}`,
         description: listing.tagline,
         listing,
-        icon: <PluginListingIcon />,
+        icon: <PluginListingIcon logo={listing.logo} />,
       }))
     : [];
   const publisherPicks = marketplacePreview
@@ -2430,6 +2435,7 @@ export function Settings({
               event.currentTarget,
             );
           }}
+          logo={plugin.source === "bundled" ? undefined : listing?.logo}
           media={listing}
           previewMedia={pluginsPage ? previewMedia : undefined}
           fallbackIcon={icon}

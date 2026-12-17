@@ -380,6 +380,7 @@ export function ManagedPlugins({
                 subtitle={subtitle}
                 metadata={row?.metadata}
                 label={`View ${name} recommendation`}
+                logo={row?.logo}
                 media={listing}
                 onOpen={() => onBrowse(entry.id, name)}
                 action={

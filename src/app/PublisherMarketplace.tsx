@@ -477,7 +477,6 @@ function PublisherListingRow({
       {...publisherRow(item, installCounts)}
       marketplace={marketplace}
       label={`View ${item.name} listing`}
-      logo={bundled ? item.logo : undefined}
       fallbackIcon={
         bundled ? (
           <PublisherCategoryIcon category={item.category || "other"} />

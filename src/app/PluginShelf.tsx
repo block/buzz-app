@@ -19,6 +19,7 @@ import { Badge } from "../shared/design-system/ui/Badge";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import {
   pluginCategoryLabel,
+  categoryRank,
   pluginCategoryDefinitions,
 } from "./plugin-categories";
 import styles from "./PluginShelf.module.css";
@@ -53,6 +54,7 @@ export function publisherRow(
   return {
     title: listing.name,
     subtitle: listing.tagline || listing.description,
+    logo: listing.logo,
     media: listing,
     metadata: [
       pluginCategoryLabel(listing.category || "other"),
@@ -135,7 +137,11 @@ export function CategoryShelves({
         ? [{ category, count: all.length, remaining }]
         : [];
     })
-    .sort((a, b) => b.count - a.count);
+    .sort(
+      (a, b) =>
+        categoryRank(b.category.id, b.count) -
+        categoryRank(a.category.id, a.count),
+    );
   if (!groups.length) return null;
   return (
     <section aria-label="Category previews" className={styles.shelves}>

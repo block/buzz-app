@@ -536,6 +536,15 @@ publisherTest(
             error: null,
           },
         ];
+        // Other has more entries than Engineering but should still appear last.
+        window.installedPlugins.push({
+          ...window.installedPlugins[0],
+          manifest: {
+            id: "example.misc",
+            name: "Miscellaneous",
+            apiVersion: 1,
+          },
+        });
         window.artifactSha256 = sha256;
         window.publisherMarketplaceInstalls = {
           schemaVersion: 1,
@@ -604,7 +613,11 @@ publisherTest(
               id: `example.planner-${index + 1}`,
               name: `Planner ${index + 1}`,
               tagline: "Organize your work",
-              logo: "https://plugins.example/planner.png",
+              logo: {
+                url: "https://plugins.example/planner.png",
+                sha256: "c".repeat(64),
+                type: "image/png",
+              },
               lifecycle: {
                 firstPublished: {
                   at: `2025-01-0${index + 1}T00:00:00Z`,
@@ -724,6 +737,9 @@ publisherTest(
     await expect(
       categoryShelf.getByRole("region", { name: "Engineering" }),
     ).toHaveCount(0);
+    await expect(categories.getByRole("button").last()).toHaveAccessibleName(
+      "Other",
+    );
     await button(categories, "Engineering").click();
     await expect(publisherListing).toBeVisible();
     await button(marketplace, "Back").click();
@@ -738,6 +754,10 @@ publisherTest(
     await expect(catalogCard).toHaveCount(0);
     await page.setViewportSize({ width: 1440, height: 950 });
     await expect(catalogCard).toBeVisible();
+    const plannerLogo = 'img[src="https://plugins.example/planner.png"]';
+    await expect(
+      button(work, "View Planner 8 overview").locator(plannerLogo),
+    ).toBeVisible();
     await button(work, "View Planner 8 overview").click();
     await expect(
       product.getByRole("heading", { name: "Planner 8", exact: true }),
@@ -770,6 +790,9 @@ publisherTest(
     ).toBeVisible();
     await expect(
       categoryPage.getByRole("heading", { name: "Example Publisher Plugins" }),
+    ).toBeVisible();
+    await expect(
+      button(categoryPage, "View Planner 8 listing").locator(plannerLogo),
     ).toBeVisible();
     const categoryOrder = categoryPage.getByRole("combobox", {
       name: "Explore order",

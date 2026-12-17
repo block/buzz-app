@@ -282,9 +282,7 @@ it("updates an unpinned plugin at the verified commit, still following its branc
     { commit, path: "tasks", follow: true },
   );
   expect(
-    within(dialog).getByText(
-      "Later updates come from main.",
-    ),
+    within(dialog).getByText("Later updates come from main."),
   ).toBeVisible();
   expect(within(dialog).getByText(`Builder: ${reason}`)).toBeVisible();
   fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
@@ -343,7 +341,9 @@ it("tells the owner when an update pins or unpins the plugin", async () => {
       `Unpins the plugin from commit ${saved.slice(0, 12)}. Later updates come from main.`,
     ),
   ).toBeVisible();
-  expect(within(dialog).getByText(/already matches this revision/)).toBeVisible();
+  expect(
+    within(dialog).getByText(/already matches this revision/),
+  ).toBeVisible();
   expect(imports.git).toHaveBeenLastCalledWith(
     "https://example.com/plugins",
     "main",

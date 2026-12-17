@@ -294,7 +294,9 @@ test("enabled plugin stays active across catalog refreshes and cleans up on disa
     path: ".",
   };
   h.runtime.reconcile(
-    desired([{ ...plugin(), updateSource: { ...source, commit: "a".repeat(40) } }]),
+    desired([
+      { ...plugin(), updateSource: { ...source, commit: "a".repeat(40) } },
+    ]),
   );
   h.runtime.reconcile(desired([{ ...plugin(), updateSource: source }]));
   assert.equal(starts, 1);

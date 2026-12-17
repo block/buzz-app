@@ -562,7 +562,11 @@ fn required_commit(
         (None, false) => Ok(None),
         (Some(commit), follow) => {
             let required = RequiredCommit::parse(commit)?;
-            Ok(Some(if follow { required.verify_only() } else { required }))
+            Ok(Some(if follow {
+                required.verify_only()
+            } else {
+                required
+            }))
         }
     }
 }

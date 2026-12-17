@@ -35,7 +35,9 @@ type FolderEntry = Readonly<{
 }>;
 /** `follow`: an agent's Git request that saves only the reference, verified at
  * `commit`, instead of pinning the commit. */
-type ReviewEntry = (ManagedEntry & Readonly<{ follow?: boolean }>) | FolderEntry;
+type ReviewEntry =
+  | (ManagedEntry & Readonly<{ follow?: boolean }>)
+  | FolderEntry;
 
 const location = (entry: ReviewEntry) =>
   "url" in entry

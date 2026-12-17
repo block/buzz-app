@@ -1542,7 +1542,7 @@ function ChannelWorkspace({
     const panel = entries.find(
       (entry) => panelTabId(entry) === selected && historyPanel(entry),
     );
-    const detail = panel && panelVisit(target, panel);
+    if (panel) return panelVisit(target, panel);
     const shown =
       tabState.tabs.find((tab) => tab.id === selected) ??
       (pane === "side"
@@ -1563,22 +1563,16 @@ function ChannelWorkspace({
       kind: "conversation",
       scope: target.scope,
       channelId:
-        detail?.channelId ??
         (thread?.kind === "thread" ? thread.channelId : undefined) ??
         currentId ??
         target.channelId,
-      ...(detail
+      ...(thread?.kind === "thread"
         ? {
-            detail: detail.detail,
+            messageId: thread.messageId,
+            threadRootId: rootOfTab(thread),
           }
-        : thread?.kind === "thread"
-          ? {
-              messageId: thread.messageId,
-              threadRootId: rootOfTab(thread),
-            }
-          : {}),
+        : {}),
       ...(inline &&
-      !detail &&
       (thread?.kind !== "thread" ||
         (thread.channelId === currentId && rootOfTab(thread) !== inline))
         ? {
@@ -2560,13 +2554,14 @@ function ChannelWorkspace({
     navigator.dismiss(
       inlineLinkNavigation ? [inlineLinkNavigation.entryId] : dismissal.visits,
       dismissal.fallback,
+      dismissal.updateRetained,
     );
   };
   const closeInline = (rootId: string) => {
     // A visit that names a tab beside the sheet leaves that tab to the side
     // pane's own selection.
     const dismissal = inlineDismissal(
-      navigator?.snapshot().entry.target,
+      navigator?.snapshot().entry,
       rootId,
       !!routedThread,
       (visits) =>
@@ -2616,7 +2611,7 @@ function ChannelWorkspace({
   const moveInlineToTab = (rootId: string) => {
     const entry = navigator?.snapshot().entry;
     const target = entry?.target;
-    const dismissal = inlineToTab(target, rootId);
+    const dismissal = inlineToTab(entry, rootId);
     if (!entry || !dismissal || target?.kind !== "conversation") return;
     tabState.leaveVisit();
     tabState.openThreadTab(

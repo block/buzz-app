@@ -3,6 +3,7 @@ import {
   navigationEntry,
   homeTarget,
   dismissalOf,
+  retainedVisitUpdates,
   type NavigationEntry,
   type NavigationHistory,
   type HistorySnapshot,
@@ -18,55 +19,56 @@ type Stamp = {
   previous?: NavigationEntry;
   invalidAddress?: boolean;
 };
+function decodeEntry(
+  raw: NavigationEntry | undefined,
+): NavigationEntry | undefined {
+  if (typeof raw?.id !== "string") return;
+  return Object.freeze({ id: raw.id, target: parseOpenTarget(raw.target) });
+}
+
+function decode(value: unknown): Stamp | undefined {
+  try {
+    if (!value || typeof value !== "object") return;
+    const raw = value as Stamp;
+    if (
+      typeof raw.chain !== "string" ||
+      !Number.isSafeInteger(raw.index) ||
+      raw.index < 0
+    )
+      return;
+    const entry = decodeEntry(raw.entry);
+    if (!entry) return;
+    const previous = decodeEntry(raw.previous);
+    return {
+      invalidAddress: raw.invalidAddress === true,
+      chain: raw.chain,
+      index: raw.index,
+      entry,
+      ...(previous && { previous }),
+    };
+  } catch {
+    return;
+  }
+}
+
+function urlTarget(hash: string): OpenTarget | null | undefined {
+  if (!hash.startsWith(PREFIX)) return;
+  try {
+    return parseOpenTarget(
+      JSON.parse(decodeURIComponent(hash.slice(PREFIX.length))),
+    );
+  } catch {
+    return null;
+  }
+}
+
 /** One browser session-history driver: toolbar/shortcuts call go; popstate never pushes. */
 export function createBrowserHistory(host: Window): NavigationHistory {
   let disposed = false,
     attached = false;
   let controller: (() => void) | undefined;
-  const decode = (value: unknown): Stamp | undefined => {
-    try {
-      if (!value || typeof value !== "object") return;
-      const raw = value as Stamp;
-      if (
-        typeof raw.chain !== "string" ||
-        typeof raw.entry?.id !== "string" ||
-        !Number.isSafeInteger(raw.index) ||
-        raw.index < 0
-      )
-        return;
-      return {
-        ...(raw.invalidAddress === true ? { invalidAddress: true } : {}),
-        chain: raw.chain,
-        index: raw.index,
-        entry: Object.freeze({
-          id: raw.entry.id,
-          target: parseOpenTarget(raw.entry.target),
-        }),
-        ...(typeof raw.previous?.id === "string"
-          ? {
-              previous: Object.freeze({
-                id: raw.previous.id,
-                target: parseOpenTarget(raw.previous.target),
-              }),
-            }
-          : {}),
-      };
-    } catch {
-      return;
-    }
-  };
-  function urlTarget(): OpenTarget | null | undefined {
-    if (!host.location.hash.startsWith(PREFIX)) return;
-    try {
-      return parseOpenTarget(
-        JSON.parse(decodeURIComponent(host.location.hash.slice(PREFIX.length))),
-      );
-    } catch {
-      return null;
-    }
-  }
   let current = decode(host.history.state?.[KEY]);
-  const addressed = urlTarget();
+  const addressed = urlTarget(host.location.hash);
   if (!current) {
     current = {
       chain: crypto.randomUUID(),
@@ -80,12 +82,13 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     current = { ...current, entry: navigationEntry(addressed) };
   }
   current = { ...current, invalidAddress: addressed === null };
-  host.history.replaceState({ ...host.history.state, [KEY]: current }, "");
   let stamp: Stamp = current;
   let returning: string | undefined;
   // Every retained visit whose target this document knows. A reload restores
   // them from the saved window, so a dismissal still matches each one.
   const known = new Map<number, NavigationEntry>();
+  // These saved targets supersede their native entries once revisited.
+  const pendingUpdates = new WeakSet<NavigationEntry>();
   // Known visits copied from a visit's history state rather than observed.
   // Their native entries may since have been replaced, or resolved in place
   // under the same ID, so their targets are never saved or matched by a
@@ -181,13 +184,12 @@ export function createBrowserHistory(host: Window): NavigationHistory {
             // A visit saved by an older build, or without room, has no target.
             if (item[2] === undefined) continue;
             try {
-              known.set(
-                item[0],
-                Object.freeze({
-                  id: item[1],
-                  target: parseOpenTarget(item[2]),
-                }),
-              );
+              const entry = Object.freeze({
+                id: item[1],
+                target: parseOpenTarget(item[2]),
+              });
+              known.set(item[0], entry);
+              if (item[3] === true) pendingUpdates.add(entry);
             } catch {
               /* Its identity is still retained. */
             }
@@ -203,7 +205,14 @@ export function createBrowserHistory(host: Window): NavigationHistory {
         [...identities].map(([index, id]) => {
           const entry =
             targets && !copied.has(index) ? known.get(index) : undefined;
-          return entry ? [index, id, entry.target] : [index, id];
+          return entry
+            ? [
+                index,
+                id,
+                entry.target,
+                ...(pendingUpdates.has(entry) ? [true] : []),
+              ]
+            : [index, id];
         }),
       ),
     );
@@ -237,7 +246,27 @@ export function createBrowserHistory(host: Window): NavigationHistory {
       if (index < floor || index > end) dismissed.delete(index);
     saveWindow();
   }
+  const addressOf = (target: OpenTarget) =>
+    `${host.location.pathname}${host.location.search}${PREFIX}${encodeURIComponent(targetKey(target))}`;
+  function stampVisit(next: Stamp): Stamp {
+    const saved = known.get(next.index);
+    const updated =
+      !next.invalidAddress &&
+      saved?.id === next.entry.id &&
+      pendingUpdates.has(saved)
+        ? saved
+        : undefined;
+    const restored = updated ? { ...next, entry: updated } : next;
+    host.history.replaceState(
+      { ...host.history.state, [KEY]: restored },
+      "",
+      updated && addressOf(updated.target),
+    );
+    if (updated) pendingUpdates.delete(updated);
+    return restored;
+  }
   readWindow();
+  stamp = stampVisit(stamp);
   knowStamp();
   trimWindow();
   const adjacent = (from: number, direction: -1 | 1) => {
@@ -283,11 +312,10 @@ export function createBrowserHistory(host: Window): NavigationHistory {
         ? stamp.previous && { previous: stamp.previous }
         : { previous: stamp.entry }),
     };
-    const url = `${host.location.pathname}${host.location.search}${PREFIX}${encodeURIComponent(targetKey(entry.target))}`;
     host.history[replace ? "replaceState" : "pushState"](
       { ...host.history.state, [KEY]: next },
       "",
-      url,
+      addressOf(entry.target),
     );
     stamp = next;
     known.set(stamp.index, entry);
@@ -310,7 +338,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
   const pop = (event: Event) => {
     if (disposed) return;
     let next = decode(host.history.state?.[KEY]);
-    const addressed = urlTarget();
+    const addressed = urlTarget(host.location.hash);
     if (!next) {
       // A hash edit already appended a native entry. Adopt it in this chain,
       // replacing only its stamp; never push again or fabricate a Home visit.
@@ -384,16 +412,16 @@ export function createBrowserHistory(host: Window): NavigationHistory {
         /* Forward affordance is best effort across documents. */
       }
     }
-    host.history.replaceState({ ...host.history.state, [KEY]: next }, "");
-    stamp = next;
     returning = undefined;
     if (newChain) {
+      stamp = next;
       known.clear();
       copied.clear();
       dismissed = readDismissed();
       floor = Math.max(0, end - HISTORY_CAPACITY + 1);
       readWindow();
     }
+    stamp = stampVisit(next);
     knowStamp();
     try {
       store(endKey(), String(end));
@@ -418,7 +446,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
     push: (target) => write(target, false),
     resolve: (target) => write(target, true, true),
     replace: (target) => write(target, true),
-    dismiss(visits, input) {
+    dismiss(visits, input, updateRetained) {
       if (disposed || (typeof visits !== "function" && !visits.length)) return;
       const fallback = parseOpenTarget(input);
       // A copied opener's target may be out of date, so only its ID names it.
@@ -432,6 +460,18 @@ export function createBrowserHistory(host: Window): NavigationHistory {
           ? typeof visits !== "function" && visits.includes(entry.id)
           : closes(entry),
       );
+      const excluded = new Set([
+        ...dismissed,
+        ...closing.map(([index]) => index),
+        stamp.index,
+      ]);
+      const updates = retainedVisitUpdates(observed, updateRetained, (index) =>
+        excluded.has(index),
+      );
+      for (const [index, updated] of updates) {
+        known.set(index, updated);
+        pendingUpdates.add(updated);
+      }
       for (const [index] of closing) dismissed.add(index);
       saveDismissed();
       if (dismissed.has(stamp.index)) {
@@ -440,6 +480,7 @@ export function createBrowserHistory(host: Window): NavigationHistory {
         if (entry && targetKey(entry.target) === targetKey(fallback)) {
           // Retirement can keep changing while this native return is pending.
           // Its pop handler will skip any newly retired destination in turn.
+          if (updates.length) saveWindow();
           if (returning) return;
           returning = entry.id;
           host.history.go(previous - stamp.index);

@@ -27,6 +27,7 @@ const conversation: ConversationTarget = {
   channelId: "alpha",
 };
 const inline = { ...conversation, inline: root };
+const shown = "shown";
 const elsewhere: OpenTarget = {
   ...conversation,
   channelId: "beta",
@@ -36,22 +37,26 @@ const elsewhere: OpenTarget = {
 describe("inline address", () => {
   it("closes the inline thread with a layer over it, keeping one over the conversation", () => {
     const over = { ...inline, layer: { messageId: reply, rootId: root } };
-    const dismissal = inlineDismissal(over, root);
+    const dismissal = inlineDismissal({ id: shown, target: over }, root);
     expect(dismissal?.fallback).toEqual(conversation);
-    expect(dismissal?.visits(over)).toBe(true);
-    expect(dismissal?.visits(elsewhere)).toBe(false);
-    expect(dismissal?.visits(conversation)).toBe(false);
+    expect(dismissal?.visits(over, shown)).toBe(true);
+    expect(dismissal?.visits(elsewhere, "elsewhere")).toBe(false);
+    expect(dismissal?.visits(conversation, "channel")).toBe(false);
     const beside = { ...inline, layer: { messageId: reply } };
-    expect(inlineDismissal(beside, root)?.fallback).toEqual({
+    expect(
+      inlineDismissal({ id: shown, target: beside }, root)?.fallback,
+    ).toEqual({
       ...conversation,
       layer: { messageId: reply },
     });
-    expect(inlineDismissal(conversation, root)).toBeUndefined();
+    expect(
+      inlineDismissal({ id: shown, target: conversation }, root),
+    ).toBeUndefined();
     // A thread opened at a linked reply closes to an address the navigator
     // accepts: the reply goes with the thread that named it.
     const atReply = { ...inline, inlineMessage: reply };
-    const closed = inlineDismissal(atReply, root);
-    expect(closed?.visits(atReply)).toBe(true);
+    const closed = inlineDismissal({ id: shown, target: atReply }, root);
+    expect(closed?.visits(atReply, shown)).toBe(true);
     expect(parseOpenTarget(closed?.fallback)).toEqual(conversation);
   });
 
@@ -64,7 +69,8 @@ describe("inline address", () => {
     };
     const opened = { ...inline, inlineMessage: reply };
     const closed = (visit: OpenTarget, current: OpenTarget = opened) =>
-      inlineDismissal(current, root, false, () => visit)?.fallback;
+      inlineDismissal({ id: shown, target: current }, root, false, () => visit)
+        ?.fallback;
     expect(closed(opener)).toBe(opener);
     // Home and a Channels visit only open a conversation, as one a cold link
     // was pushed over before it resolved: the thread's conversation stays.
@@ -86,6 +92,11 @@ describe("inline address", () => {
       ...conversation,
       layer: { messageId: reply },
     });
+    const detail = { target: "https://example.org/item" };
+    expect(closed(opener, { ...opened, detail })).toEqual({
+      ...conversation,
+      detail,
+    });
   });
 
   it("keeps the visits of tabs opened beside the inline thread when it closes or moves", () => {
@@ -97,14 +108,47 @@ describe("inline address", () => {
       messageLink: true as const,
     };
     const earlier = { ...inline, messageId: reply, threadRootId: reply };
-    const closed = inlineDismissal(tab, root, true);
+    const panel = { ...inline, detail: { target: "https://example.org/item" } };
+    const entry = { id: shown, target: tab };
+    const closed = inlineDismissal(entry, root, true);
     // The visit on screen leaves; the tab's earlier visit stays for Back.
-    expect(closed?.visits(tab)).toBe(true);
-    expect(closed?.visits(inline)).toBe(true);
-    expect(closed?.visits(earlier)).toBe(false);
+    expect(closed?.visits(tab, shown)).toBe(true);
+    expect(closed?.visits(inline, "sheet")).toBe(true);
+    expect(closed?.visits(earlier, "earlier-thread")).toBe(false);
+    expect(closed?.visits(panel, "earlier-panel")).toBe(false);
     // The side pane keeps its own selection: the fallback names no tab.
     expect(parseOpenTarget(closed?.fallback)).toEqual(conversation);
-    expect(inlineToTab(tab, root)?.visits(earlier)).toBe(false);
+    expect(inlineToTab(entry, root)?.visits(earlier, "earlier-thread")).toBe(
+      false,
+    );
+    expect(
+      inlineDismissal({ id: shown, target: panel }, root)?.fallback,
+    ).toEqual({
+      ...conversation,
+      detail: panel.detail,
+    });
+  });
+
+  it("retains a panel visit with a layer on another thread when the sheet closes", () => {
+    const panel = { ...inline, detail: { target: "https://example.org/item" } };
+    const onSheet = layerVisit(panel, {
+      channelId: "alpha",
+      rootId: root,
+      messageId: reply,
+    });
+    const onOtherThread = layerVisit(panel, {
+      channelId: "beta",
+      rootId: "d".repeat(64),
+      messageId: reply,
+    });
+    const closed = inlineDismissal({ id: shown, target: panel }, root);
+    expect(closed?.visits(onSheet, "sheet-layer")).toBe(true);
+    expect(closed?.visits(onOtherThread, "other-layer")).toBe(false);
+    expect(parseOpenTarget(closed?.updateRetained?.(onOtherThread))).toEqual({
+      ...conversation,
+      detail: panel.detail,
+      layer: onOtherThread.layer,
+    });
   });
 
   it("renames a reply's inline visits to its root, and only when they differ", () => {
@@ -112,7 +156,7 @@ describe("inline address", () => {
     const dismissal = canonicalInline(named, reply, root);
     // The linked reply stays named under its verified root.
     expect(dismissal?.fallback).toEqual({ ...inline, inlineMessage: reply });
-    expect(dismissal?.visits(named)).toBe(true);
+    expect(dismissal?.visits(named, shown)).toBe(true);
     expect(canonicalInline(inline, root, root)).toBeUndefined();
     // A root a tab already shows goes to that tab, at the linked reply.
     expect(canonicalInline(named, reply, root, true)?.fallback).toEqual({
@@ -123,12 +167,14 @@ describe("inline address", () => {
   });
 
   it("hands the inline thread to the visit of its tab", () => {
-    expect(inlineToTab(inline, root)?.fallback).toEqual({
+    expect(inlineToTab({ id: shown, target: inline }, root)?.fallback).toEqual({
       ...conversation,
       messageId: root,
       threadRootId: root,
     });
-    expect(inlineToTab(conversation, root)).toBeUndefined();
+    expect(
+      inlineToTab({ id: shown, target: conversation }, root),
+    ).toBeUndefined();
   });
 
   it("resolves a routed thread to its conversation with the thread inline at the linked reply", () => {
@@ -160,12 +206,24 @@ describe("inline address", () => {
     };
     const linked = { ...inline, inlineChannel: "beta" };
     // What the conversation's visit held (a tab beside it) is not carried.
-    const shown = { ...conversation, messageId: reply, threadRootId: reply };
+    const shownThread = {
+      ...conversation,
+      messageId: reply,
+      threadRootId: reply,
+    };
     expect(
-      linkedInline(shown, { ...link, messageId: reply, threadRootId: root }),
+      linkedInline(shownThread, {
+        ...link,
+        messageId: reply,
+        threadRootId: root,
+      }),
     ).toEqual({ ...linked, inlineMessage: reply });
     expect(
-      linkedInline(shown, { ...link, messageId: root, threadRootId: root }),
+      linkedInline(shownThread, {
+        ...link,
+        messageId: root,
+        threadRootId: root,
+      }),
     ).toEqual(linked);
     // A link with no hint names its message until the reader reads it.
     const bare = linkedInline(conversation, { ...link, messageId: reply });
@@ -189,10 +247,11 @@ describe("inline address", () => {
     // Its close leaves the conversation as it was. Its tab is beside this
     // conversation, not its address, so moving it there, or finding it
     // there already, leaves the conversation alone too.
-    expect(parseOpenTarget(inlineDismissal(linked, root)?.fallback)).toEqual(
+    const entry = { id: shown, target: linked };
+    expect(parseOpenTarget(inlineDismissal(entry, root)?.fallback)).toEqual(
       conversation,
     );
-    expect(inlineToTab(linked, root)?.fallback).toEqual(conversation);
+    expect(inlineToTab(entry, root)?.fallback).toEqual(conversation);
     expect(canonicalInline(bare, reply, root, true)?.fallback).toEqual(
       conversation,
     );
@@ -224,8 +283,8 @@ describe("inline address", () => {
     ).toEqual({ messageId: reply, rootId: root, channelId: "beta" });
     const dismissal = layerDismissal(overThread);
     expect(dismissal?.fallback).toEqual(inline);
-    expect(dismissal?.visits(overThread)).toBe(true);
-    expect(dismissal?.visits(inline)).toBe(false);
+    expect(dismissal?.visits(overThread, shown)).toBe(true);
+    expect(dismissal?.visits(inline, "sheet")).toBe(false);
     expect(layerDismissal(overThread, conversation)?.fallback).toEqual(
       conversation,
     );
@@ -236,7 +295,9 @@ describe("inline address", () => {
     const b = { channelId: "alpha", messageId: reply };
     const overA = layerVisit(conversation, a);
     const overB = layerVisit(conversation, b);
-    expect(layerDismissal(overA, undefined, a)?.visits(overA)).toBe(true);
+    expect(layerDismissal(overA, undefined, a)?.visits(overA, shown)).toBe(
+      true,
+    );
     expect(layerDismissal(overB, undefined, a)).toBeUndefined();
   });
 });

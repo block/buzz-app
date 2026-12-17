@@ -16,6 +16,29 @@ export type NavigationEntry = Readonly<{ id: string; target: OpenTarget }>;
 export type DismissedVisits =
   | readonly string[]
   | ((target: OpenTarget, id: string) => boolean);
+/** Remove the dismissed surface from another visit that still has content. */
+export type RetainedVisitUpdate = (
+  target: OpenTarget,
+) => OpenTarget | undefined;
+
+export function retainedVisitUpdates<Position>(
+  entries: Iterable<readonly [Position, NavigationEntry]>,
+  update: RetainedVisitUpdate | undefined,
+  excluded: (position: Position, entry: NavigationEntry) => boolean,
+) {
+  const updates: [Position, NavigationEntry][] = [];
+  if (!update) return updates;
+  for (const [position, entry] of entries) {
+    if (excluded(position, entry)) continue;
+    const target = update(entry.target);
+    if (target)
+      updates.push([
+        position,
+        Object.freeze({ ...entry, target: parseOpenTarget(target) }),
+      ]);
+  }
+  return updates;
+}
 /**
  * Which entries a dismissal retires: the visits it names, and every join
  * dialog presented over one of them, so Forward cannot reopen a closed view
@@ -61,7 +84,11 @@ export interface NavigationHistory {
   resolve(target: OpenTarget): void;
   replace(target: OpenTarget): void;
   /** Explicit dismissal retires visits; traversal alone never retires one. */
-  dismiss(visits: DismissedVisits, fallback: OpenTarget): void;
+  dismiss(
+    visits: DismissedVisits,
+    fallback: OpenTarget,
+    updateRetained?: RetainedVisitUpdate,
+  ): void;
   /** The retained visit a dismissal of `visits` would leave on top: the first
    * one beneath the current visit that it doesn't retire, when known. */
   beneath(visits: DismissedVisits): NavigationEntry | undefined;
@@ -148,11 +175,20 @@ export function createMemoryHistory(
       entries[index] = navigationEntry(target);
       emit();
     },
-    dismiss(visits, input) {
+    dismiss(visits, input, updateRetained) {
       if (disposed || (typeof visits !== "function" && !visits.length)) return;
       const fallback = parseOpenTarget(input);
-      const closing = entries.filter(dismissalOf(entries, visits));
-      for (const entry of closing) dismissed.add(entry.id);
+      const closing = new Set(
+        entries.filter(dismissalOf(entries, visits)).map((entry) => entry.id),
+      );
+      const excluded = new Set([...dismissed, ...closing, snapshot.current.id]);
+      const updates = retainedVisitUpdates(
+        entries.entries(),
+        updateRetained,
+        (_, entry) => excluded.has(entry.id),
+      );
+      for (const [position, entry] of updates) entries[position] = entry;
+      for (const id of closing) dismissed.add(id);
       if (dismissed.has(snapshot.current.id)) {
         const previous = adjacent(-1);
         const entry = entries[previous];

@@ -3213,6 +3213,17 @@ export class AgentsService extends Service implements Agents {
     return agent?.place === "hosted" ? agent : undefined;
   }
 
+  /** Whether the caller's record is listed and can still be a hosted agent:
+   * it is one, or its type is not installed yet to tell. */
+  private maybeHostedCaller(caller: AgentKey) {
+    const agent = this.listedCaller(caller);
+    return (
+      !!agent &&
+      (agent.place === "hosted" ||
+        !this.types().some((type) => type.key === agent.type))
+    );
+  }
+
   /** A set-up hosted agent whose provider posts for it. */
   private hostedSender(caller: AgentKey) {
     const agent = this.hostedCaller(caller);
@@ -3277,7 +3288,7 @@ export class AgentsService extends Service implements Agents {
       !this.reclaiming.has(caller) &&
       !this.reclaiming.has(pubkeyOf(caller)) &&
       !this.liveMember(caller) &&
-      !this.listedCaller(caller) &&
+      !this.maybeHostedCaller(caller) &&
       this.hostedCallersKnown(operation.partition)
     )
       return "denied";

@@ -22732,3 +22732,32 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+it.each(["k", "u"])("opens Add link at a Mac composer caret with %s", (key) => {
+  const platform = vi
+    .spyOn(navigator, "platform", "get")
+    .mockReturnValue("MacIntel");
+  try {
+    const h = mount();
+    h.fill("See  today");
+    const editor = h.input();
+    act(() => {
+      editor.focus();
+      editor.setSelectionRange(4, 4);
+    });
+    fireEvent.keyDown(editor, { key, metaKey: true, shiftKey: key === "u" });
+    expect(screen.getByRole("dialog", { name: "Add link" })).toBeVisible();
+    fireEvent.change(screen.getByRole("textbox", { name: "Text" }), {
+      target: { value: "notes" },
+    });
+    fireEvent.change(screen.getByRole("textbox", { name: "URL" }), {
+      target: { value: "https://example.com/notes" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(editor).toHaveValue("See notes today");
+    expect(editor.innerHTML).toContain("https://example.com/notes");
+    expect(h.messages.send).not.toHaveBeenCalled();
+  } finally {
+    platform.mockRestore();
+  }
+});

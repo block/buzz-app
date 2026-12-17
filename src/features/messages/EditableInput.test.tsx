@@ -606,25 +606,29 @@ it("converts typed **Hello** on the closing delimiter, keeps later typing plain 
   expect(h.markdown()).toBe("**Hello**");
 });
 
-it("leaves the link chord to Search when Select All covers no text", () => {
+it("keeps the link chord in the composer, including a collapsed cursor", () => {
   const onEditLink = vi.fn();
   const empty = mount("", { onEditLink });
-  // Select All in an empty draft spans the empty paragraph but no text.
-  expect(fireEvent.keyDown(empty.input, { key: "a", ctrlKey: true })).toBe(
+  expect(fireEvent.keyDown(empty.input, { key: "k", ctrlKey: true })).toBe(
     false,
   );
-  expect(fireEvent.keyDown(empty.input, { key: "k", ctrlKey: true })).toBe(
-    true,
+  expect(onEditLink).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "", existing: false }),
   );
-  expect(onEditLink).not.toHaveBeenCalled();
   cleanup();
+  onEditLink.mockClear();
+
   const blank = mount("   ", { onEditLink });
   fireEvent.keyDown(blank.input, { key: "a", ctrlKey: true });
   expect(fireEvent.keyDown(blank.input, { key: "k", ctrlKey: true })).toBe(
-    true,
+    false,
   );
-  expect(onEditLink).not.toHaveBeenCalled();
+  expect(onEditLink).toHaveBeenCalledWith(
+    expect.objectContaining({ text: "   ", existing: false }),
+  );
   cleanup();
+  onEditLink.mockClear();
+
   const text = mount("docs", { onEditLink });
   fireEvent.keyDown(text.input, { key: "a", ctrlKey: true });
   expect(fireEvent.keyDown(text.input, { key: "k", ctrlKey: true })).toBe(
@@ -1127,6 +1131,15 @@ it("adds and edits HTTP links through the composer, but rejects credentialed URL
   expect(add?.existing).toBe(false);
   act(() => expect(add?.save("docs", "http://example.com/docs")).toBe(true));
   expect(h.markdown()).toBe("[docs](http://example.com/docs)");
+
+  const fresh = mount("hello ", { links: true });
+  act(() => fresh.input.setSelectionRange(6, 6));
+  const insert = fresh.input.editLink();
+  expect(insert).toMatchObject({ existing: false, text: "", href: "" });
+  act(() =>
+    expect(insert?.save("docs", "https://example.com/docs")).toBe(true),
+  );
+  expect(fresh.markdown()).toBe("hello [docs](https://example.com/docs)");
 
   act(() => h.input.setSelectionRange(1, 1));
   const edit = h.input.editLink();

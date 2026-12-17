@@ -2976,18 +2976,17 @@ export function EditableInput({
           }
           if (primary && !markdownAsTyped() && linkBindings.some(pressed)) {
             const edit = editLink();
-            // Only selected text or an existing link makes the chord a link
-            // edit. Select All in an empty draft is a non-empty ProseMirror
-            // selection over the empty paragraph, and blank text links nothing,
-            // so both leave ⌘K to Search.
+            // The composer can insert a link at the caret. Keep the old
+            // selection rule for Docs, which handles Mod+K separately.
             const { from, to } = editor.state.selection;
-            const selected = /\S/.test(
-              editor.state.doc.textBetween(from, to, "\n", "\ufffc"),
-            );
             if (
               edit &&
-              (edit.existing || selected) &&
-              current.current.onEditLink
+              current.current.onEditLink &&
+              (current.current.markdownMode !== "document" ||
+                edit.existing ||
+                /\S/.test(
+                  editor.state.doc.textBetween(from, to, "\n", "\ufffc"),
+                ))
             ) {
               if (!event.repeat) current.current.onEditLink(edit);
               return true;

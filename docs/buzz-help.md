@@ -359,7 +359,8 @@ if that desktop app is up and running.
   pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
   convert to AAC `.m4a` and play inline; the original file isn't kept.
   Markdown formats as you type. Backspace on an empty last line of a quote
-  makes it a plain line.
+  makes it a plain line. Text pasted from Slack, Google Docs or a web page
+  keeps its bold, italics, strikethrough, code, quotes, lists and links.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its

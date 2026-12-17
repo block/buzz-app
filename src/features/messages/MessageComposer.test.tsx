@@ -20738,6 +20738,7 @@ function mountSavedSoloMention(
   const viewer = "e".repeat(64);
   const claude = { pubkey: first.pubkey, name: "Claude" };
   const code = { pubkey: second.pubkey, name: "Claude Code" };
+  const person = { pubkey: "d".repeat(64), name: "Jo Example" };
   const completions: readonly Contribution<ComposerCompletion>[] = [
     {
       id: "mentions",
@@ -20777,7 +20778,7 @@ function mountSavedSoloMention(
     members: [
       viewer,
       claude.pubkey,
-      ...(options.member ? [options.member] : []),
+      ...(options.member ? [person.pubkey, options.member] : []),
     ],
   };
   const list = { status: "ready" as const, channels: [saved] };
@@ -20801,6 +20802,7 @@ function mountSavedSoloMention(
       [viewer, { name: "Viewer" }],
       [claude.pubkey, { name: claude.name, isAgent: true }],
       [code.pubkey, { name: code.name, isAgent: true }],
+      [person.pubkey, { name: person.name }],
     ]),
   );
   return {
@@ -20873,6 +20875,10 @@ it.each([
       .toBeNull();
 
     if (outcome === "quiet") {
+      // A known person makes this a sendable shared chat even without a tag.
+      expect(
+        screen.getByRole("button", { name: "Send message" }),
+      ).toBeEnabled();
       await h.user.keyboard("{Enter}");
       expect.soft(h.messages.send).not.toHaveBeenCalled();
       expect(h.input()).toHaveValue("@sam");

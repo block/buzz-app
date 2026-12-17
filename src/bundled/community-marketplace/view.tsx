@@ -1520,10 +1520,11 @@ export function createViews(
     // Apart from the public index, which never waits on the community's repositories.
     // Read access to a repository follows channel membership, so the shelf is
     // keyed to the channels this person can read now, not just the connection.
+    const skipRepositories = sharedDetail || shared?.indexOnly;
     const access = useSyncExternalStore(
       (listener) =>
-        sharedDetail ? () => {} : subscribeAccess(relay, listener),
-      () => (sharedDetail ? "" : accessKey(relay)),
+        skipRepositories ? () => {} : subscribeAccess(relay, listener),
+      () => (skipRepositories ? "" : accessKey(relay)),
     );
     useEffect(() => {
       setCommunity([]);
@@ -1574,12 +1575,14 @@ export function createViews(
       };
     }, [access]);
     useEffect(() => {
+      // Keep the previous index available until the refresh finishes.
+      if (shared?.indexOnly && !localState) return;
       publish?.({ state: localState, community: localCommunity });
-    }, [publish, localState, localCommunity]);
+    }, [publish, localState, localCommunity, shared?.indexOnly]);
     const state = shared?.snapshot?.state ?? localState;
     const community = shared?.snapshot?.community ?? localCommunity;
     const embedded = useContext(MarketplaceNavigation);
-    if (shared?.dataOnly) return null;
+    if (shared?.indexOnly) return null;
     const slug = embedded ? embedded.slug : slugFromTarget(navigation?.target);
     const listings = [...(state?.index.plugins ?? []), ...community];
     const listing = slug

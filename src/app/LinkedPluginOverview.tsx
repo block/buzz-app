@@ -159,14 +159,15 @@ export function LinkedPluginOverview({
   // An explicit pin for a different release must still open its own review.
   const showInstalled =
     installed &&
-    listing &&
-    (!pinned || current || followInstalled) &&
-    installedPackages(
-      [installed],
-      undefined,
-      data.listings ?? [],
-      false,
-    ).matched.get(installed.manifest.id) === listing;
+    ((followInstalled && !listing) ||
+      (listing &&
+        (!pinned || current || followInstalled) &&
+        installedPackages(
+          [installed],
+          undefined,
+          data.listings ?? [],
+          false,
+        ).matched.get(installed.manifest.id) === listing));
   const action = (
     <Button
       variant="prominent"
@@ -198,7 +199,15 @@ export function LinkedPluginOverview({
         visit
         returnFocus={() => null}
         onInstalled={() =>
-          setSetup(pluginSetup(review.source.id, review.listing))
+          setSetup(
+            pluginSetup(
+              review.source.id,
+              review.listing &&
+                review.listing.artifact.sha256 !== review.source.sha256
+                ? { name: review.listing.name }
+                : review.listing,
+            ),
+          )
         }
         onOpenInstalled={onManage}
         onClose={() => {

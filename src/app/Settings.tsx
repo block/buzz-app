@@ -2877,23 +2877,21 @@ export function Settings({
     const listing = inDialog ? installedListing(plugin) : undefined;
     const source = plugin.updateSource;
     const instructions =
-      listing ??
-      (inDialog &&
-      includeCommunity &&
-      source &&
-      "repository" in source &&
-      source.commit
-        ? [
-            ...(communityCatalog.state?.index.plugins ?? []),
-            ...communityCatalog.community,
-          ].find(
-            (item) =>
-              item.id === id &&
-              item.source.repository === source.repository &&
-              item.source.commit === source.commit &&
-              (item.source.path || ".") === (source.path || "."),
-          )
-        : undefined);
+      listing && listing.artifact.sha256 === plugin.revision
+        ? listing
+        : inDialog &&
+            includeCommunity &&
+            source &&
+            "repository" in source &&
+            source.commit
+          ? communityCatalog.state?.index.plugins.find(
+              (item) =>
+                item.id === id &&
+                item.source.repository === source.repository &&
+                item.source.commit === source.commit &&
+                (item.source.path || ".") === (source.path || "."),
+            )
+          : undefined;
     return (
       <PluginDetails
         key={`${id}:${requestedPluginId ? navigation?.entryId : ""}`}

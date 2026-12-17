@@ -41,7 +41,7 @@ export function CommunityCatalogLoader({
   return (
     <OwnedContribution entry={page} registry={pages}>
       {({ component: Marketplace }) => (
-        <MarketplaceData.Provider value={{ publish, dataOnly: true }}>
+        <MarketplaceData.Provider value={{ publish, indexOnly: true }}>
           <Marketplace />
         </MarketplaceData.Provider>
       )}

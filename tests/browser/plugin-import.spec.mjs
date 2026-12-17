@@ -1293,16 +1293,10 @@ publisherTest(
     await page.goto(`${app.origin}/?linked=1`);
     await openPage(page, "Messages");
     const installLink = `buzz://plugin-install?id=${id}&url=${encodeURIComponent(url)}&sha256=${sha256}`;
-    await page.evaluate(
-      ({ installLink, catalogRevision }) => {
-        const artifact = window.publisherMarketplaceCatalog.plugins[0].artifact;
-        artifact.url = artifact.url.replace(artifact.sha256, catalogRevision);
-        artifact.sha256 = catalogRevision;
-        window.heldPublisherCatalog = new Promise(() => {});
-        window.deliverPluginLink(installLink);
-      },
-      { installLink, catalogRevision },
-    );
+    await page.evaluate((link) => {
+      window.heldPublisherCatalog = new Promise(() => {});
+      window.deliverPluginLink(link);
+    }, installLink);
     const loading = product.getByText("Loading plugin details…");
     await expect(loading).toBeVisible();
     await expect(button(product, "Install")).toHaveCount(0);
@@ -1331,11 +1325,19 @@ publisherTest(
     await button(listing, "Install").click();
     await expect(button(review, sha256)).toBeVisible();
     // A focus refresh during checkout must not replace the reviewed instructions.
-    await page.evaluate(() => {
+    await page.evaluate((revision) => {
       const listing = window.publisherMarketplaceCatalog.plugins[0];
-      listing.setup = [{ title: "Instructions from the new catalog" }];
+      const artifact = listing.artifact;
+      artifact.url = artifact.url.replace(artifact.sha256, revision);
+      artifact.sha256 = revision;
+      listing.setup = [
+        {
+          title: "Instructions from the new catalog",
+          command: "example upgrade",
+        },
+      ];
       window.dispatchEvent(new Event("focus"));
-    });
+    }, catalogRevision);
     await button(review, "Install plugin").click();
     await expect(review).toBeHidden();
     await expect(
@@ -1374,18 +1376,9 @@ publisherTest(
     await expect(media).toBeVisible();
     const moreActions = button(listing, "More plugin actions");
     await moreActions.click();
-    await page.getByRole("menuitem", { name: "Review setup steps" }).click();
-    const reopened = page.getByRole("dialog", {
-      name: "Example publisher plugin setup steps",
-    });
     await expect(
-      reopened.getByText("Instructions from the new catalog"),
-    ).toBeVisible();
-    await expect(button(reopened, "Copy to clipboard")).toBeVisible();
-    await expect(product).toBeHidden();
-    await button(reopened, "Close").click();
-    await expect(moreActions).toBeFocused();
-    await moreActions.click();
+      page.getByRole("menuitem", { name: "Review setup steps" }),
+    ).toHaveCount(0);
     await page.getByRole("menuitem", { name: "Review access" }).click();
     const accessDialog = page.getByRole("dialog", {
       name: "What this plugin can do",
@@ -1437,6 +1430,25 @@ publisherTest(
     await expect(update).toBeHidden();
     await expect(button(listing, "Disable")).toBeVisible();
     await expect(button(listing, "Update")).toHaveCount(0);
+    await moreActions.click();
+    await page.getByRole("menuitem", { name: "Review setup steps" }).click();
+    const reopened = page.getByRole("dialog", {
+      name: "Example publisher plugin setup steps",
+    });
+    await expect(
+      reopened.getByText("Instructions from the new catalog"),
+    ).toBeVisible();
+    await expect(button(reopened, "Copy to clipboard")).toBeVisible();
+    await expect(product).toBeHidden();
+    await button(reopened, "Close").click();
+    await expect(moreActions).toBeFocused();
+    await page.evaluate(() => {
+      window.publisherMarketplaceCatalog.plugins.shift();
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect(product.getByRole("link", { name: "Docs" })).toHaveCount(0);
+    await expect(button(product, "Disable")).toBeVisible();
+    await expect(button(product, "Update")).toHaveCount(0);
   },
 );
 
@@ -3779,6 +3791,53 @@ test("a recommended plugin URL whose download doesn't match its SHA-256 never in
     },
   ]);
 });
+
+publisherTest(
+  "a pinned installation omits setup commands from a different published release",
+  async ({ page, app }) => {
+    const link = `buzz://plugin-install?id=example.artifact&url=${encodeURIComponent(artifactUrl)}&sha256=${artifactSha}`;
+    await page.addInitScript(
+      ({ url, sha256 }) => {
+        window.publisherMarketplaceCatalog = {
+          schemaVersion: 1,
+          plugins: [
+            {
+              slug: "artifact",
+              id: "example.artifact",
+              name: "Artifact",
+              tagline: "A later release",
+              artifact: { url, sha256 },
+              setup: [{ title: "Upgrade the CLI", command: "example upgrade" }],
+            },
+          ],
+        };
+      },
+      {
+        url: artifactUrl.replace(artifactSha, "b".repeat(64)),
+        sha256: "b".repeat(64),
+      },
+    );
+    await nativeImports(page, artifactPlugin, { warnings: [] }, [link]);
+    await servesArtifact(page);
+    await page.goto(app.origin);
+    const product = page.getByRole("dialog", { name: "Plugin details" });
+    await expect(product.getByText("A later release")).toBeVisible();
+    await button(product, "Install").click();
+    await button(page, "Install plugin").click();
+    const success = page.getByRole("dialog", { name: "Artifact installed" });
+    await expect(success).toBeVisible();
+    await expect(success.getByText("example upgrade")).toHaveCount(0);
+    await expect(button(success, "Copy to clipboard")).toHaveCount(0);
+    await button(success, "View plugin details").click();
+    await button(product, "More plugin actions").click();
+    await expect(
+      page.getByRole("menuitem", { name: "Review access" }),
+    ).toBeVisible();
+    await expect(
+      page.getByRole("menuitem", { name: "Review setup steps" }),
+    ).toHaveCount(0);
+  },
+);
 
 test("an artifact link reviews and installs the pinned URL", async ({
   page,

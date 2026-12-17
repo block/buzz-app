@@ -736,6 +736,34 @@ wire body), for a withdrawal that would drop `message-data`, for a message that
 shows its agent owner's edit, and when the read fails. It resolves to the
 edit's event ID; delivery follows the outbox like any edit.
 
+### Get a local receipt for a held send
+
+Use `session.outbox.sendHeldWithReceipt` when a plugin needs to confirm the
+local save for one held event. Check for the method before sending.
+
+```ts
+const { outbox } = ctx.relay.snapshot().session;
+if (!outbox?.sendHeldWithReceipt) {
+  throw new Error("This Buzz version cannot confirm a held send was saved.");
+}
+const { id, persisted } = outbox.sendHeldWithReceipt(
+  input, hold, recovery, active,
+);
+await persisted;
+```
+
+The method returns the event ID at enqueue. `persisted` resolves when the
+initial local journal write for that event commits and rejects if that save
+fails. It can settle while signing, verification, a delivery slot, or the
+relay is still pending. The receipt records local persistence only.
+
+The arguments and delivery rules match `sendHeld`. Each attempt waits for
+`hold(id)` after signing and runs the normal publication checks, including
+the final `active` check if supplied. To retry, use the same event ID. Supply
+a new hold on retry after a reload. On older hosts, `sendHeld` can still queue
+a held event and return its ID. If you require the local receipt, check for
+`sendHeldWithReceipt` and stop before enqueue when it is absent.
+
 ### Send a message that waits for the relay
 
 `session.outbox.send` fails a message when the relay does not answer within

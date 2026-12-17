@@ -76,9 +76,10 @@ import { createPanelMemory, type PanelMemory } from "./panel-memory";
 import { PullFiles } from "./PullFiles";
 import { PullConversation } from "./PullConversation";
 import { GitHubSettings } from "./GitHubSettings";
+import { showGitHubCards, subscribeGitHubCards } from "./card-preference";
 import { openGitHubLinksInBuzz } from "./link-preference";
 import { openLinksInBrowser } from "../../features/browser/link-preference";
-import { CodeRailCard, CodePanel } from "./CodePreview";
+import { CodeRailCard, CodePanel, codeCardSizes } from "./CodePreview";
 import { createCodeReader, parseCodeLink } from "./code";
 import { parsePullDiffLink, type DiffLines } from "./pull-diff-link";
 
@@ -187,14 +188,41 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // A line link gets a card with its lines in the message's preview rail; a
   // whole-file link only its label. Opening either shows the file in the
   // panel.
-  ctx.conversation.registerLinkPreview({
-    id: "code",
-    title: "Code viewer",
-    matches: (url) => !!parseCodeLink(url)?.lines,
-    rail: true,
-    // Code is a picture of the thing, so it prefers the large slot.
-    sizes: () => ({ small: true, large: { aspect: 1.6 }, prefer: "large" }),
-    component: (props) => <CodeRailCard {...props} reader={code} />,
+  ctx.effect(() => {
+    let registration: ReturnType<typeof ctx.inject> | undefined;
+    let pending = Promise.resolve();
+    let disposed = false;
+    const sync = () => {
+      pending = pending
+        .catch(() => {})
+        .then(async () => {
+          const enabled = !disposed && showGitHubCards();
+          if (enabled && registration) return;
+          if (!enabled) {
+            const current = registration;
+            registration = undefined;
+            await current?.dispose();
+            return;
+          }
+          registration = ctx.inject(["conversation"], (scope) => {
+            scope.conversation.registerLinkPreview({
+              id: "code",
+              title: "Code viewer",
+              matches: (url) => !!parseCodeLink(url)?.lines,
+              sizes: codeCardSizes,
+              component: (props) => <CodeRailCard {...props} reader={code} />,
+            });
+          });
+        });
+    };
+    const stop = subscribeGitHubCards(sync);
+    sync();
+    return () => {
+      disposed = true;
+      stop();
+      sync();
+      return pending;
+    };
   });
   ctx.panels.register({
     id: "code",

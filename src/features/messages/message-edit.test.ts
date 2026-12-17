@@ -229,6 +229,10 @@ describe("messageEditDraft", () => {
     ],
     ["a \\*literal\\*", ["paragraph: a \\*literal\\*"]],
     ["R&amp;D at example.org", ["paragraph: R&amp;D at example.org"]],
+    [
+      "**example&#46;org**\n\n**bold**",
+      ["paragraph: **example&#46;org**", "paragraph: ", "paragraph: bold"],
+    ],
     ["Use \\|\\| before ||secret||", ["paragraph: Use \\|\\| before secret"]],
     [
       "||secret|| and ||**bold secret**||",

@@ -151,11 +151,27 @@ class DraftReader {
    * and entities. Its source still holds the quote and list prefixes of its
    * continuation lines, which the composer does not. */
   text(node: Text, marks: readonly Mark[]) {
+    if (this.#chat) return text(this.typed(node), marks);
     const source = this.raw(node);
-    if (this.#chat) return text(source.replace(/\n[ \t>]*/g, "\n"), marks);
     return text(
       node.value.replace(/\n/g, " "),
       source === node.value ? marks : [...marks, schema.marks.literal.create()],
+    );
+  }
+
+  typed(node: Text) {
+    return this.raw(node).replace(/\n[ \t>]*/g, "\n");
+  }
+
+  /** Serializing marked text decodes its escapes and entities, so chat keeps
+   * a paragraph as source when its marked text has any. */
+  escapedInMark(node: RootContent, marked = false): boolean {
+    if (node.type === "text") return marked && this.typed(node) !== node.value;
+    return (
+      "children" in node &&
+      node.children.some((child) =>
+        this.escapedInMark(child, marked || inlineMarks.has(node.type)),
+      )
     );
   }
 
@@ -214,7 +230,8 @@ class DraftReader {
    * them a second time. Fully supported containers keep their rich structure. */
   supportedBlock(node: RootContent): boolean {
     // Chat text keeps its newlines, so it has no folded source to tell apart.
-    if (node.type === "paragraph") return this.#chat || this.singleLine(node);
+    if (node.type === "paragraph")
+      return this.#chat ? !this.escapedInMark(node) : this.singleLine(node);
     // The chat composer formats no headings or task items.
     if (node.type === "heading") return !this.#chat && this.singleLine(node);
     if (node.type === "code") return node.meta == null;

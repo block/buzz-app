@@ -20722,18 +20722,23 @@ it("stops a provider's post of a hosted agent's queued message when access ends"
 
 it("answers a caller's posting access to an exact conversation from applied state", async () => {
   hostedJournal();
-  const access = vi.fn(
-    (_caller: string, route: { channel: string; root?: string | undefined }) =>
-      route.channel !== hostedChannel
-        ? ("denied" as const)
-        : route.root
-          ? ("unknown" as const)
-          : ("allowed" as const),
-  );
+  // What the session has applied: the channel's roster and the threads it holds.
+  const members = new Set([hostedKey]);
+  const threads = new Set<string>();
   const { plugin, service, session, request } = await toolCaller({
     extend: ({ native, session }) => {
       Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
-      Object.assign(session, { agentMessageAccess: access });
+      Object.assign(session, {
+        agentMessageAccess: (
+          caller: string,
+          route: { channel: string; root?: string | undefined },
+        ) =>
+          route.channel !== hostedChannel || !members.has(caller)
+            ? "denied"
+            : route.root && !threads.has(route.root)
+              ? "unknown"
+              : "allowed",
+      });
     },
   });
   const agent = service
@@ -20743,28 +20748,22 @@ it("answers a caller's posting access to an exact conversation from applied stat
   const delivery = plugin.agents.messageDelivery;
   assert.exists(delivery);
   vi.mocked(session.readRemote).mockClear();
+  const thread = { channel: hostedChannel, root: request.root };
   expect(delivery.postingAccess(agent.key, { channel: hostedChannel })).toBe(
     "allowed",
   );
-  expect(
-    delivery.postingAccess(agent.key, {
-      channel: hostedChannel,
-      root: request.root,
-    }),
-  ).toBe("unknown");
   expect(delivery.postingAccess(agent.key, { channel: "elsewhere" })).toBe(
     "denied",
   );
-  // It asks what queue admission asks, as the agent, and reads no relay.
-  expect(access).toHaveBeenLastCalledWith(
-    hostedKey,
-    {
-      channel: "elsewhere",
-      root: undefined,
-      replyTo: undefined,
-      wake: undefined,
-    },
-    true,
+  // A thread whose root is not held yet has no answer, and gets one when it is.
+  expect(delivery.postingAccess(agent.key, thread)).toBe("unknown");
+  threads.add(request.root);
+  expect(delivery.postingAccess(agent.key, thread)).toBe("allowed");
+  // The answer follows the roster: a removed agent can post nowhere.
+  members.delete(hostedKey);
+  expect(delivery.postingAccess(agent.key, thread)).toBe("denied");
+  expect(delivery.postingAccess(agent.key, { channel: hostedChannel })).toBe(
+    "denied",
   );
   expect(session.readRemote).not.toHaveBeenCalled();
   // A route that admission refuses as malformed is refused here too.

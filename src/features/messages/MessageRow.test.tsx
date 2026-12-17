@@ -5401,6 +5401,7 @@ it.each(["more button", "context menu"] as const)(
     type MenuProps = {
       openPopover?: ((from: Element) => void) | undefined;
     };
+    let closeFlag: (() => void) | undefined;
     const entry = (id: string) => ({
       id,
       title: id,
@@ -5437,9 +5438,12 @@ it.each(["more button", "context menu"] as const)(
       },
       {
         ...entry("Flag"),
-        component: ({ openPopover }: MenuProps) => (
-          <MenuItem>{openPopover ? "Flag with popover" : "Flag"}</MenuItem>
-        ),
+        component: ({ openPopover, close }: MenuProps & { close(): void }) => {
+          closeFlag = close;
+          return (
+            <MenuItem>{openPopover ? "Flag with popover" : "Flag"}</MenuItem>
+          );
+        },
       },
     ];
     const none: never[] = [];
@@ -5517,6 +5521,9 @@ it.each(["more button", "context menu"] as const)(
       await waitFor(() =>
         expect(within(popover).getByLabelText("Language")).toHaveFocus(),
       );
+      // Another menu action's late close leaves it open.
+      act(() => closeFlag?.());
+      expect(popover).toBeInTheDocument();
       fireEvent.click(within(popover).getByRole("button", { name: "Done" }));
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
       expect(

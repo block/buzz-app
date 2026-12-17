@@ -1084,7 +1084,11 @@ function MessageRowContent({
                 props={{
                   message: row,
                   session,
-                  close: () => setOpenAction(undefined),
+                  // Leaves another action's dialog or popover open.
+                  close: () =>
+                    setOpenAction((current) =>
+                      current?.action === action ? undefined : current,
+                    ),
                 }}
                 row={rowRef}
                 openPopover={

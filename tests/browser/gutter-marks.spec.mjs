@@ -1213,6 +1213,20 @@ test("live membership changes move the gutter mark with its title callout and ne
     "aria-expanded",
     "false",
   );
+  const morgan = history
+    .locator("[data-membership-row]")
+    .last()
+    .getByRole("button", { name: "View Morgan Longfellow profile" });
+  await morgan.focus();
+  await page
+    .getByRole("button", { name: "Remove title" })
+    .evaluate((button) => button.click());
+  await expect(shared).toHaveCount(1);
+  await expect(morgan).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("output")).toHaveText(
+    "Opened profile Morgan Longfellow",
+  );
   await page.getByRole("button", { name: "Arrive chat" }).click();
   await arrive.click();
   const mark = history.locator("[data-gutter-side]").last();

@@ -458,6 +458,20 @@ function Fixture() {
                     Remove member
                   </Button>
                 )}
+                {notices && (
+                  <Button
+                    onClick={() =>
+                      setRows((current) =>
+                        current.filter(
+                          (row) =>
+                            !row.threadTitle || !row.id.startsWith("live-"),
+                        ),
+                      )
+                    }
+                  >
+                    Remove title
+                  </Button>
+                )}
                 <Button
                   onClick={() =>
                     appendLiveRow({

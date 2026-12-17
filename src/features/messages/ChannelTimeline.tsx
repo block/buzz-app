@@ -306,6 +306,21 @@ function renderedMessageId(noticeIds: ReadonlyMap<string, string>, id: string) {
   return noticeIds.get(id) ?? id;
 }
 
+// A notice can leave a gutter run and join a standalone membership row.
+function visibleRowId(
+  rows: readonly TimelineRow[],
+  noticeIds: ReadonlyMap<string, string>,
+  id: string,
+) {
+  return (
+    noticeIds.get(id) ??
+    rows.find(
+      (row) =>
+        row.id === id || row.membershipRows?.some((member) => member.id === id),
+    )?.id
+  );
+}
+
 function positionAt(
   element: HTMLElement,
   restoredAnchor?: string,
@@ -1127,6 +1142,10 @@ function Timeline({
   const [focusedMessageId, setFocusedMessageId] = useState<string>();
   const [focusedActivityId, setFocusedActivityId] = useState<string>();
   const [focusedMember, setFocusedMember] = useState<string>();
+  const focusedNoticeId =
+    focusedMember &&
+    focusedMessageId &&
+    visibleRowId(rows, noticeIds, focusedMessageId);
   // Folding, stacking, and cached measurements share the same visibility.
   const foldedActivity = new Set(
     [...hiddenActivity].filter(
@@ -1140,12 +1159,10 @@ function Timeline({
       element.ownerDocument.activeElement !== element.ownerDocument.body
     )
       return;
-    // Live arrivals can move a notice into a run or reorder its names.
-    // Prefer the same member while their profile is still visible.
-    const notice = focusedMessageId && noticeIds.get(focusedMessageId);
-    if (notice && focusedMember) {
+    // Regrouping can remount a profile even when the member stays visible.
+    if (focusedNoticeId && focusedMember) {
       const profile = element.querySelector<HTMLButtonElement>(
-        `[data-message-id="${CSS.escape(notice)}"] [data-membership-profile="${CSS.escape(focusedMember)}"]`,
+        `[data-message-id="${CSS.escape(focusedNoticeId)}"] [data-membership-profile="${CSS.escape(focusedMember)}"]`,
       );
       if (profile) {
         profile.focus({ preventScroll: true });
@@ -1160,7 +1177,7 @@ function Timeline({
     group
       ?.querySelector<HTMLButtonElement>("button")
       ?.focus({ preventScroll: true });
-  }, [rows, focusedActivityId, focusedMessageId, focusedMember, noticeIds]);
+  }, [rows, focusedActivityId, focusedNoticeId, focusedMember]);
   // Only read at mount and unmount, so build it on demand.
   const signature = () =>
     `${geometrySignature(visibleRows, profiles, resolveName)}:${titlePresentation}:${JSON.stringify([...foldedActivity].sort())}`;
@@ -1484,8 +1501,12 @@ function Timeline({
     savedId && noticeIds.has(savedId) && !savedPosition.current?.bottom
       ? containedOwners.get(savedId)
       : undefined;
+  const focusedNoticeOwner =
+    focusedNoticeId &&
+    (containedOwners.get(focusedNoticeId) ?? focusedNoticeId);
   const keptIndices = (nothingKept ? [] : rows).flatMap((row, index) =>
     row.id === savedNoticeOwner ||
+    row.id === focusedNoticeOwner ||
     row.id === focusedMessageId ||
     row.id === focusedActivityId ||
     row.id === gutterArrival.active?.runId ||
@@ -1508,12 +1529,7 @@ function Timeline({
       // Keep the restored event anchored through that change until reader input.
       const anchor = restoredAnchor.current;
       const renderedAnchor = anchor
-        ? (noticeIds.get(anchor.id) ??
-          rows.find(
-            (row) =>
-              row.id === anchor.id ||
-              row.membershipRows?.some((member) => member.id === anchor.id),
-          )?.id)
+        ? visibleRowId(rows, noticeIds, anchor.id)
         : undefined;
       const position = positionAt(element, renderedAnchor);
       // A removed saved row cannot keep a restoration alive once a visible row

@@ -915,7 +915,7 @@ function fixture(
     release,
   };
 }
-it("keeps resumed Codex idle until a marked reply can route in the runner's community", async () => {
+it("starts resumed Codex once when a marked reply routes across a plugin update", async () => {
   const f = fixture();
   const signer = keypair();
   const communityOrigin = "https://background.example.org";
@@ -939,11 +939,9 @@ it("keeps resumed Codex idle until a marked reply can route in the runner's comm
   const admissions = createSessionAdmissions(ctx, memoryStorage());
   let reachableOrigin = "https://selected.example.org";
   const startedRouting = deferred<void>();
+  const closed = deferred<void>();
+  const replacementStarted = deferred<void>();
   const confirmedBinding = deferred<{ root: string; parent: string }>();
-  const route = vi.fn(() => {
-    startedRouting.resolve();
-    return confirmedBinding.promise;
-  });
   const routeResult = { root, parent: "d".repeat(64) };
   const base = f.delivery(event.content);
   const delivery: Delivery = {
@@ -966,9 +964,12 @@ it("keeps resumed Codex idle until a marked reply can route in the runner's comm
         true, // Native placement recorded before the signed intent was recognized.
       ),
   };
-  try {
-    await ctx
-      .extend({ pluginOwner: { id: "example", revision: "one" } })
+  const install = (
+    revision: string,
+    route: () => Promise<{ root: string; parent: string }>,
+  ) =>
+    ctx
+      .extend({ pluginOwner: { id: "example", revision } })
       .plugin((plugin) => {
         admissions.register(plugin, {
           id: "tasks",
@@ -978,25 +979,44 @@ it("keeps resumed Codex idle until a marked reply can route in the runner's comm
           route,
           prepare: async () => undefined,
         });
-      })
-      .await();
+      });
+  try {
+    const old = install("one", async () => {
+      startedRouting.resolve();
+      await closed.promise;
+      throw new Error("Artifact collection closed");
+    });
+    await old.await();
     await expect(f.runtime.run(delivery)).rejects.toThrow(
       "invocation router is unavailable",
     );
     expect(f.starts()).toHaveLength(0);
 
     reachableOrigin = communityOrigin;
-    const retry = f.runtime.run(delivery);
-    const admitted = expect(retry).resolves.toBeUndefined();
+    const running = f.runtime.run(delivery);
+    const admitted = expect(running).resolves.toBeUndefined();
     try {
       await Promise.race([
         startedRouting.promise,
-        retry.then(() => {
-          throw new Error("The retry skipped invocation routing");
+        running.then(() => {
+          throw new Error("Codex skipped invocation routing");
+        }),
+      ]);
+      await old.dispose();
+      closed.resolve();
+      await install("two", () => {
+        replacementStarted.resolve();
+        return confirmedBinding.promise;
+      }).await();
+      await Promise.race([
+        replacementStarted.promise,
+        running.then(() => {
+          throw new Error("Codex skipped the replacement router");
         }),
       ]);
       expect(f.starts()).toHaveLength(0);
     } finally {
+      closed.resolve();
       confirmedBinding.resolve(routeResult);
     }
     await admitted;
@@ -1005,6 +1025,7 @@ it("keeps resumed Codex idle until a marked reply can route in the runner's comm
       { key: JSON.stringify(["channel", routeResult.parent]) },
     ]);
     await f.complete();
+    expect(f.starts()).toHaveLength(1);
   } finally {
     await ctx.fiber.dispose();
   }

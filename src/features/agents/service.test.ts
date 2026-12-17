@@ -128,6 +128,7 @@ import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
 import * as agentState from "./state";
 import { MentionListeners } from "./mention-listeners";
+import { attentionWakes } from "./attention-spend";
 import {
   INTERRUPTED_PREFIX,
   readInterrupted,
@@ -147,7 +148,15 @@ import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
 import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
 import { NoticesService, type ShownNotice } from "../notices/service";
-import { readTeams, writeRecord, writeTeams, type AgentRecord } from "./store";
+import {
+  readRecords,
+  readTeams,
+  recordKey,
+  recordText,
+  writeRecord,
+  writeTeams,
+  type AgentRecord,
+} from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
   createDeviceSettings,
@@ -6499,7 +6508,20 @@ it.each(["mention", "watch"] as const)(
       await f.service.create({ type: "example/echo", name: "Echo" });
       await firstClaimStarted.promise;
       if (lane === "watch")
-        await f.service.save(bot, { attentionEnabled: true });
+        await f.service.save(bot, {
+          attentionEnabled: true,
+          attention: {
+            "watch/removed-before-reclaim": {
+              type: "event",
+              interest_id: "default",
+              enabled: true,
+              since: 1,
+              channels: [channel],
+              kinds: [9],
+              tags: { t: ["deploy"] },
+            },
+          },
+        });
       const pending =
         lane === "mention"
           ? event("custody-mention", {
@@ -6513,6 +6535,10 @@ it.each(["mention", "watch"] as const)(
       f.emit({ events: [pending], channelId: channel });
       // The responsible native claim is held, so execution cannot start yet.
       expect(f.run).not.toHaveBeenCalled();
+      if (lane === "watch")
+        expect(await attentionWakes(f.storage, bot).recentActivity()).toEqual(
+          [],
+        );
 
       const refreshing = vi.spyOn(f.service, "refresh");
       f.native.list.mockImplementation(async () => {
@@ -6531,12 +6557,23 @@ it.each(["mention", "watch"] as const)(
       await vi.advanceTimersByTimeAsync(5_000);
       await reclaimStarted.promise;
       expect(f.run).not.toHaveBeenCalled();
+      if (lane === "watch")
+        await f.service.save(bot, {
+          attention: { "watch/removed-before-reclaim": null },
+        });
       reclaim.resolve(true);
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
       expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
         type: lane,
         event: pending,
       });
+      if (lane === "watch")
+        expect(
+          await attentionWakes(f.storage, bot).recentActivity(),
+        ).toMatchObject([
+          { id: "channel", event: "fired", started_turn: true },
+          { id: "removed-before-reclaim", event: "removed" },
+        ]);
       // Disposal closes the producers and runners before the final negative
       // assertion; a promise flush or elapsed delay is not the completion barrier.
       await f.ctx.fiber.dispose();
@@ -8402,6 +8439,131 @@ describe("an agent in several communities", () => {
     );
     expect(service.find(bot)?.attention).toEqual({});
   });
+
+  it.each(["leave", "forget"] as const)(
+    "clears the home's Attention history after %s and rejoin",
+    async (how) => {
+      const { service, storage, select, connect } = await joined();
+      for (const key of [bot, away]) {
+        await service.save(key, {
+          attention: {
+            "interest/retired": {
+              type: "interest",
+              instructions: "Check releases.",
+            },
+          },
+        });
+        await service.save(key, { attention: { "interest/retired": null } });
+      }
+      const homeHistory = attentionWakes(storage, bot);
+      const awayHistory = attentionWakes(storage, away);
+      expect(await homeHistory.recentActivity()).toMatchObject([
+        { id: "retired", event: "removed", actor: "owner" },
+      ]);
+      if (how === "forget") {
+        connect(false);
+        await expect(service.leave(bot)).rejects.toThrow("isn't connected");
+        expect(await homeHistory.recentActivity()).toHaveLength(1);
+        await service.forget(bot);
+        connect(true);
+      } else {
+        await service.leave(bot);
+      }
+      select("https://relay.example.test");
+      const joinedAgain = await service.join(away);
+      expect(joinedAgain.agent.key).toBe(bot);
+      expect(await homeHistory.recentActivity()).toEqual([]);
+      expect(await awayHistory.recentActivity()).toMatchObject([
+        { id: "retired", event: "removed", actor: "owner" },
+      ]);
+    },
+  );
+
+  it.each(["leave and rejoin", "save settings"] as const)(
+    "keeps prior Attention history hidden when Stable uses the membership to %s",
+    async (operation) => {
+      const local = memoryStorage() as AgentStore;
+      const versions = new Map<string, string>();
+      const storage: AgentStore = {
+        ...local,
+        set(key, value) {
+          versions.set(key, crypto.randomUUID());
+          return local.set(key, value);
+        },
+        async readEntry(key) {
+          const value = local.get(key);
+          return value === null
+            ? null
+            : { value, version: versions.get(key) ?? null };
+        },
+      };
+      const { service, native, select, second } = await joined({ storage });
+      const history = attentionWakes(storage, bot);
+      const removeInterest = async (slug: string) => {
+        await service.save(bot, {
+          attention: {
+            [slug]: { type: "interest", instructions: "Check releases." },
+          },
+        });
+        await service.save(bot, { attention: { [slug]: null } });
+      };
+      await removeInterest("interest/old");
+      expect(await history.recentActivity()).toMatchObject([
+        { event: "removed", id: "old" },
+      ]);
+      const record = readRecords(storage)[bot];
+      if (!record) throw new Error("Expected saved home settings");
+      if (operation === "leave and rejoin") {
+        // Stable removes and recreates the native row, keeping the config's
+        // home record when another community's membership stays active.
+        const member = { pubkey: bot, relay: echo.relay };
+        await native.beginLeave(member);
+        await native.holdRemoval(member);
+        await native.remove(member);
+        await native.forget(member);
+        await native.releaseRemoval(member);
+        await storage.set(
+          recordKey(bot),
+          recordText({ pubkey: bot, config: record.config, attention: {} }),
+        );
+        await native.join(bot, second.origin, echo.relay, undefined);
+      } else {
+        // Stable's settings serializer does not carry Beta's history marker.
+        await storage.set(
+          recordKey(bot),
+          recordText({ ...record, config: { reply: "Updated in Stable" } }),
+        );
+      }
+      select("https://relay.example.test");
+      await service.refresh();
+      expect(service.find(bot)?.key).toBe(bot);
+      expect(await history.recentActivity()).toEqual([]);
+      const stableSettings = await storage.read(recordKey(bot));
+      await history.activity(
+        {
+          slug: "watch/build",
+          modifiedAt: 0,
+          value: {
+            type: "event",
+            interest_id: "releases",
+            enabled: true,
+            since: 1,
+            channels: "all",
+            kinds: [9],
+          },
+        },
+        { event: "fired", wake: "background" },
+      );
+      expect(await storage.read(recordKey(bot))).toBe(stableSettings);
+      expect(await history.recentActivity()).toMatchObject([
+        { event: "fired", id: "build", started_turn: false },
+      ]);
+      await removeInterest("interest/new");
+      expect(
+        (await history.recentActivity()).map(({ id }) => id).sort(),
+      ).toEqual(["build", "new"]);
+    },
+  );
 
   it("deletes from every community, the one shown last, and forgets one it could not reach", async () => {
     const { service, leave, select } = await joined();
@@ -23976,6 +24138,18 @@ it("removes a relay agent's spent timer as the agent, with prev, after its last 
       ["prev", seeded?.id as string],
     ]),
   );
+  expect(
+    await f.run.mock.calls[0]?.[0].agent.attention.recentActivity?.(),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: "once",
+        event: "removed",
+        actor: "automatic",
+        revision: f.heads.get(await attentionD(f.home, "watch/once"))?.id,
+      }),
+    ]),
+  );
 });
 
 it("removes a spent timer this device created after its last task, before the live view shows it", async () => {
@@ -24066,6 +24240,13 @@ it("keeps a relay agent's timer that its owner saved again during its last task"
   });
   // The finished task removes nothing it did not run from.
   expect(f.heads.get(d)?.id).toBe(added?.id);
+  expect(
+    await f.run.mock.calls[0]?.[0].agent.attention.recentActivity?.(),
+  ).toEqual(
+    expect.not.arrayContaining([
+      expect.objectContaining({ id: "once", event: "removed" }),
+    ]),
+  );
   expect(
     f
       .agentWrites()

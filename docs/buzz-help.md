@@ -142,8 +142,12 @@ if that desktop app is up and running.
   a plugin's link to a message, returns you to that page when you close it.
   The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
-  with the thread closed. Calls and apps always open as tabs on the
-  right.
+  with the thread closed. In Messages, open thread tabs return in the same
+  pane and order on this device after a restart, once their conversations are
+  available. The side pane keeps its selection and whether it was shown or
+  hidden. The main pane starts on the conversation unless you open a thread
+  link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
+  always open as tabs on the right.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the
@@ -312,8 +316,9 @@ if that desktop app is up and running.
   default) or **Gutter marks** for title-only thread roots. This choice is
   local to your device and channel. Hover a mark to preview its title rows.
   Click a preview row to open its thread, or press Escape to dismiss the card.
-  Click the mark to show its title rows inline. Click the mark again or press
-  Escape to close the rows.
+  Membership changes between titles share one notice beside the marks.
+  Click a mark to see the titles and notices in order. Click the mark again
+  or press Escape to close the rows.
   Command- or Control-click a single mark to open it directly.
   With **Gutter marks**, newly arriving messages briefly pop out beside their
   mark (in full when short, or as a two-line preview when longer or with
@@ -909,6 +914,14 @@ this PR." The agent's **Attention** tab lists what it's following, and you can
 pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
+Ask the agent to check `interest_show`, `watch_show` or `watch_list` for recent
+Attention activity on this device. The tools keep up to seven days of metadata
+about fires, turn handoffs, completions and removals, including who removed an
+item and any reason they gave.
+By default, `watch_list` shows recently removed watches whose last delivery
+address matches the current conversation. Use `status: removed` to list removed
+watches from all conversations and independent Interests, or `watch_show` to
+look up a removed watch by ID.
 An agent can list the wake-ups its watches and timers have running, queued or
 held in this copy of the app with `wake_list`. It can cancel a waiting event or
 timer wake-up with `wake_cancel`. The list lives in memory and is gone when the

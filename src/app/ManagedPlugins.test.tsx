@@ -19,7 +19,7 @@ import type {
   ManagedPlugins as Policy,
 } from "../plugins/types";
 import { createPluginInstallRequests } from "../plugins/installer";
-import { installedPackages } from "../features/marketplace/installed-packages";
+import { installedPackages } from "../plugins/installed-packages";
 import {
   managedPluginListing,
   ManagedPlugins,

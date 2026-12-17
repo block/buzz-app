@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { PluginInfo } from "../../plugins/types";
+import type { PluginInfo } from "./types";
 import { installedPackages } from "./installed-packages";
 
 const id = "publisher.notes";
@@ -70,6 +70,7 @@ it("keeps a unique installed listing for setup without choosing an update among 
 it("reports ambiguous, missing and unrelated packages without offering a replacement", () => {
   for (const releases of [
     installedPackages([plugin], undefined, []),
+    installedPackages([plugin, plugin], undefined, [listing]),
     installedPackages([plugin], undefined, [listing, listing]),
     installedPackages(
       [
@@ -92,4 +93,22 @@ it("reports ambiguous, missing and unrelated packages without offering a replace
     expect(releases.incomplete).toBe(true);
     expect(releases.current.size + releases.updates.size).toBe(0);
   }
+});
+
+it("accepts a stable download path but never substitutes a digest in the hostname", () => {
+  const stable = { ...listing.artifact, url: "https://example.org/notes.json" };
+  const releases = installedPackages(
+    [{ ...plugin, updateSource: { ...old, url: stable.url } }],
+    undefined,
+    [{ artifact: stable }],
+  );
+  expect(releases.updates.has(id)).toBe(true);
+  const host = (digest: string) => `https://${digest}.example.org/notes.json`;
+  const unrelated = installedPackages(
+    [{ ...plugin, updateSource: { ...old, url: host(old.sha256) } }],
+    undefined,
+    [{ artifact: { ...next, id, url: host(next.sha256) } }],
+  );
+  expect(unrelated.updates.size).toBe(0);
+  expect(unrelated.incomplete).toBe(true);
 });

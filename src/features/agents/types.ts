@@ -36,6 +36,7 @@ import type {
   ProtectionBinding,
 } from "../agent-protection/service";
 import type { StepOrigin } from "./local-activity";
+import type { TurnFolderErrorCode } from "./turn-folder-fallback";
 import type { SettingsSchema, Subject } from "./agent-config";
 import type { Mode } from "./agent-start";
 import type { ConfigBase, Side } from "./community-config";
@@ -80,7 +81,7 @@ import type {
   TimerState,
   TimerWatch,
 } from "./attention";
-import type { AttentionSpend } from "./attention-spend";
+import type { AttentionActivity, AttentionSpend } from "./attention-spend";
 import type {
   ClassifierAvailability,
   Shown,
@@ -776,6 +777,8 @@ export type AgentAttention = Readonly<{
   show(slug: string, interest?: string): Promise<Shown>;
   interests(search?: string): readonly string[];
   watches(filter?: WatchFilter): readonly WatchSummary[];
+  /** Recent lifecycle metadata on this device, including removed objects. */
+  recentActivity?(): Promise<readonly AttentionActivity[]>;
   /** The wakes its watches and timers have running, queued or held now:
    * running first, then queued oldest first, then held. One its watch's
    * change, removal or pause voided is left out. They live in memory, in this
@@ -897,7 +900,11 @@ export type StandaloneTurn<Config = unknown> = Readonly<{
   prompt(): Promise<string | undefined>;
 }>;
 /** How a standalone turn ended. */
-export type TurnResult = Readonly<{ ok: boolean; error?: string }>;
+export type TurnResult = Readonly<{
+  ok: boolean;
+  error?: string;
+  errorCode?: TurnFolderErrorCode;
+}>;
 /** Where a turn lives: its channel, at the top level or in the thread of
  * the message `root`. */
 export type TurnPlace = Readonly<
@@ -926,13 +933,15 @@ export type Delivery<Config = unknown> = Readonly<{
     }>,
     signal?: AbortSignal,
   ): Promise<RoutedInvocation | undefined>;
-  /** The native adapter calls this after authority and conversation checks. */
+  /** The native adapter calls this after authority and conversation checks.
+   * Its request signal cancels admission without stopping the agent. */
   prepareSession?(
     placement: Readonly<{
       source: AgentSessionSource;
       conversation: AgentSessionSource;
     }>,
     deferred?: boolean,
+    requestSignal?: AbortSignal,
   ): Promise<
     Readonly<{ session: AgentSessionAssociation; context?: string }> | undefined
   >;
@@ -968,9 +977,10 @@ export type Delivery<Config = unknown> = Readonly<{
   signal: AbortSignal;
   /** Keeps the run counted as working after `run` returns, until `done`
    * settles, for a type that hands its work off and returns early. `done`
-   * resolving `{ ok: false, error }` fails the request, and with
-   * `signedOut: true` says it failed because the harness was signed out
-   * (`AgentType.credentialsRenewed`); `{ ok: true, stopped: true }` says the
+   * resolving `{ ok: false, error }` fails the request (with `errorCode`
+   * carrying a path-free `TurnFolderErrorCode`, and `signedOut: true` saying
+   * it failed because the harness was signed out,
+   * `AgentType.credentialsRenewed`); `{ ok: true, stopped: true }` says the
    * owner's Stop ended its turn. */
   workingUntil(done: PromiseLike<unknown>): void;
   /** Optional presentation evidence supplied by the harness, not inferred by the UI. */

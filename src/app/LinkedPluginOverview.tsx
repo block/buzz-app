@@ -12,7 +12,7 @@ import {
   matchesPublisherRelease,
   publisherCatalogName,
 } from "../features/marketplace/publisher-catalog";
-import { installedPackages } from "../features/marketplace/installed-packages";
+import { installedPackages } from "../plugins/installed-packages";
 import type { PageNavigation } from "../features/navigation/service";
 import type { UrlPluginSource } from "../features/navigation/targets";
 import type { PluginManager } from "../plugins/manager";

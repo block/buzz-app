@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   installedPackages,
   type InstalledPackage,
-} from "../features/marketplace/installed-packages";
+} from "../plugins/installed-packages";
 import { publisherCatalogName } from "../features/marketplace/publisher-catalog";
 import type { PluginInstallRequests } from "../plugins/installer";
 import type { PluginManager } from "../plugins/manager";

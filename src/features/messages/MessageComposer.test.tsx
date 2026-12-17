@@ -22819,6 +22819,45 @@ describe("large text paste", () => {
     await waitFor(() => expect(notice()).toBeNull());
   });
 
+  it("pastes a large copied table as a Markdown table, and attaches one too big for that", async () => {
+    const pasteTable = (input: HTMLElement, rows: number) => {
+      const cells = Array.from({ length: rows }, (_, i) => [`r${i}`, `${i}`]);
+      const text = cells.map((row) => row.join("\t")).join("\n");
+      const html = `<table>${cells
+        .map(
+          (row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`,
+        )
+        .join("")}</table>`;
+      act(() => {
+        input.focus();
+        fireEvent.paste(input, {
+          clipboardData: {
+            items: [],
+            getData: (type: string) =>
+              type === "text/plain" ? text : type === "text/html" ? html : "",
+          },
+        });
+      });
+      return text;
+    };
+    const h = await mountUploadComposer();
+    pasteTable(h.input(), 201);
+    await act(async () => {});
+    expect(chips(h.form())).toHaveLength(0);
+    expect(notice()).toBeNull();
+    expect(h.input().value).toContain(
+      "| **r0** | **0** |\n| --- | --- |\n| r1 | 1 |",
+    );
+    const big = await mountUploadComposer();
+    // Past the editor's table cell limit, the table pastes as its copied text.
+    const text = pasteTable(big.input(), 600);
+    await waitFor(() => expect(chips(big.form())).toHaveLength(1));
+    expect(big.input()).toHaveValue("");
+    fireEvent.click(big.send());
+    await waitFor(() => expect(big.uploadCalls).toHaveLength(1));
+    expect(await big.uploadCalls[0]?.file.text()).toBe(text);
+  });
+
   it("offers Paste inline only while its conversation is shown, keeping the offer when covered", async () => {
     const h = await mountUploadComposer();
     pasteText(h.input(), log);

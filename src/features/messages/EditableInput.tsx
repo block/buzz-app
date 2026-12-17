@@ -4873,12 +4873,16 @@ export function EditableInput({
           host.semantic?.kind === "skill" ? (
             <ComposerSkillChip
               token={host.semantic}
-              returnCaret={() => caretAfter(host.position)}
+              returnCaret={() =>
+                epoch === documentEpoch.current && caretAfter(host.position)
+              }
             />
           ) : host.semantic?.kind === "plugin" && renderChip ? (
             renderChip(
               host.semantic,
-              () => caretAfter(host.position, position),
+              () =>
+                epoch === documentEpoch.current &&
+                caretAfter(host.position, position),
               () => removeHost(element, epoch),
             )
           ) : host.semantic ? (

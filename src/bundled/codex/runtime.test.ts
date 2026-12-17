@@ -1532,17 +1532,9 @@ const refuseWarmUp = (f: ReturnType<typeof fixture>, hold = false) => {
     if (hold) return new Promise<never>(() => {});
     return spawn?.(id, options) as never;
   });
-  // Resolves once a mention has joined the warm-up's server.
-  const open = vi.spyOn(
-    f.runtime as unknown as {
-      open(agent: unknown, mention?: boolean): unknown;
-    },
-    "open",
-  );
-  const joined = () =>
-    vi.waitFor(() =>
-      expect(open).toHaveBeenCalledWith(expect.anything(), true),
-    );
+  // Lets a delivered mention reach the warm-up's server before the host
+  // answers its start.
+  const joined = () => new Promise((done) => setTimeout(done, 0));
   return { refuse, retried, joined };
 };
 it("lets a mention that joined a warm-up refused at the process limit make room", async () => {

@@ -9,6 +9,7 @@ import {
 import {
   type PublisherMarketplaceListing,
   publisherCatalogEnabled,
+  matchesPublisherRelease,
   publisherCatalogName,
 } from "../features/marketplace/publisher-catalog";
 import { installedPackages } from "../features/marketplace/installed-packages";
@@ -187,14 +188,16 @@ export function LinkedPluginOverview({
       {manage ? "Manage" : installed ? "Update" : "Install"}
     </Button>
   );
-  if (review && catalog)
+  if (review && catalog) {
+    const published =
+      review.listing && matchesPublisherRelease(review.listing, review.source);
     return (
       <UrlPluginInstallReview
         plugins={plugins}
         catalog={catalog}
         busy={plugins.snapshot().busy}
         source={review.source}
-        requester={review.listing ? publisherCatalogName : "A link"}
+        requester={published ? publisherCatalogName : "A link"}
         holdReview={holdReview}
         productDialog={container}
         visit
@@ -203,8 +206,7 @@ export function LinkedPluginOverview({
           setSetup(
             pluginSetup(
               review.source.id,
-              review.listing &&
-                review.listing.artifact.sha256 !== review.source.sha256
+              review.listing && !published
                 ? { name: review.listing.name }
                 : review.listing,
             ),
@@ -217,6 +219,7 @@ export function LinkedPluginOverview({
         }}
       />
     );
+  }
   return (
     <PluginProductDialog
       open

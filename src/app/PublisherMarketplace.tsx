@@ -13,6 +13,7 @@ import { useEffect, useId, useState, useCallback, type ReactNode } from "react";
 import {
   loadPublisherCatalog,
   loadPublisherInstallCounts,
+  matchesPublisherRelease,
   publisherCatalogName,
   publisherListingLink,
   type PublisherMarketplaceListing,
@@ -173,6 +174,7 @@ export function PublisherPluginOverview({
   provenance?: ReactNode;
   details?: ReactNode;
 }) {
+  const published = !pinned || matchesPublisherRelease(item, pinned);
   const maintainers = item.maintainers?.length
     ? item.maintainers
     : item.owner
@@ -192,13 +194,15 @@ export function PublisherPluginOverview({
       provenance={
         <>
           {provenance}
-          <span className={settingsStyles.pluginInstallBadge}>
-            {publisherCatalogName}
-          </span>
+          {published && (
+            <span className={settingsStyles.pluginInstallBadge}>
+              {publisherCatalogName}
+            </span>
+          )}
         </>
       }
     >
-      {!installed && !!item.setup?.length && (
+      {published && !installed && !!item.setup?.length && (
         <p
           role="note"
           className="m-0 flex items-center gap-2 rounded-[var(--radius-row)] bg-surface-inset px-3 py-2 text-body-sm"

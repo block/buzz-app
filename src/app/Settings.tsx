@@ -30,6 +30,7 @@ import {
 import {
   type PublisherMarketplaceListing,
   publisherCatalogEnabled,
+  matchesPublisherRelease,
   publisherCatalogName,
   marketplaceCategory,
   marketplaceSlug,
@@ -1930,11 +1931,8 @@ export function Settings({
   // A storefront listing can describe this link only if it refers to the exact release.
   const linkedListing =
     urlLink &&
-    publisherCatalog.listings?.find(
-      ({ artifact }) =>
-        artifact.id === urlLink.id &&
-        artifact.url === urlLink.url &&
-        artifact.sha256 === urlLink.sha256,
+    publisherCatalog.listings?.find((listing) =>
+      matchesPublisherRelease(listing, urlLink),
     );
   const waitingForLinkedListing =
     pluginsPage &&

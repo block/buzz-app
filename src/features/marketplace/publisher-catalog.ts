@@ -106,6 +106,17 @@ export function legacyPublisherMarketplaceTarget(
   };
 }
 
+export function matchesPublisherRelease(
+  { artifact }: PublisherMarketplaceListing,
+  source: UrlPluginSource,
+) {
+  return (
+    artifact.id === source.id &&
+    artifact.url === source.url &&
+    artifact.sha256 === source.sha256
+  );
+}
+
 export function publisherListingLink(
   listing: PublisherMarketplaceListing,
   pinned?: UrlPluginSource,

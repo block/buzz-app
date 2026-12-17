@@ -3724,7 +3724,16 @@ publisherTest(
     await page.goto(app.origin);
     const product = page.getByRole("dialog", { name: "Plugin details" });
     await expect(product.getByText("A later release")).toBeVisible();
+    await expect(
+      product.getByText("Example Publisher Plugins", { exact: true }),
+    ).toHaveCount(0);
+    await expect(product.getByText(/more steps after installing/)).toHaveCount(
+      0,
+    );
     await button(product, "Install").click();
+    await expect(
+      page.getByRole("dialog", { name: "Review Artifact Plugin access" }),
+    ).toContainText("Requested by A link");
     await button(page, "Install plugin").click();
     const success = page.getByRole("dialog", { name: "Artifact installed" });
     await expect(success).toBeVisible();

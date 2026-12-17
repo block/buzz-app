@@ -137,6 +137,7 @@ export class AcpProcess {
   private readonly calls = new Map<number, Pending>();
   private requests = 0;
   private readonly parts: string[] = [];
+  private readonly chunks: string[] = [];
   private stderr = "";
   private alive = true;
   private code: number | null | undefined;
@@ -717,13 +718,25 @@ export class AcpProcess {
     this.stderr = (this.stderr + data).slice(-STDERR_LIMIT);
   }
   private read(data: string) {
+    // A notification can synchronously produce more stdout. Finish the
+    // current chunk (including its partial line) before consuming it.
+    if (this.chunks.push(data) > 1) return;
+    try {
+      for (const chunk of this.chunks) this.readChunk(chunk);
+    } finally {
+      this.chunks.length = 0;
+    }
+  }
+  private readChunk(data: string) {
     // A history export can span hundreds of chunks. Keep the pieces until
     // the newline so each search and copy covers only new input.
     let start = 0;
     while (start < data.length) {
       const newline = data.indexOf("\n", start);
       if (newline < 0) {
-        this.parts.push(data.slice(start));
+        const tail = data.slice(start);
+        // A short slice can otherwise keep a whole export alive.
+        this.parts.push(start > tail.length ? structuredClone(tail) : tail);
         return;
       }
       let line = data.slice(start, newline);
@@ -741,7 +754,7 @@ export class AcpProcess {
       } catch {
         continue;
       }
-      this.handle(message);
+      if (message !== null) this.handle(message);
     }
   }
   private handle(message: Wire) {

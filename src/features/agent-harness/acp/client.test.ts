@@ -310,21 +310,34 @@ it("delivers fragmented stdout lines once and resumes after invalid and empty li
   const harness = fakeHarness();
   const acp = await start(harness);
   const delivered: unknown[] = [];
-  acp.onNotification((method, params) => delivered.push([method, params.text]));
   const send = harness.started[0]?.options.onStdout;
   const line = (text: string) =>
     JSON.stringify({ method: "message", params: { text } });
+  acp.onNotification((method, params) => {
+    delivered.push([method, params.text]);
+    if (params.text === "next") send?.(line("last").slice(20) + "\n");
+  });
   const text = "a".repeat(64000) + "🍋\nend";
   const long = line(text);
-  for (let i = 0; i < long.length; i += 211) send?.(long.slice(i, i + 211));
+  const split = long.indexOf("🍋") + 1;
+  for (let i = 0; i < split; i += 211)
+    send?.(long.slice(i, Math.min(i + 211, split)));
+  send?.(long.slice(split) + "\r");
   send?.("");
   expect(delivered).toEqual([]);
-  send?.("\r\n  \ninvalid");
-  send?.(" json\n" + line("next") + "\n" + line("last").slice(0, 10));
-  send?.(line("last").slice(10) + "\n");
+  send?.("\n  \ninvalid");
+  send?.(
+    " json\nnull\n" +
+      line("next") +
+      "\n" +
+      line("middle") +
+      "\n" +
+      line("last").slice(0, 20),
+  );
   expect(delivered).toEqual([
     ["message", text],
     ["message", "next"],
+    ["message", "middle"],
     ["message", "last"],
   ]);
 });

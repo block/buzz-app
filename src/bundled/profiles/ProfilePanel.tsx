@@ -755,6 +755,20 @@ function ProfileDetails({
         : viewport;
     const host =
       scroller === dialog ? scroller : (scroller.parentElement ?? scroller);
+    // The viewer covers the sticky dialog header. Preserve its space so
+    // opening the photo does not resize the dialog or shift the scroll position.
+    const header =
+      scroller === dialog
+        ? dialog.querySelector<HTMLElement>(":scope > header")
+        : null;
+    const previousHeader = header && {
+      inert: header.inert,
+      visibility: header.style.visibility,
+    };
+    if (header) {
+      header.inert = true;
+      header.style.visibility = "hidden";
+    }
     setPhotoHost(host);
     const position = host.style.position;
     if (getComputedStyle(host).position === "static")
@@ -786,6 +800,10 @@ function ProfileDetails({
     return () => {
       observer.disconnect();
       window.removeEventListener("resize", update);
+      if (header && previousHeader) {
+        header.inert = previousHeader.inert;
+        header.style.visibility = previousHeader.visibility;
+      }
       host.style.position = position;
       scroller.style.overflowY = overflow;
       scroller.scrollTop = scrollTop;

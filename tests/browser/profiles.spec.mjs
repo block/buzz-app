@@ -528,7 +528,10 @@ test("a Profile opened after closing a thread and its Profile stays open with a 
 });
 
 for (const placement of ["inline", "side", "dialog"]) {
-  test(`close enlarged profile photo in ${placement}`, async ({ page }) => {
+  test(`close enlarged profile photo in ${placement}`, async ({
+    page,
+    browserName,
+  }) => {
     await page.addInitScript(
       (value) => localStorage.setItem("buzz-thread-placement.v1", value),
       placement === "dialog" ? "inline" : placement,
@@ -577,8 +580,27 @@ for (const placement of ["inline", "side", "dialog"]) {
     await expect(
       page.getByRole("img", { name: "Viewer", exact: true }),
     ).toBeInViewport({ ratio: 0.9 });
-    await page.getByRole("button", { name: "Close photo" }).click();
+    const closePhoto = page.getByRole("button", { name: "Close photo" });
+    const closeDialog = page.getByRole("button", {
+      name: "Close",
+      exact: true,
+    });
+    if (placement === "dialog") {
+      await expect(closePhoto).toBeFocused();
+      await page.keyboard.press(
+        browserName === "webkit" && process.platform === "darwin"
+          ? "Shift+Alt+Tab"
+          : "Shift+Tab",
+      );
+      await expect(closePhoto).toBeFocused();
+      await expect(closeDialog).toBeHidden();
+    }
+    await closePhoto.click();
     await expect(enlarge).toBeFocused();
+    if (placement === "dialog") {
+      await closeDialog.click();
+      await expect(enlarge).toBeHidden();
+    }
   });
 }
 

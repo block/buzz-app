@@ -6,7 +6,7 @@ export type BadgeTone = (typeof BADGE_TONES)[number];
 
 /** Non-interactive metadata; counts retain the dedicated CountBadge semantics.
  * `truncate` lets a badge in a tight row shrink to an ellipsis, with `title`
- * holding the full text. The `strong` tone is core-only, not a plugin tone. */
+ * holding the full text. */
 export function Badge({
   children,
   size = "xs",
@@ -16,7 +16,7 @@ export function Badge({
 }: {
   children: ReactNode;
   size?: "xs";
-  tone?: BadgeTone | "strong";
+  tone?: BadgeTone;
   truncate?: boolean;
   title?: string;
 }) {

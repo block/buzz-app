@@ -45,6 +45,7 @@ import {
 } from "../../shared/design-system/icons";
 import { useProfileOwner } from "../profiles/useProfileOwner";
 import {
+  AgentOwnerBadge,
   AgentOwnerHint,
   RemoteAgentHint,
   RemoteWorkIcon,
@@ -65,7 +66,6 @@ import {
   MessageTimestampHint,
 } from "./MessageTimestamp";
 import { useChannelIdentityNames } from "../identity-names/react";
-import { Badge } from "../../shared/design-system/ui/Badge";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ReplySummary } from "./ReplySummary";
 import type { Presence } from "../presence/presence";
@@ -835,10 +835,6 @@ function MessageRowContent({
     // agent's opens whole.
     agentAuthor && (!stackPrevious || latestDetails) ? row.authorId : undefined,
   );
-  const ownerLabel =
-    owner && !stackPrevious && owner.profile && !owner.profile.nameIsFallback
-      ? `${resolveName(owner.id, owner.profile.name)}’s agent`
-      : undefined;
   const shown = shownRow ?? row;
   const timeReply =
     shown.diff || bodyContent != null
@@ -1999,10 +1995,8 @@ function MessageRowContent({
                     pubkey={row.authorId}
                   />
                 )}
-                {ownerLabel && (
-                  <Badge tone="strong" truncate title={ownerLabel}>
-                    {ownerLabel}
-                  </Badge>
+                {!stackPrevious && (
+                  <AgentOwnerBadge owner={owner} resolveName={resolveName} />
                 )}
                 {!stackPrevious && (
                   <span className={styles.timestampWithPin}>

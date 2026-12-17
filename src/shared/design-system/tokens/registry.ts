@@ -403,13 +403,6 @@ export const ROLE_GROUPS: RoleGroup[] = [
         status: "core",
       },
       {
-        token: "bg-surface-badge-strong",
-        variable: "--surface-badge-strong",
-        pointsAt: "neutral-9 light / neutral-6 dark",
-        use: "Strong badge fill, such as an agent's owner; pair with text-on-badge-strong.",
-        status: "core",
-      },
-      {
         token: "bg-surface-message",
         variable: "--surface-message",
         pointsAt: "bubble-received in both modes",
@@ -679,13 +672,6 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--text-inverse",
         pointsAt: "neutral-1 light / neutral-1 dark",
         use: "Text on prominent actions and inverse media surfaces.",
-        status: "core",
-      },
-      {
-        token: "text-on-badge-strong",
-        variable: "--text-on-badge-strong",
-        pointsAt: "neutral-1 light / neutral-11 dark",
-        use: "Text on a strong badge fill.",
         status: "core",
       },
       {

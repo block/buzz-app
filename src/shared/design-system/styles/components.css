@@ -3060,10 +3060,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .buzz-badge[data-tone="strong"] {
-    background: var(--surface-badge-strong);
-    color: var(--text-on-badge-strong);
-  }
   .buzz-badge[data-tone="success"] {
     background: var(--surface-categorical-green);
     color: var(--text-categorical-green);

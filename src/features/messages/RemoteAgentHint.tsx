@@ -63,6 +63,25 @@ export function RemoteAgentHint(props: RemoteAgentProps) {
   ) : null;
 }
 
+type ProfileOwner = ReturnType<typeof useProfileOwner>;
+
+/** An `<Owner>’s agent` badge for a verified owner whose name is known. */
+export function AgentOwnerBadge({
+  owner,
+  resolveName,
+}: {
+  owner: ProfileOwner;
+  resolveName: (pubkey: string, fallback: string) => string;
+}) {
+  if (!owner?.profile || owner.profile.nameIsFallback) return null;
+  const label = `${resolveName(owner.id, owner.profile.name)}’s agent`;
+  return (
+    <Badge truncate title={label}>
+      {label}
+    </Badge>
+  );
+}
+
 /** An `<Owner>’s agent` badge beside any agent with a verified owner. */
 export function AgentOwnerHint({
   session,
@@ -74,11 +93,5 @@ export function AgentOwnerHint({
   resolveName: (pubkey: string, fallback: string) => string;
 }) {
   const owner = useProfileOwner(session, pubkey);
-  if (!owner?.profile || owner.profile.nameIsFallback) return null;
-  const label = `${resolveName(owner.id, owner.profile.name)}’s agent`;
-  return (
-    <Badge tone="strong" truncate title={label}>
-      {label}
-    </Badge>
-  );
+  return <AgentOwnerBadge owner={owner} resolveName={resolveName} />;
 }

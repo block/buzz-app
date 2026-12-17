@@ -33,10 +33,7 @@ test("qualifies a whitespace namesake in Members and opens its exact profile", a
     exact: true,
   });
   await expect(panel.getByRole("heading", { name, exact: true })).toBeVisible();
-  await expect(panel.locator("[data-profile-npub]")).toHaveAttribute(
-    "data-profile-npub",
-    npub,
-  );
+  await expect(panel.locator("code")).toHaveAttribute("title", npub);
   await expect(panel.getByText("Mic biography", { exact: true })).toBeVisible();
   expect(
     await page.evaluate(() => window.profilesFixture.report.publications),
@@ -80,7 +77,10 @@ test("specialized profile panels preserve Back/Forward, explicit Close and reope
   });
   await expect(extra).toBeVisible();
   await extra.focus();
-  await expect(extra).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(
+    page.getByRole("button", { name: "Copy npub", exact: true }),
+  ).toBeFocused();
   const mic = await view("Mic");
   const tabs = page.getByRole("tablist", { name: "Panel tabs" });
   await expect(tabs.getByRole("tab")).toHaveCount(1);
@@ -448,10 +448,7 @@ test("a Profile reopened before its close returns stays open with a fresh visit"
     await openReturnFixture(page);
   for (const activation of ["click", "Space"]) {
     await mention.click();
-    await expect(panel.locator("[data-profile-npub]")).toHaveAttribute(
-      "data-profile-npub",
-      npubs.mic,
-    );
+    await expect(panel.locator("code")).toHaveAttribute("title", npubs.mic);
     const closed = (await read()).id;
     const release = await holdCloseReturn(page);
     let held;
@@ -464,10 +461,7 @@ test("a Profile reopened before its close returns stays open with a fresh visit"
       await expect(closing).toHaveCount(1);
       if (activation === "click") await mention.click();
       else await mention.press(activation);
-      await expect(panel.locator("[data-profile-npub]")).toHaveAttribute(
-        "data-profile-npub",
-        npubs.mic,
-      );
+      await expect(panel.locator("code")).toHaveAttribute("title", npubs.mic);
       expect((await read()).id).toBe(closed);
     } finally {
       held = await release();
@@ -480,10 +474,7 @@ test("a Profile reopened before its close returns stays open with a fresh visit"
         return entry.id !== closed && entry.target.detail?.target;
       })
       .toBe(targets.mic);
-    await expect(panel.locator("[data-profile-npub]")).toHaveAttribute(
-      "data-profile-npub",
-      npubs.mic,
-    );
+    await expect(panel.locator("code")).toHaveAttribute("title", npubs.mic);
     await page.goBack();
     await expect.poll(async () => (await read()).id).toBe(channel);
     await expect(panel).toHaveCount(0);
@@ -503,10 +494,7 @@ test("a Profile opened after closing a thread and its Profile stays open with a 
   await page
     .getByRole("button", { name: "View Pinky profile", exact: true })
     .click();
-  await expect(panel.locator("[data-profile-npub]")).toHaveAttribute(
-    "data-profile-npub",
-    npubs.pinky,
-  );
+  await expect(panel.locator("code")).toHaveAttribute("title", npubs.pinky);
   const closed = (await read()).id;
   const tabs = page.getByRole("tablist", { name: "Panel tabs" });
   const release = await holdCloseReturn(page);
@@ -520,10 +508,7 @@ test("a Profile opened after closing a thread and its Profile stays open with a 
     await tabs.getByRole("button", { name: /^Close .* tab$/ }).click();
     await expect(closing).toHaveCount(1);
     await mention.click();
-    await expect(panel.locator("[data-profile-npub]")).toHaveAttribute(
-      "data-profile-npub",
-      npubs.mic,
-    );
+    await expect(panel.locator("code")).toHaveAttribute("title", npubs.mic);
     expect((await read()).id).toBe(closed);
   } finally {
     held = await release();
@@ -535,10 +520,7 @@ test("a Profile opened after closing a thread and its Profile stays open with a 
       return entry.id !== closed && entry.target.detail?.target;
     })
     .toBe(targets.mic);
-  await expect(panel.locator("[data-profile-npub]")).toHaveAttribute(
-    "data-profile-npub",
-    npubs.mic,
-  );
+  await expect(panel.locator("code")).toHaveAttribute("title", npubs.mic);
   await page.goBack();
   await expect.poll(async () => (await read()).id).toBe(channel);
   await expect(panel).toHaveCount(0);
@@ -558,7 +540,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
   const npubs = await page.evaluate(() => window.profilesFixture.npubs);
   const key = page
     .getByRole("complementary", { name: "Profile", exact: true })
-    .locator("[data-profile-npub]");
+    .locator("code");
   const avatar = page.getByRole("button", {
     name: "View Viewer profile",
     exact: true,
@@ -570,7 +552,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
   );
   await avatar.focus();
   await avatar.press("Enter");
-  await expect(key).toHaveAttribute("data-profile-npub", npubs.viewer);
+  await expect(key).toHaveAttribute("title", npubs.viewer);
   const viewerTab = page
     .getByRole("tablist", { name: "Panel tabs" })
     .getByRole("tab", { name: "Viewer", exact: true });
@@ -613,8 +595,40 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
     await page.evaluate(() => window.profilesFixture.report.media),
   ).toContainEqual(["https://images.test/avatar.png", "small"]);
   await expect(panel.getByText("Human profile", { exact: true })).toBeVisible();
-  await expect(panel.locator("code")).toBeHidden();
-  await expect(panel.getByRole("button", { name: "Copy npub" })).toHaveCount(0);
+  // Stub clipboard at the browser boundary: test the UI's exact key and
+  // recovery, without relying on OS permission/pasteboard behavior in CI.
+  await page.evaluate(() => {
+    window.profileCopies = [];
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: async (value) => window.profileCopies.push(value) },
+    });
+  });
+  // The button shows a copy for 1.5 seconds. Hold the clock so the result
+  // stays until it has been read.
+  await pauseClock(page);
+  const copy = panel.getByRole("button", { name: "Copy npub", exact: true });
+  // Each result is also announced: a status that the browser exposes, filled.
+  const announced = (result) =>
+    panel.getByRole("status").filter({ hasText: result });
+  await copy.click();
+  await expect(copy).toHaveText("Copied");
+  await expect(announced(/^Copied$/)).toHaveCount(1);
+  expect(await page.evaluate(() => window.profileCopies)).toEqual([
+    npubs.viewer,
+  ]);
+  await page.clock.runFor(1500);
+  await expect(copy).toHaveText("Copy");
+  await page.evaluate(() => {
+    navigator.clipboard.writeText = async () => {
+      throw new Error("denied");
+    };
+  });
+  await copy.click();
+  await expect(copy).toHaveText("Couldn’t copy");
+  await expect(announced(/^Couldn’t copy$/)).toHaveCount(1);
+  await expect(key).toHaveAttribute("title", npubs.viewer);
+  await page.clock.resume();
   await page.clock.install();
   await page.getByRole("region", { name: "Profile details" }).press("Escape");
   await expect(panel).toHaveCount(0);
@@ -632,7 +646,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
     await page.clock.runFor(600);
     await expect(preview).toBeVisible();
     await avatar.click();
-    await expect(key).toHaveAttribute("data-profile-npub", npubs.viewer);
+    await expect(key).toHaveAttribute("title", npubs.viewer);
     if (pointerVisit !== "stationary") await page.mouse.move(0, 0);
     if (pointerVisit === "back") {
       // Profile pushes the avatar aside. Hover waits for it to settle, so the
@@ -668,7 +682,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
     exact: true,
   });
   await mention.click();
-  await expect(key).toHaveAttribute("data-profile-npub", npubs.mic);
+  await expect(key).toHaveAttribute("title", npubs.mic);
   await expect(panel.getByText("📅 In a meeting")).toBeVisible();
   await expect(panel.locator("[data-avatar-shape]")).toHaveAttribute(
     "data-avatar-shape",
@@ -681,7 +695,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
     .click();
   await expect(mention).toBeFocused();
   await mention.press("Space");
-  await expect(key).toHaveAttribute("data-profile-npub", npubs.mic);
+  await expect(key).toHaveAttribute("title", npubs.mic);
   await page.evaluate(() =>
     window.profilesFixture.change("disable", "buzz.profiles"),
   );
@@ -706,7 +720,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
   });
   await expect(threadMention).toBeVisible();
   await threadMention.click();
-  await expect(key).toHaveAttribute("data-profile-npub", npubs.pinky);
+  await expect(key).toHaveAttribute("title", npubs.pinky);
   await expect(panel.locator("[data-avatar-shape]")).toHaveAttribute(
     "data-avatar-shape",
     "squircle",
@@ -738,11 +752,8 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
   await expect(nip05).toBeFocused();
   await expect(nip05).toBeVisible();
   await page.evaluate(() => {
-    window.profileCopies = [];
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (value) => window.profileCopies.push(value) },
-    });
+    navigator.clipboard.writeText = async (value) =>
+      window.profileCopies.push(value);
   });
   await pauseClock(page);
   await nip05.press("Enter");
@@ -787,7 +798,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
     "squircle",
   );
   await unknownAvatar.click();
-  await expect(key).toHaveAttribute("data-profile-npub", npubs.missing);
+  await expect(key).toHaveAttribute("title", npubs.missing);
   await expect(panel.getByText("Could not load this profile.")).toBeVisible();
   await expect(
     panel.getByRole("heading", { name: "Unknown agent", exact: true }),
@@ -818,19 +829,19 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
       await page.getByRole("button", { name: "Toggle appearance" }).click();
     for (const width of [1280, 900, 390]) {
       await page.setViewportSize({ width, height: 800 });
-      await expect(panel.locator("code")).toBeHidden();
+      await expect(key).toBeVisible();
       const layout = await panel.evaluate((element) => {
         const region = element.querySelector('[aria-label="Profile details"]');
-        const heading = region.querySelector("h2");
+        const key = element.querySelector("code");
         return {
           padding: parseFloat(getComputedStyle(region).paddingLeft),
           overflow: element.scrollWidth > element.clientWidth,
-          headingOverflow: heading.scrollWidth > heading.clientWidth,
+          keyOverflow: key.scrollWidth > key.clientWidth,
         };
       });
       expect(layout.padding).toBeGreaterThanOrEqual(16);
       expect(layout.overflow).toBe(false);
-      expect(layout.headingOverflow).toBe(false);
+      expect(layout.keyOverflow).toBe(false);
     }
   }
   const visit = await page.evaluate(() => {

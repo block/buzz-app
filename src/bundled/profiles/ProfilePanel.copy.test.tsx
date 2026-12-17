@@ -30,7 +30,10 @@ afterEach(() => {
 });
 
 /** Each Copy button in the profile, with the text it must put on the clipboard. */
-const fields = [["NIP-05", `Copy NIP-05: ${nip05}`, () => nip05]] as const;
+const fields = [
+  ["Public key", "Copy npub", () => profileTarget(person.pubkey)?.slice(6)],
+  ["NIP-05", `Copy NIP-05: ${nip05}`, () => nip05],
+] as const;
 
 /** The mounted profile's Copy button, on a clock the test controls. */
 async function copyButton(
@@ -145,8 +148,8 @@ it.each(fields)(
       act(() => vi.runOnlyPendingTimers());
       expect(button).toHaveTextContent(/^Couldn’t copy$/);
       expect(announced()).toEqual(["Couldn’t copy"]);
-      // Only the button and its live status announce the refusal.
-      expect(screen.getAllByText(/copy|copied/i)).toHaveLength(2);
+      // The other card's idle "Copy", then this button and its status.
+      expect(screen.getAllByText(/copy|copied/i)).toHaveLength(3);
       expect(screen.queryByRole("alert")).toBeNull();
       expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 

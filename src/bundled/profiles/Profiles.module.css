@@ -169,3 +169,26 @@
     transition: none;
   }
 }
+.verifiedName {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+}
+.verifiedName > span {
+  min-width: 0;
+}
+.verificationIcon {
+  flex-shrink: 0;
+  width: 1em;
+  height: 1em;
+}
+.keyValue {
+  display: block;
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-family: var(--font-mono);
+  font-size: var(--text-mono);
+  line-height: var(--text-mono--line-height);
+  letter-spacing: var(--text-mono--letter-spacing);
+}

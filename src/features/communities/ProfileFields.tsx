@@ -78,7 +78,14 @@ export function ProfileFields({
           onChange={(picture) => onChange({ ...profile, picture })}
         />
       )}
-      <Field label="Display name">
+      <Field
+        label="Display name"
+        description={
+          verifiedName
+            ? `${verifiedName.status === "checked" ? "Name verified by" : "Cached verification from"} ${verifiedName.issuerLabel}. Your community manages this name.`
+            : undefined
+        }
+      >
         <Input
           ref={nameRef}
           autoComplete="nickname"

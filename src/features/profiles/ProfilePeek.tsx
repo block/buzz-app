@@ -21,6 +21,11 @@ import type { RelaySession } from "../relay/session";
 import { ProfileStatusBubble } from "./ProfileStatusBubble";
 import { ProfileBackdrop } from "./ProfileBackdrop";
 import { ProfileHeaderTime } from "./ProfileHeaderTime";
+import {
+  otherVerifiedName,
+  useNamePreference,
+  verifiedLabel,
+} from "./name-preference";
 import styles from "./ProfilePeek.module.css";
 type ProfilePeekProps = {
   trigger: ReactElement;
@@ -36,22 +41,26 @@ type ProfilePeekProps = {
   onFocusChange?(focused: boolean): void;
 };
 
-/** The full name, read only while the preview is open. */
-function ActualName({
+/** The verified name this reader does not go by. Mounted only in an open
+ * preview, so closed rows never subscribe to the directory. */
+function OtherName({
   session,
   pubkey,
-  fallback,
 }: {
   session: RelaySession;
   pubkey: string;
-  fallback: string;
 }) {
-  const profile = useSyncExternalStore(session.profiles.subscribe, () =>
-    session.profiles.snapshot().get(pubkey),
+  const verified = useSyncExternalStore(
+    session.profiles.subscribe,
+    () => session.profiles.snapshot().get(pubkey)?.verified,
   );
-  return (
-    profile?.verified?.fullName ?? profile?.verified?.displayName ?? fallback
-  );
+  const preference = useNamePreference();
+  const otherName =
+    verified &&
+    otherVerifiedName(verifiedLabel(verified, preference), verified);
+  return otherName ? (
+    <div className="text-caption text-secondary">{otherName}</div>
+  ) : null;
 }
 
 /** Mounted only while the preview portal is open so closed timeline rows never
@@ -90,6 +99,8 @@ function ProfilePeekContent({
   onClose: () => void;
   openingRef: RefObject<boolean>;
 }) {
+  const artworkId = useId();
+  const identityId = useId();
   const presence = usePresenceStatus(
     open ? session?.presence : undefined,
     pubkey,
@@ -122,12 +133,13 @@ function ProfilePeekContent({
           type="button"
           className={styles.openProfile}
           aria-label="View profile"
+          aria-describedby={`${identityId} ${artworkId}`}
           onClick={openProfile}
         >
           <div className={styles.backdrop}>
             <ProfileBackdrop src={picture} />
           </div>
-          <div className={styles.artwork}>
+          <div id={artworkId} className={styles.artwork}>
             {session && (
               <ProfileStatusBubble session={session} pubkey={pubkey} compact />
             )}
@@ -146,15 +158,12 @@ function ProfilePeekContent({
               />
             </div>
           </div>
-          <div className={styles.identity}>
+          <div id={identityId} className={styles.identity}>
             <div className={`${styles.name} text-label-sm`}>
               {agent && <RobotIcon aria-label="Agent" size={14} />}
-              {session ? (
-                <ActualName session={session} pubkey={pubkey} fallback={name} />
-              ) : (
-                name
-              )}
+              {name}
             </div>
+            {session && <OtherName session={session} pubkey={pubkey} />}
             {session && <ProfileHeaderTime session={session} pubkey={pubkey} />}
           </div>
         </button>

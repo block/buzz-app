@@ -1316,22 +1316,12 @@ it("shows historical verification time and issuer, discloses cache, and hides di
       );
       sink?.eose();
     });
+    expect(await screen.findByRole("heading", { name: "Alice" })).toBeVisible();
+    expect(screen.getByText(/Name verified by Example.*@alice/)).toBeVisible();
+    expect(screen.getByText("Alice Example")).toBeVisible();
     expect(
-      await screen.findByRole("heading", { name: "Alice Example" }),
-    ).toBeVisible();
-    expect(screen.queryByText("@alice")).toBeNull();
-    expect(screen.queryByText(/Name verified by Example.*@alice/)).toBeNull();
-    expect(screen.getByRole("region", { name: "About" })).toHaveTextContent(
-      "Usernamealice",
-    );
-    expect(
-      screen.getAllByRole("heading", { name: "Alice Example" }),
-    ).toHaveLength(1);
-    expect(
-      screen
-        .getByRole("heading", { name: "Alice Example" })
-        .querySelector("svg"),
-    ).toBeNull();
+      screen.getByText("Alice Example").closest("p")?.querySelector("svg"),
+    ).not.toBeNull();
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Info" }));
     expect(screen.getByRole("alert")).toHaveTextContent(
@@ -1362,16 +1352,19 @@ it("shows historical verification time and issuer, discloses cache, and hides di
     expect(
       screen.getByRole("region", { name: "Profile details" }),
     ).toHaveFocus();
-    expect(screen.queryByText(/Name verified by/)).toBeNull();
-    await act(async () => live.state({ status: "connecting", routes: [] }));
-    expect(screen.queryByText(/Cached verification/)).toBeNull();
+    expect(screen.getByText("Name verified by Example")).toBeVisible();
+    expect(screen.getByText(/Last verified/)).toHaveTextContent(/1970/);
+    expect(screen.getByText(/current issuer endorsement/)).toBeVisible();
+    act(() => live.state({ status: "connecting", routes: [] }));
+    expect(await screen.findByText(/Cached verification/)).toBeVisible();
     expect(
-      screen
-        .getByRole("heading", { name: "Alice Example" })
-        .querySelector("svg"),
+      screen.getByText("Alice Example").closest("p")?.querySelector("svg"),
     ).toBeNull();
+    expect(screen.getByText(/Cached evidence/)).toBeVisible();
     await act(async () => live.state({ status: "connected", routes: [] }));
-    await waitFor(() => expect(screen.queryByText("Alice Example")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByText("Name verified by Example")).toBeNull(),
+    );
     expect(screen.queryByText("Alice Example")).toBeNull();
     expect(screen.queryByText(/Cached verification/)).toBeNull();
   } finally {
@@ -1414,11 +1407,11 @@ it("composes Info in place while preserving the native header, focus region and 
     region.focus();
     expect(region).toHaveFocus();
     expect(
-      within(screen.getByRole("region", { name: "Extended Info" })).queryByRole(
+      within(screen.getByRole("region", { name: "Extended Info" })).getByRole(
         "button",
         { name: "Copy npub" },
       ),
-    ).toBeNull();
+    ).toBeTruthy();
     const user = userEvent.setup();
     await user.click(screen.getByRole("tab", { name: "Channels" }));
     expect(screen.queryByRole("region", { name: "Extended Info" })).toBeNull();
@@ -1459,14 +1452,55 @@ it("leaves an agent-hinted profile outside person Info composition", () => {
         renderPersonInfo={renderPersonInfo}
       />,
     );
-    expect(screen.queryByRole("button", { name: "Copy npub" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy npub" })).toBeTruthy();
     expect(renderPersonInfo).not.toHaveBeenCalled();
   } finally {
     owner.dispose();
   }
 });
 
+it("marks an agent's name with the robot icon, and not a person's", () => {
+  const owner = createRelaySession(null);
+  const snapshot = {
+    status: "ready" as const,
+    generation: 1,
+    session: owner.session,
+  };
+  const relay: RelayData = {
+    snapshot: () => snapshot,
+    subscribe: () => () => {},
+    retry() {},
+    tryAgain() {},
+    disconnect() {},
+    clearCache: async () => {},
+  };
+  try {
+    const { rerender } = render(
+      <ProfilePanel
+        relay={relay}
+        target={`buzz:agent-profile:${key}`}
+        close={() => {}}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { level: 2 }).querySelector("svg"),
+    ).not.toBeNull();
+    rerender(
+      <ProfilePanel
+        relay={relay}
+        target={profileTarget(key) ?? ""}
+        close={() => {}}
+      />,
+    );
+    expect(
+      screen.getByRole("heading", { level: 2 }).querySelector("svg"),
+    ).toBeNull();
+  } finally {
+    owner.dispose();
+  }
+});
 it("expands inside the visible profile pane, locks its scroll, and restores it on dismissal", async () => {
+  let live!: LiveCallbacks;
   const person = keypair();
   const event = profile(person, {
     name: "Photo person",
@@ -1479,7 +1513,8 @@ it("expands inside the visible profile pane, locks its scroll, and restores it o
     query: async (filters) =>
       filters.some((filter) => filter.kinds?.includes(0)) ? [event] : [],
     media: (url) => url,
-    subscribe() {
+    subscribe(callbacks) {
+      live = callbacks;
       return { update() {}, retry() {}, dispose() {} };
     },
   });
@@ -1560,67 +1595,22 @@ it("expands inside the visible profile pane, locks its scroll, and restores it o
     expect(scroller.style.overflowY).toBe("auto");
     expect(scroller.scrollTop).toBe(240);
     expect(screen.getByRole("heading", { name: "Photo person" })).toBeVisible();
+    await user.click(trigger);
+    await screen.findByRole("button", { name: "Close photo" });
+    act(() =>
+      live.receive([
+        profile(person, { name: "Photo person" }, event.created_at + 1),
+      ]),
+    );
+    await waitFor(() => expect(trigger).toBeDisabled());
+    expect(
+      screen.getByRole("region", { name: "Profile details" }),
+    ).toHaveFocus();
+    expect(trigger.closest("[inert]")).toBeNull();
+    expect(scroller.style.overflowY).toBe("auto");
+    expect(scroller.scrollTop).toBe(240);
   } finally {
     cleanup();
-    owner.dispose();
-  }
-});
-
-it("renders provider location with the shared row inside Location without requiring a time zone", () => {
-  const owner = createRelaySession(null);
-  const snapshot = {
-    status: "ready" as const,
-    generation: 1,
-    session: owner.session,
-  };
-  const relay: RelayData = {
-    snapshot: () => snapshot,
-    subscribe: () => () => {},
-    retry() {},
-    tryAgain() {},
-    disconnect() {},
-    clearCache: async () => {},
-  };
-  const renderLocation = vi.fn(({ renderRow, section }) =>
-    section === "location"
-      ? renderRow("Office location", "Example City")
-      : section === "team"
-        ? renderRow("Team", "Example Team")
-        : null,
-  );
-  try {
-    const { rerender } = render(
-      <ProfilePanel
-        relay={relay}
-        target={profileTarget(key) ?? ""}
-        close={() => {}}
-        renderPersonFields={renderLocation}
-      />,
-    );
-    const location = screen.getByRole("region", { name: "Location" });
-    expect(within(location).getByText("Example City")).toBeTruthy();
-    expect(
-      within(screen.getByRole("region", { name: "Team" })).getByText(
-        "Example Team",
-      ),
-    ).toBeTruthy();
-    expect(renderLocation.mock.calls[0]?.[0]).toMatchObject({
-      pubkey: key,
-      verifiedUsername: undefined,
-      communityOrigin: undefined,
-    });
-    renderLocation.mockClear();
-    rerender(
-      <ProfilePanel
-        relay={relay}
-        target={`buzz:agent-profile:${key}`}
-        close={() => {}}
-        renderPersonFields={renderLocation}
-      />,
-    );
-    expect(renderLocation).not.toHaveBeenCalled();
-    expect(screen.queryByText("Example City")).toBeNull();
-  } finally {
     owner.dispose();
   }
 });

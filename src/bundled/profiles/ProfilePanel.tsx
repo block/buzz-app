@@ -1,9 +1,13 @@
+import {
+  otherVerifiedName,
+  verifiedLabel,
+} from "../../features/profiles/name-preference";
+import { CheckCircleIcon } from "../../shared/design-system/icons";
+import { abbreviatedPublicKey } from "../../shared/identity/public-key";
+import { ProfileCopyField } from "./ProfilePublicMetadata";
 import { ProfileHeaderTime } from "../../features/profiles/ProfileHeaderTime";
 import { createPortal } from "react-dom";
-import { ProfileInfoBento } from "./ProfileInfoBento";
-import { ProfileLocationPreview } from "./ProfileLocationPreview";
-import type { ManagedProfile } from "../../features/profiles/managed-profile";
-import { ProviderProfileRow } from "./ProviderProfileRow";
+import { ProfileTimeRows, ProfileInfoBento } from "./ProfileInfoBento";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { historyPresentation } from "../../features/agents/history-presentation";
 import {
@@ -137,23 +141,6 @@ function openedFrom(
 
 /** Optional Info composition for a panel specializing canonical person profiles. */
 export type PersonProfileInfoContent = {
-  /** Optional display data supplied by the caller; this component never fetches or saves it. */
-  managedProfile?: ManagedProfile | undefined;
-  renderPersonFields?:
-    | ((context: {
-        session: RelaySession | undefined;
-        section: "personal" | "team" | "location";
-        pubkey: string;
-        verifiedUsername: string | undefined;
-        managed?: ManagedProfile;
-        communityOrigin: string | undefined;
-        renderRow: (
-          title: string,
-          value: string,
-          profileUsername?: string,
-        ) => ReactNode;
-      }) => ReactNode)
-    | undefined;
   renderPersonInfo?: ((content: ReactNode) => ReactNode) | undefined;
 };
 const plainInfo = (content: ReactNode) => content;
@@ -168,8 +155,6 @@ export function ProfilePanel({
   linkRenderers,
   close,
   renderPersonInfo,
-  renderPersonFields,
-  managedProfile,
 }: PanelProps &
   PersonProfileInfoContent & {
     relay: RelayData;
@@ -289,8 +274,6 @@ export function ProfilePanel({
         />
       ) : (
         <ProfileDetails
-          managedProfile={managedProfile}
-          renderPersonFields={renderPersonFields}
           renderPersonInfo={renderPersonInfo}
           linkRenderers={linkRenderers}
           key={`${connection.scope}:${connection.generation}:${pubkey}:${opening}`}
@@ -476,8 +459,6 @@ function ProfileDetails({
   openConversation,
   close,
   renderPersonInfo = plainInfo,
-  renderPersonFields,
-  managedProfile,
 }: PersonProfileInfoContent & {
   agents: Agents | undefined;
   linkRenderers: ConversationExtensions["links"] | undefined;
@@ -505,6 +486,14 @@ function ProfileDetails({
     selection.snapshot,
   );
   const profile = profiles.get(pubkey);
+  const verificationDate = profile?.verified
+    ? new Date(profile.verified.verifiedAt * 1000)
+    : undefined;
+  const verificationIso =
+    verificationDate && Number.isFinite(verificationDate.getTime())
+      ? verificationDate.toISOString()
+      : undefined;
+
   const [status, setStatus] = useState<"loading" | "ready" | "error">(
     "loading",
   );
@@ -664,8 +653,10 @@ function ProfileDetails({
     profile?.name ??
       (displayAgent ? "Unknown agent" : (formatPublicKey(pubkey) ?? pubkey)),
   );
-  const headingName =
-    profile?.verified?.fullName ?? profile?.verified?.displayName ?? name;
+  const otherName =
+    profile?.verified &&
+    (otherVerifiedName(verifiedLabel(profile.verified), profile.verified) ??
+      `@${profile.verified.username}`);
   // The portrait is 5rem (at most 240 device px), so the relay's 320 px
   // thumbnail already covers it and reuses the URL message rows have loaded.
   const picture = avatarMedia(profile?.picture, session.media) ?? null;
@@ -717,8 +708,9 @@ function ProfileDetails({
   const canSetStatus =
     !!scope && viewer === pubkey && session.statuses.writable;
 
-  const [photoOpen, setPhotoOpen] = useState(false);
+  const [photoRequested, setPhotoOpen] = useState(false);
   const [photoHost, setPhotoHost] = useState<HTMLElement>();
+  const photoOpen = photoRequested && !!picture && !!photoHost;
   const [photoBounds, setPhotoBounds] = useState<{
     top: number;
     left: number;
@@ -726,7 +718,13 @@ function ProfileDetails({
     height: number;
   }>();
   useLayoutEffect(() => {
-    if (!photoOpen || !region.current) return;
+    if (!photoRequested || !region.current) return;
+    if (!picture) {
+      setPhotoOpen(false);
+      setPhotoHost(undefined);
+      region.current.focus({ preventScroll: true });
+      return;
+    }
     let viewport = region.current.parentElement;
     while (
       viewport &&
@@ -734,7 +732,12 @@ function ProfileDetails({
     ) {
       viewport = viewport.parentElement;
     }
-    if (!viewport) return;
+    if (!viewport) {
+      setPhotoOpen(false);
+      setPhotoHost(undefined);
+      region.current.focus({ preventScroll: true });
+      return;
+    }
     const scroller = viewport;
     setPhotoHost(scroller.parentElement ?? scroller);
     const overflow = scroller.style.overflowY;
@@ -759,7 +762,7 @@ function ProfileDetails({
       scroller.style.overflowY = overflow;
       scroller.scrollTop = scrollTop;
     };
-  }, [photoOpen]);
+  }, [photoRequested, picture]);
   const photoId = useId();
   const photoButton = useRef<HTMLButtonElement>(null);
   const photoClose = useRef<HTMLButtonElement>(null);
@@ -791,40 +794,6 @@ function ProfileDetails({
   }, [fullPhoto]);
   const reducedMotion = useReducedMotion();
   const [keyboardPhoto, setKeyboardPhoto] = useState(false);
-  const managed = managedProfile;
-  const providerFields = (section: "personal" | "team" | "location") =>
-    !displayAgent &&
-    renderPersonFields?.({
-      session,
-      section,
-      pubkey,
-      verifiedUsername:
-        profile?.verified?.status === "checked"
-          ? profile.verified.username
-          : undefined,
-      ...(managed ? { managed } : {}),
-      communityOrigin: community?.communityOrigin,
-      renderRow: (title, value, profileUsername) =>
-        profileUsername && context ? (
-          <ProviderProfileRow
-            key={profileUsername}
-            title={title}
-            value={value}
-            username={profileUsername}
-            session={session}
-            open={(target) => (context.push ?? context.open)(target)}
-          />
-        ) : (
-          <PreferenceRow
-            title={title}
-            subtitle={
-              <span className="text-body-sm text-secondary">{value}</span>
-            }
-          />
-        ),
-    });
-  const providerTeam = providerFields("team");
-  const providerLocation = providerFields("location");
   const photoTransition = {
     duration: reducedMotion || keyboardPhoto ? 0 : 0.22,
     ease: "easeOut" as const,
@@ -896,6 +865,9 @@ function ProfileDetails({
             className={styles.portrait}
             disabled={!picture}
             aria-label="Enlarge profile photo"
+            aria-description={
+              presence === "unknown" ? name : `${name}, ${presence}`
+            }
             onClick={(event) => {
               setKeyboardPhoto(event.detail === 0);
               setPhotoOpen(true);
@@ -923,19 +895,37 @@ function ProfileDetails({
           <div className={styles.identity}>
             <h2 className="text-heading">
               {displayAgent && <RobotIcon className={styles.agentIcon} />}
-              {headingName}
+              {name}
             </h2>
+            {profile?.verified && (
+              <p
+                className={`${styles.verifiedName} text-body-sm text-secondary`}
+              >
+                <span>{otherName}</span>
+                {profile.verified.status === "checked" && (
+                  <CheckCircleIcon
+                    aria-hidden="true"
+                    className={styles.verificationIcon}
+                  />
+                )}
+              </p>
+            )}
+            {profile?.verified && (
+              <p className="text-body-sm text-secondary">
+                {profile.verified.status === "checked"
+                  ? `Name verified by ${profile.verified.issuerLabel}`
+                  : `Cached verification from ${profile.verified.issuerLabel}`}{" "}
+                {otherName !== `@${profile.verified.username}` &&
+                  `· @${profile.verified.username}`}
+              </p>
+            )}
             <ProfileArchiveNotice
               session={session}
               pubkey={pubkey}
               canOpen={context && ((link) => context.canOpen(link))}
               open={context && (context.push ?? context.open)}
             />
-            <ProfileHeaderTime
-              session={session}
-              pubkey={pubkey}
-              managed={managed}
-            />
+            <ProfileHeaderTime session={session} pubkey={pubkey} />
           </div>
           {(canSetStatus || canMessage || canEdit) && (
             <div className={hero.actions}>
@@ -1001,51 +991,35 @@ function ProfileDetails({
                   <>
                     {!displayAgent && (
                       <ProfileInfoBento
-                        picture={picture ?? undefined}
-                        managed={managed}
-                        username={
-                          profile?.verified?.username ?? profile?.username
-                        }
+                        username={profile?.verified?.username}
                         about={profile?.about}
-                        timeZone={
-                          providerLocation && !managed ? undefined : profile?.tz
-                        }
-                        personalFields={
-                          !managed ? providerFields("personal") : null
-                        }
-                        session={session}
-                        open={
-                          context
-                            ? (target) => (context.push ?? context.open)(target)
-                            : undefined
-                        }
+                        timeZone={profile?.tz}
                       />
                     )}
-                    {(displayAgent || !managed) && (
-                      <>
-                        {providerTeam && (
-                          <section className="grid gap-3" aria-label="Team">
-                            <h3 className="m-0 text-label">Team</h3>
-                            <SettingsGroup>{providerTeam}</SettingsGroup>
-                          </section>
-                        )}
-                        {(providerLocation ||
-                          (displayAgent &&
-                            (profile?.tz || managed?.timezone))) && (
-                          <section className="grid gap-3" aria-label="Location">
-                            <h3 className="m-0 text-label">Location</h3>
-                            <ProfileLocationPreview
-                              location={
-                                managed?.fields.find(
-                                  (field) => field.key === "location",
-                                )?.value || managed?.city
-                              }
-                              timeZone={managed?.timezone ?? profile?.tz}
-                              fallback={providerLocation}
-                            />
-                          </section>
-                        )}
-                      </>
+                    {displayAgent && <ProfileTimeRows timeZone={profile?.tz} />}
+                    {profile?.verified && (
+                      <SettingsGroup>
+                        <PreferenceRow
+                          title={`Name verified by ${profile.verified.issuerLabel}`}
+                          subtitle={
+                            <>
+                              Last verified{" "}
+                              <time dateTime={verificationIso}>
+                                {verificationIso
+                                  ? verificationDate?.toLocaleString()
+                                  : `Unix time ${profile.verified.verifiedAt}`}
+                              </time>
+                              .{" "}
+                              {profile.verified.status === "cached"
+                                ? "Cached evidence; reconnect to check for updates. "
+                                : ""}
+                              This verifies the name and public key at that
+                              time, and does not confirm current account access
+                              or current issuer endorsement.
+                            </>
+                          }
+                        />
+                      </SettingsGroup>
                     )}
                     {displayAgent && profile?.about && (
                       <SettingsGroup layout="form">
@@ -1061,6 +1035,15 @@ function ProfileDetails({
                         />
                       </div>
                     )}
+                    <ProfileCopyField
+                      label="Public key"
+                      value={npub}
+                      copyLabel="Copy npub"
+                    >
+                      <code className={styles.keyValue} title={npub}>
+                        {abbreviatedPublicKey(pubkey) ?? npub}
+                      </code>
+                    </ProfileCopyField>
                     {knownAgent && verifiedOwner && (
                       <ProfileAgentIdentity
                         session={session}

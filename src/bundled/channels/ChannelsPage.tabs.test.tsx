@@ -2131,10 +2131,13 @@ it("retains a pushed profile tab when navigation applies its visit and returns o
   if (!initial) throw new Error("Missing navigation");
   const panel = h.panels.snapshot()[1];
   if (!panel) throw new Error("Missing profile panel");
+  const agent = `buzz:agent-profile:${"a".repeat(64)}`;
+  const version = `${agent}#version=settings/${"b".repeat(64)}`;
   Object.assign(panel, {
     keepOpen: false,
     addressable: true,
-    matches: (target: string) => target.startsWith("person:"),
+    matches: (target: string) =>
+      target.startsWith("person:") || target.startsWith(agent),
     component: Object.assign(
       ({
         target,
@@ -2188,6 +2191,30 @@ it("retains a pushed profile tab when navigation applies its visit and returns o
   expect(
     await screen.findByRole("button", { name: "Open lead" }),
   ).toBeVisible();
+
+  const visit = (target: string) => {
+    act(
+      () =>
+        void host.navigation.open({
+          version: 1,
+          kind: "conversation",
+          scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+          channelId: "alpha",
+          detail: { target },
+        }),
+    );
+    present();
+  };
+  visit(agent);
+  visit(version);
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    version,
+  ]);
+  act(() => host.navigation.back());
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    agent,
+  ]);
 });
 
 it("tells plugins the conversation in view, following side tabs, and opens one beside it", async () => {

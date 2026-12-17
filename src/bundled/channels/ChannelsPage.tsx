@@ -1008,6 +1008,7 @@ function ChannelWorkspace({
     currentId,
     "messages",
     navigator,
+    cached,
   );
   useConversationFocus(
     focus,
@@ -2255,7 +2256,11 @@ function ChannelWorkspace({
           // visit must select that tab without replacing its siblings again.
           const alreadyOpen = tabState
             .getEntries()
-            .some((item) => panelTabId(item) === panelTabId(entry));
+            .some(
+              (item) =>
+                item.target === entry.target &&
+                panelTabId(item) === panelTabId(entry),
+            );
           open(entry, alreadyOpen, detailSource ? "side" : undefined);
           if (detailSource && !detailReply) tabState.selectMain(undefined);
           // The panel's tab is open again; the layer's view stays in front.
@@ -4219,7 +4224,9 @@ function ChannelWorkspace({
                 className={styles.retainedPanel}
                 hidden={!!companion && !showingChannelPanel}
               >
-                <Panel as="div" flat joined>
+                {/* A reveal near a timeline's end must not scroll the pane
+                    under its header. */}
+                <Panel as="div" flat joined clip>
                   <PaneShownScope shown={!companion || !!showingChannelPanel}>
                     <PanelWorkspace
                       key={currentId}

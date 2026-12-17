@@ -4,23 +4,6 @@
   gap: calc(var(--space-4) + var(--space-3));
   min-width: 0;
 }
-.group {
-  background: var(--surface-panel);
-  border: 1px solid color-mix(in srgb, var(--surface-inverse) 7%, transparent);
-  border-radius: var(--radius-container);
-  overflow: hidden;
-}
-.group > * + * {
-  position: relative;
-}
-.group > * + *::before {
-  content: "";
-  position: absolute;
-  inset-block-start: 0;
-  inset-inline: var(--space-4);
-  border-block-start: 1px solid var(--border-standard);
-  pointer-events: none;
-}
 .tile {
   display: flex;
   align-items: center;
@@ -58,14 +41,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.leadPhoto {
-  width: 2rem;
-  height: 2rem;
-  object-fit: cover;
-  outline: 1px solid color-mix(in srgb, var(--surface-inverse) 4%, transparent);
-  outline-offset: -1px;
-  border-radius: 50%;
-}
 .copyTile {
   border-radius: calc(var(--radius-row) / 2);
   color: var(--text-primary);
@@ -76,43 +51,6 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-
-.roster {
-  --roster-gutter: var(--space-5);
-  margin-inline: calc(-1 * var(--roster-gutter));
-  padding-inline: var(--roster-gutter);
-  scroll-padding-inline: var(--roster-gutter);
-  mask-image: linear-gradient(
-    to right,
-    transparent,
-    black var(--roster-gutter),
-    black calc(100% - var(--roster-gutter)),
-    transparent
-  );
-  display: flex;
-  gap: var(--space-3);
-  overflow-x: auto;
-  padding-block: var(--space-3);
-}
-.person {
-  display: flex;
-  flex-shrink: 0;
-  width: 116px;
-  flex-direction: column;
-  align-items: center;
-  gap: 0;
-  text-align: center;
-}
-
-.person .leadPhoto {
-  display: block;
-  width: 108px;
-  height: 108px;
-  overflow: hidden;
-}
-.person .leadPhoto {
-  margin-bottom: var(--space-3);
 }
 
 .aboutFacts > * + * {
@@ -180,26 +118,6 @@
   }
 }
 
-.teamFacts {
-  margin-inline-end: calc(-1 * var(--space-half));
-}
-.teamFacts .tile {
-  padding-inline: 0;
-}
-.teamFacts > .tile:not(:last-child),
-.teamFacts > :not(:last-child) > .tile {
-  padding-block-end: calc(var(--space-panel-inset) - var(--space-half));
-}
-.teamFacts > .tile:not(:first-child),
-.teamFacts > :not(:first-child) > .tile {
-  padding-block-start: calc(var(--space-panel-inset) - var(--space-1));
-}
-.teamFacts > * + * {
-  border-top: 1px solid var(--border-standard);
-}
-:where(:not(p)) + .aboutFacts > .tile:first-child,
-:where(:not(p)) + .aboutFacts > :first-child > .tile,
-.teamFacts > .tile:first-child,
-.teamFacts > :first-child > .tile {
+:where(:not(p)) + .aboutFacts > .tile:first-child {
   padding-block-start: 0;
 }

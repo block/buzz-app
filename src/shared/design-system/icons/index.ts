@@ -464,9 +464,7 @@ export const ListBulletsIcon = defineIcon("tabler", TablerListBulletsIcon);
 import TablerListNumbersIcon from "@tabler/icons-react/dist/esm/icons/IconListNumbers.mjs";
 export const ListNumbersIcon = defineIcon("tabler", TablerListNumbersIcon);
 
-import TablerQuoteIcon from "@tabler/icons-react/dist/esm/icons/IconQuote.mjs";
 import TablerQuotesIcon from "@tabler/icons-react/dist/esm/icons/IconBlockquote.mjs";
-export const QuoteIcon = defineIcon("tabler", TablerQuoteIcon);
 export const QuotesIcon = defineIcon("tabler", TablerQuotesIcon);
 
 import TablerDetectiveIcon from "@tabler/icons-react/dist/esm/icons/IconSpy.mjs";

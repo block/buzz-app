@@ -85,9 +85,9 @@ struct Kept {
 struct KeptScale {
     kept: std::sync::Mutex<Kept>,
     restoring: std::sync::atomic::AtomicBool,
-    suppress_save: std::sync::atomic::AtomicBool,
     save_generation: std::sync::atomic::AtomicU64,
     pending_save: std::sync::Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    #[cfg(test)]
     save_debounce_ms: std::sync::atomic::AtomicU64,
 }
 
@@ -96,26 +96,26 @@ impl Default for KeptScale {
         Self {
             kept: std::sync::Mutex::default(),
             restoring: std::sync::atomic::AtomicBool::new(false),
-            suppress_save: std::sync::atomic::AtomicBool::new(false),
             save_generation: std::sync::atomic::AtomicU64::new(0),
             pending_save: std::sync::Mutex::default(),
+            #[cfg(test)]
             save_debounce_ms: std::sync::atomic::AtomicU64::new(SAVE_DEBOUNCE.as_millis() as u64),
         }
     }
 }
 
-struct SuppressSave<'a>(&'a std::sync::atomic::AtomicBool);
-
-impl<'a> SuppressSave<'a> {
-    fn enter(flag: &'a std::sync::atomic::AtomicBool) -> Self {
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        Self(flag)
+impl KeptScale {
+    #[cfg(test)]
+    fn save_debounce(&self) -> std::time::Duration {
+        std::time::Duration::from_millis(
+            self.save_debounce_ms
+                .load(std::sync::atomic::Ordering::SeqCst),
+        )
     }
-}
 
-impl Drop for SuppressSave<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(test))]
+    fn save_debounce(&self) -> std::time::Duration {
+        SAVE_DEBOUNCE
     }
 }
 
@@ -196,11 +196,7 @@ fn on_update<R: Runtime>(window: &Window<R>, update: Update) {
     let app = window.app_handle();
     if matches!(update, Update::Saved) {
         persist(app);
-    } else if !frame.minimized
-        && !kept_scale(app)
-            .suppress_save
-            .load(std::sync::atomic::Ordering::SeqCst)
-    {
+    } else if !frame.minimized {
         schedule_save(app);
     }
 }
@@ -237,7 +233,7 @@ fn persist<R: Runtime>(app: &tauri::AppHandle<R>) {
         eprintln!("Could not save Buzz window state: {error}");
         return;
     }
-    save_scale(app);
+    write_saved_scale(app);
 }
 
 fn schedule_save<R: Runtime>(app: &tauri::AppHandle<R>) {
@@ -247,10 +243,7 @@ fn schedule_save<R: Runtime>(app: &tauri::AppHandle<R>) {
         .save_generation
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
         + 1;
-    let delay = std::time::Duration::from_millis(
-        kept.save_debounce_ms
-            .load(std::sync::atomic::Ordering::SeqCst),
-    );
+    let delay = kept.save_debounce();
     let app = app.clone();
     let task = tauri::async_runtime::spawn(async move {
         tokio::time::sleep(delay).await;
@@ -282,10 +275,14 @@ fn cancel_pending_save<R: Runtime>(app: &tauri::AppHandle<R>) {
     }
 }
 
-/// Record the scales beside a save of the plugin's file (Exit, CloseRequested,
-/// debounced move/resize, or onboarding), after the plugin's save has updated its cache.
+/// Record the scales beside a save of the plugin's file (Exit or onboarding),
+/// after the plugin's save has updated its cache.
 pub(crate) fn save_scale<R: Runtime>(app: &tauri::AppHandle<R>) {
     cancel_pending_save(app);
+    write_saved_scale(app);
+}
+
+fn write_saved_scale<R: Runtime>(app: &tauri::AppHandle<R>) {
     if let Some(window) = app.get_webview_window("main") {
         follow(&window.as_ref().window(), Update::Saved);
     }
@@ -396,7 +393,6 @@ fn preserve_intro_geometry(target: &std::path::Path, bytes: &[u8]) -> Result<(),
 pub(crate) fn restore<R: Runtime>(window: &Window<R>) -> tauri::Result<()> {
     // Read the scale file before restore's own resizes update the kept scales.
     let kept = kept_scale(window.app_handle());
-    let _suppress = SuppressSave::enter(&kept.suppress_save);
     let dir = window.app_handle().path().app_config_dir()?;
     let filename = window.app_handle().filename();
     if let Some((saved, scales)) = restore_input(&dir, &filename, window.label(), true) {
@@ -1486,23 +1482,11 @@ mod tests {
             .save_debounce_ms
             .store(20, std::sync::atomic::Ordering::SeqCst);
 
-        // Events while restore suppresses saves never touch disk.
-        let kept_state = app.state::<super::KeptScale>();
-        let suppress = super::SuppressSave::enter(&kept_state.suppress_save);
+        // Move and resize events settle and persist both files without RunEvent::Exit.
         super::window_event(
             &main,
             &tauri::WindowEvent::Moved(tauri::PhysicalPosition::new(2212, -200)),
         );
-        drop(suppress);
-        assert!(app
-            .state::<super::KeptScale>()
-            .pending_save
-            .lock()
-            .unwrap()
-            .is_none());
-        assert_eq!(std::fs::read(&path).unwrap(), disk);
-
-        // A user resize settles and persists both files without RunEvent::Exit.
         super::window_event(
             &main,
             &tauri::WindowEvent::Resized(tauri::PhysicalSize::new(2400, 1500)),

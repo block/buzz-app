@@ -236,12 +236,13 @@ diff --git a/lib/index.js b/lib/index.js
          passive: !0
      }), o.addEventListener("touchstart", R, {
          passive: !0
-@@ -446,20 +551,46 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -446,20 +551,47 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          D: () => {
              m() !== e.O() ? I() : i && e.h(7, i());
          },
 +        cancel: t => {
-+            home = mac && wheeling && ("Home" === t.key || t.metaKey && "ArrowUp" === t.key) ? t : null;
++            // Upward momentum can continue through a native Home scroll.
++            if ("wheel" !== t.type || t.deltaY > 0) home = mac && wheeling && ("Home" === t.key || t.metaKey && "ArrowUp" === t.key) ? t : null;
 +            c && c();
 +        },
          G: () => {
@@ -288,7 +289,7 @@ diff --git a/lib/index.js b/lib/index.js
              }
              return o;
          },
-@@ -488,7 +619,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -488,7 +620,27 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          }
      };
  }, G = (e, t, o) => {
@@ -317,7 +318,7 @@ diff --git a/lib/index.js b/lib/index.js
      const i = /* @__PURE__ */ new Map, c = /* @__PURE__ */ new WeakMap, f = J(s => {
          const l = [], f = [];
          for (const {target: a, contentRect: {width: u, height: d}} of s) if (a === n) (u || d) && (r.D(), 
-@@ -502,7 +653,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -502,7 +654,13 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
      return {
          N(l, i = l.parentElement) {
@@ -332,7 +333,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = i.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -510,7 +667,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -510,7 +668,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
              }), s[1](!0);
          },
          U() {
@@ -342,7 +343,7 @@ diff --git a/lib/index.js b/lib/index.js
          },
          Z: (e, t) => (i.set(e, t), f.J(e), () => {
              i.delete(e), f.j(e);
-@@ -612,7 +770,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -612,7 +771,8 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
          },
          N(c, a = c.parentElement) {
              f.J(r = a);
@@ -352,7 +353,7 @@ diff --git a/lib/index.js b/lib/index.js
                  const e = o ? "overflowX" : "overflowY", t = a.style, n = t[e];
                  t[e] = "hidden", w(() => {
                      t[e] = n;
-@@ -713,7 +872,7 @@
+@@ -713,7 +873,7 @@
          get viewportSize() {
              return L.o();
          },
@@ -361,7 +362,7 @@ diff --git a/lib/index.js b/lib/index.js
          getItemOffset: L.i,
          getItemSize: A.m,
          scrollToIndex: H.ee,
-@@ -1267,5 +1426,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
+@@ -1267,5 +1427,4 @@ a), x = e => h(e.t(), e.o()), I = (e, t, o, n) => {
      });
  });
  

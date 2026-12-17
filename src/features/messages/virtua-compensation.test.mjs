@@ -1025,6 +1025,7 @@ it.each([
       c.viewport.dispatchEvent(
         Object.assign(new Event("keydown"), { key: "Home" }),
       );
+    if (home && !delayed) pixelWheel(c.viewport, -10); // trailing momentum
     c.viewport.scrollTop = top;
     if (delayed) vi.advanceTimersByTime(150);
     else c.viewport.dispatchEvent(new Event("scroll"));

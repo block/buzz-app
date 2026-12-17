@@ -20720,6 +20720,67 @@ it("stops a provider's post of a hosted agent's queued message when access ends"
   await expect(stopped.promise).resolves.toBe(true);
 });
 
+it("answers a caller's posting access to an exact conversation from applied state", async () => {
+  hostedJournal();
+  const access = vi.fn(
+    (_caller: string, route: { channel: string; root?: string | undefined }) =>
+      route.channel !== hostedChannel
+        ? ("denied" as const)
+        : route.root
+          ? ("unknown" as const)
+          : ("allowed" as const),
+  );
+  const { plugin, service, session, request } = await toolCaller({
+    extend: ({ native, session }) => {
+      Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
+      Object.assign(session, { agentMessageAccess: access });
+    },
+  });
+  const agent = service
+    .snapshot()
+    .agents.find(({ pubkey }) => pubkey === hostedKey);
+  assert.exists(agent);
+  const delivery = plugin.agents.messageDelivery;
+  assert.exists(delivery);
+  vi.mocked(session.readRemote).mockClear();
+  expect(delivery.postingAccess(agent.key, { channel: hostedChannel })).toBe(
+    "allowed",
+  );
+  expect(
+    delivery.postingAccess(agent.key, {
+      channel: hostedChannel,
+      root: request.root,
+    }),
+  ).toBe("unknown");
+  expect(delivery.postingAccess(agent.key, { channel: "elsewhere" })).toBe(
+    "denied",
+  );
+  // It asks what queue admission asks, as the agent, and reads no relay.
+  expect(access).toHaveBeenLastCalledWith(
+    hostedKey,
+    {
+      channel: "elsewhere",
+      root: undefined,
+      replyTo: undefined,
+      wake: undefined,
+    },
+    true,
+  );
+  expect(session.readRemote).not.toHaveBeenCalled();
+  // A route that admission refuses as malformed is refused here too.
+  expect(() =>
+    delivery.postingAccess(agent.key, {
+      channel: hostedChannel,
+      replyTo: request.root,
+    }),
+  ).toThrow(/thread root/);
+  expect(() =>
+    delivery.postingAccess("0".repeat(64) as typeof agent.key, {
+      channel: hostedChannel,
+    }),
+  ).toThrow(/calling agent is unavailable/);
+});
+
 it("queues a hosted agent's message from a tool of another plugin than its provider", async () => {
   hostedJournal();
   const { ctx, plugin, service, publish, request } = await toolCaller(

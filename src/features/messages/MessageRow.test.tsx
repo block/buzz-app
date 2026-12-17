@@ -5438,7 +5438,7 @@ it("lets a menu action in a list's shared menu open targets as its row", async (
 });
 
 it.each(["more button", "context menu"] as const)(
-  "opens a menu action's popover from a submenu item of the %s after the menu closes, until the conversation is hidden",
+  "opens a menu action's popover from a submenu item of the %s, without displacing another action, until the conversation is hidden",
   async (path) => {
     type MenuProps = {
       openPopover?: ((from: Element) => void) | undefined;

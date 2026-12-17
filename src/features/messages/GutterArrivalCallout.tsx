@@ -37,7 +37,7 @@ import styles from "./GutterMarkRun.module.css";
 const SIDE_OFFSET = 8;
 const EDGE_INSET = 8;
 const TOP_INSET = 6;
-const RIM_FILTER_PAD = 16;
+const RIM_FILTER_PAD = 12;
 
 export type GutterArrivalCalloutProps = {
   anchorRef: RefObject<HTMLButtonElement | null>;
@@ -682,7 +682,7 @@ export function GutterArrivalCallout({
                 x={-RIM_FILTER_PAD}
                 y={-RIM_FILTER_PAD}
               >
-                <feGaussianBlur stdDeviation="2.4" />
+                <feGaussianBlur stdDeviation="1.35" />
               </filter>
             </defs>
             <g ref={rimGroupRef} className={styles.arrivalRimGroup}>
@@ -691,7 +691,7 @@ export function GutterArrivalCallout({
                 className={styles.arrivalRimGlow}
                 pathLength={1000}
                 fill="none"
-                strokeWidth="3.4"
+                strokeWidth="2"
                 strokeLinecap="round"
                 filter={`url(#${glowFilterId})`}
               />
@@ -700,7 +700,7 @@ export function GutterArrivalCallout({
                 className={styles.arrivalRimArc}
                 pathLength={1000}
                 fill="none"
-                strokeWidth="1"
+                strokeWidth="0.7"
                 strokeLinecap="round"
               />
             </g>

@@ -2914,15 +2914,13 @@ it("stops a local Claude request while its replacement router is getting ready",
     revision: string,
     router: Pick<AgentSessionRouter, "prepare" | "ready">,
   ) =>
-    ctx
-      .extend({ pluginOwner: { id: "example", revision } })
-      .plugin((plugin) =>
-        admissions.register(plugin, {
-          id: "tasks",
-          matches: () => true,
-          ...router,
-        }),
-      );
+    ctx.extend({ pluginOwner: { id: "example", revision } }).plugin((plugin) =>
+      admissions.register(plugin, {
+        id: "tasks",
+        matches: () => true,
+        ...router,
+      }),
+    );
   let entered!: () => void;
   let close!: () => void;
   let readying!: () => void;
@@ -2949,7 +2947,7 @@ it("stops a local Claude request while its replacement router is getting ready",
   });
   await old.await();
   const lifetime = new AbortController();
-  const running = f.deliver(pluginWake(), {
+  const running = f.deliver(pluginWake("1".repeat(64)), {
     config: { ...DEFAULT_CONFIG, scope: "channel" },
     signal: lifetime.signal,
     prepareSession: (place, _deferred, requestSignal) =>
@@ -2972,7 +2970,12 @@ it("stops a local Claude request while its replacement router is getting ready",
     () => {},
   );
   try {
-    await started;
+    await Promise.race([
+      started,
+      running.then(() => {
+        throw new Error("The request skipped session admission");
+      }),
+    ]);
     await old.dispose();
     close();
     await install("two", {
@@ -2985,7 +2988,12 @@ it("stops a local Claude request while its replacement router is getting ready",
         context: "Replacement session context",
       }),
     }).await();
-    await replacing;
+    await Promise.race([
+      replacing,
+      running.then(() => {
+        throw new Error("The request skipped replacement readiness");
+      }),
+    ]);
     const stop = f.interruptible.mock.calls[0]?.[0];
     if (!stop) throw new Error("Expected a request stop control");
     await stop();

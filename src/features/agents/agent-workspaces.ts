@@ -5,6 +5,7 @@ import { openMetadata, soloChannelMetadata } from "../relay/discovery";
 import type { RelaySession } from "../relay/session";
 import { validSidebarChannelId } from "../relay/sidebar-edits";
 import { workspaceSectionOrder } from "../relay/sidebar-preferences";
+import { ownedSoloAgents } from "../relay/solo-admins";
 import { regionLabels } from "../solo/region-labels";
 import {
   loadChannelSetup,
@@ -181,18 +182,21 @@ export function createAgentWorkspaces(
         roster.tags.filter(([name]) => name === "p").map(([, key]) => key),
       );
       if (identity.type === "dm" && members.size === 2) return;
-      if (
-        soloChannelMetadata(metadata) &&
-        identity.creator === agent.owner &&
-        [...members].every(
-          (key) =>
-            key === agent.owner ||
-            key === agent.pubkey ||
-            (key && binding.session.profiles?.owner?.(key)),
-        )
-      )
-        return;
-      throw cannotUseWorkspaces();
+      if (!soloChannelMetadata(metadata) || identity.creator !== agent.owner)
+        throw cannotUseWorkspaces();
+      members.delete(agent.owner);
+      members.delete(agent.pubkey);
+      if (!members.size) return;
+      const keys = [...members];
+      if (!keys.every((key): key is string => !!key))
+        throw cannotUseWorkspaces();
+      const owned = await ownedSoloAgents(
+        binding.session.profiles,
+        agent.owner,
+        keys,
+      ).catch(() => undefined);
+      check(active);
+      if (owned?.size !== keys.length) throw cannotUseWorkspaces();
     };
     return { check, list, known, conversation, lookup, authorize };
   };

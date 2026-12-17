@@ -85,7 +85,8 @@ import { type ConfigAgent, fields } from "./community-config";
 import type { Mode } from "./agent-start";
 import { channelTemplates } from "../channel-templates/local";
 import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
-import { keypair, message, signed } from "../relay/testing";
+import { createAgentWorkspaces } from "./agent-workspaces";
+import { keypair, message, ownedProfile, signed } from "../relay/testing";
 import { createRelayReader } from "../relay/reader";
 import type { LiveBatch } from "../relay/incoming";
 import type { RelaySession } from "../relay/session";
@@ -24983,6 +24984,60 @@ it("authorizes workspace calls from their current private chat", async () => {
     await expect(list(open)).rejects.toThrow("private chat");
     source({ members: [viewer, bot] });
     await expect(list(client({}))).rejects.toThrow("private chat");
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("lists workspaces with a silent Solo agent only when its verified owner matches", async () => {
+  const f = await setup();
+  try {
+    arrangeSession(f);
+    const source = workspaceSource(f);
+    const agent = await f.service.create({
+      type: "example/echo",
+      name: "Echo",
+    });
+    const owner = keypair();
+    const silent = keypair();
+    const profile = eventDto(await ownedProfile(silent, owner));
+    const foreign = keypair();
+    const heads = new Map([
+      [foreign.pubkey, eventDto(await ownedProfile(foreign, keypair()))],
+    ]);
+    Object.assign(f.session, {
+      profiles: {
+        ensure: async (keys: readonly string[]) => {
+          if (keys.includes(silent.pubkey)) heads.set(silent.pubkey, profile);
+        },
+        event: (key: string) => heads.get(key),
+      },
+    });
+    const binding = {
+      viewer: owner.pubkey,
+      session: f.session,
+      controller: new AbortController(),
+    };
+    const tools = createAgentWorkspaces(
+      { ...agent, owner: owner.pubkey },
+      "workspace-source",
+      {
+        native: undefined,
+        bindingOf: () => binding,
+        liveMember: () => true,
+      },
+    );
+    const members = [owner.pubkey, bot, silent.pubkey];
+    source({ creator: owner.pubkey, members });
+    const signal = new AbortController().signal;
+    await expect(tools.list(signal)).resolves.toContainEqual({
+      id: "work",
+      name: "Work",
+    });
+    source({ members: [...members, foreign.pubkey] });
+    await expect(tools.list(signal)).rejects.toThrow("private chat");
+    source({ members: [...members, other] });
+    await expect(tools.list(signal)).rejects.toThrow("private chat");
   } finally {
     await f.ctx.fiber.dispose();
   }

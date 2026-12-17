@@ -80,7 +80,7 @@ function setup({
   const clamp = (value) =>
     viewport.max === undefined
       ? value
-      : Math.trunc(Math.min(value, viewport.max));
+      : Math.trunc(Math.max(0, Math.min(value, viewport.max)));
   for (const method of ["scrollTo", "scrollBy"])
     viewport[method] = (options) => {
       calls.push({
@@ -990,24 +990,49 @@ it("keeps Mac trackpad momentum through shrinking gutter rows and the finger lif
   c.driver.U();
 });
 
-it("lands at the first row when a trackpad reaches the top before idle", () => {
+it.each([
+  { action: "swipe", top: 200 },
+  { action: "swipe", top: 50 },
+  { action: "swipe", top: 0 },
+  { action: "Home", top: 0 },
+  { action: "Home", top: 0, delayed: true },
+])("fills the viewport at the top after %o", ({ action, top, delayed }) => {
   const c = setup({ offset: 350 });
   c.store.h(2);
+  let mounted;
   c.store.M((mask) => {
-    if (mask & 1) c.driver.te();
+    if (mask & 1) {
+      mounted = c.store.$();
+      c.viewport.max = c.store.t() - c.store.o();
+      c.driver.te();
+    }
   });
   pixelWheel(c.viewport, -50);
   c.viewport.scrollTop = 300;
   c.viewport.dispatchEvent(new Event("scroll"));
-  c.store.h(3, [
-    [0, 0],
-    [1, 0],
-  ]);
-  // Only 100px remain above the viewport in the measured list.
-  c.viewport.scrollTop -= 100;
-  c.viewport.dispatchEvent(new Event("scroll"));
+  const swipe = action === "swipe";
+  // Hold a 200px shrink (100px of measured list left above us) or growth.
+  c.store.h(
+    3,
+    swipe
+      ? [
+          [0, 0],
+          [1, 0],
+        ]
+      : [[0, 300]],
+  );
+  if (!swipe)
+    c.viewport.dispatchEvent(
+      Object.assign(new Event("keydown"), { key: "Home" }),
+    );
+  c.viewport.scrollTop = top;
+  if (delayed) vi.advanceTimersByTime(150);
+  else c.viewport.dispatchEvent(new Event("scroll"));
+  // A clamped write at zero may never deliver another scroll event.
   expect(c.viewport.scrollTop).toBe(0);
-  expect(c.store.i(2)).toBe(0);
+  expect(c.store.i(swipe ? 2 : 0)).toBe(0);
+  expect(mounted[0]).toBeLessThanOrEqual(swipe ? 2 : 0);
+  expect(mounted[1]).toBeGreaterThanOrEqual(swipe ? 6 : 2);
   c.driver.U();
 });
 

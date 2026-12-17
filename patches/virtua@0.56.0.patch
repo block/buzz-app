@@ -101,9 +101,9 @@ diff --git a/lib/index.js b/lib/index.js
 +                    S = 0, o || adjusting || 0 !== z || (v = e < 0 ? 2 : 1), a = !1, m = n, d = 4;
 -                    const r = O();
 +                    const hold = held(), r = O() + hold;
-+                    // Don't scroll into empty space above the first row.
++                    // Render only the reachable correction. Native Home wins at zero.
 +                    if (hold && (r <= 0 || O() <= 0)) {
-+                        release(), d |= 1, f = !0;
++                        release(), w = m > 0 ? Math.max(-m, w) : 0, d |= 1, f = !0;
 +                        break;
 +                    }
                      r >= -$ - t && r <= s() + t && (d += 1, f = t > $);
@@ -191,7 +191,7 @@ diff --git a/lib/index.js b/lib/index.js
 +        // A flushed jump's scroll event can trail this timer by a frame. Read
 +        // the native offset first so idle releases a held range only for a
 +        // jump that left the offset unmoved.
-+        a || u ? (a = !1, x()) : (d = !1, wheeling = !1, armed = null, layoutAdjust = !1, e.W(!1), m() !== e.O() && e.h(1, m(), i && i()), e.h(2));
++        a || u ? (a = !1, x()) : (d = !1, wheeling = !1, armed = null, layoutAdjust = !1, m() !== e.O() && e.h(1, m(), i && i()), e.W(!1), e.h(2));
      }, x = () => {
 -        _(f), f = w(z, 150);
 +        // A Linux wheel can pause mid-animation; wait longer before inferring idle.

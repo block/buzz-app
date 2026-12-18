@@ -1418,10 +1418,28 @@ async fn pre_upgrade_legacy_own_list_never_leaks_to_an_external_plugin() {
         vec![("DEVICE_VAR".into(), "shared".into())]
     );
 
-    // Explicitly re-confirming via `keep` binds the list to `test.claimant` with its SHA-256 digest.
-    envs.set(BO, vec![keep("CLAUDE_ONLY")], owner("test.claimant"))
+    // Ordinary edits cannot retain or overwrite a withheld list.
+    assert!(envs
+        .set(BO, vec![keep("CLAUDE_ONLY")], owner("test.claimant"))
+        .await
+        .is_err());
+    assert!(envs
+        .set(BO, vec![set("NEW_VAR", "v")], owner("test.claimant"))
+        .await
+        .is_err());
+    // Share refuses if the reviewed variable names don't match what is stored.
+    assert!(envs
+        .share(BO, vec!["OTHER".into()], owner("test.claimant"))
+        .await
+        .is_err());
+
+    // Explicit Share retags `owner:<pubkey>` with the SHA-256 digest without rewriting `<pubkey>`.
+    let list_store = stores.lock().unwrap()[BO].clone();
+    *list_store.unwritable.lock().unwrap() = true;
+    envs.share(BO, vec!["CLAUDE_ONLY".into()], owner("test.claimant"))
         .await
         .unwrap();
+    *list_store.unwritable.lock().unwrap() = false;
     assert!(stored(&stores, &owner_key(BO))
         .as_deref()
         .is_some_and(|tag| tag.starts_with("test.claimant\n")));
@@ -1468,29 +1486,65 @@ async fn stale_owner_tag_after_an_older_build_writes_fails_closed_for_external_p
     let original_tag = stored(&stores, &owner_key(BO)).unwrap();
     assert!(original_tag.starts_with("test.claimant\n"));
 
-    // Simulate an older Buzz build (sharing the same keychain service) saving a
-    // bundled harness's key directly to `<pubkey>` without touching `owner:<pubkey>`.
-    *stores.lock().unwrap()[BO].text.lock().unwrap() =
-        Some(r#"{"BUNDLED_KEY":"secret","EXT_KEY":"x"}"#.into());
-    // Reopen `AgentEnvs` over the same backing stores, as on relaunch after the older build.
-    let reopened = AgentEnvs::with(Box::new({
-        let stores = stores.clone();
-        move |key| {
-            Box::new(
-                stores
-                    .lock()
-                    .unwrap()
-                    .entry(key.to_owned())
-                    .or_default()
-                    .clone(),
-            )
-        }
-    }));
+    let reopen = || {
+        AgentEnvs::with(Box::new({
+            let stores = stores.clone();
+            move |key| {
+                Box::new(
+                    stores
+                        .lock()
+                        .unwrap()
+                        .entry(key.to_owned())
+                        .or_default()
+                        .clone(),
+                )
+            }
+        }))
+    };
     let (_dir, host) = host_with(&[agent_row_of(BO, "test.claimant/custom")]);
     let (_root, manager, revision) = manager_with_claimant();
     let declared =
         crate::host_process::declared_process(&manager, "test.claimant", &revision, "goose")
             .unwrap();
+
+    // Cold-start round trip over an unchanged list still verifies and delivers `EXT_KEY`.
+    let fresh = reopen();
+    let unchanged_spawn = for_spawn(
+        &fresh,
+        &host,
+        &[SECRET.into()],
+        Some(BO),
+        &[],
+        &declared,
+        "test.claimant",
+        &revision,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        command_env(&unchanged_spawn),
+        vec![
+            ("DEVICE_VAR".into(), "shared".into()),
+            ("EXT_KEY".into(), "x".into()),
+        ]
+    );
+    assert_eq!(
+        fresh.status(Some((BO, "test.claimant"))).await.unwrap(),
+        Status {
+            names: vec!["EXT_KEY".into()],
+            saved: false,
+            unshared: false,
+            saved_for: None,
+        }
+    );
+
+    // Simulate an older Buzz build (sharing the same keychain service) saving a
+    // bundled harness's key directly to `<pubkey>` without touching `owner:<pubkey>`.
+    *stores.lock().unwrap()[BO].text.lock().unwrap() =
+        Some(r#"{"BUNDLED_KEY":"secret","EXT_KEY":"x"}"#.into());
+    // Reopen `AgentEnvs` over the same backing stores, as on relaunch after the older build.
+    let reopened = reopen();
 
     // Digest mismatch treats the list as legacy: withheld from `test.claimant`, unshared in UI.
     let spawn = for_spawn(
@@ -1623,12 +1677,14 @@ async fn owner_tag_isolates_harnesses_without_deleting_on_switch_or_rollback() {
         ]
     );
 
-    // `expected_owner` rejects a stale Share action after another harness switch.
+    // `expected_owner` is required and rejects missing, empty, or stale harness ids.
     let rows = agents.list().unwrap();
     assert_eq!(
         eligible_owner_for(&rows, BO, Some("test.claimant")).unwrap(),
         Some("test.claimant".into())
     );
+    assert!(eligible_owner_for(&rows, BO, None).is_err());
+    assert!(eligible_owner_for(&rows, BO, Some("")).is_err());
     assert!(eligible_owner_for(&rows, BO, Some("example.other")).is_err());
 
     // Another external plugin cannot read `test.claimant`'s list either.
@@ -1735,11 +1791,43 @@ async fn failed_writes_keep_working_bundled_lists_and_fail_closed_for_external_p
     );
 
     *tag_store.unwritable.lock().unwrap() = false;
-    envs.set(BO, vec![keep("SECOND")], owner("test.claimant"))
+    assert!(envs
+        .set(BO, vec![keep("SECOND")], owner("test.claimant"))
+        .await
+        .is_err());
+    envs.share(BO, vec!["SECOND".into()], owner("test.claimant"))
         .await
         .unwrap();
     assert_eq!(
         command_env(&envs.for_process(Some((BO, "test.claimant")), &[]).await),
         vec![("SECOND".into(), "2".into())]
     );
+
+    // An unreadable owner tag fails closed for external plugins while keeping bundled harnesses working.
+    let ada_tag = Arc::new(FakeStore::default());
+    *ada_tag.unreadable.lock().unwrap() = true;
+    stores.lock().unwrap().insert(owner_key(ADA), ada_tag);
+    *tag_store.unreadable.lock().unwrap() = true;
+    let cold = AgentEnvs::with(Box::new({
+        let stores = stores.clone();
+        move |key| {
+            Box::new(
+                stores
+                    .lock()
+                    .unwrap()
+                    .entry(key.to_owned())
+                    .or_default()
+                    .clone(),
+            )
+        }
+    }));
+    assert_eq!(
+        command_env(&cold.for_process(Some((ADA, "buzz.goose")), &[]).await),
+        vec![("KEEP".into(), "1".into())]
+    );
+    assert!(cold
+        .for_process(Some((BO, "test.claimant")), &[])
+        .await
+        .own
+        .is_empty());
 }

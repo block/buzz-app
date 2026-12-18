@@ -37,13 +37,28 @@ export function hasProcessAgentEnv(manifest: PluginManifest | undefined) {
   );
 }
 
+function agentEnvProcessSignatures(manifest: PluginManifest | undefined) {
+  const origins = manifest?.host?.networkOrigins ?? [];
+  return new Set(
+    (manifest?.host?.processes ?? [])
+      .filter((process) => process.agentEnv === true)
+      .map((process) => processSignature(process, origins, true)),
+  );
+}
+
 /** Whether approving `manifest` over `previousManifest` grants `agentEnv` to
- * a plugin that didn't already have an effective `agentEnv` grant. */
+ * any process declaration not already approved with `agentEnv`. */
 export function grantsNewProcessAgentEnv(
   manifest: PluginManifest | undefined,
   previousManifest?: PluginManifest | undefined,
 ) {
-  return hasProcessAgentEnv(manifest) && !hasProcessAgentEnv(previousManifest);
+  const next = agentEnvProcessSignatures(manifest);
+  if (next.size === 0) return false;
+  const previous = agentEnvProcessSignatures(previousManifest);
+  for (const signature of next) {
+    if (!previous.has(signature)) return true;
+  }
+  return false;
 }
 
 /** Coordinates device-wide variable name loading, Retry, and approval gating

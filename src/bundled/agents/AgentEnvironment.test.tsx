@@ -29,6 +29,7 @@ import { AgentTabs } from "./AgentTabs";
 stubAvatarBrowserApis();
 
 const AGENT = "ab".repeat(32);
+const HARNESS = "buzz.claude-code";
 
 const native = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -94,7 +95,13 @@ async function saveOnce(user: ReturnType<typeof userEvent.setup>) {
 
 it("adding a variable keeps the hidden saved values", async () => {
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await user.click(await screen.findByRole("button", { name: "Add variable" }));
   await user.type(screen.getByLabelText("Variable name"), "FOO");
   await user.type(screen.getByLabelText("Value of FOO"), "bar");
@@ -102,6 +109,7 @@ it("adding a variable keeps the hidden saved values", async () => {
   expect(calls("agent_env_status")[0]?.[1]).toEqual({ agent: AGENT });
   expect(calls("agent_env_set")[0]?.[1]).toEqual({
     agent: AGENT,
+    expectedOwner: HARNESS,
     rows: [
       { name: "SAVED_KEY", value: null },
       { name: "FOO", value: "bar" },
@@ -115,10 +123,17 @@ it("adding a variable keeps the hidden saved values", async () => {
 it("replacing a value sends only that row's value", async () => {
   names = ["SAVED_KEY", "OTHER"];
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await saveOnce(user);
   expect(calls("agent_env_set")[0]?.[1]).toEqual({
     agent: AGENT,
+    expectedOwner: HARNESS,
     rows: [
       { name: "SAVED_KEY", value: "new" },
       { name: "OTHER", value: null },
@@ -129,7 +144,13 @@ it("replacing a value sends only that row's value", async () => {
 it("removing a variable deletes only it", async () => {
   names = ["SAVED_KEY", "OTHER"];
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await user.click(
     await screen.findByRole("button", { name: "SAVED_KEY actions" }),
   );
@@ -137,6 +158,7 @@ it("removing a variable deletes only it", async () => {
   await waitFor(() =>
     expect(calls("agent_env_set")[0]?.[1]).toEqual({
       agent: AGENT,
+      expectedOwner: HARNESS,
       rows: [{ name: "OTHER", value: null }],
     }),
   );
@@ -145,7 +167,13 @@ it("removing a variable deletes only it", async () => {
 
 it("cancel closes the row without saving", async () => {
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await user.click(await screen.findByRole("button", { name: "Add variable" }));
   await user.type(screen.getByLabelText("Variable name"), "FOO");
   await user.click(button("Cancel"));
@@ -155,14 +183,26 @@ it("cancel closes the row without saving", async () => {
 
 it("shows the empty state with no variables", async () => {
   names = [];
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   expect(await screen.findByText("No variables yet")).toBeInTheDocument();
   expect(button("Add variable")).toBeEnabled();
 });
 
 it("a rejected save shows why and keeps the row open", async () => {
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await user.click(await screen.findByRole("button", { name: "Add variable" }));
   await user.type(screen.getByLabelText("Variable name"), "GOOSE_MODEL");
   await user.click(button("Save"));
@@ -173,7 +213,13 @@ it("a rejected save shows why and keeps the row open", async () => {
 
 it("offers a restart only after a save, asks first, then stops only its processes", async () => {
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await screen.findByText("SAVED_KEY");
   expect(screen.queryByRole("button", { name: "Restart agent" })).toBeNull();
   const restart = await saveOnce(user);
@@ -196,7 +242,13 @@ it("shows why a restart was refused, and keeps the banner", async () => {
     new Error("Echo is answering; restart it when it finishes"),
   );
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await user.click(await saveOnce(user));
   await user.click(button("Restart"));
   expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -214,7 +266,13 @@ it("locks the list until a restart finishes", async () => {
         finish = resolve;
       }),
   );
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await user.click(await saveOnce(user));
   await user.click(button("Restart"));
   try {
@@ -237,7 +295,13 @@ it("locks the list while a save runs", async () => {
       });
     return undefined;
   });
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await replaceSaved(user);
   await user.type(screen.getByLabelText("Value of SAVED_KEY"), "new");
   await user.click(button("Save"));
@@ -253,7 +317,13 @@ it("locks the list while a save runs", async () => {
 
 it("keeps Restart agent off while a row is open", async () => {
   const user = userEvent.setup();
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   const restart = await saveOnce(user);
   expect(restart).not.toHaveAttribute("aria-disabled", "true");
   await user.click(button("Add variable"));
@@ -265,7 +335,13 @@ it("keeps Restart agent off while a row is open", async () => {
 it("keeps Restart agent off while a save runs", async () => {
   const user = userEvent.setup();
   names = ["SAVED_KEY", "OTHER"];
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   const restart = await saveOnce(user);
   let finish = () => {};
   native.invoke.mockImplementation(async (command) => {
@@ -295,7 +371,13 @@ it("offers Retry for a list it cannot read, never an empty one", async () => {
     if (!readable) throw "The credential store is locked";
     return { names };
   });
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "The credential store is locked",
   );
@@ -329,7 +411,11 @@ it("tells the agent's page about an open row, through the save and its reload", 
   });
   render(
     <AgentSaveState value={(state) => state && reports.push(state)}>
-      <AgentEnvironment agent={AGENT} restartAgent={restartAgent} />
+      <AgentEnvironment
+        agent={AGENT}
+        harnessPlugin={HARNESS}
+        restartAgent={restartAgent}
+      />
     </AgentSaveState>,
   );
   const last = () => reports.at(-1);
@@ -392,7 +478,11 @@ function renderInTabs(
       memories={undefined}
       showSettings
       settingsContent={
-        <AgentEnvironment agent={AGENT} restartAgent={restartAgent} />
+        <AgentEnvironment
+          agent={AGENT}
+          harnessPlugin={HARNESS}
+          restartAgent={restartAgent}
+        />
       }
     />,
   );
@@ -454,7 +544,13 @@ it("keeps the restart offer across leaving and coming back until a restart succe
   restartAgent.mockRejectedValueOnce(new Error("Echo is answering"));
   const user = userEvent.setup();
   const view = () =>
-    render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+    render(
+      <AgentEnvironment
+        agent={AGENT}
+        harnessPlugin={HARNESS}
+        restartAgent={restartAgent}
+      />,
+    );
   const first = view();
   await saveOnce(user);
   first.unmount();
@@ -532,6 +628,7 @@ it("marks an agent's variables that override the device list", async () => {
   render(
     <AgentEnvironment
       agent={AGENT}
+      harnessPlugin={HARNESS}
       restartAgent={restartAgent}
       openSettings={openSettings}
     />,
@@ -550,7 +647,13 @@ it("a restarted agent's banner stays gone though native still says saved", async
   native.invoke.mockImplementation(async (command) =>
     command === "agent_env_status" ? { names, saved: true } : undefined,
   );
-  render(<AgentEnvironment agent={AGENT} restartAgent={restartAgent} />);
+  render(
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
+  );
   await screen.findByText("SAVED_KEY");
   expect(screen.queryByRole("button", { name: "Restart agent" })).toBeNull();
 });
@@ -570,7 +673,11 @@ it("an agent's override note follows a device save made over its page", async ()
   });
   const user = userEvent.setup();
   const page = render(
-    <AgentEnvironment agent={AGENT} restartAgent={restartAgent} />,
+    <AgentEnvironment
+      agent={AGENT}
+      harnessPlugin={HARNESS}
+      restartAgent={restartAgent}
+    />,
   );
   await within(page.container).findByText("OWN");
   expect(screen.queryByText("Overrides the device-wide value")).toBeNull();
@@ -750,6 +857,7 @@ it("withholds unshared harness variables until explicitly shared with the curren
         agent: AGENT,
         rows: [{ name: "SAVED_KEY", value: null }],
         expectedOwner: "example.custom",
+        share: true,
       },
     ],
   ]);
@@ -796,6 +904,7 @@ it("lets a person clear an unshared pre-upgrade list and start fresh", async () 
       <AgentEnvironment
         agent={AGENT}
         harnessTitle="Custom Harness"
+        harnessPlugin="example.custom"
         restartAgent={restartAgent}
       />
     </ToastProvider>,
@@ -808,7 +917,10 @@ it("lets a person clear an unshared pre-upgrade list and start fresh", async () 
 
   await user.click(button("Clear list"));
   expect(calls("agent_env_set")).toEqual([
-    ["agent_env_set", { agent: AGENT, rows: [] }],
+    [
+      "agent_env_set",
+      { agent: AGENT, rows: [], expectedOwner: "example.custom" },
+    ],
   ]);
   expect(await screen.findByText("No variables yet")).toBeVisible();
   expect(button("Add variable")).toBeEnabled();

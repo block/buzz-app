@@ -15,6 +15,7 @@ import { AgentsContext } from "../features/agents/react";
 import type { Agents } from "../features/agents/service";
 import type { PluginManifest } from "../plugins/api";
 import {
+  grantsNewProcessAgentEnv,
   PluginAccessReview,
   pluginAccessIncreases,
 } from "./PluginAccessReview";
@@ -942,4 +943,30 @@ it("loads device-wide variable names when only the previous manifest declared ag
     ).getByRole("button", { name: /Start example-agent/ }),
   );
   await waitFor(() => expect(screen.getByText("SHARED_TOKEN")).toBeVisible());
+});
+
+it("compares agentEnv grants per process declaration when deciding whether an update grants new access", () => {
+  const withProcesses = (
+    processes: NonNullable<NonNullable<PluginManifest["host"]>["processes"]>,
+  ): PluginManifest => ({
+    ...manifest(false),
+    host: { processes },
+  });
+  const agentOnly = withProcesses([
+    { id: "agent", program: "example-agent", agentEnv: true },
+    { id: "helper", program: "example-helper" },
+  ]);
+  const agentAndHelper = withProcesses([
+    { id: "agent", program: "example-agent", agentEnv: true },
+    { id: "helper", program: "example-helper", agentEnv: true },
+  ]);
+  const changedProgram = withProcesses([
+    { id: "agent", program: "other-agent", agentEnv: true },
+    { id: "helper", program: "example-helper" },
+  ]);
+  expect(grantsNewProcessAgentEnv(agentOnly, undefined)).toBe(true);
+  expect(grantsNewProcessAgentEnv(agentOnly, agentOnly)).toBe(false);
+  expect(grantsNewProcessAgentEnv(agentAndHelper, agentOnly)).toBe(true);
+  expect(grantsNewProcessAgentEnv(changedProgram, agentOnly)).toBe(true);
+  expect(grantsNewProcessAgentEnv(agentOnly, agentAndHelper)).toBe(false);
 });

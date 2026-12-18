@@ -588,8 +588,9 @@ pub(crate) fn eligible_owner<'a>(
         .and_then(|agent| owner_plugin(&agent.agent_type))
 }
 
-/// Resolves `pubkey`'s eligible owning plugin, failing if `expected_owner` is
-/// supplied and no longer matches the agent's current harness.
+/// Resolves `pubkey`'s eligible owning plugin, requiring `expected_owner` to
+/// match the agent's current harness so a stale editor cannot mutate or re-tag
+/// variables after a harness switch.
 pub(crate) fn eligible_owner_for(
     rows: &[buzz_agent_controller::AppAgent],
     pubkey: &str,
@@ -598,10 +599,11 @@ pub(crate) fn eligible_owner_for(
     let Some(owner) = eligible_owner(rows, pubkey) else {
         return Ok(None);
     };
-    if let Some(expected) = expected_owner {
-        if owner != expected {
-            return Err("This agent's harness changed. Reload settings and try again.".into());
-        }
+    let Some(expected) = expected_owner.filter(|id| !id.is_empty()) else {
+        return Err("Reload settings and try again.".into());
+    };
+    if owner != expected {
+        return Err("This agent's harness changed. Reload settings and try again.".into());
     }
     Ok(Some(owner.to_owned()))
 }
@@ -643,6 +645,23 @@ pub(crate) fn own_env_readable(saved_for: Option<&str>, caller_plugin: &str) -> 
         }
         Some(owner) => owner == caller_plugin,
     }
+}
+
+/// Verifies that an explicit Share action names the exact set of saved keys so
+/// concurrent additions or removals can't be silently shared or dropped.
+fn check_share_names(existing: &List, reviewed_names: &[String]) -> Result<(), String> {
+    if existing.is_empty() {
+        return Err("No saved variables to share. Reload settings and try again.".into());
+    }
+    let unique: std::collections::BTreeSet<&str> =
+        reviewed_names.iter().map(String::as_str).collect();
+    if reviewed_names.len() != existing.len()
+        || unique.len() != existing.len()
+        || !existing.keys().all(|name| unique.contains(name.as_str()))
+    {
+        return Err("The saved variables changed. Reload and review them before sharing.".into());
+    }
+    Ok(())
 }
 
 type Open = dyn Fn(&str) -> Box<dyn KeyStore> + Send + Sync;
@@ -742,25 +761,25 @@ impl AgentEnvs {
                     match self.list(pubkey).load().await {
                         Ok(list) if list.is_empty() => Vec::new(),
                         Ok(list) => match list_digest(&list) {
-                            Ok(digest) => match self.read_owner(pubkey).await {
-                                Ok(raw)
-                                    if own_env_readable(
-                                        verified_owner(raw.as_deref(), &digest),
-                                        plugin,
-                                    ) =>
+                            Ok(digest) => {
+                                let raw = match self.read_owner(pubkey).await {
+                                    Ok(raw) => raw,
+                                    Err(error) => {
+                                        eprintln!(
+                                            "Couldn't read agent environment owner tag: {error}"
+                                        );
+                                        None
+                                    }
+                                };
+                                if own_env_readable(verified_owner(raw.as_deref(), &digest), plugin)
                                 {
                                     list.into_iter()
                                         .map(|(name, value)| (name.into(), value.into()))
                                         .collect()
-                                }
-                                Ok(_) => Vec::new(),
-                                Err(error) => {
-                                    eprintln!(
-                                        "Agents start without their environment variables: {error}"
-                                    );
+                                } else {
                                     Vec::new()
                                 }
-                            },
+                            }
                             Err(error) => {
                                 eprintln!(
                                     "Agents start without their environment variables: {error}"
@@ -831,8 +850,10 @@ impl AgentEnvs {
     /// Saves the agent's list if `eligible_plugin` returns its current plugin
     /// once it is this save's turn, binding `owner:<pubkey>` to the plugin id
     /// and the SHA-256 digest of the saved list (or deleting the tag when
-    /// saving an empty list). Because every read verifies the digest, a failed
-    /// list write leaves the previous list intact and a failed tag write or
+    /// saving an empty list). Refuses non-empty ordinary edits over an existing
+    /// list withheld from the current harness so callers must explicitly clear
+    /// or `share` first. Because every read verifies the digest, a failed list
+    /// write leaves the previous list intact and a failed tag write or
     /// older-build overwrite fails closed for external plugins.
     pub(crate) async fn set(
         &self,
@@ -846,16 +867,56 @@ impl AgentEnvs {
             return Err("This agent can't have environment variables of its own".into());
         };
         let list = self.list(pubkey);
+        if rows.is_empty() {
+            let checked = list.check(Vec::new()).await?;
+            list.write(checked).await?;
+            self.delete_owner(pubkey).await?;
+            return Ok(());
+        }
+        let existing = list.load().await?;
+        if !existing.is_empty() {
+            let existing_digest = list_digest(&existing)?;
+            let raw = self.read_owner(pubkey).await?;
+            if !own_env_readable(verified_owner(raw.as_deref(), &existing_digest), &owner) {
+                return Err(
+                    "These variables belong to another harness. Share or clear the list before editing."
+                        .into(),
+                );
+            }
+        }
         let (next, text) = list.check(rows).await?;
         if next.is_empty() {
             list.write((next, text)).await?;
             self.delete_owner(pubkey).await?;
             return Ok(());
         }
-        let digest = hex::encode(Sha256::digest(text.as_bytes()));
+        let digest = list_digest(&next)?;
         let tag = format_owner_tag(&owner, &digest);
         list.write((next, text)).await?;
         self.write_owner(pubkey, &tag).await
+    }
+    /// Retags an agent's saved list for its current harness without rewriting
+    /// the stored secret item, after verifying `reviewed_names` matches the
+    /// exact saved keys.
+    pub(crate) async fn share(
+        &self,
+        pubkey: &str,
+        reviewed_names: Vec<String>,
+        eligible_plugin: impl FnOnce() -> Result<Option<String>, String>,
+    ) -> Result<(), String> {
+        agent_key(pubkey)?;
+        let _turn = self.turn.lock().await;
+        let Some(owner) = eligible_plugin()? else {
+            return Err("This agent can't have environment variables of its own".into());
+        };
+        let list = self.list(pubkey);
+        let existing = list.load().await?;
+        check_share_names(&existing, &reviewed_names)?;
+        let digest = list_digest(&existing)?;
+        let tag = format_owner_tag(&owner, &digest);
+        self.write_owner(pubkey, &tag).await?;
+        list.saved.store(true, Ordering::Relaxed);
+        Ok(())
     }
     /// `agent`'s MCP slots, from its index.
     async fn mcp_slots(&self, pubkey: &str) -> Result<Vec<String>, String> {
@@ -1191,17 +1252,29 @@ pub(crate) async fn agent_env_set(
     agent: Option<String>,
     rows: Vec<Row>,
     expected_owner: Option<String>,
+    share: Option<bool>,
 ) -> Result<(), String> {
+    let is_share = share.unwrap_or(false);
     let Some(agent) = agent else {
+        if is_share {
+            return Err("Only an agent's own variables can be shared.".into());
+        }
         return envs.set_device(rows).await;
     };
     let agents = agents.agents()?;
     let pubkey = agent.clone();
-    envs.set(&agent, rows, move || {
+    let eligible_plugin = move || {
         let rows = agents.list().map_err(|error| error.to_string())?;
         eligible_owner_for(&rows, &pubkey, expected_owner.as_deref())
-    })
-    .await
+    };
+    if is_share {
+        if rows.iter().any(|row| row.value.is_some()) {
+            return Err("Share can't change variable values.".into());
+        }
+        let reviewed_names = rows.into_iter().map(|row| row.name).collect();
+        return envs.share(&agent, reviewed_names, eligible_plugin).await;
+    }
+    envs.set(&agent, rows, eligible_plugin).await
 }
 
 #[tauri::command]

@@ -66,8 +66,8 @@ type Props =
       agent: string;
       /** Display title of the agent's current harness, for unshared-list notices. */
       harnessTitle?: string | undefined;
-      /** Plugin id of the agent's current harness, checked by native on Share. */
-      harnessPlugin?: string | undefined;
+      /** Plugin id of the agent's current harness, checked by native on every mutation. */
+      harnessPlugin: string;
       /** Stops the agent's processes, so its next turn starts with the list. */
       restartAgent: () => Promise<void>;
       /** Opens a Settings section, for the link to the device-wide list. */
@@ -182,7 +182,7 @@ export function AgentEnvironment({
   const write = async (
     rows: { name: string; value: string | null }[],
     done: string,
-    expectedOwner?: string,
+    share = false,
   ) => {
     setPending(true);
     setError(undefined);
@@ -190,7 +190,8 @@ export function AgentEnvironment({
       await invoke("agent_env_set", {
         agent,
         rows,
-        ...(expectedOwner ? { expectedOwner } : {}),
+        ...(agent ? { expectedOwner: harnessPlugin } : {}),
+        ...(share ? { share: true } : {}),
       });
       // Stored now, even if the reload below fails.
       if (agent) awaitingRestart.add(agent);
@@ -316,7 +317,7 @@ export function AgentEnvironment({
     void write(
       names.map((name) => ({ name, value: null })),
       "Shared",
-      harnessPlugin,
+      true,
     );
   const clearList = () => void write([], "Cleared");
   return (

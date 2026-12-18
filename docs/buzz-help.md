@@ -536,11 +536,12 @@ if that desktop app is up and running.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
-  one to the new harness again in its conversation. Each agent's own saved
-  environment variables stay tied to the harness they were saved for, so
-  switching keeps them saved without sharing them with the new harness until
-  you share or clear them in **Environment variables** (switching back restores
-  them).
+  one to the new harness again in its conversation. Switching between built-in
+  harnesses (Claude Code, Codex, Goose and Pi) continues to share an agent's own
+  saved environment variables; switching to, from, or between external harness
+  plugins keeps them saved for their previous harness without sharing them with
+  the new harness until you share or clear them in **Environment variables**
+  (switching back restores them).
   If settings change elsewhere while you’re reviewing a switch, choose
   **Reload settings**, then pick the harness again to review the updated preview.
 - **Settings → Agent details → Environment variables** sets variables one local
@@ -565,8 +566,10 @@ if that desktop app is up and running.
   starts them with the saved list. It asks first, and it's refused while the
   agent is answering or in a call. A Codex or Pi agent with its own list runs in
   its own process. Removing the agent from its last community on this computer
-  deletes its list; switching harnesses keeps the list saved for its previous
-  harness without sharing it until you explicitly share or clear it here.
+  deletes its list; switching between built-in harnesses continues to share the
+  list, while switching to, from, or between external harness plugins keeps the
+  list saved for its previous harness without sharing it until you explicitly
+  share or clear it here.
 - **Delete** on a hosted agent archives it, then asks its provider to remove
   it. If the provider can't (for example, it's signed in elsewhere) or an
   unfinished setup's provider isn't installed, Delete shows the provider's

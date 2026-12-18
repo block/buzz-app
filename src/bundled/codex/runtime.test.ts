@@ -3016,10 +3016,17 @@ it.each([
   );
 });
 
-it("holds a remote Codex session open across a provider update until its turn ends", async () => {
+it("keeps a remote Codex session open across a provider update until its turn ends", async () => {
   const lifetime = new AbortController();
   let f!: ReturnType<typeof fixture>;
-  let running = 0;
+  // As the host does on a provider update, the draining execution closes
+  // once the work handed to its `workingUntil` has ended.
+  let working = 0;
+  let draining = false;
+  const closeIfIdle = () => {
+    if (draining && !working && !lifetime.signal.aborted)
+      void target.dispose();
+  };
   const target: AgentExecution = {
     workspace: "/guest/project",
     signal: lifetime.signal,
@@ -3032,8 +3039,12 @@ it("holds a remote Codex session open across a provider update until its turn en
     resolveDirectory: vi.fn(async (path) => path),
     readFile: vi.fn(async () => new Uint8Array()),
     workingUntil: (done) => {
-      running++;
-      const settled = () => void running--;
+      if (lifetime.signal.aborted) return;
+      working++;
+      const settled = () => {
+        working--;
+        closeIfIdle();
+      };
       Promise.resolve(done).then(settled, settled);
     },
     dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
@@ -3050,9 +3061,11 @@ it("holds a remote Codex session open across a provider update until its turn en
   try {
     await f.runtime.run(f.delivery("first"));
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
-    expect(running).toBeGreaterThan(0);
+    draining = true;
+    closeIfIdle();
+    expect(target.dispose).not.toHaveBeenCalled();
     failFirstTurn(f, "stopped");
-    await vi.waitFor(() => expect(running).toBe(0));
+    await vi.waitFor(() => expect(target.dispose).toHaveBeenCalledOnce());
   } finally {
     await target.dispose();
   }

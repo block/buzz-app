@@ -113,6 +113,40 @@ export function createContributions<T extends { id: string }>(root: Context) {
   };
 }
 
+/** Names held from registration until the registering scope ends. An older
+ * revision of a plugin can stay loaded while it drains (runtime.ts), so only
+ * another plugin, or the same revision again, holds a name against it. */
+export function createReservations() {
+  const holders = new Map<string, readonly Holder[]>();
+  const holderOf = (ctx: Context): Holder => ({
+    id: ctx.pluginOwner?.id ?? "",
+    revision: ctx.pluginOwner?.revision ?? "",
+  });
+  return {
+    /** Whether `name` is held against `ctx`'s plugin revision. */
+    held(ctx: Context, name: string) {
+      const { id, revision } = holderOf(ctx);
+      return (holders.get(name) ?? []).some(
+        (other) => other.id !== id || other.revision === revision,
+      );
+    },
+    reserve(ctx: Context, name: string) {
+      const holder = holderOf(ctx);
+      ctx.effect(() => {
+        holders.set(name, [...(holders.get(name) ?? []), holder]);
+        return () => {
+          const rest = (holders.get(name) ?? []).filter(
+            (other) => other !== holder,
+          );
+          if (rest.length) holders.set(name, rest);
+          else holders.delete(name);
+        };
+      });
+    },
+  };
+}
+type Holder = Readonly<{ id: string; revision: string }>;
+
 type Registrations<T> = Readonly<{
   snapshot(): readonly Contribution<T>[];
   subscribe(listener: () => void): () => void;

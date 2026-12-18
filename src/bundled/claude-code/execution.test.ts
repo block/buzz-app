@@ -272,26 +272,42 @@ async function remoteFixture(readyReads?: ClaudeReady) {
   };
   const sessions: { key: string; intent: string }[] = [];
   const disposed: string[] = [];
-  /** Work handed to the execution's `workingUntil`: running now, and the
-   * most at once. */
-  const work = { running: 0, most: 0 };
+  // As the host does on a provider update, a draining execution closes
+  // once the work handed to its `workingUntil` has ended.
+  const drains = new Set<() => void>();
   const connect: Agents["execution"] = async (_agent, session) => {
     sessions.push({ key: session.key, intent: session.intent });
     await control.open();
     const lifetime = new AbortController();
+    let working = 0;
+    let draining = false;
+    const dispose = async () => {
+      drains.delete(drain);
+      disposed.push(session.key);
+      lifetime.abort();
+      await control.dispose(session.key);
+    };
+    const closeIfIdle = () => {
+      if (draining && !working && !lifetime.signal.aborted) void dispose();
+    };
+    const drain = () => {
+      draining = true;
+      closeIfIdle();
+    };
+    drains.add(drain);
     return {
       ...guest.guest,
       signal: lifetime.signal,
       workingUntil: (done) => {
-        work.most = Math.max(work.most, ++work.running);
-        const settled = () => void work.running--;
+        if (lifetime.signal.aborted) return;
+        working++;
+        const settled = () => {
+          working--;
+          closeIfIdle();
+        };
         Promise.resolve(done).then(settled, settled);
       },
-      dispose: async () => {
-        disposed.push(session.key);
-        lifetime.abort();
-        await control.dispose(session.key);
-      },
+      dispose,
     };
   };
   const local = vi.fn(async () => {
@@ -367,7 +383,18 @@ async function remoteFixture(readyReads?: ClaudeReady) {
     waits,
     sessions,
     disposed,
-    work,
+    /** Updates the execution provider: every open session drains. */
+    update: () => {
+      for (const drain of [...drains]) drain();
+    },
+    prompted: async (text: string) =>
+      (await guest.wires()).some(
+        (wire) =>
+          wire.type === "user" &&
+          String((wire.message as { content?: unknown })?.content).includes(
+            text,
+          ),
+      ),
     control,
     local,
     readRemote,
@@ -394,17 +421,32 @@ async function remoteFixture(readyReads?: ClaudeReady) {
   };
 }
 
-it("holds a remote session open across a provider update until its turn and compaction end", async () => {
+it("keeps a remote session open across a provider update until its turn and compaction end", async () => {
   const f = await remoteFixture();
+  const room = { channelId: "room" };
   try {
-    await f.deliver();
-    expect(f.work.most).toBeGreaterThan(0);
-    await vi.waitFor(() => expect(f.work.running).toBe(0));
-    f.work.most = 0;
-    await f.runtime.session(f.agent, { channelId: "room" }, "compact");
-    expect(f.work.most).toBeGreaterThan(0);
-    await vi.waitFor(() => expect(f.work.running).toBe(0));
+    const turn = f.deliver("hold-request");
+    await vi.waitFor(async () =>
+      expect(await f.prompted("hold-request")).toBe(true),
+    );
+    f.update();
+    expect(f.disposed).toEqual([]);
+    f.finish();
+    await turn;
+    await vi.waitFor(() => expect(f.disposed).toHaveLength(1));
+
+    await writeFile(join(f.directory, "hold-compact"), "");
+    const compact = f.runtime.session(f.agent, room, "compact");
+    await vi.waitFor(() =>
+      expect(f.runtime.sessionState(f.agent, room)).toBe("compacting"),
+    );
+    f.update();
+    expect(f.disposed).toHaveLength(1);
+    f.finish();
+    await compact;
+    await vi.waitFor(() => expect(f.disposed).toHaveLength(2));
   } finally {
+    f.finish();
     await f.cleanup();
   }
 });

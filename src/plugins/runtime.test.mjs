@@ -4,6 +4,8 @@ import { afterEach, test, vi } from "vitest";
 import { setImmediate as settle } from "node:timers/promises";
 import { DRAIN_LIMIT_MS, PluginRuntime } from "./runtime.ts";
 import { PagesService } from "../features/pages/service.ts";
+import { IdentityNamesService } from "../features/identity-names/service.ts";
+import { defaultNamingPolicy } from "../features/identity-names/testing.ts";
 
 afterEach(() => vi.useRealTimers());
 
@@ -466,6 +468,35 @@ test("rolling back to a draining revision replaces that copy", async () => {
     h.pages.snapshot().map((page) => page.title),
     ["one"],
   );
+  await h.dispose();
+});
+
+test("a draining revision does not hold the new revision's host reservations", async () => {
+  const work = deferred();
+  const h = harness(async () => ({
+    inject: ["identityNames"],
+    apply: (ctx) => ctx.identityNames.register(defaultNamingPolicy),
+  }));
+  new IdentityNamesService(h.root);
+  h.runtime.drainReplaced((id) =>
+    id === "example.page" ? work.promise : undefined,
+  );
+  h.runtime.reconcile(desired([plugin()]));
+  await h.wait((s) => s["example.page"]?.status === "active");
+  h.runtime.reconcile(desired([plugin("example.page", "two")]));
+  const { "example.page": two } = await h.wait(
+    (s) =>
+      s["example.page"]?.revision === "two" &&
+      (s["example.page"].status === "active" || s["example.page"].error),
+  );
+  assert.equal(two.error, null);
+  // Another plugin still cannot take the reservation.
+  h.runtime.reconcile(
+    desired([plugin("example.page", "two"), plugin("example.other")]),
+  );
+  await h.wait((s) => s["example.other"]?.error);
+  assert.match(h.states["example.other"].error, /already registered/);
+  work.resolve();
   await h.dispose();
 });
 

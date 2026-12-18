@@ -31,6 +31,29 @@ export function matchingGutterMark(
   return resolveMatch(entries, message);
 }
 
+export function gutterPreviewLabel({
+  renderer,
+  relayed,
+  mark,
+  name,
+  title,
+  chatLabel,
+}: {
+  renderer: MessageRenderer | undefined;
+  relayed: boolean;
+  mark: GutterMark | undefined;
+  name: string;
+  title: string;
+  chatLabel?: string | undefined;
+}) {
+  if (renderer) return `Show message: ${name}: ${title}`;
+  if (relayed) {
+    const author = chatLabel ? `${name} from ${chatLabel}` : name;
+    return `${mark?.open ? mark.title : "Show message"}: ${author}: ${title}`;
+  }
+  return `${mark?.open ? mark.title : "Open thread"}: ${title} by ${name}`;
+}
+
 export function GutterMarkBadge({
   mark,
   message,

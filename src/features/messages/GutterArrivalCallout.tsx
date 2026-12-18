@@ -16,6 +16,7 @@ import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import type { GutterMark } from "../conversation/contracts";
 import {
   GutterMarkBadge,
+  gutterPreviewLabel,
   matchingGutterMark,
 } from "../conversation/GutterMark";
 import type { ChannelMessage, Profile } from "../relay/contracts";
@@ -708,13 +709,13 @@ export function GutterArrivalCallout({
               data-arrival-mode={info.full ? "full" : "bounded"}
               tabIndex={-1}
               className={styles.arrivalItem}
-              aria-label={
-                card
-                  ? `Show message: ${authorName}: ${info.title}`
-                  : relayed
-                    ? `${mark?.open ? mark.title : "Show message"}: ${authorName}: ${info.title}`
-                    : `${mark?.open ? mark.title : "Open thread"}: ${info.title} by ${authorName}`
-              }
+              aria-label={gutterPreviewLabel({
+                renderer: card?.renderer,
+                relayed,
+                mark,
+                name: authorName,
+                title: info.title,
+              })}
               onClick={() => {
                 if (!interactive) return;
                 // Thread navigation remembers the opener for return focus.

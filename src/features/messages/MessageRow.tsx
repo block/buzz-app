@@ -3067,15 +3067,24 @@ const titleLine = (
  * reads as one line in the timeline: who started it, the title, the thread's
  * summary and the time. The line opens the thread, where the root is shown in
  * full, unless a plugin action placed `open` claims it; Reply and the summary
- * still open the thread. The message menu keeps its usual actions. */
+ * still open the thread. A minimized renderer opens its card inline unless
+ * its own open handler takes over. The menu keeps its usual actions. */
 function ThreadTitleRow(props: InternalMessageRowProps) {
-  const { minimized, keepMounted, relayOpen } = props;
+  const {
+    row,
+    session,
+    media,
+    agentPubkeys,
+    onOpenThread,
+    minimized,
+    keepMounted,
+    relayOpen,
+  } = props;
   const expanded = !!minimized && !!relayOpen;
   useEffect(() => {
-    if (expanded) return keepMounted?.(props.row.id);
-  }, [expanded, keepMounted, props.row.id]);
+    if (expanded) return keepMounted?.(row.id);
+  }, [expanded, keepMounted, row.id]);
   const Entry = minimized ? Collapsible.Root : "div";
-  const { row, session, media, agentPubkeys, onOpenThread } = props;
   const references = props.references ?? session;
   const resolveName = useChannelIdentityNames(references, row.channelId);
   // This row reads only author profiles, never channel mentions.

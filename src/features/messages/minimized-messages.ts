@@ -45,12 +45,9 @@ function eligible(
 ) {
   try {
     const presentation = renderer.minimized;
-    return (
-      !!presentation &&
-      (presentation.eligible
-        ? presentation.eligible(row, context) === true
-        : !!row.threadTitle)
-    );
+    if (!presentation) return false;
+    if (!presentation.eligible) return !!row.threadTitle;
+    return presentation.eligible(row, context) === true;
   } catch {
     return false;
   }
@@ -139,14 +136,19 @@ export function useMinimization(
         )
           continue;
         const renderer = findMessageRenderer(messageRenderers, message);
-        if (
-          renderer
-            ? isAttachmentOnly(message) || !eligible(renderer, message, context)
-            : layout !== "timeline" ||
-              isVerifiedRelay(message) ||
-              !isThreadTitleLine(message, startsThreads)
-        )
+        if (renderer) {
+          if (
+            isAttachmentOnly(message) ||
+            !eligible(renderer, message, context)
+          )
+            continue;
+        } else if (
+          layout !== "timeline" ||
+          isVerifiedRelay(message) ||
+          !isThreadTitleLine(message, startsThreads)
+        ) {
           continue;
+        }
         if (
           policies.some((policy) => {
             try {

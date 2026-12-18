@@ -3,6 +3,7 @@ import {
   useGutterMarks,
   matchingGutterMark,
   GutterMarkBadge,
+  gutterPreviewLabel,
 } from "../conversation/GutterMark";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import {
@@ -1285,13 +1286,14 @@ export function GutterMarkRun({
                   type="button"
                   tabIndex={-1}
                   className={styles.previewRow}
-                  aria-label={
-                    renderer
-                      ? `Show message: ${name(row)}: ${title(row)}`
-                      : relayed
-                        ? `${mark?.open ? mark.title : "Show message"}: ${name(row)}${chatLabel ? ` from ${chatLabel}` : ""}: ${title(row)}`
-                        : `${mark?.open ? mark.title : "Open thread"}: ${title(row)} by ${name(row)}`
-                  }
+                  aria-label={gutterPreviewLabel({
+                    renderer,
+                    relayed,
+                    mark,
+                    name: name(row),
+                    title: title(row),
+                    chatLabel,
+                  })}
                   onClick={() => {
                     const markButton =
                       root.current?.querySelector<HTMLButtonElement>(

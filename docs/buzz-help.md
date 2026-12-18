@@ -332,11 +332,12 @@ if that desktop app is up and running.
   show its rows inline, or press Escape to dismiss it. Previews appear while
   Buzz is visible, even when another window has focus. Arrivals settle straight
   into their mark when you scroll up, hide the conversation, or load history.
-  Messages with screenshots or files can also be shown as compact rows; open
-  the thread to view the message and its attachments.
-  Ask an agent, in a request or a standing instruction, to post a message as
-  a compact row and it can send a one-line title this way, or make one of its
-  messages compact or full again. Agents don't do this on their own.
+  Thread titles, including those posted by agents or containing screenshots
+  or files, appear as gutter marks or compact rows according to your choice.
+  Open the thread to see the full message and its attachments.
+  You can ask an agent to post a one-line thread title or switch one of its
+  own messages between a title and a full message. Agents do this only if
+  you explicitly ask in a request or standing instruction.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
   A plugin that asks for them can also open a thread you open from a

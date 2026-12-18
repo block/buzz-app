@@ -55,6 +55,7 @@ import { DraftMentionRoster } from "./draft-mention-roster";
 import {
   allowsOutsideMentions,
   directMessageAddsAgents,
+  directMessageAgent,
   FixedDirectMessage,
   outsideMentionReferences,
   pickedAgents,
@@ -251,7 +252,7 @@ import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
-import { heldBySendGate } from "./outgoing-message";
+import { heldBySendGate, type SendGateRewrite } from "./outgoing-message";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import {
   carryHeldDraft,
@@ -4312,25 +4313,82 @@ function Composer({
         reportConflict();
         return;
       }
-      const content =
+      let content =
         threadRootId && mediaTimeSeconds !== undefined
           ? mediaTimeReply(mediaTimeSeconds, composerMarkdown(captured))
           : composerMarkdown(captured);
-      const explicitRecipientIds = explicit?.filter((id) =>
+      let explicitRecipientIds = explicit?.filter((id) =>
         recipients.includes(id),
       );
       // Alone with agents, the toolbar keeps the agents; the next draft starts empty.
-      const next = routing
-        ? mentionDraft("")
-        : rememberedMentions(session, captured, recipients);
+      const nextDraft = () =>
+        routing
+          ? mentionDraft("")
+          : rememberedMentions(session, captured, recipients);
+      let next = nextDraft();
       // Only agents this message still addresses are asked for a model or effort.
       const addressedNow = sessionTargets(recipients);
-      const sentPicks: MentionPicks = Object.fromEntries(
+      let sentPicks: MentionPicks = Object.fromEntries(
         Object.entries(capturedRunPicks).filter(([key]) =>
           addressedNow.includes(key),
         ),
       );
-      const tuned = Object.keys(sentPicks).length > 0;
+      let tuned = Object.keys(sentPicks).length > 0;
+      // The send gates' rewrites replace the text and references, then the
+      // send carries on. Anyone they dropped from the recipients is no longer
+      // notified, and they can't notify anyone new.
+      // A rewrite that leaves the owner's addressed message notifying no one
+      // isn't an untagged message, so nothing should pick a recipient for it.
+      let quieted = false;
+      // Narrows the send to the recipients a gate's rewrite left.
+      const narrow = (left: readonly string[]) => {
+        const addressed = recipients.length > 0;
+        recipients = recipients.filter((key) => left.includes(key));
+        quieted = addressed && !recipients.length;
+        explicitRecipientIds = explicitRecipientIds?.filter((id) =>
+          recipients.includes(id),
+        );
+        const targets = sessionTargets(recipients);
+        sentPicks = Object.fromEntries(
+          Object.entries(sentPicks).filter(([key]) => targets.includes(key)),
+        );
+        tuned = Object.keys(sentPicks).length > 0;
+        next = nextDraft();
+      };
+      const rewrite = (gate: SendGateRewrite) => {
+        content = gate.text;
+        references = gate.references;
+        narrow(gate.recipients);
+      };
+      // The toolbar keeps whoever heard this message for the follow-up; a
+      // reference named only this message.
+      const heard = () =>
+        capturedRecipients.filter((person) =>
+          recipients.includes(person.pubkey),
+        );
+      // Swaps a follow-up set before a late rewrite for the rewritten one,
+      // unless the viewer has changed it since.
+      const refollow = (shown: MentionDraft) => {
+        if (!live.current) return;
+        if (JSON.stringify(valueRef.current) === JSON.stringify(shown)) {
+          valueRef.current = next;
+          updateDraft(next);
+          input.current?.reset(next);
+          // As after the send itself, the caret goes after the follow-up, not
+          // to the start a reset leaves it at; focus stays where it is.
+          input.current?.setSelectionRange(next.text.length, next.text.length);
+        }
+      };
+      // Likewise narrows the toolbar to who heard the sent message, unless
+      // the viewer has changed it since.
+      const retool = (toolbar: readonly MentionRecipient[]) => {
+        if (live.current && routing)
+          setRouted((current) =>
+            JSON.stringify(current) === JSON.stringify(toolbar)
+              ? heard()
+              : current,
+          );
+      };
       const linkedChats = chatLinkIds(
         content,
         channels(),
@@ -4391,6 +4449,7 @@ function Composer({
             sourceRootId && threadRootId
               ? { anchorId: threadRootId, threadId: sourceRootId }
               : undefined,
+            quieted,
           );
         if (!tokens.length) return publish();
         // A detached window's relay connection would drop the chips.
@@ -4578,6 +4637,42 @@ function Composer({
         revision: savedRevision,
         retirementCursor,
       };
+      // Who the scheduled message being edited names without notifying.
+      const savedAudience = (id: string) => {
+        const tags: readonly (readonly string[])[] =
+          fullSession(session)
+            ?.scheduledSends?.snapshot()
+            .schedules.find((item) => item.id === id)?.message?.tags ?? [];
+        const notified = new Set(
+          tags.filter(([name]) => name === "p").map(([, key]) => key),
+        );
+        return {
+          quiet: tags
+            .filter(([name, key]) => name === "mention" && !notified.has(key))
+            .map(([, key]) => key ?? ""),
+        };
+      };
+      // What this conversation requires of who the send notifies.
+      const gateRules = (
+        profiles: ReturnType<typeof session.profiles.snapshot>,
+      ) => {
+        const channel = session.channels
+          .list()
+          .channels.find((item) => item.id === channelId);
+        const partner = directMessageAgent(session, channel);
+        return {
+          ...(partner ? { alwaysNotified: [partner] } : {}),
+          needsRecipient:
+            (!!soloConversation || ownSoloConversation) &&
+            !soloHasPeople(
+              channel?.members,
+              session.viewer,
+              profiles,
+              knownAgentPubkeys(profiles, session.agentChoices.snapshot()),
+            ),
+          ...(replaced ? { savedAudience: savedAudience(replaced.id) } : {}),
+        };
+      };
       const publish = (
         uploaded: readonly UploadedAttachment[],
         validated = false,
@@ -4626,9 +4721,17 @@ function Composer({
                 ...(tokens.length ? { tokens } : {}),
               },
               host,
+              gateRules(profiles),
             );
           if (gate === true) return undefined;
-          if (gate) throw new Error(gate.refuse);
+          // A gate kept a rewritten copy: the follow-up keeps only who it
+          // still notifies.
+          if (gate && "kept" in gate) {
+            narrow(gate.kept);
+            return undefined;
+          }
+          if (gate && "refuse" in gate) throw new Error(gate.refuse);
+          if (gate) rewrite(gate.rewrite);
           return publishNow(uploaded, session);
         }
         const message = {
@@ -4707,9 +4810,23 @@ function Composer({
           },
           capturedAttachments,
           async (uploaded) => {
+            const shown = next;
+            const toolbar = heard();
             // Report a synchronous publication before the new row can render.
-            const result = publish(uploaded);
+            let result: ReturnType<typeof publish>;
+            try {
+              result = publish(uploaded);
+            } finally {
+              // The gates answer only now, after the hand-off set the
+              // follow-up. One that quieted someone leaves them in it; replace
+              // it while the composer still shows it untouched, even when
+              // publishing then failed, so recovery finds the draft it expects.
+              if (next !== shown) refollow(shown);
+            }
             const sent = typeof result === "string" ? result : await result;
+            // The toolbar narrows only once the message is out: a failed send
+            // is retried with the agents it was sent to.
+            if (next !== shown) retool(toolbar);
             if (sent) {
               pending.sent = sent;
               answered(sent);
@@ -4840,14 +4957,8 @@ function Composer({
         JSON.stringify(followUp) !== JSON.stringify(valueRef.current);
       valueRef.current = followUp;
       updateDraft(followUp);
-      // The toolbar keeps whoever heard this message for the follow-up; a
-      // reference named only this message.
       if (routing) {
-        setRouted(
-          capturedRecipients.filter((person) =>
-            recipients.includes(person.pubkey),
-          ),
-        );
+        setRouted(heard());
         setReplacedKey(undefined);
         keepPick(null);
       }

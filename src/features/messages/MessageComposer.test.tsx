@@ -70,6 +70,7 @@ import type {
   ComposerDefault,
   InlineRenderer,
   LinkPreviewRenderer,
+  SendGate,
 } from "../conversation/contracts";
 import { MENTION_RESOLVE_TIMEOUT_MS } from "../conversation/completion";
 import {
@@ -86,6 +87,8 @@ import type { LocalAgents } from "../agents/local";
 import { localAgentsFixture } from "../agents/local-testing";
 import { UploadError, UPLOAD_FAILURES } from "../relay/attachments";
 import { requestScheduledEdit } from "./ScheduleSend";
+import { SCHEDULE_KIND } from "../relay/scheduled-sends-protocol";
+import type { ScheduledSend } from "../relay/scheduled-sends";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import type { Outbox, OutgoingEvent } from "../relay/outbox";
 import { createMessages } from "../relay/messages";
@@ -2172,6 +2175,12 @@ async function mountUploadComposer(
     requireMention?: boolean;
     /** The channel is a generated huddle room, as a legacy room's metadata shows. */
     huddle?: boolean;
+    /** The relay takes scheduled sends (NIP-SL) and keeps what it is sent. */
+    scheduled?: boolean;
+    /** The channel is the viewer's own Solo chat. */
+    ownSolo?: boolean;
+    /** Agents of the viewer's that run on this computer. */
+    localAgents?: readonly { pubkey: string; name: string }[];
   } = {},
 ) {
   vi.stubGlobal(
@@ -2207,7 +2216,42 @@ async function mountUploadComposer(
         uploadCalls.push({ file, signal, progress, result });
         return result.promise;
       },
+      ...(options.scheduled
+        ? {
+            scheduledSends: {
+              limits: {
+                accepting: true,
+                maxAhead: 120 * 86_400,
+                maxPending: 100,
+                window: 900,
+                textRetention: 604_800,
+                statusRetention: 2_592_000,
+                maxContentLen: 393_216,
+                maxLimit: 200,
+                relaySelf: relay.pubkey,
+              },
+            },
+          }
+        : {}),
       async query(filters) {
+        // Scheduled sends: the latest instruction the relay was sent for each
+        // address asked for.
+        if (filters.some((filter) => filter.kinds?.includes(SCHEDULE_KIND)))
+          return publish.mock.calls
+            .map(([event]) => event)
+            .filter(
+              (event) =>
+                event.kind === SCHEDULE_KIND &&
+                filters.some(
+                  (filter) =>
+                    !filter["#d"] ||
+                    event.tags.some(
+                      ([name, value]) =>
+                        name === "d" && filter["#d"]?.includes(value ?? ""),
+                    ),
+                ),
+            )
+            .slice(-1);
         const window = threadWindowQuery(
           {
             relay,
@@ -2278,9 +2322,31 @@ async function mountUploadComposer(
                 : [],
         );
       },
-      writer: { kinds: options.editable ? [9, 40003, 5] : [9], sign, publish },
+      writer: {
+        kinds: [
+          ...(options.editable ? [9, 40003, 5] : [9]),
+          ...(options.scheduled ? [SCHEDULE_KIND] : []),
+          // A Solo send confirms the chat's membership first.
+          ...(options.ownSolo ? [9000] : []),
+        ],
+        sign,
+        publish,
+      },
     },
-    { outboxStorage: { load: () => [], save() {} } },
+    {
+      outboxStorage: { load: () => [], save() {} },
+      ...(options.localAgents
+        ? {
+            agentChoices: localAgentsFixture(
+              options.localAgents.map((agent) => ({
+                ...localAgent,
+                ...agent,
+                owner: viewer.pubkey,
+              })),
+            ),
+          }
+        : {}),
+    },
   );
   const other = { members: [] as string[], time: 1700000000 };
   /** Changes membership of an unrelated channel; losing it revokes access. */
@@ -2323,6 +2389,7 @@ async function mountUploadComposer(
         mediaTargetUrl={options.mediaTargetUrl}
         defaultMention={options.defaultMention}
         requireMention={options.requireMention}
+        {...(options.ownSolo ? { ownSoloConversation: true } : {})}
         {...(options.extensions ? { extensions: options.extensions } : {})}
         {...(options.threadRootId
           ? { threadRootId: options.threadRootId }
@@ -23014,6 +23081,441 @@ it("lets a send gate keep or refuse a message the composer would publish, and pu
   ).resolves.toBe("channel-id");
   expect(h.messages.send.mock.calls[1]?.[1]).toBe("Hold /notes ");
   expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([folder])]]);
+});
+
+type GateAnswer = (message: OutgoingMessage) => ReturnType<SendGate["hold"]>;
+
+/** Send gates that answer with `answers`, asked in that order. */
+const gateContributions = (answers: GateAnswer | readonly GateAnswer[]) =>
+  (Array.isArray(answers) ? answers : [answers]).map(
+    (hold: GateAnswer, index) => ({
+      id: `gate${index}`,
+      key: index ? `test/gate${index + 1}` : "test/gate",
+      pluginId: "test",
+      revision: "1",
+      hold,
+    }),
+  );
+
+/** A real composer with agents Ada and Bea, whose send gates answer with
+ * `answers`. In a one-to-one DM, Ada is the only other member; in a Solo
+ * chat, Cy, a person, joins them when `solo` is "shared". `tag()` mentions
+ * every agent in the conversation; `sent()` is what reached the relay. */
+async function mountGatedComposer(
+  answers: GateAnswer | readonly GateAnswer[],
+  options: {
+    dm?: boolean;
+    scheduled?: boolean;
+    solo?: "agents" | "shared";
+  } = {},
+) {
+  const [ada, bea, cy] = [keypair(), keypair(), keypair()];
+  const person = options.solo === "shared" ? [cy.pubkey] : [];
+  const agents = options.dm
+    ? [{ key: ada, name: "Ada" }]
+    : [
+        { key: ada, name: "Ada" },
+        { key: bea, name: "Bea" },
+      ];
+  const none = { snapshot: () => [], subscribe: () => () => {} };
+  const tools: readonly Contribution<ComposerTool>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture tools",
+      component: (props: ComposerToolProps) => (
+        <button
+          type="button"
+          onClick={() => {
+            for (const { key, name } of agents)
+              props.insertMention({ pubkey: key.pubkey, name });
+          }}
+        >
+          Tag agents
+        </button>
+      ),
+    },
+    {
+      id: "picker",
+      key: "test/picker",
+      pluginId: "test",
+      revision: "1",
+      title: "Mentions",
+      component: (props: ComposerToolProps) => (
+        <MentionPicker
+          session={props.session}
+          scope={props.scope}
+          channelId={props.channelId}
+          disabled={props.disabled}
+          inviteAgents={props.inviteAgents}
+          audience={props.audience}
+          select={props.insertMention}
+          selectTeam={props.insertMentions}
+          focusDraft={props.focus}
+        />
+      ),
+    },
+  ];
+  const h = await mountUploadComposer({
+    members: [...agents.map(({ key }) => key.pubkey), ...person],
+    profiles: [
+      ...agents.map(({ key, name }) =>
+        signed(key, {
+          kind: 0,
+          content: JSON.stringify({ name, is_agent: true }),
+          tags: [],
+        }),
+      ),
+      ...person.map(() =>
+        signed(cy, {
+          kind: 0,
+          content: JSON.stringify({ name: "Cy" }),
+          tags: [],
+        }),
+      ),
+    ],
+    ...(options.dm ? { sourcePrivacy: "dm" as const } : {}),
+    ...(options.solo
+      ? {
+          sourcePrivacy: "solo" as const,
+          ownSolo: true,
+          requireMention: true,
+          localAgents: agents.map(({ key, name }) => ({
+            pubkey: key.pubkey,
+            name,
+          })),
+        }
+      : {}),
+    ...(options.scheduled ? { scheduled: true } : {}),
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: none,
+      sendGates: { ...none, snapshot: () => gateContributions(answers) },
+    },
+  });
+  await act(() =>
+    h.owner.session.profiles.ensure([
+      ...agents.map(({ key }) => key.pubkey),
+      ...person,
+    ]),
+  );
+  const tag = () =>
+    userEvent.click(screen.getByRole("button", { name: "Tag agents" }));
+  const sent = () => h.publish.mock.calls.map(([event]) => event);
+  const tagged = (
+    event: Pick<RelayEvent, "tags"> | undefined,
+    name: "p" | "mention",
+  ) =>
+    event?.tags.filter(([tagName]) => tagName === name).map(([, key]) => key);
+  /** The messages in the scheduled-send instructions the relay was sent. */
+  const scheduledMessages = () =>
+    sent()
+      .filter((event) => event.kind === SCHEDULE_KIND)
+      .map((event) => JSON.parse(event.content) as RelayEvent);
+  return { ...h, ada, bea, tag, sent, tagged, scheduledMessages };
+}
+
+/** `mountGatedComposer` with a file attached and both agents picked, whose
+ * send gate rewrites the text with `text` and quiets Ada. */
+async function mountQuietingUpload(text: (written: string) => string) {
+  let ada = "";
+  const h = await mountGatedComposer((message) => ({
+    rewrite: { text: text(message.text), references: [ada] },
+  }));
+  ada = h.ada.pubkey;
+  attachByPaste(h.input(), attachmentFile());
+  await h.tag();
+  await userEvent.type(h.input(), "caption");
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  // The gate answers once the file is up, after the follow-up was set.
+  await act(async () => {
+    h.uploadCalls[0]?.result.resolve(uploadDescriptor());
+  });
+  return h;
+}
+
+it("drops an agent a send gate quieted from the follow-up of a send with a file", async () => {
+  const h = await mountQuietingUpload((written) => written);
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  expect(
+    h.publish.mock.calls[0]?.[0].tags.filter(([name]) => name === "p"),
+  ).toEqual([["p", h.bea.pubkey]]);
+  await waitFor(() => expect(h.input()).toHaveValue("@Bea "));
+  // The caret sits after the follow-up, so the next message types after Bea.
+  await userEvent.type(h.input(), "next", { skipClick: true });
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledTimes(2));
+  const second = h.publish.mock.calls[1]?.[0];
+  expect(second?.content).toBe("@Bea next");
+  expect(h.tagged(second, "p")).toEqual([h.bea.pubkey]);
+});
+
+it("restores a file send whose rewritten message fails to publish, after the gate quieted an agent", async () => {
+  // Too large for the outbox, so publishing throws at once.
+  const h = await mountQuietingUpload(() => "x".repeat(400_000));
+  // The draft as sent comes back, both agents and the file included.
+  await waitFor(() => expect(h.input().value).toContain("caption"));
+  expect(h.input().value).toMatch(/@Ada @Bea/);
+  expect(within(h.form()).getByText("notes.txt")).toBeVisible();
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it("sends a send gate's rewrite down the composer's own path, notifying only who it still addresses", async () => {
+  const quiet = "c".repeat(64);
+  let bea = "";
+  // It quiets everyone it's told is notified but Bea, so a gate handed the
+  // wrong recipients would show in the event.
+  let answer: GateAnswer = ({ recipients }) => ({
+    rewrite: {
+      text: "Hi @Ada and @Quiet",
+      references: [...recipients.filter((key) => key !== bea), quiet],
+    },
+  });
+  const h = await mountGatedComposer((message) => answer(message));
+  bea = h.bea.pubkey;
+  await h.tag();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.sent()).toHaveLength(1));
+  // A reference is no longer notified; the gate can't notify anyone new.
+  const [event] = h.sent();
+  expect(event?.content).toBe("Hi @Ada and @Quiet");
+  expect(h.tagged(event, "p")).toEqual([h.bea.pubkey]);
+  expect(h.tagged(event, "mention")).toEqual([h.ada.pubkey, quiet]);
+  await waitFor(() => expect(h.input().value).toBe("@Bea "));
+
+  // A malformed rewrite refuses the send and keeps the draft.
+  answer = () => ({ rewrite: { text: "Hi", references: ["not-a-key"] } });
+  fireEvent.input(h.input(), { target: { value: "Keep me" } });
+  await waitFor(() => expect(h.input()).toHaveValue("Keep me"));
+  fireEvent.click(h.send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "test/gate: returned an invalid rewrite.",
+  );
+  expect(h.input()).toHaveValue("Keep me");
+  answer = () => ({ rewrite: { text: "  ", references: [] } });
+  fireEvent.click(h.send());
+  await waitFor(() => expect(screen.getByRole("alert")).toBeVisible());
+  expect(h.input()).toHaveValue("Keep me");
+  expect(h.sent()).toHaveLength(1);
+});
+
+it.each([
+  ["holds it", (): ReturnType<SendGate["hold"]> => true],
+  [
+    "references no one",
+    (message: OutgoingMessage): ReturnType<SendGate["hold"]> => ({
+      rewrite: { text: message.text, references: [] },
+    }),
+  ],
+])(
+  "refuses a send gate's rewrite that would quiet the agent in a one-to-one DM, keeping the draft, even when a later gate %s",
+  async (_, later) => {
+    let ada = "";
+    const h = await mountGatedComposer(
+      [
+        (message) => ({ rewrite: { text: message.text, references: [ada] } }),
+        later,
+      ],
+      { dm: true },
+    );
+    ada = h.ada.pubkey;
+    await h.tag();
+    await userEvent.type(h.input(), "hello");
+    fireEvent.click(h.send());
+    // Every message in the DM notifies Ada, so naming them quietly would lie.
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "A send gate can't quiet the agent in a one-to-one DM.",
+    );
+    expect(h.input().value).toContain("hello");
+    expect(h.input().value).toContain("@Ada");
+    expect(h.sent()).toEqual([]);
+  },
+);
+
+it("refuses a send gate's rewrite that would quiet every agent a message in an agents-only Solo chat goes to", async () => {
+  let agents: string[] = [];
+  const h = await mountGatedComposer(
+    (message) => ({ rewrite: { text: message.text, references: agents } }),
+    { solo: "agents" },
+  );
+  agents = [h.ada.pubkey, h.bea.pubkey];
+  await h.tag();
+  await userEvent.type(h.input(), "hello");
+  fireEvent.click(h.send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "A send gate can't quiet every agent a message to only agents addresses.",
+  );
+  expect(h.input().value).toContain("hello");
+  expect(h.sent()).toEqual([]);
+});
+
+it("sends a send gate's rewrite that quiets every agent in a Solo chat shared with a person", async () => {
+  let agents: string[] = [];
+  const h = await mountGatedComposer(
+    (message) => ({ rewrite: { text: message.text, references: agents } }),
+    { solo: "shared" },
+  );
+  agents = [h.ada.pubkey, h.bea.pubkey];
+  await h.tag();
+  await userEvent.type(h.input(), "hello");
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.sent()).toHaveLength(1));
+  const [event] = h.sent();
+  expect(event?.content).toContain("hello");
+  expect(h.tagged(event, "p")).toEqual([]);
+  expect(h.tagged(event, "mention")).toEqual(agents);
+});
+
+it("keeps the Solo toolbar's agents when a file send a send gate narrowed fails", async () => {
+  let ada = "";
+  const h = await mountGatedComposer(
+    () => ({ rewrite: { text: "x".repeat(400_000), references: [ada] } }),
+    { solo: "agents" },
+  );
+  ada = h.ada.pubkey;
+  attachByPaste(h.input(), attachmentFile());
+  await h.tag();
+  expect(
+    await screen.findByLabelText("Sending to Ada, Bea. Change agents"),
+  ).toBeVisible();
+  await userEvent.type(h.input(), "caption");
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await act(async () => {
+    h.uploadCalls[0]?.result.resolve(uploadDescriptor());
+  });
+  // Too large for the outbox: the draft comes back to be sent again, to the
+  // agents it was going to.
+  await waitFor(() => expect(h.input().value).toContain("caption"));
+  expect(
+    screen.getByLabelText("Sending to Ada, Bea. Change agents"),
+  ).toBeVisible();
+  expect(h.sent()).toEqual([]);
+});
+
+it("remembers only the agents a rewrite still addresses when a later send gate holds the message", async () => {
+  let ada = "";
+  const h = await mountGatedComposer([
+    (message) => ({ rewrite: { text: message.text, references: [ada] } }),
+    () => true,
+  ]);
+  ada = h.ada.pubkey;
+  await h.tag();
+  await userEvent.type(h.input(), "hello");
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.input()).toHaveValue("@Bea "));
+  expect(h.sent()).toEqual([]);
+});
+
+it("chains send gates' rewrites, so a later gate rewrites the earlier result and never re-notifies anyone", async () => {
+  const quiet = "c".repeat(64);
+  let ada = "";
+  let bea = "";
+  const h = await mountGatedComposer([
+    () => ({
+      rewrite: { text: "Hi @Ada and @Quiet", references: [ada, quiet] },
+    }),
+    // A later gate's references replace the earlier ones. This one builds on
+    // what it's handed: it drops Ada's reference and quiets anyone notified
+    // but Bea, so a stale text, recipient or reference would show in the event.
+    ({ text, recipients, references }) => ({
+      rewrite: {
+        text: `${text}!`,
+        references: [
+          ...references.filter((key) => key !== ada),
+          ...recipients.filter((key) => key !== bea),
+        ],
+      },
+    }),
+  ]);
+  ada = h.ada.pubkey;
+  bea = h.bea.pubkey;
+  await h.tag();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.sent()).toHaveLength(1));
+  // The first gate dropped Ada from the recipients; the second gate leaving
+  // them out of its references doesn't notify them again.
+  const [event] = h.sent();
+  expect(event?.content).toBe("Hi @Ada and @Quiet!");
+  expect(h.tagged(event, "p")).toEqual([h.bea.pubkey]);
+  expect(h.tagged(event, "mention")).toEqual([quiet]);
+});
+
+it("schedules a send gate's rewrite instead of sending it now, remembering only the agents it still notifies", async () => {
+  let ada = "";
+  const h = await mountGatedComposer(
+    () => ({ rewrite: { text: "Later @Ada", references: [ada] } }),
+    { scheduled: true },
+  );
+  ada = h.ada.pubkey;
+  await h.tag();
+  await userEvent.click(screen.getByRole("button", { name: "Schedule send" }));
+  await userEvent.click((await screen.findAllByRole("menuitem"))[0] as Element);
+  await waitFor(() => expect(h.scheduledMessages()).toHaveLength(1));
+  const [scheduled] = h.scheduledMessages();
+  expect(scheduled?.content).toBe("Later @Ada");
+  expect(h.tagged(scheduled, "p")).toEqual([h.bea.pubkey]);
+  expect(h.tagged(scheduled, "mention")).toEqual([h.ada.pubkey]);
+  // Scheduled, not sent now.
+  expect(h.sent().filter((event) => event.kind === 9)).toEqual([]);
+  // The next draft keeps the agent the rewrite still notifies, not the one it
+  // quieted.
+  await waitFor(() => expect(h.input()).toHaveValue("@Bea "));
+});
+
+it("keeps a scheduled message being edited scheduled, notifying whom it did, when a send gate rewrites it", async () => {
+  // The gate always quiets everyone in `quiet`.
+  let quiet: string[] = [];
+  const h = await mountGatedComposer(
+    (message) => ({
+      rewrite: {
+        text: message.text.replace("@.Quiet", "@Quiet"),
+        references: [...new Set([...message.references, ...quiet])],
+      },
+    }),
+    { scheduled: true },
+  );
+  quiet = [h.ada.pubkey];
+  await h.tag();
+  await userEvent.type(h.input(), "Later");
+  await userEvent.click(screen.getByRole("button", { name: "Schedule send" }));
+  await userEvent.click((await screen.findAllByRole("menuitem"))[0] as Element);
+  const schedules = () =>
+    h.owner.session.scheduledSends?.snapshot().schedules ?? [];
+  await waitFor(() => expect(schedules()).toHaveLength(1));
+  act(() => requestScheduledEdit(schedules()[0] as ScheduledSend));
+  expect(
+    await screen.findByText(/Editing message scheduled for/),
+  ).toBeInTheDocument();
+  fireEvent.input(h.input(), { target: { value: "Edited for @.Quiet" } });
+  await waitFor(() => expect(h.input()).toHaveValue("Edited for @.Quiet"));
+  fireEvent.submit(h.form());
+  // Quieting Ada again is no change: the saved message already names them
+  // without notifying them.
+  await waitFor(() => expect(h.scheduledMessages()).toHaveLength(2));
+  const [first, edited] = h.scheduledMessages();
+  expect(edited?.content).toBe("Edited for @Quiet");
+  expect(h.tagged(first, "p")).toEqual([h.bea.pubkey]);
+  expect(h.tagged(first, "mention")).toEqual([h.ada.pubkey]);
+  expect(h.tagged(edited, "p")).toEqual([h.bea.pubkey]);
+  expect(h.tagged(edited, "mention")).toEqual([h.ada.pubkey]);
+  expect(h.sent().filter((event) => event.kind === 9)).toEqual([]);
+
+  // Quieting Bea, whom the saved message notifies, would change who it
+  // notifies: refused, and the edit stays in the composer.
+  quiet = [h.ada.pubkey, h.bea.pubkey];
+  act(() => requestScheduledEdit(schedules()[0] as ScheduledSend));
+  fireEvent.input(h.input(), { target: { value: "Again for @.Quiet" } });
+  await waitFor(() => expect(h.input()).toHaveValue("Again for @.Quiet"));
+  fireEvent.submit(h.form());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "A send gate can't change who a scheduled message notifies.",
+  );
+  expect(h.input()).toHaveValue("Again for @.Quiet");
+  expect(h.scheduledMessages()).toHaveLength(2);
 });
 
 function mountAccessory(component: ComponentType<ComposerAccessoryProps>) {

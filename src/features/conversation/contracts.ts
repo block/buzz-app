@@ -674,23 +674,51 @@ export type ComposerDefault = Readonly<{
   subscribe(listener: () => void): () => void;
 }>;
 /** Decides whether a message a conversation composer is about to publish
- * goes out now. The host asks gates in contribution-key order, after the
- * composer's own prompts and uploads; the first gate that answers true or
- * `{ refuse }` with a non-blank reason decides. `hold` must answer at once:
- * true keeps the message, so the host clears the draft as sent and forgets
- * the message (save it first, then publish it later with `publish`).
- * `{ refuse }` sends nothing: the draft stays as it is and the composer shows
- * `refuse` as its send error. Any other answer, such as false, a blank
- * reason, a promise or a throw, passes to the next gate, and the host
- * publishes the message now when no gate decides. A message with a pasted
- * forward is never offered to gates: it publishes at once, and can't be
- * refused. */
+ * goes out now, and may rewrite it first. The host asks gates in
+ * contribution-key order, after the composer's own prompts and uploads.
+ * `hold` must answer at once: true keeps the message, so the host clears the
+ * draft as sent and forgets the message (save it first, then publish it later
+ * with `publish`). `{ refuse }` with a non-blank reason sends nothing: the
+ * draft stays as it is and the composer shows `refuse` as its send error.
+ * The first gate that keeps or refuses decides. `{ rewrite }` replaces the
+ * message's `text` and `references`, and the host asks the next gate with the
+ * rewritten message, so rewrites chain. `references` is the full list for
+ * the text the gate returns, not an addition: start from the message's own
+ * `references` to keep earlier ones. Anyone in `references` is named without
+ * being notified, so they are dropped from the recipients, and a rewrite
+ * can't add anyone to notify; attachments, picks and tokens stay the host's.
+ * When no gate keeps or refuses a rewritten message, the composer sends the
+ * last rewrite and carries on as it would have: a scheduled send or edit
+ * stays scheduled, the send counts as the viewer's own, and the draft and
+ * attachments are handled as usual. A rewrite whose text is not a string, or
+ * blank with nothing attached, or whose references are not at most 32 hex
+ * keys, refuses the send and keeps the draft. So does a rewrite that would
+ * break who the message must notify, refused before any later gate is
+ * asked: one that references the agent in a one-to-one DM (every message
+ * there notifies it, so it can't be named without being notified); one that
+ * quiets every agent a message in a Solo chat of only agents goes to; and,
+ * while a scheduled message is being edited, one that quiets someone the
+ * saved message notifies or stops naming someone it names quietly (the edit
+ * keeps whom the scheduled message notifies). A gate
+ * that keeps a rewritten message leaves the composer's next draft and
+ * agents to those the rewrite still notifies. Check
+ * `conversation.sendGateRewrites === true` before answering `{ rewrite }`:
+ * older hosts pass on it and publish the message unchanged. Any other answer,
+ * such as false, a blank reason, a promise or a throw, passes to the next
+ * gate, and the host publishes the message now when no gate decides. A
+ * message with a pasted forward is never offered to gates: it publishes at
+ * once, and can't be refused. */
 export type SendGate = Readonly<{
   id: string;
   hold(
     message: OutgoingMessage,
     session: RelaySession,
-  ): boolean | Readonly<{ refuse: string }>;
+  ):
+    | boolean
+    | Readonly<{ refuse: string }>
+    | Readonly<{
+        rewrite: Readonly<{ text: string; references: readonly string[] }>;
+      }>;
 }>;
 export type { OutgoingMessage };
 /** The kind of conversation a message shows in. */

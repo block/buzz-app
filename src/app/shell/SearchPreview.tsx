@@ -289,7 +289,7 @@ export function SearchPreview({
   // pictures arrive. While a line rebinds the content is briefly shorter, and
   // a layout then clamps the scroll without any size change left to observe,
   // so a scroll the viewer didn't make puts the hit back too. The hit keeps
-  // its place until the viewer scrolls the preview.
+  // its place until the viewer scrolls or focuses the preview.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Re-anchor when the row or its lines change.
   useLayoutEffect(() => {
     const content = card.current;
@@ -303,7 +303,15 @@ export function SearchPreview({
     observer.observe(view);
     observer.observe(content);
     view.addEventListener("scroll", place, { passive: true });
-    const inputs = ["wheel", "touchstart", "pointerdown"] as const;
+    // Keys release before they scroll, and focus before it scrolls a control
+    // into view.
+    const inputs = [
+      "wheel",
+      "touchstart",
+      "pointerdown",
+      "keydown",
+      "focusin",
+    ] as const;
     const release = () => {
       observer.disconnect();
       view.removeEventListener("scroll", place);

@@ -933,6 +933,7 @@ test("search result keys follow a saved rebind alongside the arrows and update t
 test("a message hit stays in full view as the lines above it settle", async ({
   page,
   app,
+  browserName,
 }) => {
   const history = app.histories.get("primary/alpha");
   let at = history.at(-1).created_at + 100;
@@ -993,4 +994,23 @@ test("a message hit stays in full view as the lines above it settle", async ({
     for (const each of lines) each.style.display = "";
   });
   await expect.poll(hidden).toBeLessThanOrEqual(1);
+  // Someone reading on with the keyboard keeps where they scrolled to. Only
+  // Chromium lets the keyboard focus a scroller with nothing focusable in it.
+  if (browserName !== "chromium") return;
+  const preview = dialog.locator(".search-peek-preview");
+  await preview.focus();
+  await page.keyboard.press("End");
+  const atEnd = () =>
+    preview.evaluate(
+      (view) => view.scrollTop + view.clientHeight >= view.scrollHeight - 1,
+    );
+  await expect.poll(atEnd).toBe(true);
+  // A scroll's own event lands on the next frame; it must not pull back.
+  await preview.evaluate(
+    () =>
+      new Promise((done) =>
+        requestAnimationFrame(() => requestAnimationFrame(done)),
+      ),
+  );
+  expect(await atEnd()).toBe(true);
 });

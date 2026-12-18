@@ -3126,6 +3126,12 @@ it.each([
     focused: "history",
     rootDeleted: "loading",
   },
+  {
+    label: "member, root deleted during an older page read from a reply link",
+    access: "member",
+    focused: "history",
+    rootDeleted: "older",
+  },
   { label: "archived", access: "archived", focused: "history" },
 ] as const)(
   "moves focus within the thread when a requested join is approved while its receipt holds it ($label)",
@@ -3181,6 +3187,11 @@ it.each([
       if (change.rootDeleted === "loading") {
         h.snapshot.missing = true;
         h.snapshot.status = "loading";
+      }
+      // A thread opened at a reply never learns its root is missing.
+      if (change.rootDeleted === "older") {
+        h.snapshot.status = "loading";
+        h.snapshot.readKind = "older";
       }
       h.render();
       expect(receipt).toHaveFocus();

@@ -3146,6 +3146,9 @@ function ThreadMessages({
       (!preview &&
         !soloConversation &&
         !rootMissing &&
+        // A page of older replies reads only once the root has loaded: a root
+        // now absent was deleted, as a thread opened at a reply cannot say.
+        !(snapshot.readKind === "older" && !snapshot.root) &&
         !snapshot.recovering &&
         (snapshot.status === "idle" ||
           snapshot.status === "loading" ||

@@ -315,14 +315,21 @@ test("completed, dismissed and refuted mention searches stay closed while fresh 
   expect(await searches()).not.toContainEqual(expect.stringContaining("Zed "));
 });
 
-for (const row of ["people", "supplement"]) {
+for (const [row, chips, proves] of [
+  ["people", 1, true],
+  ["supplement", 2, true],
+  ["group", 1, false],
+  ["refused", 2, false],
+]) {
   test(`a ${row} row proves the owner's mention only from a person's pick`, async ({
     page,
   }) => {
     await page.addInitScript(() => {
       localStorage.setItem("buzz-remember-mentioned-agents.v1", "off");
     });
-    await page.goto("/tests/fixtures/mentions.html?supplement");
+    await page.goto(
+      `/tests/fixtures/mentions.html?supplement=${row === "people" || row === "supplement" ? "" : row}`,
+    );
     const input = page.getByRole("textbox", { name: "Message #General" });
     await expect
       .poll(() => page.evaluate(() => window.mentionFixture.list().status))
@@ -339,9 +346,7 @@ for (const row of ["people", "supplement"]) {
       await expect(crew).toBeVisible();
       if (trusted) await pick.click();
       else await pick.dispatchEvent("click");
-      await expect(input.locator(".inline-chip")).toHaveCount(
-        row === "people" ? 1 : 2,
-      );
+      await expect(input.locator(".inline-chip")).toHaveCount(chips);
       const count = await page.evaluate(
         () => window.mentionFixture.publications.length,
       );
@@ -368,13 +373,12 @@ for (const row of ["people", "supplement"]) {
           ),
         )
         .toEqual([sent.id]);
-      if (!trusted) {
-        expect(await proof()).toBeNull();
-        continue;
-      }
       const latest = await proof();
-      expect(latest?.eventId).toBe(sent.id);
-      expect([...latest.recipientIds].sort()).toEqual(tagged.sort());
+      const proven = trusted && proves;
+      expect(latest?.eventId ?? null).toBe(proven ? sent.id : null);
+      expect([...(latest?.recipientIds ?? [])].sort()).toEqual(
+        proven ? tagged.sort() : [],
+      );
     }
   });
 }

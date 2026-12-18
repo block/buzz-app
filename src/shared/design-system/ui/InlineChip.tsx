@@ -45,6 +45,7 @@ export function InlineChip({
   interactive = true,
   muted,
   onActivate,
+  kindName,
   onRemove,
 }: {
   address: ChipAddress;
@@ -52,7 +53,7 @@ export function InlineChip({
   face?: ChipFace;
   /** Optional host-owned distinction; never part of the address or authored name. */
   qualifier?:
-    | { text: string; accessibleLabel: string; reveal?: boolean }
+    | { text?: string; accessibleLabel: string; reveal?: boolean }
     | undefined;
   /**
    * An inert rendering for places where even a preview would compete with the
@@ -67,6 +68,8 @@ export function InlineChip({
   muted?: string | undefined;
   /** An explicit owner-provided action; previews never imply a deep-open. */
   onActivate?: (address: ChipAddress) => void;
+  /** The kind it is announced as, when its address kind's name doesn't fit. */
+  kindName?: string;
   /**
    * An editable surface's remove action for a resolved, inert person or agent
    * chip. Pointing at the chip swaps its leading artwork for an X; the X is
@@ -77,7 +80,7 @@ export function InlineChip({
   const face = useChipFace(address, suppliedFace);
   const Icon = KIND_ICON[address.kind];
   const trigger = CHIP_KIND_TRIGGER[address.kind];
-  const kind = accessibleKind(address.kind);
+  const kind = kindName ?? accessibleKind(address.kind);
   // A resolved identity's avatar takes the sigil's place; a loading chip keeps
   // the sigil so its spinner has a box to borrow.
   const avatar =
@@ -131,7 +134,7 @@ export function InlineChip({
         ) : null}
         {face.label}
       </span>
-      {qualifier ? (
+      {qualifier?.text ? (
         <span
           className="inline-chip-qualifier"
           data-reveal={qualifier.reveal || undefined}

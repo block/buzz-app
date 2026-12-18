@@ -60,6 +60,10 @@ import {
   composerResource,
   brokenResources,
   resourceBlockingMarks,
+  composerGroup,
+  groupKeeping,
+  tokenRecipients,
+  type ComposerGroup,
 } from "./composer-document";
 import { scanMarkdown } from "../relay/message-content";
 import { pastedMentionRanges } from "./pasted-mentions";
@@ -141,6 +145,7 @@ import {
   pastedFiles,
 } from "./composer-clipboard";
 import {
+  distinctRecipients,
   mentionBoundary,
   mentionDraft,
   type MentionDraft,
@@ -978,6 +983,7 @@ export function EditableInput({
               attrs.editAsText !== !!item.editAsText &&
               !attrs.recipient &&
               !attrs.reference &&
+              !attrs.group &&
               !attrs.resource &&
               !attrs.semantic &&
               !attrs.pending
@@ -1006,12 +1012,11 @@ export function EditableInput({
               {
                 source: safe.text.slice(item.start, item.end),
                 editAsText: !!item.editAsText,
-                recipient:
-                  safe.recipients.find(
-                    (recipient) =>
-                      recipient.start === item.start &&
-                      recipient.end === item.end,
-                  ) ?? null,
+                ...tokenRecipients(
+                  safe.recipients,
+                  safe.text.slice(item.start, item.end),
+                  item,
+                ),
               },
               null,
               state.doc.resolve(from).marks(),
@@ -1024,7 +1029,9 @@ export function EditableInput({
         // recipient provenance, and return a pending mention to its typed query.
         for (const token of next.tokens) {
           if (
-            token.node.attrs.recipient || token.node.attrs.reference
+            token.node.attrs.recipient ||
+            token.node.attrs.group ||
+            token.node.attrs.reference
               ? (token.node.attrs.reference
                   ? (safe.quiet ?? [])
                   : safe.recipients
@@ -1213,8 +1220,9 @@ export function EditableInput({
       const source = projection();
       const inside = source.tokens.filter(
         (token) =>
-          (start > token.start && start < token.end) ||
-          (end > token.start && end < token.end),
+          !token.node.attrs.group &&
+          ((start > token.start && start < token.end) ||
+            (end > token.start && end < token.end)),
       );
       if (!inside.length) return;
       const tr = editor.state.tr;
@@ -1242,13 +1250,21 @@ export function EditableInput({
     };
     const insert = (
       text: string,
-      recipient?: MentionRecipient | readonly MentionRecipient[],
+      recipient?:
+        | MentionRecipient
+        | readonly MentionRecipient[]
+        | ComposerGroup,
       range?: { start: number; end: number },
       terminator?: string,
       focus = true,
       onTooLong?: () => void,
     ) => {
       if (!editable() || composing.current || editor.composing) return false;
+      const group =
+        recipient && "members" in recipient
+          ? composerGroup(recipient, `@${recipient.label}`)
+          : undefined;
+      if (group === null) return false;
       flushTokens();
       // The key that ended a name follows its mention in place of the space;
       // only text records its terminator before converting.
@@ -1294,9 +1310,31 @@ export function EditableInput({
         : $from.parent.type
             .allowedMarks((focus ? typing : null) ?? $from.marks())
             .filter((mark) => mark.type !== composerSchema.marks.recipient);
+      // A mention typed inside a link splits it, never joins it.
+      const chipMarks = marks.filter(
+        (mark) =>
+          mark.type !== composerSchema.marks.link &&
+          mark.type !== composerSchema.marks.literal,
+      );
       text = text.replace(/\r\n?/g, "\n");
       const tr = closeHistory(editor.state.tr);
-      if (recipient) {
+      if (group) {
+        const source = `@${group.label}`;
+        tr.replaceWith(
+          from,
+          to,
+          Fragment.fromArray([
+            $from.parent.type.spec.code
+              ? composerSchema.text(source, marks)
+              : composerSchema.nodes.token.create(
+                  { source, group, editAsText: false },
+                  null,
+                  chipMarks,
+                ),
+            composerSchema.text(after, marks),
+          ]),
+        );
+      } else if (recipient) {
         const recipients: readonly MentionRecipient[] = Array.isArray(recipient)
           ? recipient
           : [recipient as MentionRecipient];
@@ -1322,12 +1360,7 @@ export function EditableInput({
                       editAsText: false,
                     },
                     null,
-                    // A mention typed inside a link splits it, never joins it.
-                    marks.filter(
-                      (mark) =>
-                        mark.type !== composerSchema.marks.link &&
-                        mark.type !== composerSchema.marks.literal,
-                    ),
+                    chipMarks,
                   ),
               composerSchema.text(after, marks),
             ]),
@@ -1342,8 +1375,9 @@ export function EditableInput({
           : editor.state.selection.map(tr.doc, tr.mapping),
       );
       if (
-        Array.isArray(recipient) &&
-        projectComposerDocument(tr.doc).draft.recipients.length > 32
+        (Array.isArray(recipient) || group) &&
+        distinctRecipients(projectComposerDocument(tr.doc).draft.recipients)
+          .length > 32
       )
         return false;
       if (!focus) tr.setStoredMarks(typing);
@@ -1563,14 +1597,28 @@ export function EditableInput({
       return true;
     };
     /** Deletes each mention of a matching recipient with one space after it,
-     * last first so earlier positions hold. */
+     * last first so earlier positions hold. A group chip only drops the
+     * matching members, and is text after the last. */
     const deleteMentions = (
       tr: Transaction,
       source: ReturnType<typeof projection>,
       remove: (pubkey: string) => boolean,
     ) => {
+      for (const token of source.tokens) {
+        const group = composerGroup(
+          token.node.attrs.group,
+          token.node.attrs.source,
+        );
+        const kept = group && groupKeeping(group, (pubkey) => !remove(pubkey));
+        if (kept !== group)
+          tr.setNodeMarkup(token.from, undefined, {
+            ...token.node.attrs,
+            group: kept,
+          });
+      }
       for (const person of [...source.draft.recipients].reverse())
-        if (remove(person.pubkey)) deleteSpan(tr, source, person);
+        if (remove(person.pubkey) && person.label === undefined)
+          deleteSpan(tr, source, person);
     };
     /** A mention's text and the space after it. */
     const deleteSpan = (
@@ -1652,7 +1700,7 @@ export function EditableInput({
       }
       const next = projectComposerDocument(tr.doc).draft;
       if (
-        next.recipients.length > 32 ||
+        distinctRecipients(next.recipients).length > 32 ||
         current.current.serializeDraft(next).length > current.current.maxLength
       )
         return false;
@@ -1751,11 +1799,12 @@ export function EditableInput({
       const { draft } = projection();
       // Capacity can change between identity resolution and an IME replay.
       if (
-        quiet
+        recipient &&
+        (quiet
           ? !draft.quiet?.some(
               (person) => person.pubkey === recipient?.pubkey,
             ) && quietPeople(draft.quiet) >= MAX_QUIET
-          : draft.recipients.length >= 32
+          : distinctRecipients([...draft.recipients, recipient]).length > 32)
       )
         recipient = null;
       const convert = (person: MentionRecipient | null) =>
@@ -2178,7 +2227,8 @@ export function EditableInput({
           (token) =>
             (token.node.attrs.recipient ||
               token.node.attrs.reference ||
-              token.node.attrs.pending) &&
+              token.node.attrs.pending ||
+              token.node.attrs.group) &&
             token.from < to &&
             token.to > from,
         ) ||
@@ -2232,7 +2282,8 @@ export function EditableInput({
             if (
               node.attrs.recipient ||
               node.attrs.reference ||
-              node.attrs.pending
+              node.attrs.pending ||
+              node.attrs.group
             )
               tr.removeMark(
                 position,
@@ -2289,7 +2340,8 @@ export function EditableInput({
           (node.type === composerSchema.nodes.token &&
             (node.attrs.recipient ||
               node.attrs.reference ||
-              node.attrs.pending)) ||
+              node.attrs.pending ||
+              node.attrs.group)) ||
           (node.isText && composerSchema.marks.recipient.isInSet(node.marks))
         ) {
           trimmed = true;
@@ -2395,9 +2447,9 @@ export function EditableInput({
           ? []
           : standaloneHandles;
       const tr = editor.state.tr;
+      const counted = new Set(draft.recipients.map((item) => item.pubkey));
       let from = -1;
       let last = -1;
-      let count = draft.recipients.length;
       const quiet = new Set((draft.quiet ?? []).map((person) => person.pubkey));
       // Later tokens first: earlier positions stay valid, and each boundary
       // check sees the text that now follows the token.
@@ -2407,7 +2459,8 @@ export function EditableInput({
           token.end > end ||
           !token.editAsText ||
           token.node.attrs.recipient ||
-          token.node.attrs.reference
+          token.node.attrs.reference ||
+          token.node.attrs.group
         )
           continue;
         const identity = identityLink(token.node.attrs.source);
@@ -2464,7 +2517,7 @@ export function EditableInput({
         }
         if (
           !identity ||
-          count >= 32 ||
+          (!counted.has(identity.pubkey) && counted.size >= 32) ||
           !mentionBoundary(
             projectComposerDocument(tr.doc).draft.text,
             token.end,
@@ -2482,9 +2535,9 @@ export function EditableInput({
             token.node.marks,
           ),
         );
+        counted.add(recipient.pubkey);
         from = token.from;
         if (last < 0) last = token.to;
-        count++;
       }
       const chips: PendingChip[] = [];
       // Leave pathological pastes as prose without allocating a chip and timer
@@ -2493,7 +2546,7 @@ export function EditableInput({
       const candidates =
         handles.length <= maxPendingPastedHandles
           ? handles.filter((handle) =>
-              handle.quiet ? quiet.size < MAX_QUIET : count < 32,
+              handle.quiet ? quiet.size < MAX_QUIET : counted.size < 32,
             )
           : [];
       for (const handle of candidates.reverse()) {

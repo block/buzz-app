@@ -8,7 +8,7 @@ import type { Contribution } from "../../plugins/contributions";
 import { bundledContribution } from "../../plugins/provenance";
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { composerDOMFixture } from "../messages/composer-testing";
+import { composerDOMFixture, typedDraft } from "../messages/composer-testing";
 
 import {
   afterEach,
@@ -1883,6 +1883,69 @@ it("locks during opening and delivery, waits for confirmation, and retries the s
   expect(t.messages.send).toHaveBeenCalledOnce();
   expect(t.directMessages.open).toHaveBeenCalledOnce();
   expect(t.directMessages.delivered).toHaveBeenCalledTimes(2);
+});
+
+it("sends a saved group whose label no longer holds as its members", async () => {
+  const crew = [
+    { pubkey: people[2]?.pubkey ?? "", name: "Mary Jane" },
+    { pubkey: people[3]?.pubkey ?? "", name: "Wes" },
+  ];
+  writeView(
+    scope,
+    "direct-message:new-draft",
+    typedDraft({
+      text: "@*ops* hi",
+      recipients: crew.map((person) => ({
+        ...person,
+        start: 0,
+        end: 6,
+        label: "*ops*",
+      })),
+    }),
+  );
+  const t = setup();
+  t.mount();
+  await t.user.click(await screen.findByRole("option", { name: "Person 1" }));
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send).toHaveBeenCalledOnce();
+  const [, content, , , , references] = t.messages.send.mock.calls[0] ?? [];
+  expect(content).toBe("@Mary Jane @Wes hi");
+  expect(references).toEqual(crew.map((person) => person.pubkey));
+});
+
+it("splits a saved group whose label collides with a new one-to-one DM agent partner", async () => {
+  const partner = people[1];
+  assert(partner);
+  const crew = [
+    { pubkey: people[2]?.pubkey ?? "", name: "Mary Jane" },
+    { pubkey: people[3]?.pubkey ?? "", name: "Wes" },
+  ];
+  writeView(
+    scope,
+    "direct-message:new-draft",
+    typedDraft({
+      text: "@Person crew hi",
+      recipients: crew.map((person) => ({
+        ...person,
+        start: 0,
+        end: 12,
+        label: "Person crew",
+      })),
+    }),
+  );
+  const t = setup();
+  t.profiles.set(partner.pubkey, { name: partner.name, isAgent: true });
+  t.mount();
+  await t.user.click(
+    await screen.findByRole("option", { name: "Person 2, Agent" }),
+  );
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send).toHaveBeenCalledOnce();
+  const [, content, , , , references] = t.messages.send.mock.calls[0] ?? [];
+  expect(content).toBe("@Mary Jane @Wes hi");
+  expect(references).toEqual(crew.map((person) => person.pubkey));
 });
 
 it("preserves recipients and draft after opening fails and across remount", async () => {

@@ -20,6 +20,7 @@ import { useReferenceDirectory } from "./ReferenceText";
 import {
   readComposerSnapshot,
   composerMarkdownContext,
+  tokenRecipients,
 } from "./composer-document";
 import { messageLinkParts } from "./message-link-parts";
 import { parseBuzzLink } from "../navigation/buzz-links";
@@ -120,6 +121,27 @@ const TokenChip = memo(function TokenChip({
       muted={muted}
       interactive={false}
       onRemove={onRemove && ((address) => onRemove(address.id))}
+    />
+  );
+});
+
+const GroupChip = memo(function GroupChip({
+  label,
+  names,
+  muted,
+}: {
+  label: string;
+  names: string;
+  muted: string | undefined;
+}) {
+  return (
+    <InlineChip
+      address={{ kind: "person", id: label }}
+      kindName="Group"
+      face={{ label, loading: false, resolved: true }}
+      qualifier={{ accessibleLabel: `includes ${names}` }}
+      muted={muted}
+      interactive={false}
     />
   );
 });
@@ -425,6 +447,35 @@ export function RichComposerInput({
         const preview = gifPreviews.get(start);
         if (preview && preview.end === end && !mention)
           return { start, end, editAsText: false, content: preview.content };
+        const { group } = tokenRecipients(
+          draft.recipients,
+          draft.text.slice(start, end),
+          { start, end },
+        );
+        if (group)
+          return {
+            start,
+            end,
+            editAsText: false,
+            content: (
+              <GroupChip
+                label={group.label}
+                names={new Intl.ListFormat(undefined, {
+                  type: "conjunction",
+                }).format(
+                  group.members.map(
+                    (item) => labels.get(item.pubkey) ?? item.name,
+                  ),
+                )}
+                muted={
+                  muted &&
+                  group.members.every((item) => muted.includes(item.pubkey))
+                    ? `not in this ${mutedPlace}, won't be notified`
+                    : undefined
+                }
+              />
+            ),
+          };
         const profile = mention ? undefined : profileLinks.get(start);
         const identity = mention ?? profile?.pubkey;
         const label = profile?.label ?? draft.text.slice(start + 1, end);

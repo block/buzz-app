@@ -12,7 +12,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactElement, ReactNode } from "react";
+import { useLayoutEffect, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { composerDOMFixture } from "./composer-testing";
 import { writeView } from "../../shared/view-state";
@@ -34,6 +34,7 @@ import { ForwardMessageProvider, useForwardMessage } from "./ForwardMessage";
 import { MessageActionBar } from "./MessageActionBar";
 import type {
   ComposerCompletion,
+  ComposerCompletionProps,
   ConversationExtensions,
 } from "../conversation/contracts";
 import type { Contribution } from "../../plugins/contributions";
@@ -910,6 +911,74 @@ it("sends a note that only names someone after @. with that name as a reference"
   expect(messages.forward.mock.calls[0]?.[5]).toEqual({
     mentions: [],
     references: [riley],
+  });
+});
+it("splits a colliding group label and deduplicates recipients when forwarding via the Forward button", async () => {
+  const user = userEvent.setup();
+  const morgan = "d".repeat(64);
+  function CrewCompletion({ publish }: ComposerCompletionProps) {
+    useLayoutEffect(() => {
+      const dispose = publish({
+        items: [
+          {
+            id: "crew",
+            label: "Morgan crew",
+            edit: {
+              mentions: [{ pubkey: recipient, name: "Avery Chen" }],
+              label: "Morgan crew",
+            },
+          },
+        ],
+      });
+      return () => {
+        if (dispose) dispose();
+      };
+    }, [publish]);
+    return null;
+  }
+  const base = await bundledMentionExtensions();
+  const completions: readonly Contribution<ComposerCompletion>[] = [
+    ...(base.completions?.snapshot() ?? []),
+    {
+      id: "crew",
+      key: "test.crew/crew",
+      pluginId: "test.crew",
+      revision: "1",
+      title: "Crew",
+      match: ({ text, start }) =>
+        text.startsWith("%") && start > 0
+          ? { start: 0, end: start, query: text.slice(1, start) }
+          : null,
+      component: CrewCompletion,
+    },
+  ];
+  const { messages } = setup({
+    extensions: {
+      ...base,
+      completions: { snapshot: () => completions, subscribe: () => () => {} },
+    },
+  });
+  await choose(user);
+  const note = screen.getByRole("textbox", { name: "Note (optional)" });
+  await user.type(note, "%Crew");
+  await user.click(await screen.findByRole("option", { name: /Morgan crew/ }));
+  await user.keyboard("@Av");
+  await user.click(await screen.findByRole("option", { name: /Avery Chen/ }));
+  await user.keyboard("@.Mor");
+  await user.click(
+    await screen.findByRole("option", { name: /Morgan.*won't be notified/ }),
+  );
+  await user.keyboard("hi");
+  await user.click(
+    screen.getByRole("button", { name: "Forward to Avery Chen" }),
+  );
+  await waitFor(() => expect(messages.forward).toHaveBeenCalledOnce());
+  expect(messages.forward.mock.calls[0]?.[3]).toBe(
+    "@Avery Chen @Avery Chen @Morgan Lee hi",
+  );
+  expect(messages.forward.mock.calls[0]?.[5]).toEqual({
+    mentions: [recipient],
+    references: [morgan],
   });
 });
 it("refuses a note that names the one person it goes to without notifying them", async () => {

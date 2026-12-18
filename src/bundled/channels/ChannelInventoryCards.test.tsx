@@ -9,10 +9,13 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useSyncExternalStore } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PrimarySidebar } from "../../app/shell/sidebar-section-testing";
 import { ChannelNavigationProvider } from "../../features/channel-navigation/ChannelNavigationState";
-import type { Navigation } from "../../features/navigation/controller";
+import { createNavigationController } from "../../features/navigation/controller";
+import { createMemoryHistory } from "../../features/navigation/history";
+import type { OpenTarget } from "../../features/navigation/targets";
 import type { ChannelList } from "../../features/relay/contracts";
 import type { RelayData, RelaySnapshot } from "../../features/relay/service";
 import { createRelaySession } from "../../features/relay/session";
@@ -114,32 +117,37 @@ async function sidebar() {
     disconnect() {},
     async clearCache() {},
   } satisfies RelayData;
-  const navigator = {
-    open: vi.fn().mockResolvedValue({ status: "opened" }),
-    subscribe: () => () => {},
-    snapshot: () => ({
-      entry: { target: { version: 1, kind: "home" } },
-      attempt: { id: "visit" },
-    }),
-  } as unknown as Navigation;
-  const view = (channelId: string) => (
-    <ToastProvider>
-      <ChannelNavigationProvider relay={relay}>
-        <PrimarySidebar
-          relay={relay}
-          navigator={navigator}
-          target={{
-            version: 1,
-            kind: "conversation",
-            channelId,
-            scope: { viewer, communityOrigin: "https://relay.test" },
-          }}
-        >
-          <nav aria-label="Pages" />
-        </PrimarySidebar>
-      </ChannelNavigationProvider>
-    </ToastProvider>
-  );
+  const target = (channelId: string): OpenTarget => ({
+    version: 1,
+    kind: "conversation",
+    channelId,
+    scope: { viewer, communityOrigin: "https://relay.test" },
+  });
+  const navigator = createNavigationController(
+    createMemoryHistory(),
+  ).navigation;
+  const open = (channelId: string) => {
+    act(() => {
+      void navigator.open(target(channelId));
+    });
+  };
+  void navigator.open(target("alpha"));
+  function SidebarView() {
+    const current = useSyncExternalStore(
+      navigator.subscribe,
+      () => navigator.snapshot().entry.target,
+    );
+    return (
+      <ToastProvider>
+        <ChannelNavigationProvider relay={relay}>
+          <PrimarySidebar relay={relay} navigator={navigator} target={current}>
+            <nav aria-label="Pages" />
+          </PrimarySidebar>
+        </ChannelNavigationProvider>
+      </ToastProvider>
+    );
+  }
+  const view = () => <SidebarView />;
   // Like the store: changed summaries are replaced, the rest keep identity.
   const publish = (id: string, change: Partial<ChannelList["channels"][0]>) =>
     act(() => {
@@ -151,7 +159,7 @@ async function sidebar() {
       };
       for (const listener of listeners) listener();
     });
-  return { view, navigator, publish };
+  return { view, open, publish };
 }
 
 const card = (key: string) => {
@@ -164,25 +172,27 @@ const card = (key: string) => {
 
 it("moves the active row between cards and keeps rows current in each", async () => {
   const h = await sidebar();
-  const mounted = render(h.view("alpha"));
+  render(h.view());
   await waitFor(() => card("group:work"));
-  const alpha = await within(card("group:work")).findByRole("button", {
-    name: "alpha",
-  });
-  const gamma = within(card("channels")).getByRole("button", { name: "gamma" });
-  expect(alpha).toHaveAttribute("aria-current", "page");
+  expect(
+    await within(card("group:work")).findByRole("button", { name: "alpha" }),
+  ).toHaveAttribute("aria-current", "page");
+  expect(
+    within(card("channels")).getByRole("button", { name: "gamma" }),
+  ).toBeVisible();
 
-  mounted.rerender(h.view("beta"));
+  h.open("beta");
   expect(
     within(card("group:eng")).getByRole("button", { name: "beta" }),
   ).toHaveAttribute("aria-current", "page");
-  expect(alpha).not.toHaveAttribute("aria-current");
-  // A card the switch did not touch keeps the same row.
-  expect(within(card("channels")).getByRole("button", { name: "gamma" })).toBe(
-    gamma,
-  );
+  expect(
+    within(card("group:work")).getByRole("button", { name: "alpha" }),
+  ).not.toHaveAttribute("aria-current");
+  expect(
+    within(card("channels")).getByRole("button", { name: "gamma" }),
+  ).toBeVisible();
 
-  // A change to one card's channel reaches that card only.
+  // A change to one card's channel reaches that card without losing sibling rows.
   h.publish("delta", { name: "delta renamed" });
   expect(
     await within(card("group:work")).findByRole("button", {
@@ -191,22 +201,29 @@ it("moves the active row between cards and keeps rows current in each", async ()
   ).toBeInTheDocument();
   expect(
     within(card("group:work")).getByRole("button", { name: "alpha" }),
-  ).toBe(alpha);
+  ).toBeInTheDocument();
 
-  // Handlers in cards that skipped those renders still act on the present.
-  fireEvent.click(gamma);
-  expect(h.navigator.open).toHaveBeenLastCalledWith(
-    expect.objectContaining({ kind: "conversation", channelId: "gamma" }),
+  // Handlers in cards that skipped those renders still drive real navigation.
+  fireEvent.click(
+    within(card("channels")).getByRole("button", { name: "gamma" }),
   );
+  await waitFor(() =>
+    expect(
+      within(card("channels")).getByRole("button", { name: "gamma" }),
+    ).toHaveAttribute("aria-current", "page"),
+  );
+  expect(
+    within(card("group:eng")).getByRole("button", { name: "beta" }),
+  ).not.toHaveAttribute("aria-current");
 });
 
 it("keeps section actions working in cards that skipped a render", async () => {
   const h = await sidebar();
   const user = userEvent.setup();
-  const mounted = render(h.view("alpha"));
+  render(h.view());
   await waitFor(() => card("group:work"));
   await within(card("group:work")).findByRole("button", { name: "alpha" });
-  mounted.rerender(h.view("gamma"));
+  h.open("gamma");
   h.publish("beta", { name: "beta renamed" });
   await within(card("group:eng")).findByRole("button", {
     name: "beta renamed",

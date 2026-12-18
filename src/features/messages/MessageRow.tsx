@@ -3,7 +3,7 @@ import {
   isThreadTitleLine,
   threadTitleText,
 } from "./thread-title-line";
-import { type MinimizedRenderer, openMinimized } from "./minimized-messages";
+import { type MinimizedMessage, openMinimized } from "./minimized-messages";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
@@ -306,7 +306,7 @@ export type MessageRowProps = {
 
 // A thread keeps its request across row remounts. Plugins pass numbers.
 type InternalMessageRowProps = MessageRowProps & {
-  minimized?: MinimizedRenderer | undefined;
+  minimized?: MinimizedMessage | undefined;
   keepExpanded?: boolean | undefined;
   localOnly?: boolean | undefined;
   mediaSeek?: MediaSeek | undefined;
@@ -3067,8 +3067,8 @@ const titleLine = (
  * reads as one line in the timeline: who started it, the title, the thread's
  * summary and the time. The line opens the thread, where the root is shown in
  * full, unless a plugin action placed `open` claims it; Reply and the summary
- * still open the thread. A minimized renderer opens its card inline unless
- * its own open handler takes over. The menu keeps its usual actions. */
+ * still open the thread. Minimized renderers and Solo titles without replies
+ * open inline unless a plugin handles the click. */
 function ThreadTitleRow(props: InternalMessageRowProps) {
   const {
     row,
@@ -3148,7 +3148,8 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
             {...(minimized && {
               open: expanded,
               onOpenChange: (next: boolean) => {
-                if (next && openMinimized(minimized, row)) return;
+                if (next && openMinimized(row, minimized.renderer, mark))
+                  return;
                 props.onRelayOpenChange?.(row.id, next);
               },
             })}
@@ -3169,7 +3170,7 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
                   ref={trigger}
                   data-buzz-ui=""
                   className={styles.relayedTrigger}
-                  aria-label={`${minimized.renderer.title} by ${name}: ${title}${attachmentNotice}, ${formatFullTimestamp(row.createdAt)}`}
+                  aria-label={`${minimized.renderer?.title ?? mark?.title ?? "Message"} by ${name}: ${title}${attachmentNotice}, ${formatFullTimestamp(row.createdAt)}`}
                 />
               ) : (
                 <button
@@ -3215,7 +3216,7 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
                 />
               </span>
               <span className={styles.threadTitleText} aria-hidden="true">
-                {!minimized && props.extensions && bodyTitle ? (
+                {!minimized?.renderer && props.extensions && bodyTitle ? (
                   <InlineText
                     registry={props.extensions.inline}
                     content={{ text: title, message: shown }}

@@ -809,6 +809,7 @@ function Fixture() {
             scope={gutter ? owner.session.scope : "activity-groups-fixture"}
             queries={session}
             marksRead={!hasUnreadBoundary}
+            startsThreads={!new URLSearchParams(location.search).has("solo")}
             chatPresentation={!gutter}
             extensions={extensions}
             inlineTarget={inlineTarget}

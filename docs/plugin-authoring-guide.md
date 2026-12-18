@@ -962,6 +962,11 @@ Activating the line or preview opens the card inline unless the renderer's
 `open(message)` returns exactly `true`, even if a gutter mark has its own
 destination. Notify `subscribe` listeners when the title or eligibility changes.
 
+Plain Solo titles without replies also expand inline, including response controls.
+A matching gutter mark can handle activation by returning `true` from `open`.
+This doesn't enable starting threads in Solo. Titles with replies still open
+their existing threads.
+
 Policies can keep a card or ordinary title full size with its response controls.
 `keepExpanded` receives the message, viewer public key (possibly undefined),
 layout and optional thread root. Buzz checks policies in ascending
@@ -988,16 +993,17 @@ ctx.conversation.registerGutterMark?.({
 ```
 
 Among active matching contributions, the lowest contribution key
-(`pluginId/id`) wins, regardless of activation order. The viewer must choose
-**Gutter marks** in the channel menu; contributions do not make other messages eligible.
+(`pluginId/id`) wins, regardless of activation order. Contributions do not
+make other messages eligible.
 Single marks, each hover row and the message's thread-title line (in the
 expanded tray and in the Rows presentation) show the kind badge. A plain click or Enter
 on any mark, single or not, expands it. `open` runs when the viewer clicks a
 hover row, clicks a title line in the expanded tray, or Command/Control-clicks
-a single mark. Return `true` after opening the destination. Other results, or
-a thrown error, open the host thread. Reply and the reply count always open
-the host thread. Without a matching contribution, the host uses its thread
-badge and thread destination.
+a single mark. It also runs for a plain Solo title without replies in Compact
+rows. Return `true` after opening the destination. Other results, or
+a thrown error, open the host thread or expand a plain Solo title without
+replies inline. The same fallback applies without a matching contribution.
+Reply and the reply count still open the thread where available.
 
 On hosts with `minimizedMessages`, `badge` also receives the matching
 `message`. Handle an absent message for compatibility with older hosts.

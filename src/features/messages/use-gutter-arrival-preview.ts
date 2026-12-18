@@ -1,4 +1,4 @@
-import type { MinimizedRenderers } from "./minimized-messages";
+import type { MinimizedMessages } from "./minimized-messages";
 import {
   useCallback,
   useEffect,
@@ -150,7 +150,7 @@ export function useGutterArrivalPreview({
 }: {
   enabled: boolean;
   runs: readonly GutterRunEntry[];
-  minimized?: MinimizedRenderers;
+  minimized?: MinimizedMessages;
   rows: readonly ChannelMessage[];
   windowStatus: ChannelWindow["status"];
   awaitingHead: boolean;

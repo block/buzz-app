@@ -32,21 +32,22 @@ export function matchingGutterMark(
 }
 
 export function gutterPreviewLabel({
-  renderer,
+  inline,
   relayed,
   mark,
   name,
   title,
   chatLabel,
 }: {
-  renderer: MessageRenderer | undefined;
+  inline: boolean;
   relayed: boolean;
   mark: GutterMark | undefined;
   name: string;
   title: string;
   chatLabel?: string | undefined;
 }) {
-  if (renderer) return `Show message: ${name}: ${title}`;
+  if (inline)
+    return `${mark?.open ? mark.title : "Show message"}: ${name}: ${title}`;
   if (relayed) {
     const author = chatLabel ? `${name} from ${chatLabel}` : name;
     return `${mark?.open ? mark.title : "Show message"}: ${author}: ${title}`;

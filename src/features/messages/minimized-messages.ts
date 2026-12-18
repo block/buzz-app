@@ -7,6 +7,7 @@ import {
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ConversationExtensions,
+  GutterMark,
   MessageRenderer,
   MinimizedMessageContext,
 } from "../conversation/contracts";
@@ -21,18 +22,22 @@ import {
   threadTitleText,
 } from "./thread-title-line";
 
-export type MinimizedRenderer = Readonly<{
-  renderer: Contribution<MessageRenderer>;
-  title: string;
-}>;
-export type MinimizedRenderers = ReadonlyMap<string, MinimizedRenderer>;
+/** Inline disclosures use either a renderer's presentation or a plain title. */
+export type MinimizedMessage = Readonly<
+  | { renderer: Contribution<MessageRenderer>; title: string }
+  | { renderer?: never; title?: never }
+>;
+const plainTitle: MinimizedMessage = {};
+export type MinimizedMessages = ReadonlyMap<string, MinimizedMessage>;
 
 export function openMinimized(
-  { renderer }: MinimizedRenderer,
   message: ChannelMessage,
+  renderer: MessageRenderer | undefined,
+  mark: GutterMark | undefined,
 ) {
   try {
-    return renderer.minimized?.open?.(message) === true;
+    const target = renderer ? renderer.minimized : mark;
+    return target?.open?.(message) === true;
   } catch {
     return false;
   }
@@ -123,11 +128,13 @@ export function useMinimization(
 
   return useMemo(() => {
     void revision;
-    const minimized = new Map<string, MinimizedRenderer>();
+    const minimized = new Map<string, MinimizedMessage>();
     const kept = new Set<string>();
     const context = { layout, threadRoot };
-    if (policies.length || messageRenderers.some((entry) => entry.minimized)) {
+    const hasPresentation = messageRenderers.some((entry) => entry.minimized);
+    if (!startsThreads || policies.length || hasPresentation) {
       for (const message of rows) {
+        if (!hasPresentation && !message.threadTitle) continue;
         if (!canMinimizeMessage(message)) continue;
         // These rows never mount the renderer's body.
         if (
@@ -146,7 +153,7 @@ export function useMinimization(
         } else if (
           layout !== "timeline" ||
           isVerifiedRelay(message) ||
-          !isThreadTitleLine(message, startsThreads)
+          !isThreadTitleLine(message)
         ) {
           continue;
         }
@@ -168,9 +175,11 @@ export function useMinimization(
             renderer,
             title: minimizedTitle(renderer, message),
           });
+        else if (!startsThreads && message.replyCount === 0)
+          minimized.set(message.id, plainTitle);
       }
     }
-    // A renderer line or exempt card cannot also fold into an activity or relay run.
+    // An inline title or exempt card cannot also fold into an activity or relay run.
     const separate = new Set([...minimized.keys(), ...kept]);
     return { messageRenderers, minimized, kept, separate };
   }, [

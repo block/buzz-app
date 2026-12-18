@@ -287,7 +287,9 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
   onHighlightMove?: ((key: string, event: PointerEvent) => void) | undefined;
 }) {
   const ownAgent = !!verifiedOwner && verifiedOwner === session.viewer;
-  const lateOwner = useArrivesLate(!!verifiedOwner && !!ownerName);
+  const lateOwner = useArrivesLate(
+    !!verifiedOwner && (ownAgent || !!ownerName),
+  );
   const addButtonProps = {
     variant: "prominent",
     size: "xs",
@@ -362,7 +364,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
               </span>
             )}
           </span>
-          {verifiedOwner && ownerName && (
+          {verifiedOwner && (ownAgent || ownerName) && (
             <span
               className={`${styles.manager}${lateOwner && !ownAgent ? " buzz-arrive" : ""}`}
             >
@@ -1189,9 +1191,8 @@ export function ChannelMembersDialog({
         formatPublicKey(key) ??
         "Unknown member",
     );
-  // Another person's owner line waits for a real name, never a key.
+  // An owner line names a real name, never a key.
   const ownerLabel = (owner: string) => {
-    if (owner === session.viewer) return label(owner);
     const verified = pageLabel(pageVerified(owner));
     if (verified) return verified;
     const name =

@@ -21,7 +21,7 @@ export function ProfileAgentIdentity({
   viewer: string | undefined;
   context: PanelProps["context"];
 }) {
-  const { shown, known } = useProfileNames(session, owner);
+  const { known } = useProfileNames(session, owner);
   const self = owner === viewer;
   const late = useArrivesLate(self || !!known);
   if (!self && !known) return null;
@@ -37,7 +37,7 @@ export function ProfileAgentIdentity({
           <Button
             size="compact"
             variant="ghost"
-            aria-label={ownerProfileButtonLabel(name, known ?? shown, self)}
+            aria-label={ownerProfileButtonLabel(name, known ?? "", self)}
             onClick={() => (context.push ?? context.open)(target)}
           >
             {name}

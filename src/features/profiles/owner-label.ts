@@ -12,13 +12,13 @@ export const agentOwnerLabel = (
 ) => (owner === viewer ? YOUR_AGENT : `${ownerName}${OWNER_SUFFIX}`);
 
 /** An owner button's accessible name: its visible text first (WCAG 2.5.3),
- * then where it goes. */
+ * then where it goes. The viewer's name is added once it is known. */
 export const ownerProfileButtonLabel = (
   visible: string,
   ownerName: string,
   isViewer: boolean,
 ) =>
-  isViewer
+  isViewer && ownerName
     ? `${visible}, open owner profile: ${ownerName} (you)`
     : `${visible}, open owner profile`;
 

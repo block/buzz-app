@@ -2427,6 +2427,26 @@ it.each([
   },
 );
 
+it("names your own agent's owner button without a key before your name loads", async () => {
+  const t = await setup("stream", true, false, {
+    canOpenLink: () => true,
+    onOpenLink: () => true,
+  });
+  const agent = managedProfile(t.person, t.viewer, 1800000000);
+  const original = t.query.getMockImplementation();
+  if (!original) throw new Error("Missing query");
+  t.query.mockImplementation(async (filters) =>
+    (await original(filters)).map((event) =>
+      event.pubkey === t.person.pubkey && event.kind === 0 ? agent : event,
+    ),
+  );
+  await t.search();
+  const owner = await screen.findByRole("button", {
+    name: "Your agent, open owner profile",
+  });
+  expect(owner).toHaveTextContent("Your agent");
+});
+
 it.each(["unavailable", "declined"] as const)(
   "keeps Members usable when owner profile navigation is %s",
   async (navigation) => {

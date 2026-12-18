@@ -209,9 +209,10 @@ it("waits for another owner's real name but says Your agent at once", async () =
       kind0(filter) && filter.authors?.includes(agent.pubkey) ? [attested] : [],
     { viewer: owner.pubkey },
   );
+  // Until the viewer's own name loads, the button never names a key.
   expect(
     await screen.findByRole("button", {
-      name: /^Your agent, open owner profile: /,
+      name: "Your agent, open owner profile",
     }),
   ).toHaveTextContent("Your agent");
   cleanup();

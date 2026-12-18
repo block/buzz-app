@@ -95,6 +95,7 @@ import {
   sidebarRowSortModifiers,
   sidebarRowSortModes,
   sortSidebarRows,
+  type ChannelMenuRequest,
   type SidebarRowMenuGroup,
   type SidebarRowMenuLayoutNode,
   type SidebarRows,
@@ -1353,10 +1354,13 @@ export function ChannelInventory({
   const chooseLifecycle = (
     channel: ChannelSummary,
     action: ChannelLifecycleAction,
+    trigger?: HTMLElement,
+    origin?: AbortSignal,
   ) => {
     // Let the existing context menu restore focus before opening confirmation.
     requestAnimationFrame(() => {
-      if (mounted.current) handoff?.openLifecycle(channel, action);
+      if (mounted.current)
+        handoff?.openLifecycle(channel, action, trigger, origin);
     });
   };
   useLayoutEffect(() => {
@@ -1948,6 +1952,7 @@ export function ChannelInventory({
     surface?: ChannelMenuSurface,
     options?: {
       includeRowOnly?: boolean;
+      trigger?: HTMLElement | undefined;
       onRename?: (() => void) | undefined;
     },
   ) => {
@@ -2164,7 +2169,9 @@ export function ChannelInventory({
           channel={channel}
           session={queries}
           disabled={!!lifecycleDialog}
-          choose={(action) => chooseLifecycle(channel, action)}
+          choose={(action) =>
+            chooseLifecycle(channel, action, options?.trigger, surface?.signal)
+          }
         />,
       );
     }
@@ -2214,9 +2221,15 @@ export function ChannelInventory({
   };
   const {
     rowMenu,
+    channel: menuChannel,
     open: openMenu,
     close: closeMenu,
-  } = useChannelRowMenu(shownSections, rowActions);
+  } = useChannelRowMenu(shownSections, rowActions, {
+    session: queries,
+    relay,
+    sections,
+    reset: readAction.reset,
+  });
   const [actionsMenuHandle] = useState(() => createMenuHandle());
   const openRowMenu = useCallback(
     (
@@ -2242,18 +2255,23 @@ export function ChannelInventory({
   currentRowMenu.current = rowMenu;
   const actionsRowMenu = rowMenu?.triggerId ? rowMenu : undefined;
   const contextRowMenu = rowMenu && !rowMenu.triggerId ? rowMenu : undefined;
-  const actionsChannel = actionsRowMenu
-    ? shownSections
-        .find((section) => section.key === actionsRowMenu.sectionKey)
-        ?.rows.find((channel) => channel.id === actionsRowMenu.channelId)
-    : undefined;
-  const contextChannel = contextRowMenu
-    ? shownSections
-        .find((section) => section.key === contextRowMenu.sectionKey)
-        ?.rows.find((channel) => channel.id === contextRowMenu.channelId)
-    : undefined;
+  const actionsChannel = actionsRowMenu && menuChannel;
+  const contextChannel = contextRowMenu && menuChannel;
+  const request = contextRowMenu?.request;
+  const focusTrigger = () =>
+    request?.trigger.isConnected ? request.trigger : false;
+  const surface: ChannelMenuSurface | undefined = request && {
+    signal: navigator.snapshot().attempt.signal,
+    close: closeRowMenu,
+    focus: () => {
+      const trigger = focusTrigger();
+      if (trigger) trigger.focus({ preventScroll: true });
+    },
+    pending: readWrite?.pending ?? false,
+    runRead: (action) => readAction.run(action, closeRowMenu),
+  };
   const actionsMenuOpen = !!(actionsRowMenu && actionsChannel);
-  const contextMenuOpen = !!(contextRowMenu && contextChannel);
+  const contextMenuOpen = !!(contextRowMenu && contextChannel && !request);
   const actionsMenuContent =
     actionsRowMenu && actionsChannel ? (
       <>
@@ -2265,7 +2283,10 @@ export function ChannelInventory({
   const contextMenuContent =
     contextRowMenu && contextChannel ? (
       <>
-        {rowActions(contextChannel, contextRowMenu.sectionKey)}
+        {rowActions(contextChannel, contextRowMenu.sectionKey, surface, {
+          includeRowOnly: true,
+          trigger: request?.trigger,
+        })}
         {readWrite?.pending && <p role="status">Saving…</p>}
         {readWrite?.error && <p role="alert">{readWrite.error}</p>}
       </>
@@ -2335,7 +2356,7 @@ export function ChannelInventory({
       ? {
           channelId: contextChannel.id,
           label: `Actions for ${contextChannel.name}`,
-          anchor: contextRowMenu.anchor,
+          anchor: request?.anchor ?? contextRowMenu.anchor,
           content: contextMenuContent,
         }
       : undefined;
@@ -2345,7 +2366,7 @@ export function ChannelInventory({
       if (hidden) {
         pluginHiddenRows.current.set(id, registration);
         const menu = currentRowMenu.current;
-        if (menu?.channelId === id) {
+        if (menu?.channelId === id && !menu.request) {
           const target = sidebar.list.current?.querySelector<HTMLElement>(
             `[data-sidebar-section="${CSS.escape(menu.sectionKey)}"] details > summary`,
           );
@@ -3221,6 +3242,7 @@ export function ChannelInventory({
                             contextRowMenu?.sectionKey === section.key
                           }
                           activeMenu={
+                            contextMenuOpen &&
                             contextRowMenu?.sectionKey === section.key
                               ? activeContextMenu
                               : undefined
@@ -3312,6 +3334,7 @@ export function ChannelInventory({
                               // Every row offers Copy link; build items only for the open
                               // menu. useChannelRowMenu closes a menu left with none.
                               const rowMenuMatches =
+                                !request &&
                                 rowMenu?.channelId === channel.id &&
                                 rowMenu.sectionKey === section.key;
                               const rowContextOpen =
@@ -3715,6 +3738,21 @@ export function ChannelInventory({
     ),
     dialogs: (
       <>
+        {request && activeContextMenu && (
+          // A controlled context root without a context trigger treats the open
+          // as a touch hold and swallows the first outside click.
+          <MenuRoot
+            open
+            onOpenChange={(open) => {
+              if (!open) closeRowMenu();
+            }}
+          >
+            <ChannelRowMenuPopup
+              menu={activeContextMenu}
+              onFinalFocus={focusTrigger}
+            />
+          </MenuRoot>
+        )}
         <PortalContainer.Provider value={chatTool?.container ?? null}>
           {chatTool?.kind === "settings" && (
             <WorkspaceSettings
@@ -3840,9 +3878,28 @@ export function ChannelInventory({
 type SectionContextMenuState = {
   channelId: string;
   label: string;
-  anchor: HTMLElement | undefined;
+  anchor: ChannelMenuRequest["anchor"] | undefined;
   content: ReactNode;
 };
+
+function ChannelRowMenuPopup({
+  menu,
+  onFinalFocus,
+}: {
+  menu: SectionContextMenuState | undefined;
+  onFinalFocus: (channelId: string) => HTMLElement | false;
+}) {
+  return (
+    <MenuPopup
+      contextActions
+      anchor={menu?.anchor}
+      aria-label={menu?.label}
+      finalFocus={() => (menu ? onFinalFocus(menu.channelId) : false)}
+    >
+      {menu?.content}
+    </MenuPopup>
+  );
+}
 
 /** One ContextMenuRoot per sidebar section's row list, avoiding per-row roots
  * while keeping section header menus and sibling cards outside ContextMenuRootContext. */
@@ -3938,15 +3995,7 @@ function SectionRowContextMenu({
       >
         {children}
       </ContextMenuTrigger>
-      <MenuPopup
-        anchor={shownMenu?.anchor}
-        aria-label={shownMenu?.label}
-        finalFocus={() =>
-          shownMenu ? onFinalFocus(shownMenu.channelId) : false
-        }
-      >
-        {shownMenu?.content}
-      </MenuPopup>
+      <ChannelRowMenuPopup menu={shownMenu} onFinalFocus={onFinalFocus} />
     </ContextMenuRoot>
   );
 }

@@ -48,7 +48,7 @@ import type { AgentSaveButton } from "./AgentSaveButton";
 import type { useOpenTranscript } from "./OpenedConversation";
 import type { TranscriptPanel } from "./TranscriptPanel";
 import type { PluginNote } from "./plugin-notes";
-import type { RecommendedCandidate } from "./recommended";
+import type { RecommendedCandidate, RecommendedDefault } from "./recommended";
 import type {
   AgentSettingsProposal,
   AgentSettingsProposalSupport,
@@ -1344,6 +1344,13 @@ export type AgentType<Config = unknown> = {
    * follows Recommended (`recommended.ts`): an agent whose config is on it
    * runs on the current candidate for its type. */
   recommends?(candidate: RecommendedCandidate): Promise<boolean>;
+  /** A ready-to-create default for Automatic when no configured local
+   * candidate is ready, such as a signed-in hosted runtime with its own
+   * recommended model. Never prompts for sign-in; return undefined when not
+   * ready right now. */
+  recommendDefault?(
+    signal: AbortSignal,
+  ): Promise<RecommendedDefault | undefined>;
   /** Whether a new agent of this type may be created now. `check` answers
    * why not, or undefined when it may; a rejection is an unknown answer, which
    * holds creation too. `subscribe` says when to ask again. */

@@ -66,7 +66,9 @@ export function UsesLine({
   /** The usual pick's harness, when it isn't set up here. */
   skipped?: string | undefined;
 }>) {
-  const value = `${candidate.label} · ${effortLabel(candidate.effort)}`;
+  const value = candidate.effort
+    ? `${candidate.label} · ${effortLabel(candidate.effort)}`
+    : candidate.label;
   return (
     <span>
       <span className="text-caption text-subtle">

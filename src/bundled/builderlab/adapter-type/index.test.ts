@@ -525,3 +525,60 @@ it("offers no attention session once the account loses remote agents in the same
   h.account.canUseRemoteAgents = false;
   expect(h.remote.attention?.session?.()).toBeUndefined();
 });
+
+it("offers Builderlab's recommended model as an Automatic creation default only when signed in", async () => {
+  const h = await fixture();
+  const catalog = vi.spyOn(h.client, "modelCatalog");
+  catalog.mockResolvedValueOnce({
+    models: [
+      {
+        id: "model-a",
+        displayName: "Model A",
+        supportedReasoningEfforts: ["low", "high"],
+        fast: false,
+      },
+    ],
+    recommended: {
+      modelId: "model-a",
+      reasoningEffort: "high",
+    },
+  });
+  const resolved = await h.type.recommendDefault?.(
+    new AbortController().signal,
+  );
+  expect(resolved).toEqual({
+    label: "Model A",
+    effort: "high",
+    config: {
+      instructions: "",
+      modelId: "model-a",
+      reasoningEffort: "high",
+      subject: h.session.credential().account.subject,
+    },
+  });
+
+  // Catalog without a recommendation returns undefined.
+  catalog.mockResolvedValueOnce({
+    models: [
+      {
+        id: "model-a",
+        displayName: "Model A",
+        supportedReasoningEfforts: ["high"],
+        fast: false,
+      },
+    ],
+  });
+  expect(
+    await h.type.recommendDefault?.(new AbortController().signal),
+  ).toBeUndefined();
+
+  // Signed-out sessions return undefined without starting browser sign-in.
+  h.session.signOut();
+  const acquire = vi.spyOn(h.session, "ensureSignedIn");
+  catalog.mockClear();
+  expect(
+    await h.type.recommendDefault?.(new AbortController().signal),
+  ).toBeUndefined();
+  expect(acquire).not.toHaveBeenCalled();
+  expect(catalog).not.toHaveBeenCalled();
+});

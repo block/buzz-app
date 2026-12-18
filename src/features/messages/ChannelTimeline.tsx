@@ -2999,7 +2999,7 @@ function Timeline({
       window.loadingOlder
     )
       return;
-    let pageRows = OPEN_FILL_ROWS;
+    let pageRows: number;
     if (opening) {
       // Virtua reports estimates until its first resize. Its resize callback
       // schedules another measurement, including after a folded page lands.
@@ -3014,6 +3014,7 @@ function Timeline({
       }
       // Revalidation owns the store's reader until the head lands.
       if (awaitingHead) return;
+      pageRows = OPEN_FILL_ROWS;
     } else {
       if (
         !window.hasMore ||
@@ -3021,7 +3022,7 @@ function Timeline({
         latestScrollTop(element) - element.scrollTop >= 80
       )
         return;
-      const { distance, rows } = historyAhead(
+      const { distance, rows: aheadRows } = historyAhead(
         pace.current,
         performance.now(),
         element.scrollTop,
@@ -3033,7 +3034,7 @@ function Timeline({
         Math.max(distance, READ_AHEAD_SCREENS * element.clientHeight)
       )
         return;
-      pageRows = fillPages.current ? MAX_PAGE : rows;
+      pageRows = fillPages.current ? MAX_PAGE : aheadRows;
     }
     queries.channels.loadOlder(channelId, pageRows, true);
     if (!queries.channels.window(channelId).loadingOlder) {

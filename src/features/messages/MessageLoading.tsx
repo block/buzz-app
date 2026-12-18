@@ -3,6 +3,8 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import styles from "./Messages.module.css";
 import loading from "./MessageLoading.module.css";
 
+const TIMELINE_QUIET_MS = 150;
+
 /** Read placeholders share message geometry; announcements retain the quiet
  * delay, for screen readers only. Threads usually open at once, so a thread
  * keeps the waiting area and its announcement but draws no placeholders:
@@ -17,16 +19,15 @@ export function MessageLoading({
   /** The head read and the opening fill share one quiet period. */
   timelineSince?: number;
 }) {
+  const inTimeline = timelineSince !== undefined;
   const [delayMs] = useState(() =>
-    timelineSince === undefined
-      ? undefined
-      : 150 - (performance.now() - timelineSince),
+    inTimeline
+      ? TIMELINE_QUIET_MS - (performance.now() - timelineSince)
+      : undefined,
   );
   return (
     <div
-      className={
-        timelineSince === undefined ? styles.threadLoading : loading.timeline
-      }
+      className={inTimeline ? loading.timeline : styles.threadLoading}
       data-message-waiting=""
     >
       <LoadingRegion
@@ -37,7 +38,7 @@ export function MessageLoading({
       >
         {(shown) =>
           placeholders &&
-          (timelineSince === undefined || shown) && (
+          (!inTimeline || shown) && (
             <div
               className={loading.messages}
               aria-hidden="true"

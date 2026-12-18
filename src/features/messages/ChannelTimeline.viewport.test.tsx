@@ -1587,9 +1587,8 @@ function fillFixture({
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
   viewport.scrollHeight = 600;
-  const geometry = viewport;
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
-    () => geometry.scrollHeight,
+    () => viewport.scrollHeight,
   );
   vi.stubGlobal(
     "ResizeObserver",
@@ -1685,7 +1684,6 @@ function fillFixture({
   const view = render(content());
   flush();
   return {
-    geometry,
     loadOlder,
     cancelOlder,
     reopen() {
@@ -1753,7 +1751,7 @@ it.each([
     expect(history).toHaveAttribute("aria-busy", "true");
     act(() => vi.advanceTimersByTime(149));
     expect(screen.queryByText(/Loading messages/)).toBeNull();
-    h.geometry.scrollHeight = 950;
+    viewport.scrollHeight = 950;
     h.deliverRequestedPage();
     expect(history).toHaveAttribute("aria-busy", "false");
     expect(screen.getByText("Older 1")).toBeVisible();
@@ -1768,7 +1766,7 @@ it.each([
 it("reopens a full measured timeline without another busy frame", () => {
   const h = fillFixture();
   try {
-    h.geometry.scrollHeight = 4500;
+    viewport.scrollHeight = 4500;
     h.deliverRequestedPage();
     h.reopen();
     expect(
@@ -1789,7 +1787,7 @@ it("keeps a short head busy through revalidation and fills the verified page", (
     expect(history).toHaveAttribute("aria-busy", "true");
     h.verifyHead();
     expect(history).toHaveAttribute("aria-busy", "true");
-    h.geometry.scrollHeight = 1000;
+    viewport.scrollHeight = 1000;
     h.deliverRequestedPage();
     expect(history).toHaveAttribute("aria-busy", "false");
     expect(screen.getByText("Older 1")).toBeVisible();
@@ -1884,7 +1882,7 @@ it("filling stops once the reader has the prefetch distance above", () => {
   const h = fillFixture();
   try {
     // 6 screens above a reader at the bottom of a 600px viewport.
-    h.geometry.scrollHeight = 4200;
+    viewport.scrollHeight = 4200;
     screen.getByRole("region", {
       name: "Channel message history",
     }).scrollTop = 3600;
@@ -1936,7 +1934,7 @@ it("reads ahead past a pending saved row without returning the reader to it", ()
       expect.any(Number),
       true,
     );
-    h.geometry.scrollHeight = 2000;
+    viewport.scrollHeight = 2000;
     viewport.scrollToIndex.mockClear();
     h.land();
     // The saved row landed; the reader still follows the latest message.
@@ -1982,7 +1980,7 @@ it("reads ahead for a revisit restored at the bottom, keeping its place", () => 
 it("a filled page keeps the follower at the bottom; a later page is anchored", () => {
   const h = fillFixture();
   try {
-    h.geometry.scrollHeight = 2000;
+    viewport.scrollHeight = 2000;
     viewport.scrollToIndex.mockClear();
     h.land();
     expect(viewport.scrollToIndex).toHaveBeenCalledWith(1, { align: "end" });

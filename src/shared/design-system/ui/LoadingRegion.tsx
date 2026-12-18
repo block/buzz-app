@@ -28,14 +28,15 @@ export function LoadingRegion({
   /** Keep delayed announcements without reserving a visible status row. */
   statusVisibility?: "visible" | "screen-reader";
 }) {
+  const immediate = delayMs <= 0;
   const [announced, setAnnounced] = useState(false);
   useEffect(() => {
     setAnnounced(false);
-    if (!pending || delayMs <= 0) return;
+    if (!pending || immediate) return;
     const timer = setTimeout(() => setAnnounced(true), delayMs);
     return () => clearTimeout(timer);
-  }, [pending, delayMs]);
-  const showPending = pending && (delayMs <= 0 || announced);
+  }, [pending, delayMs, immediate]);
+  const showPending = pending && (immediate || announced);
   const status = (
     <p
       className={

@@ -1308,19 +1308,8 @@ export function ChannelInventory({
         draft?.linked === currentDraft.linked &&
         draft?.project === currentDraft.project &&
         draft?.starred === currentDraft.starred;
-      return [
-        <NewChatDraftItem
-          key={draft?.linked ?? draft?.project ?? "new-chat"}
-          onSpring={() => void navigator.open(destination)}
-          aria-description="Unsent draft"
-          selected={selected}
-          aria-current={selected ? "page" : undefined}
-          onClick={() => {
-            if (selected) soloDraftInput()?.focus();
-            else void navigator.open(destination);
-          }}
-        />,
-      ];
+      const id = draft?.linked ?? draft?.project ?? "new-chat";
+      return [{ id, selected, destination }];
     });
   const setupNotices = useSyncExternalStore(
     queries.channelCreation.subscribe,
@@ -2814,6 +2803,10 @@ export function ChannelInventory({
     notify,
     chooseNew,
     newChat: () => newChat(),
+    openDraft: (key, id) => {
+      const draft = sectionDrafts(key).find((item) => item.id === id);
+      if (draft) void navigator.open(draft.destination);
+    },
     newMessage: () => {
       if (viewer && relay.snapshot().session === queries)
         void navigator.open(
@@ -2922,12 +2915,11 @@ export function ChannelInventory({
         contextMenuOpen && contextRowMenu?.sectionKey === key
           ? activeContextMenu
           : undefined,
-      drafts: composedChatSections.has(key)
-        ? noDrafts
-        : (() => {
-            const drafts = sectionDrafts(key);
-            return drafts.length ? drafts : noDrafts;
-          })(),
+      drafts: JSON.stringify(
+        composedChatSections.has(key)
+          ? []
+          : sectionDrafts(key).map(({ id, selected }) => ({ id, selected })),
+      ),
       keep: idsIn([keptIds, waitingChannels]),
       held: idsIn([heldIds]),
       working: idsIn([workingChannels]),
@@ -3757,6 +3749,7 @@ type TeamCardHost = {
     trigger: HTMLButtonElement,
   ): void;
   newChat(): void;
+  openDraft(key: string, id: string): void;
   newMessage(): void;
   createChannel(trigger: HTMLButtonElement): void;
   createSection(trigger: HTMLButtonElement): void;
@@ -3815,7 +3808,6 @@ type CardItemProps = {
     ComponentProps<typeof ChannelSidebarItem>[K]
   >;
 };
-const noDrafts: readonly ReactElement[] = [];
 const readIds = (ids: string) => new Set<string>(JSON.parse(ids));
 
 const TeamSectionCard = memo(function TeamSectionCard({
@@ -3912,7 +3904,9 @@ const TeamSectionCard = memo(function TeamSectionCard({
   hiddenSelected: string | undefined;
   contextOpen: boolean;
   activeMenu: SectionContextMenuState | undefined;
-  drafts: readonly ReactElement[];
+  /** JSON list of this card's unsent chats: each one's id and whether it is
+   * open. */
+  drafts: string;
   /** JSON id lists, limited to this card's rows. */
   keep: string;
   held: string;
@@ -3946,6 +3940,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
   const keepIds = useMemo(() => readIds(keep), [keep]);
   const heldIds = useMemo(() => readIds(held), [held]);
   const workingIds = useMemo(() => readIds(working), [working]);
+  const draftItems = JSON.parse(drafts) as { id: string; selected: boolean }[];
   const open = !collapsed || renaming;
   const workspace = key.startsWith("group:");
   const newMenu = (placement: NewPlacement) => (
@@ -4136,7 +4131,19 @@ const TeamSectionCard = memo(function TeamSectionCard({
           session={session}
           sectionKey={key}
           rows={section.rows}
-          drafts={drafts}
+          drafts={draftItems.map(({ id, selected }) => (
+            <NewChatDraftItem
+              key={id}
+              onSpring={() => host.current.openDraft(key, id)}
+              aria-description="Unsent draft"
+              selected={selected}
+              aria-current={selected ? "page" : undefined}
+              onClick={() => {
+                if (selected) soloDraftInput()?.focus();
+                else host.current.openDraft(key, id);
+              }}
+            />
+          ))}
           open={open}
           keepIds={keepIds}
           rowContributions={rowContributions}

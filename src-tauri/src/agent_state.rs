@@ -1387,14 +1387,15 @@ mod tests {
         let load = || reader.load_cached_prefix(prefix, scan).unwrap();
         writer.set("unrelated", Some("state")).unwrap();
         let directory = open_directory_for_mtime(&dir);
-        // Give each snapshot a settled stamp without depending on the clock
-        // tick between operations, or sleeping until real timestamps settle.
-        let settle = || {
+        // Use distinct settled stamps so invalidation is tested without
+        // depending on a clock tick or taking the unsettled-stamp path.
+        let now = SystemTime::now();
+        let settle = |seconds_ago| {
             directory
-                .set_modified(SystemTime::now() - Duration::from_secs(3))
+                .set_modified(now - Duration::from_secs(seconds_ago))
                 .unwrap();
         };
-        settle();
+        settle(6);
         assert!(load().is_empty());
         writer.set(&key, Some("fire")).unwrap();
         let expected = HashMap::from([(key.clone(), "fire".to_owned())]);
@@ -1411,7 +1412,7 @@ mod tests {
             assert_eq!(values.unwrap(), expected);
         }
         assert_eq!(scans, 2);
-        settle();
+        settle(5);
         assert_eq!(load(), expected);
         assert_eq!(
             reader
@@ -1421,10 +1422,10 @@ mod tests {
         );
 
         writer.set(&key, Some("fire and handoff")).unwrap();
-        assert_eq!(load()[&key], "fire and handoff");
-        settle();
+        settle(4);
         assert_eq!(load()[&key], "fire and handoff");
         writer.set(&key, None).unwrap();
+        settle(3);
         assert!(load().is_empty());
     }
 

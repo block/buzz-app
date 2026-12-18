@@ -3085,20 +3085,21 @@ export function ChannelInventory({
                           ) : null
                         }
                         headerAccessory={
-                          section.key === "dms" &&
-                          !cached &&
-                          visibilityFailed && (
-                            <LoadStatusIndicator
-                              state="error"
-                              label="Retry hidden conversations"
-                              reason="Hidden conversations could not be refreshed."
-                              onRetry={() =>
-                                void lifecycle.refreshVisibility(
-                                  visibilityRequest.current?.signal,
-                                )
-                              }
-                            />
-                          )
+                          section.key !== "dms"
+                            ? undefined
+                            : !cached &&
+                              visibilityFailed && (
+                                <LoadStatusIndicator
+                                  state="error"
+                                  label="Retry hidden conversations"
+                                  reason="Hidden conversations could not be refreshed."
+                                  onRetry={() =>
+                                    void lifecycle.refreshVisibility(
+                                      visibilityRequest.current?.signal,
+                                    )
+                                  }
+                                />
+                              )
                         }
                         heightScope={scope}
                         iconView={section.key !== "solo"}

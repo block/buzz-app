@@ -39,6 +39,9 @@ pub(crate) fn started() {
 /// Handles the end of a webview's web content process.
 pub(crate) fn terminated<R: Runtime>(webview: &tauri::Webview<R>) {
     let main = webview.label() == "main";
+    if main {
+        crate::failure_record::page_terminated();
+    }
     let started = *STARTED.lock().unwrap_or_else(PoisonError::into_inner);
     let app = webview.app_handle();
     let recovered = relaunch::is_recovery_launch();

@@ -1,3 +1,4 @@
+import type { SavedHead } from "./persistence";
 import { ReadError } from "./errors";
 import { assert, describe, expect, it, vi, afterEach } from "vitest";
 import { createRelaySession } from "./session";
@@ -819,6 +820,57 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
   }
 });
 
+it.each([
+  ["a head that no longer holds it", false],
+  ["a busy channel's head far above it", true],
+])(
+  "a saved head first opened after the stream establishes gives way to %s",
+  async (_name, busy) => {
+    // Saved rows are a display copy, not rows a reader kept across a drop: the
+    // relay's head replaces them, with no paging back to reach them.
+    const records: SavedHead[] = [];
+    const h = reconnectHarness({
+      persistence: {
+        read: async () => records,
+        write: async () => {},
+        retain: async () => {},
+        remove: async () => {},
+        clear: async () => {},
+        close() {},
+      },
+    });
+    try {
+      const saved = message(h.alice, "c", "saved", 10),
+        between = message(h.alice, "c", "between", 20),
+        newest = message(h.alice, "c", "newest", 30);
+      records.push({
+        channelId: "c",
+        savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+        events: h.page("head", [saved], null),
+        profiles: [],
+      });
+      await h.list();
+      h.live.state({ status: "connected", routes: [] });
+      h.live.established("c");
+      await flush();
+      h.owner.session.channels.ensure("c");
+      await flush();
+      expect(h.rows()).toEqual([saved.id]);
+      h.read().respond(
+        busy ? h.page("head", [newest], between) : h.page("head", [], null),
+      );
+      await flush();
+      expect(h.rows()).toEqual(busy ? [newest.id] : []);
+      expect(h.window()).toMatchObject({
+        freshness: "verified",
+        hasMore: busy,
+      });
+      expect(h.reads()).toEqual([]);
+    } finally {
+      h.owner.dispose();
+    }
+  },
+);
 it("a row that arrived live before its channel first opened still anchors a reconnect catch-up", async () => {
   // The live row seeds the window's traffic; the head read repeating it must
   // still hold it as a row a catch-up has to reach.

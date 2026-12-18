@@ -381,6 +381,8 @@ it("restores a head saved days ago, but not one past a week", async () => {
     queries.ensureList();
     next().respond(discovery(["recent", "expired"]));
     await vi.waitFor(() => expect(store.diagnostics().heads.entries).toBe(1));
+    // Let the restore finish, so the expired head is absent, not just pending.
+    await flush();
     queries.ensure("recent");
     expect(queries.window("recent")).toMatchObject({
       freshness: "cached",

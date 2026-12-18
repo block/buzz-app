@@ -68,7 +68,7 @@ import {
   type WindowCursor,
 } from "./window";
 import { ByteLru, byteSize, listByteSize, PROFILE_CACHE_BASE } from "./budget";
-import { HEAD_MAX_AGE } from "./head-age";
+import { HEAD_MAX_AGE, UNCONFIRMED_HEAD_MAX_AGE } from "./head-age";
 import type { HeadPersistence, SavedHead } from "./persistence";
 import type {
   CompleteRoster,
@@ -690,6 +690,9 @@ export function createChannelStore(
   let current: string | undefined;
   const mediaIntents: string[] = [];
   let hydration: Promise<void> | undefined;
+  /** A restore under the saved roster skipped heads too old for it; the
+   * complete roster restores them. */
+  let hydrationDeferred = false;
   let revealHydration: (() => void) | undefined;
   let initialHydration = new Promise<void>((resolve) => {
     revealHydration = resolve;
@@ -2161,7 +2164,8 @@ export function createChannelStore(
     }
     return retained;
   }
-  async function hydrate() {
+  /** `confirmed` is false while only the saved roster authorizes the heads. */
+  async function hydrate(confirmed: boolean) {
     const reveal = revealHydration;
     if (!persistence || !transport) return;
     const generation = epoch;
@@ -2197,6 +2201,12 @@ export function createChannelStore(
         record.savedAt > now() ||
         now() - record.savedAt >= HEAD_MAX_AGE
       ) {
+        if (initial) reveal?.();
+        continue;
+      }
+      // Membership a day old may not show messages older than itself.
+      if (!confirmed && now() - record.savedAt >= UNCONFIRMED_HEAD_MAX_AGE) {
+        hydrationDeferred = true;
         if (initial) reveal?.();
         continue;
       }
@@ -2878,7 +2888,13 @@ export function createChannelStore(
     // after the restore began would then discard every saved head.
     if (prepared && !hydration && (cached || complete)) {
       const reveal = revealHydration;
-      hydration = hydrate().finally(() => reveal?.());
+      hydration = hydrate(!!complete).finally(() => reveal?.());
+    } else if (prepared && hydration && hydrationDeferred && complete) {
+      hydrationDeferred = false;
+      const generation = epoch;
+      hydration = hydration.then(() => {
+        if (!disposed && generation === epoch) return hydrate(true);
+      });
     }
     // A started chat the relay just confirmed now reads its history and live tail.
     for (const id of starting) {
@@ -4968,6 +4984,7 @@ export function createChannelStore(
     cleared++;
     creationReads.clear();
     hydration = undefined;
+    hydrationDeferred = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -5926,6 +5943,7 @@ export function createChannelStore(
       if (!read.complete || !authorized(id)) creationReads.delete(id);
     revokedEpoch = epoch;
     hydration = undefined;
+    hydrationDeferred = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -6274,6 +6292,16 @@ export function createChannelStore(
           takeNotices(retained, head.notices ?? [], null);
           retained.noticeHead = false;
         } else void fillNotices(retained, true);
+        // Saved rows are a display copy, not rows the reader kept across a
+        // drop: the head replaces them, deleted ones included, with no paging
+        // back to reach them. Rows the stream delivered meanwhile stay.
+        const fromDisk = retained.restored;
+        if (fromDisk) {
+          retained.events = retained.events.filter(
+            (event) => !kept.has(event.id),
+          );
+          for (const id of kept) retained.traffic.delete(id);
+        }
         retained.restored = false;
         retained.readAt = head.readAt;
         accept(head.events);
@@ -6283,7 +6311,7 @@ export function createChannelStore(
           last.events.some(
             (event) => channelRowKind(event.kind) && kept.has(event.id),
           );
-        contiguous = !kept.size || reached(page);
+        contiguous = fromDisk || !kept.size || reached(page);
         for (let pages = 0; !contiguous && page.cursor; pages++) {
           if (pages >= CATCH_UP_PAGES) {
             settle(page);

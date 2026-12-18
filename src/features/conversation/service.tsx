@@ -738,6 +738,7 @@ export class ConversationService extends Service implements Conversation {
   registerMinimizationPolicy(value: MinimizationPolicy) {
     if (
       !value ||
+      typeof value.id !== "string" ||
       !/^[a-z0-9][a-z0-9._-]*$/.test(value.id) ||
       typeof value.keepExpanded !== "function" ||
       typeof value.subscribe !== "function"

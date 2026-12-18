@@ -342,9 +342,15 @@ const renderer: MessageRenderer = {
 it("shows a renderer's badge and title on arrival and opens its full card from the gutter preview", async () => {
   const h = createHarness({
     additions: { messages: contribution(renderer) },
-    initialRows: [makeMessage("seed")],
+    initialRows: [
+      makeMessage("seed", {
+        messageData: "sample",
+        createdAt: update.createdAt - 1,
+      }),
+    ],
     gutterMode: true,
   });
+  expect(screen.getByText("Detailed forecast")).toBeVisible();
   h.update([...h.initialRows, update]);
   const mark = screen.getByRole("button", { name: /Weather: Rain tomorrow/ });
   expect(within(mark).getByText("update badge")).toBeVisible();
@@ -364,7 +370,7 @@ it("shows a renderer's badge and title on arrival and opens its full card from t
     name: /Weather by .*Rain tomorrow/,
   });
   expect(line).toHaveFocus();
-  expect(screen.getByText("Detailed forecast")).toBeVisible();
+  expect(screen.getAllByText("Detailed forecast")).toHaveLength(2);
   fireEvent.click(line);
   expect(line).toHaveAttribute("aria-expanded", "false");
 });
@@ -441,7 +447,11 @@ it.each(["rows", "gutter"] as const)(
       additions,
       gutterMode: mode === "gutter",
       initialRows: [
-        update,
+        makeMessage("previous", {
+          audience: "agents",
+          createdAt: update.createdAt - 1,
+        }),
+        { ...update, audience: "agents" as const },
         makeMessage("plain", {
           content: "Plain title",
           threadTitle: true,

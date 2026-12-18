@@ -32,6 +32,12 @@ import {
 } from "../conversation/ConversationHost";
 import { PanelsService } from "../panels/service";
 import { PluginMarkdown } from "./PluginMarkdown";
+import type { Contribution } from "../../plugins/contributions";
+import type {
+  MessageRenderer,
+  MinimizationPolicy,
+} from "../conversation/contracts";
+import { row, threadSession } from "./thread-panel-testing";
 import { ThreadPanel } from "./ThreadPanel";
 import { setThreadTitlePresentation } from "./thread-title-preference";
 import type { PageNavigation } from "../navigation/service";
@@ -476,6 +482,109 @@ it("opens matching PluginMarkdown links from a thread's trailing slot with the t
     await runtime.dispose();
     await ctx.fiber.dispose();
     owner.dispose();
+  }
+});
+
+it("minimizes only direct leaf replies of a titled root and opens them inline", () => {
+  const scope = "reply-cards";
+  setThreadTitlePresentation(scope, "c", "gutter");
+  const relay = createRelaySession(null);
+  const leaf = row("leaf", "root");
+  const thread = threadSession([
+    leaf,
+    row("parent", "root"),
+    row("nested", "parent"),
+    row("other", "missing"),
+  ]);
+  const session = {
+    ...relay.session,
+    thread: thread.session.thread,
+    unread: thread.session.unread,
+    viewer: "reader",
+  };
+  const messages: Contribution<MessageRenderer>[] = [
+    {
+      id: "poll",
+      key: "example/poll",
+      pluginId: "example",
+      revision: "one",
+      title: "Poll",
+      matches: (message) => message.id !== "root",
+      component: ({ message }) => <div>Poll body {message.id}</div>,
+      minimized: {
+        eligible: (_, { layout, threadRoot }) =>
+          layout === "thread" && !!threadRoot?.threadTitle,
+        title: (message) => `Results for ${message.id}`,
+      },
+    },
+  ];
+  let refresh = () => {};
+  let active = false;
+  const policies: Contribution<MinimizationPolicy>[] = [
+    {
+      id: "active",
+      key: "example/active",
+      pluginId: "example",
+      revision: "one",
+      keepExpanded: ({ viewer, layout, threadRoot }) =>
+        active &&
+        layout === "thread" &&
+        viewer === "reader" &&
+        !!threadRoot?.threadTitle,
+      subscribe: (listener) => {
+        refresh = listener;
+        return () => {};
+      },
+    },
+  ];
+  const none = [] as const;
+  const empty = { snapshot: () => none, subscribe: () => () => {} };
+  const scroll = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = () => {};
+  try {
+    render(
+      <ThreadPanel
+        session={session}
+        scope={scope}
+        channelId="c"
+        channelName="Example"
+        messageId="root"
+        onOpenLink={() => false}
+        extensions={{
+          tools: empty,
+          inline: empty,
+          messages: { ...empty, snapshot: () => messages },
+          minimizationPolicies: { ...empty, snapshot: () => policies },
+        }}
+      />,
+    );
+    expect(screen.getByText("Poll body leaf")).toBeVisible();
+    thread.setRoot({ ...row("root"), threadTitle: true });
+    expect(
+      screen.getByRole("button", { name: /Results for leaf/ }),
+    ).toBeVisible();
+    expect(screen.getByText("Poll body parent")).toBeVisible();
+    expect(screen.getByText("Poll body other")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "View 1 reply" }));
+    expect(screen.getByText("Poll body nested")).toBeVisible();
+    act(() => setThreadTitlePresentation(scope, "c", "rows"));
+    const line = () =>
+      screen.getByRole("button", { name: /Poll by .*Results for leaf/ });
+    fireEvent.click(line());
+    expect(screen.getByText("Poll body leaf")).toBeVisible();
+    active = true;
+    act(refresh);
+    expect(screen.getByText("Poll body leaf")).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: /Results for leaf/ }),
+    ).toBeNull();
+    active = false;
+    act(refresh);
+    expect(line()).toHaveAttribute("aria-expanded", "false");
+  } finally {
+    HTMLElement.prototype.scrollIntoView = scroll;
+    relay.dispose();
+    localStorage.clear();
   }
 });
 

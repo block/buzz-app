@@ -2398,7 +2398,7 @@ export const MessageRow = memo(function AudienceMessageRow(
             {branchSummary}
           </>
         )
-      ) : props.keepExpanded ? (
+      ) : props.keepExpanded && !isVerifiedRelay(row) ? (
         <FullMessageRow {...props} />
       ) : props.minimized ? (
         <ThreadTitleRow {...props} />
@@ -2872,7 +2872,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
   const references = props.references ?? session;
   const [localOpen, setLocalOpen] = useState(false);
   const controlled = props.relayOpen !== undefined;
-  const open = controlled ? props.relayOpen : localOpen;
+  const open = props.keepExpanded || (controlled ? props.relayOpen : localOpen);
   const keepMounted = props.keepMounted;
   useEffect(() => {
     if (open) return keepMounted?.(row.id);
@@ -2945,6 +2945,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
             {/* The whole line opens it; only the source chat link sits above. */}
             <div className={styles.relayedHeader} data-open={open || undefined}>
               <Collapsible.Trigger
+                disabled={props.keepExpanded}
                 ref={trigger}
                 data-buzz-ui=""
                 className={styles.relayedTrigger}
@@ -3014,10 +3015,12 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
                   visible={showTime}
                 />
               </span>
-              <CaretRightIcon
-                className={styles.relayedCaret}
-                aria-hidden="true"
-              />
+              {!props.keepExpanded && (
+                <CaretRightIcon
+                  className={styles.relayedCaret}
+                  aria-hidden="true"
+                />
+              )}
             </div>
             <Collapsible.Panel
               className={styles.relayedPanel}

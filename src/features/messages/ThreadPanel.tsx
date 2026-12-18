@@ -960,9 +960,13 @@ function ThreadMessages({
   const leaves = useMemo(
     () =>
       (tree.children.get(undefined) ?? []).filter(
-        (row) => row.replyCount === 0 && !tree.children.get(row.id)?.length,
+        // An unavailable parent also puts a nested reply at the top of the visible tree.
+        (row) =>
+          (!row.replyParentId || row.replyParentId === snapshot.root?.id) &&
+          row.replyCount === 0 &&
+          !tree.children.get(row.id)?.length,
       ),
-    [tree],
+    [tree, snapshot.root?.id],
   );
   const { messageRenderers, minimized, kept, separate } = useMinimization(
     leaves,
@@ -1743,13 +1747,14 @@ function ThreadMessages({
         revealRequest,
         relayed: relayedTarget,
       };
-      if (relayedTarget) {
+      if (relayedTarget || (!sameReveal && minimized.has(targetRow.id))) {
         setOpenRelays((current) =>
           current.has(messageId) ? current : new Set([...current, messageId]),
         );
       }
     }
   }, [
+    minimized,
     returning,
     messageId,
     navigation?.signal,
@@ -3000,7 +3005,7 @@ function ThreadMessages({
         !!previousReply &&
         previousReply !== snapshot.root &&
         previousParent === parent &&
-        continuesMessageGroup(previousRow, row);
+        continuesMessageGroup(previousRow, row, minimized);
       // Only the directly rendered row above: an activity group drawn in
       // between keeps its own gap.
       const previousOwnsSurface =
@@ -3077,7 +3082,7 @@ function ThreadMessages({
               presentation.bubbleAnchors.has(row.id) ||
               (joinsLive && row.id === lastMessage?.id) ||
               (!!nextRow &&
-                continuesMessageGroup(row, nextRow) &&
+                continuesMessageGroup(row, nextRow, minimized) &&
                 !children?.length)
             }
             profile={profiles.get(row.authorId)}

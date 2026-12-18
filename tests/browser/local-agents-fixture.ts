@@ -37,6 +37,7 @@ const latest = (id: string) => {
   return row;
 };
 const controls = {
+  ready: () => !!services,
   services: () => {
     if (!services) throw new Error("Local agent fixture is not ready");
     return services;
@@ -213,6 +214,7 @@ export const localAgentPlugin: BundledPlugin = {
       let creating = false;
       const ensure = () => {
         if (
+          sessionStorage.getItem("skip-agent-seed") ||
           creating ||
           ctx.relay.snapshot().status !== "ready" ||
           ctx.agents.snapshot().status !== "ready" ||

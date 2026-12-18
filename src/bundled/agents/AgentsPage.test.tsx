@@ -6993,9 +6993,57 @@ it("opens Create agent from an agent card's link and retires the link's visits w
   );
   vi.stubGlobal("fetch", fetch);
   try {
-    const { agents } = setup([agent("Ada", 1)], {
+    const view = setup([], {
+      status: "loading",
       page: { navigator, navigation },
     });
+    const { agents } = view;
+    const owner = agent("Tinker", 3).owner;
+    const scope = `https://relay.example:${owner}`;
+    const pending = {
+      complete: false,
+      pending: true,
+      identities: [],
+      selectable: [],
+      archives: { status: "unavailable", archived: [] },
+    };
+    let choices = pending;
+    const ready = {
+      status: "ready",
+      origin: "https://relay.example",
+      viewer: owner,
+      scope,
+      session: {
+        directMessages: { available: false },
+        archives: {
+          snapshot: () => choices.archives,
+          subscribe: () => () => {},
+          refresh: async () => {},
+        },
+        agentChoices: {
+          snapshot: () => choices,
+          subscribe: () => () => {},
+          retain: () => () => {},
+          ensure: () => {},
+          refresh: async () => {
+            view.change({ status: "ready" });
+            choices = { ...pending, complete: true, pending: false };
+          },
+        },
+      },
+    };
+    const relay = {
+      snapshot: () => ready,
+      subscribe: () => () => {},
+    } as unknown as RelayData;
+    view.rerender(
+      <AgentsPage
+        agents={agents}
+        relay={relay}
+        navigator={navigator}
+        navigation={navigation}
+      />,
+    );
     const dialog = await screen.findByRole("dialog", { name: "Create agent" });
     expect(fetch).toHaveBeenCalledWith(
       "https://d2z0pbxrxbsiz5.cloudfront.net/tinker/agent.json",
@@ -7006,11 +7054,19 @@ it("opens Create agent from an agent card's link and retires the link's visits w
       within(dialog).getByRole("button", { name: "Create agent" }),
     );
     expect(agents.create).toHaveBeenCalledWith({
+      community: "https://relay.example",
       type: "test/echo",
       name: "Tinker",
       picture: "https://cdn.example/tinker/avatar.png",
       config: { reply: "" },
     });
+    expect(
+      readView(
+        scope,
+        `bestie-first-agent.v1:${agent("Tinker", 3).pubkey}`,
+        null,
+      ),
+    ).toEqual({ channel: null });
     await vi.waitFor(() => expect(dismiss).toHaveBeenCalledOnce());
     const [matches, fallback] = dismiss.mock.calls[0] as unknown as [
       (target: OpenTarget) => boolean,
@@ -7995,6 +8051,68 @@ it("shows Automatic as a read-only detail on a recommended agent card", async ()
     vi.unstubAllEnvs();
   }
 });
+
+it.each(["none", "active", "archived"])(
+  "records first creation only with no prior identity (predecessor: %s)",
+  async (predecessor) => {
+    const user = userEvent.setup();
+    const view = setup([], { found: [] });
+    const previous = agent("Ada", 1);
+    const choices = {
+      status: "ready",
+      complete: true,
+      pending: false,
+      identities:
+        predecessor !== "none"
+          ? [{ pubkey: previous.pubkey, name: previous.name, managed: true }]
+          : [],
+      selectable: [],
+      archives: {
+        status: "ready",
+        archived: predecessor === "archived" ? [previous.pubkey] : [],
+      },
+    };
+    const connection = {
+      status: "ready",
+      scope: `https://relay.example:${previous.owner}`,
+      origin: "https://relay.example",
+      viewer: previous.owner,
+      session: {
+        directMessages: { available: false },
+        archives: {
+          snapshot: () => choices.archives,
+          subscribe: () => () => {},
+          refresh: async () => choices.archives,
+        },
+        agentChoices: {
+          snapshot: () => choices,
+          subscribe: () => () => {},
+          retain: () => () => {},
+        },
+      },
+    };
+    const relay = {
+      snapshot: () => connection,
+      subscribe: () => () => {},
+    } as unknown as RelayData;
+    view.rerender(<AgentsPage agents={view.agents} relay={relay} />);
+    await user.click(
+      await screen.findByRole("button", { name: "Create your first agent" }),
+    );
+    const dialog = within(screen.getByRole("dialog", { name: "Create agent" }));
+    await user.type(dialog.getByLabelText("Reply"), "Hi there");
+    await user.type(dialog.getByLabelText("Name"), "Nova");
+    await user.click(dialog.getByRole("button", { name: "Create agent" }));
+    expect(await screen.findByRole("heading", { name: "Nova" })).toBeVisible();
+    expect(
+      readView(
+        connection.scope,
+        `bestie-first-agent.v1:${agent("Nova", 3).pubkey}`,
+        null,
+      ),
+    ).toEqual(predecessor === "none" ? { channel: null } : null);
+  },
+);
 
 it("reads the archive again when Your agents shows its retained profile again", async () => {
   const user = userEvent.setup();

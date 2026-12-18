@@ -82,6 +82,7 @@ import type {
   Agent,
   Agents,
   FoundAgents,
+  NewAgent,
   RegisteredAgentType,
   Team,
   TeamPort,
@@ -92,6 +93,7 @@ import {
   readSnapshot,
   type SnapshotDefinition,
 } from "../../features/agents/agent-share";
+import { createWithFirstAgentWelcome } from "../../features/agents/first-creation";
 import { useDefaultAgent } from "../../features/solo/default-agent";
 import { useBestieChoice } from "./BestieChoice";
 import type { RelayData } from "../../features/relay/service";
@@ -296,6 +298,9 @@ export function AgentsPage({
     discoveryIncomplete ||
     legacy.teams.length + teamsToJoin(snapshot.teams, joinable).length > 0;
   const firstAgent = snapshot.status === "ready" && !snapshot.agents.length;
+  function createAgent(input: NewAgent) {
+    return createWithFirstAgentWelcome(agents, relay, connection, input);
+  }
   const [localProviderKey, setLocalProviderKey] = useState<string>();
   const routed = !!navigation && !!navigator;
   const providerKey = routed
@@ -1137,6 +1142,7 @@ export function AgentsPage({
           community={
             connection.status === "ready" ? connection.origin : undefined
           }
+          onCreate={createAgent}
           onClose={() => setCreating(false)}
           onCreated={(agent) => {
             setCreating(false);
@@ -1155,6 +1161,7 @@ export function AgentsPage({
           community={
             connection.status === "ready" ? connection.origin : undefined
           }
+          onCreate={createAgent}
           onClose={closeCard}
           onCreated={(agent) => {
             closeCard();

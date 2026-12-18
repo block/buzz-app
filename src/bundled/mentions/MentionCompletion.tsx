@@ -402,7 +402,6 @@ export function MentionCompletion({
     // members or roster, offered agents and the directory rows received so
     // far, the same set `spaceId` is decided over. Anything else is prose.
     const undecided =
-      !quiet &&
       admitted &&
       model.spaceId === undefined &&
       !teams.blocksSpace &&
@@ -429,6 +428,7 @@ export function MentionCompletion({
         ? {
             spacePending: {
               name: query.query,
+              ...(quiet ? { quiet: true as const } : {}),
               resolve: (signal: AbortSignal) =>
                 resolveSpaceMention(
                   session,

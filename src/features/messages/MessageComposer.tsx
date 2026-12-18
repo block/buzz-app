@@ -3363,11 +3363,21 @@ function Composer({
       const field = input.current;
       if (editing.target || !editable() || !field) return false;
       completion.invalidate();
-      const id = field.insertPendingMention(edit.pending.name, query, typed);
+      const quiet = edit.pending.quiet === true;
+      const id = field.insertPendingMention(
+        edit.pending.name,
+        query,
+        typed,
+        quiet,
+      );
       if (!id) return false;
       pendingMentions.current.set(id, {
         resolve: edit.pending.resolve,
-        ...(hasHumanMentionSelection() ? { explicit: true } : {}),
+        ...(quiet
+          ? { quiet: true as const }
+          : hasHumanMentionSelection()
+            ? { explicit: true as const }
+            : {}),
       });
       setError(undefined);
       return true;

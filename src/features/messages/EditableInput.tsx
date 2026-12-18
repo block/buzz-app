@@ -1665,16 +1665,18 @@ export function EditableInput({
       name: string,
       range: { start: number; end: number },
       terminator = " ",
+      quiet = false,
     ): string | false => {
       if (!editable() || composing.current || editor.composing) return false;
       const source = projection();
+      const typed = `@${quiet ? "." : ""}${name}`;
       const from = source.position(range.start),
         to = source.position(range.end, -1);
       const $from = editor.state.doc.resolve(from);
       if (
         !editor.state.selection.empty ||
         source.source(editor.state.selection.from) !== range.end ||
-        source.draft.text.slice(range.start, range.end) !== `@${name}` ||
+        source.draft.text.slice(range.start, range.end) !== typed ||
         $from.parent.type.spec.code
       )
         return false;
@@ -1687,7 +1689,11 @@ export function EditableInput({
         to,
         Fragment.fromArray([
           composerSchema.nodes.token.create(
-            { source: `@${name}`, pending: { id, name }, editAsText: false },
+            {
+              source: typed,
+              pending: { id, name, ...(quiet ? { quiet: true } : {}) },
+              editAsText: false,
+            },
             null,
             // Like a chosen mention, a typed one splits a link, never joins it.
             marks.filter(

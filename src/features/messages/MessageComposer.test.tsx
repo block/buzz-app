@@ -2163,6 +2163,8 @@ async function mountUploadComposer(
     publish?: (event: RelayEvent, signal?: AbortSignal) => Promise<void>;
     emojiRead?: () => Promise<RelayEvent[]>;
     profiles?: readonly RelayEvent[];
+    /** Answers the directory's profile search; otherwise it finds `profiles`. */
+    search?: (text: string) => Promise<RelayEvent[]>;
     editable?: boolean;
     media?: (url: string) => string | undefined;
     extensions?: MessageComposerProps["extensions"];
@@ -2228,6 +2230,8 @@ async function mountUploadComposer(
             .filter((event) =>
               filters.some((filter) => filter.ids?.includes(event.id)),
             );
+        const searched = filters.find((filter) => filter.search)?.search;
+        if (searched && options.search) return options.search(searched);
         if (filters.some((filter) => filter.kinds?.includes(0)))
           return [...(options.profiles ?? [])];
         if (
@@ -12422,11 +12426,28 @@ async function mountQuietMentions(
   return h;
 }
 
-it("sends a name picked after @. as a mention tag without a p tag, beside a notified mention, and pastes it back quiet from either clipboard flavor or a quiet profile link", async () => {
+it("sends a name picked after @. as a mention tag without a p tag, beside a notified mention, pastes it back quiet from either clipboard flavor or a quiet profile link, and holds a typed one on Space while the directory searches", async () => {
   const honey = keypair(),
     bea = keypair(),
-    zed = keypair();
-  const h = await mountQuietMentions({ Honey: honey, Bea: bea });
+    zed = keypair(),
+    zoe = keypair();
+  // The directory finds Zoe, who isn't a member, once the test lets it answer.
+  const search = deferred<void>();
+  const zoeProfile = signed(zoe, {
+    kind: 0,
+    content: JSON.stringify({ name: "Zoe" }),
+    tags: [],
+  });
+  const h = await mountQuietMentions(
+    { Honey: honey, Bea: bea },
+    {
+      search: async (text) => {
+        if (!/^zo/i.test(text)) return [];
+        await search.promise;
+        return [zoeProfile];
+      },
+    },
+  );
   const user = userEvent.setup();
   await user.type(h.input(), "Ask @.Be");
   await user.click(
@@ -12516,16 +12537,29 @@ it("sends a name picked after @. as a mention tag without a p tag, beside a noti
     }),
   ).toBeVisible();
   await user.keyboard("today");
+  // Space after `@.Zoe` while the directory is still searching holds her as
+  // a pending chip, as `@Zoe` would, and the search settles it quietly.
+  await user.keyboard(" with @.Zoe ");
+  expect(
+    within(h.input()).getByRole("img", { name: "Resolving mention Zoe" }),
+  ).toBeVisible();
+  await act(async () => search.resolve());
+  expect(
+    await within(h.input()).findByRole("img", {
+      name: "Person Zoe, won't be notified",
+    }),
+  ).toBeVisible();
   fireEvent.click(h.send());
   await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
   const event = h.publish.mock.calls[0]?.[0] as RelayEvent;
-  expect(event.content).toBe("Ask @Bea about @Honey and @Zed today");
+  expect(event.content).toBe("Ask @Bea about @Honey and @Zed today with @Zoe");
   expect(event.tags.filter(([name]) => name === "p")).toEqual([
     ["p", honey.pubkey],
   ]);
   expect(event.tags.filter(([name]) => name === "mention")).toEqual([
     ["mention", bea.pubkey],
     ["mention", zed.pubkey],
+    ["mention", zoe.pubkey],
   ]);
 });
 

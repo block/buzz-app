@@ -262,6 +262,12 @@ export function completionResult(
           spacePending: Object.freeze({
             name: result.spacePending.name,
             resolve: result.spacePending.resolve,
+            ...(result.spacePending.quiet === true &&
+            !supplement &&
+            provider &&
+            isBundledContribution(provider)
+              ? { quiet: true as const }
+              : {}),
           }),
         }
       : {}),

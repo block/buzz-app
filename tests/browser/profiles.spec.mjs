@@ -730,7 +730,7 @@ test("profile plumbing: exact avatar/mention targets, thread enrichment, lifecyc
   ).toHaveAttribute("data-size", "fill");
   await expect(panel.getByText("Agent profile", { exact: true })).toBeVisible();
   const identity = panel.getByRole("region", { name: "Agent identity" });
-  await expect(identity).toContainText("Managed by");
+  await expect(identity).toContainText("Your agent");
   await expect(
     identity.getByRole("button", { name: "Open owner profile: Viewer (you)" }),
   ).toBeVisible();

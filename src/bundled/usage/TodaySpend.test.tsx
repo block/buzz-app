@@ -11,8 +11,20 @@ import type {
 } from "../../features/agents/service";
 import { todayStore } from "./today";
 import { SHOWN_AGENTS, TodaySpend } from "./TodaySpend";
+import { UsagePage } from "./UsagePage";
 
-afterEach(cleanup);
+vi.stubGlobal(
+  "ResizeObserver",
+  class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+);
+afterEach(() => {
+  cleanup();
+  localStorage.clear();
+});
 
 const agent = (name: string): Agent =>
   ({
@@ -64,6 +76,7 @@ function host(
     snapshot: () => snapshot,
     types: () => types,
     subscribe: () => () => {},
+    conversationReads: () => ({ ownerReadable: () => true }),
   } as unknown as Agents;
 }
 
@@ -92,6 +105,43 @@ it("shows today's total, and each agent's share when opened", async () => {
   expect(rows).toEqual(["Pixel, $2.90", "Fizz, $1.38"]);
   await user.click(screen.getByRole("button", { name: "Open Usage" }));
   expect(openUsage).toHaveBeenCalledOnce();
+});
+
+it("keeps the Usage report available while hiding the total across composers and remounts", async () => {
+  const user = userEvent.setup();
+  const agents = host([agent("Pixel")], () => [session("one", 2.9)]);
+  const open = vi.fn();
+  const store = todayStore(agents);
+  const renderUsage = (currentStore: ReturnType<typeof todayStore>) =>
+    render(
+      <>
+        <UsagePage agents={agents} open={open} />
+        <TodaySpend store={currentStore} openUsage={open} />
+        <TodaySpend store={currentStore} openUsage={open} />
+      </>,
+    );
+  const indicator = { name: /estimated agent spend today/i };
+  const toggle = () =>
+    screen.getByRole("switch", { name: /show today’s spend beside send/i });
+
+  const first = renderUsage(store);
+  expect(await screen.findAllByRole("button", indicator)).toHaveLength(2);
+  await user.click(toggle());
+  expect(screen.queryAllByRole("button", indicator)).toHaveLength(0);
+  expect(
+    await screen.findByRole("button", { name: /refresh usage/i }),
+  ).toBeTruthy();
+  first.unmount();
+  store.dispose();
+
+  const restarted = todayStore(agents);
+  const second = renderUsage(restarted);
+  expect(toggle().getAttribute("aria-checked")).toBe("false");
+  expect(screen.queryAllByRole("button", indicator)).toHaveLength(0);
+  await user.click(toggle());
+  expect(await screen.findAllByRole("button", indicator)).toHaveLength(2);
+  second.unmount();
+  restarted.dispose();
 });
 
 it("marks a total that some unknown cost leaves out, and an unknown agent", async () => {

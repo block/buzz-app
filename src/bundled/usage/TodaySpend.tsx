@@ -7,6 +7,7 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "../../shared/design-system/ui/Popover";
+import { useShowComposerSpend } from "./composer-preference";
 import { cost } from "./format";
 import type { Total } from "./stats";
 import type { TodayStore } from "./today";
@@ -26,15 +27,18 @@ const spoken = (total: Total) =>
     ? "unknown"
     : `${total.partial ? "about " : ""}${cost(total.value)}`;
 
-/** Today's estimated spend of the viewer's agents on this computer, in the
- * composer, with each agent's share a click away. */
-export function TodaySpend({
-  store,
-  openUsage,
-}: {
+type TodaySpendProps = {
   store: TodayStore;
   openUsage: () => void;
-}) {
+};
+
+export function TodaySpend(props: TodaySpendProps) {
+  return useShowComposerSpend() ? <SpendPopover {...props} /> : null;
+}
+
+/** Today's estimated spend of the viewer's agents on this computer, in the
+ * composer, with each agent's share a click away. */
+function SpendPopover({ store, openUsage }: TodaySpendProps) {
   const today = useSyncExternalStore(store.subscribe, store.get, store.get);
   const [open, setOpen] = useState(false);
   // A composer coming into view reads again once the last read is stale.

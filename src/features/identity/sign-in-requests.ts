@@ -134,6 +134,7 @@ export function prepareProfileExit(action: ExitAction) {
 }
 
 export function profileExit(): ExitAction | undefined {
+  if (typeof window === "undefined") return undefined;
   try {
     const action = localStorage.getItem(PROFILE_EXIT);
     if (action === "switch" || action === "sign-out") return action;

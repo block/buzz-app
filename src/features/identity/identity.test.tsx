@@ -15,6 +15,7 @@ import { createRef, type ComponentProps } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { Context } from "@deepseek-ai/cordis";
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import {
   cursorPosition,
   getCurrentWindow,
@@ -51,9 +52,18 @@ import {
   forwardingSession,
 } from "../federated-identity/testing";
 import { ProfileSignOut } from "./ProfileSignOut";
-import { requestSignIn, takeSignInRequest } from "./sign-in-requests";
+import {
+  prepareProfileExit,
+  requestSignIn,
+  takeSignInRequest,
+} from "./sign-in-requests";
+import { LaunchSignIn } from "../federated-identity/LaunchSignIn";
 import { SIGN_IN_TIMED_OUT } from "../federated-identity/CommunitySignIn";
-import type { SignInOptions } from "../federated-identity/service";
+import {
+  FederatedIdentityService,
+  type SessionSnapshot,
+  type SignInOptions,
+} from "../federated-identity/service";
 import { ProfileStep } from "./ProfileStep";
 import { OnboardingScreen } from "./OnboardingScreen";
 import { ApiFailure } from "../../bundled/builderlab/communities/api";
@@ -73,8 +83,8 @@ import {
   profile,
   signed,
 } from "../relay/testing";
-import type { SessionSnapshot } from "../federated-identity/service";
 
+vi.mock("@tauri-apps/api/event", { spy: true });
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
   isTauri: vi.fn(() => true),
@@ -11348,6 +11358,88 @@ it.each(["sign-out", "switch"] as const)(
     );
   },
 );
+
+it("switching by private key keeps requiring fresh credentials at launch until browser sign-in succeeds", async () => {
+  prepareProfileExit("switch");
+  vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+  const initial = federatedFixture().service.snapshot();
+  if (!initial.authority) throw new Error("Missing fixture authority");
+  const signedOut: SessionSnapshot = {
+    ...initial,
+    authority: {
+      ...initial.authority,
+      signIn: "at-launch",
+      organization: "Example",
+    },
+  };
+  let publish!: (snapshot: SessionSnapshot) => void;
+  vi.mocked(listen).mockImplementationOnce(async (_, handler) => {
+    publish = (payload) =>
+      handler({ event: "federated-identity", id: 1, payload });
+    return () => {};
+  });
+  let browser!: ReturnType<typeof deferred<SessionSnapshot>>;
+  vi.mocked(invoke).mockImplementation(async (command) => {
+    if (command === "identity_restore") return null;
+    if (command === "identity_legacy_available") return false;
+    if (command === "identity_import") return owned.pubkey;
+    if (command === "federated_identity_snapshot") return signedOut;
+    if (command === "federated_identity_sign_in") {
+      browser = deferred<SessionSnapshot>();
+      publish({ ...signedOut, status: "signing-in" });
+      return browser.promise;
+    }
+    if (command === "federated_identity_cancel_sign_in") {
+      browser.resolve(signedOut);
+      return;
+    }
+    return idleUploader(command);
+  });
+  const root = new Context();
+  roots.push(root);
+  const service = new FederatedIdentityService(root);
+  const identity = createIdentity();
+  const user = userEvent.setup();
+  render(
+    <Welcome identity={identity} communities={noJoin} invites={invites}>
+      <LaunchSignIn identity={service}>
+        <p>Workspace</p>
+      </LaunchSignIn>
+    </Welcome>,
+  );
+  await user.click(
+    await screen.findByRole("button", { name: /^Use my private key/ }),
+  );
+  await user.click(await screen.findByLabelText("Private key (nsec)"));
+  await user.paste(ownedNsec);
+  await user.click(continueWithKey());
+  const requests = () =>
+    vi
+      .mocked(invoke)
+      .mock.calls.filter(
+        ([command]) => command === "federated_identity_sign_in",
+      )
+      .map(([, args]) => args);
+  await user.click(await screen.findByRole("button", { name: "Cancel" }));
+  expect(requests()).toEqual([switchedSignIn]);
+  await user.click(
+    await screen.findByRole("button", { name: "Sign in with Example" }),
+  );
+  expect(requests()).toEqual([switchedSignIn, switchedSignIn]);
+  const session = {
+    ...signedOut,
+    status: "signed-in",
+    revision: "new",
+  } as const;
+  act(() => {
+    publish(session);
+    browser.resolve(session);
+  });
+  expect(await screen.findByText("Workspace")).toBeVisible();
+  act(() => publish({ ...signedOut, status: "reauthentication-required" }));
+  expect(requests()).toEqual([switchedSignIn, switchedSignIn, plainSignIn]);
+  identity.dispose();
+});
 
 it("a refused profile switch leaves the normal landing and sign-in intact", async () => {
   anotherKeyOnDevice(

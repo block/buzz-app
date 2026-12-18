@@ -539,11 +539,6 @@ export function Welcome({
   const keyLanding = !!viewer && leftSetup;
   const inApp =
     state.status === "ready" && progress.status === "idle" && !keyLanding;
-  // A key import or a legacy restore also completes account selection,
-  // without ever starting a browser sign-in.
-  useEffect(() => {
-    if (exit && inApp) clearProfileExit();
-  }, [exit, inApp]);
   // The launch mark covers the window until something is ready to show. The
   // app clears it once it loads; a page here has to clear it itself.
   useEffect(() => {
@@ -966,6 +961,8 @@ export function Welcome({
     await login.signIn();
     if (attempt !== cancels.current || login.snapshot().status !== "signed-in")
       return;
+    // Importing a key skips this browser step. In that case the federated
+    // service still needs the exit hint for the next sign-in.
     if (exit) clearProfileExit();
     switching.current = false;
     // Only someone who said they're new gets a key made without asking.

@@ -5,23 +5,42 @@ import type { SearchChip } from "./SearchChoices";
 import {
   isHexPubkey,
   isViewerHandle,
+  operatorTokenRe,
   parseAuthorKindFilter,
   parseSearchOperators,
 } from "./parseSearchOperators";
 
-/** The chip for a person: an author with `from`, your DM with them with `in`. */
+/** What a person chip's remove button names, by its operator. */
+const personChipLabel = {
+  from: "author",
+  in: "conversation with",
+  to: "messages to",
+} as const;
+
+/** The chip for a person: an author with `from`, your DM with them with `in`,
+ * your messages to them with `to`. */
 export function personChip(
-  kind: "from" | "in",
+  kind: "from" | "in" | "to",
   pubkey: string,
   name: string,
 ): SearchChip {
   return {
-    operand: kind === "in" ? `in:@${pubkey}` : `from:${pubkey}`,
+    operand: kind === "from" ? `from:${pubkey}` : `${kind}:@${pubkey}`,
     text: `${kind}:@${name}`,
     // Its first word reopens the picker on this person.
     edit: `${kind}:@${name.split(/\s/)[0]}`,
-    label: `Remove ${kind === "in" ? "conversation with" : "author"} ${name}`,
+    label: `Remove ${personChipLabel[kind]} ${name}`,
     title: npubEncode(pubkey),
+  };
+}
+
+/** The chip for an `is:` or `has:` filter, such as `has:link`. */
+export function flagChip(operand: string): SearchChip {
+  return {
+    operand,
+    text: operand,
+    edit: operand,
+    label: `Remove filter ${operand}`,
   };
 }
 
@@ -101,7 +120,9 @@ export function useSearchChips({
       const person =
         (me && !!profileName(pubkey)) ||
         (kind === "from" && isHexPubkey(value)) ||
-        (kind === "in" && value.startsWith("@") && isHexPubkey(pubkey));
+        ((kind === "in" || kind === "to") &&
+          value.startsWith("@") &&
+          isHexPubkey(pubkey));
       const channel =
         kind === "in" && !person
           ? channels.find(
@@ -137,10 +158,19 @@ export function useSearchChips({
         });
       } else if (person)
         restored.push({
-          ...personChip(kind as "from" | "in", pubkey, personName(pubkey)),
+          ...personChip(
+            kind as "from" | "in" | "to",
+            pubkey,
+            personName(pubkey),
+          ),
           operand,
         });
       else if (channel) restored.push({ ...channelChip(channel), operand });
+      else if (
+        (kind === "is" || kind === "has") &&
+        parseSearchOperators(operand)[kind].length
+      )
+        restored.push(flagChip(operand));
       // Only a date the parser reads; anything else is literal text.
       else if (
         /^(after|before|on|during)$/.test(kind) &&
@@ -192,7 +222,7 @@ export function useSearchChips({
   /**
    * Replace the operator token at `tokenStart` with a chip. A chip for the
    * same operator is replaced; other operators are independent filters. The
-   * parser keeps the last `from:` or `in:`, so a typed one ahead of the chip
+   * parser keeps the last `from:`, `in:` or `to:`, so a typed one ahead of the chip
    * would win: it goes too, outside quotes. Date bounds intersect instead.
    */
   const selectChip = (
@@ -204,13 +234,19 @@ export function useSearchChips({
     const visible = `${query.slice(chipPrefix.length, tokenStart)}${query.slice(tokenEnd).trimStart()}`;
     const kind = operatorOf(chip.operand);
     setChipQuery(
-      [...chips.filter((other) => operatorOf(other.operand) !== kind), chip],
-      kind === "from" || kind === "in"
+      [
+        // Each `is:` and `has:` value is its own filter.
+        ...chips.filter((other) =>
+          kind === "is" || kind === "has"
+            ? other.operand !== chip.operand
+            : operatorOf(other.operand) !== kind,
+        ),
+        chip,
+      ],
+      kind === "from" || kind === "in" || kind === "to"
         ? visible
-            .replace(
-              new RegExp(`"[^"]*"?|(^|\\s)${kind}:\\S+`, "gi"),
-              (token, lead?: string) =>
-                token.startsWith('"') ? token : (lead ?? ""),
+            .replace(operatorTokenRe(kind), (token, lead?: string) =>
+              token.startsWith('"') ? token : (lead ?? ""),
             )
             .trimStart()
         : visible,

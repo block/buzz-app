@@ -1,5 +1,7 @@
 import {
   useLayoutEffect,
+  type RefObject,
+  useRef,
   useMemo,
   useState,
   useSyncExternalStore,
@@ -14,7 +16,8 @@ import type {
 import { findMessageRenderer } from "../conversation/MessageBody";
 import type { ChannelMessage } from "../relay/contracts";
 import { isAttachmentOnly } from "./message-grouping";
-import { isVerifiedRelay } from "./activity-groups";
+import type { GutterRun } from "./message-grouping";
+import { gutterRunRowSide, isVerifiedRelay } from "./activity-groups";
 import { shortText } from "../markdown/plain-text";
 import {
   canMinimizeMessage,
@@ -191,5 +194,68 @@ export function useMinimization(
     layout,
     threadRoot,
     startsThreads,
+  ]);
+}
+
+export function useMinimizationFocus({
+  scroller,
+  kept,
+  focusedMessageId,
+  runs,
+  expandedActivity,
+  compact,
+  viewer,
+}: {
+  scroller: RefObject<HTMLElement | null>;
+  kept: ReadonlySet<string>;
+  focusedMessageId: string | undefined;
+  runs: readonly GutterRun[];
+  expandedActivity: ReadonlySet<string>;
+  compact: boolean;
+  viewer: string | undefined;
+}) {
+  // Responding can replace the focused control with a compact line or its
+  // gutter mark. Restore focus only if the response didn't move it elsewhere.
+  const previousKept = useRef(kept);
+  useLayoutEffect(() => {
+    const prior = previousKept.current;
+    previousKept.current = kept;
+    const id = focusedMessageId;
+    const element = scroller.current;
+    if (
+      !id ||
+      !prior.has(id) ||
+      kept.has(id) ||
+      !element ||
+      element.ownerDocument.activeElement !== element.ownerDocument.body
+    )
+      return;
+    const run = runs.find((run) => run.ids.includes(id));
+    const row = run?.gutter.find((row) => row.id === id);
+    let selector = `[data-thread-title] [data-message-id="${CSS.escape(id)}"] [data-message-action-anchor] > button`;
+    const runId = run?.ids[0];
+    if (
+      run &&
+      row &&
+      runId &&
+      !run.gutter.some((item) => expandedActivity.has(item.id))
+    ) {
+      const side = gutterRunRowSide(run.gutter, row, {
+        compact,
+        viewer,
+      });
+      selector = `[data-gutter-run="${CSS.escape(runId)}"] [data-gutter-side="${side}"]`;
+    }
+    element
+      .querySelector<HTMLButtonElement>(selector)
+      ?.focus({ preventScroll: true });
+  }, [
+    scroller,
+    kept,
+    focusedMessageId,
+    runs,
+    expandedActivity,
+    compact,
+    viewer,
   ]);
 }

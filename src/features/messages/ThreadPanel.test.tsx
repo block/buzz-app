@@ -4208,12 +4208,37 @@ it("reveals a completed step selected by an exact thread link", async () => {
     ...row,
     id: "d".repeat(64),
     content: "Completed tool result",
+    request: row.id,
+    authorId: "9".repeat(64),
     audience: "agents" as const,
     threadRootId: row.id,
     replyParentId: row.id,
     createdAt: 2,
   };
+  // The adjacent step belongs to a different request and has a nested
+  // reply. Its visible branch must not prevent revealing the folded target.
+  const request = {
+    ...row,
+    id: "1".repeat(64),
+    content: "Another request",
+    threadRootId: row.id,
+    replyParentId: row.id,
+  };
+  const step = {
+    ...target,
+    id: "2".repeat(64),
+    content: "First step",
+    request: request.id,
+  };
   h.snapshot.replies = [
+    request,
+    step,
+    {
+      ...request,
+      id: "3".repeat(64),
+      content: "Nested reply",
+      replyParentId: step.id,
+    },
     target,
     {
       ...row,

@@ -1646,6 +1646,27 @@ fallback is deprecated.
 
 ## Sidebar row menu items
 
+To open the same menu from a channel in a page, such as a search result or a
+list of saved conversations, use the optional method on `sidebarRows`:
+
+```tsx
+const rows = ctx.reflect.get("sidebarRows");
+// Keep the session that supplied the row. In its context menu handler:
+if (rows?.openChannelMenu?.({ session, channelId }, event.currentTarget, {
+  clientX: event.clientX,
+  clientY: event.clientY,
+})) event.preventDefault();
+```
+
+Use a focusable trigger. For the Context Menu key or Shift+F10, omit the last
+argument to anchor to the trigger. Buzz resolves the channel and its section
+from the current session, even when the row is collapsed or filtered out.
+The host owns the menu and its actions. Opening it neither selects the channel
+nor performs an action. The method returns false for an unavailable menu,
+an inactive caller, a stale session or a channel outside the viewer's live
+Team channels and direct messages. Older hosts omit the method. In both cases
+keep the usual fallback.
+
 Use `sidebarRows.register({ version: 1, id, menuItems })` to add actions to
 the sidebar row and channel header `⋯` menus. Buzz calls `menuItems(row)` on
 each render. Return actions with `id`, `label`, `icon` and `onSelect`.

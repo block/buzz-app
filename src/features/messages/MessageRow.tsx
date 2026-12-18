@@ -3,6 +3,7 @@ import {
   isThreadTitleLine,
   threadTitleText,
 } from "./thread-title-line";
+import { type MinimizedRenderer, openMinimized } from "./minimized-messages";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
@@ -305,6 +306,8 @@ export type MessageRowProps = {
 
 // A thread keeps its request across row remounts. Plugins pass numbers.
 type InternalMessageRowProps = MessageRowProps & {
+  minimized?: MinimizedRenderer | undefined;
+  keepExpanded?: boolean | undefined;
   localOnly?: boolean | undefined;
   mediaSeek?: MediaSeek | undefined;
   /** The summary of the row's reply branch, from the host that draws the
@@ -1985,7 +1988,7 @@ function MessageRowContent({
     >
       {day && <DayDivider createdAt={row.createdAt} />}
       <div
-        ref={rowRef}
+        ref={renderMessage && withToolbar ? undefined : rowRef}
         className={styles.message}
         data-highlight-surface=""
         data-thread-open={threadOpen || undefined}
@@ -2395,6 +2398,10 @@ export const MessageRow = memo(function AudienceMessageRow(
             {branchSummary}
           </>
         )
+      ) : props.keepExpanded ? (
+        <FullMessageRow {...props} />
+      ) : props.minimized ? (
+        <ThreadTitleRow {...props} />
       ) : isVerifiedRelay(row) ? (
         <>
           <RelayedMessageRow {...line} />
@@ -3058,7 +3065,13 @@ const titleLine = (
  * summary and the time. The line opens the thread, where the root is shown in
  * full, unless a plugin action placed `open` claims it; Reply and the summary
  * still open the thread. The message menu keeps its usual actions. */
-function ThreadTitleRow(props: MessageRowProps) {
+function ThreadTitleRow(props: InternalMessageRowProps) {
+  const { minimized, keepMounted, relayOpen } = props;
+  const expanded = !!minimized && !!relayOpen;
+  useEffect(() => {
+    if (expanded) return keepMounted?.(props.row.id);
+  }, [expanded, keepMounted, props.row.id]);
+  const Entry = minimized ? Collapsible.Root : "div";
   const { row, session, media, agentPubkeys, onOpenThread } = props;
   const references = props.references ?? session;
   const resolveName = useChannelIdentityNames(references, row.channelId);
@@ -3082,7 +3095,7 @@ function ThreadTitleRow(props: MessageRowProps) {
     authorProfile?.name ?? authorId.slice(0, 10),
   );
   const shown = useMemo(() => withoutRelayNoticeRow(row), [row]);
-  const bodyTitle = threadTitleText(shown.content);
+  const bodyTitle = minimized?.title ?? threadTitleText(shown.content);
   const title = bodyTitle || threadTitleText(shown.content, row.attachments);
   // The line shows the kind badge its gutter mark and hover row show.
   const mark = matchingGutterMark(
@@ -3101,7 +3114,7 @@ function ThreadTitleRow(props: MessageRowProps) {
       {...props}
       shownRow={shown}
       withToolbar
-      opensRow
+      opensRow={!minimized}
       summaryWithoutAuthor
       alignViewer={false}
       day={false}
@@ -3109,17 +3122,24 @@ function ThreadTitleRow(props: MessageRowProps) {
       stackPrevious
       stackNext
       renderMessage={(
-        _messageContent,
+        messageContent,
         trigger,
         { summary, response, reactions, toolbar, rowRef, open },
       ) => (
         <div
           className={styles.relayedRow}
           data-thread-title=""
-          data-layout="timeline"
+          data-layout={props.layout ?? "timeline"}
         >
           {props.day && <DayDivider createdAt={row.createdAt} />}
-          <div
+          <Entry
+            {...(minimized && {
+              open: expanded,
+              onOpenChange: (next: boolean) => {
+                if (next && openMinimized(minimized, row)) return;
+                props.onRelayOpenChange?.(row.id, next);
+              },
+            })}
             ref={rowRef}
             className={styles.relayedEntry}
             data-highlight-surface=""
@@ -3127,20 +3147,33 @@ function ThreadTitleRow(props: MessageRowProps) {
             aria-current={props.threadOpen ? true : undefined}
             data-message-id={row.id}
           >
-            <div className={styles.relayedHeader} data-message-action-anchor="">
-              <button
-                ref={trigger}
-                type="button"
-                data-buzz-ui=""
-                className={styles.relayedTrigger}
-                aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
-                onClick={(event) => {
-                  event.currentTarget.focus({ preventScroll: true });
-                  if (open?.activate()) return;
-                  if (props.onOpenTitle) props.onOpenTitle();
-                  else onOpenThread?.(row.id, row.id);
-                }}
-              />
+            <div
+              className={styles.relayedHeader}
+              data-open={expanded || undefined}
+              data-message-action-anchor=""
+            >
+              {minimized ? (
+                <Collapsible.Trigger
+                  ref={trigger}
+                  data-buzz-ui=""
+                  className={styles.relayedTrigger}
+                  aria-label={`${minimized.renderer.title} by ${name}: ${title}${attachmentNotice}, ${formatFullTimestamp(row.createdAt)}`}
+                />
+              ) : (
+                <button
+                  ref={trigger}
+                  type="button"
+                  data-buzz-ui=""
+                  className={styles.relayedTrigger}
+                  aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    if (open?.activate()) return;
+                    if (props.onOpenTitle) props.onOpenTitle();
+                    else onOpenThread?.(row.id, row.id);
+                  }}
+                />
+              )}
               <span className={styles.relayedAvatar} aria-hidden="true">
                 <AgentAvatar
                   session={session}
@@ -3163,10 +3196,14 @@ function ThreadTitleRow(props: MessageRowProps) {
                 {name}
               </span>
               <span className={styles.threadTitleIcon} aria-hidden="true">
-                <GutterMarkBadge mark={mark} />
+                <GutterMarkBadge
+                  mark={mark}
+                  message={row}
+                  renderer={minimized?.renderer}
+                />
               </span>
               <span className={styles.threadTitleText} aria-hidden="true">
-                {props.extensions && bodyTitle ? (
+                {!minimized && props.extensions && bodyTitle ? (
                   <InlineText
                     registry={props.extensions.inline}
                     content={{ text: title, message: shown }}
@@ -3190,7 +3227,7 @@ function ThreadTitleRow(props: MessageRowProps) {
                   <EditedMarker />
                 </span>
               )}
-              {summary && (
+              {!expanded && summary && (
                 <span className={styles.threadTitleSummary}>{summary}</span>
               )}
               <span className={styles.relayedTime} aria-hidden="true">
@@ -3202,15 +3239,31 @@ function ThreadTitleRow(props: MessageRowProps) {
               {session?.relayAuthor && (
                 <PinnedLineMark session={session} row={row} />
               )}
+              {minimized && (
+                <CaretRightIcon
+                  className={styles.relayedCaret}
+                  aria-hidden="true"
+                />
+              )}
               {toolbar}
             </div>
-            {(reactions || response) && (
-              <div className={styles.threadTitleBelow}>
-                {reactions}
-                {response}
-              </div>
+            {minimized ? (
+              <Collapsible.Panel
+                className={styles.relayedPanel}
+                inert={!expanded || undefined}
+                aria-hidden={!expanded || undefined}
+              >
+                <div className={styles.relayedBody}>{messageContent()}</div>
+              </Collapsible.Panel>
+            ) : (
+              (reactions || response) && (
+                <div className={styles.threadTitleBelow}>
+                  {reactions}
+                  {response}
+                </div>
+              )
             )}
-          </div>
+          </Entry>
         </div>
       )}
     />

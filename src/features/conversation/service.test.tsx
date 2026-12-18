@@ -606,10 +606,17 @@ it("registers a details policy and withdraws it with its plugin", async () => {
   );
 });
 
-it("registers a thread broadcast policy and withdraws it with its plugin", async () => {
+it("withdraws minimization and thread broadcast policies with their plugin", async () => {
   const h = harness({
     inject: ["conversation"],
     apply(ctx) {
+      expect(ctx.conversation.minimizedMessages).toBe(true);
+      ctx.conversation.registerMinimizationPolicy?.({
+        id: "mentions",
+        keepExpanded: ({ message, viewer }) =>
+          !!viewer && message.mentions.includes(viewer),
+        subscribe: () => () => {},
+      });
       ctx.conversation.registerThreadBroadcastPolicy?.({
         id: "private-replies",
         hide: ({ hasOtherHuman }) => !hasOtherHuman,
@@ -621,10 +628,12 @@ it("registers a thread broadcast policy and withdraws it with its plugin", async
   await vi.waitFor(() =>
     expect(h.service.threadBroadcastPolicies.snapshot()).toHaveLength(1),
   );
+  expect(h.service.minimizationPolicies.snapshot()).toHaveLength(1);
   h.runtime.reconcile([]);
   await vi.waitFor(() =>
     expect(h.service.threadBroadcastPolicies.snapshot()).toHaveLength(0),
   );
+  expect(h.service.minimizationPolicies.snapshot()).toHaveLength(0);
 });
 
 it("registers a composer default and withdraws it with its plugin", async () => {

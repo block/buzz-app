@@ -1,4 +1,5 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
+import { useMinimization } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { GutterMarkRun } from "./GutterMarkRun";
@@ -981,16 +982,21 @@ function Timeline({
       });
   }, []);
   const titlePresentation = useThreadTitlePresentation(scope, channelId);
-  const messageRenderers = useSyncExternalStore(
-    extensions?.messages?.subscribe ?? noSubscribe,
-    extensions?.messages?.snapshot ?? noContributions,
-    noContributions,
+  const { messageRenderers, minimized, kept, separate } = useMinimization(
+    chronologicalRows,
+    extensions,
+    viewer ?? queries.viewer,
+    "timeline",
+    undefined,
+    startsThreads,
   );
   const titleRuns = useMemo(() => {
     if (titlePresentation !== "gutter") return [];
     return gutterRuns(
       chronologicalRows,
       (row) => {
+        if (kept.has(row.id)) return false;
+        if (minimized.has(row.id)) return true;
         if (findMessageRenderer(messageRenderers, row)) return false;
         if (isGutterEligibleRelay(row))
           return !row.threadRootId && row.replyCount === 0;
@@ -1004,6 +1010,8 @@ function Timeline({
     chronologicalRows,
     startsThreads,
     messageRenderers,
+    minimized,
+    kept,
     newMessageBoundaryId,
   ]);
   const gutterIds = useMemo(
@@ -1011,13 +1019,20 @@ function Timeline({
     [titleRuns],
   );
   const relayed = useMemo(
-    () => relayedRuns(chronologicalRows, newMessageBoundaryId, gutterIds),
-    [chronologicalRows, newMessageBoundaryId, gutterIds],
+    () =>
+      relayedRuns(
+        chronologicalRows,
+        newMessageBoundaryId,
+        new Set([...gutterIds, ...separate]),
+      ),
+    [chronologicalRows, newMessageBoundaryId, gutterIds, separate],
   );
   const presentation = useActivityPresentation(
     chronologicalRows,
     queries.agentActivity,
     agentPubkeys,
+    undefined,
+    separate,
   );
   const followingAgents = useMemo(
     () => agentsPostingAfter(chronologicalRows, agentPubkeys),
@@ -1485,6 +1500,7 @@ function Timeline({
   const gutterArrival = useGutterArrivalPreview({
     enabled: titlePresentation === "gutter",
     runs: titleRuns,
+    minimized,
     rows,
     windowStatus: window.status,
     awaitingHead,
@@ -1760,10 +1776,10 @@ function Timeline({
           : run.gutter.map((row) => row.id),
       ),
     );
-    if (!hidden.size) return;
+    if (!hidden.size && !kept.size) return;
     const toPrune: string[] = [];
     for (const id of openRelays) {
-      if (hidden.has(id)) toPrune.push(id);
+      if (hidden.has(id) || kept.has(id)) toPrune.push(id);
     }
     if (!toPrune.length) return;
     setOpenRelays((current) => {
@@ -1779,7 +1795,7 @@ function Timeline({
       for (const id of toPrune) next.delete(id);
       return next;
     });
-  }, [openRelays, titleRuns, expandedActivity]);
+  }, [openRelays, titleRuns, expandedActivity, kept]);
   const activityReveal = useRef<unknown[]>([]);
   const relayReveal = useRef<
     { id: string; request: unknown; relayed: boolean } | undefined
@@ -3379,6 +3395,8 @@ function Timeline({
                   canOpenLink={canOpenLink}
                   onOpenThread={onOpenThread}
                   onOpenTitle={onOpenTitle}
+                  minimized={minimized.get(row.id)}
+                  keepExpanded={kept.has(row.id)}
                   relayOpen={openRelays.has(row.id)}
                   onRelayOpenChange={handleRelayOpenChange}
                   startsThreads={startsThreads}
@@ -3452,6 +3470,7 @@ function Timeline({
                       })()}
                     {"gutter" in disclosure ? (
                       <GutterMarkRun
+                        minimized={minimized}
                         run={disclosure}
                         renderMembership={renderMembership}
                         gutterMarks={extensions?.gutterMarks}
@@ -3673,7 +3692,3 @@ function Timeline({
     </>
   );
 }
-
-const noSubscribe = () => () => {};
-const emptyContributions: readonly never[] = [];
-const noContributions = () => emptyContributions;

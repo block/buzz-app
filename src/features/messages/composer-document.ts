@@ -263,13 +263,11 @@ export type SourceToken = { start: number; end: number; editAsText?: boolean };
 export type SourceRange = { start: number; end: number };
 
 /** Source ranges the editor must not format: existing Markdown code, images,
- * definitions and HTML stay literal text. `links` are the links' ranges,
- * where a sent chip can't stand in for its label. */
+ * definitions and HTML stay literal text. */
 export function markdownRanges(text: string) {
   const { tree, tooDeep } = scanMarkdown(text);
   const literal: SourceRange[] = [];
-  const links: SourceRange[] = [];
-  if (tooDeep) return { literal: [{ start: 0, end: text.length }], links };
+  if (tooDeep) return { literal: [{ start: 0, end: text.length }] };
   const pending = [tree];
   while (pending.length) {
     const node = pending.pop();
@@ -290,11 +288,9 @@ export function markdownRanges(text: string) {
       literal.push({ start, end });
       continue;
     }
-    if (node.type === "link" || node.type === "linkReference")
-      links.push({ start, end });
     pending.push(...(node.children ?? []));
   }
-  return { literal, links };
+  return { literal };
 }
 
 /** Draft text stays the editing/completion coordinate space. Formatting metadata

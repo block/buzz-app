@@ -252,3 +252,29 @@ it("sends chips of different keys sharing a name as `@Name (<hex>)`, others bare
     ),
   ).toBe(`@Honey (${"a".repeat(64)}) \`@Honey\``);
 });
+
+it("keeps a saved draft's row of plugin chips, each once, and counts it as content", () => {
+  const plan = {
+    kind: "plugin",
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "i", text: "Ship" }],
+  };
+  const read = mentionDraft({
+    text: "",
+    recipients: [],
+    chips: [
+      plan,
+      { ...plan, label: "Again" },
+      { kind: "folder", id: "/a", label: "a" },
+      { ...plan, id: "bad", owner: "" },
+    ],
+  });
+  expect(read.chips).toEqual([plan]);
+  expect(hasDraftContent(read)).toBe(true);
+  expect(addressingOnly({ ...read, recipients: [] })).toBe(false);
+  expect(
+    mentionDraft({ text: "", recipients: [], chips: [] }),
+  ).not.toHaveProperty("chips");
+});

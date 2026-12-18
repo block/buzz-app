@@ -15,6 +15,7 @@ const cards = [
 function over(dragging: string, y: number, headerHeight?: number) {
   const droppableContainers = cards.map(({ id, top }, groupIndex) => ({
     id,
+    node: { current: null },
     data: {
       current: {
         group: true,
@@ -75,4 +76,95 @@ it("decides the side by the target's header, which a person drags by", () => {
   expect(over("d", 60, 100)).toBe("b");
   // Anywhere in the card below its header lands after it.
   expect(over("d", 400, 100)).toBe("c");
+});
+
+it("keeps top-level card drags separate from embedded workspace cards", () => {
+  // Outer Solo card contains two embedded workspace cards with lower groupIndex.
+  const nested = [
+    { id: "starred", top: 0, height: 40, groupIndex: 0 },
+    { id: "solo-region:host", top: 48, height: 300, groupIndex: 2 },
+    {
+      id: "group:ws-1",
+      top: 96,
+      height: 80,
+      groupIndex: 1,
+      groupScope: "workspace",
+    },
+    {
+      id: "group:ws-2",
+      top: 184,
+      height: 80,
+      groupIndex: 2,
+      groupScope: "workspace",
+    },
+  ];
+  const droppableContainers = nested.map(
+    ({ id, top, groupIndex, groupScope }) => ({
+      id,
+      node: { current: null },
+      data: {
+        current: {
+          group: true,
+          groupIndex,
+          groupScope,
+          header: () => ({ top, height: 32 }),
+        },
+      },
+    }),
+  );
+  const droppableRects = new Map(
+    nested.map(({ id, top, height }) => [
+      id,
+      { top, height, bottom: top + height, left: 0, right: 200, width: 200 },
+    ]),
+  );
+  const hit = (
+    id: string,
+    groupIndex: number,
+    y: number,
+    groupScope?: string,
+  ) =>
+    sidebarCollisions({
+      active: {
+        id,
+        data: { current: { group: true, groupIndex, groupScope } },
+      },
+      droppableContainers,
+      droppableRects,
+      pointerCoordinates: { x: 100, y },
+      collisionRect: { top: y, left: 100, width: 1, height: 1 },
+    } as unknown as Args)[0]?.id;
+
+  // Dragging the outer Solo card over the upper half of its embedded workspace
+  // stays on the outer Solo card instead of targeting the workspace.
+  expect(hit("solo-region:host", 2, 104)).toBe("solo-region:host");
+  // Dragging an embedded workspace still targets its sibling embedded workspace.
+  expect(hit("group:ws-2", 2, 104, "workspace")).toBe("group:ws-1");
+});
+
+it("never drops a row on a card hidden behind an open See all page", () => {
+  const card = (id: string, top: number, inert: boolean) => ({
+    id,
+    node: { current: { closest: () => (inert ? {} : null) } },
+    data: { current: { group: true } },
+    rect: {
+      top,
+      height: 100,
+      bottom: top + 100,
+      left: 0,
+      right: 200,
+      width: 200,
+    },
+  });
+  const containers = [card("hidden", 0, true), card("shown", 100, false)];
+  const hit = (y: number) =>
+    sidebarCollisions({
+      active: { id: "row", data: { current: { sectionKey: "shown" } } },
+      droppableContainers: containers,
+      droppableRects: new Map(containers.map(({ id, rect }) => [id, rect])),
+      pointerCoordinates: { x: 100, y },
+      collisionRect: { top: y, left: 100, width: 1, height: 1 },
+    } as unknown as Args)[0]?.id;
+  expect(hit(50)).toBeUndefined();
+  expect(hit(150)).toBe("shown");
 });

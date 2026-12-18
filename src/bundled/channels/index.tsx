@@ -1,6 +1,7 @@
 import type { SidebarContextProps } from "../../features/sidebar/contracts";
 import { useSyncExternalStore } from "react";
 import { MessagesSidebar } from "./MessagesSidebar";
+import { SeenContext, ToursContext, sidebarTourKey } from "./seen-context";
 import { soloSidebarSource } from "./SoloSidebarSource";
 import { teamSidebarSource } from "./TeamSidebarSource";
 import { StartLinkedChat, canStartLinkedChatFrom } from "./StartLinkedChat";
@@ -9,6 +10,9 @@ import { channelQuery } from "./channel-query";
 import { isChannelRoute } from "../../features/channel-navigation/routes";
 import type { PluginModule } from "../../plugins/api";
 import { ChannelsPage } from "./ChannelsPage";
+import { MEMBERSHIP_SECTION } from "../../features/communities/CommunityPickerItem";
+import type { ComponentProps } from "react";
+import type { SettingsCards } from "../../features/settings/service";
 import { ConversationWorkspace, PageTabs } from "./PageTabs";
 import { registerCanvas } from "./canvas-panel";
 import { registerPins } from "./pins-panel";
@@ -16,6 +20,11 @@ import { ChannelTemplateSettings } from "./ChannelTemplateSettings";
 import { ChatCircleIcon, CopyIcon } from "../../shared/design-system/icons";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import type { ArchiveShortcut, ReadShortcut } from "./ChannelsPage";
+import { createConversationFocus } from "./conversation-focus";
+import {
+  claimsMessageLinks,
+  claimsThreadOpens,
+} from "../../features/pages/message-link";
 import {
   conversationRows,
   inFieldOutsideComposer,
@@ -35,6 +44,8 @@ export const inject = [
   "adminAccess",
 ];
 export const apply: PluginModule["apply"] = (ctx) => {
+  // News for people who used the earlier sidebar; someone new starts tidy.
+  ctx.reflect.get("tours")?.declare({ key: sidebarTourKey, kind: "whats-new" });
   ctx.reflect.get("sidebarSections")?.registerContext?.({
     id: "messages",
     page: "buzz.channels/channels",
@@ -46,21 +57,25 @@ export const apply: PluginModule["apply"] = (ctx) => {
         ctx.communityReader.snapshot,
       );
       return (
-        <MessagesSidebar
-          {...props}
-          relay={ctx.relay}
-          navigator={ctx.navigation}
-          agents={ctx.agents}
-          federatedIdentity={ctx.reflect.get("federatedIdentity")}
-          memberships={client.memberships}
-          chatIcons={ctx.conversation.chatIcons}
-          chatMenus={ctx.conversation.chatMenus}
-          sidebarSections={ctx.reflect.get("sidebarSections")}
-          sidebarScope={ctx.reflect.get("sidebarScope")}
-          sidebarRows={ctx.reflect.get("sidebarRows")}
-        >
-          {props.children}
-        </MessagesSidebar>
+        <SeenContext.Provider value={ctx.reflect.get("seen")}>
+          <ToursContext.Provider value={ctx.reflect.get("tours")}>
+            <MessagesSidebar
+              {...props}
+              relay={ctx.relay}
+              navigator={ctx.navigation}
+              agents={ctx.agents}
+              federatedIdentity={ctx.reflect.get("federatedIdentity")}
+              memberships={client.memberships}
+              chatIcons={ctx.conversation.chatIcons}
+              chatMenus={ctx.conversation.chatMenus}
+              sidebarSections={ctx.reflect.get("sidebarSections")}
+              sidebarScope={ctx.reflect.get("sidebarScope")}
+              sidebarRows={ctx.reflect.get("sidebarRows")}
+            >
+              {props.children}
+            </MessagesSidebar>
+          </ToursContext.Provider>
+        </SeenContext.Provider>
       );
     },
   });
@@ -71,23 +86,43 @@ export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerCompletion({
     id: "channel-typeahead",
     title: "Channel",
+    style: "channel",
     match: ({ text, start }) => channelQuery(text, start),
     component: ChannelCompletion,
   });
+  // Other plugins can see which conversation the owner has in view, including
+  // a side tab's or one a page like Activity shows in its tabs, and open a chat
+  // beside the Channels one.
+  const focus = createConversationFocus();
+  ctx.provide("conversationFocus", focus.service);
   const extensions = ctx.conversation;
   extensions.registerTabs((props) => (
-    <PageTabs {...props} host={ctx} extensions={extensions} />
+    <PageTabs
+      {...props}
+      host={ctx}
+      extensions={extensions}
+      focus={focus.publish}
+    />
   ));
   extensions.registerWorkspace(
     (props) => (
-      <ConversationWorkspace {...props} host={ctx} extensions={extensions} />
+      <ConversationWorkspace
+        {...props}
+        host={ctx}
+        extensions={extensions}
+        seen={ctx.reflect.get("seen")}
+      />
     ),
     {
       slots: {
+        body: true,
         headerActions: true,
         trailing: true,
         aside: true,
         replyHold: true,
+        heldThreadReads: true,
+        composerDefault: true,
+        openMessage: true,
       },
     },
   );
@@ -97,6 +132,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "start-solo-chat",
     title: "Start Solo chat",
     placement: "menu",
+    group: "share",
     icon: () => <ChatCircleIcon size={16} aria-hidden="true" />,
     matches: canStartLinkedChatFrom,
     component: ({ message, session }) => (
@@ -189,7 +225,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
     handlesNavigation: true,
     route: { version: 1, validate: isChannelRoute },
     component: ({ companion, navigation }) => (
-      <ChannelsPage
+      <ChannelsRoute
+        settingsCards={ctx.settingsCards}
         chatMenus={ctx.conversation.chatMenus}
         navigation={navigation}
         navigator={navigator}
@@ -198,12 +235,32 @@ export const apply: PluginModule["apply"] = (ctx) => {
         panels={panels}
         archive={archive}
         read={read}
+        focus={focus.publish}
         companion={companion}
         agents={agents}
         communities={ctx.communityReader}
         membership={membership}
         seen={ctx.reflect.get("seen")}
+        claimsMessageLinks={() => claimsMessageLinks(ctx.pages)}
+        claimsThreadOpens={() => claimsThreadOpens(ctx.pages)}
       />
     ),
   });
 };
+
+/** The channels page, told whether the community's Membership settings exist
+ * to open: the plugin that owns them can be turned off. */
+function ChannelsRoute({
+  settingsCards,
+  ...props
+}: ComponentProps<typeof ChannelsPage> & {
+  settingsCards: Pick<SettingsCards, "subscribe" | "has">;
+}) {
+  const available = () => settingsCards.has(MEMBERSHIP_SECTION);
+  const communityInvites = useSyncExternalStore(
+    settingsCards.subscribe,
+    available,
+    available,
+  );
+  return <ChannelsPage {...props} communityInvites={communityInvites} />;
+}

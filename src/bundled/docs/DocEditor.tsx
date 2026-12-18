@@ -1,27 +1,17 @@
-import type {
-  DocumentEditorHandle,
-  DocumentEditorProps,
-} from "../../plugins/author";
-import type { RelaySession } from "../../features/relay/session";
-import { MAX_DOC_BYTES } from "./model";
-import { useDocImages, useDocsUi } from "./ui";
+import type { DocumentEditorHandle } from "../../plugins/author";
+import { DOCUMENT_DRAFT_LENGTH } from "../../features/markdown/document-profile";
+import {
+  DocumentEditor,
+  type HostDocumentEditorProps,
+} from "../../features/messages/DocumentEditor";
 
 export type DocEditorHandle = DocumentEditorHandle;
-export function DocEditor({
-  session,
-  channel,
-  ...props
-}: Omit<DocumentEditorProps, "maxLength" | "images"> & {
-  session: RelaySession;
-  channel?: string | undefined;
-}) {
-  const Editor = useDocsUi().conversation.DocumentEditor;
-  const images = useDocImages(session, channel);
+export function DocEditor(props: Omit<HostDocumentEditorProps, "maxLength">) {
   return (
-    <Editor
+    <DocumentEditor
       {...props}
-      maxLength={MAX_DOC_BYTES}
-      images={images}
+      maxLength={DOCUMENT_DRAFT_LENGTH}
+      allowOversizedDraft
       label="Doc body"
       placeholder="Write your doc…"
     />

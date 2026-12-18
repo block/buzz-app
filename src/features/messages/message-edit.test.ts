@@ -1,9 +1,14 @@
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { assert, describe, expect, it, vi } from "vitest";
+import { assert, describe, expect, it } from "vitest";
 import { shareMessageRows } from "../relay/row-identity";
 import { foldMessages } from "../relay/fold";
 import { profileTarget } from "../profiles/target";
-import { messageEditText, validateMessageEdit } from "./message-edit";
+import {
+  messageEditDraft,
+  messageEditText,
+  validateMessageEdit,
+} from "./message-edit";
+import { composerMarkdown } from "./composer-markdown";
+import { readComposerDocument } from "./composer-document";
 import type { EventData } from "../relay/events";
 
 const author = "a".repeat(64),
@@ -26,14 +31,6 @@ function firstRow(events: EventData[]) {
   return row;
 }
 const profiles = new Map([[person, { id: person, name: "Sam" }]]);
-vi.mock("mdast-util-from-markdown", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("mdast-util-from-markdown")>();
-  return { ...actual, fromMarkdown: vi.fn(actual.fromMarkdown) };
-});
-/** How many times the text was parsed since the last clear. */
-const parses = (text: string) =>
-  vi.mocked(fromMarkdown).mock.calls.filter(([value]) => value === text).length;
 /** A GFM table of `columns × (rows + 1)` cells once rows are padded. */
 const table = (columns: number, rows: number) =>
   `|${"h|".repeat(columns)}\n|${"-|".repeat(columns)}\n${"|x|\n".repeat(rows)}`;
@@ -81,50 +78,6 @@ describe("message edit round trips", () => {
     // 73 × 137 = 10,001 cells, one over the budget.
     ["tables over the cell budget", table(73, 136), false],
     ["tables at the cell budget", table(100, 99), true],
-    // CommonMark reads the label as text, so only GFM nests the quotes.
-    ["GFM nested too deep", `[^1]\n\n[^1]: ${"> ".repeat(98)}x`, false],
-    ["GFM nested to the limit", `[^1]\n\n[^1]: ${"> ".repeat(97)}x`, true],
-    // GFM reads `[x]` as a checkbox, not as a reference link.
-    [
-      "a task item under the limit",
-      `[^1]\n\n[^1]: ${"> ".repeat(94)}+ [x] hi\n\n[x]: u`,
-      true,
-    ],
-    [
-      "a task item at the limit",
-      `[^1]\n\n[^1]: ${"> ".repeat(95)}+ [x] hi\n\n[x]: u`,
-      true,
-    ],
-    [
-      "a task item past the limit",
-      `[^1]\n\n[^1]: ${"> ".repeat(96)}+ [x] hi\n\n[x]: u`,
-      false,
-    ],
-    // A literal autolink takes the emphasis opener: GFM stays within the
-    // limit, but GFM without literal autolinks goes past it.
-    [
-      "an autolink that keeps GFM within the limit",
-      `[^1]\n\n[^1]: ${"> ".repeat(96)}www.example.com/*a **b***`,
-      true,
-    ],
-    // Literal autolinks do not change tables, so tables over the budget show
-    // as text at any depth.
-    [
-      "an autolink past the limit with tables over the budget",
-      `[^1]\n\n[^1]: ${"> ".repeat(96)}www.example.com/*a **b***\n\n${table(73, 136)}`,
-      false,
-    ],
-    [
-      "an autolink past the limit with tables at the budget",
-      `[^1]\n\n[^1]: ${"> ".repeat(96)}www.example.com/*a **b***\n\n${table(100, 99)}`,
-      true,
-    ],
-    // Chat's parse has the same cost check.
-    [
-      "strikethrough too costly to parse",
-      `www.example.com ${"~a ".repeat(1000)}b${" a~".repeat(1000)}`,
-      false,
-    ],
   ])("links names only where chat shows chips: %s", (_, rest, links) => {
     const content = `Hello @Sam\n\n${rest}`;
     const tags = [
@@ -138,31 +91,6 @@ describe("message edit round trips", () => {
         ? content.replace("@Sam", `[@Sam](${profileTarget(person)})`)
         : content,
     );
-  });
-  it("parses a body past the scan cache's entry limit once", () => {
-    // The scan cache keeps no scan this large, so each scan parses again.
-    const content = `Hello @Sam\n\n${"a *b* c\n".repeat(9_000)}`;
-    const tags = [
-      ["h", "room"],
-      ["p", person],
-    ];
-    const row = firstRow([{ ...original, content, tags }]);
-    vi.mocked(fromMarkdown).mockClear();
-    expect(messageEditText(row, profiles)).toContain(
-      `[@Sam](${profileTarget(person)})`,
-    );
-    expect(parses(content)).toBe(1);
-  });
-  it("parses the source and the shown body once each", () => {
-    // Projection takes the attachment out of the shown body.
-    const content = `Hello @Sam\n\n${"a *b* d\n".repeat(9_000)}\n![photo](https://example.com/photo.png)`;
-    const row = firstRow([{ ...original, content }]);
-    assert(row.sourceContent === content && row.content !== content);
-    vi.mocked(fromMarkdown).mockClear();
-    expect(messageEditText(row, profiles)).toContain(
-      `[@Sam](${profileTarget(person)})`,
-    );
-    expect([parses(content), parses(row.content)]).toEqual([1, 1]);
   });
   it("starts from the latest edit rather than the original body", () => {
     const edit = {
@@ -185,24 +113,6 @@ describe("message edit round trips", () => {
     expect(messageEditText({ ...row, edited: true }, profiles)).toBe(
       original.content,
     );
-  });
-  it("parses nothing to edit a body that binds no names", () => {
-    // Over the cell budget: a body that binds names needs the GFM parse.
-    const content = `Hello @Sam\n\n${table(73, 136)}`;
-    const unbound = firstRow([{ ...original, content, tags: [["h", "room"]] }]);
-    const tags = [
-      ["h", "room"],
-      ["p", person],
-    ];
-    const other = content.replace("Hello", "Hi");
-    const edited = {
-      ...firstRow([{ ...original, content: other, tags }]),
-      edited: true as const,
-    };
-    vi.mocked(fromMarkdown).mockClear();
-    expect(messageEditText(unbound, profiles)).toBe(content);
-    expect(messageEditText(edited, profiles)).toBe(other);
-    expect(fromMarkdown).not.toHaveBeenCalled();
   });
   it("never infers a recipient from unbound prose", () => {
     const row = firstRow([{ ...original, tags: [["h", "room"]] }]);
@@ -276,4 +186,110 @@ it("row sharing retains latest editable source even when attachment rendering is
     "Updated ![photo](<https://example.com/photo.png>)",
   );
   expect(shareMessageRows(next, next)[0]).toBe(next[0]);
+});
+
+/** The top-level blocks the composer opens for a message, each with its text. */
+const LIMIT = 16_000;
+
+const editorBlocks = (content: string) =>
+  readComposerDocument(
+    messageEditDraft(content, LIMIT),
+    [],
+    "chat",
+  ).content.content.map((block) => `${block.type.name}: ${block.textContent}`);
+
+describe("messageEditDraft", () => {
+  it.each([
+    ["- one\n- two", ["bullet_list: onetwo"]],
+    ["3. three\n4. four", ["ordered_list: threefour"]],
+    [
+      "intro\n\n- one\n- two\n\nafter",
+      ["paragraph: intro", "bullet_list: onetwo", "paragraph: after"],
+    ],
+    [
+      "**bold**, _italic_, ~~gone~~ and `code`",
+      ["paragraph: bold, italic, gone and code"],
+    ],
+    ["> quoted\n> line two", ["blockquote: quoted\nline two"]],
+    ["```js\nconst x = 1\n```", ["code_block: const x = 1"]],
+    ["line one\nline two", ["paragraph: line one\nline two"]],
+    [
+      "para one\n\n\npara two",
+      [
+        "paragraph: para one",
+        "paragraph: ",
+        "paragraph: ",
+        "paragraph: para two",
+      ],
+    ],
+    ["- alpha\n  \n  - nested\n- beta", ["bullet_list: alphanestedbeta"]],
+    [
+      "> quoted\n\n\nafter",
+      ["blockquote: quoted", "paragraph: ", "paragraph: after"],
+    ],
+    ["a \\*literal\\*", ["paragraph: a \\*literal\\*"]],
+    ["R&amp;D at example.org", ["paragraph: R&amp;D at example.org"]],
+    [
+      "**example&#46;org**\n\n**bold**",
+      ["paragraph: **example&#46;org**", "paragraph: ", "paragraph: bold"],
+    ],
+    [
+      "Use \\|\\| before ||secret||",
+      ["paragraph: Use \\|\\| before ||secret||"],
+    ],
+    [
+      "||example&#46;org||\n\n**bold**",
+      ["paragraph: ||example&#46;org||", "paragraph: ", "paragraph: bold"],
+    ],
+    [
+      "||secret|| and ||**bold secret**||",
+      ["paragraph: secret and bold secret"],
+    ],
+  ])(
+    "opens %j formatted as typed, and saving it unchanged sends it as it was",
+    (content, blocks) => {
+      expect(editorBlocks(content)).toEqual(blocks);
+      expect(composerMarkdown(messageEditDraft(content, LIMIT))).toBe(content);
+    },
+  );
+
+  it.each([
+    ["* star\n* bullets", "- star\n- bullets"],
+    ["1) paren", "1. paren"],
+    ["**bold** and *italic*", "**bold** and _italic_"],
+    ["intro\n- one", "intro\n\n- one"],
+    ["- item\n\n- loose", "- item\n- loose"],
+    ["- alpha\n  - nested", "- alpha\n  \n  - nested"],
+  ])(
+    "opens %j formatted and saves it in the form the composer sends",
+    (content, sent) => {
+      expect(messageEditDraft(content, LIMIT).document).toBeDefined();
+      expect(composerMarkdown(messageEditDraft(content, LIMIT))).toBe(sent);
+    },
+  );
+
+  // The chat composer has no heading, table or task item, and these would
+  // change what the timeline shows, so they show and send exactly as typed.
+  it.each([
+    "# Heading\ntext",
+    "| a | b |\n| --- | --- |\n| 1 | 2 |",
+    "- [ ] task\n- [x] done",
+    // Formatted, it holds no text, so saving would ask to delete it.
+    ">",
+  ])("opens %j as its typed source", (content) => {
+    const draft = messageEditDraft(content, LIMIT);
+    expect(draft.text).toBe(content);
+    expect(composerMarkdown(draft)).toBe(content);
+  });
+
+  it("opens as typed source when the timeline shows its table as source", () => {
+    // Formatted, saving would renumber the list the timeline shows as typed.
+    const table = `| ${"h | ".repeat(101)}\n| ${"- | ".repeat(101)}\n${"| x |\n".repeat(99)}`;
+    const content = `1. one\n1. two\n\n${table}`;
+    expect(messageEditDraft(content, LIMIT).document).toBeUndefined();
+  });
+
+  it("opens as typed source when the composer's form would not fit", () => {
+    expect(messageEditDraft("intro\n- one", 11).document).toBeUndefined();
+  });
 });

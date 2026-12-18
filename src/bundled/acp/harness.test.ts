@@ -22,7 +22,7 @@ afterEach(() => {
 });
 
 describe("check", () => {
-  it("starts the confirmed launch through `env`, protected env last, then stops it", async () => {
+  it("starts the confirmed command with its args, protected env last, then stops it", async () => {
     const fake = fakeHarness();
     const value = await confirmed({
       args: ["acp", "--model", "x y"],
@@ -68,6 +68,19 @@ describe("check", () => {
       "my-acp wasn't found or couldn't run. Check it's installed and on your PATH.",
     );
   });
+
+  it.each([
+    "Could not start cursor-agent: No such file or directory (os error 2)",
+    "Could not start C:\\missing\\cursor-agent: The system cannot find the path specified. (os error 3)",
+  ])(
+    "names the install hint when the host can't find the program: %s",
+    async (message) => {
+      const spawn = () => Promise.reject(new Error(message));
+      expect(await check(spawn as never, await confirmed())).toBe(
+        "cursor-agent wasn't found or couldn't run. Install the Cursor CLI: https://cursor.com/cli",
+      );
+    },
+  );
 
   const refused = (fake: ReturnType<typeof fakeHarness>) =>
     fake.harnesses.flatMap((h) => h.received).find((m) => m.id === "asked")
@@ -145,9 +158,13 @@ describe("HarnessProcess", () => {
     const harness = new HarnessProcess(fake.spawn, fake.serve, () => g);
     const starting = harness.get();
     await vi.waitFor(() => expect(fake.harnesses).toHaveLength(1));
+    // A session needs it for a turn, so it may make room until stopped.
+    const room = fake.harnesses[0]?.options.makeRoom;
+    expect(room?.signal.aborted).toBe(false);
     harness.stop();
     await expect(starting).rejects.toThrow("The harness was stopped");
     expect(fake.harnesses[0]?.killed).toBe(true);
+    expect(room?.signal.aborted).toBe(true);
   });
 
   it("starts a generation's own launch again after its harness exits", async () => {

@@ -2366,7 +2366,7 @@ export function EditableInput({
         const identity =
           position &&
           identityLink(text.slice(position.start.offset, position.end.offset));
-        if (identity && identity.quiet) people.add(identity.pubkey);
+        if (identity?.quiet) people.add(identity.pubkey);
       }
       return people.size > MAX_QUIET;
     };
@@ -3622,7 +3622,9 @@ export function EditableInput({
               // Promotion names `[@.Name](…)` links one at a time, so refuse
               // the whole paste first when they would pass the cap, as the
               // copied-HTML path does, rather than leave some as links.
+              // Code stays literal text, so it names no one.
               if (
+                !code &&
                 overQuietLimit(
                   value,
                   // The selection's names go with it.

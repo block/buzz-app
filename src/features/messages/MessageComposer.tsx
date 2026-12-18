@@ -399,7 +399,7 @@ const pendingRefusals = {
   quietPartner:
     "already gets every message in this DM, so you can't name them without notifying them",
   quietNotified:
-    "could not be named without notifying them: Sending to already includes them",
+    "is already one of the agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first",
 } as const;
 type PendingRefusal = { name: string; reason: keyof typeof pendingRefusals };
 function subscribeRecovery(

@@ -36,7 +36,9 @@ export function quietRefusal(
     return `${names(addressed)} already gets every message in this DM, so you can't name them without notifying them.`;
   const picked = quiet.filter((person) => toolbar.includes(person.pubkey));
   if (picked.length)
-    return `Sending to already includes ${names(picked)}, so you can't name them without notifying them. Remove them there first.`;
+    return new Set(picked.map((person) => person.pubkey)).size > 1
+      ? `${names(picked)} are already agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first.`
+      : `${names(picked)} is already one of the agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first.`;
   if (quietPeople(quiet) > MAX_QUIET) return QUIET_LIMIT;
   return undefined;
 }

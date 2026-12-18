@@ -15,13 +15,13 @@ it.each([
     "an agent the Solo toolbar sends to",
     [ada],
     { toolbar: [ada.pubkey] },
-    "Sending to already includes Ada, so you can't name them without notifying them. Remove them there first.",
+    "Ada is already one of the agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first.",
   ],
   [
     "two toolbar agents",
     [ada, bea],
     { toolbar: [ada.pubkey, bea.pubkey] },
-    "Sending to already includes Ada and Bea, so you can't name them without notifying them. Remove them there first.",
+    "Ada and Bea are already agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first.",
   ],
   [
     "more than 32 people",

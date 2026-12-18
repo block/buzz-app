@@ -911,6 +911,39 @@ export function EditableInput({
           end: next.source(to),
         }));
         const safe = mentionDraft(next.draft);
+        // A letter or digit that lands right after a recipient's chip, typed,
+        // pasted or left by a replaced selection, would continue its name and
+        // return the chip to prose, so nobody would be notified. Start a new
+        // word instead, when the space still fits the length limit; deleting
+        // the chip still lets the person type a longer name. Undo and redo
+        // restore what they recorded.
+        const joined = transactions.some(isHistoryTransaction)
+          ? []
+          : next.tokens.filter(
+              (token) =>
+                token.node.attrs.recipient &&
+                /^[\p{L}\p{N}]/u.test(next.draft.text.slice(token.end)) &&
+                !safe.recipients.some(
+                  (item) =>
+                    item.start === token.start && item.end === token.end,
+                ),
+            );
+        if (joined.length) {
+          const { markdownMode, maxLength, serializeDraft } = current.current;
+          const length =
+            (markdownMode === "chat" ? plainChatLength(state.doc) : undefined) ??
+            serializeDraft(next.draft).length;
+          if (length + joined.length <= maxLength)
+            safe.recipients = [
+              ...safe.recipients,
+              ...joined.map((token) => ({
+                ...token.node.attrs.recipient,
+                start: token.start,
+                end: token.end,
+              })),
+            ];
+          else joined.length = 0;
+        }
         const decorations = current.current
           .decorationsFor(safe)
           .filter((item) => {
@@ -1065,6 +1098,31 @@ export function EditableInput({
           )
             tr.setSelection(Selection.atEnd(tr.doc));
         }
+        // The space takes the chip's marks, never a code toggle typed after it.
+        for (const token of [...joined].reverse())
+          tr.insert(
+            tr.mapping.map(token.to),
+            composerSchema.text(" ", token.node.marks),
+          );
+        // Backspace over the space leaves the caret at the chip's edge. It
+        // stays before the restored space, so the next Backspace reaches the
+        // chip; a forward Delete there moves on past the space instead.
+        const caret = old.selection.from;
+        const backward =
+          old.selection.empty &&
+          caret > 1 &&
+          !!old.doc.resolve(caret - 1).nodeBefore?.attrs.recipient &&
+          old.doc.textBetween(caret - 1, caret) === " ";
+        const edge = joined.find(
+          (token) =>
+            backward &&
+            state.selection.empty &&
+            state.selection.from === token.to,
+        );
+        if (edge)
+          tr.setSelection(
+            TextSelection.create(tr.doc, tr.mapping.map(edge.to, -1)),
+          );
         if (!tr.docChanged) return;
         // ProseMirror never passes a plugin its own appended transaction.
         mapPending(tr.mapping);

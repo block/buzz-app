@@ -4046,8 +4046,8 @@ it("a covered reader reads no layout for live replies and is shown again at its 
   h.snapshot.replies = replies;
   h.render();
   expect(
-    h.element.querySelector(`[data-message-id="${replies[2]?.id}"]`),
-  ).not.toBeNull();
+    screen.getByRole("button", { name: "2 new messages" }),
+  ).toBeInTheDocument();
   expect(reads()).toEqual([]);
 
   // WebKit drops the covered reader's scroll offset.
@@ -4056,6 +4056,9 @@ it("a covered reader reads no layout for live replies and is shown again at its 
   h.props.active = true;
   h.rerenderProps();
   expect(h.element.scrollTop).toBe(1000);
+  expect(
+    h.element.querySelector(`[data-message-id="${replies[2]?.id}"]`),
+  ).not.toBeNull();
 });
 
 it("a reader first shown while its route retargets stays hidden until the route restores its place", async () => {

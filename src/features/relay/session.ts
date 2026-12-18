@@ -201,7 +201,12 @@ import { messageAddressRegistrations } from "../agents/message-delivery-storage"
 import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
 import { foldMessages, messageAuthor } from "./fold";
-import { createThreadView, resumeAfter, type ThreadResume } from "./threads";
+import {
+  createThreadView,
+  deletionTargets,
+  resumeAfter,
+  type ThreadResume,
+} from "./threads";
 import { ByteLru } from "./budget";
 import { runtimePerformance } from "../developer/runtime-performance";
 import { noteObservedBatch, noteRefilter } from "./view-counts";
@@ -4667,6 +4672,7 @@ export function createRelaySession(
         agentOwner: profiles.queries.owner,
         reader: options?.exact ? targetReader : verified,
         targetReader,
+        admitDiscovery: (events) => accept(events),
         admitTarget: (events) => accept(events, false),
         exact: options?.exact ?? false,
         openedRoot: options?.openedRoot,
@@ -4689,6 +4695,17 @@ export function createRelaySession(
             ? () => threadRecovery()
             : undefined,
       });
+      // A second view must not seed the first from a lagging replica.
+      if (thread.discoveryTarget)
+        for (const other of threads)
+          if (
+            other.channelId === channelId &&
+            other.discoveryTarget === messageId &&
+            other.discoveryConflict
+          ) {
+            thread.invalidateDiscovery();
+            break;
+          }
       threads.add(thread);
       threadChannels.set(channelId, (threadChannels.get(channelId) ?? 0) + 1);
       localEpoch++;
@@ -5895,6 +5912,15 @@ export function createRelaySession(
     },
     receive(events, provenance) {
       if (closed) return;
+      // Visibility drops deletions whose target is still being looked up.
+      if (threads.size) {
+        const deleted = deletionTargets(events);
+        if (deleted.size)
+          for (const thread of threads) {
+            const id = thread.discoveryTarget;
+            if (id && deleted.has(id)) thread.invalidateDiscovery();
+          }
+      }
       receiveSidebar(events);
       reminders?.receive(events);
       const candidates = new Set<string>();

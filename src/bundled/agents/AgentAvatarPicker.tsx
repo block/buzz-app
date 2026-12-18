@@ -281,6 +281,8 @@ export function AgentAvatarPicker({
     selection.kind === "source" && sources.includes(selection.entry)
       ? selection.entry
       : undefined;
+  // A fill source draws the whole tab: its own picks replace the preview.
+  const fill = source?.layout === "fill";
   // A Save's attempt whose registration is gone stays, without tab or controls.
   const orphaned = selection.kind === "source" && !source;
   // Each registration's last pick, so returning to its tab restores it. A
@@ -818,6 +820,21 @@ export function AgentAvatarPicker({
       if (lockedRef.current || !active() || !live().includes(entry)) return;
       const now = latest.current;
       if (now.kind !== "source" || now.entry !== entry) return;
+      // `null` takes the pick back: the tab is empty again, so Save keeps the
+      // choice beneath and no render of the old pick can land.
+      if (seed === null) {
+        if (now.seed === undefined && !now.render && !now.attempt) return;
+        sourcePicks.current.delete(entry);
+        const next: SourceSelection = {
+          kind: "source",
+          entry,
+          picture: "",
+          previous: now.previous,
+        };
+        latest.current = next;
+        onChange(next);
+        return;
+      }
       if (!validSeed(seed)) {
         // The invalid pick is the newest: it retires the render and any
         // kept attempt before it, so neither can land, clear this or save.
@@ -993,8 +1010,9 @@ export function AgentAvatarPicker({
             if (file) void upload(file);
           }}
         />
-        <div className={styles.avatarBrowser}>
-          <div className={styles.avatarStage}>
+        <div className={styles.avatarBrowser} data-fill={fill || undefined}>
+          {/* An upload shows its progress and Cancel, even from a fill tab. */}
+          <div className={styles.avatarStage} hidden={fill && !uploading}>
             <div ref={center} className={styles.avatarSelected}>
               {uploading ? (
                 <div className={styles.avatarUploading}>
@@ -1158,11 +1176,13 @@ export function AgentAvatarPicker({
             </div>
           </div>
           <div ref={dockSurface} className={styles.dockSurface}>
-            <div
-              ref={filmCorners}
-              aria-hidden="true"
-              className={`${styles.dockGlass} glass-secondary`}
-            />
+            {!fill && (
+              <div
+                ref={filmCorners}
+                aria-hidden="true"
+                className={`${styles.dockGlass} glass-secondary`}
+              />
+            )}
             {orphaned ? (
               <p
                 className={`${styles.avatarDock} m-0 text-body-sm text-secondary`}

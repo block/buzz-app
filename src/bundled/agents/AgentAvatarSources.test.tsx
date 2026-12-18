@@ -58,7 +58,7 @@ const showing = (bytes: string) =>
 
 /** One source whose picture for a seed is `draw(seed)`: by default a PNG
  * holding the seed's own text. */
-function faces() {
+function faces(layout?: AgentAvatarSource["layout"]) {
   let choose: Choose = () => {};
   let draw: Draw = async (seed) => png(seed);
   const image = vi.fn((seed: string) => draw(seed));
@@ -70,6 +70,7 @@ function faces() {
     revision: "bundled",
     title: "Faces",
     icon: <svg />,
+    ...(layout ? { layout } : {}),
     image,
     component: (props) => {
       choose = props.choose;
@@ -105,8 +106,8 @@ function faces() {
   };
 }
 
-function setup() {
-  const made = faces();
+function setup(layout?: AgentAvatarSource["layout"]) {
+  const made = faces(layout);
   let sources: readonly RegisteredAgentAvatarSource[] = [made.source];
   const listeners = new Set<() => void>();
   const setSources = (next: readonly RegisteredAgentAvatarSource[]) =>
@@ -995,4 +996,79 @@ it("loads a lazy source inside its tab, keeping the picker on screen", async () 
     await screen.findByRole("button", { name: /Red face/ }),
   ).toBeInTheDocument();
   expect(screen.getByLabelText("Faces icon")).toBeInTheDocument();
+});
+
+it("gives a fill source the whole tab and saves its pick like a strip's", async () => {
+  const { agents, user, save } = setup("fill");
+  vi.mocked(uploadAvatar).mockResolvedValueOnce("https://images.example/face");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  // No preview stage: the source's own controls are the tab.
+  expect(
+    screen.queryByRole("img", { name: "Selected avatar" }),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  expect(save()).toBeEnabled();
+  await user.click(save());
+  await waitFor(() =>
+    expect(agents.save).toHaveBeenCalledExactlyOnceWith("a".repeat(64), {
+      picture: "https://images.example/face",
+    }),
+  );
+  expect(await vi.mocked(uploadAvatar).mock.calls[0]?.[0].text()).toBe("red");
+});
+
+it("takes a pick back with choose(null), even one still drawing", async () => {
+  const { user, save, choose, setDraw, image } = setup("fill");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  await choose(null);
+  // The tab is as it first opened: no seed, Save off, the agent's own
+  // picture still there to remove.
+  expect(screen.getByRole("button", { name: "Red face" })).toBeInTheDocument();
+  expect(save()).toBeDisabled();
+  expect(
+    screen.getByRole("button", { name: "Remove avatar" }),
+  ).toBeInTheDocument();
+  // A render that lands after its pick was taken back changes nothing.
+  const stuck = later();
+  setDraw(() => stuck.promise);
+  await user.click(screen.getByRole("button", { name: "Blue face" }));
+  await choose(null);
+  await act(async () => stuck.resolve(png("blue")));
+  expect(showing("blue")).toBeNull();
+  expect(save()).toBeDisabled();
+  // Picking the same seed again draws it again.
+  setDraw(async (seed) => png(seed));
+  await user.click(screen.getByRole("button", { name: /Red face/ }));
+  await waitFor(() => expect(save()).toBeEnabled());
+  expect(image).toHaveBeenCalledTimes(3);
+});
+
+it("keeps Tab inside the dialog and Escape closing it on a fill tab", async () => {
+  const { user, onClose } = setup("fill");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const dialog = screen.getByRole("dialog");
+  const red = screen.getByRole("button", { name: /Red face/ });
+  red.focus();
+  // A Tab off either end lands on the dialog's trap sentinel, which hands
+  // focus back inside a moment later; focus never stays on the page.
+  const press = async (shift = false) => {
+    await user.tab({ shift });
+    await waitFor(() => {
+      expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    });
+  };
+  // Tab walks the dialog and comes back round to the source's controls.
+  let back = false;
+  for (let step = 0; step < 30 && !back; step += 1) {
+    await press();
+    back = document.activeElement === red;
+  }
+  expect(back).toBe(true);
+  await press(true);
+  await press(true);
+  red.focus();
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledOnce();
 });

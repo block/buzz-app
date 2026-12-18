@@ -19,6 +19,7 @@ import { relativeTimestamp } from "../../shared/relative-timestamp";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { GitHubError, type GitHubCli } from "./gh";
 import { GitHubBody } from "./GitHubBody";
+import { releaseLinks, type SignReleaseAsset } from "./release-links";
 import { readable } from "./object";
 import type { PanelMemory } from "./panel-memory";
 import {
@@ -280,6 +281,7 @@ export function PullConversation({
                 item={item}
                 url={url}
                 refreshBody={refreshBody}
+                signRelease={releaseLinks(gh)}
               />
             ))}
           </ol>
@@ -357,10 +359,12 @@ const TimelineEntry = memo(function TimelineEntry({
   item,
   url,
   refreshBody,
+  signRelease,
 }: {
   item: TimelineItem;
   url: string;
   refreshBody(id: string): Promise<void>;
+  signRelease: SignReleaseAsset;
 }) {
   const [shown, setShown] = useState(false);
   const refresh = useCallback(
@@ -473,6 +477,7 @@ const TimelineEntry = memo(function TimelineEntry({
             bodyHtml={item.bodyHtml}
             url={item.url ?? url}
             refresh={refresh}
+            signRelease={signRelease}
           />
         </div>
       )}

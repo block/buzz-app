@@ -277,6 +277,41 @@ it("takes a signed link only when media's own link fails, renewing it when that 
   expect(refresh).toHaveBeenCalledOnce();
 });
 
+it("shows a release asset screenshot, taking a signed link from GitHub when its own fails", async () => {
+  const release =
+    "https://github.com/block/buzz-app/releases/download/pr-327-screenshots/after.png";
+  const signedRelease =
+    "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sig=1";
+  const signRelease = vi.fn(async () => signedRelease);
+  const refresh = vi.fn(async () => {});
+  render(
+    <GitHubBody
+      url={url}
+      body={`| After |\n| --- |\n| <img src="${release}" width="260" alt="After" /> |`}
+      bodyHtml={`<table><tr><td><img src="${release}" width="260" alt="After"></td></tr></table>`}
+      refresh={refresh}
+      signRelease={signRelease}
+    />,
+  );
+  // A public repository's asset loads its own link.
+  expect(screen.getByAltText("After")).toHaveAttribute("src", release);
+  expect(signRelease).not.toHaveBeenCalled();
+  // A private repository's needs a sign-in, so it fails and asks GitHub.
+  fireEvent.error(screen.getByAltText("After"));
+  await waitFor(() =>
+    expect(screen.getByAltText("After")).toHaveAttribute("src", signedRelease),
+  );
+  expect(signRelease).toHaveBeenCalledExactlyOnceWith(release);
+  // When that fails too, it keeps its link and asks no more.
+  fireEvent.error(screen.getByAltText("After"));
+  expect(screen.getByRole("link", { name: "After" })).toHaveAttribute(
+    "href",
+    release,
+  );
+  expect(signRelease).toHaveBeenCalledOnce();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
 it("reads again after a failed renewal, one read at a time", async () => {
   const signedAfter =
     "https://private-user-images.githubusercontent.com/1888043/2-dd1f7e4f-e2a4-4aec-b661-cb45032f29c5.mp4?jwt=1";

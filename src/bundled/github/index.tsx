@@ -40,6 +40,7 @@ import { PublicChecklist, PullChecklist } from "./PullChecklist";
 import styles from "./GitHub.module.css";
 import inlineStyles from "../../shared/InlineReference.module.css";
 import { GitHubBody } from "./GitHubBody";
+import { releaseLinks } from "./release-links";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
 import type { RelaySession } from "../../features/relay/session";
 import {
@@ -543,6 +544,7 @@ function ObjectPanel({
   retry(): void;
 }) {
   const isPull = reference.kind === "pull";
+  const signRelease = gh && releaseLinks(gh);
   const panelHeading = usePanelHeading();
   const pull = usePullPanel(states, reference.url, isPull);
   const [openFailed, setOpenFailed] = useState(false);
@@ -1000,6 +1002,7 @@ function ObjectPanel({
                         bodyHtml={result.bodyHtml}
                         url={reference.url}
                         refresh={pull.load}
+                        signRelease={signRelease}
                       />
                     </div>
                   )}
@@ -1027,6 +1030,7 @@ function ObjectPanel({
                     bodyHtml={result.bodyHtml}
                     url={reference.url}
                     refresh={load}
+                    signRelease={signRelease}
                   />
                 )
               )}

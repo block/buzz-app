@@ -1,5 +1,6 @@
 import { createPluginStorage, type PluginStorage } from "./storage";
 import * as React from "react";
+import { provideIsolatedRuntime } from "./isolated-desktop";
 import { PluginRuntime } from "./runtime";
 import type { Context } from "@deepseek-ai/cordis";
 import type { PluginManifest, PluginModule } from "./api";
@@ -113,6 +114,8 @@ export function createPluginManager(
   let preloading = false;
   let pendingKey: string | null = null;
   let reconcileSeq = 0;
+  // Optional isolation must never delay plugin or chat startup.
+  void provideIsolatedRuntime(ctx).catch(() => {});
   const runtime = new PluginRuntime(
     ctx,
     loadModule,

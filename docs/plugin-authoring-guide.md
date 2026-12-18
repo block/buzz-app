@@ -1208,6 +1208,50 @@ Handle failures as follows:
 - **Missing or unreachable relay page:** `buzz-embed:ready` never arrives and the handshake stays unanswered; keep a preview visible until `buzz-embed:mounted`.
 - **Failure after `mounted`:** the relay confirms insertion only and sends no further load status (a provider may show its own error, or a network failure or blocked cross-origin redirect can leave the frame empty), so keep the original link usable.
 
+## Isolated JavaScript on desktop
+
+A calendar plugin can lay out events with a user-supplied function. A chart
+plugin can use the same service to place labels. The caller is still a
+[trusted plugin](plugins.md#trust). Authorize and minimize the data before
+each call. Validate the reply as untrusted data before drawing anything.
+Keep actions, storage, authorization and fallback controls in trusted code.
+
+Look up `ctx.reflect.get("isolatedRuntime")` at use time. Require
+`runtime?.protocol === "genui.layout.v1"`. Older versions, browsers,
+development hosts and builds without a verified macOS helper have no service.
+The probe runs in parallel with startup. It can finish after the first draw,
+so check again on every use. Keep the ordinary view while the service is
+absent. Never run guest source in the app.
+
+For an already open view, use a child scope to refresh when the service
+appears. Keep it out of the plugin’s top-level `inject` list so the fallback
+still loads. Here `refreshView` asks the view to check availability again.
+
+```ts
+ctx.inject(["isolatedRuntime"], () => {
+  refreshView();
+});
+```
+
+- `runtime.open({protocol: runtime.protocol, bundle, onLoss})` snapshots a
+  UTF-8 JavaScript `Uint8Array` synchronously and returns a session or throws.
+  Open after plugin activation. The script defines a global function, for
+  example `function render(s) { return JSON.stringify(JSON.parse(s).labels) }`.
+- `await session.render(bytes)` takes UTF-8 JSON and returns UTF-8 JSON,
+  both as `Uint8Array`. Each call runs the script from scratch and calls
+  `render` with the JSON string. It must return a string synchronously.
+  No host objects, module loader, DOM, timers or I/O are available.
+- Source, input and output each have a 256 KiB limit. Keep one request in
+  flight and coalesce updates to the newest snapshot. Capacity is shared.
+  The host briefly waits when busy. An overlap, invalid frame, timeout or
+  execution failure rejects the request and ends the session. Failure or
+  revocation calls `onLoss()` once. Clear pending work and show the fallback.
+- Call `session.dispose()` on unmount or loss of permission. It immediately
+  blocks delivery and requests cancellation. Repeated calls are harmless.
+  Explicit disposal does not call `onLoss`.
+
+See [macOS helper packaging and limits](isolated-runtime.md).
+
 ## UI
 
 - The host supplies the shell, navigation, error boundaries, and the outer surface of panels and Settings. Don't add your own page frame, overlays, global styles or theme. Panels sit in a host card, so render only the body. Pages own their padding and scrolling.

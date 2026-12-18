@@ -11,19 +11,27 @@ import {
 import { avatarSource, legacyEmojiPicture } from "../../shared/avatar-source";
 
 /** Shared save policy; display-only inherited artwork may still fail validation. */
-export function avatarPictureError(value: string): string | undefined {
+export function avatarPictureError(
+  value: string,
+  allowRemoval = true,
+): string | undefined {
+  if (!allowRemoval && !value.trim()) return "Choose a replacement picture.";
   if (
     !value ||
     (value.length <= 2048 && avatarSource(value)?.startsWith("https://"))
   )
     return undefined;
-  return "Use an HTTPS image URL without credentials (up to 2,048 characters), or remove the avatar.";
+  return allowRemoval
+    ? "Use an HTTPS image URL without credentials (up to 2,048 characters), or remove the avatar."
+    : "Use an HTTPS image URL without credentials (up to 2,048 characters).";
 }
 
 /** A personal profile also saves old Buzz's emoji SVG as-is: Buzz mobile still
  * writes and reads it. Agents save HTTPS pictures only. */
-export const profilePictureError = (value: string) =>
-  legacyEmojiPicture(value.trim()) ? undefined : avatarPictureError(value);
+export const profilePictureError = (value: string, allowRemoval = true) =>
+  legacyEmojiPicture(value.trim())
+    ? undefined
+    : avatarPictureError(value, allowRemoval);
 
 export function avatarPreview(
   value: string,

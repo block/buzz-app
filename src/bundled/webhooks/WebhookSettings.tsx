@@ -947,6 +947,7 @@ function WebhookAvatar({
           size="small"
           shape="squircle"
           editBadgeStyle="overlay"
+          allowRemoval={false}
           onSave={save}
         />
         <div className={styles.avatarCopy}>

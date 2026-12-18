@@ -1122,7 +1122,7 @@ it("archives the source agent, removes the gateway row and retains the relay pro
   expect(profiles).toHaveLength(1);
 });
 
-it("changes and clears the avatar on an existing webhook without changing its delivery settings", async () => {
+it("replaces a webhook avatar without clearing it or changing its delivery settings", async () => {
   const { requests, webhookGateway } = await setup({
     creating: false,
     profiles: [profile(AGENT, "Deploys", VIEWER)],
@@ -1139,7 +1139,7 @@ it("changes and clears the avatar on an existing webhook without changing its de
   const picture = "https://images.example.org/deploys.png";
   await open();
   expect(picker().getByLabelText("Upload an image")).toBeTruthy();
-  fireEvent.change(picker().getByLabelText("Picture URL (optional)"), {
+  fireEvent.change(picker().getByLabelText("Picture URL"), {
     target: { value: picture },
   });
   expect(requests).toHaveLength(0);
@@ -1147,22 +1147,30 @@ it("changes and clears the avatar on an existing webhook without changing its de
   await screen.findByText("Avatar saved.");
   expect(screen.queryByRole("dialog", { name: "Edit avatar" })).toBeNull();
   await open();
-  await user.click(picker().getByRole("button", { name: "Remove avatar" }));
+  const field = picker().getByRole<HTMLInputElement>("textbox", {
+    name: /Picture URL/,
+  });
+  expect(field.value).toBe(picture);
+  fireEvent.change(field, { target: { value: "" } });
+  await user.type(field, "{Enter}");
   expect(requests).toHaveLength(1);
-  await save();
-  await screen.findByText("Avatar saved.");
+  expect(
+    picker().getByRole<HTMLButtonElement>("button", { name: "Save avatar" })
+      .disabled,
+  ).toBe(true);
+  expect(picker().queryByRole("button", { name: "Remove avatar" })).toBeNull();
   expect(
     requests.map(({ path, body }) => [path, JSON.parse(body ?? "")]),
-  ).toEqual(
-    [picture, ""].map((agent_picture_url) => [
+  ).toEqual([
+    [
       UPDATE_PROFILE,
       {
         agent_pubkey: AGENT,
-        agent_picture_url,
+        agent_picture_url: picture,
         community_url: "wss://relay.example.org",
       },
-    ]),
-  );
+    ],
+  ]);
   expect(webhookGateway.createIntegration).not.toHaveBeenCalled();
   expect(webhookGateway.putIntegration).not.toHaveBeenCalled();
   expect(webhookGateway.putIntegrationSecret).not.toHaveBeenCalled();
@@ -1182,9 +1190,7 @@ it("keeps the avatar draft open for retry after a refused profile update", async
   const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "Edit avatar" }));
   const picker = within(screen.getByRole("dialog", { name: "Edit avatar" }));
-  const field = picker.getByLabelText<HTMLInputElement>(
-    "Picture URL (optional)",
-  );
+  const field = picker.getByLabelText<HTMLInputElement>("Picture URL");
   const picture = "https://images.example.org/deploys.png";
   fireEvent.change(field, { target: { value: picture } });
   const save = picker.getByRole("button", { name: "Save avatar" });

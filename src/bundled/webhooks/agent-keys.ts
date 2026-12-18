@@ -138,6 +138,9 @@ export function agentKeys(identity: SignInServer): AgentKeys {
         );
     },
     async setPicture(pubkey, picture, community) {
+      // The hosted profile API keeps its current picture when sent an empty value.
+      if (!picture.trim())
+        throw new Error("A webhook avatar can be replaced but not removed.");
       await post(
         UPDATE_AGENT_PROFILE,
         {

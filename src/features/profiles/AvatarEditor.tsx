@@ -44,6 +44,7 @@ type Props = {
   /** Reuse the active session's already-authorized cached thumbnail in compact previews. */
   thumbnailMedia?: (url: string, size: "small") => string | undefined;
   disabled?: boolean;
+  allowRemoval?: boolean;
   onBusyChange?: ((busy: boolean) => void) | undefined;
 } & (
   | { onChange(value: string): void; onSave?: never }
@@ -480,6 +481,7 @@ function AvatarDraft({
   personal,
   onPreview,
   disabled = false,
+  allowRemoval = true,
   onSave,
   saving,
   saveError,
@@ -610,13 +612,17 @@ function AvatarDraft({
       }
     }
   }
+  const pictureRequired = !allowRemoval && !picture.trim();
   const pictureError = (personal ? profilePictureError : avatarPictureError)(
     picture,
+    allowRemoval,
   );
   // Validate late: show the URL error after blur or an attempt to apply it,
   // then keep it current so it clears as soon as the URL is fixed.
   // An invalid saved URL is not a new attempt, so it shows at once.
-  const [checkPicture, setCheckPicture] = useState(() => !!pictureError);
+  const [checkPicture, setCheckPicture] = useState(
+    () => !!value && !!pictureError,
+  );
   const applyPicture = () => {
     if (!pictureError) return done(picture);
     setCheckPicture(true);
@@ -630,7 +636,7 @@ function AvatarDraft({
         (!saving && disabled) ||
         busy ||
         (mode === "image"
-          ? !!onSave && picture === value
+          ? pictureRequired || (!!onSave && picture === value)
           : !community || !emoji.trim())
       }
       onClick={() => {
@@ -692,7 +698,7 @@ function AvatarDraft({
           }}
         />
         <Field
-          label="Picture URL (optional)"
+          label={allowRemoval ? "Picture URL (optional)" : "Picture URL"}
           labelVisibility="hidden"
           error={checkPicture ? pictureError : undefined}
         >
@@ -855,19 +861,21 @@ function AvatarDraft({
           <div ref={setFooter} className={styles.footer}>
             <ScrollEdgeMaterial edge="bottom" />
             <div className={styles.footerActions}>
-              <Button
-                variant="destructive"
-                disabled={(!value && !picture) || disabled || busy}
-                onClick={() => {
-                  if (onSave) {
-                    setMode("image");
-                    setPicture("");
-                    setError("");
-                  } else done("");
-                }}
-              >
-                Remove avatar
-              </Button>
+              {allowRemoval && (
+                <Button
+                  variant="destructive"
+                  disabled={(!value && !picture) || disabled || busy}
+                  onClick={() => {
+                    if (onSave) {
+                      setMode("image");
+                      setPicture("");
+                      setError("");
+                    } else done("");
+                  }}
+                >
+                  Remove avatar
+                </Button>
+              )}
               {doneButton}
             </div>
           </div>

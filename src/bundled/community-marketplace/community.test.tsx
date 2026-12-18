@@ -276,6 +276,10 @@ describe("communityListing", () => {
     for (const [host, line] of [
       [{ publicPages: true }, "Read link previews from any public website"],
       [{ publicImages: true }, "Load images from any public website"],
+      [
+        { managedFiles: true, publicFiles: true },
+        "Download files from any public website",
+      ],
       [{ managedFiles: true }, "Save temporary files"],
       [
         { secrets: [{ id: "api" }] },
@@ -303,8 +307,10 @@ describe("communityListing", () => {
       expect(accessSummary(shown.host)).toContain(line);
       expect(shown.audit.tier).toBe("high");
     }
-    expect(accessSummary(listing({ publicPages: false }).host)).toEqual([]);
-    expect(listing({ publicPages: false }).audit.tier).toBe("low");
+    for (const host of [{ publicPages: false }, { publicFiles: false }]) {
+      expect(accessSummary(listing(host).host)).toEqual([]);
+      expect(listing(host).audit.tier).toBe("low");
+    }
   });
 
   it("refuses an origin it can't show as written, so less access is never implied", () => {

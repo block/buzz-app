@@ -266,6 +266,7 @@ const KNOWN_GRANTS = new Set([
   "managedFiles",
   "publicImages",
   "publicPages",
+  "publicFiles",
   "deviceSettingWrites",
   "agentInstructionReads",
   "webhookGateway",
@@ -314,6 +315,7 @@ function hostOf(raw: unknown): Listing["host"] | null {
     ...(host.managedFiles ? ["Save temporary files"] : []),
     ...(host.publicImages ? ["Load images from any public website"] : []),
     ...(host.publicPages ? ["Read link previews from any public website"] : []),
+    ...(host.publicFiles ? ["Download files from any public website"] : []),
     ...(host.deviceSettingWrites
       ? ["Change Buzz settings on this device"]
       : []),

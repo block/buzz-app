@@ -2354,7 +2354,7 @@ export function EditableInput({
       event.preventDefault();
     };
     /** Whether pasting `text` would name more than `MAX_QUIET` people without
-     * notifying them, counting the draft's quiet names. An edit keeps quiet
+     * notifying them, counting the quiet names the paste keeps. An edit keeps quiet
      * links as links, so it names no one. */
     const overQuietLimit = (
       text: string,
@@ -3622,7 +3622,15 @@ export function EditableInput({
               // Promotion names `[@.Name](…)` links one at a time, so refuse
               // the whole paste first when they would pass the cap, as the
               // copied-HTML path does, rather than leave some as links.
-              if (overQuietLimit(value, source.draft.quiet)) {
+              if (
+                overQuietLimit(
+                  value,
+                  // The selection's names go with it.
+                  source.draft.quiet?.filter(
+                    (person) => person.end <= start || person.start >= end,
+                  ),
+                )
+              ) {
                 current.current.onQuietLimit?.();
                 return true;
               }

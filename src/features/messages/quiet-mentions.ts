@@ -36,9 +36,7 @@ export function quietRefusal(
     return `${names(addressed)} already gets every message in this DM, so you can't name them without notifying them.`;
   const picked = quiet.filter((person) => toolbar.includes(person.pubkey));
   if (picked.length)
-    return `${names(picked)} ${
-      new Set(picked.map((person) => person.pubkey)).size > 1 ? "are" : "is"
-    } selected in the agent picker, so they'd be notified. Deselect them to name them without notifying them.`;
+    return `Sending to already includes ${names(picked)}, so you can't name them without notifying them. Remove them there first.`;
   if (quietPeople(quiet) > MAX_QUIET) return QUIET_LIMIT;
   return undefined;
 }

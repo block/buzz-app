@@ -312,8 +312,8 @@ if that desktop app is up and running.
   the link as `<…>`.
 - **Thread replies.** Select **Also send to channel** beside Send when writing a
   direct reply to show it in the channel as well as in the thread.
-- **Thread titles and agent relays.** In a channel or conversation **…**
-  menu, choose **Compact rows** (the default) or **Gutter marks** for
+- **Minimized messages.** In a channel or conversation **…**
+  menu, choose **Gutter marks** (the default) or **Compact rows** for
   title-only thread roots and verified agent relays (including first-level
   thread replies). This choice is local to your device and channel. In **Gutter
   marks**, adjacent titles and relays share one mark with a combined count.

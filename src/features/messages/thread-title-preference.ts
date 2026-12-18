@@ -13,12 +13,12 @@ export function useThreadTitlePresentation(scope: string, channelId: string) {
   );
   const read = useCallback(
     () =>
-      readView<unknown>(scope, key(channelId), "rows") === "gutter"
-        ? ("gutter" as const)
-        : ("rows" as const),
+      readView<unknown>(scope, key(channelId), "gutter") === "rows"
+        ? ("rows" as const)
+        : ("gutter" as const),
     [scope, channelId],
   );
-  return useSyncExternalStore(subscribe, read, () => "rows" as const);
+  return useSyncExternalStore(subscribe, read, () => "gutter" as const);
 }
 
 export function setThreadTitlePresentation(

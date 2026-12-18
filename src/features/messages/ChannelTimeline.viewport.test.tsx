@@ -1891,6 +1891,7 @@ it("a filled page keeps the follower at the bottom; a later page is anchored", (
 });
 
 it("opens a relayed run around a linked message that joins it after the reveal", () => {
+  setThreadTitlePresentation("activity-folding", "alpha", "rows");
   const { owner, updates, content } = activityFixture();
   try {
     const rows = updates(3).map(({ audience: _audience, ...row }) => ({
@@ -2002,6 +2003,7 @@ it("keeps a focused linked relay visible in gutter mode when verification arrive
 });
 
 it("keeps the day divider above a relayed run that starts a day, open or closed", () => {
+  setThreadTitlePresentation("activity-folding", "alpha", "rows");
   const { owner, updates, content } = activityFixture();
   const later = 100 + 2 * 86_400;
   try {
@@ -2037,6 +2039,7 @@ it("keeps the day divider above a relayed run that starts a day, open or closed"
 });
 
 it("folds a run of relayed messages into one line that opens to each message", () => {
+  setThreadTitlePresentation("activity-folding", "alpha", "rows");
   const { owner, updates, content } = activityFixture();
   try {
     const relayed = updates(3).map(({ audience: _audience, ...row }) => ({

@@ -1,7 +1,7 @@
 import { apply as applyReminders } from "../../src/bundled/reminders";
 import { PageNavigation } from "../../src/app/shell/PageNavigation";
 import type { Page, RegisteredPage } from "../../src/features/pages/service";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { RemindMenu } from "../../src/bundled/reminders/RemindMenu";
 import type { ChannelMessage } from "../../src/features/relay/contracts";
 import type { RelaySession } from "../../src/features/relay/session";
@@ -15,11 +15,12 @@ import {
 import { ToastProvider } from "../../src/shared/design-system/ui/Toast";
 import { createRoot } from "react-dom/client";
 import { RemindersPage } from "../../src/bundled/reminders/RemindersPage";
-import type {
-  Reminder,
-  Reminders,
-  RemindersState,
-  ReminderTarget,
+import {
+  REMOVAL_DELAY_MS,
+  type Reminder,
+  type Reminders,
+  type RemindersState,
+  type ReminderTarget,
 } from "../../src/features/relay/reminders";
 import type { RelayData } from "../../src/features/relay/service";
 import type { Navigation } from "../../src/features/navigation/controller";
@@ -27,7 +28,8 @@ import "@fontsource-variable/inter/wght.css";
 import "../../src/shared/styles/globals.css";
 
 // The real Reminders page in a content region of `?width=` pixels, with one
-// ordinary reminder and one whose note is a single unbroken word.
+// ordinary reminder and one whose note is a single unbroken word. `?completed`
+// adds done and dismissed items to delete or clear.
 const params = new URLSearchParams(location.search);
 const width = Number(params.get("width")) || 900;
 const demo = params.has("demo");
@@ -107,6 +109,36 @@ const initialState: RemindersState = Object.freeze({
           },
         ]
       : []),
+    ...(params.has("completed")
+      ? [
+          {
+            id: "notes",
+            eventId: "e6",
+            createdAt: now - 600,
+            status: "done" as const,
+            target: { ...target("1"), preview: "Send the meeting notes" },
+            label: "to-do",
+          },
+          {
+            id: "budget",
+            eventId: "e7",
+            createdAt: now - 3600,
+            status: "cancelled" as const,
+            target: {
+              ...target("2"),
+              preview: "Budget review moved to Friday",
+            },
+          },
+          {
+            id: "access",
+            eventId: "e8",
+            createdAt: now - 86400,
+            status: "done" as const,
+            target: { ...target("3"), preview: "Request staging access" },
+            label: "follow-up",
+          },
+        ]
+      : []),
   ],
 });
 const channelList = Object.freeze({
@@ -141,6 +173,54 @@ function update(id: string, patch: Partial<Reminder>) {
     ),
   );
 }
+// A delete leaves the list at once and is held for the page's Undo window. The
+// demo bar counts the deletes that would have reached the relay.
+let deletesSent = 0;
+const sentListeners = new Set<() => void>();
+const scheduleRemoval: Reminders["scheduleRemoval"] = (ids, options) => {
+  const held = state.reminders.filter((item) => ids.includes(item.id));
+  publish(state.reminders.filter((item) => !ids.includes(item.id)));
+  let settle!: (outcome: {
+    deleted: readonly string[];
+    failed: readonly string[];
+    kept: readonly string[];
+  }) => void;
+  const done = new Promise<Parameters<typeof settle>[0]>((resolve) => {
+    settle = resolve;
+  });
+  let open = true;
+  const commitNow = () => {
+    if (!open) return;
+    open = false;
+    clearTimeout(timer);
+    options?.onCommit?.();
+    deletesSent += held.length;
+    for (const listener of sentListeners) listener();
+    settle({ deleted: held.map((item) => item.id), failed: [], kept: [] });
+  };
+  const delayMs = options?.delayMs ?? REMOVAL_DELAY_MS;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  if (delayMs > 0) timer = setTimeout(commitNow, delayMs);
+  else commitNow();
+  return {
+    undo() {
+      if (!open) return false;
+      open = false;
+      clearTimeout(timer);
+      publish([...state.reminders, ...held]);
+      settle({ deleted: [], failed: [], kept: [] });
+      return true;
+    },
+    commitNow,
+    done,
+  };
+};
+const subscribeSent = (listener: () => void) => {
+  sentListeners.add(listener);
+  return () => {
+    sentListeners.delete(listener);
+  };
+};
 const reminders: Reminders = {
   snapshot: () => state,
   subscribe: (listener) => {
@@ -181,6 +261,7 @@ const reminders: Reminders = {
   snooze: async (id, notBefore) => update(id, { status: "pending", notBefore }),
   cancel: async (id) =>
     update(id, { status: "cancelled", notBefore: undefined }),
+  scheduleRemoval,
 };
 const connection = {
   status: "ready",
@@ -292,6 +373,7 @@ function RemindButton({
 function Preview() {
   const [source, setSource] = useState<ReminderTarget>();
   const [conversation, setConversation] = useState(false);
+  const sent = useSyncExternalStore(subscribeSent, () => deletesSent);
   return (
     <div className="flex flex-col" style={{ width, height: "100vh" }}>
       {demo && (
@@ -307,6 +389,7 @@ function Preview() {
           <span className="text-caption text-subtle">
             Interactive demo · resets on reload
           </span>
+          <span className="text-caption text-subtle">Deletes sent: {sent}</span>
         </div>
       )}
       {source && (

@@ -85,7 +85,8 @@ import { type ConfigAgent, fields } from "./community-config";
 import type { Mode } from "./agent-start";
 import { channelTemplates } from "../channel-templates/local";
 import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
-import { keypair, message, signed } from "../relay/testing";
+import { createAgentWorkspaces } from "./agent-workspaces";
+import { keypair, message, ownedProfile, signed } from "../relay/testing";
 import { createRelayReader } from "../relay/reader";
 import type { LiveBatch } from "../relay/incoming";
 import type { RelaySession } from "../relay/session";
@@ -128,6 +129,7 @@ import { CHANNEL_KINDS } from "../relay/live";
 import { fileStore, loadAgentStorage, type AgentStore } from "./state";
 import * as agentState from "./state";
 import { MentionListeners } from "./mention-listeners";
+import { attentionWakes } from "./attention-spend";
 import {
   INTERRUPTED_PREFIX,
   readInterrupted,
@@ -147,7 +149,15 @@ import { NoTeamChannel, type TeamSent } from "./team-ops";
 import { importedTeamId } from "./config-channels";
 import { STANDALONE_DEADLINE_MS } from "../agent-harness/standalone";
 import { NoticesService, type ShownNotice } from "../notices/service";
-import { readTeams, writeRecord, writeTeams, type AgentRecord } from "./store";
+import {
+  readRecords,
+  readTeams,
+  recordKey,
+  recordText,
+  writeRecord,
+  writeTeams,
+  type AgentRecord,
+} from "./store";
 import { createPluginRequests } from "../../plugins/requests";
 import {
   createDeviceSettings,
@@ -3410,6 +3420,7 @@ describe("guarded plugin wakes", () => {
       receipt: { operationId, status: "confirmed", wakeStatus: "pending" },
     };
     const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
+      hasAddress: async () => false,
       get: async () => saved,
       change: async (key, update) => {
         if (key.join() !== saved?.key.join()) return;
@@ -6499,7 +6510,20 @@ it.each(["mention", "watch"] as const)(
       await f.service.create({ type: "example/echo", name: "Echo" });
       await firstClaimStarted.promise;
       if (lane === "watch")
-        await f.service.save(bot, { attentionEnabled: true });
+        await f.service.save(bot, {
+          attentionEnabled: true,
+          attention: {
+            "watch/removed-before-reclaim": {
+              type: "event",
+              interest_id: "default",
+              enabled: true,
+              since: 1,
+              channels: [channel],
+              kinds: [9],
+              tags: { t: ["deploy"] },
+            },
+          },
+        });
       const pending =
         lane === "mention"
           ? event("custody-mention", {
@@ -6513,6 +6537,10 @@ it.each(["mention", "watch"] as const)(
       f.emit({ events: [pending], channelId: channel });
       // The responsible native claim is held, so execution cannot start yet.
       expect(f.run).not.toHaveBeenCalled();
+      if (lane === "watch")
+        expect(await attentionWakes(f.storage, bot).recentActivity()).toEqual(
+          [],
+        );
 
       const refreshing = vi.spyOn(f.service, "refresh");
       f.native.list.mockImplementation(async () => {
@@ -6531,12 +6559,23 @@ it.each(["mention", "watch"] as const)(
       await vi.advanceTimersByTimeAsync(5_000);
       await reclaimStarted.promise;
       expect(f.run).not.toHaveBeenCalled();
+      if (lane === "watch")
+        await f.service.save(bot, {
+          attention: { "watch/removed-before-reclaim": null },
+        });
       reclaim.resolve(true);
       await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(1));
       expect(f.run.mock.calls[0]?.[0].trigger).toMatchObject({
         type: lane,
         event: pending,
       });
+      if (lane === "watch")
+        expect(
+          await attentionWakes(f.storage, bot).recentActivity(),
+        ).toMatchObject([
+          { id: "channel", event: "fired", started_turn: true },
+          { id: "removed-before-reclaim", event: "removed" },
+        ]);
       // Disposal closes the producers and runners before the final negative
       // assertion; a promise flush or elapsed delay is not the completion barrier.
       await f.ctx.fiber.dispose();
@@ -8403,6 +8442,131 @@ describe("an agent in several communities", () => {
     expect(service.find(bot)?.attention).toEqual({});
   });
 
+  it.each(["leave", "forget"] as const)(
+    "clears the home's Attention history after %s and rejoin",
+    async (how) => {
+      const { service, storage, select, connect } = await joined();
+      for (const key of [bot, away]) {
+        await service.save(key, {
+          attention: {
+            "interest/retired": {
+              type: "interest",
+              instructions: "Check releases.",
+            },
+          },
+        });
+        await service.save(key, { attention: { "interest/retired": null } });
+      }
+      const homeHistory = attentionWakes(storage, bot);
+      const awayHistory = attentionWakes(storage, away);
+      expect(await homeHistory.recentActivity()).toMatchObject([
+        { id: "retired", event: "removed", actor: "owner" },
+      ]);
+      if (how === "forget") {
+        connect(false);
+        await expect(service.leave(bot)).rejects.toThrow("isn't connected");
+        expect(await homeHistory.recentActivity()).toHaveLength(1);
+        await service.forget(bot);
+        connect(true);
+      } else {
+        await service.leave(bot);
+      }
+      select("https://relay.example.test");
+      const joinedAgain = await service.join(away);
+      expect(joinedAgain.agent.key).toBe(bot);
+      expect(await homeHistory.recentActivity()).toEqual([]);
+      expect(await awayHistory.recentActivity()).toMatchObject([
+        { id: "retired", event: "removed", actor: "owner" },
+      ]);
+    },
+  );
+
+  it.each(["leave and rejoin", "save settings"] as const)(
+    "keeps prior Attention history hidden when Stable uses the membership to %s",
+    async (operation) => {
+      const local = memoryStorage() as AgentStore;
+      const versions = new Map<string, string>();
+      const storage: AgentStore = {
+        ...local,
+        set(key, value) {
+          versions.set(key, crypto.randomUUID());
+          return local.set(key, value);
+        },
+        async readEntry(key) {
+          const value = local.get(key);
+          return value === null
+            ? null
+            : { value, version: versions.get(key) ?? null };
+        },
+      };
+      const { service, native, select, second } = await joined({ storage });
+      const history = attentionWakes(storage, bot);
+      const removeInterest = async (slug: string) => {
+        await service.save(bot, {
+          attention: {
+            [slug]: { type: "interest", instructions: "Check releases." },
+          },
+        });
+        await service.save(bot, { attention: { [slug]: null } });
+      };
+      await removeInterest("interest/old");
+      expect(await history.recentActivity()).toMatchObject([
+        { event: "removed", id: "old" },
+      ]);
+      const record = readRecords(storage)[bot];
+      if (!record) throw new Error("Expected saved home settings");
+      if (operation === "leave and rejoin") {
+        // Stable removes and recreates the native row, keeping the config's
+        // home record when another community's membership stays active.
+        const member = { pubkey: bot, relay: echo.relay };
+        await native.beginLeave(member);
+        await native.holdRemoval(member);
+        await native.remove(member);
+        await native.forget(member);
+        await native.releaseRemoval(member);
+        await storage.set(
+          recordKey(bot),
+          recordText({ pubkey: bot, config: record.config, attention: {} }),
+        );
+        await native.join(bot, second.origin, echo.relay, undefined);
+      } else {
+        // Stable's settings serializer does not carry Beta's history marker.
+        await storage.set(
+          recordKey(bot),
+          recordText({ ...record, config: { reply: "Updated in Stable" } }),
+        );
+      }
+      select("https://relay.example.test");
+      await service.refresh();
+      expect(service.find(bot)?.key).toBe(bot);
+      expect(await history.recentActivity()).toEqual([]);
+      const stableSettings = await storage.read(recordKey(bot));
+      await history.activity(
+        {
+          slug: "watch/build",
+          modifiedAt: 0,
+          value: {
+            type: "event",
+            interest_id: "releases",
+            enabled: true,
+            since: 1,
+            channels: "all",
+            kinds: [9],
+          },
+        },
+        { event: "fired", wake: "background" },
+      );
+      expect(await storage.read(recordKey(bot))).toBe(stableSettings);
+      expect(await history.recentActivity()).toMatchObject([
+        { event: "fired", id: "build", started_turn: false },
+      ]);
+      await removeInterest("interest/new");
+      expect(
+        (await history.recentActivity()).map(({ id }) => id).sort(),
+      ).toEqual(["build", "new"]);
+    },
+  );
+
   it("deletes from every community, the one shown last, and forgets one it could not reach", async () => {
     const { service, leave, select } = await joined();
     select("https://relay.example.test");
@@ -8435,6 +8599,15 @@ describe("an agent in several communities", () => {
     expect(forgetDefaultAgent).not.toHaveBeenCalled();
     await service.remove(bot);
     expect(service.memberships(bot)).toEqual([]);
+    expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
+  });
+
+  it("reports the channels Delete couldn't check, once it finished everywhere else", async () => {
+    const { service } = await joined();
+    leaveChannels.mockResolvedValueOnce({ unchecked: ["hidden-channel"] });
+    await expect(service.remove(bot)).resolves.toEqual({
+      unchecked: ["hidden-channel"],
+    });
     expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
   });
 
@@ -20571,6 +20744,7 @@ it("runs a hosted agent's tool call as that agent in its provider's conversation
 function hostedJournal() {
   const rows = new Map<string, MessageDeliveryRow>();
   const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
+    hasAddress: async () => false,
     get: async (key) => rows.get(key.join()),
     change: async (key, update) => {
       const next = update(rows.get(key.join()));
@@ -20729,15 +20903,12 @@ it("answers a caller's posting access to an exact conversation from applied stat
     extend: ({ native, session }) => {
       Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
       Object.assign(session, {
-        agentMessageAccess: (
-          caller: string,
-          route: { channel: string; root?: string | undefined },
-        ) =>
+        agentMessageAccess: (caller: string, route: { channel: string }) =>
           route.channel !== hostedChannel || !members.has(caller)
             ? "denied"
-            : route.root && !threads.has(route.root)
-              ? "unknown"
-              : "allowed",
+            : "allowed",
+        agentMessageAddress: (route: { root: string }) =>
+          threads.has(route.root) ? "verified" : "missing",
       });
     },
   });
@@ -20979,7 +21150,10 @@ it("posts a hosted agent's queued message through its provider and confirms it b
     {
       extend: ({ native, session }) => {
         Object.assign(native, { signMessage, postMessage: vi.fn() });
-        Object.assign(session, { agentMessageAccess: () => "allowed" });
+        Object.assign(session, {
+          agentMessageAccess: () => "allowed",
+          agentMessageAddress: () => "verified",
+        });
       },
     },
   );
@@ -23967,6 +24141,18 @@ it("removes a relay agent's spent timer as the agent, with prev, after its last 
       ["prev", seeded?.id as string],
     ]),
   );
+  expect(
+    await f.run.mock.calls[0]?.[0].agent.attention.recentActivity?.(),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: "once",
+        event: "removed",
+        actor: "automatic",
+        revision: f.heads.get(await attentionD(f.home, "watch/once"))?.id,
+      }),
+    ]),
+  );
 });
 
 it("removes a spent timer this device created after its last task, before the live view shows it", async () => {
@@ -24057,6 +24243,13 @@ it("keeps a relay agent's timer that its owner saved again during its last task"
   });
   // The finished task removes nothing it did not run from.
   expect(f.heads.get(d)?.id).toBe(added?.id);
+  expect(
+    await f.run.mock.calls[0]?.[0].agent.attention.recentActivity?.(),
+  ).toEqual(
+    expect.not.arrayContaining([
+      expect.objectContaining({ id: "once", event: "removed" }),
+    ]),
+  );
   expect(
     f
       .agentWrites()
@@ -24691,6 +24884,167 @@ it("gives a run its owner's channel templates with the owner's agents each adds"
 /** A new private conversation that names the owner. */
 const withOwner = { members: [viewer], open: false };
 
+/** A private source whose confirmed relay membership can change between calls. */
+function workspaceSource(f: Awaited<ReturnType<typeof setup>>) {
+  const original = f.session.snapshotRead;
+  const authority = f.session.relayAuthor ?? "f".repeat(64);
+  let source = {
+    channelType: "solo" as "solo" | "dm" | "stream",
+    visibility: "private" as "private" | "public",
+    creator: viewer,
+    members: [viewer, bot],
+    metadataAvailable: true,
+    rosterAvailable: true,
+  };
+  Object.assign(f.session, {
+    relayAuthor: authority,
+    snapshotRead: (async (filters, options) => {
+      const sourceFilter = filters.find((filter) =>
+        filter["#d"]?.includes("workspace-source"),
+      );
+      if (!sourceFilter) return original?.(filters, options) ?? [];
+      expect(sourceFilter.consistency).toBe("strong");
+      const d = ["d", "workspace-source"];
+      return [
+        ...(source.metadataAvailable
+          ? [
+              event("workspace-source-meta", {
+                kind: 39000,
+                pubkey: authority,
+                tags: [
+                  d,
+                  [source.visibility],
+                  ["P", source.creator],
+                  ["t", source.channelType === "dm" ? "dm" : "stream"],
+                  ...(source.channelType === "solo"
+                    ? [["t", "buzz.solo"]]
+                    : []),
+                ],
+              }),
+            ]
+          : []),
+        ...(source.rosterAvailable
+          ? [
+              event("workspace-source-roster", {
+                kind: 39002,
+                pubkey: authority,
+                tags: [
+                  d,
+                  ...source.members.map((key) => [
+                    "p",
+                    key,
+                    "",
+                    key === other ? "guest" : "member",
+                  ]),
+                ],
+              }),
+            ]
+          : []),
+      ];
+    }) satisfies NonNullable<typeof f.session.snapshotRead>,
+  });
+  return (update: Partial<typeof source>) => {
+    source = { ...source, ...update };
+  };
+}
+
+it("authorizes workspace calls from their current private chat", async () => {
+  const f = await setup();
+  arrangeSession(f);
+  const source = workspaceSource(f);
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const handle = await handleOf(f.run, f.emit);
+  const context = { channel: "workspace-source" };
+  const client = (workspaceContext: { channel?: string }) =>
+    appClient(handle, {
+      workspaceContext,
+      read: async () => new Uint8Array(),
+      memories: async () => ({ entries: [], partial: false }),
+    });
+  const list = (app = client(context)) =>
+    callTool(app, context, "workspace_list", {});
+  const open = client(context);
+  try {
+    await expect(list(open)).resolves.toContain("work");
+    source({ members: [viewer, bot, other] });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ members: [viewer, bot], creator: other });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ creator: viewer, visibility: "public" });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ visibility: "private", rosterAvailable: false });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ rosterAvailable: true, metadataAvailable: false });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ metadataAvailable: true, channelType: "stream" });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ channelType: "dm", creator: other });
+    await expect(list(open)).resolves.toContain("work");
+    source({ members: [bot, other] });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ members: [viewer, bot, other] });
+    await expect(list(open)).rejects.toThrow("private chat");
+    source({ members: [viewer, bot] });
+    await expect(list(client({}))).rejects.toThrow("private chat");
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("lists workspaces with a silent Solo agent only when its verified owner matches", async () => {
+  const f = await setup();
+  try {
+    arrangeSession(f);
+    const source = workspaceSource(f);
+    const agent = await f.service.create({
+      type: "example/echo",
+      name: "Echo",
+    });
+    const owner = keypair();
+    const silent = keypair();
+    const profile = eventDto(await ownedProfile(silent, owner));
+    const foreign = keypair();
+    const heads = new Map([
+      [foreign.pubkey, eventDto(await ownedProfile(foreign, keypair()))],
+    ]);
+    Object.assign(f.session, {
+      profiles: {
+        ensure: async (keys: readonly string[]) => {
+          if (keys.includes(silent.pubkey)) heads.set(silent.pubkey, profile);
+        },
+        event: (key: string) => heads.get(key),
+      },
+    });
+    const binding = {
+      viewer: owner.pubkey,
+      session: f.session,
+      controller: new AbortController(),
+    };
+    const tools = createAgentWorkspaces(
+      { ...agent, owner: owner.pubkey },
+      "workspace-source",
+      {
+        native: undefined,
+        bindingOf: () => binding,
+        liveMember: () => true,
+      },
+    );
+    const members = [owner.pubkey, bot, silent.pubkey];
+    source({ creator: owner.pubkey, members });
+    const signal = new AbortController().signal;
+    await expect(tools.list(signal)).resolves.toContainEqual({
+      id: "work",
+      name: "Work",
+    });
+    source({ members: [...members, foreign.pubkey] });
+    await expect(tools.list(signal)).rejects.toThrow("private chat");
+    source({ members: [...members, other] });
+    await expect(tools.list(signal)).rejects.toThrow("private chat");
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
 it("binds run-only placement to the owner, community and just-created confirmed chat", async () => {
   const f = await setup();
   const preferences = {
@@ -24731,8 +25085,9 @@ it("binds run-only placement to the owner, community and just-created confirmed 
     snapshotRead: read,
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
-  const workspace = handle.workspaces;
+  const workspace = handle.workspaces?.("workspace-source");
   if (!workspace) throw new Error("Missing run workspace capability");
   try {
     expect(f.plugin.agents.handle(bot)?.workspaces).toBeUndefined();
@@ -24871,8 +25226,10 @@ it("lets a local agent find filing while keeping workspace assignments off the w
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
   const client = appClient(handle, {
+    workspaceContext: { channel: "workspace-source" },
     read: async () => new Uint8Array(),
     memories: async () => ({ entries: [], partial: false }),
   });
@@ -25028,11 +25385,15 @@ it("keeps a workspace's local folders out of a Solo chat with anyone else", asyn
     },
   ];
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
   try {
     const canvas = async (members: string[]) =>
-      (await handle.workspaces?.defaults("work", { solo: true, members }))
-        ?.canvas;
+      (
+        await handle
+          .workspaces?.("workspace-source")
+          .defaults("work", { solo: true, members })
+      )?.canvas;
     expect(await canvas([viewer, bot])).toBe(marked);
     expect(await canvas([viewer, other])).toBe("Rules");
   } finally {
@@ -25049,9 +25410,12 @@ it.each([
     const f = await setup();
     const { assign } = workspaceSession(f, members);
     await f.service.create({ type: "example/echo", name: "Echo" });
+    workspaceSource(f);
     const handle = await handleOf(f.run, f.emit);
     try {
-      const moving = handle.workspaces?.move("chat", "work");
+      const moving = handle
+        .workspaces?.("workspace-source")
+        .move("chat", "work");
       if (outcome === "filed") {
         await expect(moving).resolves.toEqual({ status: "filed" });
         expect(assign).toHaveBeenCalledOnce();
@@ -25113,8 +25477,9 @@ it("creates, renames and removes only the owner's known workspaces", async () =>
   const f = await setup();
   const { preferences } = arrangeSession(f);
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
-  const workspace = handle.workspaces;
+  const workspace = handle.workspaces?.("workspace-source");
   if (!workspace) throw new Error("Missing run workspace capability");
   try {
     const id = await workspace.create("  Credit work ");
@@ -25156,13 +25521,16 @@ it("reports a workspace created when the store saved it before failing", async (
     throw new Error("confirmation timed out");
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
   try {
-    await expect(handle.workspaces?.create("New")).resolves.toEqual(
-      expect.any(String),
-    );
+    await expect(
+      handle.workspaces?.("workspace-source").create("New"),
+    ).resolves.toEqual(expect.any(String));
     preferences.createSection.mockRejectedValueOnce(new Error("refused"));
-    await expect(handle.workspaces?.create("Other")).rejects.toThrow("refused");
+    await expect(
+      handle.workspaces?.("workspace-source").create("Other"),
+    ).rejects.toThrow("refused");
   } finally {
     await f.ctx.fiber.dispose();
   }
@@ -25172,9 +25540,12 @@ it("reads the sidebar order by name and puts listed sections first", async () =>
   const f = await setup();
   const { preferences } = arrangeSession(f);
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
   try {
-    expect(await handle.workspaces?.order(undefined)).toEqual([
+    expect(
+      await handle.workspaces?.("workspace-source").order(undefined),
+    ).toEqual([
       { key: "pages", name: "Pages" },
       { key: "solo", name: "Solo" },
       { key: "starred", name: "Starred" },
@@ -25182,7 +25553,9 @@ it("reads the sidebar order by name and puts listed sections first", async () =>
       { key: "channels", name: "Channels" },
       { key: "dms", name: "Direct messages" },
     ]);
-    const moved = await handle.workspaces?.order(["pages", "solo", "dms"]);
+    const moved = await handle
+      .workspaces?.("workspace-source")
+      .order(["pages", "solo", "dms"]);
     expect(preferences.reorderSections).toHaveBeenCalledExactlyOnceWith(
       "pages",
       ["pages", "solo", "dms", "starred", "group:work", "channels"],
@@ -25196,12 +25569,12 @@ it("reads the sidebar order by name and puts listed sections first", async () =>
       "group:work",
       "channels",
     ]);
-    await expect(handle.workspaces?.order(["group:gone"])).rejects.toThrow(
-      "Not in the sidebar: group:gone",
-    );
-    await expect(handle.workspaces?.order(["dms", "dms"])).rejects.toThrow(
-      "once each",
-    );
+    await expect(
+      handle.workspaces?.("workspace-source").order(["group:gone"]),
+    ).rejects.toThrow("Not in the sidebar: group:gone");
+    await expect(
+      handle.workspaces?.("workspace-source").order(["dms", "dms"]),
+    ).rejects.toThrow("once each");
     expect(preferences.reorderSections).toHaveBeenCalledOnce();
   } finally {
     await f.ctx.fiber.dispose();
@@ -25212,11 +25585,12 @@ it("refuses the sidebar order of a layout that orders only workspaces", async ()
   const f = await setup();
   const { preferences } = arrangeSession(f, null);
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
   try {
-    await expect(handle.workspaces?.order(["dms"])).rejects.toThrow(
-      "Sidebar order is unavailable",
-    );
+    await expect(
+      handle.workspaces?.("workspace-source").order(["dms"]),
+    ).rejects.toThrow("Sidebar order is unavailable");
     expect(preferences.reorderSections).not.toHaveBeenCalled();
   } finally {
     await f.ctx.fiber.dispose();
@@ -25283,27 +25657,29 @@ it.each([
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
+  const targetRead = f.session.snapshotRead;
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
   try {
     if (
       failure === "cached preferences" ||
       failure === "read-only preferences"
     ) {
-      await expect(handle.workspaces?.list()).rejects.toThrow(
-        "Workspaces are unavailable",
-      );
       await expect(
-        handle.workspaces?.prepare("work", withOwner, "new-chat"),
+        handle.workspaces?.("workspace-source").list(),
       ).rejects.toThrow("Workspaces are unavailable");
-      expect(f.session.snapshotRead).not.toHaveBeenCalled();
+      await expect(
+        handle
+          .workspaces?.("workspace-source")
+          .prepare("work", withOwner, "new-chat"),
+      ).rejects.toThrow("Workspaces are unavailable");
+      expect(targetRead).not.toHaveBeenCalled();
       expect(assign).not.toHaveBeenCalled();
       return;
     }
-    const file = await handle.workspaces?.prepare(
-      "work",
-      withOwner,
-      "new-chat",
-    );
+    const file = await handle
+      .workspaces?.("workspace-source")
+      .prepare("work", withOwner, "new-chat");
     await handle.publish({
       kind: 9007,
       content: "",
@@ -25344,8 +25720,9 @@ it("fences workspace discovery when its community binding changes during the rea
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
-  const pending = handle.workspaces?.list();
+  const pending = handle.workspaces?.("workspace-source").list();
   const refused = expect(pending).rejects.toThrow();
   try {
     await started.promise;
@@ -25406,8 +25783,9 @@ it("keeps overlapping prepared creates independently fileable through the run", 
     },
   });
   await f.service.create({ type: "example/echo", name: "Echo" });
+  workspaceSource(f);
   const handle = await handleOf(f.run, f.emit);
-  const ws = handle.workspaces;
+  const ws = handle.workspaces?.("workspace-source");
   if (!ws) throw new Error("Missing run capability");
   const create = (id: string) =>
     handle.publish({
@@ -25498,14 +25876,12 @@ it.each(["authority", "assignment"])(
       },
     });
     await f.service.create({ type: "example/echo", name: "Echo" });
+    workspaceSource(f);
     const handle = await handleOf(f.run, f.emit);
     try {
-      const file = await handle.workspaces?.prepare(
-        "work",
-        withOwner,
-        "chat",
-        signal.signal,
-      );
+      const file = await handle
+        .workspaces?.("workspace-source")
+        .prepare("work", withOwner, "chat", signal.signal);
       await handle.publish({
         kind: 9007,
         content: "",
@@ -25595,14 +25971,12 @@ it.each(["filed", "deleted", "retired"])(
       ],
     });
     await f.service.create({ type: "example/echo", name: "Echo" });
+    workspaceSource(f);
     const handle = await handleOf(f.run, f.emit);
     try {
-      const file = await handle.workspaces?.prepare(
-        "work",
-        withOwner,
-        "new-chat",
-        call.signal,
-      );
+      const file = await handle
+        .workspaces?.("workspace-source")
+        .prepare("work", withOwner, "new-chat", call.signal);
       await handle.publish({
         kind: 9007,
         content: "",

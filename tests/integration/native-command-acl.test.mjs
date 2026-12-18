@@ -13,7 +13,10 @@ assert.ok(commandList, "Tauri application command manifest must be found");
 const commands = new Set(
   [...commandList.matchAll(/"([a-z_]+)"/g)].map((match) => match[1]),
 );
-const { permissions } = JSON.parse(read("src-tauri/capabilities/default.json"));
+// Main's grants are its own capability plus the one it shares with the side window.
+const permissions = ["default.json", "shared-window.json"].flatMap(
+  (file) => JSON.parse(read(`src-tauri/capabilities/${file}`)).permissions,
+);
 
 // Commands deliberately granted only to a narrower window capability.
 const widget = JSON.parse(read("src-tauri/capabilities/compute-widget.json"));

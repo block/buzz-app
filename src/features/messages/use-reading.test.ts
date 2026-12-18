@@ -1039,3 +1039,16 @@ it("losing its layout box cancels reading but keeps the visit; concealment ends 
   h.unmount();
   expect(h.disconnected).toHaveBeenCalled();
 });
+
+it("reads a conversation drawn in another window by that window's focus, not this page's", async () => {
+  const { readingDocumentActive } = await import("./use-reading");
+  const other = document.implementation.createHTMLDocument("side window");
+  vi.spyOn(other, "visibilityState", "get").mockReturnValue("visible");
+  const otherFocus = vi.spyOn(other, "hasFocus").mockReturnValue(true);
+  vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  expect(readingDocumentActive(other)).toBe(true);
+  expect(readingDocumentActive()).toBe(false);
+  otherFocus.mockReturnValue(false);
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  expect(readingDocumentActive(other)).toBe(false);
+});

@@ -33,6 +33,7 @@ mod deep_links;
 mod dock;
 mod draft_diagnostics;
 mod huddle_window;
+mod popout_window;
 use huddle_window::{
     huddle_window_action, huddle_window_open, huddle_window_reset_incoming, huddle_window_update,
     huddle_window_watch, HuddleWindow,
@@ -851,6 +852,9 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         credential_service::credential_pairing_revoke,
         window_state::onboarding_preserve_window,
         huddle_window_reset_incoming,
+        popout_window::popout_window_close,
+        popout_window::side_window_open,
+        popout_window::side_window_close,
         huddle_window_open,
         huddle_window_update,
         huddle_window_watch,
@@ -1267,6 +1271,16 @@ pub fn run() {
         .manage(federated_identity::access::Registrations::default())
         .manage(federated_identity::socket::Sockets::default())
         .setup(move |app| {
+            let main = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+                .cloned();
+            if let Some(config) = main {
+                popout_window::build_main(app.handle(), &config)?;
+            }
             if let Some(message) = left {
                 sign_out::warn(message);
             }
@@ -1604,13 +1618,13 @@ pub fn run() {
                 webview.state::<HostCalls>().page_load();
                 webview.state::<pairing::Pairing>().cancel_all();
                 webview.state::<NsecBackupHost>().document_load();
-                webview.state::<relay::Spools>().cancel_all(&webview.state::<relay::Uploads>());
-                relay::cancel_reads();
+                webview.state::<relay::Spools>().cancel_owned(&webview.state::<relay::Uploads>(), "main");
+                relay::cancel_reads("main");
                 // Processes belong to the page that started them.
                 webview.state::<Huddles>().stop_all();
                 input_mute::release();
                 webview.state::<federated_identity::access::Registrations>().clear();
-                webview.state::<federated_identity::socket::Sockets>().clear();
+                webview.state::<federated_identity::socket::Sockets>().clear_for("main");
                 webview.state::<federated_identity::FederatedIdentity>().clear_discoveries();
                 webview.state::<HostProcesses>().stop_all();
                 webview.state::<Terminals>().page_load();
@@ -1623,6 +1637,12 @@ pub fn run() {
                     credentials.page_load();
                 }
             }
+            // The side window's sockets end with its page; main's stay up.
+            if webview.label() == popout_window::SIDE_LABEL && matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                webview.state::<federated_identity::socket::Sockets>().clear_for(popout_window::SIDE_LABEL);
+                relay::cancel_reads(popout_window::SIDE_LABEL);
+                webview.state::<relay::Spools>().cancel_owned(&webview.state::<relay::Uploads>(), popout_window::SIDE_LABEL);
+            }
             browser::page_load(webview, payload);
         })
         .on_window_event(|window, event| {
@@ -1632,7 +1652,16 @@ pub fn run() {
             // A file retrieval from the closed page refuses to save.
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostCalls>().page_load(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); relay::cancel_reads(); }
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_owned(&window.state::<relay::Uploads>(), "main"); relay::cancel_reads("main"); }
+            // The side window leans on main for agents, notifications and Stop, so it closes with it.
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                if let Some(side) = window.app_handle().get_webview_window(popout_window::SIDE_LABEL) { let _ = side.close(); }
+            }
+            if window.label() == popout_window::SIDE_LABEL && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<federated_identity::socket::Sockets>().clear_for(popout_window::SIDE_LABEL);
+                relay::cancel_reads(popout_window::SIDE_LABEL);
+                window.state::<relay::Spools>().cancel_owned(&window.state::<relay::Uploads>(), popout_window::SIDE_LABEL);
+            }
             // The plugin updates its cached geometry here, for its next file save.
             window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
@@ -1803,6 +1832,7 @@ mod tests {
         let manifest = include_str!("../build.rs");
         let capabilities = [
             include_str!("../capabilities/default.json"),
+            include_str!("../capabilities/shared-window.json"),
             include_str!("../capabilities/desktop-window.json"),
             include_str!("../capabilities/huddle.json"),
             include_str!("../capabilities/secret-entry.json"),

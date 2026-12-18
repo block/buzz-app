@@ -15,6 +15,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type DOMAttributes,
   type ReactNode,
   type Ref,
@@ -44,6 +45,15 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { NavigationSectionHeading } from "../../shared/design-system/ui/NavigationSection";
 import type { RelaySession } from "../../features/relay/session";
 import { SidebarGroupIcon } from "./SidebarGroupIcon";
+import { SideWindowItem } from "./OpenInWindow";
+import {
+  secondaryWindow,
+  sideWindow,
+} from "../../features/popout/second-window";
+import {
+  sideWindowCapable,
+  sideWindowSections,
+} from "../../features/popout/side-window";
 import { SidebarStarIcon } from "./SidebarStarIcon";
 import { SidebarCardResize, useSidebarCardSize } from "./SidebarCardResize";
 import {
@@ -231,6 +241,16 @@ export function SidebarSection({
     }
   };
   const subnav = useSidebarSubnav();
+  // A section shown in an open side window leaves main with a pointer to it.
+  const sideScope =
+    heightScope && sideWindowCapable(sectionKey) ? heightScope : undefined;
+  const inSide = useSyncExternalStore(sideWindowSections.subscribe, () =>
+    sideScope ? sideWindowSections.has(sideScope, sectionKey) : false,
+  );
+  const sideOpen = useSyncExternalStore(sideWindow.subscribe, () =>
+    sideScope ? sideWindow.shows(sideScope) : false,
+  );
+  const moved = !secondaryWindow && inSide && sideOpen;
   const inSubnav = subnav?.card === sectionKey;
   const titleLabel = (
     <span className={styles.sectionLabel}>
@@ -324,6 +344,13 @@ export function SidebarSection({
             {viewChoices &&
               !hideMoreActions &&
               (createSection || move || menuActions) && <MenuSeparator />}
+            {!hideMoreActions && sideScope && (
+              <SideWindowItem
+                scope={sideScope}
+                sectionKey={sectionKey}
+                onDone={() => setMenuOpen(false)}
+              />
+            )}
             {!hideMoreActions && createSection && (
               <MenuItem
                 disabled={!createSection.available}
@@ -484,6 +511,8 @@ export function SidebarSection({
       )}
     </>
   );
+  // The side window shows only the sections moved into it.
+  if (secondaryWindow ? !inSide : moved) return null;
   const isOpen = collapsible ? open : true;
   const headingMetadata =
     !inSubnav && headerMetadata?.trim() ? (

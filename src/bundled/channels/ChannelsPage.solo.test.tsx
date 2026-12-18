@@ -1724,6 +1724,7 @@ it("offers the header's chat actions from the sidebar row, plus inline Rename", 
   const header = await items("Chat actions");
   expect(header).toEqual([
     "Chat settings",
+    "Open in new window",
     "Move to",
     "Share access",
     "Copy link",

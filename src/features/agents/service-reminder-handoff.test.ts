@@ -5167,7 +5167,7 @@ it("keeps another copy's pause of a running recurring reminder when this copy re
   }
 });
 
-it("keeps another copy's pause of an event watch when this copy removes again a watch it already removed, records that removal once, and still removes another", async () => {
+it("keeps another copy's pause of an event watch, also for a copy opened next, when this copy removes again a watch it already removed, records that removal once, and still removes another", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   const { disk, open } = sharedFiles();
   const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
@@ -5216,56 +5216,24 @@ it("keeps another copy's pause of an event watch when this copy removes again a 
     expect(snapshot().attention["watch/keep"].value.enabled).toBe(false);
     expect(snapshot().attention["watch/old"]).toBeUndefined();
     expect(await removals("watch/old")).toHaveLength(1);
+    const reopened = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      expect(
+        reopened.service.find(bot)?.attention["watch/keep"]?.value,
+      ).toMatchObject({ enabled: false });
+    } finally {
+      await reopened.ctx.fiber.dispose();
+    }
     // A removal of a watch still there still saves and is recorded.
     await first.service.save(bot, { attention: { "watch/keep": null } });
     expect(snapshot().attention["watch/keep"]).toBeUndefined();
     expect(await removals("watch/keep")).toHaveLength(1);
   } finally {
     await first.ctx.fiber.dispose();
-  }
-});
-
-it("keeps another copy's pause of an event watch through reopening when this copy removes again a watch it already removed", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  const { open } = sharedFiles();
-  const kept = {
-    type: "event",
-    interest_id: "default",
-    enabled: true,
-    since: 1,
-    channels: [channel],
-    kinds: [9],
-  } as const;
-  const first = await setup({ identities: [echo], storage: open() });
-  try {
-    await first.service.save(bot, {
-      attentionEnabled: true,
-      attention: { "watch/old": kept, "watch/keep": kept },
-    });
-    await first.service.save(bot, { attention: { "watch/old": null } });
-    const second = await setup({
-      identities: [echo],
-      storage: open(),
-      extend: ({ native }) => native.claim.mockResolvedValue(false),
-    });
-    try {
-      await second.service.save(bot, {
-        attention: { "watch/keep": { ...kept, enabled: false } },
-      });
-    } finally {
-      await second.ctx.fiber.dispose();
-    }
-    await first.service.save(bot, { attention: { "watch/old": null } });
-  } finally {
-    await first.ctx.fiber.dispose();
-  }
-  const reopened = await setup({ identities: [echo], storage: open() });
-  try {
-    expect(
-      reopened.service.find(bot)?.attention["watch/keep"]?.value,
-    ).toMatchObject({ enabled: false });
-  } finally {
-    await reopened.ctx.fiber.dispose();
   }
 });
 

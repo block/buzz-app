@@ -1518,6 +1518,12 @@ export function createOutbox(
     recovery?: OutboxRecovery,
     active?: () => boolean,
   ) => enqueue(input, recovery, active, { hold });
+  const sendHeldWaitingWithReceipt: typeof sendHeldWithReceipt = (
+    input,
+    hold,
+    recovery,
+    active,
+  ) => enqueue(input, recovery, active, { hold, waits: true });
   const unsaved = () =>
     savesPending > 0 || ((saveFailed || !!storageError) && snapshot.length > 0);
   const outbox: Outbox = Object.freeze({
@@ -1762,8 +1768,7 @@ export function createOutbox(
     sendHeld: (...args: Parameters<typeof sendHeldWithReceipt>) =>
       sendHeldWithReceipt(...args).id,
     sendHeldWithReceipt,
-    sendHeldWaitingWithReceipt: (input, hold, recovery, active) =>
-      enqueue(input, recovery, active, { hold, waits: true }),
+    sendHeldWaitingWithReceipt,
     sendWaiting: (
       input: OutboxInput,
       recovery?: OutboxRecovery,

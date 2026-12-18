@@ -68,6 +68,7 @@ import {
   type WindowCursor,
 } from "./window";
 import { ByteLru, byteSize, listByteSize, PROFILE_CACHE_BASE } from "./budget";
+import { HEAD_MAX_AGE } from "./head-age";
 import type { HeadPersistence, SavedHead } from "./persistence";
 import type {
   CompleteRoster,
@@ -2194,7 +2195,7 @@ export function createChannelStore(
         heads.peek(record.channelId) ||
         !Number.isFinite(record.savedAt) ||
         record.savedAt > now() ||
-        now() - record.savedAt > 86_400_000
+        now() - record.savedAt >= HEAD_MAX_AGE
       ) {
         if (initial) reveal?.();
         continue;

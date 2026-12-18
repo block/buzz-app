@@ -90,6 +90,7 @@ import {
   sidebarRow,
   sidebarRowMenuItems,
   sidebarRowMenuLayout,
+  sidebarSectionHidden,
   sidebarRowSortModifiers,
   sidebarRowSortModes,
   sortSidebarRows,
@@ -1620,7 +1621,7 @@ export function ChannelInventory({
   // Filtering keeps the open conversation, any that need you and the row being
   // acted on, so Mark read in an Unreads card keeps your place; the card's size
   // then cuts off what the filter leaves.
-  const shownSections = useSidebarFilters(
+  const filteredSections = useSidebarFilters(
     orderedSections
       .filter(({ key }) => !workspaceFrames.has(key))
       .map((section) =>
@@ -1641,6 +1642,64 @@ export function ChannelInventory({
     preferences.data?.muted,
     sectionPreferences(preferences.data?.activeWindowSeconds),
     list.activityStatus === "ready",
+  );
+  // A row contribution can leave a whole card out. The card keeps its slot and
+  // its place, and draws nothing; with no rows listed, nothing navigates into
+  // it. A card with the open conversation, a draft, an open editor or a row
+  // being acted on stays.
+  const hidesSections = rowContributions.some((entry) => !!entry.hideSection);
+  // Rows of a hidden card are not mounted, so nothing else reads their
+  // unread state: read it here, so an answer that depends on it can change.
+  const sectionUnread = useSidebarRowUnread(
+    queries.unread,
+    hidesSections
+      ? JSON.stringify(
+          filteredSections.flatMap((section) =>
+            section.rows.map(({ id }) => id),
+          ),
+        )
+      : "[]",
+  );
+  const shownSections = !hidesSections
+    ? filteredSections
+    : filteredSections.map((section) => {
+        if (
+          section.key === SIDEBAR_PAGES_SECTION ||
+          composedChatSections.has(section.key) ||
+          section.key === renamingSection ||
+          section.key === namingWorkspace?.key ||
+          sectionDrafts(section.key).length > 0 ||
+          section.allRows.some(
+            ({ id }) =>
+              id === current?.id ||
+              id === moved?.channelId ||
+              id === actingOn ||
+              id === lifecycleDialog?.channel.id,
+          ) ||
+          !sidebarSectionHidden(rowContributions, {
+            key: section.key,
+            title: section.title,
+            rows: section.rows.map((channel) =>
+              sidebarRow(
+                channel,
+                pluginRowSectionKey(channel, section.key),
+                sectionUnread.get(channel.id) ??
+                  queries.unread.snapshot({
+                    kind: "channel",
+                    channelId: channel.id,
+                  }),
+                channel.id === shownSelected,
+              ),
+            ),
+          })
+        )
+          return section;
+        return { ...section, rows: [], hidden: true as const };
+      });
+  const hiddenSectionKeys = new Set(
+    shownSections.flatMap((section) =>
+      "hidden" in section ? [section.key] : [],
+    ),
   );
   const movedId = moved?.channelId;
   useReleaseOnLeave(movedId, () => setMoved(undefined));
@@ -1911,9 +1970,13 @@ export function ChannelInventory({
   };
   const sectionMove = (key: string) => {
     if (!cardIndex.has(key) && !orderWritable) return undefined;
-    const index = shownOrder.indexOf(key);
-    const previous = shownOrder[index - 1];
-    const next = shownOrder[index + 1];
+    // Steps land beside the next card the sidebar shows, not a hidden one.
+    const shown = shownOrder.filter(
+      (other) => other === key || !hiddenSectionKeys.has(other),
+    );
+    const index = shown.indexOf(key);
+    const previous = shown[index - 1];
+    const next = shown[index + 1];
     return {
       ...(previous ? { up: () => reorderSection(key, previous) } : {}),
       ...(next ? { down: () => reorderSection(key, next) } : {}),
@@ -2432,17 +2495,6 @@ export function ChannelInventory({
     },
     [sidebar.list],
   );
-  const rowMenuFinalFocus = useCallback(
-    (channelId: string) =>
-      pendingCreate.current
-        ? false
-        : recoveryFocus.current
-          ? (rowFocusTarget(recoveryFocus.current) ?? false)
-          : removedRowFocus.current?.channelId === channelId
-            ? removedRowFocus.current.target
-            : (rowFocusTarget(channelId) ?? false),
-    [rowFocusTarget],
-  );
   const sidebarFocusFallback = useCallback(
     () =>
       sidebar.list.current?.querySelector<HTMLElement>(
@@ -2456,6 +2508,21 @@ export function ChannelInventory({
         ?.querySelector<HTMLButtonElement>("button"),
     [sidebar.list],
   );
+  const rowMenuFinalFocus = useCallback(
+    (channelId: string) =>
+      pendingCreate.current
+        ? false
+        : recoveryFocus.current
+          ? (rowFocusTarget(recoveryFocus.current) ?? false)
+          : removedRowFocus.current?.channelId === channelId
+            ? // Hiding the row can hide its whole card too.
+              removedRowFocus.current.target.isConnected
+              ? removedRowFocus.current.target
+              : (sidebarFocusFallback() ?? false)
+            : (rowFocusTarget(channelId) ?? false),
+    [rowFocusTarget, sidebarFocusFallback],
+  );
+
   useLayoutEffect(() => {
     if (!rowFocus || !slotsMounted) return;
     (rowFocusTarget(rowFocus) ?? sidebarFocusFallback())?.focus({
@@ -2947,7 +3014,8 @@ export function ChannelInventory({
               element: (
                 <TeamSidebarSection
                   render={() =>
-                    section.key === SIDEBAR_PAGES_SECTION ? (
+                    "hidden" in section ? null : section.key ===
+                      SIDEBAR_PAGES_SECTION ? (
                       <DroppableSidebarSection
                         key={section.key}
                         groupIndex={topLevelGroupIds.indexOf(section.key)}

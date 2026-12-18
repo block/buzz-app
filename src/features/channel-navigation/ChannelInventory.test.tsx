@@ -3879,6 +3879,88 @@ it("restores focus to the row when its menu closes", async () => {
   await waitFor(() => expect(gamma).toHaveFocus());
 });
 
+it("leaves out a card a row contribution hides until it stops", async () => {
+  const seen: { key: string; rows: string[] }[] = [];
+  const registry = rowRegistry(
+    {
+      version: 1,
+      id: "broken",
+      hideSection: () => {
+        throw new Error("broken");
+      },
+    },
+    {
+      version: 1,
+      id: "focus",
+      render: (row, Default) => (row.id === "beta" ? null : Default),
+      hideSection: (section) => {
+        seen.push({ key: section.key, rows: section.rows.map(({ id }) => id) });
+        return section.rows.every(
+          (row) => row.id === "beta" && row.unread.observedCount !== 2,
+        );
+      },
+    },
+  );
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [{ id: "work", name: "Work", order: 0 }],
+      assignments: { beta: "work" },
+      starred: [],
+      muted: [],
+    }),
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const original = h.session.unread;
+  const quiet = original.snapshot({ kind: "channel", channelId: "beta" });
+  let beta = quiet;
+  const setBeta = (observedCount: number | null) => {
+    beta = { ...quiet, observedCount };
+    for (const listener of listeners) listener();
+  };
+  const listeners = new Set<() => void>();
+  h.session.unread = {
+    ...original,
+    snapshot: (target) =>
+      target.kind === "channel" && target.channelId === "beta"
+        ? beta
+        : original.snapshot(target),
+    subscribe: (target, listener) => {
+      if (target.kind !== "channel" || target.channelId !== "beta")
+        return original.subscribe(target, listener);
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  const card = (key: string) =>
+    document.querySelector(`[data-sidebar-section="${key}"]`);
+  render(h.view("gamma"));
+  await screen.findByRole("button", { name: "gamma" });
+  await waitFor(() => expect(card("group:work")).toBeNull());
+  expect(card("channels")).not.toBeNull();
+  expect(seen).toContainEqual({ key: "group:work", rows: ["beta"] });
+  // A hidden card's rows aren't mounted; their unread changes still count.
+  act(() => setBeta(2));
+  await waitFor(() => expect(card("group:work")).not.toBeNull());
+  act(() => setBeta(null));
+  await waitFor(() => expect(card("group:work")).toBeNull());
+  act(() => registry.disable());
+  await waitFor(() => expect(card("group:work")).not.toBeNull());
+  expect(screen.getByRole("button", { name: "beta" })).toBeInTheDocument();
+  act(() => registry.enable());
+  await waitFor(() => expect(card("group:work")).toBeNull());
+  preferences.dispose();
+});
+
 it("tells row renderers and sort modes which row is open", async () => {
   const seen = new Map<string, boolean>();
   const registry = rowRegistry({

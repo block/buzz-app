@@ -8,7 +8,7 @@ import {
   THREAD_CHANNEL,
   threadHistory,
 } from "./perf/thread-corpus.mjs";
-import { settle, virtuaIdle, wheel } from "./timeline.mjs";
+import { settle, virtuaIdle, walkRows, wheel } from "./timeline.mjs";
 
 const MAX_BOUNDED_TOP_LEVEL = 60;
 
@@ -91,44 +91,6 @@ async function openLongThread(
   };
 }
 
-async function readMountedState(scroller, topLevelIds) {
-  return scroller.evaluate((element, expectedIds) => {
-    const list = element.querySelector("ol");
-    const owners = list
-      ? Array.from(list.querySelectorAll(":scope > li[data-owner]")).map(
-          (node) => node.dataset.owner,
-        )
-      : [];
-    const indices = owners.map((id) => expectedIds.indexOf(id));
-    const ascending =
-      indices.every((index) => index >= 0) &&
-      indices.every(
-        (index, position) => position === 0 || index > indices[position - 1],
-      );
-    const port = element.getBoundingClientRect();
-    const visibleRows = Array.from(
-      element.querySelectorAll("ol [data-message-id]"),
-    ).filter((row) => {
-      const rect = row.getBoundingClientRect();
-      return (
-        rect.height > 0 && rect.bottom > port.top && rect.top < port.bottom
-      );
-    }).length;
-    return {
-      domMounted: owners.length,
-      totalTopLevel: Number(list?.dataset.totalTopLevel ?? 0),
-      listHeight: list?.getBoundingClientRect().height ?? 0,
-      scrollTop: element.scrollTop,
-      scrollHeight: element.scrollHeight,
-      clientHeight: element.clientHeight,
-      remaining:
-        element.scrollHeight - element.clientHeight - element.scrollTop,
-      ascending,
-      visibleRows,
-    };
-  }, topLevelIds);
-}
-
 async function jumpToBottom(page, scroller, latestId) {
   const jump = scroller.locator("[data-jump-to-latest]");
   if (await jump.isVisible()) {
@@ -160,43 +122,37 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
     replies: 200,
   });
   const latestId = app.inboxWindow.replies.at(-1).id;
+  const mountedRows = scroller.locator("ol [data-message-id]");
+  const expectBoundedMountedRows = async () => {
+    const count = await mountedRows.count();
+    expect(count).toBeGreaterThan(0);
+    expect(count).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
+  };
 
-  const initial = await readMountedState(scroller, topLevelIds);
-  expect(initial.totalTopLevel).toBe(topLevelIds.length);
-  expect(initial.domMounted).toBeGreaterThan(0);
-  expect(initial.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
-  expect(initial.ascending).toBe(true);
-  expect(initial.listHeight).toBeGreaterThan(5000);
-  expect(initial.visibleRows).toBeGreaterThan(0);
+  await expectBoundedMountedRows();
 
-  // Scroll through top, mid, bottom, and back up via scroll positions and real wheel input.
+  // Real wheel input advances through replies while keeping mounted rows bounded.
+  const beforeWheelTop = await scroller.evaluate((el) => el.scrollTop);
   await scroller.hover();
   await wheel(page, 600, scroller);
-  const afterWheel = await readMountedState(scroller, topLevelIds);
-  expect(afterWheel.domMounted).toBeGreaterThan(0);
-  expect(afterWheel.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
-  expect(afterWheel.ascending).toBe(true);
-  expect(afterWheel.visibleRows).toBeGreaterThan(0);
+  const afterWheelTop = await scroller.evaluate((el) => el.scrollTop);
+  expect(afterWheelTop).toBeGreaterThan(beforeWheelTop);
+  await expectBoundedMountedRows();
 
-  const fractions = [0.25, 0.5, 0.75, 0.4, 0.1];
-  for (const fraction of fractions) {
-    await scroller.evaluate((el, ratio) => {
-      el.scrollTop = Math.round((el.scrollHeight - el.clientHeight) * ratio);
-    }, fraction);
-    await settle(page, scroller);
-    const state = await readMountedState(scroller, topLevelIds);
-    expect(state.domMounted).toBeGreaterThan(0);
-    expect(state.domMounted).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
-    expect(state.ascending).toBe(true);
-    expect(state.visibleRows).toBeGreaterThan(0);
-  }
+  // Walking from top to bottom reaches every top-level reply in display order
+  // with zero gaps or duplicates while mounted rows stay bounded at the bottom.
+  await walkRows(scroller, topLevelIds, "ol [data-message-id]");
+  await expectBoundedMountedRows();
 
   // Far Jump to latest (> 2 viewports away): jumps directly into following.
   await scroller.evaluate((el) => {
     el.scrollTop = 0;
   });
   await settle(page, scroller);
-  const beforeFar = await readMountedState(scroller, topLevelIds);
+  const beforeFar = await scroller.evaluate((el) => ({
+    remaining: el.scrollHeight - el.clientHeight - el.scrollTop,
+    clientHeight: el.clientHeight,
+  }));
   expect(beforeFar.remaining).toBeGreaterThan(2 * beforeFar.clientHeight);
 
   await scroller.locator("[data-jump-to-latest]").click();
@@ -221,8 +177,10 @@ test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to l
     el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - dist);
   }, nearTargetDistance);
   await settle(page, scroller);
-  const beforeNear = await readMountedState(scroller, topLevelIds);
-  expect(beforeNear.remaining).toBeGreaterThanOrEqual(80);
+  const beforeNearRemaining = await scroller.evaluate(
+    (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+  );
+  expect(beforeNearRemaining).toBeGreaterThanOrEqual(80);
   await expect(scroller.locator("[data-jump-to-latest]")).toBeVisible();
 
   await scroller.locator("[data-jump-to-latest]").click();

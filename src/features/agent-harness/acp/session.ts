@@ -280,17 +280,7 @@ export class AcpSession {
       waiter = resolve;
       this.waiters.push(resolve);
     });
-    // A steer cannot change the model or level, and must not pass a queued
-    // turn.
-    if (
-      this.prompting &&
-      !this.stopped &&
-      !this.ending &&
-      this.acp.hooks.steering &&
-      !this.queue.length &&
-      (!model || model === this.model) &&
-      (!effort || effort === this.level)
-    )
+    if (this.steers(model, effort))
       void this.steer(text, activity, waiter, model, effort, kept, turn);
     else {
       this.queue.push({
@@ -309,6 +299,21 @@ export class AcpSession {
       void this.pump();
     }
     return settled;
+  }
+
+  /** Whether a message sent now on `model` and `effort` steers the running
+   * turn rather than waiting for a turn of its own. A steer cannot change the
+   * model or level, and must not pass a queued turn. */
+  steers(model?: string, effort?: string) {
+    return (
+      this.prompting &&
+      !this.stopped &&
+      !this.ending &&
+      !!this.acp.hooks.steering &&
+      !this.queue.length &&
+      (!model || model === this.model) &&
+      (!effort || effort === this.level)
+    );
   }
 
   /** Whether the work running now, if any, still runs unstopped and

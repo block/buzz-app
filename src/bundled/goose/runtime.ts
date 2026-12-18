@@ -154,6 +154,7 @@ import {
   AgentSessions,
   localSessions,
 } from "./sessions";
+import type { AcpSession } from "../../features/agent-harness/acp/session";
 import type { AcpMcp } from "../../features/agent-harness/acp/types";
 import {
   acpServers,
@@ -259,6 +260,8 @@ type Entry = {
   /** Forwarded turns running, by conversation, for its status view: their
    * sessions run outside `sessions`. */
   forwarding: Map<string, Readonly<{ sessionId?: string; at: number }>>;
+  /** Forwarded turns a later message of the conversation can steer now. */
+  steerers: Map<string, Steerer>;
   config: Config;
   /** The team sections of the latest run; a change reopens idle sessions. */
   team: string;
@@ -1211,17 +1214,10 @@ export class GooseRuntime {
             : {}),
         };
         if (gateway) {
-          // A forwarded turn always starts one: its route chooses now.
-          const chosen = chooseModel ? await chooseModel() : {};
-          if (!chosen) {
-            delivered = Promise.resolve({ ok: true, undelivered: true });
-            return;
-          }
-          delivered = this.forwarded(entry, agent.key, key, gateway, {
+          const forwardTurn = {
             ...options,
-            ...chosen,
             activity: { ...activity, current: valid },
-            prompt: async (fresh) => {
+            prompt: async (fresh: boolean) => {
               if (!valid()) return undefined;
               // A wake is rebuilt as it is sent, as a refresh would be.
               if (!fresh && !wake) return { text, shown };
@@ -1238,6 +1234,27 @@ export class GooseRuntime {
                 shown: rebuilt.shown,
               };
             },
+          };
+          // A running turn at the same route and thread takes it as a steer,
+          // on the turn's own model route.
+          const steerer = entry.steerers.get(key);
+          const steered =
+            steerer?.mark === steerMark(gateway)
+              ? await steerer.steer(forwardTurn)
+              : undefined;
+          if (steered) {
+            delivered = steered.settled;
+            return;
+          }
+          // A forwarded turn of its own: its route chooses now.
+          const chosen = chooseModel ? await chooseModel() : {};
+          if (!chosen) {
+            delivered = Promise.resolve({ ok: true, undelivered: true });
+            return;
+          }
+          delivered = this.forwarded(entry, agent.key, key, gateway, {
+            ...forwardTurn,
+            ...chosen,
           });
           return;
         }
@@ -1682,6 +1699,7 @@ export class GooseRuntime {
         subagents,
       ));
     const { activity } = turn;
+    let steerer: Steerer | undefined;
     const done = forwardedTurn(
       {
         open: (signal) =>
@@ -1779,6 +1797,52 @@ export class GooseRuntime {
               this.usageOn() ? key : undefined,
             );
         },
+        // A conversation's later message joins the running prompt; a one-off
+        // turn has no conversation to take one from.
+        ...(held && {
+          steerable: (session: AcpSession | undefined) => {
+            if (steerer && entry.steerers.get(key) === steerer)
+              entry.steerers.delete(key);
+            steerer = undefined;
+            if (!session) return;
+            const own: Steerer = {
+              mark: steerMark(gateway),
+              steer: async (next) => {
+                const first = await next.prompt(false);
+                if (
+                  !first ||
+                  entry.steerers.get(key) !== own ||
+                  !session.steers(next.model, next.effort)
+                )
+                  return undefined;
+                let nextShown = first.shown;
+                const settled = session.send(
+                  first.text,
+                  {
+                    ...next.activity,
+                    // Wrapped as a steer when sent, or sent as is should the
+                    // turn end first and it run as the next prompt.
+                    refresh: async () => {
+                      const prompt = await next.prompt(false);
+                      nextShown = prompt?.shown ?? nextShown;
+                      return prompt?.text ?? first.text;
+                    },
+                    delivered: () => {
+                      if (nextShown !== undefined) held.shown(nextShown);
+                      next.activity?.delivered?.();
+                    },
+                  },
+                  next.model,
+                  next.effort,
+                  next.kept,
+                );
+                return { settled };
+              },
+            };
+            steerer = own;
+            entry.steerers.set(key, own);
+          },
+        }),
         outlives: (retirement, exited) => {
           // Before the turn ends: by then, one whose process exited is
           // confirmed retired or failed.
@@ -2070,6 +2134,7 @@ export class GooseRuntime {
       tools: undefined as unknown as ToolServer,
       retiring: new Set(),
       forwarding: new Map(),
+      steerers: new Map(),
       contexts: new Map(),
       folders: new Map(),
       located: new Map(),
@@ -2391,6 +2456,19 @@ type ForwardTurn = Readonly<{
   effort?: string;
   kept?: string;
 }>;
+
+/** A running forwarded turn's steer, for messages at its `mark`: the steered
+ * message's answer, or undefined when it can't join and needs its own turn. */
+type Steerer = Readonly<{
+  mark: string;
+  steer(
+    turn: ForwardTurn,
+  ): Promise<Readonly<{ settled: Promise<Settled> }> | undefined>;
+}>;
+/** A steered message runs under the turn's frozen headers, which name the
+ * turn's route and first message: another route or thread needs its own. */
+const steerMark = ({ route, turn }: Gateway) =>
+  JSON.stringify([route.revision, turn.channel_id, turn.thread_id]);
 
 const COMMUNITY_FORWARDING_UNSUPPORTED =
   "Goose cannot use the agent gateway with Community session scope. Choose Thread or Channel scope.";

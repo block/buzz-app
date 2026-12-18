@@ -1522,6 +1522,190 @@ describe.skipIf(!BIN)("goose-acp", () => {
     }
   });
 
+  it("steers a later message into a running forwarded turn", {
+    timeout: 120_000,
+  }, async () => {
+    const bodies: string[] = [];
+    let steerTaken!: () => void;
+    const taken = new Promise<void>((resolve) => (steerTaken = resolve));
+    const provider = createServer(async (request, response) => {
+      let body = "";
+      for await (const chunk of request) body += chunk;
+      const path = request.url ?? "";
+      if (request.method === "GET") {
+        response.writeHead(200, { "Content-Type": "application/json" });
+        response.end(
+          JSON.stringify(
+            path.endsWith("serving-endpoints")
+              ? { endpoints: [{ name: "fake-model" }] }
+              : { name: "fake-model" },
+          ),
+        );
+        return;
+      }
+      bodies.push(body);
+      const call = bodies.length;
+      // The first model call stays open until the steer is taken, so it
+      // lands mid-run.
+      if (call === 1)
+        await Promise.race([
+          taken,
+          new Promise((resolve) => setTimeout(resolve, 30_000)),
+        ]);
+      const tool = (text: string, final: boolean) => ({
+        index: 0,
+        delta: {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: `call_${call}`,
+              type: "function",
+              function: {
+                name: "buzz__send",
+                arguments: JSON.stringify({
+                  audience: "everyone",
+                  text,
+                  ...(final ? { final: true } : {}),
+                }),
+              },
+            },
+          ],
+        },
+      });
+      const choices =
+        call === 1
+          ? [
+              tool("Working on it.", false),
+              { index: 0, delta: {}, finish_reason: "tool_calls" },
+            ]
+          : call === 2
+            ? [
+                tool(
+                  body.includes("BANANA") ? "saw banana" : "no banana",
+                  true,
+                ),
+                { index: 0, delta: {}, finish_reason: "tool_calls" },
+              ]
+            : [
+                { index: 0, delta: { role: "assistant", content: "Done." } },
+                { index: 0, delta: {}, finish_reason: "stop" },
+              ];
+      response.writeHead(200, { "Content-Type": "text/event-stream" });
+      for (const choice of choices)
+        response.write(
+          `data: ${JSON.stringify({ id: `r${call}`, object: "chat.completion.chunk", created: 1, model: "fake-model", choices: [choice] })}\n\n`,
+        );
+      response.end("data: [DONE]\n\n");
+    });
+    await new Promise<void>((resolve) =>
+      provider.listen(0, "127.0.0.1", resolve),
+    );
+    const address = provider.address();
+    if (!address || typeof address === "string")
+      throw new Error("No provider address");
+    const base = `http://127.0.0.1:${address.port}`;
+    const root = mkdtempSync(join(tmpdir(), "buzz-goose-steer-"));
+    mkdirSync(join(root, "config"), { recursive: true });
+    writeFileSync(
+      join(root, "config", "config.yaml"),
+      `GOOSE_PROVIDER: databricks\nGOOSE_MODEL: fake-model\nDATABRICKS_HOST: ${base}/ordinary\n`,
+    );
+    const sent: string[] = [];
+    const tools: ToolServer = async (_conversation, message) => {
+      if (message.method === "tools/call") {
+        sent.push(
+          String(
+            (message.params as { arguments?: { text?: unknown } })?.arguments
+              ?.text,
+          ),
+        );
+        return {
+          jsonrpc: "2.0",
+          id: message.id,
+          result: { content: [{ type: "text", text: "Sent." }] },
+        };
+      }
+      return respond(undefined, {}, message);
+    };
+    const generation: Generation = {
+      url: `${base}/turn`,
+      revision: 1,
+      isSealed: () => false,
+      admitted: () => bodies.length > 0,
+      noProxy: "127.0.0.1,localhost",
+      seal: () => undefined,
+      close: async () => undefined,
+      revoked: new Promise<void>(() => undefined),
+      isRevoked: () => false,
+      refused: () => undefined,
+      associate: async () => undefined,
+      registerChild: async () => ({ type: "registered" }),
+    };
+    const cwd = mkdtempSync(join(tmpdir(), "buzz-goose-"));
+    const retired: Promise<void>[] = [];
+    let steered: Promise<unknown> | undefined;
+    let registered = 0;
+    let cleared = 0;
+    try {
+      const settled = await forwardedTurn(
+        {
+          open: async () => generation,
+          start: (env, onProcess) =>
+            GooseProcess.start(spawn, {
+              cwd,
+              env: {
+                GOOSE_PATH_ROOT: root,
+                GOOSE_DISABLE_KEYRING: "1",
+                ...env,
+              },
+              serve,
+              onProcess,
+            }),
+          launch: async () => ({ cwd, systemPrompt: "You are a Buzz agent." }),
+          tools,
+          provider: "databricks",
+          choice: () => ({ provider: "databricks", model: "fake-model" }),
+          conversation: "channel/steer-test",
+          prompt: async () => "Check staging.",
+          // As the runtime's steerer does, once goose is in its run.
+          steerable: (session) => {
+            if (!session) {
+              cleared++;
+              return;
+            }
+            registered++;
+            steered = (async () => {
+              await expect
+                .poll(() => bodies.length, { timeout: 30_000, interval: 50 })
+                .toBe(1);
+              expect(session.steers()).toBe(true);
+              return session.send("Also: BANANA", {
+                refresh: async () => "Also: BANANA",
+                delivered: steerTaken,
+              });
+            })();
+          },
+          outlives: (retirement) => void retired.push(retirement),
+          signal: new AbortController().signal,
+        },
+        "The route changed",
+      );
+      await Promise.all(retired);
+      expect(settled).toMatchObject({ ok: true });
+      await expect(steered).resolves.toMatchObject({ ok: true });
+      expect([registered, cleared]).toEqual([1, 1]);
+      // The model saw the steer in the same run, on its next call.
+      expect(bodies[0]).not.toContain("BANANA");
+      expect(bodies[1]).toContain("BANANA");
+      expect(sent).toEqual(["Working on it.", "saw banana"]);
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        provider.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  });
+
   it("keeps a forwarded final send's tool result persisted for the next turn", {
     timeout: 120_000,
   }, async () => {

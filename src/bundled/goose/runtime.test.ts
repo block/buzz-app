@@ -6937,6 +6937,38 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
+  it("steers a running forwarded turn with a message in its thread", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      const later = message("2", "@Gander also check the tests", {
+        tags: [
+          ["h", channel],
+          ["e", root.id, "", "reply"],
+          ["p", self],
+        ],
+      });
+      await f.deliver(later, dispatched());
+      const turn = f.fake.geese[0]?.turns[0];
+      await vi.waitFor(() => expect(turn?.steered).toHaveLength(1));
+      expect(turn?.steered[0]).toContain("also check the tests");
+      // One generation and one goose: the message joined the turn.
+      expect(g.opens).toHaveLength(1);
+      expect(f.fake.geese).toHaveLength(1);
+      turn?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      expect(g.opens).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("runs a standalone turn on a binding of its own, saving nothing, and the agent retires only once its goose has exited and closed", async () => {
     const g = gateway();
     const f = setup({ forwarding: g.forwarding, hold: true });

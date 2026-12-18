@@ -30,6 +30,7 @@ it("offers appearance, clock, names and the message and agent preferences, and n
     { key: "appearance.accent", value: "citrus", saved: true },
     { key: "appearance.vibe", value: "low", saved: true },
     { key: "appearance.message_width", value: "narrow", saved: true },
+    { key: "appearance.unread_activity", value: "dot", saved: true },
     { key: "conversations.message_density", value: "default", saved: true },
     {
       key: "conversations.profile_picture_size",
@@ -92,6 +93,10 @@ it("changes appearance as its own controls do: live, saved and announced", () =>
   ).toBe("1.2");
   expect(set(settings, "appearance.accent", "cobalt").value).toBe("cobalt");
   expect(set(settings, "appearance.vibe", "high").value).toBe("high");
+  expect(set(settings, "appearance.unread_activity", "highlight").value).toBe(
+    "highlight",
+  );
+  expect(document.documentElement.dataset.unreadActivity).toBe("highlight");
   expect(set(settings, "conversations.message_density", "compact").value).toBe(
     "compact",
   );
@@ -100,16 +105,25 @@ it("changes appearance as its own controls do: live, saved and announced", () =>
     set(settings, "conversations.profile_picture_size", "large").value,
   ).toBe("large");
   expect(document.documentElement.dataset.messageAvatarSize).toBe("large");
-  expect(listener).toHaveBeenCalledTimes(6);
+  expect(listener).toHaveBeenCalledTimes(7);
   appearance.dispose();
   // Another window, or the next launch, reads what was saved.
   const next = createAppearance(window);
   expect(
     deviceSettings(next)
       .list()
-      .slice(0, 7)
+      .slice(0, 8)
       .map(({ value }) => value),
-  ).toEqual(["dark", 120, "cobalt", "high", "narrow", "compact", "large"]);
+  ).toEqual([
+    "dark",
+    120,
+    "cobalt",
+    "high",
+    "narrow",
+    "highlight",
+    "compact",
+    "large",
+  ]);
   next.dispose();
 });
 

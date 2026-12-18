@@ -121,6 +121,8 @@ it.each([
       densityError: null,
       avatarSize: "small",
       avatarSizeError: null,
+      unreadActivity: "dot",
+      unreadActivityError: null,
     });
     expect(b.root.dataset.colorMode).toBe(app.snapshot().mode);
     expect(b.meta.setAttribute).toHaveBeenLastCalledWith(
@@ -571,6 +573,47 @@ it.each([
     app.dispose();
   },
 );
+
+it.each([
+  [null, "dot"],
+  ["bold", "dot"],
+  ["dot", "dot"],
+  ["highlight", "highlight"],
+] as const)(
+  "bootstrap and service agree on stored unread activity style %j",
+  (stored, style) => {
+    const b = browser();
+    if (stored !== null) b.values.set("buzz-unread-activity.v1", stored);
+    runInNewContext(readFileSync("public/appearance-init.js", "utf8"), {
+      localStorage: b.storage,
+      document: b.host.document,
+      matchMedia: b.host.matchMedia,
+    });
+    expect(b.root.dataset.unreadActivity).toBe(style);
+    const app = createAppearance(b.host);
+    expect(app.snapshot().unreadActivity).toBe(style);
+    expect(b.root.dataset.unreadActivity).toBe(style);
+    app.dispose();
+  },
+);
+
+it("keeps the unread activity style active on storage failure, retries, and follows other windows", () => {
+  const b = browser();
+  const app = createAppearance(b.host);
+  b.storage.setItem.mockImplementationOnce(() => {
+    throw new Error("denied");
+  });
+  app.setUnreadActivity("highlight");
+  expect(b.root.dataset.unreadActivity).toBe("highlight");
+  expect(app.snapshot().unreadActivityError).not.toBeNull();
+  app.setUnreadActivity("highlight");
+  expect(b.values.get("buzz-unread-activity.v1")).toBe("highlight");
+  expect(app.snapshot().unreadActivityError).toBeNull();
+  b.values.set("buzz-unread-activity.v1", "dot");
+  b.change("buzz-unread-activity.v1");
+  expect(b.root.dataset.unreadActivity).toBe("dot");
+  app.dispose();
+});
 
 it("keeps the profile picture size active on storage failure, retries, and follows other windows", () => {
   const b = browser();

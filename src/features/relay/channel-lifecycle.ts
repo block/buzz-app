@@ -130,6 +130,8 @@ export function createChannelLifecycle({
   // The one read `trailing` refreshes queue behind a pending read.
   let trailing: Promise<void> | undefined;
   let trailingStrong = false;
+  // A queued caller without a signal: the read outlives every caller's.
+  let trailingOwned = false;
   // When this epoch's last visibility refresh succeeded.
   let refreshedAt: number | undefined;
   let refreshStrong = false;
@@ -384,6 +386,7 @@ export function createChannelLifecycle({
           if (!options?.trailing) return refresh;
           // The pending read may predate this call.
           if (strong) trailingStrong = true;
+          if (!caller) trailingOwned = true;
           if (!trailing) {
             const started = epoch;
             const next: Promise<void> = refresh.then(() => {
@@ -391,9 +394,11 @@ export function createChannelLifecycle({
               if (trailing !== next || started !== epoch) return;
               trailing = undefined;
               const strong = trailingStrong;
+              const owned = trailingOwned;
               trailingStrong = false;
+              trailingOwned = false;
               return capability.refreshVisibility(
-                caller,
+                owned ? undefined : caller,
                 strong ? { strong } : undefined,
               );
             });
@@ -700,6 +705,7 @@ export function createChannelLifecycle({
       refresh = undefined;
       trailing = undefined;
       trailingStrong = false;
+      trailingOwned = false;
       owedStrong = false;
       refreshedAt = undefined;
       visibility = undefined;

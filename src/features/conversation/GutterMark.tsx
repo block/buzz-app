@@ -46,10 +46,8 @@ export function gutterPreviewLabel({
   title: string;
   chatLabel?: string | undefined;
 }) {
-  if (inline)
-    return `${mark?.open ? mark.title : "Show message"}: ${name}: ${title}`;
-  if (relayed) {
-    const author = chatLabel ? `${name} from ${chatLabel}` : name;
+  if (inline || relayed) {
+    const author = !inline && chatLabel ? `${name} from ${chatLabel}` : name;
     return `${mark?.open ? mark.title : "Show message"}: ${author}: ${title}`;
   }
   return `${mark?.open ? mark.title : "Open thread"}: ${title} by ${name}`;

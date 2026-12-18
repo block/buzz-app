@@ -109,7 +109,21 @@ export function useChatLinkSharing(
       running.current = false;
     }
   }
+  /** The linked chats `prepare` would offer to share; any others it lets through. */
+  function handles(sources: readonly string[]): string[] {
+    if (!session) return [];
+    const list = session.channels.list().channels;
+    if (!chatShareDestination(list.find((channel) => channel.id === channelId)))
+      return [];
+    return sources.filter((id) =>
+      ownSolo(
+        list.find((channel) => channel.id === id),
+        session.viewer,
+      ),
+    );
+  }
   return {
+    handles,
     async prepare(
       sources: readonly string[],
       signal: AbortSignal,
@@ -119,7 +133,8 @@ export function useChatLinkSharing(
       if (!session) return true;
       const list = session.channels.list().channels;
       const destination = list.find((channel) => channel.id === channelId);
-      if (!chatShareDestination(destination)) return true;
+      const shared = handles(sources);
+      if (!shared.length) return true;
       const check = () => {
         signal.throwIfAborted();
         if (!current())
@@ -137,9 +152,8 @@ export function useChatLinkSharing(
           ? (destination.members?.filter((key) => key !== session.viewer) ?? [])
           : [];
       let skipped = false;
-      for (const id of new Set(sources)) {
+      for (const id of new Set(shared)) {
         const chat = list.find((channel) => channel.id === id);
-        if (!ownSolo(chat, session.viewer)) continue;
         if (
           readers.length &&
           chat?.visibility === "private" &&

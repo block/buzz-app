@@ -1168,6 +1168,9 @@ export async function connectNativeTransport(
     ...(readCommunity
       ? {
           async readStateSnapshot(signal: AbortSignal) {
+            const verifyEvents = transport.verifyStored;
+            if (!verifyEvents)
+              throw new Error("Read-state snapshot verifier unavailable");
             const response = await admitSignedRequest(
               origin,
               transport.viewer,
@@ -1189,6 +1192,8 @@ export async function connectNativeTransport(
               JSON.parse(await readSnapshotText(response)),
               transport.viewer,
               readCommunity,
+              (events, verifySignal) =>
+                verifyEvents.call(transport, events, verifySignal),
               signal,
             );
           },

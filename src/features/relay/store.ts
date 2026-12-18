@@ -690,9 +690,9 @@ export function createChannelStore(
   let current: string | undefined;
   const mediaIntents: string[] = [];
   let hydration: Promise<void> | undefined;
-  /** A restore under the saved roster skipped heads too old for it; the
-   * complete roster restores them. */
-  let hydrationDeferred = false;
+  /** Whether a restore has run, or is queued, under the relay's complete
+   * roster. One under the saved roster skips heads too old for it. */
+  let hydrationConfirmed = false;
   let revealHydration: (() => void) | undefined;
   let initialHydration = new Promise<void>((resolve) => {
     revealHydration = resolve;
@@ -2206,7 +2206,6 @@ export function createChannelStore(
       }
       // Membership a day old may not show messages older than itself.
       if (!confirmed && now() - record.savedAt >= UNCONFIRMED_HEAD_MAX_AGE) {
-        hydrationDeferred = true;
         if (initial) reveal?.();
         continue;
       }
@@ -2888,9 +2887,12 @@ export function createChannelStore(
     // after the restore began would then discard every saved head.
     if (prepared && !hydration && (cached || complete)) {
       const reveal = revealHydration;
+      hydrationConfirmed = !!complete;
       hydration = hydrate(!!complete).finally(() => reveal?.());
-    } else if (prepared && hydration && hydrationDeferred && complete) {
-      hydrationDeferred = false;
+    } else if (prepared && hydration && !hydrationConfirmed && complete) {
+      // The pass under the saved roster may still be running, with older
+      // heads yet to skip: queue the confirmed pass whatever it has seen.
+      hydrationConfirmed = true;
       const generation = epoch;
       hydration = hydration.then(() => {
         if (!disposed && generation === epoch) return hydrate(true);
@@ -4984,7 +4986,7 @@ export function createChannelStore(
     cleared++;
     creationReads.clear();
     hydration = undefined;
-    hydrationDeferred = false;
+    hydrationConfirmed = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -5943,7 +5945,7 @@ export function createChannelStore(
       if (!read.complete || !authorized(id)) creationReads.delete(id);
     revokedEpoch = epoch;
     hydration = undefined;
-    hydrationDeferred = false;
+    hydrationConfirmed = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;

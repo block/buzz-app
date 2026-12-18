@@ -1270,6 +1270,69 @@ describe("device-local startup", () => {
       expect(channels.window("alpha").rows).toEqual([]);
     },
   );
+  it("restores a days-old head when the relay's roster lands while a newer head is still verifying", async () => {
+    const storage = disk();
+    const beta = [
+      roster(relay, "beta", [viewer.pubkey]),
+      metadata(relay, "beta", "Beta"),
+    ];
+    storage.seedRoster([...discovery, ...beta]);
+    const recent = message(viewer, "beta", "recent", 20);
+    storage.seedHeads([
+      {
+        channelId: "beta",
+        savedAt: Date.now(),
+        events: [
+          recent,
+          bounds(relay, "beta", "head", { has_more: false, next_cursor: null }),
+        ],
+        profiles: [],
+      },
+      {
+        channelId: "alpha",
+        savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+        events: head("saved"),
+        profiles: [],
+      },
+    ]);
+    const verifying = deferred<void>();
+    let reached = false;
+    const { owner, channels, query, membership } = setup(
+      storage,
+      false,
+      undefined,
+      false,
+      undefined,
+      async (saved) => {
+        if (saved.some((value) => (value as RelayEvent).id === recent.id)) {
+          reached = true;
+          await verifying.promise;
+        }
+        // No host verifier: the store verifies in JavaScript.
+        throw new Error("unavailable");
+      },
+    );
+    const read = deferred<RelayEvent[]>();
+    query.mockImplementation(async (filters) => {
+      if (filters.some((f) => f.kinds?.includes(39002)))
+        return membership.promise;
+      if (filters.some((f) => f["#h"]?.includes("alpha"))) return read.promise;
+      return [];
+    });
+    void owner.restore();
+    channels.ensureList();
+    channels.ensure("alpha");
+    await vi.waitFor(() => expect(reached).toBe(true));
+    membership.resolve([...discovery, ...beta]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    verifying.resolve();
+    await vi.waitFor(() =>
+      expect(channels.window("alpha")).toMatchObject({
+        freshness: "cached",
+        rows: [{ content: "saved" }],
+      }),
+    );
+  });
   it.each(["confirm", "omit", "deny"])(
     "revalidates demanded cached membership omitted by byte-limited discovery: %s",
     async (outcome) => {

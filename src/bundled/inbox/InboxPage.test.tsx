@@ -4348,6 +4348,8 @@ it("keeps an unfinished row's updating placeholder while recovery retries the fe
   // Retry's initial query times out: recovery owns it, so the row waits.
   timedOut = true;
   vi.useFakeTimers();
+  // The retry delays are randomized; pin them so 5,250 ms covers all four.
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   try {
     fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
     await act(() => vi.advanceTimersByTimeAsync(5_250));
@@ -4358,6 +4360,7 @@ it("keeps an unfinished row's updating placeholder while recovery retries the fe
     expect(unfinished()).toHaveAccessibleDescription("Preview updating…");
     expect(screen.queryByText("OLD BODY")).not.toBeInTheDocument();
   } finally {
+    random.mockRestore();
     vi.useRealTimers();
   }
 });

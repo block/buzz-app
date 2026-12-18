@@ -70,7 +70,7 @@ export type ThreadResume = Readonly<{
   limited: boolean;
 }>;
 /** Every ID a deletion among these events names, valid or not. */
-function deletionTargets(events: Iterable<EventData>) {
+export function deletionTargets(events: Iterable<EventData>) {
   const ids = new Set<string>();
   for (const event of events)
     if (event.kind === 5 || event.kind === 9005)
@@ -157,6 +157,7 @@ export function createThreadView({
   reader: sourceReader,
   targetReader: sourceTargetReader = sourceReader,
   admitTarget,
+  admitDiscovery = (events) => events,
   seed,
   resume,
   localHistory,
@@ -184,6 +185,7 @@ export function createThreadView({
   agentOwner?: ((pubkey: string) => string | undefined) | undefined;
   reader: RelayReader;
   targetReader?: RelayReader;
+  admitDiscovery?: (events: readonly RelayEvent[]) => readonly RelayEvent[];
   admitTarget?: (events: readonly RelayEvent[]) => readonly RelayEvent[];
   seed: RelayEvent | undefined;
   /** Ignored by exact views and by a view of a reply. */
@@ -245,6 +247,7 @@ export function createThreadView({
   let branchOpening: Parameters<ThreadView["refresh"]>[0];
   let disposed = false;
   let rootId: string | undefined;
+  let discoveryInvalidated = false;
   let verifiedRootId: string | undefined;
   let rootProofAtDrop: string | undefined;
   let rootProofEpoch = 0;
@@ -1021,8 +1024,8 @@ export function createThreadView({
         // page.
         readKind: replace && !(background && older) ? "refresh" : "older",
       });
-    const readRoot = (id: string, fresh = false) =>
-      reader.read([{ ids: [id], "#h": [channelId], limit: 1 }], {
+    const readRoot = (id: string, fresh = false, source = reader) =>
+      source.read([{ ids: [id], "#h": [channelId], limit: 1 }], {
         signal: owned.signal,
         fresh,
         ...yielding,
@@ -1116,7 +1119,19 @@ export function createThreadView({
       let discoveredRoot: readonly RelayEvent[] | undefined;
       if (!rootId) {
         // This lookup can verify the root. A preview's pending read may predate a deletion.
-        const selected = await readRoot(messageId, true);
+        // Keep the answer out of shared views until any live deletion that
+        // raced it has been checked against a fresh relay answer.
+        discoveryInvalidated = false;
+        let selected = await readRoot(messageId, true, targetReader);
+        if (!active()) return;
+        if (discoveryInvalidated && selected.length) {
+          discoveryInvalidated = false;
+          selected = await readRoot(messageId, true, targetReader);
+          if (!active()) return;
+          if (discoveryInvalidated && selected.length)
+            throw new Error("The selected message changed during lookup.");
+        }
+        if (!unadmitted) selected = admitDiscovery(selected);
         if (!active()) return;
         const event = selected.find(
           (event) =>
@@ -1169,7 +1184,8 @@ export function createThreadView({
         firstWindow = readWindow(threadRoot, !!early);
         firstWindow.catch(() => undefined);
       }
-      const rootResponse = await rootRead;
+      // Retain a discovered root synchronously so live overlays can find it.
+      const rootResponse = discoveredRoot ?? (await rootRead);
       if (!active()) return;
       const root = admit(rootResponse);
       if (!active()) return;
@@ -1383,6 +1399,11 @@ export function createThreadView({
         revisionCount++;
       }
       return revisionCount;
+    },
+    // An unknown target gives no authority to admit the deletion itself.
+    invalidateDiscovery(ids: ReadonlySet<string>) {
+      if (!rootId && controller && ids.has(messageId))
+        discoveryInvalidated = true;
     },
     receive,
     purge,

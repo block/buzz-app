@@ -199,7 +199,12 @@ import { messageAddressRegistrations } from "../agents/message-delivery-storage"
 import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
 import { foldMessages, messageAuthor } from "./fold";
-import { createThreadView, resumeAfter, type ThreadResume } from "./threads";
+import {
+  createThreadView,
+  deletionTargets,
+  resumeAfter,
+  type ThreadResume,
+} from "./threads";
 import { ByteLru } from "./budget";
 import { runtimePerformance } from "../developer/runtime-performance";
 import { noteObservedBatch, noteRefilter } from "./view-counts";
@@ -4652,6 +4657,7 @@ export function createRelaySession(
         agentOwner: profiles.queries.owner,
         reader: options?.exact ? targetReader : verified,
         targetReader,
+        admitDiscovery: (events) => accept(events),
         admitTarget: (events) => accept(events, false),
         exact: options?.exact ?? false,
         openedRoot: options?.openedRoot,
@@ -5826,6 +5832,12 @@ export function createRelaySession(
     },
     receive(events, provenance) {
       if (closed) return;
+      // Visibility drops deletions whose target is still being looked up.
+      if (threads.size) {
+        const deleted = deletionTargets(events);
+        if (deleted.size)
+          for (const thread of threads) thread.invalidateDiscovery(deleted);
+      }
       receiveSidebar(events);
       reminders?.receive(events);
       const candidates = new Set<string>();

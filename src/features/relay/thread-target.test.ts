@@ -392,6 +392,36 @@ it("never verifies a root deleted while a preview lookup was in flight", async (
   expect(thread.snapshot()).toMatchObject({ missing: true, root: undefined });
 });
 
+it.each(["missing", "error"])(
+  "never shows a root deleted during discovery when the recheck returns %s",
+  async (outcome) => {
+    const h = setup(root.id);
+    const thread = h.session.thread("a", root.id, { reading: true });
+    let exposed = false;
+    thread.subscribe(() => {
+      const snapshot = thread.snapshot();
+      exposed ||= !!snapshot.root || !!snapshot.rootVerified;
+    });
+    const loading = thread.refresh();
+    const lookup = await h.sent();
+    expect(lookup.filters[0]?.ids).toEqual([root.id]);
+    h.traffic.receive([aux(5, root)]);
+    lookup.respond([root]);
+    const recheck = await h.sent();
+    if (outcome === "error") recheck.fail(new Error("offline"));
+    else recheck.respond([]);
+    await loading;
+    expect(exposed).toBe(false);
+    expect(h.session.thread("a", root.id).snapshot().root).toBeUndefined();
+    expect(recheck.filters[0]?.ids).toEqual([root.id]);
+    expect(thread.snapshot()).toMatchObject({
+      status: "error",
+      missing: outcome === "missing" || undefined,
+      root: undefined,
+    });
+  },
+);
+
 it("an opening that names its root does not join a preview's older window read", async () => {
   const h = setup(reply.id, false, root.id);
   const preview = h.session.thread("a", root.id);

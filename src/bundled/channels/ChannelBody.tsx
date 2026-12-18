@@ -181,7 +181,7 @@ export const ChannelBody = memo(function ChannelBody({
   return (
     <ConversationTimeline
       continuityKey={continuityKey}
-      loadingAt={headLoadingAt.current}
+      loadingAt={loadingAt}
       intro={intro}
       trailing={trailing}
       latestRequest={latestRequest}

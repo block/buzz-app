@@ -1288,7 +1288,7 @@ function Timeline({
     window.status === "ready" &&
     !window.historyLimited &&
     !window.error;
-  const [showLoadingAt, setShowLoadingAt] = useState(loadingAt);
+  const [fillLoadingAt, setFillLoadingAt] = useState(loadingAt);
   const [openingPending, setOpeningPending] = useState(
     () =>
       canFill &&
@@ -3043,8 +3043,8 @@ function Timeline({
       return;
     }
     if (opening)
-      setShowLoadingAt(
-        timelineLoadingAt(queries.channels.windowLatencyMs?.(), showLoadingAt),
+      setFillLoadingAt(
+        timelineLoadingAt(queries.channels.windowLatencyMs?.(), fillLoadingAt),
       );
     olderRequested.current = {
       at: performance.now(),
@@ -3059,7 +3059,7 @@ function Timeline({
     channelId,
     canFill,
     opening,
-    showLoadingAt,
+    fillLoadingAt,
     rows.length,
     awaitingHead,
     targetId,
@@ -3771,9 +3771,9 @@ function Timeline({
   return (
     <>
       <MessageContextMenus>{feed}</MessageContextMenus>
-      {opening && window.loadingOlder && showLoadingAt !== undefined && (
+      {opening && window.loadingOlder && fillLoadingAt !== undefined && (
         <div className={styles.openingMessages}>
-          <MessageLoading timelineAt={showLoadingAt} />
+          <MessageLoading timelineAt={fillLoadingAt} />
         </div>
       )}
       {/* After the history, so keyboard order follows the card's place

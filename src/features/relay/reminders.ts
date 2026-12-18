@@ -1,6 +1,6 @@
 // NIP-ER reminders (kind 30300): the viewer's self-encrypted, replaceable reminder list.
 // Encryption and signing stay in the host; this owner sees only decoded intent.
-import { retryRead } from "./read-retry";
+import { retryRead } from "./read-retry.ts";
 import type { ReadFilter, RelayEvent } from "./events";
 import { freezeArray } from "../../shared/freeze-array.ts";
 

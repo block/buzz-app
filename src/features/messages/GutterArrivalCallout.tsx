@@ -31,7 +31,7 @@ import {
   type GutterArrivalSide,
   rimStrokeDash,
 } from "./gutter-arrival-preview";
-import type { MinimizedRenderers } from "./minimized-messages";
+import type { MinimizedMessages } from "./minimized-messages";
 import { isGutterPaneVisible } from "./use-gutter-arrival-preview";
 import { LINE_PX, toPixels } from "./wheel-smoothing";
 import styles from "./GutterMarkRun.module.css";
@@ -46,7 +46,7 @@ export type GutterArrivalCalloutProps = {
   side: GutterArrivalSide;
   phase: GutterArrivalPhase;
   rows: readonly ChannelMessage[];
-  minimized?: MinimizedRenderers | undefined;
+  minimized?: MinimizedMessages | undefined;
   contributions: readonly Contribution<GutterMark>[];
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
@@ -692,7 +692,10 @@ export function GutterArrivalCallout({
           const authorName = name(row);
           const card = minimized?.get(row.id);
           const info = describeArrivalPreview(row, card?.title);
-          const kindLabel = card?.renderer.title ?? mark?.title ?? "Thread";
+          const kindLabel =
+            card?.renderer?.title ??
+            mark?.title ??
+            (card ? "Message" : "Thread");
           const thumbUrl = arrivalThumbnailUrl(row, session.media);
           const isAgent =
             !!row.relayedFrom?.verified ||
@@ -710,9 +713,9 @@ export function GutterArrivalCallout({
               tabIndex={-1}
               className={styles.arrivalItem}
               aria-label={gutterPreviewLabel({
-                renderer: card?.renderer,
+                inline: !!card,
                 relayed,
-                mark,
+                mark: card?.renderer ? undefined : mark,
                 name: authorName,
                 title: info.title,
               })}

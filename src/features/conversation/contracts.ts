@@ -638,8 +638,8 @@ export type GutterMark = Readonly<{
   /** Opens a matching thread from a hover-card row, a title line in the
    * expanded tray, or a Command/Control-click on a single mark. A plain click
    * or Enter on any mark expands it. Return true after opening the
-   * destination; other results open the host thread. Reply and the reply
-   * count still open the host thread. */
+   * destination. Otherwise a plain Solo title without replies opens inline,
+   * and ordinary thread titles open their thread. */
   open?(message: ChannelMessage): boolean;
 }>;
 

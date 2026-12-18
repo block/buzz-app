@@ -501,6 +501,119 @@ it.each(["rows", "gutter"] as const)(
   },
 );
 
+it.each(["rows", "gutter"] as const)(
+  "opens a plain Solo title inline after the viewer responds in %s",
+  async (mode) => {
+    setThreadTitlePresentation(SCOPE, CHANNEL, mode);
+    let pending = true;
+    let refresh = () => {};
+    const message = makeMessage("b".repeat(64), {
+      threadTitle: true,
+      content: "Saturday picnic",
+    });
+    const h = createHarness({
+      startsThreads: false,
+      gutterMode: mode === "gutter",
+      initialRows: [message],
+      additions: {
+        accessories: contribution({
+          id: "invitation",
+          title: "Invitation",
+          placement: "response" as const,
+          component: () =>
+            pending ? (
+              <button
+                type="button"
+                onClick={() => {
+                  pending = false;
+                  refresh();
+                }}
+              >
+                Accept
+              </button>
+            ) : (
+              <span>Accepted</span>
+            ),
+        }),
+        minimizationPolicies: contribution<MinimizationPolicy>({
+          id: "pending",
+          keepExpanded: ({ viewer }) => viewer === VIEWER && pending,
+          subscribe(listener) {
+            refresh = listener;
+            return () => {};
+          },
+        }),
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    expect(screen.queryByText("Accepted")).toBeNull();
+    vi.useRealTimers();
+    if (mode === "gutter") {
+      await userEvent
+        .setup()
+        .hover(screen.getByRole("button", { name: /Saturday picnic/ }));
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: /Show message: .*Saturday picnic/,
+        }),
+      );
+    }
+    const line = screen.getByRole("button", {
+      name: /Message by .*Saturday picnic/,
+    });
+    if (mode === "rows") fireEvent.click(line);
+    expect(line).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Accepted")).toBeVisible();
+    expect(screen.getAllByText("Saturday picnic")).toHaveLength(2);
+    expect(
+      screen.queryByRole("button", { name: /^(Reply|View thread)/ }),
+    ).toBeNull();
+    fireEvent.click(line);
+    expect(line).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("status", { name: "Opened destination" }),
+    ).toBeNull();
+    h.update([{ ...message, replyCount: 1 }]);
+    fireEvent.click(
+      screen.getByRole("button", { name: /Thread by .*Saturday picnic/ }),
+    );
+    expect(
+      screen.getByRole("status", { name: "Opened destination" }),
+    ).toHaveTextContent("Opened thread");
+  },
+);
+
+it("lets a matching mark handle a plain Solo title and falls back inline on error", () => {
+  setThreadTitlePresentation(SCOPE, CHANNEL, "rows");
+  let claimed = true;
+  createHarness({
+    startsThreads: false,
+    gutterMode: false,
+    initialRows: [
+      makeMessage("note", { content: "Weekly notes", threadTitle: true }),
+    ],
+    additions: {
+      gutterMarks: contribution<GutterMark>({
+        id: "notes",
+        title: "Notes",
+        matches: () => true,
+        badge: () => <span>Bookmark</span>,
+        open() {
+          if (claimed) return true;
+          throw new Error("Unavailable");
+        },
+      }),
+    },
+  });
+  const line = screen.getByRole("button", { name: /Notes by .*Weekly notes/ });
+  fireEvent.click(line);
+  expect(line).toHaveAttribute("aria-expanded", "false");
+  claimed = false;
+  fireEvent.click(line);
+  expect(line).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getAllByText("Weekly notes")).toHaveLength(2);
+});
+
 it("leaves an ineligible card full size and falls back through a failed title, badge and policy", () => {
   setThreadTitlePresentation(SCOPE, CHANNEL, "rows");
   const fail = (): never => {

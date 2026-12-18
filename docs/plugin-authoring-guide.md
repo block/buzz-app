@@ -963,6 +963,11 @@ Activating the line or preview opens the card inline unless the renderer's
 `open(message)` returns exactly `true`, even if a gutter mark has its own
 destination. Notify `subscribe` listeners when the title or eligibility changes.
 
+Plain Solo titles without replies also expand inline, including response controls.
+A matching gutter mark can handle activation by returning `true` from `open`.
+This doesn't enable starting threads in Solo. Titles with replies still open
+their existing threads.
+
 Policies can keep a card or ordinary title full size with its response controls.
 `keepExpanded` receives the message, viewer public key (possibly undefined),
 layout and optional thread root. Buzz checks policies in ascending
@@ -993,15 +998,15 @@ Among active matching contributions, the lowest contribution key
 make other messages eligible. Thread-title lines show the badge and use the
 kind title in their accessible label in both **Compact rows** and the expanded gutter tray.
 
-Marks and `open` are available only when **Minimized messages** is set to
-**Gutter marks** (the default) in the channel menu. Single marks and each
-hover row also show the kind badge. A plain click or Enter
-on any mark, single or not, expands it. `open` runs when the viewer clicks a
-hover row, clicks a title line in the expanded tray, or Command/Control-clicks
-a single mark. Return `true` after opening the destination. Other results, or
-a thrown error, open the host thread. Reply and the reply count always open
-the host thread. Without a matching contribution, the host uses its thread
-badge and thread destination.
+When **Minimized messages** is set to **Gutter marks** (the default) in the
+channel menu, single marks and each hover row also show the kind badge.
+A plain click or Enter expands any mark. `open` runs when the viewer clicks
+a hover row or a title line in the expanded tray, or Command/Control-clicks
+a single mark. In **Compact rows**, it runs only for plain Solo titles
+without replies. Return `true` after opening the destination. Other results, or
+a thrown error, open the host thread or expand a plain Solo title without
+replies inline. The same fallback applies without a matching contribution.
+Reply and the reply count still open the thread where available.
 
 On hosts with `minimizedMessages`, `badge` also receives the matching
 `message`. Handle an absent message for compatibility with older hosts.

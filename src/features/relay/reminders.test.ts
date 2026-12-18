@@ -902,6 +902,7 @@ function removalHarness(history: RelayEvent[]) {
   const failures: unknown[] = [];
   const session = new AbortController();
   let query = () => Promise.resolve(history);
+  let signing: Promise<void> | undefined;
   const model = createReminders({
     viewer,
     signal: session.signal,
@@ -913,6 +914,7 @@ function removalHarness(history: RelayEvent[]) {
       },
       signDeletion: async (intent) => {
         deletions.push(intent);
+        await signing;
         return deletionOf(intent.d, intent.createdAt);
       },
     },
@@ -931,6 +933,17 @@ function removalHarness(history: RelayEvent[]) {
     deletions,
     published,
     failNext: (...errors: unknown[]) => failures.push(...errors),
+    /** Holds every signing until the returned release is called. */
+    holdSigning() {
+      let release!: () => void;
+      signing = new Promise((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        signing = undefined;
+        release();
+      };
+    },
     setHistory(events: RelayEvent[]) {
       query = () => Promise.resolve(events);
     },
@@ -1075,7 +1088,7 @@ describe("reminder removal", () => {
     expect(h.deletions.map((i) => i.d).sort()).toEqual(["r1", "r2"]);
   });
 
-  it("keeps an item another device restored during the window", async () => {
+  it("keeps an item another device restored during the window, or while its deletion was signed", async () => {
     vi.useFakeTimers({ now: 100_000 });
     const h = removalHarness(history());
     await h.model.capability.refresh();
@@ -1089,6 +1102,21 @@ describe("reminder removal", () => {
     });
     expect(h.deletions).toEqual([]);
     expect(h.visible()).toContainEqual(["r1", "pending"]);
+    // A restore dated before the deletion, landing while the host signs it.
+    const release = h.holdSigning();
+    const second = h.model.capability.scheduleRemoval(["r2"]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(h.deletions.map((intent) => intent.d)).toEqual(["r2"]);
+    h.model.receive([wire("e10", 120, "pending", "r2")]);
+    await vi.advanceTimersByTimeAsync(0);
+    release();
+    await expect(second.done).resolves.toEqual({
+      deleted: [],
+      failed: [],
+      kept: ["r2"],
+    });
+    expect(h.published).toEqual([]);
+    expect(h.visible()).toContainEqual(["r2", "pending"]);
   });
 
   it("waits out a paused lane, and shows an item the relay refused again", async () => {

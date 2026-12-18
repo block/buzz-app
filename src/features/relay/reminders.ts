@@ -492,6 +492,11 @@ export function createReminders(options: {
           { d: id, createdAt: Math.max(now(), current.createdAt) },
           signal,
         );
+        // Another device's restore or edit can land while the host signs. It
+        // wins, as one that landed before signing does.
+        const latest = heads.get(id);
+        if (latest && latest.eventId !== version)
+          return deletion.settle("kept");
         await options.publish(event, signal);
         tombstone(id, event.created_at);
         const head = heads.get(id);

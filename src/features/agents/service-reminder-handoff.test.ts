@@ -76,23 +76,29 @@ function reading(storage: AgentStore, read: () => void): AgentStore {
 }
 
 /** Fails the next `count` record reads once armed, or once armed for after
- * a stale save, after this program next drops a save as stale: as when the
- * file can't be read just after another copy wrote it. */
+ * a stale save, after the next save `store` drops as stale: as when the file
+ * can't be read just after another copy wrote it. Warnings are silenced. */
 function unreadableAfterStale(count: number) {
   let left = 0;
   let armed = false;
   let failed = 0;
-  vi.spyOn(console, "warn").mockImplementation((_text, error) => {
-    if (armed && error instanceof StaleWrite) {
-      armed = false;
-      left = count;
-    }
-  });
+  vi.spyOn(console, "warn").mockImplementation(() => {});
   return {
     arm: (now = false) => {
       if (now) left = count;
       else armed = true;
     },
+    store: (storage: AgentStore): AgentStore => ({
+      ...storage,
+      set: (key, value, until) =>
+        storage.set(key, value, until).catch((error: unknown) => {
+          if (armed && error instanceof StaleWrite) {
+            armed = false;
+            left = count;
+          }
+          throw error;
+        }),
+    }),
     read: () => {
       if (left <= 0) return;
       left--;
@@ -1109,7 +1115,7 @@ it.each([
     );
     const f = await setup({
       identities: [echo],
-      storage: reading(storage, reads.read),
+      storage: reading(reads.store(storage), reads.read),
     });
     let stall: Promise<void> | undefined;
     try {

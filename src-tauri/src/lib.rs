@@ -1632,7 +1632,7 @@ pub fn run() {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<HostCalls>().page_load(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed | tauri::WindowEvent::CloseRequested { .. }) { window.state::<pairing::Pairing>().cancel_all(); }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) { window.state::<relay::Spools>().cancel_all(&window.state::<relay::Uploads>()); relay::cancel_reads(); }
-            // The plugin updates its cached geometry here, for its next file save.
+            // Follow window events and persist geometry before Exit so restarts keep it.
             window_state::window_event(window, event);
             #[cfg(target_os = "macos")]
             if window.label() == "main" {

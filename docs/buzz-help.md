@@ -731,6 +731,11 @@ voice. An agent hears whatever your microphone picks up, including people near
 you, and audio sent just before someone leaves can be credited to whoever takes
 their place.
 
+Buzz remembers the microphone and speakers you choose in **Audio settings**
+for future huddles on this device. If a device is missing, Buzz uses the system
+default for that call and tries your choice again next time. To forget a
+device while it’s selected, switch to **System default**.
+
 On macOS 14 or later, pressing the stem of AirPods or Beats mutes and unmutes
 the huddle like the mute button, and both play the system's mute sounds. The
 stem works when the huddle uses the system's default microphone.

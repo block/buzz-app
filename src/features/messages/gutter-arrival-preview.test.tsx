@@ -508,6 +508,14 @@ it.each(["rows", "gutter"] as const)(
     let pending = true;
     let refresh = () => {};
     const message = makeMessage("b".repeat(64), {
+      ...(mode === "rows" && {
+        audience: "agents",
+        relayedFrom: {
+          agent: "agent-iris",
+          verified: true,
+          notice: "Relayed for Iris",
+        },
+      }),
       threadTitle: true,
       content: "Saturday picnic",
     });
@@ -545,7 +553,13 @@ it.each(["rows", "gutter"] as const)(
         }),
       },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Accept" }));
+    if (mode === "rows") expect(screen.getByText("agent-iris")).toBeVisible();
+    const accept = screen.getByRole("button", { name: "Accept" });
+    act(() => accept.focus());
+    fireEvent.click(accept);
+    expect(
+      screen.getByRole("button", { name: /Saturday picnic/ }),
+    ).toHaveFocus();
     expect(screen.queryByText("Accepted")).toBeNull();
     vi.useRealTimers();
     if (mode === "gutter") {
@@ -561,7 +575,10 @@ it.each(["rows", "gutter"] as const)(
     const line = screen.getByRole("button", {
       name: /Message by .*Saturday picnic/,
     });
-    if (mode === "rows") fireEvent.click(line);
+    if (mode === "rows") {
+      expect(line).toHaveAccessibleName(/agent-iris/);
+      fireEvent.click(line);
+    }
     expect(line).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Accepted")).toBeVisible();
     expect(screen.getAllByText("Saturday picnic")).toHaveLength(2);
@@ -584,27 +601,39 @@ it.each(["rows", "gutter"] as const)(
 );
 
 it("lets a matching mark handle a plain Solo title and falls back inline on error", () => {
-  setThreadTitlePresentation(SCOPE, CHANNEL, "rows");
   let claimed = true;
-  createHarness({
+  const destination = render(<output />);
+  const note = makeMessage("note", {
+    content: "Weekly notes",
+    threadTitle: true,
+    createdAt: update.createdAt,
+  });
+  const h = createHarness({
     startsThreads: false,
-    gutterMode: false,
-    initialRows: [
-      makeMessage("note", { content: "Weekly notes", threadTitle: true }),
-    ],
+    gutterMode: true,
+    initialRows: [makeMessage("seed")],
     additions: {
       gutterMarks: contribution<GutterMark>({
         id: "notes",
         title: "Notes",
         matches: () => true,
         badge: () => <span>Bookmark</span>,
-        open() {
-          if (claimed) return true;
-          throw new Error("Unavailable");
+        open(message) {
+          if (!claimed) throw new Error("Unavailable");
+          destination.rerender(<output>Reading {message.content}</output>);
+          return true;
         },
       }),
     },
   });
+  h.update([...h.initialRows, note]);
+  const arrival = screen.getByRole("group", { name: /New message from/ });
+  fireEvent.click(
+    within(arrival).getByRole("button", { name: /Notes: .*Weekly notes/ }),
+  );
+  expect(screen.getByText("Reading Weekly notes")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Notes by/ })).toBeNull();
+  act(() => setThreadTitlePresentation(SCOPE, CHANNEL, "rows"));
   const line = screen.getByRole("button", { name: /Notes by .*Weekly notes/ });
   fireEvent.click(line);
   expect(line).toHaveAttribute("aria-expanded", "false");

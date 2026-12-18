@@ -15,6 +15,7 @@ import { useLatestMessageName } from "../conversation/typing-presentation";
 import { ActivityGroupPreview } from "./ActivityGroupPreview";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import {
+  gutterRunRowSide,
   isGutterEligibleRelay,
   isVerifiedRelay,
   relayedRuns,
@@ -1497,6 +1498,45 @@ function Timeline({
   const detached = useRef(false);
   detached.current = !!window.hasNewer && !window.refreshing;
   const messageDensity = useMessageDensity();
+  // Responding can replace the focused control with a compact line or its
+  // gutter mark. Restore focus only if the response didn't move it elsewhere.
+  const previousKept = useRef(kept);
+  useLayoutEffect(() => {
+    const prior = previousKept.current;
+    previousKept.current = kept;
+    const id = focusedMessageId;
+    const element = scroller.current;
+    if (
+      !id ||
+      !prior.has(id) ||
+      kept.has(id) ||
+      !element ||
+      element.ownerDocument.activeElement !== element.ownerDocument.body
+    )
+      return;
+    const run = titleRuns.find((run) => run.ids.includes(id));
+    const row = run?.gutter.find((row) => row.id === id);
+    let selector = `[data-thread-title] [data-message-id="${CSS.escape(id)}"] [data-message-action-anchor] > button`;
+    const runId = run?.ids[0];
+    if (run && row && runId && !expandedRunIds.has(runId)) {
+      const side = gutterRunRowSide(run.gutter, row, {
+        compact: messageDensity === "compact",
+        viewer: viewer ?? queries.viewer,
+      });
+      selector = `[data-gutter-run="${CSS.escape(runId)}"] [data-gutter-side="${side}"]`;
+    }
+    element
+      .querySelector<HTMLButtonElement>(selector)
+      ?.focus({ preventScroll: true });
+  }, [
+    kept,
+    focusedMessageId,
+    titleRuns,
+    expandedRunIds,
+    messageDensity,
+    viewer,
+    queries.viewer,
+  ]);
   const gutterArrival = useGutterArrivalPreview({
     enabled: titlePresentation === "gutter",
     runs: titleRuns,

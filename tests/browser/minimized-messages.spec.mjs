@@ -15,8 +15,8 @@ test("a viewer can act on an expanded card and reopen minimized cards from eithe
   const invite = button(/Invitation: Saturday picnic/);
   await expect(mark).toBeVisible();
   await expect(invite).toHaveCount(0);
-  await button("Accept invitation").click();
-  await expect(invite).toBeVisible();
+  await button("Accept invitation").press("Enter");
+  await expect(invite).toBeFocused();
   await virtuaIdle(page, history);
   await hoverRow(page, mark, history);
   await button(/Show message: .*Clear skies/).click();

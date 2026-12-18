@@ -2469,58 +2469,6 @@ it.each(["another copy rewords it", "saving the cancellation fails"] as const)(
   },
 );
 
-it("keeps the next occurrence's deadline when an occurrence is cancelled while its failed handoff save is checked", async () => {
-  vi.useFakeTimers({ now: 1_000_000 });
-  let failing = true;
-  let unreadable = 0;
-  const { files, storage } = disk(async (value) => {
-    if (failing && value?.includes('"delivery":"handing-off"')) {
-      failing = false;
-      unreadable = 3;
-      throw new Error("disk full");
-    }
-  });
-  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const error = vi.spyOn(console, "error").mockImplementation(() => {});
-  const f = await setup({
-    identities: [echo],
-    storage: reading(storage, () => {
-      if (unreadable <= 0) return;
-      unreadable--;
-      throw new Error("record unreadable");
-    }),
-  });
-  const starts: number[] = [];
-  f.run.mockImplementation(async () => {
-    starts.push(Date.now() / 1000);
-  });
-  try {
-    await f.service.save(bot, {
-      attentionEnabled: true,
-      attention: { "watch/tick": { ...timer, max_occurrences: 2 } },
-    });
-    await vi.advanceTimersByTimeAsync(61_000);
-    const attention = f.plugin.agents.handle(bot)?.attention;
-    const [held] = attention?.wakes({ watch: "tick" }).wakes ?? [];
-    attention?.cancelWake(held?.id ?? "");
-    await vi.advanceTimersByTimeAsync(50_000);
-    expect(f.run).not.toHaveBeenCalled();
-    // The checks took 35 s; the next occurrence is still due at 1120.
-    expect(JSON.parse(files.get(record) ?? "{}").timers["watch/tick"]).toEqual({
-      armedAt: 1000,
-      used: 1,
-      nextDue: 1120,
-    });
-    await vi.advanceTimersByTimeAsync(400_000);
-    expect(starts).toHaveLength(1);
-    expect(starts[0]).toBeLessThan(1125);
-  } finally {
-    warn.mockRestore();
-    error.mockRestore();
-    await f.ctx.fiber.dispose();
-  }
-});
-
 /** Browser storage: no read of the file as saved, so no durable handoff;
  * record saves fail while `failing()`. */
 function browser(failing: () => boolean) {
@@ -2917,7 +2865,7 @@ it("keeps another copy's uncertain reminder silent when this copy takes the agen
   }
 });
 
-it("keeps the next occurrence's deadline when an occurrence cancelled while its failed handoff save is checked is cancelled again", async () => {
+it("keeps the next occurrence's deadline and refuses cancelling again when an occurrence is cancelled while its failed handoff save is checked", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
   let failing = true;
   let unreadable = 0;

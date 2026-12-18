@@ -11963,19 +11963,17 @@ it.each(["bullet_list", "ordered_list", "code_block"] as const)(
   },
 );
 
-it("saves an edited fenced message on Enter instead of opening a block from its closing fence", () => {
+it("edits a fenced message in its code block and saves it on Enter", () => {
   const h = mount({}, undefined, first.pubkey);
   h.setRows([editableMessage({ content: "```js\ncode\n```" })]);
   fireEvent.keyDown(h.input(), { key: "ArrowUp" });
-  expect(h.input()).toHaveValue("```js\ncode\n```");
+  expect(h.input().querySelector("pre")).toHaveAttribute("data-language", "js");
+  expect(h.input()).toHaveValue("code");
   act(() => {
-    h.input().setSelectionRange(10, 10);
+    h.input().setSelectionRange(4, 4);
     h.input().insertText("!");
-    const end = h.input().value.length;
-    h.input().setSelectionRange(end, end);
   });
   fireEvent.keyDown(h.input(), { key: "Enter", keyCode: 13 });
-  expect(h.input().querySelector("pre")).toBeNull();
   expect(h.messages.edit).toHaveBeenCalledExactlyOnceWith(
     "c".repeat(64),
     "```js\ncode!\n```",
@@ -12215,6 +12213,25 @@ describe.each([true])(
   },
 );
 
+it("reopens a formatted message with its mention chips in place", () => {
+  const h = mount({}, undefined, first.pubkey);
+  h.setProfiles(
+    new Map([[second.pubkey, { id: second.pubkey, name: "Honey" }]]),
+  );
+  const link = `[@Honey](${profileTarget(second.pubkey)})`;
+  h.setRows([
+    editableMessage({
+      content: `Todo:\n\n- ${link} review\n- **ship**`,
+      mentions: [second.pubkey],
+      edited: true,
+    }),
+  ]);
+  fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+  expect(h.input().querySelector("ul li .inline-chip")).not.toBeNull();
+  expect(h.input().querySelector("ul li strong")).toHaveTextContent("ship");
+  expect(h.input().textContent).not.toContain("nostr:");
+});
+
 it.each([false, true])(
   "renders preserved mention links as chips when editing (already edited: %s)",
   (edited) => {
@@ -12249,22 +12266,24 @@ it.each([false, true])(
   },
 );
 
+const honeyLink = () => `[@Honey](${profileTarget(second.pubkey)})`;
 it.each([
-  (link: string) => `\`${link}\``,
-  (link: string) => `\`\`\`\n${link}\n\`\`\``,
-  () => "[@Honey](nostr:npub1invalid)",
-])("keeps literal or unbound edit text unchanged", (source) => {
+  [`\`${honeyLink()}\``, honeyLink()],
+  [`\`\`\`\n${honeyLink()}\n\`\`\``, honeyLink()],
+  ["[@Honey](nostr:npub1invalid)", "[@Honey](nostr:npub1invalid)"],
+])("keeps literal or unbound edit text unchanged", (content, shown) => {
   const h = mount({}, undefined, first.pubkey);
-  const content = source(`[@Honey](${profileTarget(second.pubkey)})`);
   h.setRows([editableMessage({ content })]);
   fireEvent.keyDown(h.input(), { key: "ArrowUp" });
-  expect(h.input().textContent).toBe(content);
+  expect(h.input().textContent).toBe(shown);
   expect(h.input().querySelector(".inline-chip")).toBeNull();
 });
 
 it("inserts readable literal mention links without new notification recipients during edits", () => {
   const h = mount({}, undefined, first.pubkey);
-  h.setRows([editableMessage()]);
+  // The message being edited notified Honey.
+  const notified = { mentions: [second.pubkey] };
+  h.setRows([editableMessage(notified)]);
   fireEvent.keyDown(h.input(), { key: "ArrowUp" });
   const target = profileTarget(second.pubkey);
   const names = [
@@ -12313,6 +12332,14 @@ it("inserts readable literal mention links without new notification recipients d
     ]);
   };
   readable(h.input().value);
+  // An edit carries no tags: only the name it already notified stays solid,
+  // as the edited message will show it.
+  const quiet = () =>
+    within(h.input()).queryAllByRole("img", { name: /won't be notified/ });
+  expect(quiet()).toHaveLength(5);
+  expect(
+    within(h.input()).getByRole("img", { name: "Person Honey" }),
+  ).toBeInTheDocument();
   expect(
     screen.queryByRole("region", { name: "Explicit mentions" }),
   ).not.toBeInTheDocument();
@@ -12324,10 +12351,11 @@ it("inserts readable literal mention links without new notification recipients d
   readable(saved);
   expect(h.messages.send).not.toHaveBeenCalled();
   // Reopening the saved edit keeps the same readable identity links.
-  h.setRows([editableMessage({ content: saved, edited: true })]);
+  h.setRows([editableMessage({ ...notified, content: saved, edited: true })]);
   fireEvent.keyDown(h.input(), { key: "ArrowUp" });
   expect(h.input().value).toBe(saved);
   readable(saved);
+  expect(quiet()).toHaveLength(5);
 });
 
 const pasteText = (input: ComposerInputElement, text: string, html = "") =>
@@ -12356,11 +12384,40 @@ it("notifies a pasted identity link for a member under their current name, not a
       screen.getByRole("region", { name: "Explicit mentions" }),
     ).getAllByRole("button"),
   ).toHaveLength(1);
+  // The link that stays a link is the only chip that says so.
+  expect(
+    within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
+  ).toEqual([
+    within(h.input()).getByRole("img", {
+      name: "Person Eve, won't be notified",
+    }),
+  ]);
   h.submit();
   expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
     "channel",
     `Ask @Honey Bee and ${eve} `,
     [first.pubkey],
+    [],
+  );
+});
+
+it("draws a profile link to someone the draft notifies as notified, as the sent message will", () => {
+  const h = mount();
+  act(() => {
+    h.commands().insertMention(second);
+  });
+  const link = `[@Honey](${profileTarget(second.pubkey)})`;
+  act(() => {
+    h.commands().insertText(`thanks to ${link}`);
+  });
+  expect(
+    within(h.input()).queryAllByRole("img", { name: /won't be notified/ }),
+  ).toEqual([]);
+  h.submit();
+  expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+    "channel",
+    `@Honey thanks to ${link}`,
+    [second.pubkey],
     [],
   );
 });
@@ -17039,12 +17096,18 @@ it("solo follow-ups keep every selected agent in the pill, never the text", asyn
   fireEvent.keyDown(h.input(), { key: "Escape" });
   expect(h.input()).toHaveValue("");
   expect(sendingTo("Honey, Honey")).toBeInTheDocument();
-  // A pick keeps only that agent for the next send.
+  // A pick keeps only that agent for the next send, so a link to it reads
+  // as notified and a link to the other agent doesn't.
   act(() => {
     h.commands().audience?.only([second]);
-    h.commands().insertText("next");
+    h.commands().insertText(
+      `next for [@Honey](${profileTarget(second.pubkey)}), not [@Honey](${profileTarget(first.pubkey)})`,
+    );
   });
   expect(sendingTo("Honey")).toBeInTheDocument();
+  expect(
+    within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
+  ).toHaveLength(1);
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(2));
   expect(h.messages.send.mock.calls.at(-1)?.[2]).toEqual([second.pubkey]);

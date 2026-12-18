@@ -70,7 +70,11 @@ import {
   markdownRanges,
 } from "./composer-document";
 import { useMessageEdit, lastEditableMessage } from "./useMessageEdit";
-import { editMentionText, messageEditText } from "./message-edit";
+import {
+  editMentionText,
+  messageEditDraft,
+  messageEditText,
+} from "./message-edit";
 import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
 import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
@@ -1426,14 +1430,14 @@ function Composer({
           ]),
         ]
       : pubkeys;
-  // Read at send time, as `addressed` is rendered. A reference addresses
-  // nobody, so it goes along with whoever the message is for.
-  const sendRecipients = () => {
-    const { text, recipients: typed } = valueRef.current;
-    return routing
+  /** Who a draft's send is for. A reference addresses nobody, so it goes
+   * along with whoever the message is for. */
+  const audienceOf = ({ text, recipients: typed }: MentionDraft) =>
+    routing
       ? soloAudience(text, typed, routed, (key) => !referenced(key)).recipients
       : typed;
-  };
+  // Read at send time, as `addressed` is rendered.
+  const sendRecipients = () => audienceOf(valueRef.current);
   const compactingNow = (
     recipients = sendRecipients().map((item) => item.pubkey),
   ) =>
@@ -1595,6 +1599,12 @@ function Composer({
   const [linkEdit, setLinkEdit] = useState<ComposerLinkEdit | null>(null);
   if (!active && linkEdit) setLinkEdit(null);
   const { enabled: markdownAsTyped } = useMarkdownAsTypedPreference();
+  // Editing reopens a message as typed: formatted, unless typed Markdown stays
+  // source text on this device.
+  const editDraft = (body: string) =>
+    markdownAsTyped
+      ? mentionDraft(body)
+      : messageEditDraft(body, submission?.maxLength ?? 16000);
   const [activeFormats, setActiveFormats] = useState<readonly ComposerFormat[]>(
     [],
   );
@@ -1849,6 +1859,27 @@ function Composer({
       : value.recipients.filter((person) => referenced(person.pubkey));
   const outsidePlace =
     place?.channelType === "dm" ? "DM" : solo ? "chat" : "channel";
+  /** Recipients the draft sends as references, so it names them without
+   * notifying them. */
+  const mutedRecipients =
+    outsidePlace !== "channel"
+      ? [
+          ...namedOnly.map((person) => person.pubkey),
+          ...(editing.target || submission ? [] : outside.muted),
+        ]
+      : editing.target || submission
+        ? undefined
+        : outside.muted;
+  /** Who the message notifies, so the draft draws their names as the sent
+   * message will: an edit keeps the recipients it was sent with, and a draft
+   * notifies whoever its send is for but the muted ones. */
+  const notified = editing.target
+    ? "mentions" in editing.target
+      ? editing.target.mentions
+      : []
+    : audienceOf(value)
+        .map((person) => person.pubkey)
+        .filter((key) => !mutedRecipients?.includes(key));
   const named = routing
     ? recipients.filter((person) => !referenced(person.pubkey))
     : recipients;
@@ -2605,9 +2636,7 @@ function Composer({
       value: valueRef.current,
       restore: input.current.checkpoint(),
     };
-    const next = mentionDraft(
-      editing.start(current, (body) => composerMarkdown(mentionDraft(body))),
-    );
+    const next = editing.start(current, editDraft);
     valueRef.current = next;
     updateDraft(next);
     input.current.reset(next);
@@ -2649,7 +2678,7 @@ function Composer({
         saveDraft: lease.save,
         cancelDraft: lease.cancel,
       });
-      const next = mentionDraft(body);
+      const next = editDraft(body);
       valueRef.current = next;
       updateDraft(next);
       input.current.reset(next);
@@ -2720,7 +2749,7 @@ function Composer({
         : text.endsWith(`\n\n${links}`)
           ? text.slice(0, -links.length - 2)
           : undefined;
-    const next = mentionDraft(caption ?? text);
+    const next = editDraft(caption ?? text);
     const at = item.sendAt ?? Math.floor(Date.now() / 1000);
     const kept = (name: string, marker?: string) =>
       item.message?.tags.find(
@@ -5524,17 +5553,9 @@ function Composer({
                 channelId={channelId}
                 extensions={extensions}
                 emoji={emojiCatalog.entries}
-                muted={
-                  outsidePlace !== "channel"
-                    ? [
-                        ...namedOnly.map((person) => person.pubkey),
-                        ...(editing.target || submission ? [] : outside.muted),
-                      ]
-                    : editing.target || submission
-                      ? undefined
-                      : outside.muted
-                }
+                muted={mutedRecipients}
                 mutedPlace={outsidePlace}
+                notified={notified}
                 onRemoveMention={leadingCommands.removeMention}
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);

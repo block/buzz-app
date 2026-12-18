@@ -5529,6 +5529,7 @@ export function createRelaySession(
       foldTiming.subscribe(listener),
       publishTiming.subscribe(listener),
       reads.subscribe(ready),
+      ...(relayActivity ? [relayActivity.subscribe(ready)] : []),
       channels.queries.subscribeList(ready, { traffic: false }),
       sidebarPreferences.queries.subscribe(ready),
     ];

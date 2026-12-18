@@ -3294,12 +3294,17 @@ function Timeline({
           keepMounted={keptIndices}
           onResize={() => {
             const element = scroller.current;
+            // Virtua can measure the top rows before its bottom scroll lands.
             if (
               opening &&
               !fillPages.current &&
+              settled.current &&
+              !pendingReveal.current &&
+              element &&
               handle.current &&
               size.height &&
-              measuredEnough(handle.current.cache, size.height)
+              measuredEnough(handle.current.cache, size.height) &&
+              latestScrollTop(element) - element.scrollTop < 2
             )
               setOpeningSince(undefined);
             else scheduleFill();

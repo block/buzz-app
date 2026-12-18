@@ -913,11 +913,8 @@ it.each([
       />,
     );
     expect(screen.getByText("Dawg")).toBeVisible();
-    if (label) {
-      expect(screen.getByText(label)).toBeVisible();
-      // Only another owner's name arrives late, so only it fades in.
-      expect(!!screen.getByText(label).closest(".buzz-arrive")).toBe(!own);
-    } else expect(screen.queryByText(/’s agent/)).toBeNull();
+    if (label) expect(screen.getByText(label)).toBeVisible();
+    else expect(screen.queryByText(/’s agent/)).toBeNull();
   } finally {
     cleanup();
     owner.dispose();

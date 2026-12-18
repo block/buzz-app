@@ -104,7 +104,7 @@ import {
   PublishNotSent,
   PublishRejected,
 } from "./outbox";
-import { httpReadError, ReadError } from "./errors";
+import { httpReadError, ReadError, snapshotReadError } from "./errors";
 import { ARTIFACT_KIND } from "../agents/agent-config-artifacts";
 import type { EventTemplate, VerifiedEvent } from "nostr-tools";
 import { directMessageRefusal } from "./direct-message-policy";
@@ -1346,9 +1346,10 @@ export async function connectBrokerTransport(
                 signal,
               });
               if (!response.ok)
-                throw new Error(
-                  `Read-state snapshot failed (${response.status})`,
-                );
+                throw snapshotReadError(response.status, {
+                  ...(await readApiFailure(response)),
+                  error: `Read-state snapshot failed (${response.status})`,
+                });
               recordServerTiming(response, profiling, requestId);
               return parseReadSnapshot(
                 JSON.parse(sized(await readSnapshotText(response))),

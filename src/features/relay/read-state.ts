@@ -60,6 +60,7 @@ import {
   type RelayReader,
 } from "./reader";
 import { ApiPaused } from "./http-admission";
+import { isTransientFailure } from "./errors";
 import { PublishNotSent } from "./outbox";
 import { RECOVERY_DELAYS_MS } from "./recovery";
 
@@ -76,6 +77,9 @@ export type ReadSyncSnapshot = Readonly<{
   /** Atomic marker enumeration only; says nothing about completeness of message history. */
   completeness: "unknown" | "snapshot" | "bounded";
   error?: string | undefined;
+  /** A snapshot read failed in a way session recovery retries (see
+   * loadState). Save failures keep their explicit Retry. */
+  transient?: true | undefined;
 }>;
 export type ReadMutationResult = Readonly<{
   operationId: string;
@@ -116,6 +120,7 @@ const UNREAD_HELD =
 const UNREAD_STALE = "Unread state changed while publishing; retrying";
 const UNREAD_CLOCK = "Unread state is ahead of this clock; try again shortly";
 const UNREAD_CAPACITY = "Channel mark read cannot be synchronized";
+const UNSENT = "Read state not sent";
 /** The reader left before the save ran: the caller's intent, not sync health. */
 class ObservationExpired extends Error {
   constructor() {
@@ -417,6 +422,10 @@ export function createReadState({
   // explicit retry, except a send the relay proved it did not take.
   let attemptedRevision = -1;
   let failedRevision: number | undefined;
+  /** The unsent revision this window owns: one its save failed, with that
+   * error, or one it found at startup. Kept past later read errors and
+   * gaps; recovery shows it again only while it is still the journal's. */
+  let held: { revision: number; error?: string } | undefined;
   /** Sends the relay proved it did not take since it last accepted one. */
   let notSent = 0;
   let resend: number | undefined;
@@ -439,7 +448,11 @@ export function createReadState({
   const sizeVersions = new Map<string, RelayEvent>();
   /** Other own kind-30078 shapes (thread follows) recover from the same reads. */
   const ownListeners = new Set<
-    (events: readonly RelayEvent[], complete: boolean) => void
+    (
+      events: readonly RelayEvent[],
+      complete: boolean,
+      recovery: boolean,
+    ) => void
   >();
   const capability = !host
     ? "unsupported"
@@ -461,6 +474,10 @@ export function createReadState({
   /** A snapshot read failed, an accepted marker failed to apply, or the
    * stream dropped, and no snapshot read or resume has succeeded since. */
   let observationOwed = false;
+  /** A snapshot read failed transiently, until a snapshot read or resume
+   * succeeds. Kept apart from save health: session recovery retries only
+   * this read. */
+  let snapshotRetry = false;
   /** A channel clear the overfull primary cannot carry: never reported as
    * synchronized until a publication fits the merged groups again. */
   let blockedClear: string | undefined;
@@ -470,9 +487,11 @@ export function createReadState({
   const warning = () =>
     blockedClear ?? (capacityKeys.length ? UNREAD_CAPACITY : undefined);
   const health = (patch: Partial<ReadSyncSnapshot>) => {
-    if (patch.status) failedRevision = undefined;
+    // A gap is no save outcome: a refused save stays held across it.
+    if (patch.status && patch.status !== "stale") failedRevision = undefined;
     if (patch.status === "error") resumable = undefined;
-    let next = { ...snapshot, ...patch };
+    const { transient, ...kept } = snapshot;
+    let next: ReadSyncSnapshot = { ...kept, ...patch };
     const error = warning();
     if (
       error &&
@@ -482,6 +501,9 @@ export function createReadState({
         next.status === "reconciled")
     )
       next = { ...next, status: "error", error };
+    // `transient` belongs to the read that set it: any new error drops it.
+    if (transient && !("error" in patch) && next.error === snapshot.error)
+      next = { ...next, transient };
     if (!same(next, snapshot)) {
       snapshot = Object.freeze(next);
       emit();
@@ -782,14 +804,15 @@ export function createReadState({
         }),
         false,
       );
-      if (!closed)
-        health({
-          status:
-            journal?.pending ||
-            (journal && journal.revision > journal.acceptedRevision)
-              ? "pending"
-              : "local",
-        });
+      const outstanding =
+        journal?.pending ||
+        (journal && journal.revision > journal.acceptedRevision);
+      // Found unsent: a broadcast before the first read never sends it.
+      if (journal && outstanding) {
+        held = { revision: journal.revision };
+        attemptedRevision = journal.revision;
+      }
+      if (!closed) health({ status: outstanding ? "pending" : "local" });
     } catch (error) {
       health({
         status: "error",
@@ -991,6 +1014,7 @@ export function createReadState({
         journal.acceptedRevision >= failedRevision)
     ) {
       failedRevision = undefined;
+      held = undefined;
       health({
         status: journal.lastCreatedAt > 0 ? "reconciled" : "local",
         error: undefined,
@@ -1223,7 +1247,9 @@ export function createReadState({
         "Read-state snapshot capacity reached; saved intent retained",
       );
   }
-  async function refresh(priority: Priority = "background") {
+  /** `recovery`: session recovery's retry of a failed snapshot read. It only
+   * reads; a held save failure keeps its explicit Retry and nothing flushes. */
+  async function refresh(priority: Priority = "background", recovery = false) {
     requested = true;
     if (closed || !host) return;
     if (refreshing) return refreshing;
@@ -1255,22 +1281,45 @@ export function createReadState({
         await ingest(events, signal, generation);
         if (closed || generation !== epoch) return;
         if (complete) basis(events);
-        for (const listener of ownListeners) listener(events, complete);
+        for (const listener of ownListeners)
+          listener(events, complete, recovery);
         observationOwed = false;
+        snapshotRetry = false;
+        const outstanding =
+          journal.pending || journal.revision > journal.acceptedRevision;
+        // Recovery never sends: unsent work nothing will send keeps Retry.
+        if (
+          recovery &&
+          outstanding &&
+          held?.revision === journal.revision &&
+          capability === "frontier-sync" &&
+          !timer &&
+          !publishing
+        ) {
+          const shown = snapshot;
+          health({ status: "error", error: held.error ?? UNSENT });
+          // Held, not new: a reload or broadcast never sends it on its own.
+          failedRevision = attemptedRevision = journal.revision;
+          if (snapshot === shown) emit();
+          return;
+        }
         health({
-          status:
-            journal.pending || journal.revision > journal.acceptedRevision
-              ? "pending"
-              : "reconciled",
+          status: outstanding ? "pending" : "reconciled",
           completeness: complete ? "snapshot" : "bounded",
           error: undefined,
         });
-        if (journal.pending || journal.revision > journal.acceptedRevision)
-          schedule();
+        if (!recovery && outstanding) schedule();
       } catch (error) {
         if (!closed && generation === epoch) {
           observationOwed = true;
-          health({ status: "error", error: errorText(error) });
+          snapshotRetry = isTransientFailure(error);
+          // A refused save keeps its Retry; the read retries quietly.
+          if (!snapshotRetry || failedRevision === undefined)
+            health({
+              status: "error",
+              error: errorText(error),
+              ...(snapshotRetry && { transient: true as const }),
+            });
         }
       }
     });
@@ -1846,6 +1895,10 @@ export function createReadState({
             (journal.pending || journal.revision > journal.acceptedRevision)
               ? journal.revision
               : undefined;
+          held =
+            failedRevision === undefined
+              ? undefined
+              : { revision: failedRevision, error: errorText(error) };
         }
       }
     });
@@ -2041,6 +2094,8 @@ export function createReadState({
     version: () => version,
     /** Markers may be missing: a snapshot read is still owed. */
     owed: () => observationOwed,
+    /** A snapshot read failed transiently and session recovery owes a retry. */
+    snapshotOwed: () => snapshotRetry,
     state: () => state,
     /** Whether merged NIP-RS state holds a frontier for this scope from
      * another installation that is strictly newer than any frontier this
@@ -2117,7 +2172,11 @@ export function createReadState({
     /** Every own-author read this owner completes: `complete` when it was
      * the full authenticated snapshot. */
     subscribeOwn(
-      listener: (events: readonly RelayEvent[], complete: boolean) => void,
+      listener: (
+        events: readonly RelayEvent[],
+        complete: boolean,
+        recovery: boolean,
+      ) => void,
     ) {
       ownListeners.add(listener);
       return () => {
@@ -2533,6 +2592,7 @@ export function createReadState({
           return false;
         resumable = undefined;
         observationOwed = false;
+        snapshotRetry = false;
         const pending =
           journal.pending || journal.revision > journal.acceptedRevision;
         health({

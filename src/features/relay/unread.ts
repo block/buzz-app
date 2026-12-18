@@ -4,6 +4,7 @@ import {
   type ActivityTarget,
 } from "./activity-api";
 import { cachedByteSize } from "./budget";
+import { isTransientFailure } from "./errors";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
 import { workflowOwner } from "./workflow-attribution";
@@ -614,6 +615,27 @@ export function createUnread({
    * but does not pay this. */
   let owing = false;
   let error: string | undefined;
+  let errorTransient = false;
+  /** Reconnect and recovery repairs in flight, read state first; see
+   * `repairState`. */
+  let repairing = 0;
+  const repairListeners = new Set<() => void>();
+  const repairChanged = () => {
+    for (const listener of [...repairListeners]) notify(listener);
+  };
+  const track = (work: Promise<unknown>) => {
+    repairing++;
+    repairChanged();
+    void work.finally(() => {
+      repairing--;
+      repairChanged();
+    });
+  };
+  /** A thread-follow read that failed transiently, which recovery retries. */
+  const followsOwed = () => {
+    const health = follows.syncHealth?.();
+    return health?.status === "failed" && !!health.transient;
+  };
   let refresh: Promise<void> | undefined;
   const lifetime = new AbortController();
   const events = new RevisedMap<string, RelayEvent>();
@@ -1302,7 +1324,12 @@ export function createUnread({
   /** Read-state health, with a follow publication error that happened after
    * its tap surfaced in the same notice. Stable while neither changes. */
   let shown:
-    | { reads: ReadSyncSnapshot; error?: string; out: ReadSyncSnapshot }
+    | {
+        reads: ReadSyncSnapshot;
+        error?: string;
+        transient?: boolean;
+        out: ReadSyncSnapshot;
+      }
     | undefined;
   function sync(): ReadSyncSnapshot {
     const current = reads.snapshot();
@@ -1320,18 +1347,27 @@ export function createUnread({
           : incomplete
             ? FOLLOWS_INCOMPLETE
             : undefined;
-    if (shown?.reads !== current || shown.error !== error)
+    const transient = failed && !!health.transient;
+    if (
+      shown?.reads !== current ||
+      shown.error !== error ||
+      shown.transient !== transient
+    ) {
+      const { transient: _replaced, ...base } = current;
       shown = {
         reads: current,
         ...(error ? { error } : {}),
+        transient,
         out: error
           ? {
-              ...current,
+              ...base,
               ...(failed ? { status: "error" as const } : {}),
               error,
+              ...(transient && { transient: true as const }),
             }
           : current,
       };
+    }
     return shown.out;
   }
   /** An explicit follow choice for the reply's whole thread, if any. */
@@ -2815,7 +2851,7 @@ export function createUnread({
             : "ready",
       items: freezeArray(items),
       freshness,
-      ...(error ? { error } : {}),
+      ...(error ? { error, ...(errorTransient && { transient: true }) } : {}),
     });
     const visibleChannels = new Set(next.items.map((item) => item.channelId));
     const overlayMarkSeq = (id: string) => {
@@ -2855,6 +2891,7 @@ export function createUnread({
       kept.status !== next.status ||
       kept.freshness !== next.freshness ||
       kept.error !== next.error ||
+      kept.transient !== next.transient ||
       !sameItems(kept.items, next.items)
     );
   }
@@ -3609,6 +3646,7 @@ export function createUnread({
         owing = true;
         error =
           cause instanceof Error ? cause.message : "Unread observation failed";
+        errorTransient = isTransientFailure(cause);
         publish();
         notifyEvidence();
       }
@@ -3616,9 +3654,11 @@ export function createUnread({
       refresh = undefined;
       inboxLoading = false;
       publish();
+      repairChanged();
       if (!closed && repairAgain) void repair();
     });
     publish();
+    repairChanged();
     return refresh;
   }
   // Marked messages already asked for this session, found or not.
@@ -3817,6 +3857,7 @@ export function createUnread({
         sampled = false;
         bytes = 0;
         error = "Unread observation capacity reached; refresh available";
+        errorTransient = false;
         freshness = "stale";
         owing = true;
         publish();
@@ -6204,11 +6245,52 @@ export function createUnread({
      * resumes from it instead of reading its snapshot again. */
     /** A repair is still owed: evidence (see `owing`) or read-state markers. */
     owed: () => requested && (owing || reads.owed()),
+    /** The repair's state for session recovery, without building the Inbox:
+     * busy while one runs, then its evidence or read-state snapshot failure. */
+    repairState(): Readonly<{ status: string; transient?: true }> {
+      return refresh || repairing
+        ? { status: "loading" }
+        : (requested && error && errorTransient) ||
+            reads.snapshotOwed() ||
+            followsOwed()
+          ? { status: "error", transient: true }
+          : { status: "ready" };
+    },
+    subscribeRepair(listener: () => void) {
+      repairListeners.add(listener);
+      const stopReads = reads.subscribe(listener);
+      const stopFollows = follows.syncHealth
+        ? follows.subscribe(listener)
+        : undefined;
+      return () => {
+        repairListeners.delete(listener);
+        stopReads();
+        stopFollows?.();
+      };
+    },
+    /** Session recovery's retry: only the reads that failed transiently,
+     * once each in the background. It never flushes a save. */
+    recover() {
+      const evidence = requested && !!error && errorTransient;
+      const snapshot = reads.snapshotOwed();
+      const followed = followsOwed();
+      if (!evidence && !snapshot && !followed) return;
+      // A complete snapshot read reconciles follows too: one read per tick.
+      track(
+        Promise.resolve(
+          snapshot
+            ? reads.refresh("background", true)
+            : followed && follows.recover?.(),
+        ).then(() => (evidence ? repair("background") : undefined)),
+      );
+    },
     reconnect(covered = false) {
-      if (requested)
-        void (covered ? reads.resume() : reads.refresh()).then(() =>
+      if (!requested) return;
+      track(
+        (covered ? reads.resume() : reads.refresh()).then(() =>
           repair("background"),
-        );
+        ),
+      );
     },
     stale() {
       epoch++;
@@ -6272,6 +6354,7 @@ export function createUnread({
       activityDirty.clear();
       shadowDirtyListeners.clear();
       evidenceListeners.clear();
+      repairListeners.clear();
       previewEvents.clear();
       receiptHomes.clear();
       checkedReceiptIds.clear();

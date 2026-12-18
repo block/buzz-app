@@ -1,3 +1,4 @@
+import { isTransientFailure } from "./errors";
 import { viewerMember } from "./membership";
 import type {
   ChannelQueries,
@@ -5,7 +6,7 @@ import type {
   ChannelSummary,
 } from "./contracts";
 import type { RelayEvent } from "./events";
-import type { RelayReader } from "./reader";
+import type { Priority, RelayReader } from "./reader";
 import { listByteSize } from "./budget";
 import { eventVisibility } from "./event-access";
 import { foldMessages, messageAuthor } from "./fold";
@@ -23,6 +24,8 @@ export type ReactionFeedSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
   items: readonly InboxReaction[];
   error?: string | undefined;
+  /** The error is one session recovery retries (see loadState). */
+  transient?: true | undefined;
 }>;
 const newest = (a: RelayEvent, b: RelayEvent) =>
   b.created_at - a.created_at || a.id.localeCompare(b.id);
@@ -92,6 +95,7 @@ export function createInboxReactions({
     ids: readonly string[],
     kinds: number[],
     signal: AbortSignal,
+    priority: Priority,
   ) {
     if (!ids.length) return [];
     const result: RelayEvent[] = [];
@@ -100,6 +104,7 @@ export function createInboxReactions({
       const page = [
         ...(await reader.read([{ kinds, "#e": ids, limit: 500, ...cursor }], {
           signal,
+          priority,
         })),
       ].sort(newest);
       signal.throwIfAborted();
@@ -124,10 +129,11 @@ export function createInboxReactions({
       cursor = { until: last.created_at, before_id: last.id };
     }
   }
-  async function load(signal: AbortSignal) {
+  async function load(signal: AbortSignal, priority: Priority) {
     const candidates = [
       ...(await reader.read([{ kinds: [7], "#p": [viewer], limit: 50 }], {
         signal,
+        priority,
       })),
       ...pending.values(),
       ...retained,
@@ -142,7 +148,7 @@ export function createInboxReactions({
     const targets = ids.length
       ? await reader.read(
           [{ ids, kinds: [9, 40002, 40008], limit: ids.length }],
-          { signal },
+          { signal, priority },
         )
       : [];
     signal.throwIfAborted();
@@ -169,12 +175,14 @@ export function createInboxReactions({
       [...ownedIds, ...relevant.map((event) => event.id)],
       [40003, 5, 9005],
       signal,
+      priority,
     );
     const edits = updates.filter((event) => event.kind === 40003);
     const editDeletes = await closure(
       edits.map((event) => event.id),
       [5, 9005],
       signal,
+      priority,
     );
     signal.throwIfAborted();
     const evidence = [...owned, ...relevant, ...updates, ...editDeletes];
@@ -257,7 +265,7 @@ export function createInboxReactions({
       for (const id of [...seen].slice(0, seen.size - 1000)) seen.delete(id);
     for (const event of reactions) live.delete(event.id);
   }
-  function refresh() {
+  function refresh(priority: Priority = "foreground") {
     if (closed) return Promise.resolve();
     requested = true;
     if (work) {
@@ -270,7 +278,7 @@ export function createInboxReactions({
       .then(async () => {
         do {
           dirty = false;
-          await load(owned.signal);
+          await load(owned.signal, priority);
         } while (dirty && !owned.signal.aborted);
       })
       .catch((error: unknown) => {
@@ -283,6 +291,7 @@ export function createInboxReactions({
             error instanceof Error
               ? error.message
               : "Reaction activity unavailable",
+          ...(isTransientFailure(error) && { transient: true as const }),
         });
         live.clear();
       })
@@ -292,7 +301,12 @@ export function createInboxReactions({
           work = undefined;
         }
       });
-    publish({ ...snapshot, status: "loading", error: undefined });
+    publish({
+      ...snapshot,
+      status: "loading",
+      error: undefined,
+      transient: undefined,
+    });
     return work;
   }
   function clear() {
@@ -346,7 +360,13 @@ export function createInboxReactions({
         work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve())
       );
     },
-    refresh,
+    refresh: () => refresh(),
+    /** Session recovery's retry: demanded work that failed transiently reads
+     * again once, in the background; recovery owns the backoff. */
+    recover() {
+      if (requested && snapshot.status === "error" && snapshot.transient)
+        void refresh("background");
+    },
     receive(events: readonly RelayEvent[], phase?: "live" | "replay") {
       if (closed) return;
       let changed = false;
@@ -393,7 +413,12 @@ export function createInboxReactions({
       controller?.abort();
       controller = undefined;
       work = undefined;
-      publish({ ...snapshot, status: "idle", error: undefined });
+      publish({
+        ...snapshot,
+        status: "idle",
+        error: undefined,
+        transient: undefined,
+      });
     },
     reconnect() {
       dropped = false;

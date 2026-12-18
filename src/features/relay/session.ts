@@ -392,10 +392,15 @@ export function createRelaySession(
     AbortController,
     readonly ReadFilter[] | undefined
   >();
+  /** Activity's background reads are session recovery's own retries, which
+   * owns their backoff: they read once. */
+  const recovering = (settings: ReadOptions | undefined) =>
+    settings?.priority === "background";
   function finiteRead<T>(
     filters: readonly ReadFilter[] | undefined,
     settings: ReadOptions | undefined,
     work: (signal: AbortSignal) => Promise<T>,
+    once = false,
   ): Promise<T> {
     const controller = new AbortController();
     const signal = AbortSignal.any([
@@ -405,6 +410,7 @@ export function createRelaySession(
     ]);
     // Offline and cached-membership reads cannot recover by retrying.
     if (
+      once ||
       !transport ||
       options.cachedOnly ||
       filters?.some((filter) =>
@@ -2267,8 +2273,11 @@ export function createRelaySession(
   const inboxFeed = createInboxFeed({
     reactionReader: {
       read: (filters, settings) =>
-        finiteRead(filters, settings, (signal) =>
-          relayRead(filters, { ...settings, signal }),
+        finiteRead(
+          filters,
+          settings,
+          (signal) => relayRead(filters, { ...settings, signal }),
+          recovering(settings),
         ),
     },
     relayAuthor: transport?.relayAuthor,
@@ -2277,33 +2286,43 @@ export function createRelaySession(
     // Fail closed at raw/admitted admission; do not relax reference visibility.
     reader: {
       read: (filters, settings) =>
-        finiteRead(filters, settings, (signal) =>
-          readVerified(
-            filters,
-            { ...settings, signal },
-            true,
-            (visible, raw) => {
-              const admitted = new Set(visible.map((event) => event.id));
-              if (
-                raw.some(
-                  (event) =>
-                    [40003, 5, 9005].includes(event.kind) &&
-                    !admitted.has(event.id),
+        finiteRead(
+          filters,
+          settings,
+          (signal) =>
+            readVerified(
+              filters,
+              { ...settings, signal },
+              true,
+              (visible, raw) => {
+                const admitted = new Set(visible.map((event) => event.id));
+                if (
+                  raw.some(
+                    (event) =>
+                      [40003, 5, 9005].includes(event.kind) &&
+                      !admitted.has(event.id),
+                  )
                 )
-              )
-                throw new Error(
-                  "Inbox message updates could not be verified for current access. Retry inbox.",
-                );
-            },
-          ),
+                  throw new Error(
+                    "Inbox message updates could not be verified for current access. Retry inbox.",
+                  );
+              },
+            ),
+          recovering(settings),
         ),
     },
     retainedEvent: unread.event,
     retainedEditIds: unread.retainedEditIds,
-    addressedRead: (filter, signal, prepare) =>
-      finiteRead([filter], { signal }, (signal) =>
-        readVerified([filter], { signal }, true, prepare),
-      ),
+    addressedRead: (filter, signal, prepare, priority) => {
+      const settings: ReadOptions = { signal, ...(priority && { priority }) };
+      return finiteRead(
+        [filter],
+        settings,
+        (signal) =>
+          readVerified([filter], { ...settings, signal }, true, prepare),
+        recovering(settings),
+      );
+    },
     channels: channels.queries,
     viewer: transport?.viewer ?? "",
     notify,
@@ -3854,6 +3873,27 @@ export function createRelaySession(
             for (const thread of threads) thread.reauthorize();
           },
         ),
+        // Activity's finite reads; read-state saves keep their explicit Retry.
+        // A cached-only session cannot read until it is replaced.
+        ...(options.cachedOnly
+          ? []
+          : [
+              recoverable(
+                unread.subscribeRepair,
+                () => loadState(unread.repairState()),
+                unread.recover,
+              ),
+              recoverable(
+                inboxFeed.subscribe,
+                () => loadState(inboxFeed.snapshot()),
+                inboxFeed.recover,
+              ),
+              recoverable(
+                inboxFeed.reactions.subscribe,
+                () => loadState(inboxFeed.reactions.snapshot()),
+                inboxFeed.reactions.recover,
+              ),
+            ]),
         // Visibility owns its quiet retries and exhausts without `transient`,
         // so this source only reports `busy`; its retry is not reached.
         recoverable(

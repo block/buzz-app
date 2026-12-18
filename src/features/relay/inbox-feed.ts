@@ -3,8 +3,9 @@ import { viewerMember } from "./membership";
 import { listByteSize } from "./budget";
 import type { ChannelQueries } from "./contracts";
 import type { RelayEvent, ReadFilter } from "./events";
-import type { RelayReader } from "./reader";
+import type { Priority, RelayReader } from "./reader";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { isTransientFailure } from "./errors";
 
 const mentionKinds = [9, 40002];
 const cursorOf = (event: RelayEvent) => ({
@@ -17,6 +18,8 @@ const older = (event: RelayEvent, cursor: ReturnType<typeof cursorOf>) =>
 export type InboxFeedSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
   error?: string | undefined;
+  /** The error is one session recovery retries (see loadState). */
+  transient?: true | undefined;
   /** Exact addressed targets whose stored edits/deletions are not settled. */
   incomplete: readonly string[];
 }>;
@@ -49,6 +52,7 @@ export function createInboxFeed({
     filter: ReadFilter,
     signal: AbortSignal,
     prepare: (events: readonly RelayEvent[]) => void,
+    priority?: Priority,
   ) => Promise<readonly RelayEvent[]>;
   notify?: (listener: () => void) => void;
 }) {
@@ -109,6 +113,7 @@ export function createInboxFeed({
     ids: readonly string[],
     kinds: readonly number[],
     signal: AbortSignal,
+    priority: Priority,
   ) {
     if (!ids.length) return [];
     const collected: RelayEvent[] = [];
@@ -124,7 +129,7 @@ export function createInboxFeed({
               ...(cursor ?? {}),
             },
           ],
-          { signal },
+          { signal, priority },
         )),
       ].sort((a, b) => b.created_at - a.created_at || a.id.localeCompare(b.id));
       const previous = cursor;
@@ -141,7 +146,7 @@ export function createInboxFeed({
       // Authorized responses can have short pages. Only empty ends the walk.
     }
   }
-  async function refresh() {
+  async function refresh(priority: Priority = "foreground") {
     if (closed) return;
     if (work) return work;
     requested = true;
@@ -171,6 +176,7 @@ export function createInboxFeed({
                 ]),
               });
           },
+          priority,
         );
         if (closed || generation !== epoch) return;
         // Retry older failed targets even when newer addressed rows pushed them
@@ -181,7 +187,12 @@ export function createInboxFeed({
             ...project(mentions).map((event) => event.id),
           ]),
         ];
-        const updates = await overlays(targets, [40003, 5, 9005], owned.signal);
+        const updates = await overlays(
+          targets,
+          [40003, 5, 9005],
+          owned.signal,
+          priority,
+        );
         const edits = updates.filter((event) => event.kind === 40003);
         await overlays(
           [
@@ -192,12 +203,14 @@ export function createInboxFeed({
           ],
           [5, 9005],
           owned.signal,
+          priority,
         );
         if (closed || generation !== epoch) return;
         publish({
           status: "ready",
           incomplete: [],
           error: undefined,
+          transient: undefined,
         });
       } catch (error) {
         if (closed || generation !== epoch || owned.signal.aborted) return;
@@ -207,6 +220,7 @@ export function createInboxFeed({
             error instanceof Error
               ? error.message
               : "Inbox history unavailable",
+          transient: isTransientFailure(error) || undefined,
         });
       }
     })().finally(() => {
@@ -216,7 +230,7 @@ export function createInboxFeed({
       }
     });
     if (generation === epoch && controller === owned)
-      publish({ status: "loading", error: undefined });
+      publish({ status: "loading", error: undefined, transient: undefined });
     return work;
   }
   function clear(incomplete: readonly string[] = []) {
@@ -226,7 +240,12 @@ export function createInboxFeed({
     controller = undefined;
     work = undefined;
     // Previously demanded data recovers explicitly or through reconnect.
-    publish({ status: "idle", incomplete, error: undefined });
+    publish({
+      status: "idle",
+      incomplete,
+      error: undefined,
+      transient: undefined,
+    });
   }
   const retainedIncomplete = () =>
     freezeArray(snapshot.incomplete.filter((id) => retainedEvent(id)));
@@ -241,7 +260,13 @@ export function createInboxFeed({
     },
     ensure: () =>
       work ?? (snapshot.status === "idle" ? refresh() : Promise.resolve()),
-    refresh,
+    refresh: () => refresh(),
+    /** Session recovery's retry: demanded work that failed transiently reads
+     * again once, in the background; recovery owns the backoff. */
+    recover() {
+      if (requested && snapshot.status === "error" && snapshot.transient)
+        void refresh("background");
+    },
     stale() {
       reactions.stale();
       epoch++;
@@ -252,6 +277,7 @@ export function createInboxFeed({
         status: "idle",
         incomplete: retainedIncomplete(),
         error: undefined,
+        transient: undefined,
       });
     },
     reconnect() {

@@ -17,7 +17,7 @@ import {
   verifiedProfileDiscovery,
 } from "./verified-profile";
 import { nativeSocket } from "./native-socket";
-import { RelayReadTooLarge } from "./errors";
+import { RelayReadTooLarge, snapshotReadError } from "./errors";
 import { nativeIdentityEnabled } from "../identity/service";
 import { Channel, convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -1184,7 +1184,10 @@ export async function connectNativeTransport(
             );
             signal.throwIfAborted();
             if (!response.ok)
-              throw new Error((await readApiFailure(response)).error);
+              throw snapshotReadError(
+                response.status,
+                await readApiFailure(response),
+              );
             return parseReadSnapshot(
               JSON.parse(await readSnapshotText(response)),
               transport.viewer,

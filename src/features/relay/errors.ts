@@ -35,6 +35,23 @@ export function transientStatus(status: number) {
 export function refusalStatus(status: number) {
   return status === 400 || status === 413 || status === 422;
 }
+/** A failed read-state snapshot request, the same on every host: an outage
+ * retries, a relay denial or a refused request does not. */
+export function snapshotReadError(
+  status: number,
+  failure: Readonly<{ error: string; denied?: true; retryAfterMs?: number }>,
+) {
+  return new ReadError(
+    failure.denied
+      ? "denied"
+      : transientStatus(status)
+        ? "unavailable"
+        : "invalid-request",
+    failure.error,
+    status,
+    failure.retryAfterMs,
+  );
+}
 export function httpReadError(status: number) {
   return new ReadError(
     status === 401 || status === 403 ? "denied" : "unavailable",

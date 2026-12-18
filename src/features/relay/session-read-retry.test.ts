@@ -160,6 +160,34 @@ it("surfaces a cached-only inbox failure without retrying it", async () => {
   expect(h.query).not.toHaveBeenCalled();
 });
 
+it("recovers Activity feeds only on demand, one read per recovery tick", async () => {
+  const h = setup();
+  const reads = (kind: number) =>
+    h.query.mock.calls.filter(([filters]) =>
+      filters.some((filter) => filter["#p"] && filter.kinds?.includes(kind)),
+    ).length;
+  // Nobody asked for Activity: a credential change reads neither feed.
+  h.owner.session.recovery?.retryAll();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect([reads(40002), reads(7)]).toEqual([0, 0]);
+  h.query.mockRejectedValue(new ReadError("unavailable", "offline", 503));
+  void h.owner.session.inboxFeed.refresh();
+  await vi.advanceTimersByTimeAsync(5_250);
+  expect(reads(40002)).toBe(4);
+  expect(h.owner.session.inboxFeed.snapshot()).toMatchObject({
+    status: "error",
+    transient: true,
+  });
+  // Each tick reads once; recovery's own backoff spaces them.
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(reads(40002)).toBe(5);
+  await vi.advanceTimersByTimeAsync(1_999);
+  expect(reads(40002)).toBe(5);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(reads(40002)).toBe(6);
+  expect(reads(7)).toBe(0);
+});
+
 it("retries a transient inbox read through the session", async () => {
   const h = setup();
   h.query.mockRejectedValueOnce(new TypeError("offline"));

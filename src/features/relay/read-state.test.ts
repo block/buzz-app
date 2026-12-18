@@ -33,6 +33,7 @@ import {
 import { acceptReadStatePublish } from "./transport";
 import { PublishNotSent } from "./outbox";
 import { ApiPaused } from "./http-admission";
+import { ReadError } from "./errors";
 import vectors from "../../../tests/fixtures/read-state-vectors.json";
 
 const owners: ReturnType<typeof createReadState>[] = [];
@@ -4103,4 +4104,237 @@ it("hasRemoteOnlyFrontier distinguishes peer-only frontiers from local reads", a
   expect(reads.hasRemoteOnlyFrontier("room")).toBe(true);
 
   reads.dispose();
+});
+
+describe("session recovery of the snapshot read", () => {
+  const timedOut = () => new ReadError("unavailable", "Relay read timed out");
+  async function started() {
+    const f = fixture();
+    const owner = f.make({
+      host: { ...f.host, communityId: "test-community" },
+      reader: { ...f.reader, readStateSnapshot: () => f.reader.read() },
+    });
+    await owner.ready;
+    await owner.refresh();
+    return { f, owner };
+  }
+
+  it("tells own-author listeners which reads are recovery's", async () => {
+    const { owner } = await started();
+    const listener = vi.fn();
+    owner.subscribeOwn(listener);
+    await owner.refresh("background", true);
+    await owner.refresh();
+    expect(
+      listener.mock.calls.map(([, complete, recovery]) => [complete, recovery]),
+    ).toEqual([
+      [true, true],
+      [true, false],
+    ]);
+  });
+
+  const pending = (f: ReturnType<typeof fixture>) => {
+    const journal = f.journal();
+    return !!journal && journal.revision > journal.acceptedRevision;
+  };
+
+  it("shows a refused save's Retry again after a denial and a timeout, sending nothing", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { f, owner } = await started();
+    await owner.read("room", 12, () => true);
+    f.host.publish.mockRejectedValueOnce(new Error("Relay refused the read"));
+    await owner.flush();
+    // A permanent denial replaces the refusal, then a read times out.
+    f.reader.read.mockRejectedValueOnce(new Error("Read-state denied"));
+    await owner.refresh();
+    expect(owner.snapshot().error).toBe("Read-state denied");
+    f.reader.read.mockRejectedValueOnce(timedOut());
+    await owner.refresh();
+    expect(owner.snapshot()).toMatchObject({ transient: true });
+    await owner.refresh("background", true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.host.publish).toHaveBeenCalledOnce();
+    expect(pending(f)).toBe(true);
+    expect(owner.snapshot()).toMatchObject({
+      status: "error",
+      error: "Relay refused the read",
+    });
+    expect(owner.snapshot()).not.toHaveProperty("transient");
+  });
+
+  it("never sends a held revision after restart when another store broadcasts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = fixture();
+    const shared = {
+      host: { ...f.host, communityId: "test-community" },
+      reader: { ...f.reader, readStateSnapshot: () => f.reader.read() },
+      broadcastName: `read-held:${crypto.randomUUID()}`,
+    };
+    const first = f.make(shared);
+    await first.ready;
+    await first.refresh();
+    await first.read("room", 12, () => true);
+    f.host.publish.mockRejectedValueOnce(new Error("Relay refused the read"));
+    await first.flush();
+    first.dispose();
+    const owner = f.make(shared);
+    await owner.ready;
+    f.reader.read.mockRejectedValueOnce(timedOut());
+    await owner.refresh();
+    await owner.refresh("background", true);
+    expect(owner.snapshot().error).toBe("Read state not sent");
+    // Thread follows share the journal's channel and announce their saves.
+    const loads = vi.mocked(f.storage.read).mock.calls.length;
+    const follows = new BroadcastChannel(shared.broadcastName);
+    follows.postMessage("follows");
+    follows.close();
+    await vi.waitFor(() =>
+      expect(vi.mocked(f.storage.read).mock.calls.length).toBeGreaterThan(
+        loads,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.host.publish).toHaveBeenCalledOnce();
+    expect(pending(f)).toBe(true);
+    expect(owner.snapshot().error).toBe("Read state not sent");
+  });
+
+  it("never sends a held revision when a broadcast arrives before the first recovery read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const f = fixture();
+    const shared = {
+      host: { ...f.host, communityId: "test-community" },
+      reader: { ...f.reader, readStateSnapshot: () => f.reader.read() },
+      broadcastName: `read-early:${crypto.randomUUID()}`,
+    };
+    const first = f.make(shared);
+    await first.ready;
+    await first.refresh();
+    await first.read("room", 12, () => true);
+    f.host.publish.mockRejectedValueOnce(new Error("Relay refused the read"));
+    await first.flush();
+    first.dispose();
+    const owner = f.make(shared);
+    await owner.ready;
+    f.reader.read.mockRejectedValueOnce(timedOut());
+    await owner.refresh();
+    // A live follow head is saved and announced before recovery reads.
+    const loads = vi.mocked(f.storage.read).mock.calls.length;
+    const follows = new BroadcastChannel(shared.broadcastName);
+    follows.postMessage("follows");
+    follows.close();
+    await vi.waitFor(() =>
+      expect(vi.mocked(f.storage.read).mock.calls.length).toBeGreaterThan(
+        loads,
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(120_000);
+    await owner.refresh("background", true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.host.publish).toHaveBeenCalledOnce();
+    expect(pending(f)).toBe(true);
+    expect(owner.snapshot().error).toBe("Read state not sent");
+  });
+
+  it("shows no old refusal for a later revision another window saved", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { f, owner } = await started();
+    await owner.read("room", 12, () => true);
+    f.host.publish.mockRejectedValueOnce(new Error("Relay refused the read"));
+    await owner.flush();
+    await owner.refresh();
+    await owner.flush();
+    expect(pending(f)).toBe(false);
+    // Another window saves revision 2 without a broadcast.
+    const peer = f.make({
+      host: { ...f.host, communityId: "test-community" },
+      reader: { ...f.reader, readStateSnapshot: () => f.reader.read() },
+    });
+    await peer.ready;
+    await peer.read("other", 13, () => true);
+    expect(pending(f)).toBe(true);
+    f.reader.read.mockRejectedValueOnce(timedOut());
+    await owner.refresh();
+    await owner.refresh("background", true);
+    expect(owner.snapshot().error).not.toBe("Relay refused the read");
+  });
+
+  it("leaves a save that is waiting to send pending after a recovery read", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { f, owner } = await started();
+    await owner.read("room", 12, () => true);
+    f.reader.read.mockRejectedValueOnce(timedOut());
+    await owner.refresh();
+    await owner.refresh("background", true);
+    expect(owner.snapshot()).toMatchObject({ status: "pending" });
+    expect(owner.snapshot()).not.toHaveProperty("error", expect.any(String));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.host.publish).toHaveBeenCalledOnce();
+    expect(pending(f)).toBe(false);
+  });
+
+  it("shows Retry for unsent work a restart left when its first read times out", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { f, owner } = await started();
+    await owner.read("room", 12, () => true);
+    f.host.publish.mockRejectedValueOnce(new Error("Relay refused the read"));
+    await owner.flush();
+    owner.dispose();
+    const next = f.make({
+      host: { ...f.host, communityId: "test-community" },
+      reader: { ...f.reader, readStateSnapshot: () => f.reader.read() },
+    });
+    await next.ready;
+    f.reader.read.mockRejectedValueOnce(timedOut());
+    await next.refresh();
+    await next.refresh("background", true);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.host.publish).toHaveBeenCalledOnce();
+    expect(pending(f)).toBe(true);
+    expect(next.snapshot()).toMatchObject({
+      status: "error",
+      error: "Read state not sent",
+    });
+  });
+
+  it("keeps a refused save held across a gap, and its recovery read never resends it", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { f, owner } = await started();
+    await owner.read("room", 12, () => true);
+    f.host.publish.mockRejectedValueOnce(new Error("Relay refused the read"));
+    await owner.flush();
+    expect(f.host.publish).toHaveBeenCalledOnce();
+    owner.stale();
+    f.reader.read.mockRejectedValueOnce(timedOut());
+    await owner.refresh("background", true);
+    expect(owner.snapshotOwed()).toBe(true);
+    await owner.refresh("background", true);
+    expect(owner.snapshotOwed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(f.host.publish).toHaveBeenCalledOnce();
+    expect(owner.snapshot().error).toBe("Relay refused the read");
+  });
+
+  it("marks only the snapshot read's failure transient, even when a save fails with the same text", async () => {
+    const { f, owner } = await started();
+    // A gap drops the capacity basis, so the save reads the snapshot first.
+    owner.stale();
+    await owner.read("room", 12, () => true);
+    f.reader.read
+      .mockRejectedValueOnce(timedOut())
+      .mockRejectedValueOnce(timedOut());
+    await owner.refresh();
+    expect(owner.snapshot()).toMatchObject({
+      error: "Relay read timed out",
+      transient: true,
+    });
+    await owner.flush();
+    expect(f.reader.read).toHaveBeenCalledTimes(3);
+    expect(owner.snapshot()).toMatchObject({
+      status: "error",
+      error: "Relay read timed out",
+    });
+    expect(owner.snapshot()).not.toHaveProperty("transient");
+    expect(owner.snapshotOwed()).toBe(true);
+  });
 });

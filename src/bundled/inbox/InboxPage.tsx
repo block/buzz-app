@@ -22,6 +22,11 @@ import type { Navigation } from "../../features/navigation/controller";
 import type { NavigationScope } from "../../features/navigation/targets";
 import type { PageNavigation } from "../../features/navigation/service";
 import type { ThreadClaims } from "../../features/pages/message-link";
+import {
+  ActivityLoadStatus,
+  activityFailure,
+  useRosterSource,
+} from "./ActivityLoadStatus";
 import { reactionRows } from "./reaction-rows";
 import { routeOf } from "./route";
 import {
@@ -61,7 +66,6 @@ import {
   EnvelopeIcon,
   EnvelopeOpenIcon,
 } from "../../shared/design-system/icons";
-import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import {
   ContextMenuRoot,
@@ -1176,13 +1180,15 @@ function InboxList({
     list.status === "loading" ||
     inbox.status === "loading" ||
     feed.status === "loading";
-  const failure =
-    reactionFeed.error ??
-    error ??
-    list.error ??
-    inbox.error ??
-    feed.error ??
-    sync.error;
+  const roster = useRosterSource(session, list.error);
+  const { failure, retrying } = activityFailure([
+    reactionFeed,
+    { error },
+    roster,
+    inbox,
+    feed,
+    sync,
+  ]);
   useLayoutEffect(() => {
     if (!retryFocus.current) return;
     retryFocus.current = false;
@@ -1191,7 +1197,7 @@ function InboxList({
     if (failure || document.activeElement !== document.body) return;
     focusToolbar();
   });
-  const stale = inbox.freshness === "stale";
+  const stale = inbox.freshness === "stale" || retrying;
   const filtered =
     activity !== "all" || senderFilter !== "everyone" || unreadOnly;
   // Nothing unread anywhere: say so, rather than suggest a filter hid it.
@@ -1217,42 +1223,25 @@ function InboxList({
         }
         status={
           <div className={styles.refreshSlot}>
-            {failure ? (
-              <LoadStatusIndicator
-                key="failure"
-                className={styles.refreshIndicator}
-                state="error"
-                label="Retry activity"
-                reason={failure}
-                pending={pending}
-                buttonRef={retryButton}
-                onRetry={retry}
-              />
-            ) : loading ? (
-              <span
-                className={`${styles.refreshStatus} text-caption text-subtle`}
-                role="status"
-              >
-                Checking recent activity…
-              </span>
-            ) : (
-              (stale || inbox.status === "idle" || feed.status === "idle") && (
-                <LoadStatusIndicator
-                  key="refresh"
-                  className={styles.refreshIndicator}
-                  state={stale ? "reconnecting" : "idle"}
-                  label="Refresh"
-                  reason={
-                    stale
-                      ? "Reconnecting. Activity refreshes when the connection is back."
-                      : "Check recent activity"
-                  }
-                  pending={pending}
-                  buttonRef={retryButton}
-                  onRetry={() => refresh()}
-                />
-              )
-            )}
+            <ActivityLoadStatus
+              className={styles.refreshIndicator}
+              failure={failure}
+              loading={loading}
+              loadingStatus={
+                <span
+                  className={`${styles.refreshStatus} text-caption text-subtle`}
+                  role="status"
+                >
+                  Checking recent activity…
+                </span>
+              }
+              stale={stale}
+              idle={inbox.status === "idle" || feed.status === "idle"}
+              pending={pending}
+              buttonRef={retryButton}
+              onRetry={retry}
+              onRefresh={() => refresh()}
+            />
           </div>
         }
       />
@@ -1304,7 +1293,8 @@ function InboxList({
             {!rows.length &&
               (inbox.status === "ready" || feed.status === "ready") &&
               !loading &&
-              !failure && (
+              !failure &&
+              !retrying && (
                 <div className={styles.empty} role="status">
                   <EmptyState
                     icon={caughtUp ? <CheckIcon /> : <BellIcon />}

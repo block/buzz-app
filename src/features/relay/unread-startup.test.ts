@@ -1,4 +1,5 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { ReadError } from "./errors";
 import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks } from "./live";
 import { createRelaySession, UNREAD_BACKSTOP_INTERVAL } from "./session";
@@ -20,7 +21,12 @@ function deferred() {
   });
   return { promise, release };
 }
-function setup(count = 1, snapshot = false, initial?: ReadJournal) {
+function setup(
+  count = 1,
+  snapshot = false,
+  initial?: ReadJournal,
+  follows = false,
+) {
   const viewer = keypair(),
     relay = keypair(),
     peer = keypair();
@@ -67,6 +73,15 @@ function setup(count = 1, snapshot = false, initial?: ReadJournal) {
       readState: {
         decode: async () => [],
         ...(snapshot ? { communityId: "test-community" } : {}),
+        ...(follows
+          ? {
+              decodeFollows: async () => [],
+              signFollows: async () => {
+                throw new Error("No follow writes in this test");
+              },
+              publishFollows: async () => {},
+            }
+          : {}),
       },
       ...(snapshot
         ? {
@@ -1089,6 +1104,38 @@ it("a failed read-state snapshot is retried at once even when the evidence repai
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("recovers owed marker and follow reads with one snapshot read", async () => {
+  const h = setup(1, true, undefined, true);
+  let fail = false;
+  h.query.mockImplementation(async (filters) => {
+    if (filters[0]?.kinds?.includes(39002))
+      return [
+        roster(h.relay, "other", [h.viewer.pubkey], 10),
+        metadata(h.relay, "other", "other", 10),
+      ];
+    if (filters[0]?.kinds?.includes(30078) && fail)
+      throw new ReadError("unavailable", "Relay read timed out");
+    return filters[0]?.kinds?.includes(9) ? [h.row] : [];
+  });
+  const snapshots = () =>
+    h.query.mock.calls.filter(([filters]) => filters[0]?.kinds?.includes(30078))
+      .length;
+  await h.session.unread.ensure();
+  fail = true;
+  // Retry reads the markers and the follow heads; both time out.
+  await h.session.unread.retrySync();
+  expect(h.session.unread.sync()).toMatchObject({ transient: true });
+  fail = false;
+  const before = snapshots();
+  h.session.recovery?.retryNow();
+  await vi.waitFor(() =>
+    expect(h.session.unread.sync()).toMatchObject({ status: "reconciled" }),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  // The markers' complete read reconciles the follow heads too.
+  expect(snapshots() - before).toBe(1);
 });
 
 /** The recovery tick's own reads: unread evidence repairs and marker snapshots. */

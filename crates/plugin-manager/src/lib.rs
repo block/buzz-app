@@ -149,6 +149,10 @@ pub struct HostGrants {
     /// Every plugin can read them without it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub device_setting_writes: bool,
+    /// `deviceSettings.set` may change preferences other plugins register.
+    /// A plugin changes its own without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plugin_setting_writes: bool,
     /// `agents.instructionBlocks` may read the instruction blocks the owner's
     /// local agents carry into their turns, their memory included.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -1016,6 +1020,8 @@ fn registry_manifest<S: serde::Serializer>(
         host.secrets.clear();
         // Newer than Buzz 1.0.17, which rejects it; kept beside the artifact.
         host.agent_instruction_reads = false;
+        // Newer than Stable, which rejects it; kept beside the artifact.
+        host.plugin_setting_writes = false;
     }
     saved.serialize(serializer)
 }
@@ -1023,8 +1029,8 @@ fn registry_manifest<S: serde::Serializer>(
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Installed {
     /// Older builds reject the entire registry on an unknown field. Keep
-    /// minBuzzVersion, credential declarations and
-    /// `host.agentInstructionReads` in the original artifact or beside it.
+    /// minBuzzVersion, credential declarations, `host.agentInstructionReads`
+    /// and `host.pluginSettingWrites` in the original artifact or beside it.
     #[serde(serialize_with = "registry_manifest")]
     manifest: Manifest,
     current: String,
@@ -1811,6 +1817,9 @@ impl Manager {
             if let Some(host) = installed.manifest.host.as_mut() {
                 host.agent_instruction_reads =
                     self.instruction_reads_path(id, &installed.current).exists();
+                host.plugin_setting_writes = self
+                    .plugin_setting_writes_path(id, &installed.current)
+                    .exists();
                 self.strip_unreviewed_agent_env(id, &installed.current, host);
             }
         }
@@ -1850,6 +1859,14 @@ impl Manager {
             .join("artifacts")
             .join(id)
             .join(format!("{revision}.agent-instruction-reads"))
+    }
+    /// Marks an artifact whose manifest grants `host.pluginSettingWrites`,
+    /// which `registry.json` cannot hold (see `Installed`).
+    fn plugin_setting_writes_path(&self, id: &str, revision: &str) -> PathBuf {
+        self.root
+            .join("artifacts")
+            .join(id)
+            .join(format!("{revision}.plugin-setting-writes"))
     }
     /// Migration marker for external artifacts whose `host.processes[].agentEnv`
     /// was written by a Buzz build that discloses it; pre-existing installs lack
@@ -1931,6 +1948,16 @@ impl Manager {
             .is_some_and(|host| host.agent_instruction_reads)
         {
             atomic_write(&self.instruction_reads_path(&manifest.id, revision), b"")?;
+        }
+        if manifest
+            .host
+            .as_ref()
+            .is_some_and(|host| host.plugin_setting_writes)
+        {
+            atomic_write(
+                &self.plugin_setting_writes_path(&manifest.id, revision),
+                b"",
+            )?;
         }
         match &manifest.min_buzz_version {
             Some(version) => atomic_write(
@@ -3875,6 +3902,21 @@ mod tests {
         );
         writes["host"]["deviceSettingWrites"] = serde_json::json!("true");
         assert!(serde_json::from_value::<Manifest>(writes).is_err());
+        assert!(!old.host.as_ref().unwrap().plugin_setting_writes);
+        let mut others = manifest.clone();
+        others["host"]["pluginSettingWrites"] = serde_json::json!(false);
+        let parsed: Manifest = serde_json::from_value(others.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), manifest);
+        others["host"]["pluginSettingWrites"] = serde_json::json!(true);
+        let parsed: Manifest = serde_json::from_value(others.clone()).unwrap();
+        assert!(parsed.host.as_ref().unwrap().plugin_setting_writes);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), others);
+        assert_ne!(
+            artifact_from_text(&manifest.to_string(), "export const x = 1".into()).unwrap(),
+            artifact_from_text(&others.to_string(), "export const x = 1".into()).unwrap()
+        );
+        others["host"]["pluginSettingWrites"] = serde_json::json!("true");
+        assert!(serde_json::from_value::<Manifest>(others).is_err());
         assert!(!old.host.as_ref().unwrap().agent_instruction_reads);
         let mut reads = manifest.clone();
         reads["host"]["agentInstructionReads"] = serde_json::json!(false);
@@ -4779,6 +4821,50 @@ mod tests {
         reopened.change("disable", "example.page").unwrap();
         reopened.reload("example.page").unwrap();
         assert!(read(&reopened));
+    }
+
+    #[test]
+    fn the_registry_omits_the_plugin_setting_writes_grant_and_the_catalog_keeps_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let manager = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        let source = temp.path().join("build");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("plugin.js"), "export function apply() {}").unwrap();
+        fs::write(
+            source.join("manifest.json"),
+            r#"{"id":"example.page","name":"Example","apiVersion":1,"host":{"pluginSettingWrites":true}}"#,
+        )
+        .unwrap();
+        sign_source(&source);
+        manager.install(&source).unwrap();
+        // Stable rejects the whole registry over a host field it doesn't know.
+        let path = manager.storage_root().join("registry.json");
+        let registry = fs::read_to_string(&path).unwrap();
+        assert!(!registry.contains("pluginSettingWrites"), "{registry}");
+        let read = |manager: &Manager| {
+            manager
+                .catalog()
+                .unwrap()
+                .plugins
+                .into_iter()
+                .find(|plugin| plugin.manifest.id == "example.page")
+                .unwrap()
+                .manifest
+                .host
+                .is_some_and(|host| host.plugin_setting_writes)
+        };
+        assert!(read(&manager));
+        // An older Buzz reads the registry and saves it back as it found it;
+        // this one still sees the grant afterward.
+        let value: serde_json::Value = serde_json::from_str(&registry).unwrap();
+        fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+        let reopened = Manager::open(Some(temp.path().into()), "test", false).unwrap();
+        assert!(read(&reopened));
+        reopened.change("disable", "example.page").unwrap();
+        reopened.reload("example.page").unwrap();
+        assert!(read(&reopened));
+        let registry = fs::read_to_string(&path).unwrap();
+        assert!(!registry.contains("pluginSettingWrites"), "{registry}");
     }
 
     #[test]

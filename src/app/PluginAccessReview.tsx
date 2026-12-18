@@ -477,6 +477,25 @@ function hostDeclarations(
           },
         ]
       : []),
+    ...(manifest.host?.pluginSettingWrites
+      ? [
+          {
+            key: "pluginSettingWrites",
+            signature: "Plugin settings: change other plugins' preferences",
+            title: "Plugin settings:",
+            label: "Change other plugins' settings on this device",
+            hint: "Can change the preferences other plugins offer, as if you changed them yourself.",
+            icon: GearIcon,
+            details: (
+              <p className="m-0">
+                Plugins can offer their preferences to your agents. Every plugin
+                can read them, and each plugin can change its own; this lets the
+                plugin change other plugins' too.
+              </p>
+            ),
+          },
+        ]
+      : []),
     ...(manifest.host?.agentInstructionReads
       ? [
           {

@@ -2992,7 +2992,7 @@ it("shows channel actions with artwork and help below details for the row that s
     within(await screen.findByRole("menu"))
       .getAllByRole("menuitem")
       .map((item) => item.textContent),
-  ).toEqual(["New task", "View channel details"]);
+  ).toEqual(["New task", "View channel details", "Copy name"]);
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 
@@ -3003,7 +3003,7 @@ it("shows channel actions with artwork and help below details for the row that s
   const menu = within(await screen.findByRole("menu"));
   const action = menu.getByRole("menuitem", { name: "Inspect catalog" });
   expect(menu.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(
-    ["Log call", "View channel details", "Inspect catalog"],
+    ["Log call", "View channel details", "Inspect catalog", "Copy name"],
   );
   expect(within(action).getByTestId("catalog-icon")).toBeVisible();
   await user.click(action);

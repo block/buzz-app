@@ -702,6 +702,7 @@ export function BestieConversation({
                         {secondary.drawer.launchers}
                         <ChannelHeaderMenu
                           channel={channel}
+                          copyName={bestie}
                           session={session}
                           origin={navigation?.signal}
                           trigger={settingsTrigger}

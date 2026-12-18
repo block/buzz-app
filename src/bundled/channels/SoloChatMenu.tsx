@@ -20,7 +20,7 @@ import {
 } from "../../shared/design-system/icons";
 import { splitPartition } from "../../features/relay/partition";
 import { useChannelNavigation } from "../../features/channel-navigation/ChannelNavigationState";
-import { ChannelCopyLinkMenuItem } from "./ChannelCopyLinkMenuItem";
+import { ChannelCopyMenuItems } from "./ChannelCopyMenuItems";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { ChannelReadMenuItem } from "./ChannelReadMenuItem";
 import { MoveToSubmenu } from "./MoveToSubmenu";
@@ -134,8 +134,8 @@ export function SoloChatMenuItems({
         </MenuItem>
       )}
       {includeChannelControls && (
-        <ChannelCopyLinkMenuItem
-          channelId={channel.id}
+        <ChannelCopyMenuItems
+          channel={channel}
           communityOrigin={splitPartition(session.scope)?.communityOrigin}
         />
       )}

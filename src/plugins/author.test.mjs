@@ -47,6 +47,7 @@ export const manifest: PluginManifest = {
     publicPages: true,
     webhookGateway: true,
     deviceSettingWrites: true,
+    pluginSettingWrites: true,
   },
 };
 const ExampleSidebar = ({ target, children }: PageSidebarProps) => {

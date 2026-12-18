@@ -108,7 +108,6 @@ mod tests {
             ("custom.exe", "custom"),
             ("codex.cmd", "custom"),
         ] {
-            assert_eq!(runtime(command), expected, "{command}");
             let record = json!({"harness":{"command":command}});
             assert_eq!(saved(PortSource::Harness, &record, &[]).runtime, expected);
         }

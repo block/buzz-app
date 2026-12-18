@@ -1477,12 +1477,12 @@ function ThreadMessages({
     });
   }, [openRelays, foldedGutterIds, kept]);
   const activityVisit = useRef<unknown[]>([]);
-  const relayReveal = useRef<
+  const disclosureReveal = useRef<
     | {
         id: string;
         signal: AbortSignal | undefined;
         revealRequest: number | undefined;
-        relayed: boolean;
+        inline: boolean;
       }
     | undefined
   >(undefined);
@@ -1506,27 +1506,30 @@ function ThreadMessages({
       if (ids.length)
         setExpandedActivity((current) => new Set([...current, ...ids]));
     }
-    const relayedTarget = isVerifiedRelay(targetRow);
-    const prior = relayReveal.current;
+    // A late renderer or root can introduce a disclosure after navigation.
+    // A kept card is already visible, so clearing a policy is not a new reveal.
+    const inline = isVerifiedRelay(targetRow) || separate.has(targetRow.id);
+    const prior = disclosureReveal.current;
     const sameReveal =
       prior?.id === messageId &&
       prior.signal === navigation?.signal &&
       prior.revealRequest === revealRequest;
-    if (!sameReveal || prior.relayed !== relayedTarget) {
-      relayReveal.current = {
+    if (!sameReveal || prior.inline !== inline) {
+      disclosureReveal.current = {
         id: messageId,
         signal: navigation?.signal,
         revealRequest,
-        relayed: relayedTarget,
+        inline,
       };
-      if (relayedTarget || (!sameReveal && minimized.has(targetRow.id))) {
+      if (inline && !kept.has(targetRow.id)) {
         setOpenRelays((current) =>
           current.has(messageId) ? current : new Set([...current, messageId]),
         );
       }
     }
   }, [
-    minimized,
+    separate,
+    kept,
     returning,
     messageId,
     navigation?.signal,

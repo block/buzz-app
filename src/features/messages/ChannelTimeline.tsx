@@ -1857,8 +1857,8 @@ function Timeline({
     });
   }, [openRelays, titleRuns, expandedActivity, kept]);
   const activityReveal = useRef<unknown[]>([]);
-  const relayReveal = useRef<
-    { id: string; request: unknown; relayed: boolean } | undefined
+  const disclosureReveal = useRef<
+    { id: string; request: unknown; inline: boolean } | undefined
   >(undefined);
   useLayoutEffect(() => {
     const id = targetId ?? revealMessageId;
@@ -1880,19 +1880,22 @@ function Timeline({
       )
         setExpandedActivity((expanded) => new Set([...expanded, ...older]));
     }
-    const relayedTarget = isVerifiedRelay(targetRow);
-    const prior = relayReveal.current;
+    // A late renderer or root can introduce a disclosure after navigation.
+    // A kept card is already visible, so clearing a policy is not a new reveal.
+    const inline = isVerifiedRelay(targetRow) || separate.has(targetRow.id);
+    const prior = disclosureReveal.current;
     const sameReveal = prior?.id === id && Object.is(prior.request, request);
-    if (!sameReveal || prior.relayed !== relayedTarget) {
-      relayReveal.current = { id, request, relayed: relayedTarget };
-      if (relayedTarget || (!sameReveal && minimized.has(targetRow.id))) {
+    if (!sameReveal || prior.inline !== inline) {
+      disclosureReveal.current = { id, request, inline };
+      if (inline && !kept.has(targetRow.id)) {
         setOpenRelays((current) =>
           current.has(id) ? current : new Set([...current, id]),
         );
       }
     }
   }, [
-    minimized,
+    separate,
+    kept,
     activity,
     chronologicalRows,
     targetId,

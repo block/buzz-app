@@ -41,7 +41,6 @@ export const manifest: PluginManifest = {
     commands: [{ id: "status", program: "example-cli", args: ["status"], maxOutputBytes: 65536 }],
     networkOrigins: ["https://api.example.com"],
     managedFiles: true,
-    publicFiles: true,
     publicImages: true,
     publicPages: true,
     webhookGateway: true,
@@ -260,7 +259,7 @@ export function apply(ctx: Context) {
       void [saved.path, saved.size, saved.sha256, saved.expiresAt, acknowledged];
     });
   });
-  const retrieval: HostRetrieveFileRequest = { url: "https://files.example.com/report.pdf", maxBytes: 50 * 1024 * 1024, timeoutMs: 120_000 };
+  const retrieval: HostRetrieveFileRequest = { url: "https://api.example.com/report.pdf", maxBytes: 50 * 1024 * 1024, timeoutMs: 120_000 };
   void host.retrieveFile?.(retrieval).then((result: HostRetrievedFile) => {
     void [result.status, result.file?.path, result.file?.sha256, result.type, result.location];
   });

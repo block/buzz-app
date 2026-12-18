@@ -196,8 +196,7 @@ export type HostSavedBytes = Readonly<{
   releaseAfterSend?: true;
 }>;
 export type HostRetrieveFileRequest = Readonly<{
-  /** An exact `networkOrigins` origin, or with `host.publicFiles` any public
-   * HTTPS address on port 443. */
+  /** An HTTPS URL on one of the plugin's exact `networkOrigins`. */
   url: string;
   /** Required integer byte cap, 1–52428800. */
   maxBytes: number;

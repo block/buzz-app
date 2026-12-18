@@ -279,29 +279,6 @@ function hostDeclarations(
           },
         ]
       : []),
-    ...(manifest.host?.publicFiles
-      ? [
-          {
-            key: "publicFiles",
-            signature:
-              "Public files: any public HTTPS site · saved as managed files · no cookies",
-            title: "Public files:",
-            label: "Download files from any public website",
-            hint: "The plugin picks the address, so it can send what it knows to any site in that address. Files of up to 50 MiB are saved as its managed files, without your cookies.",
-            icon: GlobeIcon,
-            details: (
-              <p className="m-0">
-                Each download goes to port 443 on a public address and follows
-                no redirect: the plugin sees where a redirect points and decides
-                whether to ask again. The address check can't recognize internal
-                sites that resolve to public addresses, such as those reached
-                through a company VPN, so the plugin has to refuse those itself.
-                Sites see your IP address.
-              </p>
-            ),
-          },
-        ]
-      : []),
     ...(manifest.host?.publicPages
       ? [
           {

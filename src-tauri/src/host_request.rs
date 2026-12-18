@@ -729,23 +729,12 @@ pub(crate) async fn plugin_host_retrieve_file<R: tauri::Runtime>(
     let app = webview.app_handle().clone();
     let operation = async {
         let place = crate::host_files::byte_admission(end).await?;
-        let (mut place, grants) = admitted_grants(place, &manager, &id, &revision).await?;
-        let reach = file_reach(&grants, &url).ok_or("Host request origin is not declared")?;
+        let (place, grants) = admitted_grants(place, &manager, &id, &revision).await?;
+        if !file_reach(&grants, &url) {
+            return Err("Host request origin is not declared".into());
+        }
         calls.current(page)?;
-        let get = match reach {
-            FileReach::Declared => client(true)?.get(url.clone()).timeout(remaining(end)?),
-            FileReach::Public => {
-                let addresses = public_image::public_addresses(&url).await?;
-                // Resolving can take a while: check again before connecting.
-                let grants;
-                (place, grants) = admitted_grants(place, &manager, &id, &revision).await?;
-                if file_reach(&grants, &url) != Some(reach) {
-                    return Err("Host request origin is not declared".into());
-                }
-                calls.current(page)?;
-                public_image::file_request(url.clone(), &addresses, remaining(end)?)?
-            }
-        };
+        let get = client(true)?.get(url.clone()).timeout(remaining(end)?);
         let response = get.send().await.map_err(|_| "Host request failed")?;
         let (kind, bytes) = match read_file(response, max_bytes).await? {
             Fetched::Status(status) => return Ok(status),
@@ -762,7 +751,7 @@ pub(crate) async fn plugin_host_retrieve_file<R: tauri::Runtime>(
             revision.clone(),
             bytes,
             deadline,
-            move |grants| file_reach(grants, &url) == Some(reach),
+            move |grants| file_reach(grants, &url),
             move || fence.state::<HostCalls>().commit(page, deadline, &flag),
         )?
         .await
@@ -779,24 +768,10 @@ pub(crate) async fn plugin_host_retrieve_file<R: tauri::Runtime>(
         .map_err(|_| "Host file retrieval timed out; outcome unknown")?
 }
 
-/// How a file retrieval may reach its URL; both need `host.managedFiles`.
-/// A declared origin keeps its own transport, ahead of public reach.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FileReach {
-    Declared,
-    Public,
-}
-
-fn file_reach(grants: &HostGrants, url: &reqwest::Url) -> Option<FileReach> {
-    if !grants.managed_files {
-        None
-    } else if allows_origin(grants, url) {
-        Some(FileReach::Declared)
-    } else if grants.public_files {
-        Some(FileReach::Public)
-    } else {
-        None
-    }
+/// A file retrieval may reach only an origin its plugin declares, and only
+/// with `host.managedFiles`.
+fn file_reach(grants: &HostGrants, url: &reqwest::Url) -> bool {
+    grants.managed_files && allows_origin(grants, url)
 }
 
 fn file_url(url: String) -> Result<reqwest::Url, String> {

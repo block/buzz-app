@@ -688,55 +688,31 @@ fn retrieve_ipc_refuses_bad_requests_and_undeclared_reach_before_connecting() {
         .unwrap()
         .contains("not declared"));
     assert!(!f.root().exists() && !unmanaged.root().exists());
-}
 
-/// Public reach connects only to the addresses the name was checked at,
-/// follows no redirect, and never reaches a private address.
-#[test]
-fn public_files_reach_pins_checked_addresses_and_refuses_private_ones() {
-    let _serial = commands();
-    let (origin, server) = tls_server(vec![http(
-        "HTTP/1.1 307 Temporary Redirect\r\nLocation: https://127.0.0.1/elsewhere\r\nContent-Length: 0",
-        b"",
-    )]);
-    let port = reqwest::Url::parse(&origin).unwrap().port().unwrap();
-    let url = reqwest::Url::parse(&format!("https://files.example.test:{port}/f")).unwrap();
-    let pinned = [std::net::SocketAddr::from(([127, 0, 0, 1], 0))];
-    let reply = tauri::async_runtime::block_on(async {
-        let response = public_image::file_request(url, &pinned, Duration::from_secs(10))
-            .unwrap()
-            .send()
-            .await
-            .unwrap();
-        match read_file(response, 4).await.unwrap() {
-            Fetched::Status(status) => serde_json::to_value(status).unwrap(),
-            Fetched::Body(..) => panic!("a redirect is not a file"),
-        }
-    });
-    let requests = server.join().unwrap();
-    assert_eq!(requests.len(), 1);
-    assert!(requests[0]
-        .to_ascii_lowercase()
-        .contains("host: files.example.test"));
-    assert_eq!(
-        reply,
-        serde_json::json!({"status":307,"location":"https://127.0.0.1/elsewhere"})
-    );
-
-    let f = Fixture::with_host(
-        serde_json::json!({"managedFiles":true,"publicFiles":true}),
+    // Reach is the exact declared origin, port included, and the public
+    // image and page grants don't widen it. The undeclared port is listening,
+    // so a connection would show up as one to accept.
+    let declared = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let undeclared = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    undeclared.set_nonblocking(true).unwrap();
+    let port = |listener: &std::net::TcpListener| listener.local_addr().unwrap().port();
+    let wide = Fixture::with_host(
+        serde_json::json!({
+            "managedFiles":true,"publicImages":true,"publicPages":true,
+            "networkOrigins":[format!("https://127.0.0.1:{}", port(&declared))]
+        }),
         ManagedFiles::default(),
     );
-    for url in [
-        "https://127.0.0.1/f",
-        "https://10.0.0.1/f",
-        "https://example.org:8443/f",
-    ] {
-        let request = serde_json::json!({"url":url,"maxBytes":1});
-        let error = retrieve(&f, request).err().unwrap();
-        assert!(error.contains("Public host"), "{url}: {error}");
-    }
-    assert_eq!(saved_files(&f), 0);
+    let request = serde_json::json!({
+        "url":format!("https://127.0.0.1:{}/f", port(&undeclared)),"maxBytes":1
+    });
+    let error = retrieve(&wide, request).err().unwrap();
+    assert!(error.contains("not declared"), "{error}");
+    assert_eq!(
+        undeclared.accept().err().map(|e| e.kind()),
+        Some(std::io::ErrorKind::WouldBlock)
+    );
+    assert!(!wide.root().exists());
 }
 
 /// The writer keeps the byte-work permit past the caller's deadline and a

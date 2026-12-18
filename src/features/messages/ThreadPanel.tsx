@@ -1218,11 +1218,13 @@ function ThreadMessages({
   const autoOpened = useRef<string | undefined>(undefined);
   const latestId = useRef<string | undefined>(undefined);
   latestId.current = rootLatest ? snapshot.root?.id : lastMessage?.id;
-  // Only the latest message is placed: an older row that opens on its own,
-  // such as one remounting during a scroll, must not take its place.
-  const openedDetails = useCallback((id: string) => {
-    if (id === latestId.current) autoOpened.current = id;
-  }, []);
+  // A virtual remount can report an earlier auto-open again.
+  const [handledAutoOpen] = useState(() => new Set<string>());
+  const dismissLatest = useCallback(() => {
+    const id = latestId.current;
+    if (id) handledAutoOpen.add(id);
+    autoOpened.current = undefined;
+  }, [handledAutoOpen]);
   const [detailsState] = useState(() => new Map<string, DetailsState>());
   // The rows last measured for a first older window that may not fill the
   // screen. Reading the scroll height lays out every row, so a commit measures
@@ -1500,6 +1502,15 @@ function ThreadMessages({
     },
   });
   const { controller } = virtual;
+  const openedDetails = useCallback(
+    (id: string) => {
+      if (id !== latestId.current || handledAutoOpen.has(id)) return;
+      handledAutoOpen.add(id);
+      if (!controller.positioned || controller.following)
+        autoOpened.current = id;
+    },
+    [controller, handledAutoOpen],
+  );
   const hasNewMessages = useRef(false);
   hasNewMessages.current = newMessageCount > 0;
   useEffect(
@@ -2099,6 +2110,10 @@ function ThreadMessages({
   );
   const fillAfterCommit = useRef<(() => void) | undefined>(undefined);
   const handleVirtualCommit = useCallback(() => {
+    // An arrival while reading may have no mounted Details component yet.
+    if (controller.positioned && !controller.following) dismissLatest();
+    else if (autoOpened.current !== latestId.current)
+      autoOpened.current = undefined;
     fillAfterCommit.current?.();
     if (waitingForMount.current.size === 0) return;
     let ready = false;
@@ -2109,7 +2124,7 @@ function ThreadMessages({
       }
     }
     if (ready) bumpMountedTick((value) => value + 1);
-  }, [controller, virtual.byId]);
+  }, [controller, dismissLatest, virtual.byId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: Rendered rows/profiles change scroll height; sending and mountedTick retry pending placement.
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -2163,6 +2178,7 @@ function ThreadMessages({
       positionedLatestRequest.current = latestRequest;
       restSheet();
       setNewMessageCount(0);
+      if (wasPositioned) dismissLatest();
       controller.followLatest();
       if (!routePending) controller.markLanded();
       return;
@@ -2275,6 +2291,7 @@ function ThreadMessages({
   }, [
     body,
     controller,
+    dismissLatest,
     virtual.byId,
     projection.ownerOf,
     lineRow,
@@ -2393,8 +2410,9 @@ function ThreadMessages({
   const jumpToLatest = useCallback(() => {
     restSheet();
     setNewMessageCount(0);
+    dismissLatest();
     controller.jumpToLatest();
-  }, [controller, restSheet]);
+  }, [controller, dismissLatest, restSheet]);
   const keepReadingPosition = () => {
     intent.current++;
     olderDemand.current = true;
@@ -3359,6 +3377,7 @@ function ThreadMessages({
                 controller.dropFollow();
               } else {
                 setNewMessageCount(0);
+                dismissLatest();
                 controller.followLatest();
               }
               if (!routePending) controller.markLanded();

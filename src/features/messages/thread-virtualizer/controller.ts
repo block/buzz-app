@@ -32,6 +32,7 @@ import type {
   ThreadScrollMode,
   ThreadVirtualFrame,
 } from "./types";
+import { macWebKit } from "../mac-webkit";
 import { correctScrollTop } from "../scroll-correction";
 import { glideTarget } from "../wheel-smoothing";
 
@@ -123,12 +124,15 @@ export class ThreadScrollController {
   private tailHeight = 0;
   private followGap = 0;
   private appliedHeight = 0;
+  private holdSheetHeight = false;
+  private flushOnPublish = false;
   private dragDeferredGeometry = false;
   private wasActive = false;
   private hadLayout = false;
   private dirty = false;
   private pendingCommit = false;
   private pendingCommitFrame = 0;
+  private publishFrame = 0;
   private inTask = false;
   private unreadSettling = false;
   private _positioned = false;
@@ -196,6 +200,7 @@ export class ThreadScrollController {
     );
 
     let contentResizeRaf = 0;
+    let remeasureSheet = false;
     this.motion = watchThreadMotion(
       pane,
       () => this.onReaderInput(),
@@ -236,13 +241,27 @@ export class ThreadScrollController {
             contentResizeRaf = requestAnimationFrame(() => {
               contentResizeRaf = 0;
               if (signal.aborted || !this.pane) return;
-              this.beforePaint(() => this.reconcile());
+              const all = remeasureSheet;
+              remeasureSheet = false;
+              this.reconcileBeforePaint(all ? [] : undefined);
               this.onResize?.();
             });
           }
+          if (!this.measurements?.delivering) {
+            // A sibling mutation requests a full live pass at the frame.
+            remeasureSheet = true;
+            return;
+          }
+          // Keep absolute row tops current without resizing observed ancestors.
+          this.holdSheetHeight = true;
+          try {
+            this.reconcileBeforePaint(entries);
+          } finally {
+            this.holdSheetHeight = false;
+          }
           return;
         }
-        this.beforePaint(() => this.reconcile(entries));
+        this.reconcileBeforePaint(entries);
         this.onResize?.();
       },
       signal,
@@ -257,12 +276,16 @@ export class ThreadScrollController {
     return () => {
       this.intentGen++;
       this.cancelPendingCommit();
+      cancelAnimationFrame(this.publishFrame);
+      this.publishFrame = 0;
       cancelAnimationFrame(contentResizeRaf);
       contentResizeRaf = 0;
       events.abort();
       this.activeInput = false;
       this.visible = false;
       this.appliedHeight = 0;
+      this.holdSheetHeight = false;
+      this.flushOnPublish = false;
       this.followGap = 0;
       this.tailHeight = 0;
       this.dragDeferredGeometry = false;
@@ -816,7 +839,18 @@ export class ThreadScrollController {
       maxScroll < this.ledger.maxScroll &&
       this.ledger.physical >= maxScroll &&
       Math.abs(physical - maxScroll) <= 0.5;
-    const delta = clamped ? 0 : top - expected;
+    // Growing content can absorb an outward rubber-band sample. Keep
+    // the previous pin until the reader actually moves back from the end.
+    const outward =
+      this.mode === "following" &&
+      this.followGap === 0 &&
+      this.ledger.maxScroll > 0 &&
+      this.ledger.physical >= this.ledger.maxScroll &&
+      maxScroll > this.ledger.maxScroll &&
+      physical > this.ledger.physical &&
+      macWebKit() &&
+      this.pane?.closest('[data-height="content"]') != null;
+    const delta = clamped || outward ? 0 : top - expected;
     this.ledger = { physical, maxScroll };
     if (!delta || reshown || this.mode === "positioning") return 0;
     this.motion?.(this.intentGen);
@@ -906,6 +940,20 @@ export class ThreadScrollController {
       };
     }
     return undefined;
+  }
+
+  private reconcileBeforePaint(
+    entries?: readonly ResizeObserverEntry[],
+    revealed = false,
+    added?: ReadonlyMap<string, HTMLElement>,
+  ): void {
+    const prev = this.flushOnPublish;
+    this.flushOnPublish = true;
+    try {
+      this.reconcile(entries, revealed, added);
+    } finally {
+      this.flushOnPublish = prev;
+    }
   }
 
   private reconcile(
@@ -1117,6 +1165,16 @@ export class ThreadScrollController {
   ): void {
     const pane = this.pane;
     const unlaidOut = this.isUnlaidOut();
+    // Avoid scrolling into temporary overflow while the flow height is held.
+    const fits =
+      this.holdSheetHeight &&
+      this.scrollShift === 0 &&
+      pane &&
+      this.origin +
+        Math.min(this.appliedHeight, this.layout.total) +
+        this.tailHeight <=
+        pane.clientHeight + 0.5;
+    const target = fits ? 0 : solution.target;
     this.mode = solution.mode;
 
     if (this.scrollShift !== solution.shift) {
@@ -1129,18 +1187,21 @@ export class ThreadScrollController {
       this.dragDeferredGeometry = false;
     }
 
-    const { target, snapped } = solution;
+    const { snapped } = solution;
     const isFollowing = this.mode === "following";
     if (isFollowing && pane) {
-      if (!this.applyTallLatest(pane)) {
-        this.writeScroll(snapped ? "instant" : "correct", target);
-        if (snapped) {
-          this.followGap = 0;
-        } else {
-          const actualGap = Math.max(0, this.max() - this.legal());
-          if (actualGap < this.followGap - 1) {
-            this.followGap = actualGap;
-          }
+      if (this.applyTallLatest(pane)) {
+        // The row is already captured and we are now reading.
+        this.publish(revealed);
+        return;
+      }
+      this.writeScroll(snapped ? "instant" : "correct", target);
+      if (snapped) {
+        this.followGap = 0;
+      } else {
+        const actualGap = Math.max(0, this.max() - this.legal());
+        if (actualGap < this.followGap - 1) {
+          this.followGap = actualGap;
         }
       }
     } else if (this.mode === "reading") {
@@ -1209,7 +1270,7 @@ export class ThreadScrollController {
   }
 
   private applyHeight(force = false): void {
-    if (!this.list) return;
+    if (!this.list || this.holdSheetHeight) return;
     // Round to integer CSS pixels so Chromium's 6-significant-digit CSSOM
     // serialization never truncates a tall list's style.height mid-drag.
     const naturalHeight = Math.round(
@@ -1358,12 +1419,17 @@ export class ThreadScrollController {
       const naturalHeight = Math.round(
         Math.max(0, this.layout.total - this.scrollShift),
       );
-      const frozen = this.currentFrozenHeight(naturalHeight);
-      if (frozen !== undefined && naturalHeight !== frozen) {
-        this.dragDeferredGeometry = true;
+      // The React snapshot also writes the list height.
+      if (this.holdSheetHeight) {
+        height = this.appliedHeight;
+      } else {
+        const frozen = this.currentFrozenHeight(naturalHeight);
+        if (frozen !== undefined && naturalHeight !== frozen) {
+          this.dragDeferredGeometry = true;
+        }
+        height = frozen ?? naturalHeight;
+        this.appliedHeight = height;
       }
-      height = frozen ?? naturalHeight;
-      this.appliedHeight = height;
     }
 
     const showJump =
@@ -1371,7 +1437,7 @@ export class ThreadScrollController {
       this.effectiveRemaining() >= NEAR_BOTTOM_PX;
 
     const old = this.frame;
-    if (
+    const unchanged =
       !force &&
       old.mode === this.mode &&
       old.shift === this.scrollShift &&
@@ -1384,8 +1450,8 @@ export class ThreadScrollController {
           row.id === old.rows[i]?.id &&
           row.index === old.rows[i]?.index &&
           row.top === old.rows[i]?.top,
-      )
-    ) {
+      );
+    if (unchanged && (!this.publishFrame || this.measurements?.delivering)) {
       return;
     }
 
@@ -1398,6 +1464,31 @@ export class ThreadScrollController {
       unlaidOut,
     };
 
-    for (const listener of this.listeners) listener();
+    const notify = () => {
+      for (const listener of this.listeners) listener();
+    };
+    // Never flush React synchronously inside ResizeObserver delivery: flushing
+    // passive effects mid-delivery can mount row observers on shallower
+    // ancestors (such as the scroll pane) and trigger WebKit's RO loop error.
+    // Imperative row tops, list height and scrollTop are already applied above.
+    if (this.measurements?.delivering && !unlaidOut) {
+      if (!this.publishFrame) {
+        this.publishFrame = requestAnimationFrame(() => {
+          this.publishFrame = 0;
+          if (!this.pane) return;
+          this.beforePaint(notify);
+        });
+      }
+      return;
+    }
+    if (this.publishFrame) {
+      cancelAnimationFrame(this.publishFrame);
+      this.publishFrame = 0;
+    }
+    if (this.flushOnPublish) {
+      this.beforePaint(notify);
+    } else {
+      notify();
+    }
   }
 }

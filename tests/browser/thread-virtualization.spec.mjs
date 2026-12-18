@@ -595,3 +595,148 @@ test("channel parity: live arrivals keep following with open menus, retaining fo
 
   expectNoThreadErrors(app);
 });
+
+test.describe("Tall latest details remount", () => {
+  test.use({ agentMessageDeletion: true });
+
+  test("Jump to latest lands at bottom in one click after a tall latest details reply unmounts or arrives offscreen", async ({
+    page,
+    app,
+  }) => {
+    const { root, scroller } = await openLongThread(page, app, { replies: 60 });
+    const latestId = app.inboxWindow.replies.at(-1).id;
+    let nextTimestamp = app.inboxWindow.replies.at(-1).created_at + 1;
+    await jumpToBottom(page, scroller, latestId);
+
+    const filler = "More of the write-up follows here. ".repeat(12);
+    const postOwnerDetails = (title, ending) => {
+      const event = app.signOwnerAgent({
+        kind: 9,
+        content: `${title}\n\n${`${filler}\n\n`.repeat(24)}${ending}`,
+        created_at: nextTimestamp++,
+        tags: [
+          ["h", THREAD_CHANNEL],
+          ["audience", "details"],
+          ["e", root.id, "", "root"],
+          ["e", root.id, "", "reply"],
+        ],
+      });
+      app.relay.publish("primary", event);
+      return event;
+    };
+
+    // 1. Tall latest details auto-opens at its start while following, then
+    // unmounts when the reader scrolls up past overscan.
+    const tallOne = postOwnerDetails(
+      "Tall details one",
+      "Tall details one ending",
+    );
+    const tallOneRow = scroller.locator(`[data-message-id="${tallOne.id}"]`);
+    await expect(
+      tallOneRow.getByRole("button", { name: "Show less", exact: true }),
+    ).toHaveCount(1);
+    await expect(
+      tallOneRow.getByText("Tall details one", { exact: true }),
+    ).toBeInViewport();
+    await expect(
+      tallOneRow.getByText("Tall details one ending"),
+    ).not.toBeInViewport();
+
+    await scroller.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(tallOneRow).toHaveCount(0);
+    await expect(scroller).toHaveAttribute("data-jump-visible");
+
+    // One click on Jump to latest must stay at the bottom and resume following
+    // instead of re-aligning to the remounted card's top.
+    await scroller.locator("[data-jump-to-latest]").click();
+    await expect(
+      tallOneRow.getByText("Tall details one ending"),
+    ).toBeInViewport();
+    await settle(page, scroller);
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBeLessThan(4);
+    await expect(scroller).not.toHaveAttribute("data-jump-visible");
+
+    const peerOne = app.append(
+      "primary",
+      THREAD_CHANNEL,
+      "Peer after remount jump",
+      true,
+      false,
+      root.id,
+      undefined,
+      [],
+      nextTimestamp++,
+    );
+    await expect(
+      scroller.locator(`[data-message-id="${peerOne.id}"]`),
+    ).toBeInViewport();
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBeLessThan(4);
+
+    // 2. A second tall details reply arrives offscreen while reading far up;
+    // one Jump to latest click must land at the bottom without being ambushed.
+    await scroller.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+    await expect(scroller).toHaveAttribute("data-jump-visible");
+    await settle(page, scroller);
+
+    const tallTwo = postOwnerDetails(
+      "Tall details two",
+      "Tall details two ending",
+    );
+    const tallTwoRow = scroller.locator(`[data-message-id="${tallTwo.id}"]`);
+    await expect(tallTwoRow).toHaveCount(0);
+
+    await scroller.locator("[data-jump-to-latest]").click();
+    await expect(
+      tallTwoRow.getByText("Tall details two ending"),
+    ).toBeInViewport();
+    await settle(page, scroller);
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBeLessThan(4);
+    await expect(scroller).not.toHaveAttribute("data-jump-visible");
+
+    const peerTwo = app.append(
+      "primary",
+      THREAD_CHANNEL,
+      "Peer after offscreen jump",
+      true,
+      false,
+      root.id,
+      undefined,
+      [],
+      nextTimestamp++,
+    );
+    await expect(
+      scroller.locator(`[data-message-id="${peerTwo.id}"]`),
+    ).toBeInViewport();
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (el) => el.scrollHeight - el.clientHeight - el.scrollTop,
+        ),
+      )
+      .toBeLessThan(4);
+
+    expectNoThreadErrors(app);
+  });
+});

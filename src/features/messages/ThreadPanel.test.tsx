@@ -1409,6 +1409,47 @@ it("a kept line still splits relayed replies while a late navigation decides it 
   ]);
   expect(groups()).toHaveLength(2);
 });
+it("reveals a linked relay folded below the unread line when a relay above has a child", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  h.props.scope = "relay-unread-link";
+  setThreadTitlePresentation(h.props.scope, h.props.channelId, "rows");
+  Object.assign(h.props, { retainThread: true });
+  const { reply, unread } = unreadReplies(h);
+  const relay = (name: string, time: number) => ({
+    ...reply(name, time),
+    authorId: viewer,
+    relayedFrom: { agent: "zerk", verified: true },
+  });
+  const parent = relay("read relay", 2);
+  const first = relay("first unread relay", 3);
+  const target = relay("linked relay", 4);
+  unread.add(first.id).add(target.id);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [
+    parent,
+    first,
+    target,
+    // The nested reply is loaded before its parent's reply count arrives.
+    { ...reply("nested", 5), replyParentId: parent.id },
+  ];
+  h.render();
+  const line = screen.getByRole("separator", { name: "New messages" });
+  expect(
+    screen.getByRole("button", { name: /^Show 2 messages by zerk\./ }),
+  ).toBeVisible();
+  const replyAction = () =>
+    screen.queryByRole("button", { name: "Reply to linked relay" });
+  expect(replyAction()).toBeNull();
+
+  h.snapshot.target = target;
+  h.snapshot.targetStatus = "ready";
+  h.render();
+  h.props.messageId = target.id;
+  h.props.navigation = visitPlaces().linked("exact", undefined, target.id);
+  await act(async () => h.rerenderProps());
+  expect(line).toBeVisible();
+  expect(replyAction()).toBeVisible();
+});
 it("an opening's line keeps its place when relayed replies around it fold later", () => {
   setThreadTitlePresentation("scope", "channel", "rows");
   const h = messagesHarness(ordinaryNavigation());

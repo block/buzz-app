@@ -984,8 +984,7 @@ function ThreadMessages({
         : [],
     [titlePresentation, tree, isThreadGutterMessage],
   );
-  // Navigation ignores the unread split so a target remains visible when the
-  // boundary moves. Inline and policy-expanded rows still break the same runs.
+  // Inline and policy-expanded rows break relay runs in every presentation.
   const relayExclusions = useMemo(
     () =>
       new Set([
@@ -1194,25 +1193,6 @@ function ThreadMessages({
     () => projectReplies(undefined),
     [projectReplies],
   );
-  const foldedGroupOf = useCallback(
-    (id: string) => {
-      const gutter = allTopLevelGutterRuns.find((run) => run.ids.includes(id));
-      if (gutter) return gutter.ids;
-      const parent = tree.parents.get(id);
-      const presentation =
-        parent === undefined ? rootReplies : projectReplies(parent);
-      const siblings = tree.children.get(parent) ?? [];
-      return [
-        ...presentation.groups,
-        ...relayedRuns(siblings, undefined, relayExclusions),
-      ].find(
-        (group) =>
-          group.ids.includes(id) &&
-          group.ids.every((key) => !tree.children.get(key)?.length),
-      )?.ids;
-    },
-    [tree, allTopLevelGutterRuns, rootReplies, projectReplies, relayExclusions],
-  );
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
   // With no reply yet, the root is the thread's latest message.
@@ -1263,21 +1243,6 @@ function ThreadMessages({
   });
   const [newMessageCount, setNewMessageCount] = useState(0);
   const restoredVisit = useRef<AbortSignal | undefined>(undefined);
-  // The row Back/Forward restored. If it joins a folded group later, as a
-  // relay does once its owner verifies, that group opens once to keep it shown;
-  // the reader can close it again.
-  const restoredRow = useRef<
-    { signal: AbortSignal; id: string; grouped: boolean } | undefined
-  >(undefined);
-  useLayoutEffect(() => {
-    const restored = restoredRow.current;
-    if (!restored || restored.signal !== navigation?.signal) return;
-    const group = foldedGroupOf(restored.id);
-    if (!!group === restored.grouped) return;
-    restored.grouped = !!group;
-    if (group)
-      setExpandedActivity((current) => new Set([...current, ...group]));
-  }, [navigation?.signal, foldedGroupOf]);
   const olderDemand = useRef(false);
   // The latest message, when it is details that drew themselves expanded.
   const autoOpened = useRef<string | undefined>(undefined);
@@ -1442,6 +1407,60 @@ function ThreadMessages({
     unreadBoundary === undefined ? boundary.shown : unreadBoundary;
   // The line stays with a reply that moved under its late parent.
   const lineRow = tree.parents.get(shownBoundary ?? "") ?? shownBoundary;
+  const canFold = useCallback(
+    (group: { ids: readonly string[] }) =>
+      group.ids.every((id) => !tree.children.get(id)?.length),
+    [tree],
+  );
+  const foldedGroupOf = useCallback(
+    (id: string) => {
+      const gutter = allTopLevelGutterRuns.find((run) => run.ids.includes(id));
+      if (gutter) return gutter.ids;
+      const parent = tree.parents.get(id);
+      const presentation =
+        parent === undefined ? rootReplies : projectReplies(parent);
+      const activity = presentation.groups.find((group) =>
+        group.ids.includes(id),
+      );
+      if (activity && canFold(activity)) return activity.ids;
+      const siblings = tree.children.get(parent) ?? [];
+      const relay = relayedRuns(siblings, undefined, relayExclusions).find(
+        (run) => run.ids.includes(id),
+      );
+      if (!relay) return;
+      // Prefer the whole run so the target stays open as the line moves.
+      // A loaded child can block folding on only one side of the line.
+      if (canFold(relay)) return relay.ids;
+      if (lineRow && relay.ids.includes(lineRow))
+        return relayedRuns(relay.relayed, lineRow).find(
+          (run) => run.ids.includes(id) && canFold(run),
+        )?.ids;
+    },
+    [
+      tree,
+      allTopLevelGutterRuns,
+      rootReplies,
+      projectReplies,
+      relayExclusions,
+      canFold,
+      lineRow,
+    ],
+  );
+  // The row Back/Forward restored. If it joins a folded group later, as a
+  // relay does once its owner verifies, that group opens once to keep it shown;
+  // the reader can close it again.
+  const restoredRow = useRef<
+    { signal: AbortSignal; id: string; grouped: boolean } | undefined
+  >(undefined);
+  useLayoutEffect(() => {
+    const restored = restoredRow.current;
+    if (!restored || restored.signal !== navigation?.signal) return;
+    const group = foldedGroupOf(restored.id);
+    if (!!group === restored.grouped) return;
+    restored.grouped = !!group;
+    if (group)
+      setExpandedActivity((current) => new Set([...current, ...group]));
+  }, [navigation?.signal, foldedGroupOf]);
   const topLevelGutterRuns = useMemo(
     () =>
       titlePresentation === "gutter"
@@ -1574,13 +1593,9 @@ function ThreadMessages({
       const folded = new Set([
         ...gutterFolded,
         ...relayedRuns(siblings, lineRow ?? undefined, exclude)
-          .map((run) => run.ids)
-          .filter(
-            (run) =>
-              run.every((id) => !tree.children.get(id)?.length) &&
-              !run.some((id) => expandedActivity.has(id)),
-          )
-          .flat(),
+          .filter(canFold)
+          .filter((run) => !run.ids.some((id) => expandedActivity.has(id)))
+          .flatMap((run) => run.ids),
       ]);
       for (const row of siblings) {
         if (folded.has(row.id)) continue;
@@ -1597,6 +1612,7 @@ function ThreadMessages({
     expanded,
     expandedActivity,
     relayExclusions,
+    canFold,
     foldedGutterIds,
   ]);
   // One answer for the whole thread, as an agent's running work shows under

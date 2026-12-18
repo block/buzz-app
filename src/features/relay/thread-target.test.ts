@@ -367,6 +367,31 @@ it.each([
   },
 );
 
+it("never verifies a root deleted while a preview lookup was in flight", async () => {
+  const h = setup(root.id);
+  void h.view.refresh();
+  const preview = h.next();
+  expect(preview.filters[0]?.ids).toEqual([root.id]);
+  h.next().respond([]); // Preview overlays.
+  h.traffic.receive([aux(5, root)]);
+
+  const thread = h.session.thread("a", root.id, { reading: true });
+  let verified = false;
+  thread.subscribe(() => {
+    verified ||= !!thread.snapshot().rootVerified;
+  });
+  const loading = thread.refresh();
+  h.view.dispose();
+  preview.respond([root]);
+  // Only the older request could have returned the original.
+  const read = await h.sent();
+  if (read.filters[0]?.thread_window) read.fail(new Error("offline"));
+  else read.respond([]);
+  await loading;
+  expect(verified).toBe(false);
+  expect(thread.snapshot()).toMatchObject({ missing: true, root: undefined });
+});
+
 it("an opening that names its root does not join a preview's older window read", async () => {
   const h = setup(reply.id, false, root.id);
   const preview = h.session.thread("a", root.id);

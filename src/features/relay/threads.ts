@@ -1115,7 +1115,8 @@ export function createThreadView({
       }
       let discoveredRoot: readonly RelayEvent[] | undefined;
       if (!rootId) {
-        const selected = await readRoot(messageId);
+        // This lookup can verify the root. A preview's pending read may predate a deletion.
+        const selected = await readRoot(messageId, true);
         if (!active()) return;
         const event = selected.find(
           (event) =>

@@ -326,6 +326,38 @@ describe("bounded visibility recovery", () => {
     h.owner.dispose();
   });
 
+  it("reads the writer again for a trailing strong refresh a pending writer read predates", async () => {
+    const h = harness();
+    const lifecycle = h.owner.capability;
+    h.read.mockRejectedValue(new ReadError("unavailable", "offline", 503));
+    const failed = lifecycle.refreshVisibility(undefined, { strong: true });
+    await vi.advanceTimersByTimeAsync(5250);
+    await failed;
+    expect(h.read).toHaveBeenCalledTimes(4);
+    // Recovery's writer read is pending when an unconfirmed Hide lands.
+    let release!: (events: never[]) => void;
+    h.read.mockImplementationOnce(
+      () => new Promise((resolve) => (release = resolve)),
+    );
+    const pending = lifecycle.refreshVisibility(undefined, { recovery: true });
+    expect(h.read).toHaveBeenCalledTimes(5);
+    h.read.mockResolvedValue([]);
+    const refresh = lifecycle.refreshVisibility(undefined, {
+      consistency: "strong",
+      trailing: true,
+    });
+    release([]);
+    await pending;
+    await refresh;
+    expect(h.read).toHaveBeenCalledTimes(6);
+    expect(
+      h.read.mock.calls
+        .at(-1)?.[0]
+        .every((filter: ReadFilter) => filter.consistency === "strong"),
+    ).toBe(true);
+    h.owner.dispose();
+  });
+
   it.each([
     new ReadError("denied", "denied", 403),
     new Error("Invalid DM visibility snapshot"),

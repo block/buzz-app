@@ -55,7 +55,7 @@ import {
   type AgentProtection,
 } from "../../features/agent-protection/service";
 import type { RelayData } from "../../features/relay/service";
-import type { EventData } from "../../features/relay/events";
+import type { EventData, ReadFilter } from "../../features/relay/events";
 import type { Profile } from "../../features/relay/contracts";
 import { eventDto } from "../../features/relay/events";
 import { keypair, signed } from "../../features/relay/testing";
@@ -89,6 +89,7 @@ vi.mock("./launcher", () => ({
   codexLauncher: (host: { spawn?: (...args: never[]) => unknown }) =>
     host.spawn && {
       spawn: host.spawn.bind(host),
+      runsOutdatedRelease: async () => false,
       dispose: async () => {},
     },
 }));
@@ -408,6 +409,7 @@ function fixture(
       adopted.push(threadId);
     }),
     resolveWorkspace: vi.fn(async () => "/home/test/.buzz"),
+    runsOutdatedRelease: vi.fn(async (_process: unknown) => false),
     readFile: vi.fn(async (path: string, cwd?: string) => {
       fileReads.push({ ...(cwd ? { cwd } : {}), path });
       const text = path === "attachment.gif" ? GIF : "FILE CONTENT";
@@ -2315,6 +2317,370 @@ it("reopens the shared server after it exits", async () => {
   await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
   await f.runtime.run(f.delivery("again"));
   await vi.waitFor(() => expect(servers(f)).toHaveLength(2));
+});
+/** Ends turn `index` with Codex's `text` and no Buzz tool call. */
+const endWithoutSend = (
+  f: { emit: (wire: Wire) => void; starts: () => Wire[] },
+  index: number,
+  text: string,
+  phase = "final_answer",
+) => {
+  const params = f.starts()[index]?.params as { threadId: string };
+  const { threadId } = params;
+  f.emit({
+    method: "item/completed",
+    params: { threadId, item: { type: "agentMessage", text, phase } },
+  });
+  f.emit({
+    method: "turn/completed",
+    params: {
+      threadId,
+      turn: { id: `turn-${index + 1}`, status: "completed" },
+    },
+  });
+};
+const UNSENT = "Codex ended this turn without sending a reply.";
+/** Spawns app-servers after the first one has ended as a process of their
+ * own, which records what it is sent and keeps running. */
+const replaceProcess = (f: ReturnType<typeof fixture>) => {
+  const spawn = f.spawn.getMockImplementation();
+  if (!spawn) throw new Error("Missing spawn fixture");
+  const replacement = { written: [] as string[], end: vi.fn(async () => {}) };
+  f.spawn.mockImplementation(async (id, options) => {
+    const spawned = await spawn(id, options);
+    if (id !== "app-server" || !f.process.end.mock.calls.length) return spawned;
+    return {
+      ...spawned,
+      write: async (data: string) => {
+        replacement.written.push(data);
+        await spawned.write(data);
+      },
+      end: replacement.end,
+      exited: new Promise<number | null>(() => {}),
+    };
+  });
+  return replacement;
+};
+/** Wakes the agent for a watched message, as a standalone turn. */
+const watchWake = (f: ReturnType<typeof fixture>) => {
+  f.attention.on = true;
+  f.objects.set("interest/ops", { type: "interest", instructions: "Watch" });
+  const watch = {
+    type: "event",
+    enabled: true,
+    interest_id: "ops",
+    since: 0,
+    channels: "all",
+    kinds: [9],
+  } as const;
+  f.objects.set("watch/deploys", watch);
+  const base = f.delivery("someone else's message");
+  if (base.trigger.type !== "mention") throw new Error("Expected mention");
+  const event = { ...base.trigger.event, pubkey: "f".repeat(64) };
+  f.wake({
+    ...base,
+    trigger: { type: "watch", event, slug: "watch/deploys", watch },
+  });
+};
+it("restarts an outdated shared server once no turn runs on it, and serves the next mention from a new process", async () => {
+  const f = fixture();
+  const replacement = replaceProcess(f);
+  await f.runtime.run(f.delivery("@Codex first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  f.launcher.runsOutdatedRelease.mockResolvedValue(true);
+  // Another conversation's turn starts while the first still runs on it.
+  await f.runtime.run({ ...f.delivery("@Codex second"), channelId: "other" });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  expect(servers(f)).toHaveLength(1);
+  await f.complete(0, "FIRST");
+  await f.complete(1, "SECOND");
+  // The last turn to end closes it, before any new turn starts.
+  await vi.waitFor(() => expect(f.process.end).toHaveBeenCalled());
+  expect(servers(f)).toHaveLength(1);
+  await expect(f.process.exited).resolves.toBe(0);
+
+  await f.runtime.run(f.delivery("@Codex third"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+  expect(servers(f)).toHaveLength(2);
+  expect(replacement.written.some((data) => data.includes("turn/start"))).toBe(
+    true,
+  );
+  await f.tool("send", { audience: "everyone", text: "THIRD", final: true });
+  expect(contents(f.publish)).toEqual(["FIRST", "SECOND", "THIRD"]);
+  expect(replacement.end).not.toHaveBeenCalled();
+  f.runtime.dispose();
+});
+it("restarts an idle outdated shared server before a watch turn starts on it", async () => {
+  const f = fixture();
+  const replacement = replaceProcess(f);
+  await f.runtime.run(f.delivery("@Codex first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.complete(0, "FIRST");
+  await vi.waitFor(() =>
+    expect(f.launcher.runsOutdatedRelease).toHaveBeenCalledTimes(1),
+  );
+  f.launcher.runsOutdatedRelease.mockResolvedValue(true);
+  watchWake(f);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  expect(f.process.end).toHaveBeenCalled();
+  expect(replacement.written.some((data) => data.includes("turn/start"))).toBe(
+    true,
+  );
+  await f.complete(1, "");
+  f.runtime.dispose();
+});
+it("keeps an outdated shared server while a watch turn runs on it, and restarts it when the watch ends last", async () => {
+  const f = fixture();
+  watchWake(f);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  f.launcher.runsOutdatedRelease.mockResolvedValue(true);
+  await f.runtime.run(f.delivery("@Codex first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  expect(f.process.end).not.toHaveBeenCalled();
+  await f.complete(1, "FIRST");
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+  await f.complete(0, "");
+  await vi.waitFor(() => expect(f.process.end).toHaveBeenCalled());
+  expect(servers(f)).toHaveLength(1);
+  f.runtime.dispose();
+});
+it.each(["retire", "dispose"] as const)(
+  "starts no server for a mention whose agent is stopped by %s during the release check",
+  async (stop) => {
+    const f = fixture();
+    await f.runtime.run(f.delivery("@Codex first"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    await f.complete(0, "FIRST");
+    await vi.waitFor(() =>
+      expect(f.launcher.runsOutdatedRelease).toHaveBeenCalledTimes(1),
+    );
+    const check = deferred<boolean>();
+    f.launcher.runsOutdatedRelease.mockReturnValueOnce(check.promise);
+    await f.runtime.run(f.delivery("@Codex second"));
+    await vi.waitFor(() =>
+      expect(f.launcher.runsOutdatedRelease).toHaveBeenCalledTimes(2),
+    );
+    const stopped =
+      stop === "retire" ? f.runtime.retire(pubkey) : f.runtime.dispose();
+    check.resolve(true);
+    await stopped;
+    await vi.waitFor(() => expect(f.process.end).toHaveBeenCalled());
+    expect(servers(f)).toHaveLength(1);
+    expect(f.starts()).toHaveLength(1);
+    f.runtime.dispose();
+  },
+);
+it("keeps an outdated shared server while a voice seat opens on it", async () => {
+  vi.stubGlobal("RTCPeerConnection", class {});
+  const f = fixture();
+  f.huddleChannels.add("room");
+  const d = f.delivery("@Codex first");
+  const preparing = deferred<void>();
+  const memory = deferred<string | null | undefined>();
+  f.core.mockImplementationOnce(() => {
+    preparing.resolve();
+    return memory.promise;
+  });
+  const joining = join(f, d, { config: d.config });
+  await preparing.promise;
+  f.launcher.runsOutdatedRelease.mockResolvedValue(true);
+  await f.runtime.run(d);
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  memory.resolve(undefined);
+  const connection = await joining;
+  expect(f.process.end).not.toHaveBeenCalled();
+  await f.complete(0, "FIRST");
+  await connection.close();
+  f.runtime.dispose();
+});
+it("posts Codex's final answer as written when a mention's turn used no Buzz tool", async () => {
+  const f = fixture();
+  f.runtime.explain = () => "REWRITTEN";
+  await f.runtime.run(f.delivery("@Codex first"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  endWithoutSend(f, 0, "NARRATION", "commentary");
+  await f.runtime.run(f.delivery("@Codex quiet"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(2));
+  endWithoutSend(f, 1, "  ");
+  await f.runtime.run(f.delivery("@Codex second"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(3));
+  await f.tool("send", { audience: "everyone", text: "PROGRESS" }, 2);
+  endWithoutSend(f, 2, "FINAL AFTER SEND");
+  await f.runtime.run(f.delivery("@Codex third"));
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(4));
+  const answer = `Missing bearer or basic authentication ${"x".repeat(5_000)}`;
+  endWithoutSend(f, 3, answer);
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
+  const [progress, posted] = contents(f.publish);
+  expect(progress).toBe("PROGRESS");
+  expect(posted).toMatch(
+    new RegExp(
+      `^${UNSENT} Its last message:\\n\\nMissing bearer or basic authentication x+…$`,
+    ),
+  );
+  expect(posted?.length).toBeLessThan(4_100);
+  f.runtime.dispose();
+});
+it("posts no notice when the relay holds the agent's reply or reaction from the buzz CLI, and the notice otherwise", async () => {
+  const f = fixture();
+  let stored: EventData[] = [];
+  let failing = false;
+  const matches = (filter: ReadFilter, event: EventData) =>
+    (!filter.kinds || filter.kinds.includes(event.kind)) &&
+    (!filter.authors || filter.authors.includes(event.pubkey)) &&
+    (filter.since === undefined || event.created_at >= filter.since) &&
+    (["#h", "#e"] as const).every((tag) => {
+      const values = filter[tag];
+      return (
+        !values ||
+        event.tags.some(
+          ([name, value]) => `#${name}` === tag && values.includes(value ?? ""),
+        )
+      );
+    });
+  f.read.mockImplementation(async (filters?: readonly ReadFilter[]) => {
+    if (!filters?.some((filter) => filter.consistency === "strong")) return [];
+    if (failing) throw new Error("relay unavailable");
+    return stored.filter((event) =>
+      filters.some((filter) => matches(filter, event)),
+    );
+  });
+  const now = () => Math.floor(Date.now() / 1000);
+  const agentEvent = (kind: number, tags: string[][], created_at = now()) => ({
+    id: "a".repeat(64),
+    pubkey,
+    kind,
+    created_at,
+    content: "from the CLI",
+    tags,
+  });
+  const quietTurn = async (index: number, setUp: (id: string) => void) => {
+    const delivery = f.delivery(`@Codex turn ${index}`);
+    if (delivery.trigger.type !== "mention")
+      throw new Error("Expected mention");
+    await f.runtime.run(delivery);
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(index + 1));
+    setUp(delivery.trigger.event.id);
+    endWithoutSend(f, index, "Posted my answer with the buzz CLI.");
+  };
+  // A thread reply, then a reaction to the mention: no notice.
+  await quietTurn(0, () => {
+    stored = [
+      agentEvent(9, [
+        ["h", "channel"],
+        ["e", root, "", "reply"],
+      ]),
+    ];
+  });
+  await quietTurn(1, (id) => {
+    stored = [
+      agentEvent(7, [
+        ["e", id],
+        ["p", owner],
+      ]),
+    ];
+  });
+  // A post in another thread and one from before the turn: notice.
+  await quietTurn(2, () => {
+    stored = [
+      agentEvent(9, [
+        ["h", "channel"],
+        ["e", "f".repeat(64), "", "reply"],
+      ]),
+      agentEvent(
+        9,
+        [
+          ["h", "channel"],
+          ["e", root, "", "reply"],
+        ],
+        now() - 60,
+      ),
+    ];
+  });
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(1));
+  expect(f.read).toHaveBeenCalledWith(
+    [
+      expect.objectContaining({
+        kinds: [9, 40002, 40008, 45001, 45003],
+        authors: [pubkey],
+        "#h": ["channel"],
+        "#e": [root],
+        consistency: "strong",
+      }),
+      expect.objectContaining({ kinds: [7], authors: [pubkey] }),
+    ],
+    expect.anything(),
+  );
+  // The read fails: notice.
+  await quietTurn(3, () => {
+    failing = true;
+  });
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
+  for (const posted of contents(f.publish))
+    expect(posted).toMatch(new RegExp(`^${UNSENT}`));
+  f.runtime.dispose();
+});
+it("posts a notice without Codex's words to each typed mention a turn across conversations still owes, and none to its wake", async () => {
+  const f = fixture();
+  const thread = f.delivery("Work in the channel");
+  const solo = f.delivery("Quick question in Solo", "e".repeat(64));
+  const { config } = scoped(thread);
+  f.soloChannels.add("channel");
+  await f.runtime.run({ ...thread, channelId: "other", config });
+  await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+  await f.runtime.run({ ...solo, config });
+  const wake = pluginWake(f, "9".repeat(64));
+  if (wake.trigger.type !== "plugin") throw new Error("Expected plugin wake");
+  await f.runtime.run({
+    ...wake,
+    channelId: "third",
+    trigger: { ...wake.trigger, channel: "third" },
+    config,
+  });
+  await vi.waitFor(() =>
+    expect(f.sent.filter((wire) => wire.method === "turn/steer")).toHaveLength(
+      2,
+    ),
+  );
+  endWithoutSend(f, 0, "THREAD DETAILS");
+  await vi.waitFor(() => expect(f.publish).toHaveBeenCalledTimes(2));
+  const posted = f.publish.mock.calls.map(([event]) => event as EventData);
+  expect(posted.map((event) => event.content)).toEqual([
+    `${UNSENT} Send another mention to retry.`,
+    `${UNSENT} Send another mention to retry.`,
+  ]);
+  expect(
+    posted.map((event) => event.tags.filter(([name]) => name !== "p")),
+  ).toEqual(
+    expect.arrayContaining([
+      [
+        ["h", "other"],
+        ["e", root, "", "reply"],
+      ],
+      [["h", "channel"]],
+    ]),
+  );
+  f.runtime.dispose();
+});
+it("leaves a protected agent's unreviewed words out of its unsent-reply notice", async () => {
+  const f = protectedPreview();
+  const handle = f.handle;
+  if (!handle?.protection) throw new Error("Missing protected handle");
+  try {
+    await f.runtime.run({
+      ...f.delivery("@Codex hello"),
+      agent: handle,
+      config: f.agent.config,
+    });
+    await vi.waitFor(() => expect(f.worker.starts()).toHaveLength(1));
+    endWithoutSend(f.worker, 0, "UNREVIEWED");
+    await vi.waitFor(() => expect(f.publish).toHaveBeenCalledOnce());
+    expect(contents(f.publish)).toEqual([
+      `${UNSENT} Send another mention to retry.`,
+    ]);
+  } finally {
+    f.runtime.dispose();
+  }
 });
 it("refuses a synced effort its model lacks, where a local one falls back", async () => {
   const f = fixture();
@@ -9187,6 +9553,34 @@ describe("voice seats", () => {
       { threadId: "thread-1", turnId: "voice-1" },
     );
     expect(late?.result).toMatchObject({ success: false });
+  });
+  it("posts no unsent-reply notice for a spoken request Codex answered aloud", async () => {
+    const f = await seated();
+    f.emit({
+      method: "turn/started",
+      params: { threadId: "thread-1", turn: { id: "voice-1" } },
+    });
+    f.emit({
+      method: "item/completed",
+      params: {
+        threadId: "thread-1",
+        item: { type: "agentMessage", text: "SPOKEN", phase: "final_answer" },
+      },
+    });
+    f.emit({
+      method: "turn/completed",
+      params: {
+        threadId: "thread-1",
+        turn: { id: "voice-1", status: "completed" },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        f.runtime.sessions(pubkey).some((session) => session.status === "Idle"),
+      ).toBe(true),
+    );
+    expect(f.publish).not.toHaveBeenCalled();
+    await f.connection.close();
   });
   it("posts only nonempty final transcripts without notifying or replying", async () => {
     const f = await seated();

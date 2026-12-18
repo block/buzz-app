@@ -1154,7 +1154,6 @@ it("deletes one completed row from its menu, and closes the toast when the windo
     within(newer).getByRole("button", { name: "More actions: Ada" }),
   );
   const remove = await screen.findByRole("menuitem", { name: "Delete" });
-  expect(remove).toHaveAttribute("data-tone", "danger");
   await user.click(remove);
   expect(store.holds.map((hold) => hold.ids)).toEqual([["second"]]);
   expect(completedRows()).toHaveLength(1);

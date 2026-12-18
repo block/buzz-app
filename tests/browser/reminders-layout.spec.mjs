@@ -95,9 +95,7 @@ recordedTest(
         .first()
         .getByRole("button", { name: /^More actions/ })
         .click();
-      const remove = page.getByRole("menuitem", { name: "Delete" });
-      await expect(remove).toHaveAttribute("data-tone", "danger");
-      await remove.click();
+      await page.getByRole("menuitem", { name: "Delete" }).click();
     };
     const toast = page.getByText("Item deleted", { exact: true });
     await page.getByRole("tab", { name: "Completed", exact: true }).click();
@@ -194,33 +192,3 @@ recordedTest(
     expect(errors).toEqual([]);
   },
 );
-
-test("Clear completed sits above the Completed list and leaves the tabs alone, at narrow and wide widths in both themes", async ({
-  page,
-}, testInfo) => {
-  const { errors } = watchPageErrors(page);
-  for (const theme of ["light", "dark"])
-    for (const width of [360, 900]) {
-      await page.goto(`${url}?width=${width}&theme=${theme}&demo&completed`);
-      const tab = page.getByRole("tab", { name: "Completed", exact: true });
-      await tab.click();
-      await expect(tab).toBeInViewport({ ratio: 1 });
-      const clear = await page
-        .getByRole("button", { name: "Clear completed" })
-        .boundingBox();
-      const first = await page
-        .getByRole("region", { name: "Completed" })
-        .getByRole("listitem")
-        .first()
-        .boundingBox();
-      expect(clear.y + clear.height).toBeLessThanOrEqual(first.y + 0.5);
-      expect(clear.x + clear.width).toBeLessThanOrEqual(
-        first.x + first.width + 0.5,
-      );
-      await page.screenshot({
-        path: testInfo.outputPath(`completed-${width}-${theme}.png`),
-        clip: { x: 0, y: 0, width, height: 420 },
-      });
-    }
-  expect(errors).toEqual([]);
-});

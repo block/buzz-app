@@ -2574,7 +2574,11 @@ it.each([9, 40002])(
     ]);
     if (!resent) throw new Error("missing resent message");
     expect(resent.mentions).toEqual([]);
-    expect(messageCopyText(resent, profiles, [])).toBe(content);
+    // The resend notifies neither, so copying it again names them as `@.`,
+    // and a paste of that copy keeps them unnotified too.
+    expect(messageCopyText(resent, profiles, [])).toBe(
+      content.replaceAll("[@Morgan]", "[@.Morgan]"),
+    );
     const open = vi.fn((_target: string, _origin?: unknown) => true);
     try {
       renderDom(
@@ -6265,7 +6269,7 @@ it("shows a message for agents as one line from its author to whom it addresses"
   }
 });
 
-it("copies a name the message didn't notify, by Copy message or a selection, so a paste keeps it unnotified", async () => {
+it("copies a name the message didn't notify, by Copy message or a selection, so a paste keeps it unnotified, after an edit too", async () => {
   const mic = "b".repeat(64);
   const written: Record<string, Blob>[] = [];
   vi.stubGlobal(
@@ -6330,6 +6334,47 @@ it("copies a name the message didn't notify, by Copy message or a selection, so 
     expect(serializeSelection(selection, "markdown")).toBe(
       `Ask [@.Mic](${profileTarget(mic)}) about it`,
     );
+    // An edit saves a quiet name as an explicit profile link. The message
+    // still doesn't notify Mic, so Copy message labels that link the same way.
+    cleanup();
+    renderDom(
+      <ToastProvider>
+        <MessageRow
+          row={{
+            ...row,
+            content: `Ask [@Mic](${profileTarget(mic)}) about it`,
+            edited: true,
+            mentions: [],
+          }}
+          profile={{ name: "Morgarita" }}
+          participantProfiles={new Map([[mic, { name: "Mic" }]])}
+          media={() => undefined}
+          onOpenLink={() => false}
+          day={false}
+          retry={undefined}
+        />
+      </ToastProvider>,
+    );
+    fireEvent.contextMenu(screen.getByText(/about it/), {
+      clientX: 20,
+      clientY: 20,
+      button: 2,
+    });
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Copy message" }),
+    );
+    await waitFor(() => expect(written).toHaveLength(2));
+    expect(await written[1]?.["text/plain"]?.text()).toBe(
+      `Ask [@.Mic](${profileTarget(mic)}) about it`,
+    );
+    const edited = buzzCopyDocument(
+      (await written[1]?.["text/html"]?.text()) ?? "",
+    );
+    expect(edited && projectComposerDocument(edited).draft).toMatchObject({
+      text: "Ask @Mic about it",
+      recipients: [],
+      quiet: [{ pubkey: mic }],
+    });
   } finally {
     cleanup();
     vi.unstubAllGlobals();

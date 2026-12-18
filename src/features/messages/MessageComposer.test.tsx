@@ -12540,9 +12540,10 @@ it("sends a name picked after @. as a mention tag without a p tag, beside a noti
   // Space after `@.Zoe` while the directory is still searching holds her as
   // a pending chip, as `@Zoe` would, and the search settles it quietly.
   await user.keyboard(" with @.Zoe ");
+  // Dashed while it resolves, as the quiet chip it becomes.
   expect(
     within(h.input()).getByRole("img", { name: "Resolving mention Zoe" }),
-  ).toBeVisible();
+  ).toHaveAttribute("data-muted");
   await act(async () => search.resolve());
   expect(
     await within(h.input()).findByRole("img", {
@@ -12563,8 +12564,15 @@ it("sends a name picked after @. as a mention tag without a p tag, beside a noti
   ]);
 });
 
-it("refuses a paste that would name more than 32 people without notifying them, and keeps the draft", async () => {
-  const h = await mountQuietMentions({});
+it("refuses a paste that would name more than 32 people without notifying them, and keeps the draft, while 32 notified people leave room for a pasted @.name", async () => {
+  const members = Array.from({ length: 32 }, () => keypair());
+  const bea = keypair();
+  const h = await mountQuietMentions({
+    ...Object.fromEntries(
+      members.map((member, index) => [`Member${index}`, member]),
+    ),
+    Bea: bea,
+  });
   const people = Array.from({ length: 33 }, (_, index) => ({
     key: keypair().pubkey,
     name: `@Person${index}`,
@@ -12588,11 +12596,53 @@ it("refuses a paste that would name more than 32 people without notifying them, 
   expect(
     within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
   ).toHaveLength(32);
+  // The quiet cap is its own: a draft already tagging 32 people can still
+  // name Bea with a pasted `@.Bea`.
+  act(() => h.input().setSelectionRange(0, h.input().value.length));
+  await userEvent.setup().keyboard("{Backspace}");
+  pasteText(
+    h.input(),
+    `${members
+      .map(
+        (member, index) => `[@Member${index}](${profileTarget(member.pubkey)})`,
+      )
+      .join(" ")} and @.Bea`,
+  );
+  expect(
+    await within(h.input()).findByRole("img", {
+      name: "Person Bea, won't be notified",
+    }),
+  ).toBeVisible();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const event = h.publish.mock.calls[0]?.[0] as RelayEvent;
+  expect(event.tags.filter(([name]) => name === "p")).toHaveLength(32);
+  expect(event.tags.filter(([name]) => name === "mention")).toEqual([
+    ["mention", bea.pubkey],
+  ]);
 });
 
-it("doesn't offer a one-to-one DM's other member after @., since every message there notifies them", async () => {
-  const honey = keypair();
-  const h = await mountQuietMentions({ Honey: honey }, { sourcePrivacy: "dm" });
+it("doesn't offer or settle a one-to-one DM's other member after @., since every message there notifies them, but holds someone outside the DM on Space", async () => {
+  const honey = keypair(),
+    zoe = keypair();
+  // The directory finds Zoe, who isn't in the DM, once the test lets it answer.
+  const search = deferred<void>();
+  const zoeProfile = signed(zoe, {
+    kind: 0,
+    content: JSON.stringify({ name: "Zoe" }),
+    tags: [],
+  });
+  const h = await mountQuietMentions(
+    { Honey: honey },
+    {
+      sourcePrivacy: "dm",
+      search: async (text) => {
+        if (!/^zo/i.test(text)) return [];
+        await search.promise;
+        return [zoeProfile];
+      },
+    },
+  );
   const user = userEvent.setup();
   await user.type(h.input(), "@Ho");
   expect(await screen.findByRole("option", { name: /^Honey/ })).toBeVisible();
@@ -12601,6 +12651,30 @@ it("doesn't offer a one-to-one DM's other member after @., since every message t
   await waitFor(() =>
     expect(screen.queryByRole("option", { name: /Honey/ })).toBeNull(),
   );
+  // A pasted `@.Honey` stays text too, rather than a chip the send refuses.
+  await user.clear(h.input());
+  pasteText(h.input(), "@.Honey");
+  await waitFor(() =>
+    expect(within(h.input()).queryByRole("img", { name: /Honey/ })).toBeNull(),
+  );
+  expect(h.input()).toHaveValue("@.Honey");
+  // Zoe, outside the DM, is held on Space while the directory searches and
+  // settles quietly, as the `@.` chooser would name her.
+  await user.keyboard(" meet @.Zoe ");
+  await act(async () => search.resolve());
+  expect(
+    await within(h.input()).findByRole("img", {
+      name: "Person Zoe, won't be notified",
+    }),
+  ).toBeVisible();
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
+  const event = h.publish.mock.calls[0]?.[0] as RelayEvent;
+  expect(event.content).toBe("@.Honey meet @Zoe");
+  expect(event.tags.filter(([name]) => name === "mention")).toEqual([
+    ["mention", zoe.pubkey],
+  ]);
+  expect(event.tags).not.toContainEqual(["p", zoe.pubkey]);
 });
 
 it("notifies a pasted identity link for a member under their current name, not an unknown key", () => {

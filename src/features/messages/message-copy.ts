@@ -55,6 +55,7 @@ function copyParts(
       });
     }
   }
+  parts = withQuietProfileLinks(row, parts);
   // Projection separates attachments from prose. Keep their original destinations.
   const urls = row.attachments.map((attachment) => attachment.url);
   return [
@@ -64,6 +65,69 @@ function copyParts(
     })),
   ];
 }
+
+/** An explicit `[@Name](nostr:npub…)` link in the prose, as an edit saves a
+ * name, to someone the message didn't notify becomes a link part, so Copy
+ * labels it `@.Name` like a bound name: pasted as written, it would notify. */
+function withQuietProfileLinks(row: ChannelMessage, parts: CopyPart[]) {
+  const content = row.content;
+  if (
+    !content.includes("](nostr:npub1") ||
+    content.length > MAX_MARKDOWN_LENGTH
+  )
+    return parts;
+  const scan = scanMarkdown(content);
+  if (scan.tooDeep) return parts;
+  const links: { start: number; end: number; label: string; target: string }[] =
+    [];
+  const pending = [scan.tree];
+  while (pending.length) {
+    const node = pending.pop();
+    if (!node) continue;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    if (
+      node.type === "link" &&
+      typeof node.url === "string" &&
+      start !== undefined &&
+      end !== undefined &&
+      namedWithoutNotifying(row, profileKey(node.url))
+    ) {
+      const label = plainText(node);
+      if (label.startsWith("@"))
+        links.push({ start, end, label, target: node.url });
+    } else if (!isLiteralMarkdownContext(node.type) && "children" in node)
+      pending.push(...node.children);
+  }
+  if (!links.length) return parts;
+  let offset = 0;
+  return parts.flatMap((part) => {
+    const from = offset;
+    offset += part.text.length;
+    if (part.link) return [part];
+    const inside = links
+      .filter((link) => link.start >= from && link.end <= offset)
+      .sort((a, b) => a.start - b.start);
+    const split: CopyPart[] = [];
+    let at = from;
+    for (const link of inside) {
+      if (link.start > at) split.push({ text: content.slice(at, link.start) });
+      split.push({
+        text: content.slice(link.start, link.end),
+        link: { label: link.label, target: link.target },
+      });
+      at = link.end;
+    }
+    if (at < offset) split.push({ text: content.slice(at, offset) });
+    return split;
+  });
+}
+
+type TextNode = { value?: unknown; children?: readonly TextNode[] };
+const plainText = (node: TextNode): string =>
+  typeof node.value === "string"
+    ? node.value
+    : (node.children ?? []).map(plainText).join("");
 
 /** A name the message didn't notify reads `@.Name`, as typed, so even a paste
  * that keeps only its label or link names them without notifying them. */

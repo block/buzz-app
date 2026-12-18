@@ -404,7 +404,7 @@ export function MentionCompletion({
     const undecided =
       admitted &&
       model.spaceId === undefined &&
-      !teams.blocksSpace &&
+      (quiet || !teams.blocksSpace) &&
       (model.pending || model.directory.loading) &&
       pendingMentionQuery(query.query) &&
       !continuedMention(
@@ -440,6 +440,7 @@ export function MentionCompletion({
                     elsewhere: community?.joinable(),
                     teamNames: teams.readNames,
                     fixed,
+                    ...(quiet ? { quiet } : {}),
                   },
                   query.query,
                   signal,

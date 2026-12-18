@@ -2472,8 +2472,13 @@ export function EditableInput({
       const chips: PendingChip[] = [];
       // Leave pathological pastes as prose without allocating a chip and timer
       // per occurrence. Ordinary pastes still fill capacity after resolution.
+      // A quiet handle takes a place under its own cap, not the recipients'.
       const candidates =
-        handles.length <= maxPendingPastedHandles && count < 32 ? handles : [];
+        handles.length <= maxPendingPastedHandles
+          ? handles.filter((handle) =>
+              handle.quiet ? quiet.size < MAX_QUIET : count < 32,
+            )
+          : [];
       for (const handle of candidates.reverse()) {
         const from = tr.mapping.map(source.position(handle.start));
         const to = tr.mapping.map(source.position(handle.end, -1));
@@ -4245,6 +4250,7 @@ export function EditableInput({
                 loading: true,
                 resolved: false,
               }}
+              muted={host.pending.quiet ? "won't be notified" : undefined}
               interactive={false}
             />
           ) : host.resource ? (

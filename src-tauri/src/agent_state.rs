@@ -66,7 +66,10 @@ struct Hashed<'a> {
 pub(crate) struct AgentState {
     dir: Result<PathBuf, String>,
     prefixes: Arc<Mutex<Option<CachedPrefixes>>>,
+    hashed_keys: Arc<Mutex<Arc<HashedKeys>>>,
 }
+
+type HashedKeys = HashMap<Arc<str>, Arc<str>>;
 
 struct CachedPrefixes {
     stamp: DirectoryStamp,
@@ -74,7 +77,7 @@ struct CachedPrefixes {
     items: HashMap<String, HashMap<String, String>>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct DirectoryStamp {
     modified: SystemTime,
     #[cfg(unix)]
@@ -173,6 +176,7 @@ impl AgentState {
         Self {
             dir,
             prefixes: Arc::default(),
+            hashed_keys: Arc::default(),
         }
     }
 
@@ -201,38 +205,50 @@ impl AgentState {
         scan: impl FnOnce() -> Result<HashMap<String, String>, String>,
     ) -> Result<HashMap<String, String>, String> {
         let dir = self.dir()?;
-        let Ok(mut cache) = self.prefixes.lock() else {
-            return scan();
-        };
         // Only keep a scan when a write made after it began would advance
         // the stamp, even if several writes land in the same clock tick.
         let Some(stamp) = DirectoryStamp::read(dir).filter(DirectoryStamp::settled) else {
-            *cache = None;
+            if let Ok(mut cache) = self.prefixes.lock() {
+                *cache = None;
+            }
             return scan();
         };
         let now = Instant::now();
-        let cached = cache.as_mut().filter(|cached| {
-            cached.stamp == stamp && now.duration_since(cached.since) < PREFIX_CACHE_AGE
-        });
-        if let Some(values) = cached.as_ref().and_then(|cached| cached.items.get(prefix)) {
-            return Ok(values.clone());
+        if let Ok(cache) = self.prefixes.lock() {
+            if let Some(values) = cache
+                .as_ref()
+                .filter(|cached| cached.stamp == stamp && cached.since.elapsed() < PREFIX_CACHE_AGE)
+                .and_then(|cached| cached.items.get(prefix))
+            {
+                return Ok(values.clone());
+            }
         }
+        // Slow directory reads must not hold up another agent's history read.
         let values = scan()?;
         // A scan that overlapped a write must not seed later reads.
         if DirectoryStamp::read(dir).as_ref() != Some(&stamp) {
-            *cache = None;
             return Ok(values);
         }
-        let cached = match cached {
-            Some(cached) => cached,
-            None => cache.insert(CachedPrefixes {
-                stamp,
-                since: now,
-                items: HashMap::new(),
-            }),
-        };
-        if cached.items.len() < PREFIX_CACHE_LIMIT {
-            cached.items.insert(prefix.to_owned(), values.clone());
+        if let Ok(mut cache) = self.prefixes.lock() {
+            if cache.as_ref().is_none_or(|cached| {
+                cached.since <= now
+                    && (cached.stamp != stamp || cached.since.elapsed() >= PREFIX_CACHE_AGE)
+            }) {
+                *cache = Some(CachedPrefixes {
+                    stamp,
+                    since: now,
+                    items: HashMap::new(),
+                });
+            }
+            if let Some(cached) = cache
+                .as_mut()
+                .filter(|cached| cached.stamp == stamp && cached.items.len() < PREFIX_CACHE_LIMIT)
+            {
+                cached
+                    .items
+                    .entry(prefix.to_owned())
+                    .or_insert_with(|| values.clone());
+            }
         }
         Ok(values)
     }
@@ -243,6 +259,37 @@ impl AgentState {
     pub(crate) fn load_where(
         &self,
         wanted: impl Fn(&str) -> bool,
+    ) -> Result<HashMap<String, String>, String> {
+        self.scan_files(wanted, None, |path| fs::read_to_string(path))
+    }
+
+    /// A directory write invalidates the prefix values, but a validated hash
+    /// can only name the same key. Reuse those keys even in a busy directory.
+    fn scan_history(
+        &self,
+        wanted: impl Fn(&str) -> bool,
+        read_file: impl FnMut(&Path) -> std::io::Result<String>,
+    ) -> Result<HashMap<String, String>, String> {
+        let index = self
+            .hashed_keys
+            .lock()
+            .map(|index| Arc::clone(&index))
+            .unwrap_or_default();
+        let mut seen = HashMap::new();
+        let values = self.scan_files(wanted, Some((&index, &mut seen)), read_file)?;
+        // Keep only names seen on this scan. A scan racing another may miss a
+        // name, in which case the next scan discovers it again.
+        if let Ok(mut index) = self.hashed_keys.lock() {
+            *index = Arc::new(seen);
+        }
+        Ok(values)
+    }
+
+    fn scan_files(
+        &self,
+        wanted: impl Fn(&str) -> bool,
+        mut hashes: Option<(&HashedKeys, &mut HashedKeys)>,
+        mut read_file: impl FnMut(&Path) -> std::io::Result<String>,
     ) -> Result<HashMap<String, String>, String> {
         let dir = self.dir()?;
         let entries = match fs::read_dir(dir) {
@@ -259,7 +306,14 @@ impl AgentState {
             if !readable {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(entry.path()) else {
+            if let Some((prior, seen)) = hashes.as_mut() {
+                if let Some((name, key)) = prior.get_key_value(name).filter(|(_, key)| !wanted(key))
+                {
+                    seen.insert(Arc::clone(name), Arc::clone(key));
+                    continue;
+                }
+            }
+            let Ok(text) = read_file(&entry.path()) else {
                 continue;
             };
             let (key, value) = match key {
@@ -267,6 +321,9 @@ impl AgentState {
                 None => match serde_json::from_str::<Hashed>(&text) {
                     // Skip a file whose key does not give its name.
                     Ok(saved) if !saved.key.is_empty() && hashed_name(&saved.key) == name => {
+                        if let Some((_, seen)) = hashes.as_mut() {
+                            seen.insert(Arc::from(name), Arc::from(saved.key.as_ref()));
+                        }
                         (saved.key.into_owned(), saved.value.into_owned())
                     }
                     _ => continue,
@@ -640,15 +697,15 @@ pub(crate) async fn app_agent_state_load(
     }
     let prefix = prefix.unwrap_or_default();
     let skip = skip.unwrap_or_default();
-    let scan = || {
-        state.load_where(|key| {
-            key.starts_with(&prefix) && !skip.iter().any(|skip| key.starts_with(skip.as_str()))
-        })
+    let wanted = |key: &str| {
+        key.starts_with(&prefix) && !skip.iter().any(|skip| key.starts_with(skip.as_str()))
     };
     if cache == Some(true) && !prefix.is_empty() && skip.is_empty() {
-        return state.load_cached_prefix(&prefix, scan);
+        return state.load_cached_prefix(&prefix, || {
+            state.scan_history(wanted, |path| fs::read_to_string(path))
+        });
     }
-    scan()
+    state.load_where(wanted)
 }
 
 /// Reads the value and the identity of the same opened file.
@@ -1302,17 +1359,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn cached_prefix_skips_the_scan_until_another_copy_writes_or_removes() {
-        let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("state");
-        let reader = AgentState::new(Ok(dir.clone()));
-        let writer = AgentState::new(Ok(dir.clone()));
-        let prefix = "buzz.attention-wakes.v1:agent:";
-        let key = format!("{prefix}{}", "k".repeat(NAME_LIMIT));
-        let scan = || reader.load_where(|key| key.starts_with(prefix));
-        let load = || reader.load_cached_prefix(prefix, scan).unwrap();
-        writer.set("unrelated", Some("state")).unwrap();
+    fn open_directory_for_mtime(dir: &Path) -> fs::File {
         let mut options = fs::OpenOptions::new();
         options.read(true);
         #[cfg(windows)]
@@ -1325,7 +1372,21 @@ mod tests {
                 .access_mode(FILE_WRITE_ATTRIBUTES)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS);
         }
-        let directory = options.open(dir).unwrap();
+        options.open(dir).unwrap()
+    }
+
+    #[test]
+    fn cached_prefix_skips_the_scan_until_another_copy_writes_or_removes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let reader = AgentState::new(Ok(dir.clone()));
+        let writer = AgentState::new(Ok(dir.clone()));
+        let prefix = "buzz.attention-wakes.v1:agent:";
+        let key = format!("{prefix}{}", "k".repeat(NAME_LIMIT));
+        let scan = || reader.load_where(|key| key.starts_with(prefix));
+        let load = || reader.load_cached_prefix(prefix, scan).unwrap();
+        writer.set("unrelated", Some("state")).unwrap();
+        let directory = open_directory_for_mtime(&dir);
         // Give each snapshot a settled stamp without depending on the clock
         // tick between operations, or sleeping until real timestamps settle.
         let settle = || {
@@ -1365,6 +1426,89 @@ mod tests {
         assert_eq!(load()[&key], "fire and handoff");
         writer.set(&key, None).unwrap();
         assert!(load().is_empty());
+    }
+
+    #[test]
+    fn history_scans_read_matching_and_new_hashed_files_after_other_writes() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("state");
+        let reader = AgentState::new(Ok(dir.clone()));
+        let writer = AgentState::new(Ok(dir.clone()));
+        let prefix = "buzz.attention-wakes.v1:agent:";
+        let history = format!("{prefix}{}", "a".repeat(NAME_LIMIT));
+        let new_history = format!("{prefix}{}", "b".repeat(NAME_LIMIT));
+        let unrelated = "c".repeat(NAME_LIMIT + 1);
+        let scan = || {
+            let mut opened = Vec::new();
+            let values = reader
+                .scan_history(
+                    |key| key.starts_with(prefix),
+                    |path| {
+                        opened.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+                        fs::read_to_string(path)
+                    },
+                )
+                .unwrap();
+            opened.sort();
+            (values, opened)
+        };
+
+        writer.set(&history, Some("first")).unwrap();
+        writer.set(&unrelated, Some("unrelated")).unwrap();
+        let (values, opened) = scan();
+        assert_eq!(values[&history], "first");
+        assert_eq!(opened.len(), 2);
+
+        writer.set(&unrelated, Some("updated")).unwrap();
+        writer.set(&history, Some("updated")).unwrap();
+        writer.set(&new_history, Some("new")).unwrap();
+        let (values, opened) = scan();
+        assert_eq!(values[&history], "updated");
+        assert_eq!(values[&new_history], "new");
+        let mut expected = vec![file_name(&dir, &history), file_name(&dir, &new_history)];
+        expected.sort();
+        assert_eq!(opened, expected);
+
+        writer.set(&history, None).unwrap();
+        let (values, opened) = scan();
+        assert_eq!(values, HashMap::from([(new_history.clone(), "new".into())]));
+        assert_eq!(opened, [file_name(&dir, &new_history)]);
+    }
+
+    #[test]
+    fn a_slow_history_scan_does_not_block_another_agents_scan() {
+        use std::sync::mpsc;
+
+        let dir = tempfile::tempdir().unwrap();
+        open_directory_for_mtime(dir.path())
+            .set_modified(SystemTime::now() - Duration::from_secs(3))
+            .unwrap();
+        let state = AgentState::new(Ok(dir.path().to_owned()));
+        let (started, wait_for_start) = mpsc::channel();
+        let (release, wait_for_release) = mpsc::channel();
+        let (finished, wait_for_finish) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let state = &state;
+            scope.spawn(move || {
+                state
+                    .load_cached_prefix("first:", || {
+                        started.send(()).unwrap();
+                        wait_for_release.recv().unwrap();
+                        Ok(HashMap::new())
+                    })
+                    .unwrap();
+            });
+            wait_for_start.recv().unwrap();
+            scope.spawn(move || {
+                let result = state.load_cached_prefix("second:", || Ok(HashMap::new()));
+                finished.send(result).unwrap();
+            });
+            let second = wait_for_finish.recv_timeout(Duration::from_secs(3));
+            release.send(()).unwrap();
+            assert!(second
+                .expect("independent history scan was blocked")
+                .is_ok());
+        });
     }
 
     #[test]

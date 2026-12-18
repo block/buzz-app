@@ -376,6 +376,10 @@ if that desktop app is up and running.
   **Settings → Appearance → Convert emoticons to emoji**.
   Clicking the empty space around the message box or its toolbar puts you back
   in it so you can keep typing; ⌘L (Ctrl+L) does the same from anywhere.
+- **Quoting.** Select message text and press **Q**, or choose **Quote highlight**
+  from the message menu, to quote it into the composer. The quote starts with a
+  **From** link to the original message. Turn that off on this device in
+  **Settings → Shortcuts → Quote selected text → Include link to the message**.
 - **Schedule send.** Where the community supports it, the clock button beside
   the formatting button posts the message later, even if your devices are off
   then. It suggests in an hour, this time tomorrow or this time next week, or

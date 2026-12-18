@@ -2612,14 +2612,13 @@ describe("caller publication guard", () => {
 });
 
 describe("join from a public preview", () => {
-  it("applies an existing membership without signing", async () => {
+  it("sends the join though a held roster already lists the viewer, and the readback confirms it", async () => {
     const h = preview();
     h.setEvents([h.metadata, h.roster(viewer)]);
     try {
       await h.owner.capability.run("join", id);
-      expect(h.sign).not.toHaveBeenCalled();
-      expect(h.publish).not.toHaveBeenCalled();
-      expect(h.acceptDiscovery).toHaveBeenCalledOnce();
+      expect(h.sign).toHaveBeenCalledOnce();
+      expect(h.publish).toHaveBeenCalledOnce();
     } finally {
       h.owner.dispose();
     }
@@ -2654,10 +2653,13 @@ describe("join from a public preview", () => {
       await vi.advanceTimersByTimeAsync(2500);
       await pending;
       vi.useRealTimers();
-      expect(acceptedRosters(h)).toEqual([]);
+      // The list that omits the viewer is applied, and decides.
+      const names = (event: RelayEvent) =>
+        event.tags.some(([name, key]) => name === "p" && key === viewer);
+      expect(acceptedRosters(h).some(names)).toBe(false);
       await h.owner.capability.run("join", id);
       expect(h.publish).toHaveBeenCalledTimes(2);
-      expect(acceptedRosters(h)).toHaveLength(1);
+      expect(acceptedRosters(h).filter(names)).toHaveLength(1);
     } finally {
       vi.useRealTimers();
       h.owner.dispose();

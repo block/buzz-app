@@ -568,49 +568,23 @@ export function createChannelLifecycle({
         await owned(scope, async (signal) => {
           // Joining starts from a nonmember preview, so membership-based
           // settings cannot authorize it. Fresh signed metadata must still
-          // say public; a current roster entry means there is nothing to send.
+          // say public. A roster entry never skips the send: a viewer-scoped
+          // read can return an outgoing authority's handoff that still lists
+          // the viewer while the next authority's list no longer does. The
+          // relay decides (a join from someone already listed is a no-op
+          // `OK`), and the readback confirms.
           const joined = async () => {
-            // A channel whose signer can't be settled (discovery refused newer
-            // evidence, or a handoff is being followed) has no confirmed
-            // membership: the join is a request the channel's authority
-            // decides, so it is still sent, never skipped as "already a member".
-            const authors = rosterAuthors
-              ? await reread(signal, () => rosterAuthors(id, signal)).catch(
-                  (error: unknown) => {
-                    if (signal.aborted) throw error;
-                    return undefined;
-                  },
-                )
-              : [relayAuthor];
-            const [metadata, roster] = await Promise.all([
-              read([39000], id, signal),
-              authors
-                ? read([39002], id, signal, true, false, "foreground", authors)
-                : Promise.resolve([] as readonly RelayEvent[]),
-            ]);
+            const metadata = await read([39000], id, signal);
             const channel = lifecycleRecord(metadata, 39000, id, relayAuthor);
-            const membership = authors
-              ? newestRoster(roster, id, authors)
-              : undefined;
-            const listing = membership && hasTag(membership, "p", viewer);
-            if (listing) {
-              acceptDiscovery(channel ? [channel, membership] : [membership]);
-              // "Already listed" is what discovery took: a list it refused (the
-              // wrong community, its budget) doesn't suppress the join.
-              const taken = held ? settledRoster(held, id) : membership;
-              if (taken && hasTag(taken, "p", viewer)) return true;
-            }
             if (
               !channel ||
               !openMetadata(channel) ||
               exactLifecycleTag(channel, "archived") === "true"
             )
               throw new Error("This conversation can’t be joined right now.");
-            // A roster miss still leaves signed metadata to apply: a
-            // viewer-scoped read of the outgoing authority is empty once the
-            // channel handed off, and the metadata is what says so, so the
-            // readback follows it before confirming membership.
-            if (!listing) acceptDiscovery([channel]);
+            // The metadata may say the channel handed off: applying it makes
+            // the readback follow the change to the signer now in charge.
+            acceptDiscovery([channel]);
             return false;
           };
           // The relay accepts the auto-join flag only from community owners
@@ -713,9 +687,28 @@ export function createChannelLifecycle({
               );
               if (hidden.includes(id)) return;
             } else if (action === "join") {
-              // The signer lookup can share a read the session retires too:
-              // it is part of the confirmation, not a step before it.
+              // Decided from the relay's current lists, never a held one. The
+              // writer's metadata comes first and is applied, so a handoff
+              // this session missed (a replica can lag it, and a held list
+              // still names the viewer) is followed to the signer now in
+              // charge. The lists are then read without `#p`: the outgoing
+              // authority's retained list can name the viewer after the next
+              // authority's newer one dropped them, and a viewer-scoped read
+              // returns only the former. The newest list is applied, an
+              // omission included, and decides. The signer lookup can share a
+              // read the session retires too, so it is part of the
+              // confirmation, not a step before it.
               const [authors, events] = await reread(signal, async () => {
+                if (held) {
+                  const metadata = await read([39000], id, signal, false, true);
+                  const channel = lifecycleRecord(
+                    metadata,
+                    39000,
+                    id,
+                    relayAuthor,
+                  );
+                  if (channel) acceptDiscovery([channel]);
+                }
                 const asked = rosterAuthors
                   ? await rosterAuthors(id, signal)
                   : [relayAuthor];
@@ -725,7 +718,7 @@ export function createChannelLifecycle({
                     [39002],
                     id,
                     signal,
-                    true,
+                    false,
                     true,
                     "foreground",
                     asked,
@@ -733,27 +726,10 @@ export function createChannelLifecycle({
                 ] as const;
               });
               const roster = newestRoster(events, id, authors);
-              if (roster && hasTag(roster, "p", viewer)) {
+              if (roster) {
                 acceptDiscovery([roster]);
                 const taken = held ? settledRoster(held, id) : roster;
                 if (taken && hasTag(taken, "p", viewer)) return;
-              }
-              // A miss can be the outgoing authority's: the channel may have
-              // moved to another since this was sent. The writer's metadata
-              // says so; applying it makes the next readback follow the change
-              // to the signer now in charge, instead of asking the old keys
-              // again.
-              if (held) {
-                const metadata = await reread(signal, () =>
-                  read([39000], id, signal, false, true),
-                );
-                const channel = lifecycleRecord(
-                  metadata,
-                  39000,
-                  id,
-                  relayAuthor,
-                );
-                if (channel) acceptDiscovery([channel]);
               }
             } else if (action === "leave" && confirmLeft) {
               // A viewer-scoped answer from one signer says nothing once an

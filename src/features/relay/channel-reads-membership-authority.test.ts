@@ -144,17 +144,106 @@ it("reads channel actions, details and roles from the authority's roster", async
   ).rejects.toThrow(/inconsistent/);
 });
 
-it("joins nothing when the authority's roster already lists the viewer", async () => {
-  const sign = vi.fn(async () => {
-    throw new Error("nothing to send");
-  });
+it("keeps a join unconfirmed until the next authority lists the viewer, though the session still holds the old authority's list naming them", async () => {
+  const next = keypair();
+  const open = (key: ReturnType<typeof keypair>, created_at: number) =>
+    metadata(relay, id, "open", created_at, [
+      ["public"],
+      ["t", "stream"],
+      ["membership_authority", key.pubkey],
+    ]);
+  const roster = (
+    signer: ReturnType<typeof keypair>,
+    created_at: number,
+    withViewer: boolean,
+  ) =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ["d", id],
+        ["t", "stream"],
+        ["P", authority.pubkey],
+        ["p", authority.pubkey, "", "owner"],
+        ...(withViewer ? [["p", viewer.pubkey, "", "member"]] : []),
+      ],
+    });
+  // The session settled on the old authority and holds its list, which names
+  // the viewer. The channel has since handed off, and the next authority's
+  // newer list omits the viewer; the session missed both. A replica still shows
+  // what the session holds, and the old authority's retained list still names
+  // the viewer, so a viewer-scoped read returns only that.
+  const handoff = roster(authority, 1_700_000_100, true);
+  const replica: RelayEvent[] = [open(authority, 1_700_000_050), handoff];
+  let writer: RelayEvent[] = [
+    open(next, 1_700_000_300),
+    handoff,
+    roster(next, 1_700_000_400, false),
+  ];
+  // What discovery would hold: the metadata's signer, and the list taken.
+  let signer = authority.pubkey;
+  let taken: RelayEvent = handoff;
+  const held = () =>
+    signer === taken.pubkey
+      ? { status: "settled" as const, authors: [signer], roster: taken }
+      : {
+          status: "transition" as const,
+          authors: [signer, taken.pubkey],
+          roster: undefined,
+        };
+  const acceptDiscovery = (accepted: readonly RelayEvent[]) => {
+    for (const event of accepted) {
+      if (event.kind === 39000)
+        signer =
+          event.tags.find(([name]) => name === "membership_authority")?.[1] ??
+          signer;
+      else if (event.created_at > taken.created_at) taken = event;
+    }
+  };
+  const sign = vi.fn(async (template: Parameters<typeof signed>[1]) =>
+    signed(viewer, template),
+  );
+  // The relay stores the request; the lists change only when the next
+  // authority decides it.
+  const publish = vi.fn(async () => {});
   const lifecycle = createChannelLifecycle({
     ...common,
-    writer: { sign, publish: async () => {} },
+    reader: {
+      read: (filters) =>
+        serving(
+          filters.some((filter) => filter.consistency === "strong")
+            ? writer
+            : replica,
+        ).read(filters),
+    },
+    held,
+    rosterAuthors: async () => held().authors,
+    acceptDiscovery,
+    writer: { sign, publish },
     removed: () => {},
   }).capability;
-  await expect(lifecycle.run("join", id)).resolves.toBeUndefined();
-  expect(sign).not.toHaveBeenCalled();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const stored = expect(lifecycle.run("join", id)).rejects.toBeInstanceOf(
+      ChannelLifecycleUnconfirmed,
+    );
+    await vi.advanceTimersByTimeAsync(2500);
+    await stored;
+    expect(publish).toHaveBeenCalledOnce();
+    // The next authority lists the viewer: the same join now confirms.
+    writer = [
+      open(next, 1_700_000_300),
+      handoff,
+      roster(next, 1_700_000_500, true),
+    ];
+    const confirmed = lifecycle.run("join", id);
+    await vi.advanceTimersByTimeAsync(2500);
+    await confirmed;
+    expect(publish).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("confirms a leave only from the authority's roster", async () => {

@@ -30,6 +30,7 @@ import {
   type GutterArrivalSide,
   rimStrokeDash,
 } from "./gutter-arrival-preview";
+import type { MinimizedRenderers } from "./minimized-messages";
 import { isGutterPaneVisible } from "./use-gutter-arrival-preview";
 import { LINE_PX, toPixels } from "./wheel-smoothing";
 import styles from "./GutterMarkRun.module.css";
@@ -44,6 +45,7 @@ export type GutterArrivalCalloutProps = {
   side: GutterArrivalSide;
   phase: GutterArrivalPhase;
   rows: readonly ChannelMessage[];
+  minimized?: MinimizedRenderers | undefined;
   contributions: readonly Contribution<GutterMark>[];
   session: RelaySession;
   profiles: ReadonlyMap<string, Profile>;
@@ -71,6 +73,7 @@ export function GutterArrivalCallout({
   phase,
   rows,
   contributions,
+  minimized,
   session,
   profiles,
   agentPubkeys,
@@ -686,8 +689,9 @@ export function GutterArrivalCallout({
           const relayed = isVerifiedRelay(row);
           const authorId = effectiveMessageAuthor(row);
           const authorName = name(row);
-          const info = describeArrivalPreview(row);
-          const kindLabel = mark?.title ?? "Thread";
+          const card = minimized?.get(row.id);
+          const info = describeArrivalPreview(row, card?.title);
+          const kindLabel = card?.renderer.title ?? mark?.title ?? "Thread";
           const thumbUrl = arrivalThumbnailUrl(row, session.media);
           const isAgent =
             !!row.relayedFrom?.verified ||
@@ -705,9 +709,11 @@ export function GutterArrivalCallout({
               tabIndex={-1}
               className={styles.arrivalItem}
               aria-label={
-                relayed
-                  ? `${mark?.open ? mark.title : "Show message"}: ${authorName}: ${info.title}`
-                  : `${mark?.open ? mark.title : "Open thread"}: ${info.title} by ${authorName}`
+                card
+                  ? `Show message: ${authorName}: ${info.title}`
+                  : relayed
+                    ? `${mark?.open ? mark.title : "Show message"}: ${authorName}: ${info.title}`
+                    : `${mark?.open ? mark.title : "Open thread"}: ${info.title} by ${authorName}`
               }
               onClick={() => {
                 if (!interactive) return;
@@ -729,10 +735,14 @@ export function GutterArrivalCallout({
                   shape={isAgent ? "squircle" : "circle"}
                 />
                 <span className={styles.arrivalAuthor}>{authorName}</span>
-                {(!relayed || mark) && (
+                {(!relayed || card || mark) && (
                   <span className={styles.arrivalKind}>
                     <span className={styles.arrivalKindIcon} aria-hidden="true">
-                      <GutterMarkBadge mark={mark} />
+                      <GutterMarkBadge
+                        mark={mark}
+                        message={row}
+                        renderer={card?.renderer}
+                      />
                     </span>
                     <span>{kindLabel}</span>
                   </span>

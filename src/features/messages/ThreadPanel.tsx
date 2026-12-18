@@ -83,6 +83,7 @@ import { plainText } from "../markdown/plain-text";
 import { createMediaSeek, type MediaSeek } from "./collapsed-media";
 import type { DetailsState } from "./DetailsMessage";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
+import { useMinimization } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { MessageContextMenus } from "./MessageActionBar";
@@ -934,11 +935,6 @@ function ThreadMessages({
     view.snapshot,
     view.snapshot,
   );
-  const messageRenderers = useSyncExternalStore(
-    extensions?.messages?.subscribe ?? noSubscribe,
-    extensions?.messages?.snapshot ?? noContributions,
-    noContributions,
-  );
   const activitySnapshot = useActivityHistorySnapshot(
     session.agentActivity,
     channelId,
@@ -968,22 +964,38 @@ function ThreadMessages({
     [snapshot.replies, snapshot.root?.id],
   );
   const titlePresentation = useThreadTitlePresentation(scope, channelId);
-  const isThreadGutterRelay = useCallback(
+  const leaves = useMemo(
+    () =>
+      (tree.children.get(undefined) ?? []).filter(
+        (row) => row.replyCount === 0 && !tree.children.get(row.id)?.length,
+      ),
+    [tree],
+  );
+  const { messageRenderers, minimized, kept, separate } = useMinimization(
+    leaves,
+    localOnly ? undefined : extensions,
+    session.viewer,
+    "thread",
+    snapshot.root,
+  );
+  const isThreadGutterMessage = useCallback(
     (row: ChannelMessage) =>
-      isGutterEligibleRelay(
-        row,
-        !!findMessageRenderer(messageRenderers, row),
-      ) &&
-      row.replyCount === 0 &&
-      !tree.children.get(row.id)?.length,
-    [messageRenderers, tree],
+      minimized.has(row.id) ||
+      (!kept.has(row.id) &&
+        isGutterEligibleRelay(
+          row,
+          !!findMessageRenderer(messageRenderers, row),
+        ) &&
+        row.replyCount === 0 &&
+        !tree.children.get(row.id)?.length),
+    [messageRenderers, tree, minimized, kept],
   );
   const allTopLevelGutterRuns = useMemo(
     () =>
       titlePresentation === "gutter"
-        ? gutterRuns(tree.children.get(undefined) ?? [], isThreadGutterRelay)
+        ? gutterRuns(tree.children.get(undefined) ?? [], isThreadGutterMessage)
         : [],
-    [titlePresentation, tree, isThreadGutterRelay],
+    [titlePresentation, tree, isThreadGutterMessage],
   );
   const branchReplies = useMemo(() => {
     const branches = new Map<string, ChannelMessage[]>();
@@ -1176,8 +1188,9 @@ function ThreadMessages({
         rootId,
         undefined,
         loadedRows,
+        separate,
       ),
-    [tree, activitySnapshot, agentPubkeys, rootId, loadedRows],
+    [tree, activitySnapshot, agentPubkeys, rootId, loadedRows, separate],
   );
   const liveAgents = useLiveConversationAgents(session, channelId, rootId);
   const lastMessage = publicMessageNeighbor(rows, rows.length, -1);
@@ -1412,15 +1425,19 @@ function ThreadMessages({
       titlePresentation === "gutter"
         ? gutterRuns(
             tree.children.get(undefined) ?? [],
-            isThreadGutterRelay,
+            isThreadGutterMessage,
             lineRow ?? undefined,
           )
         : [],
-    [titlePresentation, tree, isThreadGutterRelay, lineRow],
+    [titlePresentation, tree, isThreadGutterMessage, lineRow],
   );
   const topLevelGutterIds = useMemo(
     () => new Set(topLevelGutterRuns.flatMap((run) => run.ids)),
     [topLevelGutterRuns],
+  );
+  const relayExclusions = useMemo(
+    () => new Set([...topLevelGutterIds, ...separate]),
+    [topLevelGutterIds, separate],
   );
   const foldedGutterIds = useMemo(
     () =>
@@ -1435,10 +1452,10 @@ function ThreadMessages({
   // is plain-clicked open later, while open relays leaving an expanded tray
   // (e.g. when their first nested reply arrives) stay expanded inline.
   useLayoutEffect(() => {
-    if (!openRelays.size || !foldedGutterIds.size) return;
+    if (!openRelays.size || (!foldedGutterIds.size && !kept.size)) return;
     const toPrune: string[] = [];
     for (const id of openRelays) {
-      if (foldedGutterIds.has(id)) toPrune.push(id);
+      if (foldedGutterIds.has(id) || kept.has(id)) toPrune.push(id);
     }
     if (!toPrune.length) return;
     setOpenRelays((current) => {
@@ -1454,7 +1471,7 @@ function ThreadMessages({
       for (const id of toPrune) next.delete(id);
       return next;
     });
-  }, [openRelays, foldedGutterIds]);
+  }, [openRelays, foldedGutterIds, kept]);
   const activityVisit = useRef<unknown[]>([]);
   const relayReveal = useRef<
     | {
@@ -1520,7 +1537,7 @@ function ThreadMessages({
     const ids = snapshot.root ? [snapshot.root.id] : [];
     const level = (parent: string | undefined) => {
       const siblings = tree.children.get(parent) ?? [];
-      const exclude = parent === undefined ? topLevelGutterIds : undefined;
+      const exclude = parent === undefined ? relayExclusions : undefined;
       const gutterFolded = parent === undefined ? [...foldedGutterIds] : [];
       const folded = new Set([
         ...gutterFolded,
@@ -1547,7 +1564,7 @@ function ThreadMessages({
     lineRow,
     expanded,
     expandedActivity,
-    topLevelGutterIds,
+    relayExclusions,
     foldedGutterIds,
   ]);
   // One answer for the whole thread, as an agent's running work shows under
@@ -1581,6 +1598,9 @@ function ThreadMessages({
       expandedActivity,
       topLevelGutterRuns,
       topLevelGutterIds,
+      minimized,
+      separate,
+      relayExclusions,
       lineRow,
       joinsLive,
       lastMessageId: lastMessage?.id,
@@ -1603,6 +1623,9 @@ function ThreadMessages({
     expandedActivity,
     topLevelGutterRuns,
     topLevelGutterIds,
+    minimized,
+    separate,
+    relayExclusions,
     lineRow,
     joinsLive,
     lastMessage?.id,
@@ -2676,6 +2699,8 @@ function ThreadMessages({
             media={session.media}
             onOpenLink={onOpenLink}
             canOpenLink={canOpenLink}
+            minimized={minimized.get(entry.id)}
+            keepExpanded={kept.has(entry.id)}
             relayOpen={openRelays.has(entry.id)}
             onRelayOpenChange={handleRelayOpenChange}
             day={!inside && day}
@@ -2744,6 +2769,7 @@ function ThreadMessages({
                 )}
               {"gutter" in group ? (
                 <GutterMarkRun
+                  minimized={minimized}
                   run={group}
                   renderMembership={() => null}
                   gutterMarks={extensions?.gutterMarks}
@@ -2891,6 +2917,8 @@ function ThreadMessages({
       agentPubkeys,
       onOpenLink,
       canOpenLink,
+      minimized,
+      kept,
       openRelays,
       handleRelayOpenChange,
       openRelayRow,

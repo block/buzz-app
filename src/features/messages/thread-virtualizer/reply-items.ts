@@ -28,6 +28,9 @@ export type ThreadReplyItemsOptions = Readonly<{
   expandedActivity: ReadonlySet<string>;
   topLevelGutterRuns?: readonly GutterRun[] | undefined;
   topLevelGutterIds?: ReadonlySet<string> | undefined;
+  minimized?: ReadonlyMap<string, unknown>;
+  separate?: ReadonlySet<string>;
+  relayExclusions?: ReadonlySet<string>;
   lineRow: string | null | undefined;
   joinsLive: boolean;
   lastMessageId: string | undefined;
@@ -73,6 +76,7 @@ export function projectThreadReplyItems(
       // A failure with replies needs its own visible branch controls.
       (failure) => !tree.children.get(failure.id)?.length,
       options.loadedRows,
+      options.separate,
     );
     const levelGutterRuns =
       parent === undefined ? (options.topLevelGutterRuns ?? []) : [];
@@ -87,9 +91,11 @@ export function projectThreadReplyItems(
     const groups = [
       ...levelGutterRuns.filter(shows),
       ...levelActivityGroups,
-      ...relayedRuns(siblings, lineRow ?? undefined, levelGutterIds).filter(
-        shows,
-      ),
+      ...relayedRuns(
+        siblings,
+        lineRow ?? undefined,
+        options.relayExclusions ?? levelGutterIds,
+      ).filter(shows),
     ];
     const grouped = new Map(
       groups.flatMap((group) => {
@@ -128,7 +134,7 @@ export function projectThreadReplyItems(
         !!previousReply &&
         previousReply !== root &&
         previousParent === parent &&
-        continuesMessageGroup(previousRow, row);
+        continuesMessageGroup(previousRow, row, options.minimized);
       // Only the directly rendered row above: an activity group drawn in
       // between keeps its own gap.
       const previousOwnsSurface =
@@ -152,7 +158,9 @@ export function projectThreadReplyItems(
       const stackNext =
         presentation.bubbleAnchors.has(row.id) ||
         (options.joinsLive && row.id === options.lastMessageId) ||
-        (!!nextRow && continuesMessageGroup(row, nextRow) && !children?.length);
+        (!!nextRow &&
+          continuesMessageGroup(row, nextRow, options.minimized) &&
+          !children?.length);
       const unreadLine = !parent && row.id === lineRow;
       const nextUnitRow = siblings[index + (group ? group.ids.length : 1)];
       const unreadAfter = !parent && !!lineRow && nextUnitRow?.id === lineRow;

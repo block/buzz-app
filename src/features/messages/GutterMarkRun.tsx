@@ -24,6 +24,7 @@ import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { avatarMedia } from "../../shared/avatar-source";
 import { formatTime } from "../../shared/datetime";
 import { useMessageDensity } from "../../shared/theme/message-density";
+import { type MinimizedRenderers, openMinimized } from "./minimized-messages";
 import { threadTitleText } from "./thread-title-line";
 import type {
   GutterArrivalSide,
@@ -391,12 +392,14 @@ export function GutterMarkRun({
   nextId,
   unreadAfter = false,
   onReveal,
+  minimized,
   gutterMarks,
   arrival,
   layout = "timeline",
 }: {
   /** Place the mark or a revealed tray item and report whether its virtual neighbors have measured. */
   onReveal?(target: HTMLElement): boolean;
+  minimized?: MinimizedRenderers;
   gutterMarks?: ConversationExtensions["gutterMarks"] | undefined;
   arrival?: GutterRunArrivalProps | undefined;
   run: GutterRun;
@@ -469,6 +472,7 @@ export function GutterMarkRun({
     return resolveName(id, profileOf(id)?.name ?? id.slice(0, 10));
   };
   const title = (row: ChannelMessage) =>
+    minimized?.get(row.id)?.title ??
     threadTitleText(
       row.relayedFrom?.verified
         ? withoutRelayNotice(row.content, row.relayedFrom.notice)
@@ -507,6 +511,11 @@ export function GutterMarkRun({
   };
   /** The matching mark's destination first, then inline relay reveal or host thread. */
   const openRow = (row: ChannelMessage) => {
+    const card = minimized?.get(row.id);
+    if (card) {
+      if (!openMinimized(card, row)) revealRelay(row.id);
+      return;
+    }
     if (openMark(row)) return;
     if (isVerifiedRelay(row)) {
       revealRelay(row.id);
@@ -1131,6 +1140,7 @@ export function GutterMarkRun({
         const contribution = matchingGutterMark(contributions, item);
         const faces = gutterFaces(items);
         const overflow = gutterOverflow(items, faces);
+        const singleRenderer = minimized?.get(item.id)?.renderer;
         const singleRelay = items.length === 1 && isVerifiedRelay(item);
         const singleChat = singleRelay ? relayChatLabel(item) : undefined;
         const activeArrival =
@@ -1143,7 +1153,7 @@ export function GutterMarkRun({
             pointerActions
             aria-label={
               items.length === 1
-                ? singleRelay
+                ? singleRelay || singleRenderer
                   ? `Message from ${name(item)}`
                   : `Thread by ${name(item)}`
                 : `${items.length} updates`
@@ -1182,7 +1192,7 @@ export function GutterMarkRun({
                   items.length === 1
                     ? singleRelay
                       ? `${name(item)}${singleChat ? ` from ${singleChat}` : ""}: ${title(item)}`
-                      : `${name(item)} ${contribution?.title ?? "thread"}: ${title(item)}`
+                      : `${name(item)} ${singleRenderer?.title ?? contribution?.title ?? "thread"}: ${title(item)}`
                     : `${items.length} updates`
                 }
                 onPointerEnter={() => {
@@ -1246,11 +1256,16 @@ export function GutterMarkRun({
                     </span>
                   ))}
                 </span>
-                {items.length === 1 && (!singleRelay || contribution) && (
-                  <span className={styles.badge} aria-hidden="true">
-                    <GutterMarkBadge mark={contribution} />
-                  </span>
-                )}
+                {items.length === 1 &&
+                  (!singleRelay || singleRenderer || contribution) && (
+                    <span className={styles.badge} aria-hidden="true">
+                      <GutterMarkBadge
+                        mark={contribution}
+                        message={item}
+                        renderer={singleRenderer}
+                      />
+                    </span>
+                  )}
                 {overflow > 0 && (
                   <span className={styles.count} aria-hidden="true">
                     +{overflow}
@@ -1261,6 +1276,7 @@ export function GutterMarkRun({
           >
             {items.map((row) => {
               const mark = matchingGutterMark(contributions, row);
+              const renderer = minimized?.get(row.id)?.renderer;
               const relayed = isVerifiedRelay(row);
               const chatLabel = relayed ? relayChatLabel(row) : undefined;
               return (
@@ -1270,9 +1286,11 @@ export function GutterMarkRun({
                   tabIndex={-1}
                   className={styles.previewRow}
                   aria-label={
-                    relayed
-                      ? `${mark?.open ? mark.title : "Show message"}: ${name(row)}${chatLabel ? ` from ${chatLabel}` : ""}: ${title(row)}`
-                      : `${mark?.open ? mark.title : "Open thread"}: ${title(row)} by ${name(row)}`
+                    renderer
+                      ? `Show message: ${name(row)}: ${title(row)}`
+                      : relayed
+                        ? `${mark?.open ? mark.title : "Show message"}: ${name(row)}${chatLabel ? ` from ${chatLabel}` : ""}: ${title(row)}`
+                        : `${mark?.open ? mark.title : "Open thread"}: ${title(row)} by ${name(row)}`
                   }
                   onClick={() => {
                     const markButton =
@@ -1287,12 +1305,16 @@ export function GutterMarkRun({
                   }}
                 >
                   {avatar(row, "tiny")}
-                  {(!relayed || mark) && (
+                  {(!relayed || renderer || mark) && (
                     <span className={styles.previewBadge} aria-hidden="true">
-                      <GutterMarkBadge mark={mark} />
+                      <GutterMarkBadge
+                        mark={mark}
+                        message={row}
+                        renderer={renderer}
+                      />
                     </span>
                   )}
-                  {relayed && (
+                  {(renderer || relayed) && (
                     <span className={styles.previewName} aria-hidden="true">
                       {name(row)}
                     </span>
@@ -1354,6 +1376,7 @@ export function GutterMarkRun({
                 phase={state.phase}
                 rows={matchedRows}
                 contributions={contributions}
+                minimized={minimized}
                 session={session}
                 profiles={profiles}
                 agentPubkeys={agentPubkeys}

@@ -1,0 +1,175 @@
+import {
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useSyncExternalStore,
+} from "react";
+import type { Contribution } from "../../plugins/contributions";
+import type {
+  ConversationExtensions,
+  MessageRenderer,
+  MinimizedMessageContext,
+} from "../conversation/contracts";
+import { findMessageRenderer } from "../conversation/MessageBody";
+import type { ChannelMessage } from "../relay/contracts";
+import { isVerifiedRelay } from "./activity-groups";
+import { shortText } from "../markdown/plain-text";
+import {
+  canMinimizeMessage,
+  isThreadTitleLine,
+  threadTitleText,
+} from "./thread-title-line";
+
+export type MinimizedRenderer = Readonly<{
+  renderer: Contribution<MessageRenderer>;
+  title: string;
+}>;
+export type MinimizedRenderers = ReadonlyMap<string, MinimizedRenderer>;
+
+export function openMinimized(
+  { renderer }: MinimizedRenderer,
+  message: ChannelMessage,
+) {
+  try {
+    return renderer.minimized?.open?.(message) === true;
+  } catch {
+    return false;
+  }
+}
+
+function eligible(
+  renderer: MessageRenderer,
+  row: ChannelMessage,
+  context: MinimizedMessageContext,
+) {
+  try {
+    const presentation = renderer.minimized;
+    return (
+      !!presentation &&
+      (presentation.eligible
+        ? presentation.eligible(row, context) === true
+        : !!row.threadTitle)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function minimizedTitle(renderer: MessageRenderer, row: ChannelMessage) {
+  try {
+    const title = renderer.minimized?.title?.(row)?.trim();
+    if (title) return shortText(title.replace(/\s+/g, " "), 280);
+  } catch {
+    // A broken title still leaves the message accessible.
+  }
+  return threadTitleText(row.content, row.attachments);
+}
+
+const none: readonly never[] = [];
+const empty = () => none;
+const noSubscribe = () => () => {};
+
+/** Subscribe once per list. Grouping, previews and memoized rows consume the
+ * same presentation, including when a contribution changes without an edit. */
+export function useMinimization(
+  rows: readonly ChannelMessage[],
+  extensions: ConversationExtensions | undefined,
+  viewer: string | undefined,
+  layout: MinimizedMessageContext["layout"],
+  threadRoot?: ChannelMessage,
+  startsThreads = true,
+) {
+  const messages = extensions?.messages;
+  const messageRenderers = useSyncExternalStore(
+    messages?.subscribe ?? noSubscribe,
+    messages?.snapshot ?? empty,
+    empty,
+  );
+  const reader = extensions?.minimizationPolicies;
+  const entries = useSyncExternalStore(
+    reader?.subscribe ?? noSubscribe,
+    reader?.snapshot ?? empty,
+    empty,
+  );
+  const policies = useMemo(
+    () =>
+      [...entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+    [entries],
+  );
+  const [revision, refresh] = useReducer((n: number) => n + 1, 0);
+  useLayoutEffect(() => {
+    const cleanup: (() => void)[] = [];
+    for (const source of [
+      ...policies,
+      ...messageRenderers.map((entry) => entry.minimized),
+    ]) {
+      try {
+        if (source?.subscribe) cleanup.push(source.subscribe(refresh));
+      } catch (error) {
+        console.warn("Minimization subscription failed", error);
+      }
+    }
+    // Catch changes between rendering and installing the listeners.
+    if (cleanup.length) refresh();
+    return () => {
+      for (const off of cleanup) {
+        try {
+          off();
+        } catch (error) {
+          console.warn("Minimization unsubscribe failed", error);
+        }
+      }
+    };
+  }, [messageRenderers, policies]);
+
+  return useMemo(() => {
+    void revision;
+    const minimized = new Map<string, MinimizedRenderer>();
+    const kept = new Set<string>();
+    const context = { layout, threadRoot };
+    if (policies.length || messageRenderers.some((entry) => entry.minimized)) {
+      for (const message of rows) {
+        if (!canMinimizeMessage(message)) continue;
+        const renderer = findMessageRenderer(messageRenderers, message);
+        if (
+          renderer
+            ? !eligible(renderer, message, context)
+            : layout !== "timeline" ||
+              isVerifiedRelay(message) ||
+              !isThreadTitleLine(message, startsThreads)
+        )
+          continue;
+        if (
+          policies.some((policy) => {
+            try {
+              return (
+                policy.keepExpanded({ ...context, message, viewer }) === true
+              );
+            } catch (error) {
+              console.warn("Minimization policy failed", error);
+              return false;
+            }
+          })
+        )
+          kept.add(message.id);
+        else if (renderer)
+          minimized.set(message.id, {
+            renderer,
+            title: minimizedTitle(renderer, message),
+          });
+      }
+    }
+    // A renderer line or exempt card cannot also fold into an activity or relay run.
+    const separate = new Set([...minimized.keys(), ...kept]);
+    return { messageRenderers, minimized, kept, separate };
+  }, [
+    revision,
+    rows,
+    policies,
+    messageRenderers,
+    viewer,
+    layout,
+    threadRoot,
+    startsThreads,
+  ]);
+}

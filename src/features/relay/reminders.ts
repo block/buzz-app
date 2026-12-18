@@ -262,6 +262,11 @@ const DELETION_INTERVAL_MS = 2_000;
 // sent again after the pause, a few times, before it counts as failed.
 const NOT_SENT_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 const NOT_SENT_ATTEMPTS = 8;
+// The relay stores an event dated up to `MAX_TIMESTAMP_DRIFT_SECS` (900) off its
+// own clock (block/buzz `crates/buzz-relay/src/handlers/ingest.rs`), so a
+// catch-up reads that far back, plus a minute for this device's clock, as live
+// resumes do.
+const CATCH_UP_LAG_S = 900 + 60;
 /** "retry in Ns", as the relay and the request lane word a pause. */
 const retryHintMs = (error: unknown) => {
   const seconds =
@@ -310,6 +315,15 @@ export function createReminders(options: {
   const receiving = new Set<Promise<void>>();
   /** A live edit failed to decode since the last full read started. */
   let lost = false;
+  /** Every deletion dated before this, less the lag, has reached this store. It
+   * starts with the store, since a head the store learns of can only be deleted
+   * after, and moves to the start of each catch-up that finishes. Not to when a
+   * drop is noticed: after a sleep that's on waking, past what was missed. */
+  let caughtUpAt = now();
+  /** The connection dropped since the last catch-up finished, and how often. */
+  let dropped = false;
+  let drops = 0;
+  let catchingUp = false;
   const publishState = (
     next: Omit<RemindersState, "reminders" | "hydrated">,
     hydrated = state.hydrated,
@@ -435,6 +449,69 @@ export function createReminders(options: {
       }
     }
     return changed;
+  }
+  /** Reads, in full, the viewer's deletions since the last catch-up. The live
+   * replay can stop short of them: its limit counts every deletion the viewer
+   * sent, and the relay applies `#k` only after that limit. Asked by kind and
+   * author alone, a page shorter than the limit is the end. */
+  function catchUpDeletions() {
+    if (!dropped || catchingUp) return;
+    catchingUp = true;
+    const seen = drops;
+    const startedAt = now();
+    const since = caughtUpAt - CATCH_UP_LAG_S;
+    void (async () => {
+      let cursor: { until: number; before_id: string } | undefined;
+      // One stopped by the page bound or the cursor guard never reaches the
+      // oldest deletions, and each reconnect reads the same pages again.
+      for (let pages = 1; pages <= MAX_PAGES; pages++) {
+        const events = await retryRead(
+          (readSignal) =>
+            options.query(
+              [
+                {
+                  kinds: [5],
+                  authors: [viewer],
+                  since,
+                  limit: PAGE + 1,
+                  ...cursor,
+                },
+              ],
+              readSignal,
+            ),
+          signal,
+        );
+        if (signal.aborted) return;
+        if (applyDeletions(events)) publishChange();
+        const ordered = [...events].sort(
+          (a, b) =>
+            b.created_at - a.created_at ||
+            (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+        );
+        if (ordered.length <= PAGE) {
+          caughtUpAt = startedAt;
+          if (drops === seen) dropped = false;
+          return;
+        }
+        const last = ordered[PAGE - 1];
+        if (
+          !last ||
+          (cursor &&
+            (last.created_at > cursor.until ||
+              (last.created_at === cursor.until &&
+                last.id <= cursor.before_id)))
+        )
+          return;
+        cursor = { until: last.created_at, before_id: last.id };
+      }
+    })()
+      // Left for the next reconnect.
+      .catch(() => {})
+      .finally(() => {
+        catchingUp = false;
+        // It dropped and came back while this read was under way.
+        if (drops !== seen && !offline && !signal.aborted) catchUpDeletions();
+      });
   }
   type Deletion = Readonly<{
     id: string;
@@ -824,12 +901,15 @@ export function createReminders(options: {
     offline = false;
     generation++;
     refreshController?.abort();
+    catchUpDeletions();
     return capability.refresh();
   }
   return {
     capability,
     /** The connection dropped: the list is stale until `recover()`'s read lands. */
     stale() {
+      dropped = true;
+      drops++;
       offline = true;
       resumable =
         state.status === "ready" &&
@@ -844,6 +924,9 @@ export function createReminders(options: {
      * that was complete before the drop is complete again once those edits
      * are decoded; any other list reads again as `recover()` does. */
     resume() {
+      // The replay carried every edit since the drop, but maybe not every
+      // deletion.
+      catchUpDeletions();
       if (!resumable || loading) return recover();
       resumable = false;
       offline = false;

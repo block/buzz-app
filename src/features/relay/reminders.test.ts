@@ -184,6 +184,19 @@ function harness(history: RelayEvent[] = []) {
   };
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** Answers the store's catch-up read of deletions with none, so a test of
+ * how it reads saved items counts only those reads. */
+const savedOnly =
+  (
+    query: (
+      filters: ReadFilter[],
+      signal: AbortSignal,
+    ) => Promise<RelayEvent[]>,
+  ) =>
+  (filters: ReadFilter[], signal: AbortSignal) =>
+    filters[0]?.kinds?.includes(5)
+      ? Promise.resolve([])
+      : query(filters, signal);
 
 describe("reminder writes and reconciliation", () => {
   afterEach(() => vi.useRealTimers());
@@ -514,11 +527,11 @@ describe("reminder history paging", () => {
         },
         sign: async () => wire("e", 1, "pending", "d"),
       },
-      query: async ([filter]) => {
+      query: savedOnly(async ([filter]) => {
         if (!filter) return [];
         filters.push(filter);
         return serve(filter);
-      },
+      }),
       publish: async () => {},
     });
     model.capability.subscribe(() =>
@@ -757,7 +770,7 @@ describe("resume after a continuous membership replay", () => {
           throw new Error("unused");
         },
       },
-      query,
+      query: savedOnly(query),
       publish: async () => {},
     });
 
@@ -780,7 +793,7 @@ describe("resume after a continuous membership replay", () => {
           throw new Error("unused");
         },
       },
-      query,
+      query: savedOnly(query),
       publish: async () => {},
     });
     await model.recover();
@@ -841,7 +854,7 @@ describe("resume after a continuous membership replay", () => {
           throw new Error("unused");
         },
       },
-      query,
+      query: savedOnly(query),
       publish: async () => {},
     });
     await model.recover();
@@ -901,7 +914,7 @@ function removalHarness(history: RelayEvent[]) {
   const published: RelayEvent[] = [];
   const failures: unknown[] = [];
   const session = new AbortController();
-  let query = () => Promise.resolve(history);
+  let query = (_filters: ReadFilter[]) => Promise.resolve(history);
   let signing: Promise<void> | undefined;
   const model = createReminders({
     viewer,
@@ -918,7 +931,7 @@ function removalHarness(history: RelayEvent[]) {
         return deletionOf(intent.d, intent.createdAt);
       },
     },
-    query: () => query(),
+    query: (filters) => query(filters),
     publish: async (event) => {
       const failure = failures.shift();
       if (failure) throw failure;
@@ -947,7 +960,7 @@ function removalHarness(history: RelayEvent[]) {
     setHistory(events: RelayEvent[]) {
       query = () => Promise.resolve(events);
     },
-    setQuery(next: () => Promise<RelayEvent[]>) {
+    setQuery(next: (filters: ReadFilter[]) => Promise<RelayEvent[]>) {
       query = next;
     },
     end: () => session.abort(),
@@ -1203,6 +1216,9 @@ describe("reminder removal", () => {
   });
 
   it("applies the viewer's own deletions from another device", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const t0 = 1_797_588_000;
+    vi.setSystemTime(t0 * 1000);
     const h = removalHarness(history());
     await h.model.capability.refresh();
     // Too old for the head it names, or someone else's: no effect.
@@ -1215,6 +1231,62 @@ describe("reminder removal", () => {
     h.model.receive([deletionOf("r1", 40), deletionOf("x", 99, "e", "e2")]);
     await settle();
     expect(h.visible()).toEqual([["r3", "pending"]]);
+    // Asleep from a minute in, it misses one sent ten minutes in, behind more
+    // of the viewer's other deletions than a page holds.
+    const others = Array.from(
+      { length: 201 },
+      (_, i) =>
+        ({
+          ...deletionOf(`m${i}`, t0 + 3_000),
+          id: `del-m${String(i).padStart(3, "0")}`,
+          tags: [
+            ["e", `message-${i}`],
+            ["k", "1"],
+          ],
+        }) as RelayEvent,
+    );
+    const held = [...others, deletionOf("r3", t0 + 600)].sort(
+      (a, b) =>
+        b.created_at - a.created_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    const asked: ReadFilter[] = [];
+    h.setQuery(async ([filter]) => {
+      if (!filter?.kinds?.includes(5)) return history();
+      asked.push(filter);
+      // In the relay's order, from the cursor, up to the limit.
+      return held
+        .filter(
+          (e) =>
+            e.created_at >= (filter.since ?? 0) &&
+            (filter.until === undefined ||
+              e.created_at < filter.until ||
+              (e.created_at === filter.until &&
+                e.id > (filter.before_id ?? ""))),
+        )
+        .slice(0, filter.limit);
+    });
+    // It wakes two hours later, and only then notices the drop.
+    vi.setSystemTime((t0 + 7_200) * 1000);
+    h.model.stale();
+    await h.model.recover();
+    await settle();
+    expect(h.visible()).toEqual([]);
+    // From before the store started, by kind and author only, so a short page
+    // is the end.
+    expect(asked.map((filter) => (filter.since ?? 0) - t0)).toEqual([
+      -960, -960,
+    ]);
+    expect(asked.some((filter) => "#k" in filter)).toBe(false);
+    // A replay that resumed can stop short of them too; it reads from the
+    // last catch-up.
+    h.model.stale();
+    await h.model.resume();
+    await settle();
+    expect(asked.map((filter) => (filter.since ?? 0) - t0)).toEqual([
+      -960,
+      -960,
+      7_200 - 960,
+    ]);
   });
 
   it("keeps a deleted item gone when a read already under way returns it", async () => {

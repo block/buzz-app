@@ -10,9 +10,12 @@ import type {
   BackfillControlDto,
   BackfillDto,
   BackfillState,
+  CommandDto,
   StaffOutcome,
   StaffRequest,
 } from "../../features/relay-staff/contract";
+import { startReceipt } from "../../features/relay-staff/contract";
+import { AWAITING, proposal, useCommands, type Proposal } from "./Approvals";
 import { describe, useRead, useSession, useWrite } from "./session";
 import { absoluteTime, Loaded, time } from "./ui";
 
@@ -60,6 +63,39 @@ const OUTCOMES: Record<BackfillControlDto["outcome"], string> = {
   failure: "validation failed",
   current_state: "no validation result",
 };
+/**
+ * One settled control as a status line; a failed start is an alert with the
+ * relay's diagnostic.
+ */
+function ControlResult({
+  what,
+  result: { outcome, detail, replayed },
+  children,
+}: {
+  what: string;
+  result: BackfillControlDto;
+  children?: ReactNode;
+}) {
+  const failed = outcome === "failed";
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p
+        className={
+          failed
+            ? "flex items-center gap-1.5 text-body-sm text-danger"
+            : "text-body-sm"
+        }
+        role={failed ? "alert" : "status"}
+      >
+        {failed && <WarningCircleIcon />} {what}: {OUTCOMES[outcome]}
+        {detail ? ` (${detail})` : ""}
+        {replayed ? ". This repeats an earlier answer." : "."}
+      </p>
+      {children}
+    </div>
+  );
+}
+
 /** Start and Validate run the definition, which another build may lack. */
 const NEEDS_BUILD = new Set<BackfillAction>(["start", "validate"]);
 const NOT_IN_BUILD = "This relay's build does not include this backfill";
@@ -74,8 +110,15 @@ export function Backfills() {
   const { context, canMutate } = useSession();
   const [list, reload] = useRead({ route: "listBackfills" }, [context]);
   const write = useWrite<Control>("backfills", () => reload());
+  const commands = useCommands();
+  /** Start goes through the command API, which may hold it for approval. */
+  const start = useWrite<Proposal>("backfillStart", (outcome) => {
+    reload();
+    if (outcome.ok && outcome.value.status === "pending") commands.reload();
+  });
   const [starting, setStarting] = useState<string | null>(null);
-  const locked = write.busy || write.frozen !== null;
+  const locked =
+    write.busy || write.frozen !== null || start.busy || start.frozen !== null;
   // A refresh that shows the held validation's verdict ends it.
   const { frozen, busy, release } = write;
   const held = frozen?.action === "validate" && !busy ? frozen : null;
@@ -102,6 +145,7 @@ export function Backfills() {
       {/* One stable place above the list, so a reload never remounts it and
           focus stays on Send again. */}
       <LastControl write={write} />
+      <LastStart write={start} />
       <Loaded
         read={list}
         onRetry={reload}
@@ -131,9 +175,12 @@ export function Backfills() {
                         const missing =
                           NEEDS_BUILD.has(action) && !backfill.inBuild;
                         const loading =
-                          write.busy &&
-                          write.frozen?.id === backfill.id &&
-                          write.frozen.action === action;
+                          (write.busy &&
+                            write.frozen?.id === backfill.id &&
+                            write.frozen.action === action) ||
+                          (action === "start" &&
+                            start.busy &&
+                            startOf(start.frozen) === backfill.id);
                         return (
                           <Button
                             key={action}
@@ -175,7 +222,14 @@ export function Backfills() {
                       onClick={() => {
                         const id = starting;
                         setStarting(null);
-                        run(id, "start");
+                        if (commands.viaCommands)
+                          start.run(
+                            proposal({
+                              kind: "backfill_start",
+                              intent: { id },
+                            }),
+                          );
+                        else run(id, "start");
                       }}
                     >
                       Start
@@ -231,21 +285,56 @@ function LastControl({
       </Button>
     </>
   );
-  if (outcome.ok) {
-    const {
-      outcome: result,
-      detail,
-      replayed,
-    } = outcome.value as BackfillControlDto;
+  if (outcome.ok)
     return (
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-body-sm" role="status">
-          {what}: {OUTCOMES[result]}
-          {detail ? ` (${detail})` : ""}
-          {replayed ? ". This repeats an earlier answer." : "."}
-        </p>
+      <ControlResult what={what} result={outcome.value as BackfillControlDto}>
         {recovery}
-      </div>
+      </ControlResult>
+    );
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <p
+        className="flex items-center gap-1.5 text-body-sm text-danger"
+        role="alert"
+      >
+        <WarningCircleIcon /> {what}: {describe(outcome.failure)}
+      </p>
+      {recovery}
+    </div>
+  );
+}
+
+const startOf = (write: Proposal | null) =>
+  write?.command.kind === "backfill_start" ? write.command.intent.id : null;
+
+/**
+ * The last proposed start: awaiting a second operator, run now, or failed.
+ * An unconfirmed one keeps its command ID for Send again.
+ */
+function LastStart({
+  write,
+}: {
+  write: ReturnType<typeof useWrite<Proposal>>;
+}) {
+  const { held, busy, frozen } = write;
+  const outcome = busy ? null : held?.outcome;
+  const sent = held?.sent;
+  if (!outcome || !sent) return null;
+  const what = `Start ${startOf(sent)}`;
+  if (outcome.ok) {
+    const command = outcome.value as CommandDto;
+    const { status } = command;
+    const receipt = startReceipt(command);
+    if (receipt) return <ControlResult what={what} result={receipt} />;
+    return (
+      <p className="text-body-sm" role="status">
+        {what}:{" "}
+        {status === "pending"
+          ? AWAITING
+          : status === "executed"
+            ? "done."
+            : "cancelled."}
+      </p>
     );
   }
   return (
@@ -256,7 +345,16 @@ function LastControl({
       >
         <WarningCircleIcon /> {what}: {describe(outcome.failure)}
       </p>
-      {recovery}
+      {frozen && (
+        <>
+          <Button size="sm" onClick={() => write.run()}>
+            Send again
+          </Button>
+          <Button size="sm" variant="ghost" onClick={write.discard}>
+            Discard
+          </Button>
+        </>
+      )}
     </div>
   );
 }

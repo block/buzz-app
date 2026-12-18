@@ -9,8 +9,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { npubEncode } from "nostr-tools/nip19";
+import userEvent from "@testing-library/user-event";
+import type { Profile } from "../../features/relay/contracts";
 import type {
   ProbeDto,
   RelayStaffBackend,
@@ -151,6 +153,8 @@ beforeEach(() => {
   saved = [];
   routes = {
     probe: () => probe(),
+    // An older relay without the command API keeps the direct routes.
+    listCommands: () => routeMissing,
     listReports: () => ok([]),
     listFeedback: () => ok([]),
     listCommunities: () =>
@@ -1728,6 +1732,266 @@ it("adds staff by a pasted nostr: npub as its hex key", async () => {
   expect(sent("putOperator")[0]).toMatchObject({ pubkey: member });
 });
 
+const pendingCommand = (patch: Record<string, unknown> = {}) => ({
+  id: "0f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11",
+  kind: "operator_upsert",
+  intent: { pubkey: member, role: "moderator" },
+  target_community: null,
+  proposed_by: signer,
+  proposed_at: "2026-12-15T00:00:00Z",
+  approved_by: null,
+  approved_at: null,
+  cancelled_by: null,
+  cancelled_at: null,
+  executed_at: null,
+  receipt: null,
+  status: "pending",
+  signers_required: 2,
+  ...patch,
+});
+
+it("under dual control a staff change is proposed and waits for a second operator", async () => {
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listOperators = () => ok([]);
+  routes.listCommands = () => ok({ signers: 2, commands: [] });
+  routes.proposeCommand = () => ok(pendingCommand());
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  fireEvent.change(await screen.findByLabelText("Public key"), {
+    target: { value: member },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await screen.findByText(/runs once a second operator approves/);
+  expect(sent("putOperator")).toHaveLength(0);
+  const [proposed] = sent("proposeCommand") as Extract<
+    StaffRequest,
+    { route: "proposeCommand" }
+  >[];
+  expect(proposed?.command).toEqual({
+    kind: "operator_upsert",
+    intent: { pubkey: member, role: "moderator" },
+  });
+  expect(proposed?.requestId).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+});
+
+it("an unconfirmed proposal is sent again with the same command id", async () => {
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listOperators = () => ok([]);
+  routes.listCommands = () => ok({ signers: 2, commands: [] });
+  routes.proposeCommand = () =>
+    fail({ category: "ambiguous", status: 502, message: "" });
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  fireEvent.change(await screen.findByLabelText("Public key"), {
+    target: { value: member },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await screen.findByRole("button", { name: "Send again" });
+  // Leaving Staff and coming back keeps the held change and its recovery.
+  fireEvent.click(screen.getByRole("tab", { name: "Reports" }));
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  routes.proposeCommand = () => ok(pendingCommand({ status: "executed" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Send again" }));
+  await waitFor(() => expect(sent("proposeCommand")).toHaveLength(2));
+  const [a, b] = sent("proposeCommand") as Extract<
+    StaffRequest,
+    { route: "proposeCommand" }
+  >[];
+  expect(b?.requestId).toBe(a?.requestId);
+  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  expect(screen.getByLabelText("Public key")).toBeEnabled();
+});
+
+it("an owner-fallback operator on a one-signer relay adds the first roster operator directly", async () => {
+  routes.probe = () =>
+    probe({ role: "operator", source: "owner_fallback", canStaff: true });
+  routes.listOperators = () =>
+    ok([
+      {
+        pubkey: signer,
+        effectiveRole: "operator",
+        sources: ["owner_fallback"],
+      },
+    ]);
+  routes.listCommands = () =>
+    fail({ category: "forbidden", status: 403, message: "explicit only" });
+  routes.proposeCommand = () =>
+    fail({ category: "forbidden", status: 403, message: "explicit only" });
+  routes.putOperator = () => ok(null);
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  fireEvent.change(await screen.findByLabelText("Public key"), {
+    target: { value: member },
+  });
+  fireEvent.click(screen.getByRole("combobox", { name: "Role" }));
+  // The Select commits a choice on pointer release, not on a bare click.
+  const option = await screen.findByRole("option", { name: "operator" });
+  fireEvent.pointerDown(option);
+  fireEvent.mouseDown(option);
+  fireEvent.pointerUp(option);
+  fireEvent.mouseUp(option);
+  fireEvent.click(option);
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Role" })).toHaveTextContent(
+      "operator",
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() =>
+    expect(sent("putOperator")).toEqual([
+      { route: "putOperator", pubkey: member, role: "operator" },
+    ]),
+  );
+  expect(sent("proposeCommand")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("tab", { name: "Approvals" }));
+  expect(await screen.findByText(/by owner fallback/)).toBeInTheDocument();
+  expect(screen.queryByText(/add yourself/i)).toBeNull();
+  expect(screen.queryByRole("button", { name: /^Approve/ })).toBeNull();
+});
+
+it("an owner-fallback operator keeps the command path when a 403 command list is cut off", async () => {
+  routes.probe = () =>
+    probe({ role: "operator", source: "owner_fallback", canStaff: true });
+  routes.listCommands = () =>
+    fail({
+      category: "ambiguous",
+      status: 403,
+      bodyComplete: false,
+      authLost: false,
+      message: "The admin response was cut off",
+    });
+  routes.listOperators = () =>
+    ok([
+      {
+        pubkey: signer,
+        effectiveRole: "operator",
+        sources: ["owner_fallback"],
+      },
+    ]);
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  await waitFor(() => expect(sent("listCommands").length).toBeGreaterThan(0));
+  expect(await screen.findByText(/was cut off/)).toBeInTheDocument();
+  expect(screen.queryByText(/by owner fallback/)).toBeNull();
+});
+
+it("an owner-fallback operator with a stored grant proposes commands and sees Approvals", async () => {
+  const theirs = pendingCommand({ proposed_by: "c".repeat(64) });
+  routes.probe = () =>
+    probe({ role: "operator", source: "owner_fallback", canStaff: true });
+  routes.listOperators = () =>
+    ok([
+      {
+        pubkey: signer,
+        effectiveRole: "operator",
+        sources: ["owner_fallback", "db"],
+      },
+    ]);
+  routes.listCommands = () => ok({ signers: 2, commands: [theirs] });
+  routes.proposeCommand = () => ok(pendingCommand());
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Staff" }));
+  fireEvent.change(await screen.findByLabelText("Public key"), {
+    target: { value: member },
+  });
+  await waitFor(() => expect(sent("listCommands").length).toBeGreaterThan(0));
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  await waitFor(() => expect(sent("proposeCommand")).toHaveLength(1));
+  expect(sent("putOperator")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("tab", { name: "Approvals" }));
+  expect(
+    await screen.findByRole("button", { name: /^Approve/ }),
+  ).toBeInTheDocument();
+  expect(screen.queryByText(/by owner fallback/)).toBeNull();
+});
+
+it("approving a backfill start whose receipt failed reports the failure", async () => {
+  const theirs = pendingCommand({
+    kind: "backfill_start",
+    intent: { id: "notes" },
+    proposed_by: "c".repeat(64),
+  });
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listCommands = () => ok({ signers: 2, commands: [theirs] });
+  routes.approveCommand = () =>
+    ok({
+      ...theirs,
+      status: "executed",
+      receipt: { outcome: "failed", detail: "capture timed out" },
+    });
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Approve Start backfill notes" }),
+  );
+  expect(
+    await screen.findByText(
+      "Approved, but the start failed: capture timed out",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.queryByText("Approved and run.")).toBeNull();
+});
+
+it("Approvals lists pending commands; only another operator's can be approved", async () => {
+  const other = "c".repeat(64);
+  const theirs = pendingCommand({
+    id: "1f5b8f2e-3c1a-4c7e-9a43-2b6f0d1e9a11",
+    kind: "backfill_start",
+    intent: { id: "notes" },
+    proposed_by: other,
+  });
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listCommands = () =>
+    ok({ signers: 2, commands: [pendingCommand(), theirs] });
+  routes.approveCommand = () => ok({ ...theirs, status: "executed" });
+  routes.cancelCommand = () =>
+    fail({ code: "same_signer", status: 409, message: "nope" });
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  expect(await screen.findByText("Start backfill notes")).toBeInTheDocument();
+  expect(screen.getByText("Set staff role")).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /^Approve Make .* moderator$/ }),
+  ).toHaveAttribute("aria-disabled", "true");
+  fireEvent.click(
+    screen.getByRole("button", { name: "Approve Start backfill notes" }),
+  );
+  await screen.findByText("Approved and run.");
+  expect(sent("approveCommand")).toEqual([
+    { route: "approveCommand", id: theirs.id },
+  ]);
+});
+
+it("a pending channel rename is approved from the CLI, not the app", async () => {
+  const rename = pendingCommand({
+    id: "2a6c9f3e-4d2b-4d8f-8b54-3c7e1e2f0b22",
+    kind: "channel_rename",
+    intent: {
+      community_host: "c.example",
+      expected_name: "old",
+      new_name: "new",
+    },
+    proposed_by: "c".repeat(64),
+  });
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listCommands = () => ok({ signers: 2, commands: [rename] });
+  mount();
+  fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  const summary = 'Rename "old" to "new" on c.example';
+  expect(await screen.findByText(summary)).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: `Approve ${summary}` }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.getByText(`buzz operator approve ${rename.id}`),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: `Cancel ${summary}` }),
+  ).toBeEnabled();
+});
+
 it("operator changes without a request id start fresh each time", async () => {
   routes.probe = () => probe({ role: "operator", canStaff: true });
   routes.listOperators = () => ok([]);
@@ -2136,7 +2400,7 @@ const longA = twinLabels.get(bobA) as string;
 const longB = twinLabels.get(bobB) as string;
 
 function mountWithProfiles(
-  known: ReadonlyMap<string, { name: string }>,
+  known: ReadonlyMap<string, Profile>,
   ensured: string[][] = [],
 ) {
   const profiles: ProfileQueries = {
@@ -2410,6 +2674,7 @@ it("opening Settings sends one probe and shows each role its entries before any 
     "Communities",
     "Staff",
     "Backfills",
+    "Approvals",
   ]);
   expect(sent("probe")).toHaveLength(1);
   for (const card of cards(operator, (node) => node))
@@ -4068,4 +4333,135 @@ it("Send again keeps focus and the last result while its resend is in flight", a
   expect(screen.getByRole("button", { name: "Discard" })).toBeDisabled();
   await resend.release(controlAnswer(first as StaffRequest, "applied"));
   expect(await screen.findByText("Pause notes.v1: done.")).toBeInTheDocument();
+});
+
+it("a start that ran but failed shows the relay's diagnostic, direct or by command", async () => {
+  routes.listBackfills = () =>
+    ok({
+      backfills: [backfillRow({ id: "a", state: "pending", startedAt: null })],
+    });
+  routes.controlBackfill = (request) =>
+    controlAnswer(request, "failed", "capture timed out");
+  const startA = async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "Start a" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Start",
+      }),
+    );
+  };
+  await openBackfills();
+  await startA();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Start a: the start failed (capture timed out).",
+  );
+  cleanup();
+  calls = [];
+  routes.listCommands = () => ok({ signers: 1, commands: [] });
+  routes.proposeCommand = () =>
+    ok(
+      pendingCommand({
+        kind: "backfill_start",
+        intent: { id: "a" },
+        status: "executed",
+        receipt: {
+          id: "a",
+          action: "start",
+          requestId: "r",
+          outcome: "failed",
+          replayed: false,
+          detail: "capture timed out",
+          backfill: null,
+        },
+      }),
+    );
+  await openBackfills();
+  await startA();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Start a: the start failed (capture timed out).",
+  );
+  expect(sent("controlBackfill")).toHaveLength(0);
+  expect(screen.queryByText(/done/)).toBeNull();
+});
+
+it("approval people show names when profiles exist and short keys when they don't", async () => {
+  const owner = "d".repeat(64);
+  const transfer = pendingCommand({
+    id: "3b7d0a4f-5e3c-4e9a-9c65-4d8f2f3a1c33",
+    kind: "community_transfer",
+    intent: {
+      community_id: "c",
+      expected_owner_pubkey: "c".repeat(64),
+      new_owner_pubkey: owner,
+    },
+    proposed_by: "c".repeat(64),
+  });
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  const digest = "e".repeat(64);
+  const deletion = pendingCommand({
+    id: "6c1e2d3f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+    kind: "user_deletion_approve",
+    intent: { request_id: "r", inventory_digest: digest },
+  });
+  const communityDeletion = pendingCommand({
+    id: "7d2f3e4a-8b9c-4dae-9f10-2b3c4d5e6f70",
+    kind: "community_deletion_approve",
+    intent: { request_id: "q", inventory_digest: digest },
+  });
+  routes.listCommands = () =>
+    ok({
+      signers: 2,
+      commands: [pendingCommand(), transfer, deletion, communityDeletion],
+    });
+  const ensured: string[][] = [];
+  mountWithProfiles(new Map([[member, { name: "Alice" }]]), ensured);
+  fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  await screen.findByRole("button", { name: "Preview Alice identity" });
+  expect(
+    screen.getByText(`Make Alice (${formatPublicKey(member)}) moderator`),
+  ).toBeInTheDocument();
+  // No profile: the short key stands in, and no raw key is echoed.
+  const ownerLabel = formatPublicKey(owner) as string;
+  expect(
+    screen.getByRole("button", { name: `Preview ${ownerLabel} identity` }),
+  ).toHaveTextContent("new owner");
+  // A digest is not a person: it stays verbatim, with no preview.
+  // Both deletion kinds show it; neither looks it up as a profile.
+  expect(document.body.textContent?.split(digest)).toHaveLength(3);
+  expect(ensured.flat()).toContain(owner);
+  expect(ensured.flat()).not.toContain(digest);
+  expect(
+    screen.queryByRole("button", {
+      name: `Preview ${formatPublicKey(digest)} identity`,
+    }),
+  ).toBeNull();
+  expect(document.body.textContent).not.toContain(owner.slice(0, 10));
+  expect(document.body.textContent).not.toContain(member.slice(0, 10));
+});
+
+it("hovering an approval person previews their profile and full npub", async () => {
+  // jsdom hides [popover] but has no native top layer. Browser tests own paint.
+  HTMLElement.prototype.showPopover = function () {
+    this.style.display = "block";
+  };
+  onTestFinished(() => {
+    Reflect.deleteProperty(HTMLElement.prototype, "showPopover");
+  });
+  const user = userEvent.setup();
+  routes.probe = () => probe({ role: "operator", canStaff: true });
+  routes.listCommands = () => ok({ signers: 2, commands: [pendingCommand()] });
+  mountWithProfiles(
+    new Map([
+      [member, { name: "Alice", nip05: "alice@x.example", about: "Hi" }],
+    ]),
+  );
+  fireEvent.click(await screen.findByRole("tab", { name: "Approvals" }));
+  await user.hover(
+    await screen.findByRole("button", { name: "Preview Alice identity" }),
+  );
+  const card = await screen.findByRole("dialog", { name: "Alice identity" });
+  expect(card).toHaveTextContent("alice@x.example");
+  expect(card).toHaveTextContent("Hi");
+  expect(card).toHaveTextContent(npubEncode(member));
+  expect(within(card).getByRole("button", { name: "Copy npub" })).toBeVisible();
 });

@@ -23,10 +23,17 @@ fn selector(value: &Value) -> Option<String> {
 }
 fn runtime(value: &str) -> &'static str {
     match value.trim().rsplit(['/', '\\']).next().unwrap_or(value) {
-        "codex" | "codex-acp" => "codex",
-        "claude" | "claude-code" | "claudecode" | "claude-agent-acp" | "claude-code-acp" => {
-            "claude"
-        }
+        "codex" | "codex-acp" | "codex.exe" | "codex-acp.exe" => "codex",
+        "claude"
+        | "claude-code"
+        | "claudecode"
+        | "claude-agent-acp"
+        | "claude-code-acp"
+        | "claude.exe"
+        | "claude-code.exe"
+        | "claudecode.exe"
+        | "claude-agent-acp.exe"
+        | "claude-code-acp.exe" => "claude",
         "goose" | "goose-acp" | "goose.exe" | "goose-acp.exe" => "goose",
         "pi" | "pi-acp" | "buzz-pi-acp" => "pi",
         "buzz-agent" => "buzz-agent",
@@ -87,6 +94,53 @@ pub(super) fn saved(source: PortSource, record: &Value, records: &[Value]) -> Sa
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn recognizes_windows_codex_and_claude_executables() {
+        for (command, expected) in [
+            (r"C:\Tools\codex.exe", "codex"),
+            ("codex-acp.exe", "codex"),
+            (r"C:\Tools\claude.exe", "claude"),
+            ("claude-code.exe", "claude"),
+            ("claudecode.exe", "claude"),
+            ("claude-agent-acp.exe", "claude"),
+            ("claude-code-acp.exe", "claude"),
+            ("custom.exe", "custom"),
+            ("codex.cmd", "custom"),
+        ] {
+            assert_eq!(runtime(command), expected, "{command}");
+            let record = json!({"harness":{"command":command}});
+            assert_eq!(saved(PortSource::Harness, &record, &[]).runtime, expected);
+        }
+    }
+
+    #[test]
+    fn recognizes_windows_installed_agent_pins_and_personas() {
+        for (command, expected) in [
+            (r"C:\Tools\codex.exe", "codex"),
+            ("codex-acp.exe", "codex"),
+            (r"C:\Tools\claude.exe", "claude"),
+            ("claude-code.exe", "claude"),
+            ("claudecode.exe", "claude"),
+            ("claude-agent-acp.exe", "claude"),
+            ("claude-code-acp.exe", "claude"),
+            ("custom.exe", "custom"),
+            ("codex.cmd", "custom"),
+        ] {
+            let personas = [json!({"slug":"helper", "runtime":command})];
+            let record = json!({"persona_id":"helper", "agent_command":"goose"});
+            assert_eq!(
+                saved(PortSource::Installed, &record, &personas).runtime,
+                expected
+            );
+            let pinned = json!({"persona_id":"helper", "agent_command_override":command});
+            let other = [json!({"slug":"helper", "runtime":"goose"})];
+            assert_eq!(
+                saved(PortSource::Installed, &pinned, &other).runtime,
+                expected
+            );
+        }
+    }
 
     #[test]
     fn restores_pinned_choices_and_explicit_effort_without_exporting_environment() {

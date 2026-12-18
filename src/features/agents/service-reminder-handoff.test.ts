@@ -455,18 +455,19 @@ it("puts back a reminder that never started once its disk recovers after 400 sec
 
 it("stops putting back a reminder when the app stops", async () => {
   const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-  const { f } = await unstarted(() => false);
-  const tries = () =>
-    warn.mock.calls.filter(
-      ([text]) => text === "Reminder handoff was not settled",
-    ).length;
+  // Each try to put it back writes to the disk, which fails.
+  let tries = 0;
+  const { f } = await unstarted(() => {
+    tries++;
+    return false;
+  });
   await vi.advanceTimersByTimeAsync(700_000);
-  expect(tries()).toBeGreaterThan(5);
+  expect(tries).toBeGreaterThan(5);
   try {
     await f.ctx.fiber.dispose();
-    const stopped = tries();
+    const stopped = tries;
     await vi.advanceTimersByTimeAsync(3_000_000);
-    expect(tries()).toBe(stopped);
+    expect(tries).toBe(stopped);
   } finally {
     warn.mockRestore();
   }

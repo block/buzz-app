@@ -1081,7 +1081,9 @@ computer running Buzz, then select **Retry upload**.
 
 ### An agent ignores a mention
 
-1. **Is it yours?** It won't do work for anyone but its owner.
+1. **Is it yours?** It won't do work for anyone but its owner. The badge after
+   its name reads **Your agent** or **<Name>’s agent**, and the member list,
+   mention menu and its profile say the same.
 2. **Was it notified?** Mention it from the **@** picker. It must be a member
    of the conversation.
 3. **Is it running?** A local agent needs its owner's desktop app open. A grey

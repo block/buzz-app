@@ -1690,6 +1690,38 @@ stay flat at the top level. Hosts with this feature set
 `sidebarRows.menuGroups === true`. Older hosts ignore `group` and show every
 action flat.
 
+## Hiding sidebar sections
+
+Check `sidebarRows.hideSections === true` before relying on `hideSection` in
+`sidebarRows.register({ version: 1, id, hideSection })`. Buzz calls
+`hideSection({ key, title, rows })` for each card of channel rows each time
+it draws the card. `key` is `starred` (Favorites), `channels` (Team), `dms`
+(Direct messages), `solo` (Solo chats outside a composing Solo region) or
+`group:<id>` for a workspace. `rows` are the `SidebarRow`s the card would
+list after its own filter, before any contribution's `render`, so a plugin
+that hides rows with `render` can hide a card once none of its rows remain.
+Rows carry the same live data a row's `render` gets, and Buzz asks again
+when a row's unread state, activity or preview changes.
+
+Return `true` to leave the whole card out, heading and its create actions
+included; the card keeps its saved place and comes back as soon as no
+contribution answers `true`. Buzz asks contributions in contribution-key
+order and stops at the first `true`, so a later one may not be asked. A
+thrown error or any answer other than `true` abstains. Buzz keeps a card shown, without asking, while someone is using
+it: while it holds the open conversation (which `selected` does not always
+mark, for example while a new message is being written), a draft, a rename,
+or a row being moved or acted on, while focus is in the card or one of its
+menus or dialogs, or while one of its dialogs is open. Cards hidden when a
+drag starts stay hidden, and no other card hides, until the drag ends. Cards
+that a Solo region composes are not asked. A hidden card is no drop target,
+and `rows` is empty for a new workspace and for a card whose own filter
+leaves nothing: hiding those too leaves people only **Move to** to fill them.
+
+Buzz does not watch other state the answer depends on. To have every card
+asked again, dispose the scope that registered the contribution and register
+it again from a new scope, under a new `id` if the old one may not be
+released yet. Older hosts omit the marker and show every card.
+
 ## Solo drafts
 
 Check `draftContext === true` on the region handle before passing

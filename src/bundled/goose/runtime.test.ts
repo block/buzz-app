@@ -6961,9 +6961,25 @@ describe("goose turns through the agent gateway", () => {
       // One generation and one goose: the message joined the turn.
       expect(g.opens).toHaveLength(1);
       expect(f.fake.geese).toHaveLength(1);
+      // A message on another model waits for a turn of its own, and later
+      // ones wait behind it rather than pass it.
+      const reply = (id: string, text: string) =>
+        message(id, text, {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        });
+      await f.deliver(reply("3", "@Gander redo it"), {
+        ...dispatched(),
+        model: "goose-model-b",
+      } as Partial<Delivery>);
+      await f.deliver(reply("4", "@Gander and the docs"), dispatched());
+      await flush(30);
+      expect(turn?.steered).toHaveLength(1);
       turn?.finish();
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));
-      expect(g.opens).toHaveLength(1);
     } finally {
       f.runtime.dispose();
     }

@@ -1246,6 +1246,10 @@ export class GooseRuntime {
             delivered = steered.settled;
             return;
           }
+          // It waits for a turn of its own: later messages wait behind it
+          // rather than steer past it.
+          if (steerer && entry.steerers.get(key) === steerer)
+            entry.steerers.delete(key);
           // A forwarded turn of its own: its route chooses now.
           const chosen = chooseModel ? await chooseModel() : {};
           if (!chosen) {

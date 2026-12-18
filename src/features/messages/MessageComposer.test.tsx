@@ -12670,6 +12670,18 @@ it("pastes more than 32 quiet links inside a code block as literal text, since c
   expect(screen.queryByText(QUIET_LIMIT)).toBeNull();
 });
 
+it("says why pasted @.names for the agents a Solo chat sends to stay text, in one sentence for both", async () => {
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  act(() => h.commands().audience?.only([ada, bea]));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  pasteText(h.input(), "@.Ada @.Bea hi");
+  h.submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "@Ada, @Bea are already agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first. Send again to send them as text.",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
 it("doesn't offer or settle a one-to-one DM's other member after @., since every message there notifies them, but holds someone outside the DM on Space", async () => {
   const honey = keypair(),
     zoe = keypair();

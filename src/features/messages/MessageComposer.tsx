@@ -396,10 +396,15 @@ const pendingRefusals = {
   limit: "could not be tagged: a message can tag at most 32 recipients",
   length: "could not be tagged: the message would be too long",
   quietLimit: `could not be named: ${QUIET_LIMIT.charAt(0).toLowerCase()}${QUIET_LIMIT.slice(1)}`,
-  quietPartner:
-    "already gets every message in this DM, so you can't name them without notifying them",
-  quietNotified:
-    "is already one of the agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first",
+  // Several names joined in one sentence take the plural verb.
+  quietPartner: {
+    one: "already gets every message in this DM, so you can't name them without notifying them",
+    many: "already get every message in this DM, so you can't name them without notifying them",
+  },
+  quietNotified: {
+    one: "is already one of the agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first",
+    many: "are already agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first",
+  },
 } as const;
 type PendingRefusal = { name: string; reason: keyof typeof pendingRefusals };
 function subscribeRecovery(
@@ -3951,7 +3956,13 @@ function Composer({
             const names = prose
               .filter((chip) => chip.reason === reason)
               .map((chip) => `@${chip.name}`);
-            return names.length ? [`${names.join(", ")} ${says}.`] : [];
+            const verb =
+              typeof says === "string"
+                ? says
+                : names.length > 1
+                  ? says.many
+                  : says.one;
+            return names.length ? [`${names.join(", ")} ${verb}.`] : [];
           },
         );
         setError(

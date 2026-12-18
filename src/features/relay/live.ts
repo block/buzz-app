@@ -50,6 +50,7 @@ import {
   type ArtifactSyncSink,
 } from "./artifact-sync-filter.ts";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import { isReminderDeletion } from "./reminders.ts";
 import {
   SCHEDULED_SEND_EXTENSION,
   SCHEDULE_MAX_RELEASE_WINDOW_SECS,
@@ -1639,6 +1640,14 @@ export function subscribeRelayTraffic(
                 since: route.since,
                 limit: LIVE_REPLAY_LIMIT,
               },
+              // Deletions from another device (NIP-ER's hard delete).
+              {
+                kinds: [5],
+                authors: [viewer],
+                "#k": ["30300"],
+                since: route.since,
+                limit: LIVE_REPLAY_LIMIT,
+              },
             ]
           : []),
         ...(route.id === "profiles"
@@ -2314,8 +2323,10 @@ export function subscribeRelayTraffic(
           // never stores, so no replay carries it.
           // A pin list (30623) names pins, not replies; its store reads it
           // again on catch-up.
+          // A reminder deletion changes no channel; the reminders apply it.
           else if (
             incoming.kind !== 30623 &&
+            !isReminderDeletion(incoming) &&
             (targets.length || incoming.kind === 5 || incoming.kind === 9005)
           )
             owesRepair(route, owners);

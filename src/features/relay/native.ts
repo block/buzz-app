@@ -1070,6 +1070,23 @@ export async function connectNativeTransport(
           throw new Error("Invalid reminder event");
         return event;
       },
+      async signDeletion(intent, signal) {
+        signal.throwIfAborted();
+        const event = eventDto(
+          await invoke<unknown>("relay_sign_reminder_deletion", { intent }),
+        );
+        signal.throwIfAborted();
+        const coordinate = `30300:${transport.viewer}:${intent.d}`;
+        if (
+          event.pubkey !== transport.viewer ||
+          event.kind !== 5 ||
+          !event.tags.some(
+            ([name, value]) => name === "a" && value === coordinate,
+          )
+        )
+          throw new Error("Invalid reminder deletion");
+        return event;
+      },
     },
     readState: {
       ...(readCommunity ? { communityId: readCommunity } : {}),

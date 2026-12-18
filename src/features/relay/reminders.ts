@@ -47,6 +47,9 @@ export type ReminderIntent = Readonly<{
     label?: string;
   }>;
 }>;
+/** NIP-ER's hard delete of one of the viewer's own reminders, dated at or
+ * after the head it removes. */
+export type ReminderDeletionIntent = Readonly<{ d: string; createdAt: number }>;
 /** Purpose-bound host codec: decode only own 30300s, sign only reminder intent. */
 export type ReminderHost = Readonly<{
   decode(
@@ -54,6 +57,31 @@ export type ReminderHost = Readonly<{
     signal: AbortSignal,
   ): Promise<readonly { eventId: string; content: unknown }[]>;
   sign(intent: ReminderIntent, signal: AbortSignal): Promise<RelayEvent>;
+  /** Signs only a kind 5 naming `30300:<viewer>:<d>`, with `k` 30300.
+   * Without it, removals fail and their items show again. */
+  signDeletion?(
+    intent: ReminderDeletionIntent,
+    signal: AbortSignal,
+  ): Promise<RelayEvent>;
+}>;
+/** How a scheduled removal ended for each of its items. */
+export type RemovalResult = Readonly<{
+  /** The relay accepted their deletion. */
+  deleted: readonly string[];
+  /** Their deletion failed, so they show again. */
+  failed: readonly string[];
+  /** Another device changed them after the removal was scheduled, so they
+   * show again as they are now. */
+  kept: readonly string[];
+}>;
+export type ScheduledRemoval = Readonly<{
+  /** Brings the items back while the window is open; true when it did. */
+  undo(): boolean;
+  /** Ends the window now. Idempotent, and does nothing after `undo()`. */
+  commitNow(): void;
+  /** Settles once every deletion has, with failed and kept items showing
+   * again; never rejects. Empty after `undo()`. */
+  done: Promise<RemovalResult>;
 }>;
 /** Runs just before an edit is signed and again before it is published; a
  * throw stops the edit. An agent's write passes one so that Stop, or a lost
@@ -115,7 +143,25 @@ export type Reminders = Readonly<{
   cancel(id: string): Promise<void>;
   /** Makes a done or cancelled reminder pending again, without a due time. */
   restore(id: string, guard?: WriteGuard): Promise<void>;
+  /** Hides the done and cancelled items among `ids` from snapshots now, and
+   * deletes them from the relay once `delayMs` passes (15 seconds unless
+   * given) or `commitNow()` runs, unless `undo()` comes first. `onCommit` runs
+   * at most once, when the window ends. Pending items, unknown ids and ids
+   * another removal holds are left out. Deletions go out one at a time,
+   * paced under the relay's request budget. */
+  scheduleRemoval(
+    ids: readonly string[],
+    options?: Readonly<{ delayMs?: number; onCommit?: () => void }>,
+  ): ScheduledRemoval;
 }>;
+
+/** A NIP-09 deletion of a reminder, as NIP-ER defines it: kind 5 with `k`
+ * 30300. The relay delivers the viewer's own only to the viewer. */
+export const isReminderDeletion = (event: Pick<RelayEvent, "kind" | "tags">) =>
+  event.kind === 5 &&
+  event.tags.some(
+    ([name, value]) => name === "k" && value === String(REMINDER_KIND),
+  );
 
 /** Mirrors the relay's validator: ASCII digits, no leading zero, safe integer. */
 export function parseNotBefore(raw: string | undefined): number | undefined {
@@ -204,15 +250,41 @@ const now = () => Math.floor(Date.now() / 1000);
 /** Completed records expire 30–90 days out, randomized (NIP-ER). */
 const expiration = () => now() + (30 + Math.floor(Math.random() * 60)) * 86_400;
 
+/** The undo window a removal gets unless its caller names one. */
+export const REMOVAL_DELAY_MS = 15_000;
+// The relay takes one target per deletion, and every read and write shares
+// one request budget per person, which pauses the whole lane once spent.
+// Thirty a minute is a tenth of its default, so a clear never crowds out the
+// rest of the app.
+const DELETION_INTERVAL_MS = 2_000;
+// A deletion the relay asked to wait for, or that never left this device, is
+// sent again after the pause, a few times, before it counts as failed.
+const NOT_SENT_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
+const NOT_SENT_ATTEMPTS = 8;
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** "retry in Ns", as the relay and the request lane word a pause. */
+const retryHintMs = (error: unknown) => {
+  const seconds =
+    error instanceof Error
+      ? /retry in (\d+)s/.exec(error.message)?.[1]
+      : undefined;
+  return seconds === undefined ? 0 : (Number(seconds) + 1) * 1000;
+};
+
 export function createReminders(options: {
   viewer: string;
   host: ReminderHost;
   query(filters: ReadFilter[], signal: AbortSignal): Promise<RelayEvent[]>;
   publish(event: RelayEvent, signal: AbortSignal): Promise<unknown>;
+  /** Proven non-delivery that is safe to send again, such as a paused lane. */
+  isNotSent?(error: unknown): boolean;
   signal: AbortSignal;
 }) {
   const { viewer, host, signal } = options;
   const heads = new Map<string, Reminder>();
+  /** Items a removal holds or is deleting; snapshots leave them out. */
+  const hidden = new Set<string>();
   const listeners = new Set<() => void>();
   let state: RemindersState = Object.freeze({
     status: "loading",
@@ -241,7 +313,9 @@ export function createReminders(options: {
     state = Object.freeze({
       ...next,
       hydrated,
-      reminders: freezeArray([...heads.values()]),
+      reminders: freezeArray(
+        [...heads.values()].filter((reminder) => !hidden.has(reminder.id)),
+      ),
     });
     for (const listener of listeners) listener();
   };
@@ -326,6 +400,96 @@ export function createReminders(options: {
     guard?.();
     await options.publish(event, signal);
     if (await accept([event])) publishChange();
+  }
+  /** The viewer's own deletions, live from another device or replayed: a
+   * coordinate deletion removes every version dated at or before it, and an
+   * event deletion removes that version. */
+  function applyDeletions(events: readonly RelayEvent[]) {
+    const coordinate = `${REMINDER_KIND}:${viewer}:`;
+    let changed = false;
+    for (const event of events) {
+      if (event.pubkey !== viewer || !isReminderDeletion(event)) continue;
+      for (const [name, value] of event.tags) {
+        if (!value) continue;
+        const reminder =
+          name === "a" && value.startsWith(coordinate)
+            ? heads.get(value.slice(coordinate.length))
+            : name === "e"
+              ? [...heads.values()].find((head) => head.eventId === value)
+              : undefined;
+        if (reminder && reminder.createdAt <= event.created_at) {
+          heads.delete(reminder.id);
+          changed = true;
+        }
+      }
+    }
+    return changed;
+  }
+  type Deletion = Readonly<{
+    id: string;
+    /** The head the removal was scheduled against; a newer one is another
+     * device's edit or restore. */
+    version: Promise<string | undefined>;
+    settle(outcome: keyof RemovalResult): void;
+  }>;
+  const deletions: Deletion[] = [];
+  let draining = false;
+  let lastSent = -Infinity;
+  async function drain() {
+    if (draining) return;
+    draining = true;
+    try {
+      for (let next = deletions.shift(); next; next = deletions.shift())
+        await deleteOne(next);
+    } finally {
+      draining = false;
+    }
+  }
+  async function deleteOne(deletion: Deletion) {
+    const { id } = deletion;
+    const version = await deletion.version;
+    for (let attempt = 0; ; attempt++) {
+      if (signal.aborted) return deletion.settle("failed");
+      const wait = lastSent + DELETION_INTERVAL_MS - Date.now();
+      if (wait > 0) await sleep(wait);
+      if (signal.aborted) return deletion.settle("failed");
+      const current = heads.get(id);
+      // Already gone, here and so on the relay: nothing is left to delete.
+      if (!current) return deletion.settle("deleted");
+      if (current.eventId !== version || current.status === "pending")
+        return deletion.settle("kept");
+      if (!host.signDeletion) return deletion.settle("failed");
+      lastSent = Date.now();
+      try {
+        // Signed just before it goes: the relay refuses events far from its
+        // clock, and this one must not predate the head it removes.
+        const event = await host.signDeletion(
+          { d: id, createdAt: Math.max(now(), current.createdAt) },
+          signal,
+        );
+        await options.publish(event, signal);
+        const head = heads.get(id);
+        if (head && head.createdAt <= event.created_at) heads.delete(id);
+        return deletion.settle(head && heads.has(id) ? "kept" : "deleted");
+      } catch (error) {
+        if (
+          !signal.aborted &&
+          options.isNotSent?.(error) &&
+          attempt + 1 < NOT_SENT_ATTEMPTS
+        ) {
+          await sleep(
+            Math.max(
+              NOT_SENT_DELAYS_MS[
+                Math.min(attempt, NOT_SENT_DELAYS_MS.length - 1)
+              ] ?? 0,
+              retryHintMs(error),
+            ),
+          );
+          continue;
+        }
+        return deletion.settle("failed");
+      }
+    }
   }
   // `label` is explicit: passing undefined removes it.
   const content = (
@@ -542,6 +706,82 @@ export function createReminders(options: {
         expiration: expiration(),
         content: content(current, "cancelled", current.label),
       })),
+    scheduleRemoval(ids, { delayMs = REMOVAL_DELAY_MS, onCommit } = {}) {
+      const held = [...new Set(ids)].filter((id) => {
+        const reminder = heads.get(id);
+        return reminder && reminder.status !== "pending" && !hidden.has(id);
+      });
+      // Versions as of the edits already queued here, so one of this
+      // device's own edits isn't taken for another device's.
+      const versions = new Map(
+        held.map((id) => [
+          id,
+          (queues.get(id) ?? Promise.resolve())
+            .catch(() => {})
+            .then(() => heads.get(id)?.eventId),
+        ]),
+      );
+      const outcomes: Record<keyof RemovalResult, string[]> = {
+        deleted: [],
+        failed: [],
+        kept: [],
+      };
+      let finish!: () => void;
+      const done = new Promise<RemovalResult>((resolve) => {
+        finish = () =>
+          resolve(
+            Object.freeze({
+              deleted: freezeArray(outcomes.deleted),
+              failed: freezeArray(outcomes.failed),
+              kept: freezeArray(outcomes.kept),
+            }),
+          );
+      });
+      let phase: "held" | "committed" | "undone" = "held";
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      for (const id of held) hidden.add(id);
+      if (held.length) publishChange();
+      const commitNow = () => {
+        if (phase !== "held") return;
+        phase = "committed";
+        clearTimeout(timer);
+        let remaining = held.length;
+        if (!remaining) finish();
+        for (const id of held)
+          deletions.push(
+            Object.freeze({
+              id,
+              version: versions.get(id) ?? Promise.resolve(undefined),
+              settle(outcome: keyof RemovalResult) {
+                hidden.delete(id);
+                outcomes[outcome].push(id);
+                publishChange();
+                if (--remaining === 0) finish();
+              },
+            }),
+          );
+        if (remaining) void drain();
+        // Last, so a caller that closes its toast here, and so calls
+        // `commitNow()` again, finds the window already ended.
+        onCommit?.();
+      };
+      const removal: ScheduledRemoval = Object.freeze({
+        undo() {
+          if (phase !== "held") return false;
+          phase = "undone";
+          clearTimeout(timer);
+          for (const id of held) hidden.delete(id);
+          if (held.length) publishChange();
+          finish();
+          return true;
+        },
+        commitNow,
+        done,
+      });
+      if (delayMs > 0) timer = setTimeout(commitNow, delayMs);
+      else commitNow();
+      return removal;
+    },
   });
   function recover() {
     resumable = false;
@@ -585,6 +825,7 @@ export function createReminders(options: {
     recover,
     /** Live delivery from another device; failures leave the last good list. */
     receive(events: readonly RelayEvent[]) {
+      if (applyDeletions(events)) publishChange();
       const run = accept(events)
         .then((changed) => {
           if (changed) publishChange();

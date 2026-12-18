@@ -23,7 +23,7 @@ import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import { Switch } from "../../shared/design-system/ui/Switch";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
-import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
+import { useAgentSettingsDraft } from "../../features/agents/AgentSaveButton";
 import {
   EMPTY_LIST,
   envName,
@@ -87,6 +87,20 @@ const targetOf = (s: McpServer) =>
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 
+function draftChanged(draft: Draft, initial: Draft) {
+  return (
+    draft.name !== initial.name ||
+    draft.transport !== initial.transport ||
+    draft.target !== initial.target ||
+    (draft.transport === "stdio" && draft.args !== initial.args) ||
+    draft.keys !== initial.keys ||
+    // Only nonempty values for the current keys replace saved credentials.
+    lines(draft.keys).some(
+      (key) => Object.hasOwn(draft.values, key) && !!draft.values[key],
+    )
+  );
+}
+
 /** The agent's own MCP servers, and those from its harness's own config,
  * each with a switch. A change saves with the agent's settings and syncs
  * with the agent's settings; values stay on this device. */
@@ -106,14 +120,14 @@ export function AgentMcpServers({
   // Whether a running process started on a harness config that has changed.
   const [changed, setChanged] = useState(false);
   const [saved, setSaved] = useState<readonly string[]>([]);
-  const [draft, setDraft] = useState<Draft | undefined>();
   const [error, setError] = useState<string | undefined>();
   const [pending, setPending] = useState(false);
   const [restarting, setRestarting] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const restart = useRef<HTMLButtonElement>(null);
   const notify = useToastNotification();
-  useAgentSaveState(!!draft, pending || restarting);
+  const locked = pending || restarting;
+  const [draft, setDraft] = useAgentSettingsDraft<Draft>(locked, draftChanged);
   // Each read's results count only while it is the latest of its kind.
   const reads = useRef(0);
   const names = useRef(0);
@@ -151,7 +165,6 @@ export function AgentMcpServers({
       names.current++;
     };
   }, [read]);
-  const locked = pending || restarting;
   /** Saves `next`, staging `values` first; nothing publishes if they, or
    * reading what they copy, fail. */
   const save = async (

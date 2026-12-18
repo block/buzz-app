@@ -18,7 +18,7 @@ import { AgentsContext } from "../../features/agents/react";
 import type { Agents } from "../../features/agents/service";
 import type { RelaySession } from "../../features/relay/session";
 import { MentionPicker } from "./MentionPicker";
-import { MentionCompletion } from "./MentionCompletion";
+import { MentionCompletion, QuietMentionCompletion } from "./MentionCompletion";
 import { useChannelLabels } from "../channels/useChannelLabels";
 import { ComposerCompletions } from "../../features/conversation/ComposerCompletions";
 import type {
@@ -29,7 +29,7 @@ import type { CompletionEditor } from "../../features/conversation/useCompletion
 import type { ComposerInputElement } from "../../features/messages/composer-dom";
 import type { Contribution } from "../../plugins/contributions";
 import { bundledContribution } from "../../plugins/provenance";
-import { mentionQuery } from "./mention-query";
+import { mentionQuery, quietMentionQuery } from "./mention-query";
 import { rememberVerified } from "../../features/profiles/useVerifiedNames";
 import { createAgentChoices } from "../../features/agents/choices";
 import { createAgentLibrary } from "../../features/agents/library";
@@ -2697,6 +2697,7 @@ function soloMentionOrderFixture(
   query = "exam",
   knownMember = false,
   memberName = "Example Agent",
+  quiet = false,
 ) {
   vi.useFakeTimers();
   vi.stubGlobal(
@@ -2778,20 +2779,21 @@ function soloMentionOrderFixture(
   } as RelaySession;
   // Real provider and completion host: the test observes the selected row and
   // the recipient edit that Enter hands to the composer.
+  const parseQuery = quiet ? quietMentionQuery : mentionQuery;
   const provider: Contribution<ComposerCompletion> = {
-    id: "typeahead",
-    key: "buzz.mentions/typeahead",
+    id: quiet ? "quiet" : "typeahead",
+    key: quiet ? "buzz.mentions/quiet" : "buzz.mentions/typeahead",
     pluginId: "buzz.mentions",
     endKeys: MENTION_END_KEYS,
     style: "mention",
     revision: "1",
-    title: "Mention",
-    match: ({ text, start }) => mentionQuery(text, start),
-    component: MentionCompletion,
+    title: quiet ? "Name without notifying" : "Mention",
+    match: ({ text, start }) => parseQuery(text, start),
+    component: quiet ? QuietMentionCompletion : MentionCompletion,
   };
   bundledContribution(provider);
   const providers = [provider];
-  const text = `@${query}`;
+  const text = `@${quiet ? "." : ""}${query}`;
   const composers: { unmount: () => void; input: HTMLElement }[] = [];
   const mountComposer = (channelId = "parent", members = [t.member]) => {
     if (channelId !== "parent")
@@ -3084,31 +3086,40 @@ it("holds outside Solo suggestions until the overlapping member retry settles", 
   }
 });
 
-it("owns Enter and Tab while a Solo chooser waits with no matching rows, then selects after release", async () => {
-  const h = soloMentionOrderFixture("sam");
-  try {
-    await h.finishDirectory();
-    await h.finishAgents();
-    expect(screen.queryAllByRole("option")).toEqual([]);
-    expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
-    expect
-      .soft({ Enter: h.pressKey("Enter"), Tab: h.pressKey("Tab") })
-      .toEqual({
-        Enter: true,
-        Tab: true,
-      });
-    expect(h.replace).not.toHaveBeenCalled();
+it.each([false, true])(
+  "owns Enter and Tab while a Solo chooser waits with no matching rows, then selects after release (quiet: %s)",
+  async (quiet) => {
+    const h = soloMentionOrderFixture("sam", false, "Example Agent", quiet);
+    try {
+      await h.finishDirectory();
+      await h.finishAgents();
+      expect(screen.queryAllByRole("option")).toEqual([]);
+      expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
+      expect
+        .soft({ Enter: h.pressKey("Enter"), Tab: h.pressKey("Tab") })
+        .toEqual({
+          Enter: true,
+          Tab: true,
+        });
+      expect(h.replace).not.toHaveBeenCalled();
 
-    await h.finishNames();
-    expect(screen.getAllByRole("option")[0]).toHaveTextContent("Sam Examples");
-    expect(h.pressKey("Enter")).toBe(true);
-    expect(h.replace.mock.lastCall?.[0]).toMatchObject({
-      mention: { pubkey: "e".repeat(64), name: "Sam Examples" },
-    });
-  } finally {
-    h.dispose();
-  }
-});
+      await h.finishNames();
+      expect(screen.getAllByRole("option")[0]).toHaveTextContent(
+        "Sam Examples",
+      );
+      expect(h.pressKey("Enter")).toBe(true);
+      expect(h.replace.mock.lastCall?.[0]).toEqual({
+        mention: {
+          pubkey: "e".repeat(64),
+          name: "Sam Examples",
+          ...(quiet ? { quiet: true } : {}),
+        },
+      });
+    } finally {
+      h.dispose();
+    }
+  },
+);
 
 it("lets Enter through after dismissing a Solo mention as prose while a member name is loading", async () => {
   const h = soloMentionOrderFixture("zed is");

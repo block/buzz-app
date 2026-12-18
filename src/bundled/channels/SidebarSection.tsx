@@ -77,6 +77,7 @@ export function SidebarSection({
   headerMetadata,
   headerActions,
   headerNotice,
+  headerAccessory,
   hideMoreActions = false,
   createChannel,
   createSection,
@@ -113,6 +114,8 @@ export function SidebarSection({
   headerMetadata?: string | undefined;
   headerActions?: ReactNode;
   headerNotice?: ReactNode;
+  /** A status beside the title, in the heading's trailing slot. */
+  headerAccessory?: ReactNode;
   onRemove?: (() => unknown) | undefined;
   menuActions?:
     | ((
@@ -505,7 +508,14 @@ export function SidebarSection({
         disclosure
         revealActions
         actions={inSubnav ? undefined : headingActions}
-        trailing={headingMetadata ? { metadata: headingMetadata } : undefined}
+        trailing={
+          headingMetadata || (headerAccessory && !inSubnav)
+            ? {
+                metadata: headingMetadata,
+                accessory: inSubnav ? undefined : headerAccessory,
+              }
+            : undefined
+        }
       >
         {nameEditor && !inSubnav ? (
           nameEditor

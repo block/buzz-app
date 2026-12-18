@@ -2850,18 +2850,6 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
-        {!cached && visibilityFailed && (
-          <LoadStatusIndicator
-            state="error"
-            label="Retry hidden conversations"
-            reason="Hidden conversations could not be refreshed."
-            onRetry={() =>
-              void lifecycle.refreshVisibility(
-                visibilityRequest.current?.signal,
-              )
-            }
-          />
-        )}
       </>
     ),
     team: (children) => (
@@ -3095,6 +3083,22 @@ export function ChannelInventory({
                               onClick={() => newChat()}
                             />
                           ) : null
+                        }
+                        headerAccessory={
+                          section.key === "dms" &&
+                          !cached &&
+                          visibilityFailed && (
+                            <LoadStatusIndicator
+                              state="error"
+                              label="Retry hidden conversations"
+                              reason="Hidden conversations could not be refreshed."
+                              onRetry={() =>
+                                void lifecycle.refreshVisibility(
+                                  visibilityRequest.current?.signal,
+                                )
+                              }
+                            />
+                          )
                         }
                         heightScope={scope}
                         iconView={section.key !== "solo"}

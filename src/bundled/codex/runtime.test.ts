@@ -3016,6 +3016,63 @@ it.each([
   );
 });
 
+it("keeps a remote Codex session open across a provider update until its turn ends", async () => {
+  const lifetime = new AbortController();
+  let f!: ReturnType<typeof fixture>;
+  // As the host does on a provider update, the draining execution closes
+  // once the work handed to its `workingUntil` has ended.
+  let working = 0;
+  let draining = false;
+  const closeIfIdle = () => {
+    if (draining && !working && !lifetime.signal.aborted) void target.dispose();
+  };
+  const target: AgentExecution = {
+    workspace: "/guest/project",
+    signal: lifetime.signal,
+    spawn: vi.fn(async (_program, options) => {
+      options?.onStdout?.(
+        `${JSON.stringify({ buzzCodexHook: "ready", url: "http://127.0.0.1:1234" })}\n`,
+      );
+      return f.spawn("app-server", options);
+    }),
+    resolveDirectory: vi.fn(async (path) => path),
+    readFile: vi.fn(async () => new Uint8Array()),
+    workingUntil: (done) => {
+      if (lifetime.signal.aborted) return;
+      working++;
+      const settled = () => {
+        working--;
+        closeIfIdle();
+      };
+      Promise.resolve(done).then(settled, settled);
+    },
+    dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
+  };
+  f = fixture(
+    [],
+    undefined,
+    false,
+    {},
+    undefined,
+    undefined,
+    async () => target,
+  );
+  try {
+    await f.runtime.run(f.delivery("first"));
+    await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
+    draining = true;
+    closeIfIdle();
+    // The reply settles the delivery's work, but Codex's turn goes on.
+    await f.tool("send", { audience: "everyone", text: "answer", final: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(target.dispose).not.toHaveBeenCalled();
+    failFirstTurn(f, "stopped");
+    await vi.waitFor(() => expect(target.dispose).toHaveBeenCalledOnce());
+  } finally {
+    await target.dispose();
+  }
+});
+
 it("starts a remote Codex thread fresh after the provider's invalid request, without asking for a new session", async () => {
   const lifetime = new AbortController();
   let f!: ReturnType<typeof fixture>;
@@ -3030,6 +3087,7 @@ it("starts a remote Codex thread fresh after the provider's invalid request, wit
     }),
     resolveDirectory: vi.fn(async (path) => path),
     readFile: vi.fn(async () => new Uint8Array()),
+    workingUntil: () => {},
     dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
   };
   f = fixture(
@@ -9653,6 +9711,7 @@ it("rejects an execution open that completes after the agent retires", async () 
     spawn: f.spawn,
     resolveDirectory: async (path) => path,
     readFile: async () => new Uint8Array(),
+    workingUntil: () => {},
     dispose: vi.fn(async () => {
       lifetime.abort();
       cleaning.resolve();
@@ -9695,6 +9754,7 @@ it("runs bound Codex tools in the guest workspace, resumes, and stops on provide
       }),
       resolveDirectory: vi.fn(async (path) => path),
       readFile: vi.fn(async () => new TextEncoder().encode("GUEST FILE")),
+      workingUntil: () => {},
       dispose: vi.fn(async () => {
         lifetime.abort(new Error("Provider unloaded"));
       }),
@@ -9815,6 +9875,7 @@ function guestTarget(guest: ReturnType<typeof fixture>): AgentExecution {
     },
     readFile: async () => new Uint8Array(),
     resolveDirectory: async (path) => path,
+    workingUntil: () => {},
     dispose: async () => {
       lifetime.abort();
     },
@@ -14400,7 +14461,7 @@ it("retains a deferred remote community handoff until admission finishes", async
   });
   const order: string[] = [];
   const remote = {
-    target: { signal: new AbortController().signal },
+    target: { signal: new AbortController().signal, workingUntil: () => {} },
     run: vi.fn(async () => {
       order.push("addressed");
     }),
@@ -15362,6 +15423,7 @@ describe("gateway turns", () => {
       }),
       resolveDirectory: vi.fn(async (path) => path),
       readFile: vi.fn(async () => new TextEncoder().encode("")),
+      workingUntil: () => {},
       dispose: vi.fn(async () => lifetime.abort(new Error("unloaded"))),
     };
     const routing = routed(undefined, async () => target);

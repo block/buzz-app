@@ -214,6 +214,7 @@ import { npubEncode } from "nostr-tools/nip19";
 import { bytesToHex } from "nostr-tools/utils";
 import {
   createContributions,
+  createReservations,
   type Contribution,
 } from "../../plugins/contributions";
 import { channelTemplates, templateAgents } from "../channel-templates/local";
@@ -890,6 +891,9 @@ export class AgentsService extends Service implements Agents {
       ...this.executions.inUse(),
     ]),
   ];
+  /** Lets a replaced plugin's open execution sessions finish on the old
+   * revision (runtime.ts `drainReplaced`). */
+  readonly drainExecutions = (id: string) => this.executions.drain(id);
   async bindExecution(
     key: AgentKey,
     binding: Readonly<{ id: string; config?: JsonValue }>,
@@ -975,10 +979,10 @@ export class AgentsService extends Service implements Agents {
   private sortedAvatarSources: readonly RegisteredAgentAvatarSource[] = [];
   private readonly attentionControls;
   private readonly addedTools;
-  private readonly operationNames = new Set<string>();
+  private readonly operationNames = createReservations();
   private readonly addedInstructions;
   /** Every added tool's name, its plugin active or still starting. */
-  private readonly toolNames = new Set<string>();
+  private readonly toolNames = createReservations();
   private readonly attentionSources;
   private readonly sourceTails = new Map<string, Promise<void>>();
   private readonly listeners = new Set<() => void>();
@@ -2751,13 +2755,10 @@ export class AgentsService extends Service implements Agents {
       );
     // Reserved from registration, not activation: plugins starting together
     // are not active yet, and the second to take a name must fail.
-    if (this.toolNames.has(tool.name))
+    if (this.toolNames.held(this.ctx, tool.name))
       throw new Error(`Another plugin adds agent tool ${tool.name}`);
     this.addedTools.register(this.ctx, { ...tool, id: tool.name });
-    this.ctx.effect(() => {
-      this.toolNames.add(tool.name);
-      return () => this.toolNames.delete(tool.name);
-    });
+    this.toolNames.reserve(this.ctx, tool.name);
   }
   createToolOperation(id: string): AgentToolProvider {
     const ctx = this.ctx;
@@ -2765,15 +2766,14 @@ export class AgentsService extends Service implements Agents {
     if (!owner || !/^[a-z][a-z0-9_-]{0,63}$/.test(id))
       throw new Error("An installed plugin must name its agent operation");
     const name = `${owner.id}/${id}`;
-    if (this.operationNames.has(name))
+    if (this.operationNames.held(ctx, name))
       throw new Error(`Agent operation already registered: ${name}`);
+    this.operationNames.reserve(ctx, name);
     let active = false;
     ctx.effect(() => {
-      this.operationNames.add(name);
       active = true;
       return () => {
         active = false;
-        this.operationNames.delete(name);
       };
     });
     return createToolOperation(name, (client, context, tool) => {
@@ -3303,12 +3303,7 @@ export class AgentsService extends Service implements Agents {
 
   private messageAccess(
     operation: ReturnType<AgentsService["messageOperation"]>,
-    route: {
-      channel: string;
-      root: string | undefined;
-      replyTo: string | undefined;
-    },
-    admission?: true,
+    route: { channel: string; root: string | undefined },
   ) {
     const { caller } = operation;
     if (pluginInstalled(this.ctx, operation.plugin) === false) return "denied";
@@ -3334,15 +3329,24 @@ export class AgentsService extends Service implements Agents {
     return sender.binding.session.agentMessageAccess(
       sender.member.pubkey,
       route,
-      admission,
     );
   }
 
   private readonly messageOutbox = new AgentMessageOutbox({
     holdWakeClaim: () => runnersOf(this).holdWakeClaim(),
-    access: (operation, route, admission) => {
-      const access = this.messageAccess(operation, route, admission);
+    access: (operation, route) => {
+      const access = this.messageAccess(operation, route);
       return access === "unavailable" ? "unknown" : access;
+    },
+    address: (operation, route) =>
+      this.messageSender(operation)?.binding.session.agentMessageAddress(
+        route,
+      ) ?? "missing",
+    recoverAddress: (operation, route, signal) => {
+      const sender = this.messageSender(operation);
+      if (!sender)
+        throw new Error("The message's calling agent is unavailable");
+      return sender.binding.session.recoverAgentMessageAddress(route, signal);
     },
     postsWhenSigning: (operation) => !!this.hostedSender(operation.caller),
     sign: async (operation, template, id, allowed) => {
@@ -3376,6 +3380,8 @@ export class AgentsService extends Service implements Agents {
         const posted = eventDto(
           await (async () => {
             try {
+              recheck();
+              stop.throwIfAborted();
               return await Promise.race([
                 stopped,
                 provider.publish({
@@ -3451,12 +3457,20 @@ export class AgentsService extends Service implements Agents {
       },
       postingAccess: (caller, { channel, root, replyTo }) => {
         check();
-        const access = this.messageAccess(
-          this.messageOperation(owner.id, caller),
-          messageRoute({ channel, root, replyTo }),
-          true,
-        );
-        return access === "unavailable" ? "unknown" : access;
+        const operation = this.messageOperation(owner.id, caller);
+        const route = messageRoute({ channel, root, replyTo });
+        const access = this.messageAccess(operation, route);
+        if (access === "unavailable") return "unknown";
+        if (access !== "allowed" || !root) return access;
+        const address =
+          this.messageSender(operation)?.binding.session.agentMessageAddress(
+            route,
+          );
+        return address === "verified"
+          ? "allowed"
+          : address === "invalid"
+            ? "denied"
+            : "unknown";
       },
       wake: (caller, id, recipient, wake, options) => {
         check();

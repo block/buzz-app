@@ -3420,6 +3420,7 @@ describe("guarded plugin wakes", () => {
       receipt: { operationId, status: "confirmed", wakeStatus: "pending" },
     };
     const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
+      hasAddress: async () => false,
       get: async () => saved,
       change: async (key, update) => {
         if (key.join() !== saved?.key.join()) return;
@@ -20743,6 +20744,7 @@ it("runs a hosted agent's tool call as that agent in its provider's conversation
 function hostedJournal() {
   const rows = new Map<string, MessageDeliveryRow>();
   const journal = vi.spyOn(messageStorage, "messageJournal").mockReturnValue({
+    hasAddress: async () => false,
     get: async (key) => rows.get(key.join()),
     change: async (key, update) => {
       const next = update(rows.get(key.join()));
@@ -20901,15 +20903,12 @@ it("answers a caller's posting access to an exact conversation from applied stat
     extend: ({ native, session }) => {
       Object.assign(native, { signMessage: vi.fn(), postMessage: vi.fn() });
       Object.assign(session, {
-        agentMessageAccess: (
-          caller: string,
-          route: { channel: string; root?: string | undefined },
-        ) =>
+        agentMessageAccess: (caller: string, route: { channel: string }) =>
           route.channel !== hostedChannel || !members.has(caller)
             ? "denied"
-            : route.root && !threads.has(route.root)
-              ? "unknown"
-              : "allowed",
+            : "allowed",
+        agentMessageAddress: (route: { root: string }) =>
+          threads.has(route.root) ? "verified" : "missing",
       });
     },
   });
@@ -21151,7 +21150,10 @@ it("posts a hosted agent's queued message through its provider and confirms it b
     {
       extend: ({ native, session }) => {
         Object.assign(native, { signMessage, postMessage: vi.fn() });
-        Object.assign(session, { agentMessageAccess: () => "allowed" });
+        Object.assign(session, {
+          agentMessageAccess: () => "allowed",
+          agentMessageAddress: () => "verified",
+        });
       },
     },
   );

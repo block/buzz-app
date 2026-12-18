@@ -54,7 +54,7 @@ export function apply(ctx) {
 - **Contribution ids** (pages, panels, shortcuts and so on) match `/^[a-z0-9][a-z0-9._-]*$/` and are unique within the plugin.
 - **No work at module top level.** Do everything in `apply`. Enabled plugins activate even when their page is never opened.
 - **Declare every service in `inject`.** `apply` runs only once all are available, so a missing one means it never runs; check `plugin_status` after installing. Optional services (`sidebarSections`, `sidebarRows`, `navigationToolbar`, `subjectLift`, `notices`, `pluginInstaller`, `seen`, `tours`, `ui`, `communityJoin`, `unread`) aren't listed in `inject`: read them with `ctx.reflect.get("name")`, which returns `undefined` on hosts without them.
-- **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced.
+- **Own everything you start** with `ctx.effect(() => { start(); return () => stop(); })`. Everything you register through `ctx` is removed when the plugin is disabled or replaced. A plugin whose agent execution sessions have work running keeps its old revision running beside the new one until that work ends, for at most an hour (an update that changes its declared host access stops it at once), so code that must run once per device (a poller, a migration, a publisher) must tolerate a second copy for that window.
 - **State:** React state resets on reload. The module is evaluated once per revision per app session. Use the `seen` service to remember a one-time experience. A tour or other introduction that opens on its own is declared to the `tours` service in `apply`, then asks it for a turn before opening.
 - **Errors:** an invalid `register` call fails activation, and the error shows in Settings and `plugin_status`. Pages and panels render in error boundaries, but loops and global side effects aren't contained.
 
@@ -172,6 +172,27 @@ if (typeof ctx.notifications?.dockBadge === "function") {
 ```
 Agent tool names match `/^[a-z][a-z0-9_]{0,63}$/` and are unique across plugins; prefix them with your plugin. Changing a tool's name, description or schema restarts some agent sessions. `addInstructions` text is sent on every turn, so keep it short.
 
+### Completion of a tool's owning turn
+
+On supporting Goose and ACP calls, `client.normalCompletionReason` is
+`"The ACP turn completed normally"` before your tool runs. Delegated Goose
+voice runs omit it because their lifecycle does not report a completion
+outcome. Normal `end_turn`
+or a successful final message still aborts `client.signal`, with a plain
+`Error` whose message equals that value. Stop, interrupted or replaced
+delegated runs, failures, shutdown, limits and unknown outcomes remain
+cancellation. The first abort wins; a later completion cannot replace Stop.
+
+A document-save or background-job plugin can check this optional marker
+before admitting work that must outlive a successful turn. After returning a
+durable local receipt, it may distinguish that exact normal-completion reason
+from cancellation. A missing marker means the call does not promise this
+distinction; do not infer support from the harness name or host version.
+Before the durable receipt, and for every other abort reason, keep cancellation.
+This does not keep the client usable: all reads, writes and new tool calls
+remain subject to the ended signal and current access checks. Any background
+work needs its own lifetime, authorization and revocation checks.
+
 Check `ctx.agents.supportsGuardedWake === true` before passing a third
 argument to `wake`: `{ current, signal? }`. The host calls `current()` and
 checks the signal when it admits the wake and again just before it hands the
@@ -199,6 +220,18 @@ temporary failures, and reuses the same signed event on recovery.
 The host returns after the local journal commits. Reuse the same ID for a
 retry. It belongs to this plugin, community, account and calling agent.
 Changing any part of the intent under the same ID fails.
+
+When saving a conversation destination for future replies, use the captured
+relay session's optional `registerMessageAddress({ channel, root, replyTo? })`.
+Call it while the host still has the signed root and any nested reply. The
+host verifies the exact address and saves it for this account and community.
+`registered` confirms the local save. `needs-recovery` means the host saved
+a short-lived request to look up missing events in the background.
+Only active streams and forums with confirmed local access support registration.
+The host returns `unavailable` for invalid routes, other conversations, cached
+or pending channels, and a full recovery queue. Registration grants no posting
+access and makes no foreground relay request. With older hosts, skip registration
+and use the existing send path.
 
 To learn before other work whether a message can be admitted, call
 `messageDelivery.postingAccess?.(caller, { channel, root?, replyTo? })`. It
@@ -766,6 +799,23 @@ the final `active` check if supplied. Supply a new hold on retry after a reload.
 On older hosts, `sendHeld` can still queue a held event and return its ID.
 If you require the local receipt, check for
 `sendHeldWithReceipt` and stop before enqueue when it is absent.
+
+### Send a held message that waits for the relay
+
+Use `session.outbox.sendHeldWaitingWithReceipt` when a message needs both a
+local receipt and an async publication check. For example, a review plugin
+can queue a message while it confirms the shared review target. The arguments
+and result match `sendHeldWithReceipt`. Check that the method exists before
+enqueueing if your plugin requires this behavior.
+
+While the event is within the relay's 15-minute validity window, the host
+finishes the hold and the membership checks before it starts the publish
+deadline. Dismissal can end this wait, and a rejected hold fails the attempt.
+The transcript stays quiet during the wait and after a relay acknowledgment.
+Failure and uncertain delivery still show feedback. Retry uses the same
+event and calls the hold again. After a reload, pass a new hold to `retry`.
+After the validity window, retry follows the expired-event rules below and
+still needs the hold.
 
 ### Send a message that waits for the relay
 

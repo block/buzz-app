@@ -44,7 +44,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
         selectedMethod={
           navigation?.target.kind === "settings" &&
           navigation.target.route?.version === 1 &&
-          (navigation.target.route.params === "invite" ||
+          (navigation.target.route.params === "agents" ||
+            navigation.target.route.params === "invite" ||
             navigation.target.route.params === "links" ||
             navigation.target.route.params === "direct")
             ? navigation.target.route.params

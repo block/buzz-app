@@ -124,7 +124,11 @@ const actions = (pubkey: string) =>
     name: new RegExp(`^Actions for ${NAMES.get(pubkey)} · `),
   });
 
-function relay(viewer: string) {
+function relay(
+  viewer: string,
+  origin = "https://primary.example",
+  { communityAgents = true } = {},
+) {
   const read = vi.fn(async () => [snapshot()]);
   const profiles = new Map(
     [...NAMES].map(([pubkey, name]) => [pubkey, { name }]),
@@ -142,6 +146,7 @@ function relay(viewer: string) {
       return () => live.delete(listener);
     },
     viewer,
+    communityAgents,
     media: () => undefined,
     directMessages: { people: async () => ({ people: [], hasMore: false }) },
     profiles: {
@@ -150,21 +155,29 @@ function relay(viewer: string) {
       ensure: async () => {},
     },
   };
-  const value = {
+  let value = {
     status: "ready",
     generation: 1,
-    scope: `https://primary.example:${viewer}`,
+    scope: `${origin}:${viewer}`,
     viewer,
     session,
-  };
+  } as unknown as ReturnType<RelayData["snapshot"]>;
+  const listeners = new Set<() => void>();
   return {
+    replace(next: ReturnType<RelayData["snapshot"]>) {
+      value = next;
+      for (const listener of listeners) listener();
+    },
     emit: () => {
       for (const listener of live) listener({ events: [snapshot()] });
     },
     read,
     relay: {
       snapshot: () => value,
-      subscribe: () => () => {},
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
     } as unknown as RelayData,
   };
 }
@@ -686,4 +699,306 @@ it("shares the current invite on macOS and recovers when the native menu fails",
     }),
   );
   expect(share).toBeEnabled();
+});
+
+const directoryRow = (display_name: string, pubkey = "5".repeat(64)) => ({
+  pubkey,
+  owner_pubkey: owner,
+  display_name,
+});
+const directoryResponse = (
+  agents: ReturnType<typeof directoryRow>[],
+  next_cursor: string | null = null,
+) => ({ status: 200, body: JSON.stringify({ agents, next_cursor }) });
+
+it("shows the desktop agent directory separately and clears it when access is refused", async () => {
+  const user = userEvent.setup();
+  const first = directoryRow("Scout");
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    expect(command).toBe("relay_community_agents");
+    expect(args).toMatchObject({
+      community: "https://primary.example",
+      viewer: owner,
+    });
+    const after = (args as { after: string | null }).after;
+    if (!after) return directoryResponse([first], first.pubkey);
+    expect(after).toBe(first.pubkey);
+    return { status: 403, body: "authorization denied\n" };
+  });
+  const fixture = relay(owner);
+  render(<CommunityAdmin relay={fixture.relay} active={() => true} />);
+
+  await screen.findByRole("list", { name: "Members" });
+  expect(vi.mocked(invoke)).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("tab", { name: "Agents" }));
+  expect(await screen.findByText(/^Scout · /)).toBeVisible();
+  expect(screen.getByText(/^Owner: Olive · /)).toBeVisible();
+  expect(screen.queryByRole("list", { name: "Members" })).toBeNull();
+
+  await user.click(screen.getByRole("button", { name: "Show more" }));
+  expect(await screen.findByText(/no longer have access/)).toBeVisible();
+  expect(screen.getByRole("tabpanel", { name: "Agents" })).toHaveFocus();
+  expect(screen.queryByText(/^Scout · /)).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "Members" }));
+  expect(shownRole(admin)).toBe("Admin");
+
+  act(() => {
+    roster.set(owner, "member");
+    fixture.emit();
+  });
+  await screen.findByText(/Only community owners and admins/);
+  expect(screen.queryByRole("tab", { name: "Agents" })).toBeNull();
+});
+
+it("discards a late agent page after the community and viewer change", async () => {
+  const fixture = relay(owner);
+  const second = relay(admin, "https://other.example");
+  const first = directoryRow("Scout");
+  const late = directoryRow("Late agent", "6".repeat(64));
+  let resolvePage!: (page: ReturnType<typeof directoryResponse>) => void;
+  const pending = new Promise<ReturnType<typeof directoryResponse>>(
+    (resolve) => {
+      resolvePage = resolve;
+    },
+  );
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    expect(command).toBe("relay_community_agents");
+    const request = args as {
+      community: string;
+      viewer: string;
+      after: string | null;
+    };
+    if (request.community === "https://other.example") {
+      expect(request).toMatchObject({ viewer: admin, after: null });
+      return { status: 404, body: "" };
+    }
+    expect(request).toMatchObject({ viewer: owner });
+    return request.after ? pending : directoryResponse([first], first.pubkey);
+  });
+  const user = userEvent.setup();
+  render(
+    <CommunityAdmin
+      relay={fixture.relay}
+      active={() => true}
+      selectedMethod="agents"
+    />,
+  );
+
+  expect(await screen.findByText(/^Scout · /)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Show more" }));
+  act(() => fixture.replace(second.relay.snapshot()));
+  expect(
+    await screen.findByText("Agents are unavailable on this relay"),
+  ).toBeVisible();
+  expect(screen.queryByText(/^Scout · /)).toBeNull();
+
+  await act(async () => resolvePage(directoryResponse([late])));
+  expect(screen.queryByText(/^Late agent · /)).toBeNull();
+  expect(screen.queryByText("No owner-linked agents")).toBeNull();
+});
+
+it("keeps keyboard focus across refresh and the last page, then offers one retry for a stale roster", async () => {
+  const user = userEvent.setup();
+  const first = directoryRow("Scout");
+  const last = directoryRow("Guide", "6".repeat(64));
+  const fixture = relay(owner);
+  let finish!: (page: ReturnType<typeof directoryResponse>) => void;
+  vi.mocked(invoke)
+    .mockResolvedValueOnce(directoryResponse([first], first.pubkey))
+    .mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+  render(
+    <CommunityAdmin
+      relay={fixture.relay}
+      active={() => true}
+      selectedMethod="agents"
+    />,
+  );
+  const refresh = await screen.findByRole("button", { name: "Refresh" });
+  refresh.focus();
+  await user.keyboard("{Enter}");
+  expect(refresh).toHaveFocus();
+  await act(async () => finish(directoryResponse([first], first.pubkey)));
+  expect(refresh).toHaveFocus();
+  await user.tab();
+  const more = screen.getByRole("button", { name: "Show more" });
+  expect(more).toHaveFocus();
+  await user.keyboard("{Enter}");
+  expect(more).toHaveFocus();
+  await act(async () => finish(directoryResponse([last])));
+  expect(await screen.findByText(/^Guide · /)).toBeVisible();
+  expect(refresh).toHaveFocus();
+
+  // A new member triggers an access check, without changing our own role.
+  act(() => {
+    roster.set(added, "member");
+    fixture.emit();
+  });
+  expect(screen.queryByText(/^Guide · /)).toBeNull();
+  expect(await screen.findByText(/^Guide · /)).toBeVisible();
+  expect(screen.getByText(/^Scout · /)).toBeVisible();
+
+  fixture.read.mockRejectedValueOnce(new Error("offline"));
+  act(() => fixture.emit());
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(screen.queryByRole("list", { name: "Community agents" })).toBeNull();
+});
+
+it("removes ineligible agents from retained and pending pages without losing the cursor", async () => {
+  const user = userEvent.setup();
+  const fixture = relay(owner);
+  const first = directoryRow("Scout");
+  const direct = directoryRow("New direct member", "6".repeat(64));
+  const removed = {
+    ...directoryRow("Former member's agent", "7".repeat(64)),
+    owner_pubkey: member,
+  };
+  const next = directoryRow("Guide", "8".repeat(64));
+  const late = {
+    ...directoryRow("Late agent", "9".repeat(64)),
+    owner_pubkey: member,
+  };
+  const last = directoryRow("Harbor", "a".repeat(64));
+  let finish!: (page: ReturnType<typeof directoryResponse>) => void;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    expect(command).toBe("relay_community_agents");
+    const { after } = args as { after: string | null };
+    if (after === null)
+      return directoryResponse([first, direct, removed], removed.pubkey);
+    if (after === removed.pubkey)
+      return new Promise((resolve) => {
+        finish = resolve;
+      });
+    expect(after).toBe(late.pubkey);
+    return directoryResponse([last]);
+  });
+  render(
+    <CommunityAdmin
+      relay={fixture.relay}
+      active={() => true}
+      selectedMethod="agents"
+    />,
+  );
+  expect(await screen.findByText(/^Former member's agent · /)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Show more" }));
+
+  await act(async () => {
+    roster.delete(member);
+    roster.set(direct.pubkey, "member");
+    fixture.emit();
+  });
+  expect(screen.getByText(/^Scout · /)).toBeVisible();
+  expect(screen.queryByText(/^Former member's agent · /)).toBeNull();
+  expect(screen.queryByText(/^New direct member · /)).toBeNull();
+
+  await act(async () => finish(directoryResponse([next, late], late.pubkey)));
+  expect(screen.getByText(/^Guide · /)).toBeVisible();
+  expect(screen.queryByText(/^Late agent · /)).toBeNull();
+  expect(screen.queryByText(/^Former member's agent · /)).toBeNull();
+  expect(screen.queryByText(/^New direct member · /)).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Show more" }));
+  expect(await screen.findByText(/^Harbor · /)).toBeVisible();
+  expect(screen.getByText(/^Scout · /)).toBeVisible();
+
+  // A rejoin requires a fresh directory result to see the owner's agents.
+  await act(async () => {
+    roster.set(member, "member");
+    fixture.emit();
+  });
+  expect(screen.getByText(/^Harbor · /)).toBeVisible();
+  expect(screen.queryByText(/^Former member's agent · /)).toBeNull();
+  expect(screen.queryByText(/^Late agent · /)).toBeNull();
+});
+
+it("allows retry after a proxy refusal and respects a shared API pause", async () => {
+  const fixture = relay(owner, "https://paused.example");
+  const user = userEvent.setup();
+  vi.mocked(invoke)
+    .mockResolvedValueOnce({ status: 403, body: "<html>Proxy error</html>" })
+    .mockResolvedValueOnce({
+      status: 429,
+      headers: { "retry-after": "60" },
+      body: JSON.stringify({ error: { code: "rate_limited" } }),
+    })
+    .mockResolvedValue(directoryResponse([directoryRow("Scout")]));
+  render(
+    <CommunityAdmin
+      relay={fixture.relay}
+      active={() => true}
+      selectedMethod="agents"
+    />,
+  );
+  (await screen.findByRole("button", { name: "Retry" })).focus();
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("tabpanel", { name: "Agents" })).toHaveFocus();
+  await user.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("alert")).toBeVisible();
+  expect(vi.mocked(invoke)).toHaveBeenCalledTimes(2);
+});
+
+it("offers Agents only where the relay advertises the directory, across community switches", async () => {
+  const user = userEvent.setup();
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    expect(command).toBe("relay_community_agents");
+    expect(args).toMatchObject({ community: "https://primary.example" });
+    return directoryResponse([directoryRow("Scout")]);
+  });
+  const fixture = relay(owner);
+  const older = relay(owner, "https://older.example", {
+    communityAgents: false,
+  });
+  const supported = relay(owner);
+  fixture.replace(older.relay.snapshot());
+  render(
+    <CommunityAdmin
+      relay={fixture.relay}
+      active={() => true}
+      selectedMethod="agents"
+    />,
+  );
+
+  // An older relay keeps Members, even when Agents was asked for.
+  await screen.findByRole("list", { name: "Members" });
+  expect(screen.queryByRole("tab", { name: "Agents" })).toBeNull();
+  expect(screen.getByRole("tab", { name: "Members" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(vi.mocked(invoke)).not.toHaveBeenCalled();
+
+  act(() => fixture.replace(supported.relay.snapshot()));
+  expect(await screen.findByText(/^Scout · /)).toBeVisible();
+  expect(vi.mocked(invoke)).toHaveBeenCalledTimes(1);
+
+  // Switching from the open Agents tab to an older relay returns to Members.
+  act(() => fixture.replace(older.relay.snapshot()));
+  await screen.findByRole("list", { name: "Members" });
+  expect(screen.queryByRole("tab", { name: "Agents" })).toBeNull();
+  expect(screen.queryByText(/^Scout · /)).toBeNull();
+  await user.click(screen.getByRole("tab", { name: "Members" }));
+  expect(vi.mocked(invoke)).toHaveBeenCalledTimes(1);
+});
+
+it("opens Members by default on a supported relay without reading the directory", async () => {
+  const user = userEvent.setup();
+  vi.mocked(invoke).mockImplementation(async () =>
+    directoryResponse([directoryRow("Scout")]),
+  );
+  render(<CommunityAdmin relay={relay(owner).relay} active={() => true} />);
+
+  await screen.findByRole("list", { name: "Members" });
+  expect(screen.getByRole("tab", { name: "Members" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(screen.getByRole("tab", { name: "Agents" })).toBeVisible();
+  expect(vi.mocked(invoke)).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("tab", { name: "Agents" }));
+  expect(await screen.findByText(/^Scout · /)).toBeVisible();
+  expect(vi.mocked(invoke)).toHaveBeenCalledTimes(1);
 });

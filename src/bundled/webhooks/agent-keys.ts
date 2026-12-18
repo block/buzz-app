@@ -13,12 +13,14 @@ export type AgentKeys = Readonly<{
     auth: NipOaAuthorization,
     community: string,
   ): Promise<void>;
+  setPicture(pubkey: string, picture: string, community: string): Promise<void>;
 }>;
 
 export type SignInServer = Pick<FederatedIdentity, "request" | "forCommunity">;
 
 export const REGISTER_AGENT = "v3/beekeeper/register-agent";
 export const ATTEST_AGENT = "v3/beekeeper/attest-agent";
+const UPDATE_AGENT_PROFILE = "v3/beekeeper/update-agent-profile";
 
 function relayOrigin(community: string): string {
   const relay = new URL(community);
@@ -55,12 +57,16 @@ export function agentKeys(identity: SignInServer): AgentKeys {
   ): Promise<Record<string, unknown>> {
     // Sessions are keyed by the https origin the rest of the app uses, and
     // only a recheck loads one nothing has subscribed to yet.
+    const action =
+      route === UPDATE_AGENT_PROFILE
+        ? "edit webhook avatars"
+        : "create webhooks";
     const relay = httpsOrigin(community);
     const session = identity.forCommunity?.(relay);
     const base = (await session?.recheck?.())?.authority?.apiBasePath;
     if (!base)
       throw new Error(
-        "Webhooks can't be created in this community: it has no sign-in server.",
+        `You can't ${action} in this community: it has no sign-in server.`,
       );
     const response = await identity
       .request({
@@ -77,19 +83,19 @@ export function agentKeys(identity: SignInServer): AgentKeys {
         throw error instanceof Error &&
           error.message === "Authenticated operation is not granted"
           ? new Error(
-              "Webhooks can't be created in this community: its sign-in server doesn't allow it.",
+              `You can't ${action} in this community: its sign-in server doesn't allow it.`,
             )
           : error;
       });
     if (response.status === 401)
-      throw new Error("Sign in to your community to create webhooks.");
+      throw new Error(`Sign in to your community to ${action}.`);
     if (response.status < 200 || response.status >= 300) {
       const reason = serverMessage(response.body);
       throw new Error(
         `The sign-in server replied HTTP ${response.status}${reason ? `: ${reason}` : ""}`,
       );
     }
-    return JSON.parse(response.body);
+    return response.body.trim() ? JSON.parse(response.body) : {};
   }
 
   return {
@@ -130,6 +136,17 @@ export function agentKeys(identity: SignInServer): AgentKeys {
         throw new Error(
           `The sign-in server could not activate the source agent (${status ?? "no status"}).`,
         );
+    },
+    async setPicture(pubkey, picture, community) {
+      await post(
+        UPDATE_AGENT_PROFILE,
+        {
+          agent_pubkey: pubkey,
+          agent_picture_url: picture,
+          community_url: relayOrigin(community),
+        },
+        community,
+      );
     },
   };
 }

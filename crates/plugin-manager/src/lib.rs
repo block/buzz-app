@@ -682,6 +682,7 @@ const BUILDERLAB_FI_ROUTES: &[&str] = &[
 const WEBHOOKS_FI_ROUTES: &[&str] = &[
     "v3/beekeeper/register-agent",
     "v3/beekeeper/attest-agent",
+    "v3/beekeeper/update-agent-profile",
     "v3/actions",
 ];
 /// A grant for `routes` on this build's sign-in server: `None` in a build
@@ -4631,6 +4632,7 @@ mod tests {
                 [
                     format!("POST {base}v3/beekeeper/register-agent"),
                     format!("POST {base}v3/beekeeper/attest-agent"),
+                    format!("POST {base}v3/beekeeper/update-agent-profile"),
                     format!("POST {base}v3/actions"),
                 ]
             );

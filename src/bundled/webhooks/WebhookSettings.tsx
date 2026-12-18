@@ -6,6 +6,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { AvatarEditor } from "../../features/profiles/AvatarEditor";
 import type { Host } from "../../features/host/service";
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
@@ -895,9 +896,77 @@ function useSubscribedChannels(session: Session, agent: string) {
   return { subscriptions: found, error };
 }
 
+function WebhookAvatar({
+  session,
+  keys,
+  community,
+  agent,
+  name,
+}: {
+  session: Session;
+  keys: AgentKeys;
+  community: string;
+  agent: string;
+  name: string;
+}) {
+  const profilePicture = useSyncExternalStore(
+    session.profiles.subscribe,
+    () => session.profiles.snapshot().get(agent)?.picture ?? "",
+  );
+  const profileHead = session.profiles.event?.(agent)?.id;
+  const [saved, setSaved] = useState<{
+    head: string | undefined;
+    previous: string;
+    picture: string;
+  }>();
+  const [showSaved, setShowSaved] = useState(false);
+  useEffect(() => {
+    if (!saved || !showSaved) return;
+    const timer = setTimeout(() => setShowSaved(false), 3500);
+    return () => clearTimeout(timer);
+  }, [saved, showSaved]);
+  // Keep the accepted picture in the editor until the live profile catches up.
+  const current =
+    saved && saved.head === profileHead && saved.previous === profilePicture
+      ? saved.picture
+      : profilePicture;
+  async function save(picture: string) {
+    setShowSaved(false);
+    await keys.setPicture(agent, picture, community);
+    setSaved({ head: profileHead, previous: profilePicture, picture });
+    setShowSaved(true);
+  }
+  return (
+    <section aria-label="Webhook avatar" className={styles.section}>
+      <h4 className={styles.sectionTitle}>Avatar</h4>
+      <div className={styles.avatarRow}>
+        <AvatarEditor
+          value={current}
+          name={name}
+          community={community}
+          size="small"
+          shape="squircle"
+          editBadgeStyle="overlay"
+          onSave={save}
+        />
+        <div className={styles.avatarCopy}>
+          <p className={styles.help}>
+            This picture appears next to the webhook’s messages.
+          </p>
+          <p role="status" className={styles.help}>
+            {showSaved ? "Avatar saved." : null}
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function IntegrationDetail({
   session,
   gateway,
+  keys,
+  community,
   relay,
   integration,
   copyText,
@@ -907,6 +976,8 @@ function IntegrationDetail({
 }: {
   session: Session;
   gateway: Gateway;
+  keys: AgentKeys;
+  community: string;
   relay: string;
   integration: Readonly<{
     id: string;
@@ -978,6 +1049,15 @@ function IntegrationDetail({
           </p>
         )}
       </header>
+      {owned && (
+        <WebhookAvatar
+          session={session}
+          keys={keys}
+          community={community}
+          agent={integration.agent}
+          name={source.name}
+        />
+      )}
       {integration.url && (
         <section aria-label="Delivery" className={styles.section}>
           <h4 className={styles.sectionTitle}>Webhook URL</h4>
@@ -1418,6 +1498,8 @@ function Webhooks({
           key={current.id}
           session={session}
           gateway={gateway}
+          keys={keys}
+          community={community}
           relay={relay}
           integration={current}
           onSaved={(saved) => updateSettings(current.id, saved)}

@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { stubAvatarBrowserApis } from "../../features/agents/avatar-testing";
 import type { AuthenticatedRequest } from "../../features/federated-identity/service";
 import {
   ATTEST_AGENT,
@@ -28,10 +29,13 @@ import {
 } from "./preview";
 import { webhookSettings } from "./WebhookSettings";
 
+stubAvatarBrowserApis();
+
 const VIEWER = "1".repeat(64);
 const AGENT = "2".repeat(64);
 const REGISTER = `/api/${REGISTER_AGENT}`;
 const ATTEST = `/api/${ATTEST_AGENT}`;
+const UPDATE_PROFILE = "/api/v3/beekeeper/update-agent-profile";
 const RELAY = "https://relay.example.org";
 const URL_ = "https://relay.example.org/webhooks/integration";
 const OTHER = "3".repeat(64);
@@ -139,6 +143,7 @@ async function setup({
   const replies: Record<string, object> = {
     [REGISTER]: { agent_pubkey: AGENT },
     [ATTEST]: { status: "ACTIVE" },
+    [UPDATE_PROFILE]: {},
   };
   const identity = {
     request: vi.fn(async (request: AuthenticatedRequest) => {
@@ -1117,6 +1122,84 @@ it("archives the source agent, removes the gateway row and retains the relay pro
   expect(profiles).toHaveLength(1);
 });
 
+it("changes and clears the avatar on an existing webhook without changing its delivery settings", async () => {
+  const { requests, webhookGateway } = await setup({
+    creating: false,
+    profiles: [profile(AGENT, "Deploys", VIEWER)],
+    registrations: [registration("deploys", AGENT)],
+  });
+  await within(integrations()).findByRole("button", { name: /^Deploys/ });
+  const user = userEvent.setup();
+  const picker = () =>
+    within(screen.getByRole("dialog", { name: "Edit avatar" }));
+  const save = () =>
+    user.click(picker().getByRole("button", { name: "Save avatar" }));
+  const open = () =>
+    user.click(screen.getByRole("button", { name: "Edit avatar" }));
+  const picture = "https://images.example.org/deploys.png";
+  await open();
+  expect(picker().getByLabelText("Upload an image")).toBeTruthy();
+  fireEvent.change(picker().getByLabelText("Picture URL (optional)"), {
+    target: { value: picture },
+  });
+  expect(requests).toHaveLength(0);
+  await save();
+  await screen.findByText("Avatar saved.");
+  expect(screen.queryByRole("dialog", { name: "Edit avatar" })).toBeNull();
+  await open();
+  await user.click(picker().getByRole("button", { name: "Remove avatar" }));
+  expect(requests).toHaveLength(1);
+  await save();
+  await screen.findByText("Avatar saved.");
+  expect(
+    requests.map(({ path, body }) => [path, JSON.parse(body ?? "")]),
+  ).toEqual(
+    [picture, ""].map((agent_picture_url) => [
+      UPDATE_PROFILE,
+      {
+        agent_pubkey: AGENT,
+        agent_picture_url,
+        community_url: "wss://relay.example.org",
+      },
+    ]),
+  );
+  expect(webhookGateway.createIntegration).not.toHaveBeenCalled();
+  expect(webhookGateway.putIntegration).not.toHaveBeenCalled();
+  expect(webhookGateway.putIntegrationSecret).not.toHaveBeenCalled();
+});
+
+it("keeps the avatar draft open for retry after a refused profile update", async () => {
+  const { identity, requests } = await setup({
+    creating: false,
+    profiles: [profile(AGENT, "Deploys", VIEWER)],
+    registrations: [registration("deploys", AGENT)],
+  });
+  identity.request.mockResolvedValueOnce({
+    status: 503,
+    headers: {},
+    body: JSON.stringify({ message: "Try again later" }),
+  });
+  const user = userEvent.setup();
+  await user.click(await screen.findByRole("button", { name: "Edit avatar" }));
+  const picker = within(screen.getByRole("dialog", { name: "Edit avatar" }));
+  const field = picker.getByLabelText<HTMLInputElement>(
+    "Picture URL (optional)",
+  );
+  const picture = "https://images.example.org/deploys.png";
+  fireEvent.change(field, { target: { value: picture } });
+  const save = picker.getByRole("button", { name: "Save avatar" });
+  await user.click(save);
+  expect((await picker.findByRole("alert")).textContent).toContain(
+    "Try again later",
+  );
+  expect(field.value).toBe(picture);
+  await user.click(save);
+  await screen.findByText("Avatar saved.");
+  expect(
+    requests.map(({ body }) => JSON.parse(body ?? "").agent_picture_url),
+  ).toEqual([picture]);
+});
+
 it("lists other people's integrations read-only after yours and hides deleted and archived ones", async () => {
   await setup({
     creating: false,
@@ -1167,6 +1250,9 @@ it("lists other people's integrations read-only after yours and hides deleted an
   ).toBeNull();
   expect(
     within(detail).queryByRole("button", { name: "Edit expressions" }),
+  ).toBeNull();
+  expect(
+    within(detail).queryByRole("button", { name: "Edit avatar" }),
   ).toBeNull();
   const channels = await within(detail).findByRole("list");
   expect(

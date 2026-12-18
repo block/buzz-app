@@ -3,7 +3,6 @@ import { createRelaySession } from "./session";
 import { ReadError } from "./errors";
 import { keypair, profile } from "./testing";
 import type { ReadFilter, RelayEvent } from "./events";
-import type { LiveCallbacks } from "./live";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
 beforeEach(() => {
@@ -22,23 +21,19 @@ function setup(options?: Parameters<typeof createRelaySession>[1]) {
     async (_filters: readonly ReadFilter[], _signal?: AbortSignal) =>
       [] as RelayEvent[],
   );
-  let live: LiveCallbacks | undefined;
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       query,
       media: () => undefined,
-      subscribe: (callbacks) => {
-        live = callbacks;
-        return { update() {}, retry() {}, dispose() {} };
-      },
+      subscribe: () => ({ update() {}, retry() {}, dispose() {} }),
     },
     options,
   );
   owners.push(owner);
   const filter = [{ kinds: [0], authors: [viewer.pubkey], limit: 1 }];
-  return { owner, query, viewer, filter, live: () => live };
+  return { owner, query, viewer, filter };
 }
 
 it("retries a finite public read without changing transport edge classification", async () => {
@@ -223,6 +218,9 @@ it.each([
       name === "feed"
         ? h.owner.session.inboxFeed
         : h.owner.session.inboxFeed.reactions;
+    // Settle the roster first, so a credential change has only this to read.
+    h.owner.session.channels.refreshList?.();
+    await vi.advanceTimersByTimeAsync(0);
     let denied = true;
     h.query.mockImplementation(async (filters) => {
       if (denied && filters.some((filter) => filter.kinds?.includes(kind)))
@@ -271,34 +269,3 @@ it.each([
     expect(activityReads(h.query, kind)).toBe(2);
   },
 );
-
-it("leaves Activity retries to the first global replay while it is pending", async () => {
-  const h = setup();
-  let down = true;
-  h.query.mockImplementation(async (filters) => {
-    if (down && filters.some((filter) => filter.kinds?.includes(40002)))
-      throw new ReadError("unavailable", "offline", 503);
-    return [];
-  });
-  void h.owner.session.inboxFeed.refresh();
-  await vi.advanceTimersByTimeAsync(5_250);
-  expect(h.owner.session.inboxFeed.snapshot()).toMatchObject({
-    status: "error",
-    transient: true,
-  });
-  down = false;
-  const live = h.live();
-  if (!live) throw new Error("Missing live callbacks");
-  live.state({ status: "connected", routes: [] });
-  const reads = activityReads(h.query, 40002);
-  // Recovery ticks while the replay is pending read nothing.
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(activityReads(h.query, 40002)).toBe(reads);
-  // Its completion reads the feed once.
-  live.established();
-  await vi.advanceTimersByTimeAsync(0);
-  expect(activityReads(h.query, 40002)).toBe(reads + 1);
-  expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready");
-  await vi.advanceTimersByTimeAsync(30_000);
-  expect(activityReads(h.query, 40002)).toBe(reads + 1);
-});

@@ -4304,6 +4304,64 @@ it("a Solo chat row previewing unfinished workflow output that is not its eviden
   expect(timeline()).not.toHaveTextContent("OLD BODY");
 });
 
+it("keeps an unfinished row's updating placeholder while recovery retries the feed", async () => {
+  let timedOut = false;
+  const h = fixture({
+    beforeQuery(filter) {
+      if (timedOut && filter["#p"] && filter.kinds?.includes(40002))
+        throw timeout();
+    },
+  });
+  const old = message(h.alice, "room", "OLD BODY", 39, [
+    ["p", h.viewer.pubkey],
+  ]);
+  const edit = signed(h.alice, {
+    kind: 40003,
+    content: "CURRENT BODY",
+    created_at: 40,
+    tags: [
+      ["h", "room"],
+      ["e", old.id],
+    ],
+  });
+  h.events.push(old, edit);
+  const release = h.holdAux();
+  render(h.view);
+  try {
+    await waitFor(() =>
+      expect(h.owner.session.inboxFeed.snapshot().incomplete).toContain(old.id),
+    );
+    h.failAux();
+  } finally {
+    await act(async () => release());
+  }
+  const unfinished = () => {
+    const row = rows().find((item) => item.textContent?.includes("Preview "));
+    if (!row) throw Error("Missing unfinished row");
+    return within(row).getByRole("button", { name: /^Open / });
+  };
+  await waitFor(() =>
+    expect(unfinished()).toHaveAccessibleDescription(
+      "Preview unavailable. Retry activity.",
+    ),
+  );
+  // Retry's initial query times out: recovery owns it, so the row waits.
+  timedOut = true;
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
+    await act(() => vi.advanceTimersByTimeAsync(5_250));
+    expect(h.owner.session.inboxFeed.snapshot()).toMatchObject({
+      status: "error",
+      transient: true,
+    });
+    expect(unfinished()).toHaveAccessibleDescription("Preview updating…");
+    expect(screen.queryByText("OLD BODY")).not.toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("shows only the exact unfinished row's placeholder through held edits and retry, never an unverified body", async () => {
   const h = fixture();
   const old = message(h.alice, "room", "OLD BODY", 39, [

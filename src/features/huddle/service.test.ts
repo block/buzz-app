@@ -259,12 +259,11 @@ describe("Huddle lifetime", () => {
     expect(h.audio.mute).toHaveBeenLastCalledWith(true);
     h.send([1]);
     expect(h.bridge.send).not.toHaveBeenCalled();
-    // The button drives the system mute, and its echo changes nothing.
+    // The button drives the system mute.
     h.service.mute();
     await vi.waitFor(() =>
       expect(h.bridge.inputMute?.set).toHaveBeenLastCalledWith(false),
     );
-    h.headset(false);
     expect(h.service.snapshot().muted).toBe(false);
     expect(h.audio.mute).toHaveBeenCalledTimes(2);
     await h.service.leave();
@@ -273,74 +272,21 @@ describe("Huddle lifetime", () => {
     expect(h.service.snapshot().muted).toBe(false);
     await h.dispose();
   });
-  it("ignores a stale system callback while its own mute is in flight", async () => {
-    const h = harness();
-    const started = deferred<number>();
-    let system = (_: boolean) => {};
-    h.inputMute.start.mockImplementationOnce((fn) => {
-      system = fn;
-      return started.promise;
-    });
-    // AVFAudio reports a change before `setInputMuted` returns.
-    h.inputMute.set.mockImplementationOnce(async (muted) => system(muted));
-    await h.service.join(destination);
-    h.receive({ type: "connected", room: "room", participants: [] });
-    h.service.mute();
-    // The start's reset to unmuted echoes after the person muted.
-    system(false);
-    h.send([1]);
-    expect(h.service.snapshot().muted).toBe(true);
-    expect(h.audio.mute).not.toHaveBeenCalledWith(false);
-    expect(h.bridge.send).not.toHaveBeenCalled();
-    started.resolve(7);
-    await vi.waitFor(() =>
-      expect(h.inputMute.set).toHaveBeenLastCalledWith(true),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    // The set's own echo supersedes the stale one, so settling keeps the mute.
-    expect(h.service.snapshot().muted).toBe(true);
-    expect(h.audio.mute).not.toHaveBeenCalledWith(false);
-    // Once settled, headset gestures apply again.
-    system(false);
-    expect(h.service.snapshot().muted).toBe(false);
-    system(true);
-    expect(h.service.snapshot().muted).toBe(true);
-    await h.dispose();
-  });
-  it("applies a headset gesture made while its own mute is in flight", async () => {
+  it("applies a headset gesture while its own mute is in flight", async () => {
     const h = harness();
     await h.service.join(destination);
     h.receive({ type: "connected", room: "room", participants: [] });
     await vi.waitFor(() => expect(h.inputMute.start).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const [first, second, third] = [
-      deferred<void>(),
-      deferred<void>(),
-      deferred<void>(),
-    ];
-    h.inputMute.set
-      .mockImplementationOnce(() => first.promise)
-      .mockImplementationOnce(() => second.promise)
-      .mockImplementationOnce(() => third.promise);
-    // A double press: the first echo arrives once the button has moved on.
+    const call = deferred<void>();
+    h.inputMute.set.mockImplementationOnce(() => call.promise);
     h.service.mute();
-    h.service.mute();
-    await vi.waitFor(() => expect(h.inputMute.set).toHaveBeenCalledTimes(2));
-    h.headset(true);
-    first.resolve();
+    await vi.waitFor(() => expect(h.inputMute.set).toHaveBeenCalledWith(true));
+    // Rust drops Buzz's own echoes, so any change that arrives is a gesture.
     h.headset(false);
-    second.resolve();
+    expect(h.service.snapshot().muted).toBe(false);
+    call.resolve();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(h.service.snapshot().muted).toBe(false);
-    expect(h.audio.mute).toHaveBeenCalledTimes(2);
-    // A gesture after the echo waits for the call, then applies.
-    h.service.mute();
-    await vi.waitFor(() => expect(h.inputMute.set).toHaveBeenCalledTimes(3));
-    h.headset(true);
-    h.headset(false);
-    expect(h.service.snapshot().muted).toBe(true);
-    third.resolve();
-    await vi.waitFor(() => expect(h.service.snapshot().muted).toBe(false));
     await h.dispose();
   });
   it("tells the system mute which microphone the Huddle uses", async () => {

@@ -713,6 +713,9 @@ export function setAttention(
   schedule?: "rearm" | "restart",
 ): AgentRecord {
   const prior = record.attention[slug]?.value;
+  // Removing one that isn't there changes nothing, so it saves nothing over
+  // what another copy saved since.
+  if (value === null && !prior && !record.skipped?.[slug]) return record;
   const { [slug]: history, ...attentionHistory } =
     record.attentionHistory ?? {};
   if (history !== undefined) record = { ...record, attentionHistory };

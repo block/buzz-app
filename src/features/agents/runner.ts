@@ -5344,11 +5344,7 @@ export class AgentRunners {
       trigger.type === "mention"
         ? (title: string) => this.host.named(agent, trigger.event, title)
         : undefined;
-    if (trigger.type === "timer") {
-      this.recordFire(agent.key, job);
-      if (trigger.spent && job.matched)
-        this.host.attentionCompleted?.(agent.key, job.matched.object);
-    }
+    if (trigger.type === "timer") this.recordFire(agent.key, job);
     let attempted = false;
     let rootRefused = false;
     const custody = this.custodyGeneration(agent.key);
@@ -5356,6 +5352,15 @@ export class AgentRunners {
     // starts or, if it never does, its occurrence is first put back.
     let letGo: (() => void) | undefined;
     const woke = () => {
+      // A reminder's final occurrence is used once its turn starts, never
+      // before, as one held, put back or cancelled is not.
+      if (
+        !attempted &&
+        trigger.type === "timer" &&
+        trigger.spent &&
+        job.matched
+      )
+        this.host.attentionCompleted?.(agent.key, job.matched.object);
       attempted = true;
       letGo?.();
       if (!addressed(trigger) && job.matched)

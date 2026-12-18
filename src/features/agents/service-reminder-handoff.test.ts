@@ -6,6 +6,7 @@ import { bot, channel, event } from "./service-testing";
 import { fileStore } from "./state";
 import { type AgentStore, StaleWrite } from "./store";
 import { sharedFiles } from "./test-fakes";
+import { attentionWakes } from "./attention-spend";
 import type { AttentionValue } from "./attention";
 import type { AgentIdentity } from "./native";
 import type { ReadFilter, RelayEvent } from "../relay/events";
@@ -5157,5 +5158,186 @@ it("keeps another copy's pause of a running recurring reminder when this copy re
     expect(reopened.run).not.toHaveBeenCalled();
   } finally {
     await reopened.ctx.fiber.dispose();
+  }
+});
+
+it("keeps another copy's pause of an event watch when this copy removes again a watch it already removed, records that removal once, and still removes another", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { disk, open } = sharedFiles();
+  const snapshot = () => JSON.parse(disk.get(record) ?? "{}");
+  const releases = {
+    type: "interest",
+    instructions: "Check releases.",
+  } as const;
+  const kept = {
+    type: "event",
+    interest_id: "releases",
+    enabled: true,
+    since: 1,
+    channels: [channel],
+    kinds: [9],
+  } as const;
+  const first = await setup({ identities: [echo], storage: open() });
+  const removals = async (slug: string) =>
+    (await attentionWakes(first.storage, bot).recentActivity()).filter(
+      (entry) => entry.event === "removed" && entry.id === slug.slice(6),
+    );
+  try {
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "interest/releases": releases,
+        "watch/old": kept,
+        "watch/keep": kept,
+      },
+    });
+    await first.service.save(bot, { attention: { "watch/old": null } });
+    expect(await removals("watch/old")).toHaveLength(1);
+    const second = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      await second.service.save(bot, {
+        attention: { "watch/keep": { ...kept, enabled: false } },
+      });
+    } finally {
+      await second.ctx.fiber.dispose();
+    }
+    // Removed again, as a retry does: nothing changes.
+    await first.service.save(bot, { attention: { "watch/old": null } });
+    expect(snapshot().attention["watch/keep"].value.enabled).toBe(false);
+    expect(snapshot().attention["watch/old"]).toBeUndefined();
+    expect(await removals("watch/old")).toHaveLength(1);
+    // A removal of a watch still there still saves and is recorded.
+    await first.service.save(bot, { attention: { "watch/keep": null } });
+    expect(snapshot().attention["watch/keep"]).toBeUndefined();
+    expect(await removals("watch/keep")).toHaveLength(1);
+  } finally {
+    await first.ctx.fiber.dispose();
+  }
+});
+
+it("keeps another copy's pause of an event watch through reopening when this copy removes again a watch it already removed", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { open } = sharedFiles();
+  const kept = {
+    type: "event",
+    interest_id: "default",
+    enabled: true,
+    since: 1,
+    channels: [channel],
+    kinds: [9],
+  } as const;
+  const first = await setup({ identities: [echo], storage: open() });
+  try {
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/old": kept, "watch/keep": kept },
+    });
+    await first.service.save(bot, { attention: { "watch/old": null } });
+    const second = await setup({
+      identities: [echo],
+      storage: open(),
+      extend: ({ native }) => native.claim.mockResolvedValue(false),
+    });
+    try {
+      await second.service.save(bot, {
+        attention: { "watch/keep": { ...kept, enabled: false } },
+      });
+    } finally {
+      await second.ctx.fiber.dispose();
+    }
+    await first.service.save(bot, { attention: { "watch/old": null } });
+  } finally {
+    await first.ctx.fiber.dispose();
+  }
+  const reopened = await setup({ identities: [echo], storage: open() });
+  try {
+    expect(
+      reopened.service.find(bot)?.attention["watch/keep"]?.value,
+    ).toMatchObject({ enabled: false });
+  } finally {
+    await reopened.ctx.fiber.dispose();
+  }
+});
+
+it.each(["runs once it can", "is cancelled"] as const)(
+  "records a held one-shot reminder as completed only once its occurrence is used, as it %s, not on each try while its thread can't be read",
+  async (outcome) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { f, lookup, cancel } = await heldOneShot();
+    const completions = async () =>
+      (await attentionWakes(f.storage, bot).recentActivity()).filter(
+        (entry) => entry.event === "completed",
+      );
+    try {
+      // Tried again while its thread still can't be read.
+      await vi.advanceTimersByTimeAsync(400_000);
+      expect(f.run).not.toHaveBeenCalled();
+      expect(await completions()).toEqual([]);
+      if (outcome === "is cancelled") {
+        await cancel();
+        lookup.fails = false;
+        await vi.advanceTimersByTimeAsync(400_000);
+        expect(f.run).not.toHaveBeenCalled();
+        expect(await completions()).toEqual([]);
+        return;
+      }
+      lookup.fails = false;
+      await vi.advanceTimersByTimeAsync(400_000);
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await completions()).toHaveLength(1);
+    } finally {
+      warn.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("records a recurring reminder as completed once, when its final occurrence runs", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const { storage } = disk();
+  const f = await setup({ identities: [echo], storage });
+  const completions = async () =>
+    (await attentionWakes(f.storage, bot).recentActivity()).filter(
+      (entry) => entry.event === "completed",
+    );
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": { ...timer, max_occurrences: 2 } },
+    });
+    await vi.advanceTimersByTimeAsync(61_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    expect(await completions()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await completions()).toHaveLength(1);
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("records no completion for a one-shot reminder whose turn never started and is being put back", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { f } = await unstarted(() => false, {
+    "watch/tick": { ...timer, max_occurrences: 1 },
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(f.run).not.toHaveBeenCalled();
+    expect(
+      (await attentionWakes(f.storage, bot).recentActivity()).filter(
+        (entry) => entry.event === "completed",
+      ),
+    ).toEqual([]);
+  } finally {
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
   }
 });

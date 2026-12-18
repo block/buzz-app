@@ -376,8 +376,9 @@ export function createInboxReactions({
     /** Session recovery's retry: demanded work that failed transiently reads
      * again once, in the background; recovery owns the backoff. */
     recover() {
-      if (requested && snapshot.status === "error" && snapshot.transient)
-        void refresh("background");
+      // The scheduler retries only transient errors, but a credential change
+      // retries refusals too.
+      if (requested && snapshot.status === "error") void refresh("background");
     },
     receive(events: readonly RelayEvent[], phase?: "live" | "replay") {
       if (closed) return;

@@ -1176,13 +1176,14 @@ function InboxList({
     refresh(true);
   }
   const canRead = sync.capability === "frontier-sync";
+  const roster = useRosterSource(session, list.error);
+  // A roster read recovery owns is retrying, not loading: Refresh stays.
   const loading =
     (reactionFeed.status === "loading" && !reactionFeed.transient) ||
     list.status === "idle" ||
-    list.status === "loading" ||
+    (list.status === "loading" && !roster.transient) ||
     inbox.status === "loading" ||
     (feed.status === "loading" && !feed.transient);
-  const roster = useRosterSource(session, list.error);
   const { failure, retrying } = activityFailure([
     reactionFeed,
     { error },

@@ -12,7 +12,7 @@ type Source =
 export function useRosterSource(
   session: Pick<RelaySession, "recovery" | "live">,
   error: string | undefined,
-): Source {
+): NonNullable<Source> {
   const recovers = useRecoveryOwns(session, (live) =>
     rosterRecovering(live.roster),
   );
@@ -24,7 +24,8 @@ export function activityFailure(sources: readonly Source[]) {
   return {
     failure: sources.find((source) => source?.error && !source.transient)
       ?.error,
-    retrying: sources.some((source) => source?.error && source.transient),
+    // A recovery-owned read in flight has no error yet but is still retrying.
+    retrying: sources.some((source) => source?.transient),
   };
 }
 

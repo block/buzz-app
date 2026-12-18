@@ -3803,19 +3803,33 @@ export function createRelaySession(
     () => liveRecoveryStatus(live.snapshot()),
     live.retry,
   );
-  // Establishment refreshes both demanded feeds on connection.
+  // Establishment refreshes both demanded feeds on connection. While the
+  // first global replay is pending, its completion reads them, so a retry
+  // waits for it unless both global routes failed and none will complete.
+  const replayPending = () =>
+    liveSnapshot.status === "connected" &&
+    refreshedGeneration !== liveGeneration &&
+    !(["membership", "profiles"] as const).every((id) =>
+      liveSnapshot.routes.some(
+        (route) => route.id === id && route.status === "error",
+      ),
+    );
   const activityRecovery = options.cachedOnly
     ? []
     : [
         recoverable(
           inboxFeed.subscribe,
           () => loadState(inboxFeed.snapshot()),
-          inboxFeed.recover,
+          () => {
+            if (!replayPending()) inboxFeed.recover();
+          },
         ),
         recoverable(
           inboxFeed.reactions.subscribe,
           () => loadState(inboxFeed.reactions.snapshot()),
-          inboxFeed.reactions.recover,
+          () => {
+            if (!replayPending()) inboxFeed.reactions.recover();
+          },
         ),
       ];
   let threadRecovery = () => {};

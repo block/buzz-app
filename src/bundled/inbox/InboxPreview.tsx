@@ -243,9 +243,11 @@ function InboxPreviewCard({
       void session.profiles.ensure(profileIds, "background").catch(() => {});
   }, [session, profileIds, list.status, profileGeneration]);
 
+  const roster = useRosterSource(session, list.error);
+  // A roster read recovery owns is retrying, not loading: Refresh stays.
   const loading =
     list.status === "idle" ||
-    list.status === "loading" ||
+    (list.status === "loading" && !roster.transient) ||
     inbox.status === "loading" ||
     (feed.status === "loading" && !feed.transient) ||
     (reactions.status === "loading" && !reactions.transient);
@@ -254,7 +256,6 @@ function InboxPreviewCard({
     inbox.status === "ready" ||
     feed.status === "ready" ||
     reactions.status === "ready";
-  const roster = useRosterSource(session, list.error);
   const { failure, retrying } = activityFailure([
     roster,
     inbox,

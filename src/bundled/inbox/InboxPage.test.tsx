@@ -957,6 +957,54 @@ it.each(["page", "card"])(
   },
 );
 
+it.each(["page", "card"])(
+  "keeps a focused Refresh on the %s while recovery retries the roster",
+  async (host) => {
+    let armed = false;
+    let rosterReads = 0;
+    let release!: () => void;
+    const h = fixture({
+      beforeQuery(filter) {
+        if (!armed || !filter.kinds?.includes(39002)) return;
+        rosterReads++;
+        if (rosterReads === 1) throw timeout();
+        // Recovery's retry is held open, then times out again.
+        if (rosterReads === 2)
+          return new Promise<void>((resolve) => {
+            release = resolve;
+          }).then(() => {
+            throw timeout();
+          });
+      },
+    });
+    const session = h.owner.session;
+    render(host === "page" ? h.view : previewAt(h));
+    act(() => h.live("connected"));
+    await waitFor(() =>
+      expect(session.inboxFeed.snapshot().status).toBe("ready"),
+    );
+    await waitFor(() =>
+      expect(session.inboxFeed.reactions.snapshot().status).toBe("ready"),
+    );
+    vi.useFakeTimers();
+    try {
+      armed = true;
+      act(() => session.channels.refreshList?.());
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      const refresh = screen.getByRole("button", { name: "Refresh" });
+      refresh.focus();
+      await act(() => vi.advanceTimersByTimeAsync(1_010));
+      expect(rosterReads).toBe(2);
+      expect(refresh).toHaveFocus();
+      release();
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it("the card's Refresh reads activity without Retry's read-state sync", async () => {
   const h = fixture();
   render(previewAt(h));
@@ -1203,7 +1251,7 @@ it("retries the card's connection, activity and read-state failures", async () =
 
 function fixture(
   options: {
-    beforeQuery?: (filter: ReadFilter) => void;
+    beforeQuery?: (filter: ReadFilter) => void | Promise<void>;
     failRoster?: boolean;
     archivedChannel?: boolean;
     withDm?: boolean;
@@ -1428,7 +1476,7 @@ function fixture(
           }
         : {}),
       query: async (filters) => {
-        for (const filter of filters) options.beforeQuery?.(filter);
+        for (const filter of filters) await options.beforeQuery?.(filter);
         if (filters.some((filter) => filter.kinds?.includes(30078)))
           snapshotReads++;
         if (

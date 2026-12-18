@@ -4925,14 +4925,17 @@ export class AgentRunners {
         | undefined;
       const prepareSession: NonNullable<
         import("./types").Delivery["prepareSession"]
-      > = async (placement, deferred = false) => {
+      > = async (placement, deferred = false, requestSignal) => {
+        const deadline = deferred ? lifetime : signal;
         admission ??=
           this.host.prepareSession?.(
             agent,
             type,
             addressed(job.trigger) ? job.trigger : (anchor ?? job.trigger),
             placement,
-            deferred ? lifetime : signal,
+            requestSignal
+              ? AbortSignal.any([deadline, requestSignal])
+              : deadline,
           ) ?? Promise.resolve(undefined);
         const admitted = await admission;
         if (admitted) job.work?.associate(admitted.session);

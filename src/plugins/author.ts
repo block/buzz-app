@@ -351,11 +351,16 @@ export type {
   TurnResult,
 } from "../features/agents/service";
 export type {
+  ConversationFolderFallback,
   HarnessConversation,
   HarnessKit,
   HarnessPrompt,
   HarnessScope,
 } from "../features/agent-harness/kit";
+export type {
+  TurnFolder,
+  TurnFolderErrorCode,
+} from "../features/agents/turn-folder-fallback";
 
 export type { ArtifactStorage } from "../features/artifact-storage/service";
 export type { ChannelCreationErrorCode } from "../features/channel-templates/errors";

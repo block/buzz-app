@@ -825,12 +825,28 @@ the ordinary publication and runner checks. The option follows the message
 ID through device-local outbox retry and turn resume. Use a new opted-in send
 for a new message ID. Other devices and older hosts use ordinary execution.
 
-With an existing assigned folder, Codex uses the usual conversation session.
-Only confirmed absence lets the opted-in message start a fresh Codex session
-in the agent's verified workspace. The original folder assignment and session
-stay available. An opted-in message starts its own turn, so the workspace
-choice cannot apply to a message that steers it. For example, an incident
-plugin can collect evidence after a checkout expires.
+With an existing assigned folder, a supporting harness uses the usual
+conversation session. Only confirmed absence lets the opted-in message start a
+fresh session in the agent's verified workspace. The original folder assignment
+and session stay available. An opted-in message starts its own turn, so the
+workspace choice cannot apply to a message that steers it. For example, an
+incident plugin can collect evidence after a checkout expires, or a local
+harness plugin can recover a summary when a worktree was cleaned up.
+
+An external harness plugin opts in by setting `turnFolderFallback: true` on its
+registered `AgentType`, declaring `host.files: true`, and calling
+`ctx.agents.harness.resolveConversationFolder?.(delivery, conversation, { assigned, workspace, probe })`
+with `probe: (path) => ctx.host.probeDirectory!(path)`. The kit verifies the
+device-local authorization without granting filesystem access of its own. It
+returns `undefined` for ordinary turns and wakes, `{}` without probing when the
+message opted in and the conversation has no `assigned` folder (so steering
+harnesses still disable steering), or `{ folder }` with `{ cwd, home }` when
+the assigned folder exists or `{ cwd, fallback: true }` when confirmed absent
+and the workspace is verified. Errors carry a path-free
+`code: TurnFolderErrorCode`; throw the error out of `run` or resolve
+`delivery.workingUntil` with `{ ok: false, error, errorCode }`. Older hosts
+omit `resolveConversationFolder` and reject non-bundled `probeDirectory` calls,
+so check both before declaring `turnFolderFallback: true`.
 
 Read `errorCode` on the message's local work row for path-free startup
 failures. `assigned-folder-unavailable` means the host could not verify the
@@ -839,6 +855,13 @@ the agent workspace. `folder-fallback-target-changed` means admission selected
 a different session. `fallback-session-unavailable` means the opted-in turn
 could not start. When the marker is absent, leave actions that require this
 option pending or show the operator how to restore the assigned folder.
+
+When a harness turn fails because the agent's saved model is unavailable at the
+provider, pass `{ notifyOwner: true, modelUnavailable }` to
+`ctx.agents.harness.reply(agent, conversation, text, options)` with the failed
+model ID (up to 200 characters). Buzz attaches the model-unavailable tag so the
+owner can switch models inline from the reply; older hosts ignore
+`modelUnavailable` and post `text` without the tag.
 
 ### Customize a thread-title gutter mark
 
@@ -1045,7 +1068,7 @@ Declare in `manifest.json` the commands, processes, network origins and files yo
 - `await ctx.host.request({ url, method?, headers?, body? })` calls a declared HTTPS origin and returns `{ status, headers, body }`. Plain `fetch` to other origins is blocked, so use this.
 - `await ctx.host.writeClipboardText?.(text)` copies plain text the way Buzz does. It needs no grant; check it exists.
 - `ctx.host.spawn?.(id, { args?, onStdout? })` starts a declared process (desktop only).
-- `files: true` enables `ctx.host.readFile` and `ctx.host.resolveDirectory`.
+- `files: true` enables `ctx.host.readFile`, `ctx.host.resolveDirectory`, and `ctx.host.probeDirectory` (which resolves an existing directory to a canonical path, returns `null` only for confirmed absence, and rejects on any other check failure).
 - `webhookGateway: true` enables `ctx.host.webhookGateway` (desktop only). `relay` is one of the user's communities, by its `wss://` or `https://` origin; `ctx.host` refuses any other before a request, but the native command doesn't, so an unsandboxed plugin can reach the gateway another relay names. The host discovers the community’s gateway with `discover(relay)` and signs calls as the user. `createIntegration(relay, body)` returns the gateway-assigned ID and delivery URL. `putIntegration(relay, integrationId, body)` updates an existing webhook's settings. `putIntegrationSecret(relay, integrationId, body)` sets or rotates its provider signing secret, with the gateway's `operation_id`, next `revision` and `secret`. `listIntegrations(relay, after?)` lists the user’s webhooks. `deleteIntegration(relay, integrationId)` deletes one. Each call rejects on a non-2xx answer, a 2xx that isn't a JSON object, a redirect, a sign-in or proxy page, or a local failure. A rejection carries `status`, the gateway's error `code` and, for a `stale_revision` conflict, the gateway's `current` revision. A write was refused only when `status` is a 4xx and `code` is set. Any other rejection, with or without a `status`, may have been applied, so retry it with the same `operation_id` and revision. A delete has no `operation_id` and a repeat delete returns 404, so after an uncertain delete, a 404 or the webhook's absence from `listIntegrations` means it's gone. The grant names a well-behaved plugin, not proof: an unsandboxed plugin can call the host command with another plugin's id.
 - `agentInstructionReads: true` enables `ctx.agents.instructionBlocks` and `subscribeInstructions` (see [Read an agent's instruction blocks](#read-an-agents-instruction-blocks)). The blocks hold the agent's `core` memory, the owner's Canvas and other plugins' instructions, so the install review lists the grant. Without it both refuse.
 

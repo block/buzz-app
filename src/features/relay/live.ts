@@ -32,6 +32,7 @@ import type { EventTemplate, VerifiedEvent } from "nostr-tools";
 import {
   createEventVerifier,
   eventDto,
+  type FullEventVerifier,
   type PreparedEvent,
   type RelayEvent,
   type SignatureVerifier,
@@ -86,7 +87,11 @@ export const SETUP_TIMEOUT_MS = 10_000;
 // events before globals/syncs; allow that burst while bounding retained payloads.
 export const VERIFY_QUEUE_FRAMES = 32_768;
 export const VERIFY_QUEUE_BYTES = 64 * 1024 * 1024;
-export const VERIFY_BATCH_SIZE = 12; // Same hash-work slice as finite reads.
+export const VERIFY_BATCH_SIZE = 64;
+// Control and membership kinds flush immediately before side effects such as 44100 grant().
+export const COALESCE_EXCLUDED_KINDS: ReadonlySet<number> = new Set([
+  13534, 39000, 39002, 44100, 44101,
+]);
 const MAX_QUOTA_RETRIES = 3;
 const BASE_RECONNECT_DELAY = 500;
 const MAX_RECONNECT_DELAY = 30_000;
@@ -568,6 +573,7 @@ export function subscribeRelayTraffic(
    * (NIP-SL: a message for 10:00, read through 10:03 and released at 10:04,
    * shows read). Classifying it needs shared storage order or per-id read state. */
   released?: number,
+  verifyEvents?: FullEventVerifier,
 ): LiveSubscription {
   if (
     released !== undefined &&
@@ -690,7 +696,11 @@ export function subscribeRelayTraffic(
   // each establishes when its replay ends, with that replay's continuity.
   const awaitingReplay = new Set<string>();
   // Outlives each socket, so a reconnect's replay reuses the proofs.
-  const verify = createEventVerifier(signatures, LIVE_PROOF_ENTRIES);
+  const verify = createEventVerifier(
+    signatures,
+    LIVE_PROOF_ENTRIES,
+    verifyEvents,
+  );
   const cursorKeys = (route: Route) =>
     scope(route).length
       ? scope(route).map((id) => `channel:${id}`)
@@ -1941,48 +1951,82 @@ export function subscribeRelayTraffic(
             );
             let eventsToDeliver: VerifiedEvent[] = [];
             let provenance: LiveProvenance | undefined;
-            let previousWire: unknown;
-            let previousChannel: string | undefined;
-            let previousTyping = false;
-            const collect: typeof deliver = (event, source) => {
-              provenance ??= source;
-              eventsToDeliver.push(event);
-            };
+            let previousKey: string | undefined;
             const flush = () => {
               if (eventsToDeliver.length)
                 callbacks.receive(eventsToDeliver, provenance);
               eventsToDeliver = [];
               provenance = undefined;
+              previousKey = undefined;
+            };
+            const coalesceKey = (
+              wire: string,
+              kind: number,
+              phase: LiveProvenance["phase"],
+              channelId?: string,
+              sourceChannels?: readonly string[],
+            ) =>
+              `${wire}|${kind === 20002 ? "1" : "0"}|${phase}|${channelId ?? ""}|${sourceChannels?.join(",") ?? ""}`;
+            const collect = (
+              wire: string,
+              event: VerifiedEvent,
+              source: LiveProvenance,
+            ) => {
+              const key = coalesceKey(
+                wire,
+                event.kind,
+                source.phase,
+                source.channelId,
+                source.sourceChannels,
+              );
+              if (eventsToDeliver.length && key !== previousKey) {
+                flush();
+                if (!valid()) return;
+              }
+              previousKey = key;
+              provenance ??= source;
+              eventsToDeliver.push(event);
             };
             // Keep the slice queued through delivery so a callback that closes
             // the connection cannot move the resume cursor past pending frames.
             for (const frame of batch) {
               const { data } = frame;
               const checked = events.get(data);
-              const wire = data[1] as string;
-              // Chat and typing need no target evidence from the same batch.
-              // Keep their order relative to each other, and flush before any
-              // other frame can change routing or call into the session.
-              const typing = checked?.kind === 20002;
-              const homes =
-                checked &&
-                (typing || [9, 40002, 40008].includes(checked.kind)) &&
-                !syncWires.has(wire)
-                  ? checked.tags.filter(([name]) => name === "h")
-                  : [];
-              const channel = homes.length === 1 ? homes[0]?.[1] : undefined;
-              if (
-                !channel ||
-                wire !== previousWire ||
-                channel !== previousChannel ||
-                typing !== previousTyping
-              )
+              const wire = typeof data[1] === "string" ? data[1] : "";
+              const route = wire ? wires.get(wire) : undefined;
+              const coalesce =
+                data[0] === "EVENT" &&
+                checked !== undefined &&
+                !syncWires.has(wire) &&
+                !COALESCE_EXCLUDED_KINDS.has(checked.kind) &&
+                route !== undefined &&
+                route.id !== "presence" &&
+                route.id !== "observer" &&
+                route.id !== "control";
+              if (!coalesce) {
                 flush();
+              } else if (eventsToDeliver.length) {
+                const { ids, channelId, replaying } = eventTarget(
+                  route,
+                  checked,
+                );
+                const nextKey = coalesceKey(
+                  wire,
+                  checked.kind,
+                  replaying ? "replay" : "live",
+                  channelId,
+                  channelId ? undefined : ids.length ? ids : undefined,
+                );
+                if (nextKey !== previousKey) flush();
+              }
               if (!valid()) return;
-              previousWire = wire;
-              previousChannel = channel;
-              previousTyping = typing;
-              receive(data, checked, channel ? collect : deliver);
+              receive(
+                data,
+                checked,
+                coalesce
+                  ? (event, source) => collect(wire, event, source)
+                  : deliver,
+              );
             }
             if (!valid()) return;
             flush();
@@ -2202,6 +2246,29 @@ export function subscribeRelayTraffic(
         runtimePerformance.end(frame);
       }
     };
+    function eventTarget(route: Route, incoming: RelayEvent) {
+      const ids = scope(route);
+      const tags = incoming.tags.filter(([name]) => name === "h");
+      const destination =
+        tags.length === 1
+          ? tags[0]?.[1]
+          : !tags.length && [39000, 39002, 30623].includes(incoming.kind)
+            ? incoming.tags.find(([name]) => name === "d")?.[1]
+            : undefined;
+      const channelId =
+        destination && listHas(ids, destination)
+          ? destination
+          : !tags.length && route.channelId
+            ? route.channelId
+            : undefined;
+      const replaying =
+        route.status === "pending" &&
+        !route.liveOnly &&
+        (!route.replayChannels ||
+          !channelId ||
+          listHas(route.replayChannels, channelId));
+      return { ids, tags, destination, channelId, replaying };
+    }
     function receive(
       data: unknown[],
       checked?: RelayEvent,
@@ -2262,20 +2329,10 @@ export function subscribeRelayTraffic(
           return;
         }
         const incoming = checked;
-        const ids = scope(route);
-        const tags = incoming.tags.filter(([name]) => name === "h");
-        const destination =
-          tags.length === 1
-            ? tags[0]?.[1]
-            : !tags.length && [39000, 39002, 30623].includes(incoming.kind)
-              ? incoming.tags.find(([name]) => name === "d")?.[1]
-              : undefined;
-        const channelId =
-          destination && listHas(ids, destination)
-            ? destination
-            : !tags.length && route.channelId
-              ? route.channelId
-              : undefined;
+        const { ids, tags, destination, channelId, replaying } = eventTarget(
+          route,
+          incoming,
+        );
         if (
           ids.length &&
           tags.length &&
@@ -2299,12 +2356,6 @@ export function subscribeRelayTraffic(
         }
         // The session still verifies access and auxiliary target evidence.
         if (incoming.kind === 20002 && !channelId) return;
-        const replaying =
-          route.status === "pending" &&
-          !route.liveOnly &&
-          (!route.replayChannels ||
-            !channelId ||
-            listHas(route.replayChannels, channelId));
         if (replaying) {
           route.count++;
           // An event that names no single channel of the scope counts against

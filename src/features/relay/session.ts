@@ -4680,6 +4680,17 @@ export function createRelaySession(
             ? () => threadRecovery()
             : undefined,
       });
+      // A second view must not seed the first from a lagging replica.
+      if (thread.discoveryTarget)
+        for (const other of threads)
+          if (
+            other.channelId === channelId &&
+            other.discoveryTarget === messageId &&
+            other.discoveryConflict
+          ) {
+            thread.invalidateDiscovery();
+            break;
+          }
       threads.add(thread);
       threadChannels.set(channelId, (threadChannels.get(channelId) ?? 0) + 1);
       localEpoch++;
@@ -5836,7 +5847,10 @@ export function createRelaySession(
       if (threads.size) {
         const deleted = deletionTargets(events);
         if (deleted.size)
-          for (const thread of threads) thread.invalidateDiscovery(deleted);
+          for (const thread of threads) {
+            const id = thread.discoveryTarget;
+            if (id && deleted.has(id)) thread.invalidateDiscovery();
+          }
       }
       receiveSidebar(events);
       reminders?.receive(events);

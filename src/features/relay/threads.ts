@@ -247,7 +247,7 @@ export function createThreadView({
   let branchOpening: Parameters<ThreadView["refresh"]>[0];
   let disposed = false;
   let rootId: string | undefined;
-  let discoveryInvalidated = false;
+  let discoveryRevision = 0;
   let verifiedRootId: string | undefined;
   let rootProofAtDrop: string | undefined;
   let rootProofEpoch = 0;
@@ -1123,20 +1123,24 @@ export function createThreadView({
       }
       let discoveredRoot: readonly RelayEvent[] | undefined;
       if (!rootId) {
-        // This lookup can verify the root. A preview's pending read may predate a deletion.
-        // Keep the answer out of shared views until any live deletion that
-        // raced it has been checked against a fresh relay answer.
-        discoveryInvalidated = false;
-        let selected = await readRoot(messageId, true, targetReader);
+        // A fresh request avoids older preview reads, but a replica may
+        // still lag a live deletion. Stay on the writer until discovery
+        // succeeds, including queued refreshes and retries after errors.
+        const discover = () =>
+          readRoot(
+            messageId,
+            true,
+            targetReader,
+            discoveryRevision ? { consistency: "strong" } : undefined,
+          );
+        let revision = discoveryRevision;
+        let selected = await discover();
         if (!active()) return;
-        if (discoveryInvalidated && selected.length) {
-          discoveryInvalidated = false;
-          // A fresh client request can still hit a lagging replica.
-          selected = await readRoot(messageId, true, targetReader, {
-            consistency: "strong",
-          });
+        if (revision !== discoveryRevision && selected.length) {
+          revision = discoveryRevision;
+          selected = await discover();
           if (!active()) return;
-          if (discoveryInvalidated && selected.length)
+          if (revision !== discoveryRevision && selected.length)
             throw new Error("The selected message changed during lookup.");
         }
         if (!unadmitted) selected = admitDiscovery(selected);
@@ -1151,6 +1155,7 @@ export function createThreadView({
           missing = true;
           throw new Error("The selected message is unavailable.");
         }
+        discoveryRevision = 0;
         const reference = threadReference(event);
         rootId = reference?.rootId ?? event.id;
         // The selection lookup already read the root for this run.
@@ -1409,9 +1414,14 @@ export function createThreadView({
       return revisionCount;
     },
     // An unknown target gives no authority to admit the deletion itself.
-    invalidateDiscovery(ids: ReadonlySet<string>) {
-      if (!rootId && controller && ids.has(messageId))
-        discoveryInvalidated = true;
+    get discoveryTarget() {
+      return !rootId && !exact ? messageId : undefined;
+    },
+    get discoveryConflict() {
+      return discoveryRevision > 0;
+    },
+    invalidateDiscovery() {
+      discoveryRevision++;
     },
     receive,
     purge,

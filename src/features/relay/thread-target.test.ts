@@ -10,6 +10,7 @@ import {
   keypair,
   message,
   roster,
+  type Scripted,
   scriptedTransport,
   signed,
   threadWindowAnswer,
@@ -396,6 +397,7 @@ it.each(["missing", "error"])(
   "never shows a root deleted during discovery when the recheck returns %s",
   async (outcome) => {
     const h = setup(root.id);
+    h.view.dispose();
     const thread = h.session.thread("a", root.id, { reading: true });
     let exposed = false;
     thread.subscribe(() => {
@@ -409,16 +411,35 @@ it.each(["missing", "error"])(
     h.traffic.receive([aux(5, root)]);
     lookup.respond([root]);
     const recheck = await h.sent();
-    // A lagging replica still serves the original after the live deletion.
-    if (recheck.filters[0]?.consistency !== "strong") recheck.respond([root]);
-    else if (outcome === "error") recheck.fail(new Error("offline"));
-    else recheck.respond([]);
-    await flush();
-    for (const request of h.pending) request.fail(new Error("offline"));
+    h.traffic.established("a");
+    const answer = async (read: Scripted) => {
+      expect(read.filters[0]?.ids).toEqual([root.id]);
+      // A lagging replica still serves the original after the live deletion.
+      if (read.filters[0]?.consistency !== "strong") read.respond([root]);
+      else if (outcome === "error") read.fail(new Error("offline"));
+      else read.respond([]);
+      await flush();
+      for (const request of h.pending)
+        if (request.filters[0]?.thread_window)
+          request.fail(new Error("offline"));
+      await flush();
+      expect(exposed).toBe(false);
+    };
+    await answer(recheck);
     await loading;
-    expect(exposed).toBe(false);
-    expect(h.session.thread("a", root.id).snapshot().root).toBeUndefined();
-    expect(recheck.filters[0]?.ids).toEqual([root.id]);
+    await answer(h.next()); // The refresh queued by reconnect.
+    const retry = thread.refresh();
+    await answer(h.next());
+    await retry;
+    const second = h.session.thread("a", root.id);
+    expect(second.snapshot().root).toBeUndefined();
+    second.subscribe(() => {
+      const snapshot = second.snapshot();
+      exposed ||= !!snapshot.root || !!snapshot.rootVerified;
+    });
+    const reopening = second.refresh();
+    await answer(h.next());
+    await reopening;
     expect(thread.snapshot()).toMatchObject({
       status: "error",
       missing: outcome === "missing" || undefined,

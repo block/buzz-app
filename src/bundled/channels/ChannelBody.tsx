@@ -82,18 +82,21 @@ export const ChannelBody = memo(function ChannelBody({
   const continuityKey = useId();
   const window = useChannelWindow(queries.channels, channelId);
   const waiting = holding || (window.status !== "ready" && !window.rows.length);
-  // An idle window may still open from memory. Start feedback only when
-  // reading, then carry its deadline into the timeline's first render.
+  // Start feedback only on a read. Keep its deadline through the gaps
+  // between seek pages and into the timeline's first render.
   const headLoadingAt = useRef<number>(undefined);
-  const loadingAt =
+  const reading =
     waiting &&
-    (window.status === "loading" || window.loadingOlder || window.refreshing)
-      ? (headLoadingAt.current ??
-        timelineLoadingAt(queries.channels.windowLatencyMs?.()))
-      : undefined;
+    (window.status === "loading" || window.loadingOlder || window.refreshing);
+  const loadingAt = reading
+    ? timelineLoadingAt(
+        queries.channels.windowLatencyMs?.(),
+        headLoadingAt.current,
+      )
+    : headLoadingAt.current;
   useLayoutEffect(() => {
-    headLoadingAt.current = loadingAt;
-  }, [loadingAt]);
+    headLoadingAt.current = waiting ? loadingAt : undefined;
+  }, [waiting, loadingAt]);
   useLayoutEffect(() => {
     clientMetrics.channelMounted(channelId);
     return () => clientMetrics.channelUnmounted(channelId);
@@ -170,7 +173,9 @@ export const ChannelBody = memo(function ChannelBody({
         aria-busy="true"
         data-buzz-launch-pending={!cached ? "required" : undefined}
       >
-        {loadingAt !== undefined && <MessageLoading timelineAt={loadingAt} />}
+        {reading && loadingAt !== undefined && (
+          <MessageLoading timelineAt={loadingAt} />
+        )}
       </div>
     );
   return (

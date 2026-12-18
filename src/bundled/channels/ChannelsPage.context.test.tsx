@@ -420,14 +420,22 @@ it("opens a reply's thread from its hint without waiting for the channel's head"
 });
 
 it("shows a thread's root in its channel with the thread closed, from the thread's channel link", async () => {
-  const h = await channelsPage();
+  const h = await channelsPage({ holdHead: true, prepared: true });
   const first = h.visit(h.rootInChannel(), "visit");
-  h.go(first);
-  await vi.waitFor(() => expect(h.held).toHaveLength(1));
+  vi.useFakeTimers({ toFake: ["performance"] });
   try {
+    h.go(first);
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+    // A fast first response must not restart the quiet period while
+    // the same opening continues to seek the root on the next page.
+    vi.advanceTimersByTime(40);
+    await h.release();
+    expect(h.held).toHaveLength(1);
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
     expect(renders("alpha").every((body) => body.holding)).toBe(true);
     expect(timeline("alpha")).toBeNull();
   } finally {
+    vi.useRealTimers();
     await h.release();
   }
   // The timeline reveals the root as it does any exact message: the visit is

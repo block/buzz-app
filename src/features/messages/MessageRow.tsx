@@ -2378,6 +2378,10 @@ export const MessageRow = memo(function AudienceMessageRow(
     row.threadTitle ? props.extensions?.messages : undefined,
     row,
   );
+  // A kept agents-only relay also needs the verified byline and attribution.
+  const showRelay = props.keepExpanded
+    ? row.relayedFrom?.verified
+    : isVerifiedRelay(row);
   // Plugin content in this row opens targets as the row's own links do.
   return (
     <TargetOpenerProvider
@@ -2405,11 +2409,11 @@ export const MessageRow = memo(function AudienceMessageRow(
             {branchSummary}
           </>
         )
-      ) : props.keepExpanded && !isVerifiedRelay(row) ? (
+      ) : props.keepExpanded && !showRelay ? (
         <FullMessageRow {...props} />
       ) : props.minimized ? (
         <ThreadTitleRow {...props} />
-      ) : isVerifiedRelay(row) ? (
+      ) : showRelay ? (
         <>
           <RelayedMessageRow {...line} />
           {branchSummary}

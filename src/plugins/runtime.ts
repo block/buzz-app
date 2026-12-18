@@ -25,6 +25,28 @@ type Entry = {
  * its agent work drains. */
 export const DRAIN_LIMIT_MS = 60 * 60_000;
 
+/** Whether two revisions hold the same host access. A draining revision
+ * keeps its own grants, so it may stay loaded only when the update changes
+ * none of them. */
+function sameAccess(left: PluginInfo, right: PluginInfo) {
+  return (
+    left.source === right.source &&
+    canonical(left.manifest.host) === canonical(right.manifest.host)
+  );
+}
+function canonical(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value)
+      .sort()
+      .map(
+        (key) =>
+          `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`,
+      )
+      .join(",")}}`;
+  return JSON.stringify(value) ?? "null";
+}
+
 // Cordis 4.0.2 erases its FiberState const enum from the published JavaScript.
 // Keep the version-specific values here, at the lifecycle adapter boundary.
 const cordisState = { active: 2, failed: 3, disposed: 4 } as const;
@@ -126,6 +148,7 @@ export class PluginRuntime {
         continue;
       const drained =
         next &&
+        sameAccess(entry.plugin, next) &&
         !entry.cancelled &&
         this.states[id]?.status === "active" &&
         this.states[id]?.revision === entry.plugin.revision

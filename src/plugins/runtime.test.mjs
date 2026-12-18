@@ -453,6 +453,23 @@ test("a replaced plugin with agent work stays loaded beside the new revision unt
   await h.dispose();
 });
 
+test("an update that changes the plugin's host access stops the old revision at once", async () => {
+  const { h, stopped, work, active } = draining();
+  const declared = (revision, host) => ({
+    ...plugin("example.page", revision),
+    manifest: { ...plugin().manifest, host },
+  });
+  h.runtime.reconcile(
+    desired([declared("one", { agentInstructionReads: true })]),
+  );
+  await active("one");
+  work.set("example.page", deferred());
+  h.runtime.reconcile(desired([declared("two", {})]));
+  await active("two");
+  assert.deepEqual(stopped, ["one"]);
+  await h.dispose();
+});
+
 test("rolling back to a draining revision replaces that copy", async () => {
   const { h, stopped, work, active } = draining();
   h.runtime.reconcile(desired([plugin()]));

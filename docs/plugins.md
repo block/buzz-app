@@ -44,7 +44,8 @@ Until then both revisions run: the old one's timers, subscriptions and storage
 writes go on beside the new one's, though only the new revision's
 registrations show. The host also refuses new processes from the old
 revision, so its running processes finish and nothing new starts there.
-Turning the plugin off ends the old revision at once. An agent type that opens
+Turning the plugin off ends the old revision at once, and so does an update
+that changes the plugin's declared host access. An agent type that opens
 execution sessions hands each turn's work to its session's `workingUntil`; a
 session given none ends at the update.
 

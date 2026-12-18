@@ -70,7 +70,11 @@ import {
   markdownRanges,
 } from "./composer-document";
 import { useMessageEdit, lastEditableMessage } from "./useMessageEdit";
-import { editMentionText, messageEditText } from "./message-edit";
+import {
+  editMentionText,
+  messageEditDraft,
+  messageEditText,
+} from "./message-edit";
 import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
 import { useListedChannel } from "../relay/listed-channel";
 import { FileDropOverlay } from "./FileDropOverlay";
@@ -1595,6 +1599,12 @@ function Composer({
   const [linkEdit, setLinkEdit] = useState<ComposerLinkEdit | null>(null);
   if (!active && linkEdit) setLinkEdit(null);
   const { enabled: markdownAsTyped } = useMarkdownAsTypedPreference();
+  // Editing reopens a message as typed: formatted, unless typed Markdown stays
+  // source text on this device.
+  const editDraft = (body: string) =>
+    markdownAsTyped
+      ? mentionDraft(body)
+      : messageEditDraft(body, submission?.maxLength ?? 16000);
   const [activeFormats, setActiveFormats] = useState<readonly ComposerFormat[]>(
     [],
   );
@@ -2605,9 +2615,7 @@ function Composer({
       value: valueRef.current,
       restore: input.current.checkpoint(),
     };
-    const next = mentionDraft(
-      editing.start(current, (body) => composerMarkdown(mentionDraft(body))),
-    );
+    const next = editing.start(current, editDraft);
     valueRef.current = next;
     updateDraft(next);
     input.current.reset(next);
@@ -2649,7 +2657,7 @@ function Composer({
         saveDraft: lease.save,
         cancelDraft: lease.cancel,
       });
-      const next = mentionDraft(body);
+      const next = editDraft(body);
       valueRef.current = next;
       updateDraft(next);
       input.current.reset(next);
@@ -2720,7 +2728,7 @@ function Composer({
         : text.endsWith(`\n\n${links}`)
           ? text.slice(0, -links.length - 2)
           : undefined;
-    const next = mentionDraft(caption ?? text);
+    const next = editDraft(caption ?? text);
     const at = item.sendAt ?? Math.floor(Date.now() / 1000);
     const kept = (name: string, marker?: string) =>
       item.message?.tags.find(

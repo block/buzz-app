@@ -113,7 +113,7 @@ if that desktop app is up and running.
   yourself. Your change is saved as the agent, and Buzz won't save over a
   change the agent made after you opened the memory. `core` can be edited but
   not deleted, and hosted agents' memory stays read-only.
-- **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time.
+- **Attention**: lets agents follow things with Interests, watches and timers. A timer repeats on a time interval or at a specific time. After a desktop restart, Buzz can run a reminder that was still waiting to reach its harness. If the timer says **Delivery uncertain**, after a restart or after another copy of Buzz took over the agent, check the conversation. Buzz leaves that occurrence alone. A reminder that can't start is retried, at most 5 minutes apart, until it starts or you cancel its wake; cancelling skips that occurrence, and the next one starts on time.
 - **Huddles**: voice calls in a channel or DM, which your own agents can join.
 - **Workflows**: automations that run in a channel on a message, reaction,
   schedule or webhook.
@@ -364,7 +364,8 @@ if that desktop app is up and running.
   pasting or dragging them in. Audio files (WAV, MP3, FLAC, M4A and others)
   convert to AAC `.m4a` and play inline; the original file isn't kept.
   Markdown formats as you type. Backspace on an empty last line of a quote
-  makes it a plain line.
+  makes it a plain line. Editing a sent, queued or scheduled message opens it
+  formatted the same way; headings, tables and task lists stay as Markdown.
   **Settings → Appearance → Disable formatting while typing** leaves the
   Markdown as plain characters until you send and hides the formatting toolbar.
   An emoticon typed as its own word, such as `:D`, `;)` or `<3`, becomes its

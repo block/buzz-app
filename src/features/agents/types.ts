@@ -786,6 +786,11 @@ export type AgentAttention = Readonly<{
    * which counts as used. Returns the wake as it was; throws an
    * AttentionError when refused. */
   cancelWake(id: string, interest?: string): WakeSummary;
+  /** As `cancelWake`, but a skipped timer occurrence that is saved is
+   * returned only once the skip is saved, or another copy moved the timer
+   * on; when that can't be established soon, it throws an AttentionError to
+   * be tried again. */
+  cancelWakeSaved?(id: string, interest?: string): Promise<WakeSummary>;
   /** Replaces, or with `null` removes, one object; returns it as shown after
    * the write, and whether an object was at `slug` in the record the write
    * was applied to. Throws an AttentionError when refused. */

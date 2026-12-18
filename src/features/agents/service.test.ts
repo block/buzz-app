@@ -9405,6 +9405,65 @@ describe("an agent in several communities", () => {
     await restarting;
     await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   });
+  it.each([
+    "removes again through its tools a watch it already removed",
+    "saves its home config again unchanged",
+  ] as const)(
+    "keeps another copy's pause of an event watch when this copy %s, as a copy opening next reads it, and still saves real changes",
+    async (retry) => {
+      const { open, disk } = sharedFiles();
+      const ready = await joined({ storage: open() });
+      const { service, plugin } = ready;
+      const key =
+        retry === "saves its home config again unchanged" ? bot : away;
+      const saved = () => JSON.parse(disk.get(`buzz.agent.v1:${key}`) ?? "{}");
+      const watch = {
+        type: "event",
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: "all",
+        kinds: [9],
+      } as const;
+      try {
+        await service.save(key, {
+          config: { reply: "Shared." },
+          attentionEnabled: true,
+          attention: { "watch/old": watch, "watch/keep": watch },
+        });
+        const attention = plugin.agents.handle(key)?.attention;
+        if (!attention) throw new Error("Expected the agent's handle");
+        const old = await attention.show("watch/old");
+        const remove = () =>
+          callAttentionTool(attention, "watch_remove", {
+            id: "old",
+            interest: "default",
+            expected_state: old.expected_state,
+          });
+        await remove();
+        // Another copy pauses the other watch, unseen here.
+        const theirs = saved();
+        theirs.attention["watch/keep"].value.enabled = false;
+        disk.set(`buzz.agent.v1:${key}`, JSON.stringify(theirs));
+        if (retry === "saves its home config again unchanged")
+          await service.save(bot, { config: { reply: "Shared." } });
+        else await remove();
+        expect(saved().attention["watch/keep"].value.enabled).toBe(false);
+        expect(
+          readRecords(open())[key]?.attention["watch/keep"]?.value,
+        ).toMatchObject({ enabled: false });
+        // A real change still saves.
+        await service.save(bot, { config: { reply: "Changed." } });
+        await service.save(key, { attention: { "watch/new": watch } });
+        expect(saved().attention["watch/new"]?.value).toEqual(watch);
+        expect(
+          JSON.parse(disk.get(`buzz.agent.v1:${bot}`) ?? "{}").config,
+        ).toEqual({ reply: "Changed." });
+      } finally {
+        await ready.ctx.fiber.dispose();
+      }
+    },
+  );
 });
 
 it("keeps an agent running while its community reconnects, and stops it on disconnect or leave", async () => {
@@ -10294,6 +10353,562 @@ const tick = {
     expires_at: null,
   },
 } as const;
+
+it.each([
+  "before handoff",
+  "completed",
+  "during handoff",
+  "completed after a schedule edit",
+] as const)("recovers a desktop reminder after restart %s", async (at) => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const disk = new Map<string, string>();
+  const open = (files: Map<string, string>) =>
+    fileStore(
+      new Map(files),
+      async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      },
+      undefined,
+      async (key) => files.get(key) ?? null,
+    );
+  const root = "e".repeat(64);
+  const roots = [event(root, { tags: [["h", channel]] })];
+  const timer = {
+    ...tick["watch/tick"],
+    channel,
+    root,
+    max_occurrences: 1,
+  } as const;
+  const lookup = runnerGate<RelayEvent[]>();
+  const enteredLookup = runnerGate();
+  const completion = runnerGate<{ ok: boolean }>();
+  const answer = vi.fn((delivery: Delivery<Config>) => {
+    if (at === "during handoff" || at === "completed after a schedule edit")
+      delivery.workingUntil(completion.promise);
+  });
+  const launch = (
+    files: Map<string, string>,
+    lookupRoot: () => Promise<RelayEvent[]>,
+    handle?: AgentType<Config>["run"],
+  ) =>
+    setup({
+      identities: [echo],
+      storage: open(files),
+      answer: handle,
+      extend: ({ native }) => {
+        const query = native.query.getMockImplementation();
+        native.query.mockImplementation(async (member, filters) =>
+          (filters as ReadFilter[]).some((filter) => filter.ids?.includes(root))
+            ? lookupRoot()
+            : ((await query?.(member, filters)) ?? []),
+        );
+      },
+    });
+  const first = await launch(
+    disk,
+    async () => {
+      enteredLookup.resolve();
+      return at === "before handoff" ? lookup.promise : roots;
+    },
+    answer,
+  );
+  let crashDisk: Map<string, string>;
+  try {
+    await first.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": timer },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await enteredLookup.promise;
+    if (at === "before handoff") expect(answer).not.toHaveBeenCalled();
+    else await vi.waitFor(() => expect(answer).toHaveBeenCalledOnce());
+    if (at === "completed")
+      await vi.waitFor(() =>
+        expect(
+          first.service.find(bot)?.attention["watch/tick"],
+        ).toBeUndefined(),
+      );
+    if (at === "completed after a schedule edit") {
+      const { interval_secs: _, ...scheduled } = timer;
+      await first.service.save(bot, {
+        attention: {
+          "watch/tick": {
+            ...scheduled,
+            schedule: { time: "01:00", time_zone: "UTC" },
+          },
+        },
+      });
+      completion.resolve({ ok: true });
+      await vi.waitFor(() =>
+        expect(
+          first.service.find(bot)?.timers["watch/tick"]?.delivery,
+        ).toBeUndefined(),
+      );
+    }
+    crashDisk = new Map(disk);
+    if (at === "during handoff")
+      expect(crashDisk.get(`buzz.agent.v1:${bot}`)).toContain(
+        '"delivery":"handing-off"',
+      );
+  } finally {
+    await first.ctx.fiber.dispose();
+    lookup.resolve(roots);
+    completion.resolve({ ok: true });
+  }
+
+  const second = await launch(crashDisk, async () => roots);
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    if (at === "before handoff")
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+    else expect(second.run).not.toHaveBeenCalled();
+    const restarted = second.service.find(bot);
+    if (at === "during handoff") {
+      expect(restarted?.timers["watch/tick"]).toMatchObject({
+        used: 1,
+        delivery: "uncertain",
+      });
+      await second.service.save(bot, {
+        attention: {
+          "watch/tick": { ...timer, armed_at: Math.floor(Date.now() / 1000) },
+        },
+        restart: ["watch/tick"],
+      });
+      expect(second.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used: 0,
+      });
+      expect(
+        second.service.find(bot)?.timers["watch/tick"]?.delivery,
+      ).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(65_000);
+      await vi.waitFor(() => expect(second.run).toHaveBeenCalledOnce());
+    } else if (at === "completed after a schedule edit") {
+      expect(restarted?.timers["watch/tick"]).toEqual({
+        armedAt: timer.armed_at,
+        used: 1,
+        nextDue: 3600,
+      });
+    } else expect(restarted?.attention["watch/tick"]).toBeUndefined();
+  } finally {
+    await second.ctx.fiber.dispose();
+  }
+});
+
+it("shows uncertainty when a desktop reminder's active runner is replaced", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const identities: AgentIdentity[] = [echo];
+  const { open, disk } = sharedFiles();
+  const done = runnerGate();
+  const f = await setup({
+    identities,
+    storage: open(),
+    answer: (delivery) => delivery.workingUntil(done.promise),
+  });
+  try {
+    await f.service.save(bot, { attentionEnabled: true, attention: tick });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    identities[0] = { ...echo, protectionRevision: 1 };
+    await f.service.refresh();
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used: 1,
+        delivery: "uncertain",
+      }),
+    );
+    expect(disk.get(`buzz.agent.v1:${bot}`)).toContain(
+      '"delivery":"uncertain"',
+    );
+    expect(f.run).toHaveBeenCalledOnce();
+  } finally {
+    done.resolve();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("keeps a desktop reminder due if its runner aborts during the handoff write", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const identities: AgentIdentity[] = [echo];
+  const disk = new Map<string, string>();
+  const writing = runnerGate();
+  const release = runnerGate();
+  const written = runnerGate();
+  const f = await setup({
+    identities,
+    storage: fileStore(
+      new Map(),
+      async (key, value) => {
+        if (value?.includes('"delivery":"handing-off"')) {
+          writing.resolve();
+          await release.promise;
+          written.resolve();
+        }
+        if (value === null) disk.delete(key);
+        else disk.set(key, value);
+      },
+      undefined,
+      async (key) => disk.get(key) ?? null,
+    ),
+  });
+  try {
+    await f.service.save(bot, { attentionEnabled: true, attention: tick });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await writing.promise;
+    identities[0] = {
+      ...echo,
+      protection: { provider: "example", policy: {} },
+      protectionRevision: 1,
+    };
+    await f.service.refresh();
+    release.resolve();
+    await written.promise;
+    await vi.waitFor(() => {
+      const state = f.service.find(bot)?.timers["watch/tick"];
+      expect(state?.used).toBe(0);
+      expect(state?.delivery).toBeUndefined();
+      expect(disk.get(`buzz.agent.v1:${bot}`)).not.toContain("handing-off");
+    });
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("backs off desktop reminder setup failures without losing the due occurrence", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const root = "e".repeat(64);
+  const lookup = vi.fn(async (): Promise<RelayEvent[]> => []);
+  const { open } = sharedFiles();
+  const f = await setup({
+    identities: [echo],
+    storage: open(),
+    extend: ({ native }) => {
+      const query = native.query.getMockImplementation();
+      native.query.mockImplementation(async (member, filters) =>
+        (filters as ReadFilter[]).some((filter) => filter.ids?.includes(root))
+          ? lookup()
+          : ((await query?.(member, filters)) ?? []),
+      );
+    },
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/tick": { ...tick["watch/tick"], channel, root },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(f.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+      used: 0,
+    });
+    lookup.mockResolvedValue([event(root, { tags: [["h", channel]] })]);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+  } finally {
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("finishes a delivered one-time reminder when saving its settled handoff fails", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  let failed = false;
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (
+        !failed &&
+        files.get(key)?.includes("handing-off") &&
+        !value?.includes("handing-off")
+      ) {
+        failed = true;
+        throw new Error("disk full");
+      }
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => files.get(key) ?? null,
+  );
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { service, run, ctx } = await setup({ identities: [echo], storage });
+  try {
+    await service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/tick": { ...tick["watch/tick"], max_occurrences: 1 },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(service.find(bot)?.attention["watch/tick"]).toBeUndefined(),
+    );
+    expect(failed).toBe(true);
+  } finally {
+    warn.mockRestore();
+    await ctx.fiber.dispose();
+  }
+});
+
+it("puts back an unstarted reminder when saving its rollback fails once", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const identities: AgentIdentity[] = [echo];
+  const disk = new Map<string, string>();
+  const writing = runnerGate();
+  const release = runnerGate();
+  let failed = false;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const f = await setup({
+    identities,
+    storage: fileStore(
+      new Map(),
+      async (key, value) => {
+        if (value?.includes('"delivery":"handing-off"')) {
+          writing.resolve();
+          await release.promise;
+        } else if (!failed && disk.get(key)?.includes("handing-off")) {
+          failed = true;
+          throw new Error("disk full");
+        }
+        if (value === null) disk.delete(key);
+        else disk.set(key, value);
+      },
+      undefined,
+      async (key) => disk.get(key) ?? null,
+    ),
+  });
+  try {
+    await f.service.save(bot, { attentionEnabled: true, attention: tick });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await writing.promise;
+    identities[0] = {
+      ...echo,
+      protection: { provider: "example", policy: {} },
+      protectionRevision: 1,
+    };
+    await f.service.refresh();
+    release.resolve();
+    await vi.waitFor(() => expect(failed).toBe(true));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => {
+      const state = f.service.find(bot)?.timers["watch/tick"];
+      expect(state?.used).toBe(0);
+      expect(state?.delivery).toBeUndefined();
+      expect(disk.get(`buzz.agent.v1:${bot}`)).not.toContain("handing-off");
+    });
+    expect(f.run).not.toHaveBeenCalled();
+  } finally {
+    release.resolve();
+    warn.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it.each(["before its first rollback", "during its retry delay"] as const)(
+  "does not put back a reminder once another copy held its agent %s",
+  async (at) => {
+    vi.useFakeTimers({ now: 1_000_000 });
+    const identities: AgentIdentity[] = [echo];
+    const disk = new Map<string, string>();
+    const writing = runnerGate();
+    const release = runnerGate();
+    let failed = at === "before its first rollback";
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const f = await setup({
+      identities,
+      storage: fileStore(
+        new Map(),
+        async (key, value) => {
+          if (value?.includes('"delivery":"handing-off"')) {
+            writing.resolve();
+            await release.promise;
+          } else if (!failed && disk.get(key)?.includes("handing-off")) {
+            failed = true;
+            throw new Error("disk full");
+          }
+          if (value === null) disk.delete(key);
+          else disk.set(key, value);
+        },
+        undefined,
+        async (key) => disk.get(key) ?? null,
+      ),
+    });
+    try {
+      await f.service.save(bot, {
+        attentionEnabled: true,
+        attention: {
+          ...tick,
+          "watch/a": {
+            type: "event",
+            interest_id: "a",
+            enabled: true,
+            since: 1,
+            channels: [channel],
+            kinds: [9],
+          },
+        } as never,
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      await writing.promise;
+      identities[0] = {
+        ...echo,
+        protection: { provider: "example", policy: {} },
+        protectionRevision: 1,
+      };
+      await f.service.refresh();
+      // Another copy holds the agent, then this copy holds it again.
+      const holdElsewhere = async (meanwhile?: () => void) => {
+        for (const [held, id] of [
+          [false, "e1"],
+          [true, "e2"],
+        ] as const) {
+          const claims = f.native.claim.mock.calls.length;
+          f.native.claim.mockResolvedValue(held);
+          f.emit({
+            events: [
+              event(id, { content: id, created_at: held ? 1_062 : 1_061 }),
+            ],
+          });
+          await vi.advanceTimersByTimeAsync(1_000);
+          expect(f.native.claim.mock.calls.length).toBeGreaterThan(claims);
+          if (!held) meanwhile?.();
+        }
+      };
+      const record = `buzz.agent.v1:${bot}`;
+      if (at === "before its first rollback") {
+        await holdElsewhere();
+        release.resolve();
+        await vi.advanceTimersByTimeAsync(400_000);
+        expect(disk.get(record)).toContain("handing-off");
+        expect(f.service.find(bot)?.timers["watch/tick"]?.delivery).toBe(
+          "uncertain",
+        );
+      } else {
+        release.resolve();
+        await vi.waitFor(() => expect(failed).toBe(true));
+        const newer = "the other copy's record";
+        await holdElsewhere(() => disk.set(record, newer));
+        await vi.advanceTimersByTimeAsync(400_000);
+        expect(disk.get(record)).toBe(newer);
+      }
+      expect(f.run).not.toHaveBeenCalled();
+    } finally {
+      release.resolve();
+      warn.mockRestore();
+      await f.ctx.fiber.dispose();
+    }
+  },
+);
+
+it("shows a failed reminder's delivery as uncertain once another copy held its agent before it settled", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const disk = new Map<string, string>();
+  const turn = runnerGate();
+  const f = await setup({
+    identities: [echo],
+    storage: fileStore(
+      new Map(),
+      async (key, value) => {
+        if (value === null) disk.delete(key);
+        else disk.set(key, value);
+      },
+      undefined,
+      async (key) => disk.get(key) ?? null,
+    ),
+  });
+  const shown = () => f.service.find(bot)?.timers["watch/tick"]?.delivery;
+  try {
+    f.run.mockImplementation(async ({ trigger }) => {
+      if (trigger.type !== "timer") return;
+      await turn.promise;
+      throw new Error("The harness stopped");
+    });
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: {
+        "watch/tick": { ...tick["watch/tick"], max_occurrences: 1 },
+        "watch/a": {
+          type: "event",
+          interest_id: "a",
+          enabled: true,
+          since: 1,
+          channels: [channel],
+          kinds: [9],
+        },
+      } as never,
+    });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(f.run).toHaveBeenCalledOnce());
+    expect(shown()).toBe("handing-off");
+    // Another copy holds the agent while the turn runs.
+    const claims = f.native.claim.mock.calls.length;
+    f.native.claim.mockResolvedValue(false);
+    f.emit({ events: [event("e1", { content: "e1", created_at: 1_061 })] });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(f.native.claim.mock.calls.length).toBeGreaterThan(claims);
+    const record = disk.get(`buzz.agent.v1:${bot}`);
+    turn.resolve();
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(disk.get(`buzz.agent.v1:${bot}`)).toBe(record);
+    expect(record).toContain("handing-off");
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(shown()).toBe("uncertain");
+  } finally {
+    turn.resolve();
+    await f.ctx.fiber.dispose();
+  }
+});
+
+it("runs a repeating reminder's next occurrence once when saving a delivered handoff fails", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  const files = new Map<string, string>();
+  let failed = false;
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (
+        !failed &&
+        files.get(key)?.includes("handing-off") &&
+        !value?.includes("handing-off")
+      ) {
+        failed = true;
+        throw new Error("disk full");
+      }
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => files.get(key) ?? null,
+  );
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const { service, run, ctx } = await setup({ identities: [echo], storage });
+  try {
+    await service.save(bot, { attentionEnabled: true, attention: tick });
+    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(failed).toBe(true));
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(run).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() =>
+      expect(service.find(bot)?.timers["watch/tick"]).toMatchObject({
+        used: 2,
+      }),
+    );
+    expect(service.find(bot)?.timers["watch/tick"]?.delivery).toBeUndefined();
+  } finally {
+    warn.mockRestore();
+    await ctx.fiber.dispose();
+  }
+});
 
 it("records each timer wake in its activity", async () => {
   vi.useFakeTimers({ now: 1_000_000 });
@@ -13938,6 +14553,99 @@ describe("a turn closing or reloading the app stopped", () => {
       await settle();
       expect(app.run).toHaveBeenCalledTimes(3);
     });
+    it.each([
+      ["resumed", false],
+      ["resumed automatically", true],
+    ] as const)(
+      "keeps a reminder whose turn failed signed out as uncertain, never running it again, while a mention that failed with it is %s once its harness signs in again",
+      async (_, automatic) => {
+        vi.useFakeTimers({ now: 1_000_000 });
+        const { open } = sharedFiles();
+        const storage = open();
+        if (automatic) await storage.set(AUTO_RESUME_KEY, "on");
+        const harness = renewable();
+        const app = await setup({
+          identities: [echo],
+          storage,
+          resumes: true,
+          credentialsRenewed: harness.credentialsRenewed,
+        });
+        const triggers = () =>
+          app.run.mock.calls.map(([delivery]) => delivery.trigger.type);
+        try {
+          app.run.mockImplementationOnce(failSignedOut);
+          await app.service.save(bot, {
+            attentionEnabled: true,
+            attention: {
+              "watch/tick": {
+                type: "timer",
+                interest_id: "default",
+                enabled: true,
+                prompt: "test",
+                interval_secs: 60,
+                armed_at: 1000,
+                max_occurrences: 1,
+                expires_at: null,
+              },
+            },
+          });
+          await vi.advanceTimersByTimeAsync(61_000);
+          await vi.waitFor(() => expect(triggers()).toEqual(["timer"]));
+          await vi.waitFor(() =>
+            expect(app.service.find(bot)?.timers["watch/tick"]).toMatchObject({
+              used: 1,
+              delivery: "uncertain",
+            }),
+          );
+          const asked = mention();
+          app.history.push(asked);
+          app.run.mockImplementationOnce(failSignedOut);
+          app.emit({ events: [asked], channelId: channel });
+          await vi.waitFor(() =>
+            expect(triggers()).toEqual(["timer", "mention"]),
+          );
+          await vi.waitFor(() =>
+            expect(
+              Object.keys(readInterrupted(app.storage)[bot] ?? {}),
+            ).toEqual([asked.id]),
+          );
+          await vi.advanceTimersByTimeAsync(1000);
+          harness.renew();
+          if (!automatic) {
+            await vi.waitFor(() =>
+              expect(app.service.snapshot().interrupted).toHaveLength(1),
+            );
+            app.service.resumeInterrupted();
+          }
+          await vi.waitFor(() =>
+            expect(triggers()).toEqual(["timer", "mention", "mention"]),
+          );
+          await vi.advanceTimersByTimeAsync(180_000);
+          expect(triggers()).toEqual(["timer", "mention", "mention"]);
+          expect(app.run.mock.calls[2]?.[0].trigger).toMatchObject({
+            resumed: true,
+          });
+          app.connect(false);
+        } finally {
+          await app.ctx.fiber.dispose();
+        }
+        const reopened = await setup({
+          identities: [echo],
+          storage: open(),
+          resumes: true,
+        });
+        try {
+          await vi.advanceTimersByTimeAsync(180_000);
+          expect(reopened.service.snapshot().interrupted).toEqual([]);
+          expect(reopened.run).not.toHaveBeenCalled();
+          expect(
+            reopened.service.find(bot)?.timers["watch/tick"]?.delivery,
+          ).toBe("uncertain");
+        } finally {
+          await reopened.ctx.fiber.dispose();
+        }
+      },
+    );
   });
 
   describe("when the owner chose to resume without asking", () => {
@@ -23558,6 +24266,66 @@ async function relayAttentionSetup(
         .filter((template) => template.kind === 45010),
   };
 }
+
+it("keeps a relay agent's paused Interest when another copy saved a stale mirror of it", async () => {
+  vi.useFakeTimers({ now: 1_000_000_000 });
+  const files = new Map<string, string>();
+  const storage = fileStore(
+    new Map(),
+    async (key, value) => {
+      if (value === null) files.delete(key);
+      else files.set(key, value);
+    },
+    undefined,
+    async (key) => files.get(key) ?? null,
+  );
+  const f = await relayAttentionSetup({ enabled: true, storage });
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Hi.",
+    paused: true,
+  });
+  await f.seed("watch/tick", {
+    type: "timer",
+    interest_id: "default",
+    prompt: "tick",
+    enabled: true,
+    interval_secs: 60,
+    armed_at: 1_000_000,
+    max_occurrences: 10,
+    expires_at: null,
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/tick"]).toBeDefined(),
+  );
+  await vi.advanceTimersByTimeAsync(5_000);
+  // A disconnected copy saves its old mirror of the Interest, active.
+  const record = `buzz.agent.v1:${bot}`;
+  const theirs = JSON.parse(files.get(record) ?? "{}");
+  const tick = f.service.find(bot)?.attention["watch/tick"];
+  theirs.attention["watch/tick"] = tick;
+  theirs.attention["interest/default"] = {
+    slug: "interest/default",
+    value: { type: "interest", instructions: "Old." },
+    modifiedAt: 1_000_000,
+  };
+  files.set(record, JSON.stringify(theirs));
+  // This copy holds the agent again after another did, so it reads its
+  // paused reminder as saved.
+  f.native.claim.mockResolvedValue(false);
+  await vi.advanceTimersByTimeAsync(15_000);
+  f.native.claim.mockResolvedValue(true);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(f.run).not.toHaveBeenCalled();
+  expect(f.service.find(bot)?.attention["watch/tick"]?.value).toEqual(
+    tick?.value,
+  );
+  expect(f.service.find(bot)?.attention["interest/default"]?.value).toEqual({
+    type: "interest",
+    instructions: "Hi.",
+    paused: true,
+  });
+});
 
 it("keeps a relay agent's source completion when the relay refuses its removal", async () => {
   const root = "e".repeat(64);
@@ -35175,3 +35943,99 @@ it("moves the progress of every stream of an agent with many watches on a tick w
     vi.useRealTimers();
   }
 });
+
+it.each(["another watch", "the one-shot's prompt"] as const)(
+  "never replays a relay agent's one-shot another copy ran when this copy reads %s changed on the relay before a save",
+  async (changed) => {
+    vi.useFakeTimers({ now: 1_000_000_000 });
+    const files = new Map<string, string>();
+    const storage = fileStore(
+      new Map(),
+      async (key, value) => {
+        if (value === null) files.delete(key);
+        else files.set(key, value);
+      },
+      undefined,
+      async (key) => files.get(key) ?? null,
+      undefined,
+      async (key, value, expected) => {
+        const current = files.get(key) ?? null;
+        if (current !== expected) return { status: "changed", current };
+        files.set(key, value);
+        return { status: "saved" };
+      },
+    );
+    const f = await relayAttentionSetup({ enabled: true, storage });
+    f.native.claim.mockResolvedValue(false);
+    await f.seed("watch/once", {
+      type: "timer",
+      interest_id: "default",
+      prompt: "once",
+      enabled: true,
+      interval_secs: 60,
+      armed_at: 1_000_000,
+      max_occurrences: 1,
+      expires_at: null,
+    });
+    await f.seed("watch/other", {
+      type: "event",
+      interest_id: "default",
+      enabled: true,
+      since: 1,
+      channels: [channel],
+      kinds: [9],
+    });
+    await f.seed("watch/third", {
+      type: "event",
+      interest_id: "default",
+      enabled: true,
+      since: 1,
+      channels: [channel],
+      kinds: [9],
+    });
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attention["watch/third"]).toBeDefined(),
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    const record = `buzz.agent.v1:${bot}`;
+    // Another copy holding the agent ran the one-shot.
+    const theirs = JSON.parse(files.get(record) ?? "{}");
+    const state = f.service.find(bot)?.timers["watch/once"];
+    expect(state).toMatchObject({ used: 0 });
+    theirs.timers = { ...theirs.timers, "watch/once": { ...state, used: 1 } };
+    files.set(record, JSON.stringify(theirs));
+    // The relay changed without the live sync telling this copy, so its save
+    // reads the set first.
+    if (changed === "another watch")
+      await f.behind("watch/third", {
+        type: "event",
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: [channel],
+        kinds: [9, 7],
+      });
+    else
+      await f.behind("watch/once", {
+        type: "timer",
+        interest_id: "default",
+        prompt: "once, reworded",
+        enabled: true,
+        interval_secs: 60,
+        armed_at: 1_000_000,
+        max_occurrences: 1,
+        expires_at: null,
+      });
+    const expected = f.service.find(bot)?.attention["watch/other"];
+    if (!expected) throw Error("missing watch");
+    await f.service.save(bot, {
+      watchEnabled: { "watch/other": { enabled: false, expected } },
+    });
+    expect(
+      JSON.parse(files.get(record) ?? "{}").timers["watch/once"],
+    ).toMatchObject({ used: 1 });
+    f.native.claim.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(f.run).not.toHaveBeenCalled();
+  },
+);

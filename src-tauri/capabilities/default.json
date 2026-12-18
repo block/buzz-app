@@ -162,6 +162,7 @@
     "allow-jev-classifier-adopt",
     "allow-app-agent-take-page-recovery",
     "allow-app-agent-state-set",
+    "allow-app-agent-state-set-if",
     "allow-notification-show",
     "allow-notification-permission-state",
     "allow-request-notification-access",

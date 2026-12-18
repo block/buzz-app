@@ -1276,6 +1276,55 @@ hosts without the marker. Omitted, null and detached refs use the normal action
 bounds. Wheel input over floating actions follows their nearest scroll
 container, independently of this prop.
 
+## Raised message previews
+
+A workspace can float a recent message over its content. A notification
+inbox can show the same preview above a list. Check both capabilities first.
+Older hosts omit the bubble and can ignore `preview`, so use a safe local
+summary if either is missing.
+
+```tsx
+const { MessageBubble, MessageBody } = ctx.conversation.ui;
+if (!MessageBubble || MessageBody.supportsPreview !== true)
+  return <span>New message</span>;
+
+return (
+  <MessageBubble own={own}>
+    <MessageBody
+      preview
+      row={row}
+      session={session}
+      scope={session.scope}
+      participantProfiles={session.profiles.snapshot()}
+      media={session.media}
+      onOpenLink={openLink}
+      canOpenLink={canOpenLink}
+    />
+  </MessageBubble>
+);
+```
+
+Pass the original loaded message and its session. Set `own` for the viewer's
+own messages, accounting for verified relay attribution. The bubble supplies
+the raised fill, ink, padding and shadow in either chat density. It adds no
+actions. The caller decides which messages to show and owns placement,
+attachments and controls. Clip inside the bubble and keep clipped anchors
+out of the tab order. The ordinary body's `lines` clamp does not apply here.
+
+Preview uses message Markdown, keeps spoilers masked and shows only the brief
+of a details message. It uses displayable fallback text or a neutral label
+for structured messages. Above 4,096 UTF-16 code units of Markdown source,
+it shows a neutral label without parsing the message. This limit applies
+before extracting a brief and counts a forward's note and copy together.
+Links with blank labels are omitted.
+
+Preview mounts no plugin renderers, media, copy controls
+or hover cards. Links use local access evidence without requesting lookups.
+On activation, `onOpenLink` can handle a link by returning true. Otherwise
+Buzz routes valid internal destinations in the session and leaves ordinary
+web links to the browser. Unavailable references stay text. Without
+`preview`, the ordinary body can still show interactive plugin content.
+
 ## Message cards
 
 The host draws every link card in the message's preview rail, in the same

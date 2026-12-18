@@ -53,6 +53,14 @@ function pdf(
   return Buffer.from(body, "latin1");
 }
 
+/** The same PDF with every page turned sideways; the box is as long as before,
+ * so the cross-reference offsets stay right. */
+const sideways = (file) =>
+  Buffer.from(
+    file.toString("latin1").replaceAll("[0 0 612 792]", "[0 0 792 612]"),
+    "latin1",
+  );
+
 const ORIGIN = "https://relay.example.org";
 const SECTIONS = 80;
 const LONG = `# Long notes\n\n${Array.from(
@@ -83,6 +91,7 @@ const FILES = {
   ],
   3: ["application/pdf", pdf([], { blank: true })],
   4: ["image/png", PNG],
+  5: ["application/pdf", sideways(pdf(["One", "Two", "Three"]))],
 };
 
 test.beforeAll(async () => {
@@ -416,6 +425,39 @@ test("draws a community image in Markdown, and a remote one as its alt text", as
   await expect(viewer.locator("img")).toHaveCount(1);
   expect(requests).toContain(PHOTO);
   expect(remote).toEqual([]);
+  expect(unexplained()).toEqual([]);
+});
+
+test("keeps the page a turn asked for when wide pages fit a narrow pane", async ({
+  page,
+}) => {
+  const { unexplained } = watchPageErrors(page);
+  await serveMedia(page);
+  await page.setViewportSize({ width: 360, height: 640 });
+  const viewer = await openFile(page, "landscape", "landscape.pdf");
+  const next = viewer.getByRole("button", { name: "Next page" });
+  const previous = viewer.getByRole("button", { name: "Previous page" });
+  const stage = viewer.getByRole("region", { name: "landscape.pdf pages" });
+  await expect(viewer.getByText("Page 1 of 3")).toBeVisible();
+  const settled = async (label) => {
+    await expect(viewer.getByText(label)).toBeVisible();
+    await page.evaluate(
+      () =>
+        new Promise((done) =>
+          requestAnimationFrame(() => requestAnimationFrame(done)),
+        ),
+    );
+    await expect(viewer.getByText(label)).toBeVisible();
+  };
+  await next.click();
+  await settled("Page 2 of 3");
+  await next.click();
+  await settled("Page 3 of 3");
+  await previous.click();
+  await settled("Page 2 of 3");
+  await stage.focus();
+  await page.keyboard.press("ArrowRight");
+  await settled("Page 3 of 3");
   expect(unexplained()).toEqual([]);
 });
 

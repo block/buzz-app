@@ -13,6 +13,11 @@ import {
 } from "virtua";
 import type { RelaySession } from "../../features/relay/session";
 import { formatItemTimestamp } from "../../shared/datetime";
+import {
+  DOCUMENT_PROFILE,
+  DOCUMENT_RENDER_CELLS,
+} from "../../features/markdown/document-profile";
+import { guardDocument } from "../../features/markdown/guard";
 import { ListBulletsIcon } from "../../shared/design-system/icons";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -42,6 +47,7 @@ import {
 } from "./highlight";
 import { type BufferControl, PartBuffer } from "./part-buffer";
 import { type MediaSource, PartMarkdown } from "./PartMarkdown";
+import { MAX_RENDER_CHARS } from "./markdown-limits";
 import type { FileTarget } from "./target";
 import styles from "./FileViewer.module.css";
 
@@ -128,18 +134,25 @@ function IndexedDocument({
   }, []);
   const control = useRef<BufferControl | null>(null);
 
-  /** Goes to a heading or footnote by its id, with or without the
-   * `user-content-` prefix, showing its part first when it isn't on screen.
-   * A part shown as plain text has no headings, so its top stands in. Focus
-   * moves to the file, as a native `#` jump moves it, since the link or
-   * outline row that started the jump may be gone. */
+  /** Goes to a heading or footnote by its id, as written or decoded, with or
+   * without the `user-content-` prefix, showing its part first when it isn't
+   * on screen. A part shown as plain text has no headings, so its top stands
+   * in. Focus moves to the file, as a native `#` jump moves it, since the link
+   * or outline row that started the jump may be gone. */
   const scrollTo = useCallback(
     (id: string) => {
       const root = scrollRef.current;
       if (!root) return;
-      const find = () =>
-        root.querySelector(`[id="${CSS.escape(`user-content-${id}`)}"]`) ??
-        root.querySelector(`[id="${CSS.escape(id)}"]`);
+      const find = () => {
+        for (const candidate of anchorIds(id)) {
+          const found =
+            root.querySelector(
+              `[id="${CSS.escape(`user-content-${candidate}`)}"]`,
+            ) ?? root.querySelector(`[id="${CSS.escape(candidate)}"]`);
+          if (found) return found;
+        }
+        return null;
+      };
       const part = doc.partOf(id);
       const reveal = () => {
         const target =
@@ -191,7 +204,9 @@ function IndexedDocument({
           </div>
         );
       if (kind === "text") return <pre className={styles.text}>{prepared}</pre>;
-      const fallback = doc.partFallback(index);
+      const fallback =
+        doc.partFallback(index) ??
+        (fitsRenderBudget(prepared) ? undefined : "too-large");
       if (fallback)
         return (
           <>
@@ -299,6 +314,22 @@ const FALLBACK_REASONS = {
   "too-deep": "This part is too deeply nested to format",
   context: "This part can't be formatted apart from the rest of the file",
 } as const;
+
+const fitsRenderBudget = (source: string) =>
+  guardDocument(source, DOCUMENT_PROFILE, {
+    chars: MAX_RENDER_CHARS,
+    cells: DOCUMENT_RENDER_CELLS,
+  });
+
+/** A footnote's rendered id keeps its percent escapes, a heading's doesn't. */
+function anchorIds(id: string): string[] {
+  try {
+    const decoded = decodeURIComponent(id);
+    return decoded === id ? [id] : [id, decoded];
+  } catch {
+    return [id];
+  }
+}
 
 function totalLines(doc: DocumentParts, text: string): number {
   const last = doc.parts.at(-1);

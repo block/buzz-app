@@ -339,7 +339,7 @@ export function MarkdownDocument({
   capabilities,
   scale,
   className,
-  imageLimit = MARKDOWN_IMAGE_LIMIT,
+  imageLimit,
 }: {
   content: string;
   profile: MarkdownProfile;
@@ -350,7 +350,8 @@ export function MarkdownDocument({
   scale: HeadingScale;
   /** The host's layout and spacing only. */
   className?: string | undefined;
-  /** The remaining preview budget when rendering part of a document. */
+  /** The remaining preview budget when rendering part of a document. A host
+   * that draws images itself, without `capabilities.images`, sets it. */
   imageLimit?: number;
 }): ReactElement {
   useLayoutEffect(() => {
@@ -390,7 +391,9 @@ export function MarkdownDocument({
               profile={profile}
               urlTransform={urlTransform}
               components={components}
-              imageLimit={showImages ? imageLimit : undefined}
+              imageLimit={
+                showImages ? (imageLimit ?? MARKDOWN_IMAGE_LIMIT) : imageLimit
+              }
             />
           </ImageCapabilitiesContext>
         </CodeCapabilitiesContext>

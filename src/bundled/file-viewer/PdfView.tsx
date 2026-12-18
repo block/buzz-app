@@ -233,6 +233,22 @@ function usePageText(pdf: PdfDocument, page: number, near: boolean) {
 const boxes = (from: HTMLElement) =>
   Array.from(from.querySelectorAll<HTMLElement>("[data-page]"));
 
+/** The last page whose top is above a third of the way down the view, or the
+ * last page once scrolled to the end. */
+function pageInView(
+  stage: HTMLElement,
+  list: readonly HTMLElement[],
+  pages: number,
+): number {
+  if (
+    stage.scrollTop > 0 &&
+    stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 1
+  )
+    return pages;
+  const line = stage.scrollTop + stage.clientHeight / 3;
+  return Math.max(1, list.filter((box) => box.offsetTop <= line).length);
+}
+
 function usePageTracking(
   stage: HTMLElement | null,
   pages: number,
@@ -240,21 +256,20 @@ function usePageTracking(
   setPage: (page: number) => void,
 ) {
   const anchor = useRef({ page: 1, offset: 0 });
+  /** Where the last page turn left the scroll. Scrolling that stays there came
+   * from the turn, not the reader, so the page they chose stays current. */
+  const turned = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (!stage) return;
     let frame = 0;
     const update = () => {
       frame = 0;
-      const line = stage.scrollTop + stage.clientHeight / 3;
+      if (turned.current !== undefined) {
+        if (Math.abs(stage.scrollTop - turned.current) < 1) return;
+        turned.current = undefined;
+      }
       const list = boxes(stage);
-      let current = 1;
-      for (const [index, box] of list.entries())
-        if (box.offsetTop <= line) current = index + 1;
-      if (
-        stage.scrollTop > 0 &&
-        stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 1
-      )
-        current = pages;
+      const current = pageInView(stage, list, pages);
       const box = list[current - 1];
       anchor.current = {
         page: current,
@@ -280,12 +295,15 @@ function usePageTracking(
     const box = boxes(stage)[page - 1];
     if (box && (page > 1 || offset > 0))
       stage.scrollTop = box.offsetTop + offset * box.offsetHeight;
+    if (turned.current !== undefined) turned.current = stage.scrollTop;
   }, [stage, scale]);
   return (page: number) => {
     anchor.current = { page, offset: 0 };
     const box = stage && boxes(stage)[page - 1];
-    if (box)
+    if (stage && box) {
       stage.scrollTop = box.offsetTop - (box.parentElement?.offsetTop ?? 0);
+      turned.current = stage.scrollTop;
+    }
     setPage(page);
   };
 }

@@ -28,6 +28,13 @@ function rendered(
     .use(rehypePartFootnotes(parts, index));
   return processor.runSync(processor.parse(parts.partSource(index))) as Root;
 }
+function renderedWhole(text: string): Root {
+  const processor = unified()
+    .use(remarkParse)
+    .use(remarkGfm)
+    .use(remarkRehype, { allowDangerousHtml: true });
+  return processor.runSync(processor.parse(text)) as Root;
+}
 function elements(tree: Root): Element[] {
   const found: Element[] = [];
   const stack: (Root | Element)[] = [tree];
@@ -495,5 +502,57 @@ describe("forced cuts inside one long line", () => {
     expect(indexed.partFallback(1)).toBe("context");
     for (let index = 2; index < indexed.parts.length; index++)
       expect(indexed.partFallback(index)).toBeUndefined();
+  });
+});
+
+describe("Markdown containers across parts", () => {
+  const lines = (count: number, line: (index: number) => string) =>
+    Array.from({ length: count }, (_, index) => line(index + 1)).join("");
+  const tagged = (tree: Root, tag: string) =>
+    elements(tree).filter((node) => node.tagName === tag);
+  const rows = (tree: Root) =>
+    tagged(tree, "tr").map((row) => textOf(row).replace(/\s+/g, " ").trim());
+
+  it("keeps the rows of a quoted table in a table in every part", () => {
+    const text = `> | a | b |\n> | - | - |\n${lines(900, (n) => `> | r${n} | y |\n`)}\nend\n`;
+    const indexed = indexDocument(text, "markdown");
+    expect(indexed.parts.length).toBeGreaterThan(1);
+    const split = indexed.parts.map((_, index) => rendered(indexed, index));
+    expect(split.flatMap(rows).sort()).toEqual(
+      rows(renderedWhole(text)).sort(),
+    );
+    for (const tree of split)
+      expect(tagged(tree, "p").map(textOf).join()).not.toContain("|");
+  });
+
+  it("keeps a quoted table going through a cut inside one of its rows", () => {
+    const text = `> | a | b |\n> | - | - |\n> | ${"x".repeat(PART_CHARS + 500)} | y |\n> | z | w |\n`;
+    const indexed = indexDocument(text, "markdown");
+    expect(indexed.parts.length).toBeGreaterThan(1);
+    const last = rendered(indexed, indexed.parts.length - 1);
+    expect(rows(last)).toContain("z w");
+    expect(tagged(last, "p")).toEqual([]);
+  });
+
+  it("keeps indented code in an item that starts with a bare marker", () => {
+    const text = lines(
+      400,
+      (n) => `> ${(n % 9) + 1}.\n>        code ${n} ${"x".repeat(30)}\n`,
+    );
+    const indexed = indexDocument(text, "markdown");
+    expect(indexed.parts.length).toBeGreaterThan(1);
+    const withCode = (tree: Root) =>
+      tagged(tree, "li").filter((item) =>
+        item.children.some(
+          (child) => child.type === "element" && child.tagName === "pre",
+        ),
+      ).length;
+    const split = indexed.parts.map((_, index) => rendered(indexed, index));
+    const whole = renderedWhole(text);
+    expect(split.reduce((total, tree) => total + withCode(tree), 0)).toBe(
+      withCode(whole),
+    );
+    for (const tree of split)
+      expect(withCode(tree)).toBe(tagged(tree, "pre").length);
   });
 });

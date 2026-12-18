@@ -7,6 +7,7 @@ import {
 } from "react";
 import type { Components, ExtraProps } from "react-markdown";
 import { DOCUMENT_PROFILE } from "../../features/markdown/document-profile";
+import { MARKDOWN_IMAGE_LIMIT } from "../../features/markdown/image-options";
 import {
   MarkdownDocument,
   SharedLink,
@@ -29,14 +30,6 @@ const PartContext = createContext<PartActions>({
   onAnchor: () => {},
 });
 
-function fragment(href: string): string {
-  try {
-    return decodeURIComponent(href.slice(1));
-  } catch {
-    return href.slice(1);
-  }
-}
-
 function PartLink(props: ComponentProps<"a"> & ExtraProps) {
   const { onAnchor } = useContext(PartContext);
   const { node: _node, href, onClick: _onClick, ...rest } = props;
@@ -47,7 +40,7 @@ function PartLink(props: ComponentProps<"a"> & ExtraProps) {
       href={href}
       onClick={(event) => {
         event.preventDefault();
-        onAnchor(fragment(href));
+        onAnchor(href.slice(1));
       }}
     />
   );
@@ -116,6 +109,7 @@ export function PartMarkdown({
         components={components}
         capabilities={{ openLink, session, copy: true }}
         scale="document"
+        imageLimit={MARKDOWN_IMAGE_LIMIT}
       />
     </PartContext>
   );

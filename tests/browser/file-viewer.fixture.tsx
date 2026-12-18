@@ -73,6 +73,12 @@ const EXTRA: Record<string, Attachment> = {
   long: { url: media("1"), kind: "file", name: "long.md" },
   pictures: { url: media("2"), kind: "file", name: "pictures.md" },
   blank: { url: media("3"), kind: "file", name: "blank.pdf" },
+  landscape: {
+    url: media("5"),
+    kind: "file",
+    name: "landscape.pdf",
+    mime: "application/pdf",
+  },
 };
 for (const name of params.getAll("extra")) {
   const extra = EXTRA[name];

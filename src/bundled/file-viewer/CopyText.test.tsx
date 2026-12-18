@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
@@ -133,4 +133,39 @@ it("stops a read in progress when the file closes, and reports nothing", async (
   await act(async () => read.resolve("late text"));
   expect(writeText).not.toHaveBeenCalled();
   expect(screen.queryByText(/Copied|Failed/)).toBeNull();
+});
+
+it("leaves a copy the user made while the text was read", async () => {
+  const read = deferred();
+  render(<CopyText read={() => read.promise} />, { wrapper: ToastProvider });
+  await userEvent.click(button());
+  window.dispatchEvent(new Event("copy"));
+  await act(async () => read.resolve("late text"));
+  await waitFor(() => expect(button()).toBeEnabled());
+  expect(writeText).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Copied|Failed/)).toBeNull();
+});
+
+it("claims the clipboard in the click, before the text is read", async () => {
+  class Item {
+    constructor(readonly parts: Record<string, Promise<Blob>>) {}
+  }
+  vi.stubGlobal("ClipboardItem", Item);
+  const write = vi.fn(async (items: Item[]) => {
+    await items[0]?.parts["text/plain"];
+  });
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText, write },
+  });
+  const read = deferred();
+  render(<CopyText read={() => read.promise} />, { wrapper: ToastProvider });
+  await userEvent.click(button());
+  expect(write).toHaveBeenCalledTimes(1);
+  await act(async () => read.resolve("page text"));
+  expect(await screen.findByText("Copied text to clipboard")).toBeVisible();
+  const item = write.mock.calls[0]?.[0][0];
+  expect(await (await item?.parts["text/plain"])?.text()).toBe("page text");
+  expect(writeText).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
 });

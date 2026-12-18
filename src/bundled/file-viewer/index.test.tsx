@@ -208,6 +208,55 @@ it("saves Markdown images with their channel, and draws none without one", async
   expect(screen.getByText("Team photo")).toBeInTheDocument();
 });
 
+it("draws community images up to the preview limit and the rest as alt text", async () => {
+  const photo = `${ORIGIN}/media/${"c".repeat(64)}.png`;
+  const pictures = [
+    "![Remote chart](https://example.org/chart.png)",
+    ...Array.from({ length: 51 }, (_, i) => `![Photo ${i + 1}](${photo})`),
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(pictures.join("\n\n"))),
+  );
+  const { panel } = setup();
+  const context = { channelId: "general", canOpen: () => true, open: vi.fn() };
+  renderPanel(panel, fileTarget({ url: MEDIA, name: "gallery.md" }), context);
+  expect(await screen.findByText("Photo 50")).toBeVisible();
+  expect(screen.getByText("Remote chart")).toBeVisible();
+  expect(screen.getAllByRole("img")).toHaveLength(49);
+});
+
+it("shows a part whose table would expand past the cell limit as plain text", async () => {
+  const wide = `|${" a |".repeat(200)}\n|${" - |".repeat(200)}\n${"| x |\n".repeat(60)}`;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response(wide)),
+  );
+  const { panel } = setup();
+  renderPanel(panel, fileTarget({ url: MEDIA, name: "wide.md" }));
+  expect(await screen.findByRole("note")).toHaveTextContent(
+    "This part is too large to format, so it shows as plain text.",
+  );
+  expect(screen.queryByRole("table")).toBeNull();
+});
+
+it("goes to an encoded footnote and back to its reference", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("A claim.[^é]\n\n[^é]: The source.\n")),
+  );
+  const { panel } = setup();
+  renderPanel(panel, fileTarget({ url: MEDIA, name: "notes.md" }));
+  const scrolled = () =>
+    vi.mocked(Element.prototype.scrollIntoView).mock.contexts.at(-1);
+  await userEvent.click(await screen.findByRole("link", { name: "1" }));
+  expect(scrolled()).toBe(document.getElementById("user-content-fn-%C3%A9"));
+  await userEvent.click(
+    screen.getByRole("link", { name: /Back to reference/ }),
+  );
+  expect(scrolled()).toBe(document.getElementById("user-content-fnref-%C3%A9"));
+});
+
 it("opens a link beside the file, keeping the file's tab", async () => {
   const link = "https://github.com/block/buzz-app/pull/1";
   vi.stubGlobal("fetch", async () => new Response(`[The PR](${link})\n`));

@@ -28,7 +28,13 @@ export type BlockPart = {
   overflow?: boolean | undefined;
   deep?: boolean | undefined;
   codeEnd?: { offset: number; ending: string };
-  table?: { start: number; end: number; columns: number; indent: number };
+  table?: {
+    start: number;
+    end: number;
+    columns: number;
+    indent: number;
+    resume?: string;
+  };
   first: Entry[];
   last: Entry[];
   start: number;
@@ -137,6 +143,89 @@ export function tableStartForCut(
     delimiter.every((cell) => /^:?-+:?$/.test(cell))
     ? start
     : cut;
+}
+
+type TableLine = { start: number; end: number; content: string };
+
+const isDelimiterRow = (cells: readonly string[]) =>
+  cells.length > 0 && cells.every((cell) => /^:?-+:?$/.test(cell));
+
+const endsTable = new RegExp(`${thematic.source}|${interrupt.source}`);
+
+function openTable(
+  header: TableLine | undefined,
+  line: TableLine & { indent: number },
+): BlockPart["table"] {
+  const cells = columns(line.content) ?? [];
+  if (!header || !isDelimiterRow(cells)) return undefined;
+  return columns(header.content)?.length === cells.length
+    ? {
+        start: line.start,
+        end: line.end,
+        columns: cells.length,
+        indent: line.indent,
+      }
+    : undefined;
+}
+
+/** A line inside a quote or list owned by the fence scanner: its table state
+ * follows from the line's body, after the owners' markers. */
+function ownedTable(
+  table: BlockPart["table"],
+  header: TableLine | undefined,
+  line: TableLine & { plain: boolean },
+): BlockPart["table"] {
+  if (!line.plain || endsTable.test(line.content)) return undefined;
+  const indent = required(required(line.content.match(/^ */))[0]).length;
+  return table ?? openTable(header, { ...line, indent });
+}
+
+const startedOwners = (after: readonly Owner[], before: readonly Owner[]) =>
+  after.filter((owner) => !before.some((known) => known.id === owner.id));
+
+const bareListItem = (owner: Owner) => owner.kind === "list" && !!owner.empty;
+
+const ownersOpening = (owners: readonly Owner[]): string =>
+  owners
+    .map(
+      (owner) =>
+        " ".repeat(owner.relativeIndent) +
+        owner.marker +
+        " ".repeat(owner.padding),
+    )
+    .join("");
+
+const ownersContinuing = (owners: readonly Owner[]): string =>
+  owners
+    .map((owner) =>
+      owner.kind === "list"
+        ? " ".repeat(owner.width)
+        : `${" ".repeat(owner.relativeIndent)}>${" ".repeat(owner.padding)}`,
+    )
+    .join("");
+
+/** The synthetic lines that reopen a cut's quotes and lists. At a physical
+ * boundary only previously open owners are synthetic; new quote/list markers
+ * on that line remain in the original slice. Midline cuts must instead reopen
+ * all owners already consumed there. A table's header and delimiter rows
+ * follow, so they take the owners' opening alone. */
+function reopenOwners(
+  owners: readonly Owner[],
+  at: {
+    boundary: boolean;
+    indentedCode: boolean;
+    blank: boolean;
+    tabled: boolean;
+  },
+): string {
+  const opening = ownersOpening(owners);
+  if (at.tabled) return opening;
+  if (!at.boundary)
+    return at.indentedCode
+      ? `${opening}\n${ownersContinuing(owners)}    `
+      : opening;
+  const blank = at.blank ? `${ownersContinuing(owners)}\n` : "";
+  return `${opening}${at.indentedCode ? "" : "\uE000"}\n${blank}`;
 }
 
 /** One forward scan. Retained list records are shared only by parts they cross. */
@@ -260,44 +349,14 @@ export function markdownBlocks(
       required(result[part - 1]).last = snapshot(cut);
       let prefix = "";
       const quoted = owners.some((owner) => owner.kind === "quote");
+      const tabled = quoted && !!table && cut >= table.end;
       if (quoted) {
-        prefix = owners
-          .map(
-            (owner) =>
-              " ".repeat(owner.relativeIndent) +
-              owner.marker +
-              " ".repeat(owner.padding),
-          )
-          .join("");
-        // At a physical boundary only previously open owners are synthetic;
-        // new quote/list markers on that line remain in the original slice.
-        // Midline cuts must instead reopen all owners already consumed there.
-        if (cut === start) {
-          prefix += `${indentedCode ? "" : "\uE000"}\n`;
-          if (blank)
-            prefix += `${owners
-              .map((owner) =>
-                owner.kind === "list"
-                  ? " ".repeat(owner.width)
-                  : " ".repeat(owner.relativeIndent) +
-                    ">" +
-                    " ".repeat(owner.padding),
-              )
-              .join("")}\n`;
-        } else if (indentedCode) {
-          prefix +=
-            "\n" +
-            owners
-              .map((owner) =>
-                owner.kind === "list"
-                  ? " ".repeat(owner.width)
-                  : " ".repeat(owner.relativeIndent) +
-                    ">" +
-                    " ".repeat(owner.padding),
-              )
-              .join("") +
-            "    ";
-        }
+        prefix = reopenOwners(owners, {
+          boundary: cut === start,
+          indentedCode,
+          blank,
+          tabled,
+        });
         if (prefix.length > MAX_RENDER_CHARS) entry.overflow = true;
       }
       for (const [depth, frame] of entry.first.entries())
@@ -338,7 +397,10 @@ export function markdownBlocks(
           ending: previousCode.ending,
         };
       }
-      if (table && cut >= table.end) entry.table = table;
+      if (table && cut >= table.end)
+        entry.table = tabled
+          ? { ...table, resume: cut > start ? ownersContinuing(owners) : "" }
+          : table;
       entry.prefix = prefix;
     }
     // Admission belongs to every source slice touched by this line, including
@@ -422,6 +484,7 @@ export function markdownBlocks(
         !step.code &&
         (fences.owners.some((owner) => owner.kind === "quote") ||
           frames.some((frame) => frame.quotes?.length)));
+    const started = startedOwners(fences.owners, previousOwners);
     if (owned) {
       openOwners(fences.owners, previousOwners);
       if (blank && /\S/.test(step.body))
@@ -505,27 +568,33 @@ export function markdownBlocks(
       else if (!empty && blank)
         for (const frame of frames) frame.list.loose = true;
       if (empty || rule || interrupt.test(content) || item) table = undefined;
-      else if (!table && previous) {
-        const cells = columns(content),
-          header = columns(previous.content);
-        if (
-          cells?.length &&
-          header?.length === cells.length &&
-          cells.every((cell) => /^:?-+:?$/.test(cell))
-        )
-          table = {
-            start,
-            end: next,
-            columns: cells.length,
-            indent: indentation,
-          };
-      }
-    } else table = undefined;
+      else
+        table ??= openTable(previous, {
+          start,
+          end: next,
+          content,
+          indent: indentation,
+        });
+    } else
+      table =
+        owned && !opaque
+          ? ownedTable(table, previous, {
+              start,
+              end: next,
+              content: step.body,
+              plain: !indentedCode && !started.length,
+            })
+          : undefined;
     capture(start);
     // A forced cut inside a source line inherits the current item/table.
     if (next > start) capture(next - 1);
-    previous = !opaque && !empty ? { start, end: next, content } : undefined;
-    blank = empty || (owned && !/\S/.test(step.body));
+    previous =
+      !opaque && !empty
+        ? { start, end: next, content: owned ? step.body : content }
+        : undefined;
+    // A bare list marker starts its item; the next line continues it.
+    blank =
+      empty || (owned && !/\S/.test(step.body) && !started.some(bareListItem));
     previousCode = indentedCode
       ? { end, ending: ending?.[0] ?? "", owners: fences.owners }
       : undefined;

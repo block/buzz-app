@@ -523,7 +523,8 @@ export function assemblePart(
         block.table.start +
         block.table.indent +
         block.table.columns +
-        2
+        2 +
+        (block.table.resume?.length ?? 0)
       : 0);
   if (block?.overflow || blockLength > MAX_RENDER_CHARS - slice.length)
     return plain(true);
@@ -533,7 +534,8 @@ export function assemblePart(
       ? " ".repeat(block.table.indent) +
         "|".repeat(block.table.columns + 1) +
         "\n" +
-        text.slice(block.table.start, block.table.end)
+        text.slice(block.table.start, block.table.end) +
+        (block.table.resume ?? "")
       : "");
   const paragraphPrefix =
     startParagraph &&

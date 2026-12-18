@@ -477,3 +477,33 @@ test("selection remains visible on outgoing bubbles and their neutral content", 
     }
   }
 });
+
+// The editor drives drag selection itself, which turns off the browser's own
+// scrolling while a drag holds past the edge of a long draft.
+test("dragging past a long draft's edge scrolls it and extends the selection", async ({
+  page,
+}) => {
+  await page.goto("/tests/fixtures/link-messages.html");
+  const input = page.getByRole("textbox", {
+    name: "Message #design",
+    exact: true,
+  });
+  await input.fill(
+    Array.from({ length: 40 }, (_, line) => `line ${line}`).join("\n"),
+  );
+  await input.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  const box = await input.boundingBox();
+  await page.mouse.move(box.x + 4, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 40, box.y + box.height + 20, { steps: 8 });
+  const end = await input.evaluate((el) => el.value.length);
+  await expect.poll(() => input.evaluate((el) => el.selectionEnd)).toBe(end);
+  await page.mouse.move(box.x + 40, box.y - 20, { steps: 8 });
+  await expect.poll(() => input.evaluate((el) => el.scrollTop)).toBe(0);
+  await page.mouse.up();
+  await expect
+    .poll(() => input.evaluate((el) => el.selectionEnd))
+    .toBeLessThan(20);
+});

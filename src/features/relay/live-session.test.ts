@@ -871,6 +871,67 @@ it.each([
     }
   },
 );
+it("an older page read from a saved head's cursor is discarded once the relay's head replaces it", async () => {
+  // Merged, its rows would sit below the fresh head with the rows between
+  // them unread, and a terminal page would end paging above that hole.
+  const records: SavedHead[] = [];
+  const h = reconnectHarness({
+    persistence: {
+      read: async () => records,
+      write: async () => {},
+      retain: async () => {},
+      remove: async () => {},
+      clear: async () => {},
+      close() {},
+    },
+  });
+  try {
+    const old = message(h.alice, "c", "old", 5),
+      saved = message(h.alice, "c", "saved", 10),
+      newest = message(h.alice, "c", "newest", 30);
+    records.push({
+      channelId: "c",
+      savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+      events: h.page("head", [saved], saved),
+      profiles: [],
+    });
+    await h.list();
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established("c");
+    await flush();
+    h.owner.session.channels.ensure("c");
+    await flush();
+    h.owner.session.channels.loadOlder("c");
+    await flush();
+    const [head, older] = h
+      .reads()
+      .sort(
+        (a, b) =>
+          Number(a.filters[0]?.until !== undefined) -
+          Number(b.filters[0]?.until !== undefined),
+      );
+    assert(head && older);
+    expect(older.filters[0]).toMatchObject({ before_id: saved.id });
+    head.respond(h.page("head", [newest], newest));
+    await flush();
+    older.respond(h.page(h.cursor(saved), [old], null));
+    await flush();
+    expect(h.rows()).toEqual([newest.id]);
+    expect(h.window()).toMatchObject({
+      freshness: "verified",
+      hasMore: true,
+      loadingOlder: false,
+    });
+    h.owner.session.channels.loadOlder("c");
+    await flush();
+    expect(
+      h.reads().filter((entry) => entry !== head && entry !== older)[0]
+        ?.filters[0],
+    ).toMatchObject({ until: newest.created_at, before_id: newest.id });
+  } finally {
+    h.owner.dispose();
+  }
+});
 it("a row that arrived live before its channel first opened still anchors a reconnect catch-up", async () => {
   // The live row seeds the window's traffic; the head read repeating it must
   // still hold it as a row a catch-up has to reach.

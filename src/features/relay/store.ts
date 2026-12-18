@@ -6299,6 +6299,12 @@ export function createChannelStore(
         // back to reach them. Rows the stream delivered meanwhile stay.
         const fromDisk = retained.restored;
         if (fromDisk) {
+          // An older read in flight continues from the saved cursor; its rows
+          // would merge below the head with the rows between them unread.
+          if (retained.snapshot.loadingOlder) retained.controller?.abort();
+          retained.floor = undefined;
+          retained.atHead = true;
+          setWindow(retained, { historyLimited: false, loadingOlder: false });
           retained.events = retained.events.filter(
             (event) => !kept.has(event.id),
           );

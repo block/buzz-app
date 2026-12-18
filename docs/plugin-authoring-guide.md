@@ -200,6 +200,16 @@ The host returns after the local journal commits. Reuse the same ID for a
 retry. It belongs to this plugin, community, account and calling agent.
 Changing any part of the intent under the same ID fails.
 
+When saving a conversation destination for future replies, use the captured
+relay session's optional `registerMessageAddress({ channel, root, replyTo? })`.
+Call it while the host still has the signed root and any nested reply. The
+host verifies the exact address and saves it for this account and community.
+`registered` confirms the local save. `needs-recovery` means the host saved
+a short-lived request to look up missing events in the background.
+`unavailable` covers invalid routes, inaccessible channels, and a full recovery
+queue. Registration grants no posting access and makes no foreground relay
+request. With older hosts, skip registration and use the existing send path.
+
 To learn before other work whether a message can be admitted, call
 `messageDelivery.postingAccess?.(caller, { channel, root?, replyTo? })`. It
 answers `allowed`, `denied` or `unknown` for one of the owner's agents and

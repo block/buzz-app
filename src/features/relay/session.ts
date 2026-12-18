@@ -165,6 +165,7 @@ import type {
   LiveSubscription,
 } from "./live";
 import {
+  hasEventProof,
   hasTag,
   type ReadFilter,
   type RelayEvent,
@@ -193,6 +194,8 @@ import {
 } from "./thread-follows";
 import { createMessages, replyInvocationIntents } from "./messages";
 import { folderFallbackAdmissions } from "../agents/turn-folder-fallback";
+import { messageRoute } from "../agents/message-delivery-intent";
+import { messageAddressRegistrations } from "../agents/message-delivery-storage";
 import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
 import { foldMessages, messageAuthor } from "./fold";
@@ -652,6 +655,13 @@ export function createRelaySession(
   }
   function localAgentAddressEvent(id: string) {
     return recent.peek(id)?.event ?? retainedEvent(id) ?? unread.event(id);
+  }
+  function provenAgentAddressEvent(id: string) {
+    const event = localAgentAddressEvent(id);
+    if (event && hasEventProof(event)) return event;
+    // A new thread can be bound before its signed root comes back from the relay.
+    const signed = rawLocal().find(({ event }) => event.id === id)?.signed;
+    if (signed && hasEventProof(signed)) return signed;
   }
   const canReadRemote = (id: string) =>
     !options.cachedOnly && canAccess(id) && !channels.queries.get?.(id)?.cached;
@@ -1967,6 +1977,147 @@ export function createRelaySession(
   const readScope = transport
     ? transportPartition(transport)
     : relayPartition("offline", "");
+  const addressRegistration =
+    !!transport && !options.cachedOnly && typeof indexedDB !== "undefined";
+
+  function canRegisterMessageAddress({ channel }: AgentMessageAddress) {
+    if (closed || revoking || cacheClearing || options.cachedOnly) return false;
+    const summary = channels.queries.get?.(channel);
+    return (
+      !!summary &&
+      !summary.cached &&
+      !summary.metadataCached &&
+      !summary.pending &&
+      !summary.metadataPending &&
+      !summary.archived &&
+      (summary.channelType === "stream" || summary.channelType === "forum") &&
+      canAccess(channel)
+    );
+  }
+
+  async function recoverMessageAddress(
+    route: AgentMessageAddress,
+    signal: AbortSignal,
+    requireProof = false,
+  ) {
+    const lookup = requireProof
+      ? provenAgentAddressEvent
+      : localAgentAddressEvent;
+    const { channel, root, replyTo } = route;
+    const known = new Map(
+      [root, replyTo].flatMap((id) => {
+        const event = id && lookup(id);
+        return event ? [[event.id, event] as const] : [];
+      }),
+    );
+    const local = checkAgentMessageAddress(route, (id) => known.get(id));
+    if (local !== "missing") return local;
+    const ids = [root, replyTo].filter(
+      (id): id is string => !!id && !known.has(id),
+    );
+    const events = await relayRead(
+      [
+        {
+          kinds: [9, 40002],
+          "#h": [channel],
+          ids,
+          limit: ids.length,
+          consistency: "strong",
+        },
+      ],
+      { signal, priority: "background" },
+    );
+    signal.throwIfAborted();
+    for (const event of events) {
+      if (ids.includes(event.id) && (!requireProof || hasEventProof(event)))
+        known.set(event.id, event);
+    }
+    return checkAgentMessageAddress(route, (id) => known.get(id));
+  }
+
+  async function recoverRegisteredAddresses() {
+    const journal = messageAddressRegistrations();
+    const registrations = await journal.addressRecoveries(readScope);
+    for (const registration of registrations) {
+      if (closed) return;
+      const { route, expiresAt } = registration;
+      const epoch = accessEpoch;
+      const current = () => !closed && epoch === accessEpoch;
+      if (expiresAt <= Date.now() || !canRegisterMessageAddress(route)) {
+        await journal.settleAddressRecovery(
+          readScope,
+          registration,
+          false,
+          current,
+        );
+        continue;
+      }
+      const signal = AbortSignal.any([
+        lifetime.signal,
+        AbortSignal.timeout(10_000),
+      ]);
+      const proof = await recoverMessageAddress(route, signal, true).catch(
+        () => undefined,
+      );
+      if (proof === undefined) continue;
+      await journal.settleAddressRecovery(
+        readScope,
+        registration,
+        proof === "verified",
+        () => current() && canRegisterMessageAddress(route),
+      );
+    }
+  }
+
+  let addressRecoveryScheduled = false;
+  let addressRecoveryRunning = false;
+  function scheduleAddressRecovery() {
+    if (closed || addressRecoveryScheduled) return;
+    addressRecoveryScheduled = true;
+    if (addressRecoveryRunning) return;
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      addressRecoveryScheduled = false;
+      addressRecoveryRunning = true;
+      void recoverRegisteredAddresses()
+        .catch(() => {})
+        .finally(() => {
+          addressRecoveryRunning = false;
+          if (addressRecoveryScheduled) {
+            addressRecoveryScheduled = false;
+            scheduleAddressRecovery();
+          }
+        });
+    }, 0);
+    timers.add(timer);
+  }
+
+  async function registerMessageAddress(input: AgentMessageAddress) {
+    let route: Required<AgentMessageAddress>;
+    try {
+      const { channel, root, replyTo } = messageRoute({
+        channel: input.channel,
+        root: input.root,
+        replyTo: input.replyTo,
+      });
+      route = { channel, root, replyTo };
+    } catch {
+      return "unavailable" as const;
+    }
+    if (!route.root || !canRegisterMessageAddress(route))
+      return "unavailable" as const;
+    const proof = checkAgentMessageAddress(route, provenAgentAddressEvent);
+    if (proof === "invalid") return "unavailable" as const;
+    const epoch = accessEpoch;
+    const result = await messageAddressRegistrations().registerAddress(
+      readScope,
+      route,
+      proof === "verified",
+      () => epoch === accessEpoch && canRegisterMessageAddress(route),
+    );
+    if (result === "needs-recovery") scheduleAddressRecovery();
+    return result;
+  }
   const readStorage =
     options.readStateStorage ??
     browserReadStateStorage(readScope, transport?.viewer ?? "");
@@ -4358,40 +4509,13 @@ export function createRelaySession(
     agentMessageAddress(route: AgentMessageAddress) {
       return checkAgentMessageAddress(route, localAgentAddressEvent);
     },
-    async recoverAgentMessageAddress(
+    recoverAgentMessageAddress: (
       route: AgentMessageAddress,
       signal: AbortSignal,
-    ) {
-      const { channel, root, replyTo } = route;
-      const known = new Map(
-        [root, replyTo].flatMap((id) => {
-          const event = id && localAgentAddressEvent(id);
-          return event ? [[event.id, event] as const] : [];
-        }),
-      );
-      const local = checkAgentMessageAddress(route, (id) => known.get(id));
-      if (local !== "missing") return local;
-      const ids = [root, replyTo].filter(
-        (id): id is string => !!id && !known.has(id),
-      );
-      const events = await relayRead(
-        [
-          {
-            kinds: [9, 40002],
-            "#h": [channel],
-            ids,
-            limit: ids.length,
-            consistency: "strong",
-          },
-        ],
-        { signal, priority: "background" },
-      );
-      signal.throwIfAborted();
-      for (const event of events) {
-        if (ids.includes(event.id)) known.set(event.id, event);
-      }
-      return checkAgentMessageAddress(route, (id) => known.get(id));
-    },
+    ) => recoverMessageAddress(route, signal),
+    /** Saves exact thread proof for later sends in this account and community.
+     * This uses local history first and grants no posting permission. */
+    ...(addressRegistration ? { registerMessageAddress } : {}),
     /** An owned bounded thread reader. Dispose on close; the session retains access/lifetime authority. */
     thread(
       channelId: string,
@@ -6028,6 +6152,16 @@ export function createRelaySession(
   const stopInterests = channels.queries.subscribeList(updateInterests, {
     traffic: false,
   });
+  const stopAddressRecovery = addressRegistration
+    ? channels.queries.subscribeList(
+        () => {
+          if (channels.queries.list().status !== "ready") return;
+          stopAddressRecovery?.();
+          scheduleAddressRecovery();
+        },
+        { traffic: false },
+      )
+    : undefined;
   updateInterests();
   refreshChannelActivity();
 
@@ -6116,6 +6250,7 @@ export function createRelaySession(
       details.dispose();
       memberAdministration.dispose();
       stopInterests();
+      stopAddressRecovery?.();
       stopHintGuard();
       stopWarmPreferences();
       for (const view of [...artifactSyncs]) view.dispose();

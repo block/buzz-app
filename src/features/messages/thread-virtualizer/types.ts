@@ -4,6 +4,7 @@ import type {
   ActivityPresentation,
   activityPresentation,
 } from "../activity-presentation";
+import type { GutterRun } from "../message-grouping";
 
 /** Three structural height estimates for unmeasured top-level display units. */
 export const STRUCTURAL_ESTIMATES = {
@@ -38,6 +39,12 @@ export type ThreadReplyItem = Readonly<{
   day: boolean;
   /** True only for a top-level unit whose row.id matches lineRow. */
   unreadLine: boolean;
+  /** True only for a top-level unit immediately followed by the unreadLine unit. */
+  unreadAfter: boolean;
+  /** Preceding non-gutter sibling id (or root id) for GutterMarkRun seam alignment. */
+  previousId: string | undefined;
+  /** Following non-gutter sibling id for GutterMarkRun seam alignment. */
+  nextId: string | undefined;
   orphanNote: boolean;
   /** Transitive descendants in this reply's branch (matches ThreadPanel's branchReplies). */
   descendants: readonly ChannelMessage[];
@@ -47,7 +54,7 @@ export type ThreadReplyItem = Readonly<{
   estimateKind: UnitEstimateKind;
   /** Structural estimate for unmeasured top-level units (undefined on nested children). */
   estimate: number;
-  group: ActivityPresentation | RelayedRun | undefined;
+  group: ActivityPresentation | RelayedRun | GutterRun | undefined;
   presentation: ReturnType<typeof activityPresentation>;
   requestRows: ReadonlyMap<string, ChannelMessage>;
   /** Populated when this row's branch is expanded. */

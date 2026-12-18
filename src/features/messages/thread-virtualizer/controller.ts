@@ -690,8 +690,9 @@ export class ThreadScrollController {
     this.publish();
   };
 
-  dropFollow = (): void => {
+  dropFollow = (preferredAnchor?: HTMLElement): void => {
     this.flushPending(false);
+    this.enterTask();
     this.intentGen++;
     this.flushShift();
     this.mode = "reading";
@@ -701,7 +702,7 @@ export class ThreadScrollController {
     this.remounted = undefined;
     this.activeInput = false;
     this.dragDeferredGeometry = false;
-    this.capture();
+    this.capture(preferredAnchor, false);
     this.publish();
   };
 
@@ -895,7 +896,7 @@ export class ThreadScrollController {
   ): HTMLElement | undefined {
     return anchor.owner
       ? this.nodes.get(anchor.id)
-      : findLandmark(pane, anchor);
+      : findLandmark(pane, anchor, this.model?.ownerOf);
   }
 
   private readingLandmark(pane: HTMLElement): Landmark | undefined {
@@ -1080,6 +1081,7 @@ export class ThreadScrollController {
       !row &&
       !anchor.line &&
       !anchor.owner &&
+      !anchor.group &&
       this.mode === "reading"
     ) {
       this.remounted = anchor;
@@ -1105,7 +1107,13 @@ export class ThreadScrollController {
     let unread: UnreadLineGeometry | undefined;
 
     if (anchor && row) {
-      const at = landmarkOffset(el, row, anchor.line || !!anchor.owner);
+      const isGroup = !!anchor.group && !!row.dataset.activityGroupId;
+      const at = landmarkOffset(
+        el,
+        row,
+        anchor.line || !!anchor.owner,
+        isGroup,
+      );
       const h = row.getBoundingClientRect().height;
       const desiredTop =
         h > 0 && anchor.top + h <= 0 && !anchor.owner ? 0 : anchor.top;

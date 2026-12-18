@@ -6,6 +6,7 @@ import {
 } from "../activity-presentation";
 import {
   continuesMessageGroup,
+  type GutterRun,
   publicMessageNeighbor,
 } from "../message-grouping";
 import type { replyTree } from "../reply-tree";
@@ -25,6 +26,8 @@ export type ThreadReplyItemsOptions = Readonly<{
   agents: Parameters<typeof activityPresentation>[2];
   expanded: ReadonlySet<string>;
   expandedActivity: ReadonlySet<string>;
+  topLevelGutterRuns?: readonly GutterRun[] | undefined;
+  topLevelGutterIds?: ReadonlySet<string> | undefined;
   lineRow: string | null | undefined;
   joinsLive: boolean;
   lastMessageId: string | undefined;
@@ -71,6 +74,10 @@ export function projectThreadReplyItems(
       (failure) => !tree.children.get(failure.id)?.length,
       options.loadedRows,
     );
+    const levelGutterRuns =
+      parent === undefined ? (options.topLevelGutterRuns ?? []) : [];
+    const levelGutterIds =
+      parent === undefined ? options.topLevelGutterIds : undefined;
     const shows = (group: { ids: readonly string[] }) =>
       group.ids.every((id) => !tree.children.get(id)?.length);
     const levelActivityGroups = presentation.groups
@@ -78,8 +85,11 @@ export function projectThreadReplyItems(
       .map((group) => options.stabilizeGroup?.(group) ?? group);
     for (const group of levelActivityGroups) activityGroups.push(group);
     const groups = [
+      ...levelGutterRuns.filter(shows),
       ...levelActivityGroups,
-      ...relayedRuns(siblings, lineRow ?? undefined).filter(shows),
+      ...relayedRuns(siblings, lineRow ?? undefined, levelGutterIds).filter(
+        shows,
+      ),
     ];
     const grouped = new Map(
       groups.flatMap((group) => group.ids.map((id) => [id, group] as const)),
@@ -101,12 +111,12 @@ export function projectThreadReplyItems(
       const nextRow =
         row.audience === "agents"
           ? siblings[index + 1]
-          : publicMessageNeighbor(siblings, index, 1);
+          : publicMessageNeighbor(siblings, index, 1, levelGutterIds);
       const children = tree.children.get(row.id);
       const previousRow =
         row.audience === "agents"
           ? previousReply
-          : publicMessageNeighbor(siblings, index, -1);
+          : publicMessageNeighbor(siblings, index, -1, levelGutterIds);
       const continuation =
         !!previousReply &&
         previousReply !== root &&
@@ -137,6 +147,8 @@ export function projectThreadReplyItems(
         (options.joinsLive && row.id === options.lastMessageId) ||
         (!!nextRow && continuesMessageGroup(row, nextRow) && !children?.length);
       const unreadLine = !parent && row.id === lineRow;
+      const nextUnitRow = siblings[index + (group ? group.ids.length : 1)];
+      const unreadAfter = !parent && !!lineRow && nextUnitRow?.id === lineRow;
       const orphanNote =
         !parent &&
         !!rootId &&
@@ -184,6 +196,9 @@ export function projectThreadReplyItems(
         stackNext,
         day,
         unreadLine,
+        unreadAfter,
+        previousId: previousRow?.id ?? rootId,
+        nextId: nextRow?.id,
         orphanNote,
         descendants,
         unreadCount,

@@ -6,6 +6,7 @@ export type Place = {
   id: string;
   top: number;
   owner?: true;
+  group?: true;
 };
 
 export type Landmark = Place & {
@@ -22,12 +23,36 @@ export function ownerElement(node: Node | null): HTMLElement | null {
   );
 }
 
+// Where a group's content starts. An older page can move a preceding same-day
+// divider off the group wrapper onto an earlier reply: the mark/content holds
+// the reader's place, not the wrapper's outer edge.
+function groupContentElement(group: HTMLElement): HTMLElement {
+  const candidate =
+    group.querySelector<HTMLElement>("[data-gutter-run]") ??
+    (group.lastElementChild instanceof HTMLElement
+      ? group.lastElementChild
+      : null);
+  if (
+    candidate &&
+    (hasMeasuredBox(candidate.getBoundingClientRect()) ||
+      !hasMeasuredBox(group.getBoundingClientRect()))
+  ) {
+    return candidate;
+  }
+  return group;
+}
+
 export function landmarkOffset(
   pane: HTMLElement,
   row: HTMLElement,
   line: boolean,
+  group = false,
 ): number {
-  const content = line ? row : (row.querySelector(contentSelector) ?? row);
+  const content = line
+    ? row
+    : group
+      ? groupContentElement(row)
+      : (row.querySelector(contentSelector) ?? row);
   return content.getBoundingClientRect().top - pane.getBoundingClientRect().top;
 }
 
@@ -57,15 +82,44 @@ export function messageElement(
   return undefined;
 }
 
+export function groupElement(
+  pane: HTMLElement,
+  id: string,
+): HTMLElement | undefined {
+  const candidates =
+    typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? pane.querySelectorAll<HTMLElement>(
+          `[data-activity-group-id="${CSS.escape(id)}"]`,
+        )
+      : pane.querySelectorAll<HTMLElement>("[data-activity-group-id]");
+  for (const group of candidates) {
+    if (group.dataset.activityGroupId === id && !hiddenFromReader(group)) {
+      return group;
+    }
+  }
+  return undefined;
+}
+
 export function findLandmark(
   pane: HTMLElement,
   anchor: Landmark,
+  ownerOf?: ReadonlyMap<string, string>,
 ): HTMLElement | undefined {
   if (anchor.line) {
     const line = pane.querySelector<HTMLElement>(
       "[data-new-messages-boundary]",
     );
     return line && !line.closest("[hidden]") ? line : undefined;
+  }
+  if (anchor.group) {
+    const direct = groupElement(pane, anchor.id);
+    if (direct) return direct;
+    const mergedId = ownerOf?.get(anchor.id);
+    if (mergedId && mergedId !== anchor.id) {
+      const merged = groupElement(pane, mergedId);
+      if (merged) return merged;
+    }
+    return messageElement(pane, anchor.id);
   }
   return messageElement(pane, anchor.id);
 }
@@ -196,6 +250,14 @@ export function captureLandmark(
 ): Landmark | undefined {
   const row = preferred ?? firstReadingRow(pane);
   if (!row || hiddenFromReader(row)) return undefined;
+  if (!line && row.dataset.activityGroupId) {
+    return {
+      id: row.dataset.activityGroupId,
+      top: landmarkOffset(pane, row, false, true),
+      line: false,
+      group: true,
+    };
+  }
   const owner = row.closest<HTMLElement>("[data-owner]");
   const id = line
     ? (owner?.dataset.owner ??

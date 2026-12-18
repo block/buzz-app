@@ -684,7 +684,7 @@ fn ready(manager: &Manager, catalog: Catalog) -> InstallationResult {
     }
     // Each listed plugin's source is read at most hourly; the catalog's next read shows
     // an update it applied.
-    if manager.same_source_updates_due(&catalog) {
+    if manager.same_source_updates_due(&managed, &catalog) {
         let manager = manager.clone();
         tauri::async_runtime::spawn_blocking(move || {
             if let Err(error) = manager.apply_same_source_updates() {
@@ -976,6 +976,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         plugin_import_discard,
         plugin_catalog,
         plugin_managed_refresh,
+        packaged_plugins::plugin_marketplace_catalog,
         plugin_change,
         plugin_reload,
         plugin_module,
@@ -1092,8 +1093,10 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         jev::jev_classifier_clear_key,
         jev::jev_classifier_adopt,
         agent_state::app_agent_state_load,
+        agent_state::app_agent_state_entry,
         agent_state::app_agent_take_page_recovery,
         agent_state::app_agent_state_set,
+        agent_state::app_agent_state_set_if,
         decisions::decide,
         speech::speech_connect,
         title_bar_double_click,

@@ -474,7 +474,8 @@ export function createReminders(options: {
     const version = await deletion.version;
     for (let attempt = 0; ; attempt++) {
       if (signal.aborted) return deletion.settle("failed");
-      const wait = lastSent + DELETION_INTERVAL_MS - Date.now();
+      // Paced on the monotonic clock, so a wall-clock step can't stall it.
+      const wait = lastSent + DELETION_INTERVAL_MS - performance.now();
       if (wait > 0) await pause(wait);
       if (signal.aborted) return deletion.settle("failed");
       const current = heads.get(id);
@@ -483,7 +484,7 @@ export function createReminders(options: {
       if (current.eventId !== version || current.status === "pending")
         return deletion.settle("kept");
       if (!host.signDeletion) return deletion.settle("failed");
-      lastSent = Date.now();
+      lastSent = performance.now();
       try {
         // Signed just before it goes: the relay refuses events far from its
         // clock, and this one must not predate the head it removes.

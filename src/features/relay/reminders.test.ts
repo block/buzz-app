@@ -992,6 +992,42 @@ describe("reminder removal", () => {
     expect(removal.undo()).toBe(false);
   });
 
+  it("keeps pacing when the wall clock steps back", async () => {
+    vi.useFakeTimers({ now: 100_000 });
+    const signed: string[] = [];
+    const model = createReminders({
+      viewer,
+      signal: new AbortController().signal,
+      host: {
+        decode: async (events) =>
+          events.map((e) => ({
+            eventId: e.id,
+            content: JSON.parse(e.content),
+          })),
+        sign: async () => {
+          throw new Error("unused");
+        },
+        signDeletion: async (intent) => {
+          // A clock correction after wake, while the first deletion is out.
+          if (!signed.length) vi.setSystemTime(Date.now() - 60_000);
+          signed.push(intent.d);
+          return deletionOf(intent.d, intent.createdAt);
+        },
+      },
+      query: () => Promise.resolve(history()),
+      publish: async () => {},
+    });
+    await model.capability.refresh();
+    const removal = model.capability.scheduleRemoval(["r1", "r2"], {
+      delayMs: 0,
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(signed).toEqual(["r1", "r2"]);
+    await expect(removal.done).resolves.toMatchObject({
+      deleted: ["r1", "r2"],
+    });
+  });
+
   it("brings everything back on undo, and never commits after it", async () => {
     vi.useFakeTimers({ now: 100_000 });
     const h = removalHarness(history());

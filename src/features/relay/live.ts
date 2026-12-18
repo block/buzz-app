@@ -1642,9 +1642,10 @@ export function subscribeRelayTraffic(
               },
               // Deletions from another device (NIP-ER's hard delete). The
               // relay matches `#k` after its query, so the replay limit counts
-              // all of the viewer's deletions since the cursor: past it, the
-              // oldest reminder deletions are lost without marking the route
-              // limited, and those items show until the next restart.
+              // all of the viewer's deletions since the cursor. Past it, the
+              // oldest reminder deletions are lost whether or not the route is
+              // marked limited, since a full read never drops a head, and
+              // those items show until the next restart.
               {
                 kinds: [5],
                 authors: [viewer],

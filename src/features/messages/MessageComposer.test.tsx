@@ -2658,6 +2658,10 @@ it.each([
   "signs a thread title only for owner mentions in shared channels (%s)",
   async (scenario) => {
     const peer = keypair();
+    const held = deferred<{
+      message: OutgoingMessage;
+      session: RelaySession;
+    }>();
     const agent = {
       ...first,
       key: first.pubkey,
@@ -2695,6 +2699,23 @@ it.each([
               }),
             ],
       extensions: {
+        ...(scenario === "forum" && {
+          sendGates: {
+            subscribe: () => () => {},
+            snapshot: () => [
+              {
+                id: "hold",
+                key: "test/hold",
+                pluginId: "test",
+                revision: "1",
+                hold(message: OutgoingMessage, session: RelaySession) {
+                  held.resolve({ message, session });
+                  return true;
+                },
+              },
+            ],
+          },
+        }),
         tools: firstMentionTool,
         inline: { snapshot: () => empty, subscribe: () => () => {} },
       },
@@ -2727,6 +2748,10 @@ it.each([
     fireEvent.click(screen.getByRole("button", { name: "First Honey" }));
     await waitFor(() => expect(h.send()).toBeEnabled());
     fireEvent.click(h.send());
+    if (scenario === "forum") {
+      const { session, message } = await held.promise;
+      await publishOutgoing(session, message);
+    }
     await waitFor(() =>
       expect(h.publish).toHaveBeenCalledTimes(scenario === "forward" ? 2 : 1),
     );

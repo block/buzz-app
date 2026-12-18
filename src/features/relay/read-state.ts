@@ -1970,7 +1970,8 @@ export function createReadState({
       });
       return;
     }
-    publishTiming?.add(publishMs);
+    // A refused retry found an earlier send: not this send's round trip.
+    if (!expired) publishTiming?.add(publishMs);
     const saved = await save((current) => {
       if (current.pending?.event.id !== pending.event.id) return current;
       const { pending: _pending, ...rest } = current;

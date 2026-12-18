@@ -24,7 +24,10 @@ import {
   type ShadowMember,
   type ShadowRelayState,
 } from "./activity-shadow";
-import { createActivityStore } from "./activity-store";
+import {
+  type ActivityHealthSnapshot,
+  createActivityStore,
+} from "./activity-store";
 import type {
   ThreadActivitySnapshot,
   UnreadCapability,
@@ -1148,98 +1151,64 @@ it("copies a report without conversation ids or names", () => {
   ]);
 });
 
-it("groups shadow reports per communityOrigin and keeps per-community health monotonic across reconnects", () => {
+const healthOf = (
+  applied: number,
+  since: number,
+  extra: Partial<ActivityHealthSnapshot> = {},
+): ActivityHealthSnapshot => ({
+  writes: { applied, blocked: 0, invalid: 0, unknown: 0, held: 0, dropped: 0 },
+  reads: { since, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
+  settleSamples: [100],
+  ...extra,
+});
+
+it("groups shadow reports per community, keeps retired counters per origin and shares a frozen list", async () => {
+  vi.stubEnv("DEV", false);
   const registry = createShadowReportRegistry();
-  const makeOriginSource = (
-    communityOrigin: string,
-    relay: "unsupported" | "ready",
-    carryover: "held" | "done",
-    applied: number,
-    since: number,
-  ) => ({
+  const notified = vi.fn();
+  registry.subscribe(notified);
+  const source = (origin: string, applied: number, since: number) => ({
     snapshot: () => ({
-      communityOrigin,
+      communityOrigin: origin,
       mode: "shadow" as const,
-      relay,
-      carryover,
+      relay: applied ? ("ready" as const) : ("unsupported" as const),
+      carryover: applied ? ("done" as const) : ("held" as const),
       summary: emptyShadowSummary(),
-      ...(relay === "ready"
-        ? {
-            health: {
-              writes: {
-                applied,
-                blocked: 0,
-                invalid: 0,
-                unknown: 0,
-                held: 0,
-                dropped: 0,
-              },
-              reads: { since, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
-              settleSamples: [100],
-            },
-          }
-        : {}),
+      ...(applied ? { health: healthOf(applied, since) } : {}),
     }),
     subscribe: () => () => {},
   });
+  const stopBeta = registry.register(source("wss://beta.example.org", 10, 4));
+  const stopAlpha = registry.register(source("wss://alpha.example.org", 0, 0));
+  // Listeners hear later, never inside the change.
+  expect(notified).not.toHaveBeenCalled();
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(notified).toHaveBeenCalledTimes(1);
 
-  const stopBeta = registry.register(
-    makeOriginSource("wss://beta.example.org", "ready", "done", 10, 4),
-  );
-  const stopAlpha = registry.register(
-    makeOriginSource("wss://alpha.example.org", "unsupported", "held", 0, 0),
-  );
-
-  // Sorted deterministically by communityOrigin with independent status/carryover.
-  expect(registry.communities()).toHaveLength(2);
-  expect(registry.communities()[0]).toMatchObject({
-    communityOrigin: "wss://alpha.example.org",
-    relay: "unsupported",
-    carryover: "held",
-    health: { writes: { applied: 0 }, reads: { since: 0 } },
-  });
-  expect(registry.communities()[1]).toMatchObject({
-    communityOrigin: "wss://beta.example.org",
-    relay: "ready",
-    carryover: "done",
-    health: { writes: { applied: 10 }, reads: { since: 4 } },
-  });
-
-  // Reconnecting beta preserves beta's retired counters without bleeding into alpha.
-  stopBeta();
-  expect(registry.communities().map((c) => c.communityOrigin)).toEqual([
-    "wss://alpha.example.org",
+  const list = registry.communities();
+  expect(list.map((c) => [c.communityOrigin, c.relay, c.carryover])).toEqual([
+    ["wss://alpha.example.org", "unsupported", "held"],
+    ["wss://beta.example.org", "ready", "done"],
   ]);
-  const stopBeta2 = registry.register(
-    makeOriginSource("wss://beta.example.org", "ready", "done", 3, 2),
-  );
-  expect(registry.communities()[0]?.health.writes.applied).toBe(0);
-  expect(registry.communities()[1]?.health.writes.applied).toBe(13);
-  expect(registry.communities()[1]?.health.reads.since).toBe(6);
+  expect(list[1]?.health).toMatchObject({
+    writes: { applied: 10 },
+    reads: { since: 4 },
+  });
+  expect(Object.isFrozen(list)).toBe(true);
+  expect(() => (list as ShadowCommunityReport[]).pop()).toThrow(TypeError);
 
+  // A reconnect keeps beta's retired counters without bleeding into alpha.
+  stopBeta();
+  const stopBeta2 = registry.register(source("wss://beta.example.org", 3, 2));
+  expect(registry.communities()[0]?.health.writes.applied).toBe(0);
+  expect(registry.communities()[1]?.health).toMatchObject({
+    writes: { applied: 13 },
+    reads: { since: 6 },
+  });
+  expect(registry.snapshot()?.health.writes.applied).toBe(13);
   stopAlpha();
   stopBeta2();
   expect(registry.communities()).toEqual([]);
-  registry.dispose();
-});
-
-it("shares a community list that stays frozen in production builds", () => {
-  vi.stubEnv("DEV", false);
-  const registry = createShadowReportRegistry();
-  registry.register({
-    snapshot: () => ({
-      communityOrigin: "wss://one.example.org",
-      mode: "shadow" as const,
-      relay: "unsupported" as const,
-      carryover: "held" as const,
-      summary: emptyShadowSummary(),
-    }),
-    subscribe: () => () => {},
-  });
-  const list = registry.communities();
-  expect(Object.isFrozen(list)).toBe(true);
-  expect(() => (list as ShadowCommunityReport[]).pop()).toThrow(TypeError);
-  expect(registry.communities()).toHaveLength(1);
   registry.dispose();
   vi.unstubAllEnvs();
 });
@@ -1247,34 +1216,8 @@ it("shares a community list that stays frozen in production builds", () => {
 it("aggregates NIP-RS vs relay timing stats across sessions", () => {
   const health = aggregateShadowHealth(
     [
-      {
-        writes: {
-          applied: 1,
-          blocked: 0,
-          invalid: 0,
-          unknown: 0,
-          held: 0,
-          dropped: 0,
-        },
-        reads: { since: 2, fill: 0, reset: 0, failures: 0, retryAfter: 0 },
-        settleSamples: [100],
-        readSamples: [40, 80],
-        firstReadyKind: "since",
-      },
-      {
-        writes: {
-          applied: 1,
-          blocked: 0,
-          invalid: 0,
-          unknown: 0,
-          held: 0,
-          dropped: 0,
-        },
-        reads: { since: 0, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
-        settleSamples: [200],
-        readSamples: [160],
-        firstReadyKind: "fill",
-      },
+      healthOf(1, 2, { readSamples: [40, 80], firstReadyKind: "since" }),
+      healthOf(1, 0, { readSamples: [160], firstReadyKind: "fill" }),
     ],
     [
       {

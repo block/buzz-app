@@ -5494,60 +5494,25 @@ export function createRelaySession(
       (pref.status === "ready" && !pref.cached) || pref.status === "unsupported"
     );
   };
-  /** Latches once `sourceReady` and the shared badge gates both hold, timed
-   * from session start on one clock for every source. */
-  const readyLatch = (
-    sourceReady: () => boolean,
-    subscribeSource: (listener: () => void) => () => void,
-  ) => {
-    let ms: number | undefined;
-    const check = () => {
-      if (ms === undefined && sourceReady() && isBadgeReady())
-        ms = foldTiming.since(sessionStartedAt);
-      return ms !== undefined;
-    };
-    return {
-      value() {
-        check();
-        return ms;
-      },
-      subscribe(listener: () => void) {
-        if (check()) return () => {};
-        let stops: (() => void)[] = [];
-        const stop = () => {
-          for (const each of stops) each();
-          stops = [];
-        };
-        const changed = () => {
-          if (!check()) return;
-          stop();
-          listener();
-        };
-        stops = [
-          subscribeSource(changed),
-          channels.queries.subscribeList(changed, { traffic: false }),
-          sidebarPreferences.queries.subscribe(changed),
-        ];
-        return stop;
-      },
-    };
+  /** Session-clock ms until each source synced and the badge's member list
+   * and preferences loaded; set once. */
+  let relayReadyMs: number | undefined;
+  let nipRsReadyMs: number | undefined;
+  const latchReady = () => {
+    const pending =
+      nipRsReadyMs === undefined ||
+      (relayActivity !== undefined && relayReadyMs === undefined);
+    if (!pending || !isBadgeReady()) return false;
+    const now = foldTiming.since(sessionStartedAt);
+    const rs = reads.snapshot();
+    const before = [relayReadyMs, nipRsReadyMs];
+    if (rs.capability === "unsupported" || rs.completeness !== "unknown")
+      nipRsReadyMs ??= now;
+    if (relayActivity?.healthSnapshot().firstReadyKind) relayReadyMs ??= now;
+    return before[0] !== relayReadyMs || before[1] !== nipRsReadyMs;
   };
-  const nipRsReady = readyLatch(
-    () => {
-      const rs = reads.snapshot();
-      return rs.capability === "unsupported" || rs.completeness !== "unknown";
-    },
-    (listener) => reads.subscribe(listener),
-  );
-  const relayReady = relayActivity
-    ? readyLatch(
-        () => relayActivity.healthSnapshot().firstReadyKind !== undefined,
-        (listener) => relayActivity.subscribe(listener),
-      )
-    : undefined;
   const shadowTiming = () => {
-    const relayReadyMs = relayReady?.value();
-    const nipRsReadyMs = nipRsReady.value();
+    latchReady();
     return {
       ...(relayReadyMs !== undefined ? { relayReadyMs } : {}),
       ...(nipRsReadyMs !== undefined ? { nipRsReadyMs } : {}),
@@ -5555,14 +5520,17 @@ export function createRelaySession(
       nipRsPublishSamples: publishTiming.samples(),
     };
   };
-  /** Readiness latches tell at once; new samples arrive coalesced, after the
-   * work they time. */
+  /** Readiness tells at once; samples arrive later, coalesced. */
   const subscribeShadowTiming = (listener: () => void) => {
+    const ready = () => {
+      if (latchReady()) listener();
+    };
     const stops = [
-      nipRsReady.subscribe(listener),
-      ...(relayReady ? [relayReady.subscribe(listener)] : []),
       foldTiming.subscribe(listener),
       publishTiming.subscribe(listener),
+      reads.subscribe(ready),
+      channels.queries.subscribeList(ready, { traffic: false }),
+      sidebarPreferences.queries.subscribe(ready),
     ];
     return () => {
       for (const stop of stops) stop();

@@ -426,6 +426,8 @@ it("isolates throwing subscribeShadow listeners during session setup and teardow
     withActivityApi: false,
   });
   expect(proxy.shadow()?.relay).toBe("unsupported");
+  // Changes are told once, in a later task.
+  await new Promise((resolve) => setTimeout(resolve));
   expect(healthy).toHaveBeenCalledTimes(2);
   expect(reported).toHaveLength(1);
 
@@ -439,6 +441,7 @@ it("isolates throwing subscribeShadow listeners during session setup and teardow
     withActivityApi: true,
   });
   expect(proxy.shadow()?.relay).toBe("ready");
+  await new Promise((resolve) => setTimeout(resolve));
   expect(healthy).toHaveBeenCalledTimes(1);
 
   // Teardown finishes cleanly for both sessions even when the bad listener throws.

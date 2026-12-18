@@ -1,18 +1,14 @@
-import { plainText } from "../markdown/plain-text";
+import { plainText, PREVIEW_SOURCE_LIMIT } from "../markdown/plain-text";
 import { detailsBrief } from "../relay/audience";
 import type { ChannelMessage } from "../relay/contracts";
 import { projectForward } from "../relay/fold";
-import {
-  MAX_MARKDOWN_LENGTH,
-  visibleHtmlSource,
-} from "../relay/message-content";
+import { visibleHtmlSource } from "../relay/message-content";
 import { withoutRelayNotice } from "../relay/relayed-from";
 import { parseMediaTimeReply } from "./media-timecode";
 
 /** Use only the host's ordinary fallback body. Never ask a renderer whether
  * it claims the message or parse structured metadata as presentation. */
 function displayable(content: string) {
-  if (content.length > MAX_MARKDOWN_LENGTH) return false;
   // A malformed envelope can survive folding. Err on the side of hiding
   // ambiguous object/array payloads, including partial ones.
   const text = visibleHtmlSource(content).trimStart();
@@ -33,6 +29,11 @@ export function messagePreview(row: ChannelMessage): Preview {
   if (row.membership || row.audience === "agents") return "Message";
 
   const source = row.forward?.note ?? row.content;
+  // Forward projection and details extraction both parse Markdown. Fall back
+  // before either step because truncation can split a spoiler or link definition.
+  const sourceLength =
+    source.length + (row.forward?.snapshot.content.length ?? 0);
+  if (sourceLength > PREVIEW_SOURCE_LIMIT) return "Message";
   const shown = row.relayedFrom?.verified
     ? withoutRelayNotice(source, row.relayedFrom.notice)
     : source;
@@ -44,7 +45,6 @@ export function messagePreview(row: ChannelMessage): Preview {
       new Set(row.attachments.map(({ url }) => url)),
     );
   const text = forward?.note.content ?? note;
-  if (text.length > MAX_MARKDOWN_LENGTH) return "Message";
   const content = row.audience === "details" ? detailsBrief(text) : text;
   const removed = source.length - note.length;
   const seams =

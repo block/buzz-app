@@ -834,6 +834,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             href,
           );
         }
+        // Folding a linked thumbnail can leave an empty link in the prose.
+        if (previewLink && !labelText(children, true).trim()) return null;
         const plain = labelText(children) === href;
         return href ? (
           renderLink(

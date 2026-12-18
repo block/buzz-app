@@ -309,11 +309,6 @@ function previewService() {
     await runtime.dispose();
     await host.fiber.dispose();
   });
-  return { MessageBody, open };
-}
-
-it("shows only the brief and keeps a forwarded copy separate from the author's note", () => {
-  const { MessageBody } = previewService();
   const preview = (row: ChannelMessage) => (
     <MessageBody
       preview
@@ -322,6 +317,11 @@ it("shows only the brief and keeps a forwarded copy separate from the author's n
       onOpenLink={() => false}
     />
   );
+  return { MessageBody, open, preview };
+}
+
+it("shows only the brief and keeps a forwarded copy separate from the author's note", () => {
+  const { preview } = previewService();
   const row = message("one", "Notice\n\n⏱ 1:23 — **Brief**\n\nPrivate details");
   const view = render(
     preview({
@@ -358,6 +358,31 @@ it("shows only the brief and keeps a forwarded copy separate from the author's n
     view.rerender(preview(sensitive));
     expect(view.container).toHaveTextContent(/\S/);
     expect(view.container).not.toHaveTextContent(/private/i);
+  }
+});
+
+it("uses a neutral preview for costly Markdown in a message, details or forwarded copy", () => {
+  const { preview } = previewService();
+  // Repeated GFM autolink candidates can take seconds to parse.
+  const long = message("long", `x ${"www.a_".repeat(2_666)}`);
+  for (const row of [
+    long,
+    {
+      ...long,
+      audience: "details" as const,
+      content: `Brief\n\n${long.content}`,
+    },
+    {
+      ...message("forward", "Forwarded"),
+      forward: {
+        note: "Read this",
+        snapshot: { ...long, authorName: "Morgan" },
+      },
+    },
+  ]) {
+    const { container } = render(preview(row));
+    expect(container).toHaveTextContent(/\S/);
+    expect(container).not.toHaveTextContent(/www\.a|Brief|Read this/);
   }
 });
 
@@ -408,6 +433,7 @@ it("opens only locally readable preview links through the caller or session navi
         ...message(
           "link",
           [
+            "Please see [](https://example.org/public) before Friday.",
             "[1](buzz://channel/general)",
             "@Morgan in #general",
             "[web](https://example.org/docs)",
@@ -417,6 +443,9 @@ it("opens only locally readable preview links through the caller or session navi
             "[unsafe](javascript:alert)",
           ].join(" "),
         ),
+        // Folding a linked thumbnail leaves its link label empty.
+        attachmentSeams: ["Please see [".length],
+        attachments: [{ url: "https://example.org/i.png", kind: "image" }],
         mentions: [viewer],
       }}
       media={media}
@@ -426,7 +455,7 @@ it("opens only locally readable preview links through the caller or session navi
   );
   const channel = screen.getByRole("link", { name: "1" });
   const web = screen.getByRole("link", { name: "web" });
-  expect(screen.getAllByRole("link")).toHaveLength(3);
+  expect(view.container).toHaveTextContent("Please see before Friday.");
   expect(screen.getByRole("link", { name: "#general" })).toHaveAttribute(
     "href",
     "buzz://channel/general",
@@ -437,6 +466,7 @@ it("opens only locally readable preview links through the caller or session navi
   await user.hover(channel);
   await user.tab();
   expect(channel).toHaveFocus();
+  expect(screen.getAllByRole("link")).toHaveLength(3);
   expect(refer).not.toHaveBeenCalled();
   expect(onOpenLink).not.toHaveBeenCalled();
   expect(open).not.toHaveBeenCalled();

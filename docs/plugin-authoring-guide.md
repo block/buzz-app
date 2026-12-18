@@ -1240,7 +1240,12 @@ out of the tab order. The ordinary body's `lines` clamp does not apply here.
 
 Preview uses message Markdown, keeps spoilers masked and shows only the brief
 of a details message. It uses displayable fallback text or a neutral label
-for structured messages. It mounts no plugin renderers, media, copy controls
+for structured messages. Above 4,096 UTF-16 code units of Markdown source,
+it shows a neutral label without parsing the message. This limit applies
+before extracting a brief and counts a forward's note and copy together.
+Links with blank labels are omitted.
+
+Preview mounts no plugin renderers, media, copy controls
 or hover cards. Links use local access evidence without requesting lookups.
 On activation, `onOpenLink` can handle a link by returning true. Otherwise
 Buzz routes valid internal destinations in the session and leaves ordinary

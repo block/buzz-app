@@ -31,6 +31,7 @@ import {
   knownOwnerName,
   OWNER_SUFFIX,
   ownerProfileButtonLabel,
+  useArrivesLate,
   YOUR_AGENT,
 } from "../../features/profiles/owner-label";
 import type { Navigation } from "../../features/navigation/controller";
@@ -286,6 +287,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
   onHighlightMove?: ((key: string, event: PointerEvent) => void) | undefined;
 }) {
   const ownAgent = !!verifiedOwner && verifiedOwner === session.viewer;
+  const lateOwner = useArrivesLate(!!verifiedOwner && !!ownerName);
   const addButtonProps = {
     variant: "prominent",
     size: "xs",
@@ -362,7 +364,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
           </span>
           {verifiedOwner && ownerName && (
             <span
-              className={`${styles.manager}${ownAgent ? "" : " buzz-arrive"}`}
+              className={`${styles.manager}${lateOwner && !ownAgent ? " buzz-arrive" : ""}`}
             >
               {ownerClickable ? (
                 <BaseButton

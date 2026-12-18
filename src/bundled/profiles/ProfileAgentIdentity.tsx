@@ -3,6 +3,7 @@ import { profileTarget } from "../../features/profiles/target";
 import {
   agentOwnerLabel,
   ownerProfileButtonLabel,
+  useArrivesLate,
 } from "../../features/profiles/owner-label";
 import type { RelaySession } from "../../features/relay/session";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -22,13 +23,14 @@ export function ProfileAgentIdentity({
 }) {
   const { shown, known } = useProfileNames(session, owner);
   const self = owner === viewer;
+  const late = useArrivesLate(self || !!known);
   if (!self && !known) return null;
   const name = agentOwnerLabel(owner, viewer, known ?? "");
   const target = profileTarget(owner);
   return (
     <section
       aria-label="Agent identity"
-      className={`${styles.agentIdentity}${self ? "" : " buzz-arrive"}`}
+      className={`${styles.agentIdentity}${late && !self ? " buzz-arrive" : ""}`}
     >
       <div>
         {target && context?.canOpen(target) ? (

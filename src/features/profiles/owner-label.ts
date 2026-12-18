@@ -1,3 +1,5 @@
+import { useRef } from "react";
+
 /** The wording for an agent's verified owner, shared by the member list,
  * mention menu, agent profile and message bylines. */
 export const YOUR_AGENT = "Your agent";
@@ -27,4 +29,11 @@ export function knownOwnerName(
     | undefined,
 ) {
   return (!profile?.nameIsFallback && profile?.name?.trim()) || undefined;
+}
+
+/** True once a label that was missing at mount shows up, so only a late name
+ * fades in; a cached one, a remount or a row scrolled back shows at once. */
+export function useArrivesLate(shown: boolean) {
+  const missingAtMount = useRef(!shown);
+  return missingAtMount.current && shown;
 }

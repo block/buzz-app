@@ -3972,12 +3972,15 @@ export function createRelaySession(
           },
         ),
         ...activityRecovery,
-        // Visibility owns its quiet retries and exhausts without `transient`,
-        // so this source only reports `busy`; its retry is not reached.
+        // Visibility retries quietly first; a transient exhaustion then
+        // enters recovery, which reads once per tick (see `recovery`).
         recoverable(
           lifecycle.capability.subscribe,
           () => loadState(lifecycle.capability.snapshot()),
-          () => void lifecycle.capability.refreshVisibility(),
+          () =>
+            void lifecycle.capability.refreshVisibility(undefined, {
+              recovery: true,
+            }),
         ),
       ])
     : undefined;

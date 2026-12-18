@@ -44,6 +44,7 @@ import {
 } from "react";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
+import type { DmVisibility } from "../../features/relay/channel-lifecycle";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import {
@@ -113,6 +114,7 @@ import type {
 } from "../../features/relay/unread";
 import type { SidebarFrame } from "../../features/channel-navigation/SidebarFrame";
 import { Button } from "../../shared/design-system/ui/Button";
+import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import {
   ContextMenuRoot,
   ContextMenuTrigger,
@@ -249,6 +251,8 @@ type Inventory = {
 };
 
 const noSubscription = () => () => {};
+const isVisibilityFailure = ({ status, transient }: DmVisibility) =>
+  status === "error" && !transient;
 const emptyCreateActions: readonly RegisteredCreateAction[] = [];
 const noCreateActions = () => emptyCreateActions;
 const sameOrder = (a: readonly string[], b: readonly string[]) =>
@@ -857,10 +861,11 @@ export function ChannelInventory({
     () => lifecycle.snapshot().hidden,
     () => lifecycle.snapshot().hidden,
   );
+  // Session recovery retries a transient failure; only others need the person.
   const visibilityFailed = useSyncExternalStore(
     lifecycle.subscribe,
-    () => lifecycle.snapshot().status === "error",
-    () => lifecycle.snapshot().status === "error",
+    () => isVisibilityFailure(lifecycle.snapshot()),
+    () => isVisibilityFailure(lifecycle.snapshot()),
   );
   const visibilityRequest = useRef<AbortController | undefined>(undefined);
   // Roster commits join an in-flight refresh; only unmount or a new lifecycle
@@ -3182,18 +3187,16 @@ export function ChannelInventory({
           </ToastNotice>
         ))}
         {!cached && visibilityFailed && (
-          <div role="alert">
-            Hidden conversations could not be refreshed.{" "}
-            <Button
-              onClick={() =>
-                void lifecycle.refreshVisibility(
-                  visibilityRequest.current?.signal,
-                )
-              }
-            >
-              Retry hidden conversations
-            </Button>
-          </div>
+          <LoadStatusIndicator
+            state="error"
+            label="Retry hidden conversations"
+            reason="Hidden conversations could not be refreshed."
+            onRetry={() =>
+              void lifecycle.refreshVisibility(
+                visibilityRequest.current?.signal,
+              )
+            }
+          />
         )}
       </>
     ),

@@ -6067,9 +6067,25 @@ describe("goose turns through the agent gateway", () => {
         },
       },
     );
-    const f = setup({ forwarding, provider: "databricks" });
+    const f = setup({ forwarding, provider: "databricks", hold: true });
     try {
       await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      // A follow-up dispatched at the revision the turn opened at steers it.
+      await f.deliver(
+        message("2", "@Gander and the tests", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+        dispatched({ ...enabled, revision: 3 } as unknown as typeof enabled),
+      );
+      await vi.waitFor(() =>
+        expect(f.fake.geese[0]?.turns[0]?.steered).toHaveLength(1),
+      );
+      f.fake.geese[0]?.turns[0]?.finish();
       await vi.waitFor(() => expect(g.calls).toContain("close 2"));
       expect(g.opens.map((open) => open.routeRevision)).toEqual([2, 3]);
       // The revoked generation is closed before the turn runs on the next.
@@ -6925,6 +6941,20 @@ describe("goose turns through the agent gateway", () => {
       await f.deliver(root, dispatched());
       await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
       expect(f.runtime.sessionState(agent, place)).toBe("active");
+      // A steer goose has taken stops with the turn, as quietly.
+      await f.deliver(
+        message("2", "@Gander and the tests", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+        dispatched(),
+      );
+      await vi.waitFor(() =>
+        expect(f.fake.geese[0]?.turns[0]?.steered).toHaveLength(1),
+      );
       await f.runtime.session(agent, place, "interrupt");
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));
       expect(f.fake.geese[0]?.killed).toBe(true);
@@ -6954,10 +6984,13 @@ describe("goose turns through the agent gateway", () => {
           ["p", self],
         ],
       });
-      await f.deliver(later, dispatched());
+      // A steer runs on the turn's own model: its route is never asked.
+      const steerRoute = vi.fn(async () => ({ model: "goose-model-c" }));
+      await f.deliver(later, { ...dispatched(), route: steerRoute });
       const turn = f.fake.geese[0]?.turns[0];
       await vi.waitFor(() => expect(turn?.steered).toHaveLength(1));
       expect(turn?.steered[0]).toContain("also check the tests");
+      expect(steerRoute).not.toHaveBeenCalled();
       // One generation and one goose: the message joined the turn.
       expect(g.opens).toHaveLength(1);
       expect(f.fake.geese).toHaveLength(1);
@@ -6979,6 +7012,61 @@ describe("goose turns through the agent gateway", () => {
       await flush(30);
       expect(turn?.steered).toHaveLength(1);
       turn?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      // Message 3's turn runs while 4 still waits: a later message waits
+      // behind 4 rather than steer 3's turn past it.
+      await vi.waitFor(() => expect(f.fake.geese[1]?.turns).toHaveLength(1));
+      const second = f.fake.geese[1]?.turns[0];
+      expect(second?.text).toContain("redo it");
+      await f.deliver(reply("5", "@Gander then ship it"), dispatched());
+      await flush(30);
+      expect(second?.steered).toEqual([]);
+      second?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[2]?.turns).toHaveLength(1));
+      const third = f.fake.geese[2]?.turns[0];
+      expect(third?.text).toContain("and the docs");
+      expect(third?.text).not.toContain("then ship it");
+      third?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[3]?.turns).toHaveLength(1));
+      expect(f.fake.geese[3]?.turns[0]?.text).toContain("then ship it");
+      f.fake.geese[3]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 4"));
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("asks a follow-up's model route once goose refuses its steer and it runs as the next prompt", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      const turn = f.fake.geese[0]?.turns[0];
+      // Another run took its place: goose refuses the steer.
+      if (turn) turn.runId = "run-elsewhere";
+      const route = vi.fn(async () => ({ model: "goose-model-b" }));
+      await f.deliver(
+        message("2", "@Gander and the tests", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+        { ...dispatched(), route } as Partial<Delivery>,
+      );
+      await flush(30);
+      expect(turn?.steered).toEqual([]);
+      turn?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(2));
+      expect(f.fake.geese[0]?.turns[1]?.text).toContain("and the tests");
+      expect(route).toHaveBeenCalledTimes(1);
+      f.fake.geese[0]?.turns[1]?.finish();
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));
     } finally {
       f.runtime.dispose();

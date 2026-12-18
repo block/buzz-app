@@ -76,9 +76,10 @@ export type ForwardedTurn = Readonly<{
   keep?(session: string): boolean;
   /** Told of a new session once it is kept, before its first prompt. */
   started?(session: string): void;
-  /** Told the session while its prompt runs, so a later message can steer
-   * it, then `undefined` once that prompt and every steer have answered. */
-  steerable?(session: AcpSession | undefined): void;
+  /** Told the session while its prompt runs, with the route revision its
+   * generation opened at, so a later message can steer it; then `undefined`
+   * once that prompt and every steer have answered. */
+  steerable?(session: AcpSession | undefined, revision?: number): void;
   /** Told the turn's retirement before it ends: `retired` settles once the
    * process has exited and native has closed the generation, `exited` once
    * the process has, and never rejects. */
@@ -209,7 +210,7 @@ export async function forwardedTurn(
       );
       if (text === undefined) return { ok: true, undelivered: true };
       sent = true;
-      turn.steerable?.(open);
+      turn.steerable?.(open, generation.revision);
       const result = await abortable(
         open.send(text, turn.activity, turn.model, turn.effort, turn.kept),
         halt.signal,

@@ -405,11 +405,16 @@ it.each(["missing", "error"])(
     const loading = thread.refresh();
     const lookup = await h.sent();
     expect(lookup.filters[0]?.ids).toEqual([root.id]);
+    expect(lookup.filters[0]?.consistency).toBeUndefined();
     h.traffic.receive([aux(5, root)]);
     lookup.respond([root]);
     const recheck = await h.sent();
-    if (outcome === "error") recheck.fail(new Error("offline"));
+    // A lagging replica still serves the original after the live deletion.
+    if (recheck.filters[0]?.consistency !== "strong") recheck.respond([root]);
+    else if (outcome === "error") recheck.fail(new Error("offline"));
     else recheck.respond([]);
+    await flush();
+    for (const request of h.pending) request.fail(new Error("offline"));
     await loading;
     expect(exposed).toBe(false);
     expect(h.session.thread("a", root.id).snapshot().root).toBeUndefined();

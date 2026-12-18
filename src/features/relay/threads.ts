@@ -1024,8 +1024,13 @@ export function createThreadView({
         // page.
         readKind: replace && !(background && older) ? "refresh" : "older",
       });
-    const readRoot = (id: string, fresh = false, source = reader) =>
-      source.read([{ ids: [id], "#h": [channelId], limit: 1 }], {
+    const readRoot = (
+      id: string,
+      fresh = false,
+      source = reader,
+      route: { consistency?: "strong" } = {},
+    ) =>
+      source.read([{ ids: [id], "#h": [channelId], limit: 1, ...route }], {
         signal: owned.signal,
         fresh,
         ...yielding,
@@ -1126,7 +1131,10 @@ export function createThreadView({
         if (!active()) return;
         if (discoveryInvalidated && selected.length) {
           discoveryInvalidated = false;
-          selected = await readRoot(messageId, true, targetReader);
+          // A fresh client request can still hit a lagging replica.
+          selected = await readRoot(messageId, true, targetReader, {
+            consistency: "strong",
+          });
           if (!active()) return;
           if (discoveryInvalidated && selected.length)
             throw new Error("The selected message changed during lookup.");

@@ -99,6 +99,7 @@ createInterface({input:process.stdin}).on('line', (line) => {
   const wire = JSON.parse(line);
   log(wire);
   if (wire.testComplete) { result(); return; }
+  if (wire.testBackgroundDone) { send({type:'system',subtype:'background_tasks_changed',tasks:[]}); return; }
   if (wire.type === 'control_request') {
     send({type:'control_response',response:{subtype:'success',request_id:wire.request_id,response:{models:[{value:'haiku'}]}}});
     if (wire.request.subtype === 'interrupt') {
@@ -108,6 +109,7 @@ createInterface({input:process.stdin}).on('line', (line) => {
     if (resume && !existsSync(session+'.saved')) { process.stderr.write('No conversation found'); process.exit(1); }
     writeFileSync(session+'.saved','saved');
     send({type:'system',subtype:'init',session_id:'session-1',model:'haiku'});
+    if (wire.message.content.includes('background-request')) { send({type:'system',subtype:'background_tasks_changed',tasks:[{id:'background'}]}); result(); return; }
     if (wire.message.content === 'hold' || wire.message.content.includes('hold-request') || (wire.message.content === '/compact' && existsSync('hold-compact'))) return;
     const attachment = wire.message.content.includes('send-attachment-request');
     send({type:'control_request',request_id:'tool',request:{subtype:'mcp_message',server_name:'buzz',message:{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:attachment || wire.message.content.includes('read-path-request')?'send':'read',arguments:attachment?{text:'Remote attachment',files:['/managed/looking/path.bin'],audience:'everyone'}:{path:'proof.bin',audience:'everyone'}}}}});
@@ -136,6 +138,14 @@ createInterface({input:process.stdin}).on('line', (line) => {
           child.signalCode === null
         )
           child.stdin?.write(`${JSON.stringify({ testComplete: true })}\n`);
+    },
+    /** Ends the background task a `background-request` turn left running. */
+    backgroundDone: () => {
+      for (const child of children)
+        if (child.exitCode === null && child.signalCode === null)
+          child.stdin?.write(
+            `${JSON.stringify({ testBackgroundDone: true })}\n`,
+          );
     },
     wires: async () =>
       (await readFile(join(directory, "wire.jsonl"), "utf8"))
@@ -447,6 +457,19 @@ it("keeps a remote session open across a provider update until its turn and comp
     await vi.waitFor(() => expect(f.disposed).toHaveLength(2));
   } finally {
     f.finish();
+    await f.cleanup();
+  }
+});
+
+it("keeps a remote session open across a provider update until its background task ends", async () => {
+  const f = await remoteFixture();
+  try {
+    await f.deliver("background-request");
+    f.update();
+    expect(f.disposed).toEqual([]);
+    f.backgroundDone();
+    await vi.waitFor(() => expect(f.disposed).toHaveLength(1));
+  } finally {
     await f.cleanup();
   }
 });

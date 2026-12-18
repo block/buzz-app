@@ -38,7 +38,9 @@ while the app runs.
 An update of a plugin whose agent execution sessions have work running doesn't
 stop that work. The new revision starts at once and takes every new session.
 A session with no work running ends at the update, and a session with work
-ends when its work does, so the next turn opens on the new revision. The old
+ends when its work does, so the next turn opens on the new revision. A message
+that arrives while a session's turn still runs stays with that session, even
+when it runs as a turn of its own after that one. The old
 revision stays loaded until its last session ends, and at most one hour.
 Until then both revisions run: the old one's timers, subscriptions and storage
 writes go on beside the new one's, though only the new revision's

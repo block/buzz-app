@@ -1894,6 +1894,11 @@ export class ClaudeRuntime {
     // Deliveries keep their order: a later one waits on this handover, and
     // one with nothing to wait for is handed over before `run` returns.
     if (!wait && !handoff.deferred && !admittedDeferred) await handed;
+    // A background task can outlive the turn and still reply, so a draining
+    // remote session stays open until the session is idle.
+    this.target?.workingUntil(
+      done.catch(() => {}).then(() => entry.sessions.idle(key)),
+    );
     // The turn outlives `run`, which the host is told so it shows it as
     // working, and whether it failed signed out.
     workingUntil(

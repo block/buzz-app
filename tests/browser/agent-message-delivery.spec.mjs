@@ -11,6 +11,7 @@ async function openDelivery(
     privateChannel = false,
     communityOrigin = community,
     transientAddressFailure = false,
+    cachedStartup = false,
   } = {},
 ) {
   await page.goto(`${sourceOrigin}/message-delivery-test`);
@@ -21,6 +22,7 @@ async function openDelivery(
       privateChannel,
       communityOrigin,
       transientAddressFailure,
+      cachedStartup,
     }) => {
       const { eventDto } = await import("/src/features/relay/events.ts");
       const { httpReadError } = await import("/src/features/relay/errors.ts");
@@ -30,7 +32,7 @@ async function openDelivery(
       const { relayPartition } = await import(
         "/src/features/relay/partition.ts"
       );
-      const { keypair, metadata, signed } = await import(
+      const { cachedRoster, keypair, metadata, signed } = await import(
         "/src/features/relay/testing.ts"
       );
       const { AgentMessageOutbox, messageQueues, readAgentMessageReceipt } =
@@ -121,6 +123,12 @@ async function openDelivery(
       let prepared = false;
       let resumeDispatch;
       const discovery = { 39000: summary, 39002: roster("bot", 0) };
+      let releaseDiscovery;
+      const discoveryResponse = cachedStartup
+        ? new Promise((resolve) => {
+            releaseDiscovery = resolve;
+          })
+        : undefined;
       function readFixture(filter) {
         if (filter.ids) {
           if (receiptReadUnavailable)
@@ -135,7 +143,7 @@ async function openDelivery(
           .map((kind) => discovery[kind])
           .filter(Boolean);
       }
-      const app = createRelaySession({
+      const transport = {
         scope: communityOrigin,
         viewer: viewer.pubkey,
         relayAuthor: relay.pubkey,
@@ -153,6 +161,12 @@ async function openDelivery(
               .filter(({ id }) => address.ids.includes(id))
               .map(eventDto);
           }
+          if (
+            filters.some(({ kinds }) =>
+              kinds?.some((kind) => kind === 39000 || kind === 39002),
+            )
+          )
+            await discoveryResponse;
           return [...new Set(filters.flatMap(readFixture))];
         },
         media() {},
@@ -160,8 +174,23 @@ async function openDelivery(
           receive = callbacks.receive;
           return { update() {}, prioritize() {}, retry() {}, dispose() {} };
         },
-      });
+      };
+      const app = createRelaySession(
+        transport,
+        cachedStartup
+          ? {
+              prepared: true,
+              persistence: {
+                roster: cachedRoster(relay.pubkey, Object.values(discovery)),
+                read: async () => [],
+                write: async () => {},
+                retain: async () => {},
+              },
+            }
+          : undefined,
+      );
       const { session } = app;
+      if (cachedStartup) await app.restore();
       session.channels.ensureList();
       if (session.channels.list().status !== "ready") {
         await new Promise((resolve) => {
@@ -229,6 +258,8 @@ async function openDelivery(
       let wakes = 0;
       globalThis.deliveryTest = {
         registrationKey: [op.partition, route],
+        localAccess: () => session.agentMessageAccess(caller.pubkey, route),
+        releaseDiscovery: () => releaseDiscovery(),
         addOtherChannel: () => {
           receive([
             metadata(relay, otherChannel, "Builds", 1700000000, [
@@ -323,6 +354,7 @@ async function openDelivery(
       privateChannel,
       communityOrigin,
       transientAddressFailure,
+      cachedStartup,
     },
   );
 }
@@ -732,7 +764,7 @@ test("registers an exact address before sending and uses it after a cold restart
   expect(posts).toHaveLength(1);
 });
 
-test("retries a cold registration after a restart and temporary relay failure", async ({
+test("resumes cold registration after channel confirmation and a temporary relay failure", async ({
   page,
   context,
   sourceOrigin,
@@ -758,7 +790,15 @@ test("retries a cold registration after a restart and temporary relay failure", 
   await openDelivery(page, sourceOrigin, {
     ...options,
     transientAddressFailure: true,
+    cachedStartup: true,
   });
+  expect(
+    await page.evaluate(() => ({
+      access: globalThis.deliveryTest.localAccess(),
+      reads: globalThis.deliveryTest.addressReads(),
+    })),
+  ).toEqual({ access: "unknown", reads: 0 });
+  await page.evaluate(() => globalThis.deliveryTest.releaseDiscovery());
   await expect
     .poll(() => page.evaluate(() => globalThis.deliveryTest.addressReads()))
     .toBe(2);

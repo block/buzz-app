@@ -1980,7 +1980,7 @@ export function createRelaySession(
   const addressRegistration =
     !!transport && !options.cachedOnly && typeof indexedDB !== "undefined";
 
-  function canRegisterMessageAddress({ channel }: AgentMessageAddress) {
+  function canRegisterMessageAddress(channel: string) {
     if (closed || revoking || cacheClearing || options.cachedOnly) return false;
     const summary = channels.queries.get?.(channel);
     return (
@@ -2035,20 +2035,21 @@ export function createRelaySession(
     return checkAgentMessageAddress(route, (id) => known.get(id));
   }
 
+  const addressRecoveryWaitingForChannel = new Map<string, number>();
   let addressRecoveryAfterReconnect = false;
+  let addressRecoveryConnection = 0;
   async function recoverRegisteredAddresses() {
     const journal = messageAddressRegistrations();
     const registrations = await journal.addressRecoveries(readScope);
+    addressRecoveryWaitingForChannel.clear();
     addressRecoveryAfterReconnect = false;
     for (const registration of registrations) {
       if (closed) return;
       const { route, expiresAt } = registration;
+      const { channel } = route;
       const epoch = accessEpoch;
       const current = () => !closed && epoch === accessEpoch;
-      if (
-        expiresAt <= Date.now() ||
-        channels.queries.revoked?.(route.channel)
-      ) {
+      if (expiresAt <= Date.now() || channels.queries.revoked?.(channel)) {
         await journal.settleAddressRecovery(
           readScope,
           registration,
@@ -2057,36 +2058,49 @@ export function createRelaySession(
         );
         continue;
       }
-      if (!canRegisterMessageAddress(route)) {
-        // A reconnect may still need to apply fresh channel metadata.
-        addressRecoveryAfterReconnect = true;
+      const waitForChannel = () => {
+        const previous = addressRecoveryWaitingForChannel.get(channel) ?? 0;
+        addressRecoveryWaitingForChannel.set(
+          channel,
+          Math.max(previous, expiresAt),
+        );
+      };
+      if (!canRegisterMessageAddress(channel)) {
+        waitForChannel();
         continue;
       }
+      const connection = addressRecoveryConnection;
       const proof = await finiteRead(
-        [{ "#h": [route.channel], limit: 1 }],
+        [{ "#h": [channel], limit: 1 }],
         {
           signal: AbortSignal.timeout(
             Math.max(0, Math.min(10_000, expiresAt - Date.now())),
           ),
         },
         (signal) => {
-          if (!current() || !canRegisterMessageAddress(route))
+          if (!current() || !canRegisterMessageAddress(channel))
             throw new DOMException(
               "Stale message address recovery",
               "AbortError",
             );
           return recoverMessageAddress(route, signal, true);
         },
-      ).catch(() => {
-        addressRecoveryAfterReconnect = true;
-        return undefined;
-      });
-      if (proof === undefined) continue;
+      ).catch(() => undefined);
+      if (!canRegisterMessageAddress(channel)) {
+        waitForChannel();
+        continue;
+      }
+      if (proof === undefined) {
+        // The connection can return while the previous attempt winds down.
+        if (addressRecoveryConnection !== connection) scheduleAddressRecovery();
+        else addressRecoveryAfterReconnect = true;
+        continue;
+      }
       await journal.settleAddressRecovery(
         readScope,
         registration,
         proof === "verified",
-        () => current() && canRegisterMessageAddress(route),
+        () => current() && canRegisterMessageAddress(channel),
       );
     }
   }
@@ -2126,7 +2140,7 @@ export function createRelaySession(
     } catch {
       return "unavailable" as const;
     }
-    if (!route.root || !canRegisterMessageAddress(route))
+    if (!route.root || !canRegisterMessageAddress(route.channel))
       return "unavailable" as const;
     const proof = checkAgentMessageAddress(route, provenAgentAddressEvent);
     if (proof === "invalid") return "unavailable" as const;
@@ -2135,7 +2149,7 @@ export function createRelaySession(
       readScope,
       route,
       proof === "verified",
-      () => epoch === accessEpoch && canRegisterMessageAddress(route),
+      () => epoch === accessEpoch && canRegisterMessageAddress(route.channel),
     );
     if (result === "needs-recovery") scheduleAddressRecovery();
     return result;
@@ -3855,6 +3869,7 @@ export function createRelaySession(
     // The live layer owns its own reconnect recovery; retry the rest.
     if (connected && !liveWasConnected) {
       recovery?.retryNow(liveRecovery);
+      addressRecoveryConnection++;
       if (addressRecoveryAfterReconnect) scheduleAddressRecovery();
     }
     liveWasConnected = connected;
@@ -6177,12 +6192,25 @@ export function createRelaySession(
   const stopInterests = channels.queries.subscribeList(updateInterests, {
     traffic: false,
   });
+  let addressRecoveryStarted = false;
   const stopAddressRecovery = addressRegistration
     ? channels.queries.subscribeList(
         () => {
-          if (channels.queries.list().status !== "ready") return;
-          stopAddressRecovery?.();
-          scheduleAddressRecovery();
+          if (
+            !addressRecoveryStarted &&
+            channels.queries.list().status === "ready"
+          ) {
+            addressRecoveryStarted = true;
+            scheduleAddressRecovery();
+          }
+          for (const [channel, expiresAt] of addressRecoveryWaitingForChannel) {
+            if (expiresAt <= Date.now())
+              addressRecoveryWaitingForChannel.delete(channel);
+            else if (canRegisterMessageAddress(channel)) {
+              addressRecoveryWaitingForChannel.delete(channel);
+              scheduleAddressRecovery();
+            }
+          }
         },
         { traffic: false },
       )

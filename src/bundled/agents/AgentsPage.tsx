@@ -33,6 +33,7 @@ import type {
 import { PanelWorkspace } from "../../features/panels/PanelWorkspace";
 import { PaneShownScope } from "../../features/panels/pane-shown";
 import { AgentMessageButton } from "./AgentMessageButton";
+import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import { ProviderDialog } from "./ProviderDialog";
 // Agents, teams, and marketplace, with creation and import from their menus.
 import {
@@ -62,6 +63,9 @@ import { AgentCard, AgentPortrait, TeamCard } from "./AgentCard";
 import { AgentInventoryDrag, DraggableAgentRow } from "./AgentInventoryDrag";
 import { useAgentOrder } from "./agent-order";
 import { AgentCreateDialog, TypeIcon } from "./AgentCreateDialog";
+import { pairingAvailable } from "../../features/pairing/client";
+import { AddRemoteAgentsDialog } from "./AddRemoteAgentsDialog";
+import { RemoteAgentTabs } from "./RemoteAgentTabs";
 import { NewAgentTile } from "./NewAgentTile";
 import type { ChannelChoice } from "../../features/agents/attention";
 import {
@@ -173,6 +177,7 @@ const importReminderKey = "agent-community-import:dismissed";
 
 /** The type's one-line summary of an agent; its title when it has none. */
 function summaryOf(agent: Agent, type: RegisteredAgentType | undefined) {
+  if (agent.selfHosted) return "On your server";
   if (agent.place === "elsewhere")
     return type && !type.remote ? "On another device" : "Harness unavailable";
   if (agent.unfinished) return "Setup unfinished";
@@ -247,6 +252,7 @@ export function AgentsPage({
   };
   const [selectedKey, setSelectedKey] = useState<string>();
   const [creating, setCreating] = useState(false);
+  const [addingRemote, setAddingRemote] = useState(false);
   // Which import the dialog shows follows the menu it was opened from.
   const [flow, setFlow] = useState<"import" | "import-team">();
   // A team being edited by its id, or "new" for one being made.
@@ -296,6 +302,9 @@ export function AgentsPage({
     discoveryIncomplete ||
     legacy.teams.length + teamsToJoin(snapshot.teams, joinable).length > 0;
   const firstAgent = snapshot.status === "ready" && !snapshot.agents.length;
+  // Pairing a server needs the desktop's own account keys.
+  const canAddRemote =
+    snapshot.status === "ready" && !!connection.viewer && pairingAvailable();
   const [localProviderKey, setLocalProviderKey] = useState<string>();
   const routed = !!navigation && !!navigator;
   const providerKey = routed
@@ -604,6 +613,12 @@ export function AgentsPage({
         <MenuItem onClick={openImport}>
           <DownloadIcon size={16} aria-hidden="true" /> Import an agent
         </MenuItem>
+        <MenuItem
+          disabled={!canAddRemote}
+          onClick={() => setAddingRemote(true)}
+        >
+          <PlusIcon size={16} aria-hidden="true" /> Add remote agents
+        </MenuItem>
       </MenuPopup>
     </MenuRoot>
   );
@@ -652,6 +667,15 @@ export function AgentsPage({
           onClick={openImport}
         />
       )}
+      <NewAgentTile
+        label="Add remote agents"
+        secondary
+        // Spans the row when it would be left alone on one, beside no
+        // "Import from a file".
+        fullWidth={!firstAgent || canImport}
+        disabled={!canAddRemote}
+        onClick={() => setAddingRemote(true)}
+      />
     </div>
   );
   // Teams have no marketplace, so New team offers only making and importing.
@@ -941,7 +965,9 @@ export function AgentsPage({
             <Teams
               agents={agents}
               saved={snapshot.agents.filter(
-                (agent) => agent.place !== "elsewhere" && !agent.unfinished,
+                (agent) =>
+                  (agent.place !== "elsewhere" || agent.selfHosted) &&
+                  !agent.unfinished,
               )}
               teams={teams}
               editing={editing}
@@ -1128,6 +1154,16 @@ export function AgentsPage({
             setLeavingTeam(undefined);
             leavingTeam.then();
           }}
+        />
+      )}
+      {addingRemote && (
+        <AddRemoteAgentsDialog
+          agents={agents}
+          viewer={connection.viewer}
+          community={
+            connection.status === "ready" ? connection.origin : undefined
+          }
+          onClose={() => setAddingRemote(false)}
         />
       )}
       {creating && (
@@ -1789,7 +1825,17 @@ function AgentPeek({
         onClose={onClose}
       />
       {notice}
-      {agent.place === "elsewhere" ? (
+      {agent.selfHosted ? (
+        <>
+          <p className="m-0 text-body-sm text-secondary">
+            It runs on your own server with buzz-agent-host, which holds its
+            key.
+          </p>
+          <SelfHostedIdentity agents={agents} agent={agent} />
+          <RemoteAgentTabs agents={agents} agent={agent} type={type} />
+          <AgentDelete agents={agents} agent={agent} onRemoved={onRemoved} />
+        </>
+      ) : agent.place === "elsewhere" ? (
         <p className="m-0 text-body-sm text-secondary">
           {type && !type.remote ? (
             <>
@@ -1838,6 +1884,79 @@ function AgentPeek({
         </>
       )}
     </div>
+  );
+}
+
+/** A self-hosted agent's name and avatar, saved to its listing, which its
+ * server mirrors into its profile. */
+export function SelfHostedIdentity({
+  agents,
+  agent,
+}: {
+  agents: Agents;
+  agent: Agent;
+}) {
+  // Follows its name until edited here.
+  const [draft, setName] = useState<string>();
+  const name = draft ?? agent.name;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [avatar, setAvatar] = useState(false);
+  const avatarButton = useRef<HTMLButtonElement>(null);
+  const rename = async () => {
+    if (saving || name.trim() === agent.name) return;
+    setSaving(true);
+    setError("");
+    try {
+      await agents.save(agent.key, { name });
+      setName(undefined);
+    } catch (reason) {
+      setError(message(reason));
+    }
+    setSaving(false);
+  };
+  return (
+    <>
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void rename();
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <Input
+            aria-label="Name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+          <Button
+            type="submit"
+            loading={saving}
+            disabled={saving || name.trim() === agent.name}
+          >
+            Rename
+          </Button>
+          <Button ref={avatarButton} onClick={() => setAvatar(true)}>
+            Change avatar
+          </Button>
+        </div>
+        {error && (
+          <p role="alert" className="m-0 text-body-sm text-danger">
+            {error}
+          </p>
+        )}
+      </form>
+      {/* Outside the form: a submit inside its portal would bubble to it. */}
+      {avatar && (
+        <AgentIdentityDialog
+          agent={agent}
+          agents={agents}
+          finalFocus={avatarButton}
+          onClose={() => setAvatar(false)}
+        />
+      )}
+    </>
   );
 }
 

@@ -110,6 +110,7 @@ import type {
 } from "./native";
 import type { MentionRefusal } from "./owner-attestation";
 import type { AgentKey } from "./membership";
+import type { AddedAgent } from "../pairing/client";
 import type { AgentStore } from "./state";
 import type { AgentRecord, SkippedObject, Team } from "./store";
 import type { AddedTool } from "../../buzz-mcp/session-tools";
@@ -143,6 +144,9 @@ export type Agent<Config = unknown> = Readonly<{
   /** A hosted agent its provider made whose setup has not finished; `finish`
    * continues it. */
   unfinished?: true;
+  /** Runs on the owner's own server (`buzz-agent-host`), listed with the
+   * `remote` tag `self-hosted`; its place is `elsewhere`. */
+  selfHosted?: true;
   /** Why its last Delete stopped after it was archived (or its community
    * archives nothing) and its provider couldn't remove it; `removeFromBuzz`
    * then takes it out of Buzz without its provider. */
@@ -193,7 +197,8 @@ export type AgentChange<Config = unknown> = Readonly<{
   /** Slug to new value; `null` deletes the object. */
   attention?: Readonly<Record<string, AttentionValue | null>>;
   /** Rejects an Attention edit if any displayed object changed before saving. */
-  attentionExpected?: Readonly<Record<string, AttentionObject>>;
+  /** Each slug's object as last read; `null` expects it absent. */
+  attentionExpected?: Readonly<Record<string, AttentionObject | null>>;
   /** Sets only a watch's enabled state, if the displayed object is still current. */
   watchEnabled?: Readonly<
     Record<string, Readonly<{ enabled: boolean; expected: AttentionObject }>>
@@ -2261,6 +2266,9 @@ export type Agents = {
    * it couldn't check, for an agent here. */
   // biome-ignore lint/suspicious/noConfusingVoidType: fakes and hosted agents resolve with nothing
   remove(agent: AgentKey): Promise<AgentRemoval | void>;
+  /** Lists agents a server just stored from a remote-agent pairing in the
+   * selected community, each with its config channel. */
+  addRemoteAgents(agents: readonly AddedAgent[]): Promise<void>;
   /** The communities the owner's agent `pubkey` is in on this device, as
    * Delete leaves them: each one's origin, whether it is connected, and
    * whether a Delete or Remove there started and hasn't finished. */

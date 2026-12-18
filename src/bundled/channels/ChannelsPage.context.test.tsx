@@ -338,6 +338,35 @@ const latest = (channelId: string) => renders(channelId).at(-1);
 const timeline = (channelId: string) =>
   document.querySelector(`[data-channel-timeline="${channelId}"]`);
 
+it.each([undefined, 40, 120])(
+  "uses recent relay reads for cold channel feedback (%s ms)",
+  async (latency) => {
+    const h = await channelsPage({ holdHead: true });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    try {
+      if (latency !== undefined) {
+        h.session.channels.ensure("beta");
+        vi.advanceTimersByTime(latency);
+        await flush();
+      }
+      vi.useFakeTimers({
+        toFake: ["performance", "setTimeout", "clearTimeout"],
+      });
+      h.go(h.visit(h.target("alpha"), "visit"));
+      expect(h.held).toHaveLength(1);
+      if (latency === 40) {
+        act(() => vi.advanceTimersByTime(149));
+        expect(screen.queryByText(/Loading messages/)).toBeNull();
+        act(() => vi.advanceTimersByTime(1));
+      }
+      expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+    } finally {
+      vi.useRealTimers();
+      if (h.held.length) await h.release();
+    }
+  },
+);
+
 it("holds the list from the visit's start, then reveals the root beside the thread", async () => {
   const h = await channelsPage();
   const first = h.visit(h.inChannel(), "visit");

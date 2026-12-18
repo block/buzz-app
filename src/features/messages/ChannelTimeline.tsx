@@ -63,7 +63,7 @@ import {
   type VirtualizerProps,
 } from "virtua";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
-import { MessageLoading } from "./MessageLoading";
+import { MessageLoading, timelineLoadingAt } from "./MessageLoading";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   gutterRuns,
@@ -403,8 +403,8 @@ export type ChannelTimelineProps = {
   /** A card over the end of the history, in its own scroll layer. */
   trailing?: ConversationWorkspaceProps["trailing"];
   launchPending?: boolean | undefined;
-  /** When a cold head read started, so filling continues its loading feedback. */
-  loadingSince?: number | undefined;
+  /** The cold head’s feedback deadline, shared with the opening fill. */
+  loadingAt?: number | undefined;
   /** An inactive timeline can show its rows but cannot replace its workspace. */
   offerMessageLinks?: boolean | undefined;
   /** Solo chats page history on scroll; retain an explicit button for errors. */
@@ -466,7 +466,7 @@ function Timeline({
   queries,
   window,
   launchPending,
-  loadingSince,
+  loadingAt,
   intro,
   trailing,
   historyControl = "button",
@@ -1288,32 +1288,32 @@ function Timeline({
     window.status === "ready" &&
     !window.historyLimited &&
     !window.error;
-  const [openingSince, setOpeningSince] = useState(() =>
-    canFill &&
-    window.hasMore &&
-    !window.loadingOlder &&
-    !transient &&
-    initialPosition?.bottom !== false
-      ? (loadingSince ?? performance.now())
-      : undefined,
+  const [showLoadingAt, setShowLoadingAt] = useState(loadingAt);
+  const [openingPending, setOpeningPending] = useState(
+    () =>
+      canFill &&
+      window.hasMore &&
+      !window.loadingOlder &&
+      !transient &&
+      initialPosition?.bottom !== false,
   );
   const opening =
-    openingSince !== undefined &&
+    openingPending &&
     canFill &&
     !window.hasNewer &&
     !targetId &&
     !revealMessageId &&
     !returning;
   useLayoutEffect(() => {
-    if (openingSince === undefined) return;
+    if (!openingPending) return;
     if (!opening) {
-      setOpeningSince(undefined);
+      setOpeningPending(false);
       return;
     }
     // A slow page can finish as ordinary read-ahead after the reveal.
-    const timer = setTimeout(() => setOpeningSince(undefined), OPEN_FILL_MS);
+    const timer = setTimeout(() => setOpeningPending(false), OPEN_FILL_MS);
     return () => clearTimeout(timer);
-  }, [opening, openingSince]);
+  }, [opening, openingPending]);
   // The channel's row sees what this timeline shows: loaded messages on
   // screen, not on entry or behind another tab.
   const panelShown = usePanelShown();
@@ -2493,7 +2493,7 @@ function Timeline({
       element.clientHeight &&
       measuredEnough(initialCache.current, element.clientHeight)
     )
-      setOpeningSince(undefined);
+      setOpeningPending(false);
     let measuredSize = { width: 0, height: 0, edgeHeight: 0 };
     const measure = () => {
       const next = {
@@ -3009,7 +3009,7 @@ function Timeline({
         fillPages.current >= OPEN_FILL_PAGES ||
         handle.current.scrollSize >= OPEN_FILL_SCREENS * element.clientHeight
       ) {
-        setOpeningSince(undefined);
+        setOpeningPending(false);
         return;
       }
       // Revalidation owns the store's reader until the head lands.
@@ -3039,9 +3039,13 @@ function Timeline({
     queries.channels.loadOlder(channelId, pageRows, true);
     if (!queries.channels.window(channelId).loadingOlder) {
       // A cached roster can still be awaiting authorization.
-      if (opening && window.freshness !== "cached") setOpeningSince(undefined);
+      if (opening && window.freshness !== "cached") setOpeningPending(false);
       return;
     }
+    if (opening)
+      setShowLoadingAt(
+        timelineLoadingAt(queries.channels.windowLatencyMs?.(), showLoadingAt),
+      );
     olderRequested.current = {
       at: performance.now(),
       height: element.scrollHeight,
@@ -3055,6 +3059,7 @@ function Timeline({
     channelId,
     canFill,
     opening,
+    showLoadingAt,
     rows.length,
     awaitingHead,
     targetId,
@@ -3307,7 +3312,7 @@ function Timeline({
               measuredEnough(handle.current.cache, size.height) &&
               latestScrollTop(element) - element.scrollTop < 2
             )
-              setOpeningSince(undefined);
+              setOpeningPending(false);
             else scheduleFill();
             // Rows can measure after native scrollend without moving the
             // scroll offset. Do not carry their estimated Y into the next hold.
@@ -3766,9 +3771,9 @@ function Timeline({
   return (
     <>
       <MessageContextMenus>{feed}</MessageContextMenus>
-      {opening && (
+      {opening && window.loadingOlder && showLoadingAt !== undefined && (
         <div className={styles.openingMessages}>
-          <MessageLoading timelineSince={openingSince} />
+          <MessageLoading timelineAt={showLoadingAt} />
         </div>
       )}
       {/* After the history, so keyboard order follows the card's place

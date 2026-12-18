@@ -1578,6 +1578,9 @@ it("keeps positioning idle when an unrelated activity update leaves the shown ro
 // A head of folded agent activity can leave nothing to scroll. Real React
 // schedules the fill's layout effect and frames; Virtua is the mocked boundary.
 function fillFixture({
+  latencyMs = undefined as number | undefined,
+  loadingAt = undefined as number | undefined,
+  measure = true,
   window: patch = {} as Partial<ChannelWindow>,
   cachedOnly = false,
   recovering = false,
@@ -1655,7 +1658,10 @@ function fillFixture({
   // The store marks the window loading as it accepts a read.
   const loadOlder = vi.fn(() => {
     if (window.refreshing) return;
-    if (!window.loadingOlder) window = { ...window, loadingOlder: true };
+    if (!window.loadingOlder) {
+      window = { ...window, loadingOlder: true };
+      view.rerender(content());
+    }
   });
   const cancelOlder = vi.fn();
   const queries = {
@@ -1664,6 +1670,7 @@ function fillFixture({
       ...owner.session.channels,
       loadOlder,
       cancelOlder,
+      windowLatencyMs: () => latencyMs,
       window: () => window,
     },
     recovery: {
@@ -1675,6 +1682,7 @@ function fillFixture({
     <ChannelTimeline
       channelId="alpha"
       scope="fill"
+      loadingAt={loadingAt}
       queries={queries}
       window={window}
       intro={intro}
@@ -1682,8 +1690,9 @@ function fillFixture({
     />
   );
   const view = render(content());
-  flush();
+  if (measure) flush();
   return {
+    flush,
     loadOlder,
     cancelOlder,
     reopen() {
@@ -1743,7 +1752,7 @@ it.each([
   { freshness: "verified" as const, rows: [] },
 ])("keeps a short head %j busy until enough history has landed", (head) => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  const h = fillFixture({ window: head });
+  const h = fillFixture({ window: head, latencyMs: 119 });
   try {
     const history = screen.getByRole("region", {
       name: "Channel message history",
@@ -1760,6 +1769,38 @@ it.each([
   } finally {
     h.dispose();
     vi.useRealTimers();
+  }
+});
+
+it.each([undefined, 120])(
+  "keeps measurement quiet and announces a requested page immediately at %s ms",
+  (latencyMs) => {
+    const h = fillFixture({ latencyMs, measure: false });
+    try {
+      expect(screen.queryByText(/Loading messages/)).toBeNull();
+      h.flush();
+      expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+      viewport.scrollHeight = 950;
+      h.deliverRequestedPage();
+      expect(screen.queryByText(/Loading messages/)).toBeNull();
+    } finally {
+      h.dispose();
+    }
+  },
+);
+
+it("keeps a full opening quiet on a slow relay", () => {
+  const h = fillFixture({ latencyMs: 200, measure: false });
+  try {
+    viewport.scrollHeight = 4500;
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    h.flush();
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    expect(
+      screen.getByRole("region", { name: "Channel message history" }),
+    ).toHaveAttribute("aria-busy", "false");
+  } finally {
+    h.dispose();
   }
 });
 
@@ -1796,30 +1837,38 @@ it("keeps a short head busy through revalidation and fills the verified page", (
   }
 });
 
-it("announces a slow opening after the quiet period and releases the history even if the read stalls", () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  const h = fillFixture();
-  try {
-    const history = screen.getByRole("region", {
-      name: "Channel message history",
+it.each([150, 50])(
+  "shares the fast relay quiet period with the head and releases a stalled fill (%i ms left)",
+  (remaining) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const h = fillFixture({
+      latencyMs: 40,
+      loadingAt: remaining === 150 ? undefined : performance.now() + remaining,
     });
-    act(() => vi.advanceTimersByTime(150));
-    const status = screen.getByText(/Loading messages/);
-    expect(status).toHaveRole("status");
-    expect(status.closest('[aria-busy="true"]')).not.toBeNull();
-    act(() => vi.advanceTimersByTime(149));
-    expect(history).toHaveAttribute("aria-busy", "true");
-    act(() => vi.advanceTimersByTime(1));
-    expect(history).toHaveAttribute("aria-busy", "false");
-    expect(status).not.toBeInTheDocument();
-    expect(screen.getByText("Latest public message")).toBeVisible();
-    h.land({ hasMore: false });
-    expect(screen.getByText("Older 1")).toBeVisible();
-  } finally {
-    h.dispose();
-    vi.useRealTimers();
-  }
-});
+    try {
+      const history = screen.getByRole("region", {
+        name: "Channel message history",
+      });
+      act(() => vi.advanceTimersByTime(remaining - 1));
+      expect(screen.queryByText(/Loading messages/)).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      const status = screen.getByText(/Loading messages/);
+      expect(status).toHaveRole("status");
+      expect(status.closest('[aria-busy="true"]')).not.toBeNull();
+      act(() => vi.advanceTimersByTime(299 - remaining));
+      expect(history).toHaveAttribute("aria-busy", "true");
+      act(() => vi.advanceTimersByTime(1));
+      expect(history).toHaveAttribute("aria-busy", "false");
+      expect(status).not.toBeInTheDocument();
+      expect(screen.getByText("Latest public message")).toBeVisible();
+      h.land({ hasMore: false });
+      expect(screen.getByText("Older 1")).toBeVisible();
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("fills past a pending intro and shows it only when verified history reaches its start", () => {
   const h = fillFixture({

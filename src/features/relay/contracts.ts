@@ -502,6 +502,8 @@ export interface ChannelQueries {
     listener: () => void,
     options?: Readonly<{ traffic?: boolean }>,
   ): () => void;
+  /** Recent successful history reads in this session, sampled at the next open. */
+  windowLatencyMs?(): number | undefined;
   window(channelId: string): ChannelWindow;
   subscribeWindow(channelId: string, listener: () => void): () => void;
   ensureList(): void;

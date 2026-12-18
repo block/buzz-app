@@ -27,7 +27,10 @@ import { useChannelWindow, useRowProfiles } from "../../features/relay/react";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { headRecovering } from "../../features/relay/live-recovery";
 import { clientMetrics } from "../../features/developer/client-metrics";
-import { MessageLoading } from "../../features/messages/MessageLoading";
+import {
+  MessageLoading,
+  timelineLoadingAt,
+} from "../../features/messages/MessageLoading";
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Channels.module.css";
 
@@ -79,11 +82,17 @@ export const ChannelBody = memo(function ChannelBody({
   const continuityKey = useId();
   const window = useChannelWindow(queries.channels, channelId);
   const waiting = holding || (window.status !== "ready" && !window.rows.length);
-  // Carry just this head read's start into the timeline's first render.
-  const loadingSince = useRef<number>(undefined);
+  // An idle window may still open from memory. Start feedback only when
+  // reading, then carry its deadline into the timeline's first render.
+  const headLoadingAt = useRef<number>(undefined);
+  const loadingAt =
+    waiting && (window.status === "loading" || holding)
+      ? (headLoadingAt.current ??
+        timelineLoadingAt(queries.channels.windowLatencyMs?.()))
+      : undefined;
   useLayoutEffect(() => {
-    loadingSince.current = waiting ? performance.now() : undefined;
-  }, [waiting]);
+    headLoadingAt.current = loadingAt;
+  }, [loadingAt]);
   useLayoutEffect(() => {
     clientMetrics.channelMounted(channelId);
     return () => clientMetrics.channelUnmounted(channelId);
@@ -159,15 +168,13 @@ export const ChannelBody = memo(function ChannelBody({
         className={`${styles.empty} ${styles.timelinePlaceholder} ${styles.timelineLoading}`}
         data-buzz-launch-pending={!cached ? "required" : undefined}
       >
-        <MessageLoading
-          timelineSince={loadingSince.current ?? performance.now()}
-        />
+        {loadingAt !== undefined && <MessageLoading timelineAt={loadingAt} />}
       </div>
     );
   return (
     <ConversationTimeline
       continuityKey={continuityKey}
-      loadingSince={loadingSince.current}
+      loadingAt={headLoadingAt.current}
       intro={intro}
       trailing={trailing}
       latestRequest={latestRequest}

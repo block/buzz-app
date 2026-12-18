@@ -3,7 +3,21 @@ import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import styles from "./Messages.module.css";
 import loading from "./MessageLoading.module.css";
 
+const FAST_WINDOW_MS = 120;
 const TIMELINE_QUIET_MS = 150;
+
+/** Only a known fast relay earns a quiet period. Keep the earliest deadline
+ * across the head and subsequent pages of the same opening. */
+export function timelineLoadingAt(
+  latencyMs: number | undefined,
+  previous?: number,
+) {
+  const delay =
+    latencyMs !== undefined && latencyMs < FAST_WINDOW_MS
+      ? TIMELINE_QUIET_MS
+      : 0;
+  return Math.min(previous ?? Infinity, performance.now() + delay);
+}
 
 /** Read placeholders share message geometry; announcements retain the quiet
  * delay, for screen readers only. Threads usually open at once, so a thread
@@ -12,18 +26,16 @@ const TIMELINE_QUIET_MS = 150;
 export function MessageLoading({
   label = "Loading messages…",
   placeholders = true,
-  timelineSince,
+  timelineAt,
 }: {
   label?: string;
   placeholders?: boolean;
   /** The head read and the opening fill share one quiet period. */
-  timelineSince?: number;
+  timelineAt?: number;
 }) {
-  const inTimeline = timelineSince !== undefined;
+  const inTimeline = timelineAt !== undefined;
   const [delayMs] = useState(() =>
-    inTimeline
-      ? TIMELINE_QUIET_MS - (performance.now() - timelineSince)
-      : undefined,
+    inTimeline ? timelineAt - performance.now() : undefined,
   );
   return (
     <div

@@ -1097,19 +1097,20 @@ export function ChannelInventory({
   // Cards default to Recent and the last 30 days, which both need activity;
   // the session reads it on its own only for saved choices. Only cards that
   // render count, and only once saved choices settle, so an all-A–Z sidebar
-  // never reads activity at startup.
+  // never reads activity at startup unless a plugin may hide cards.
   const preferencesSettled =
     !!preferences.data ||
     preferences.status === "error" ||
     preferences.status === "unsupported";
   const needsActivity =
     preferencesSettled &&
-    cards.some(
-      ({ key }) =>
-        sidebarSortNeedsActivity(sectionSort(key)) ||
-        sectionSortModifiers(key).length > 0 ||
-        preferences.data?.filters?.[preferenceGroup(key)] === "active",
-    );
+    (hidesSections ||
+      cards.some(
+        ({ key }) =>
+          sidebarSortNeedsActivity(sectionSort(key)) ||
+          sectionSortModifiers(key).length > 0 ||
+          preferences.data?.filters?.[preferenceGroup(key)] === "active",
+      ));
   useEffect(() => {
     if (needsActivity) return queries.channels.demandActivity?.();
   }, [needsActivity, queries.channels]);

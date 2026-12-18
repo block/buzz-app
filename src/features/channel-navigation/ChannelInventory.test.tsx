@@ -3982,6 +3982,41 @@ it("leaves out a card a row contribution hides until it stops", async () => {
   preferences.dispose();
 });
 
+it("reads activity for a contribution that hides cards", async () => {
+  const registry = rowRegistry({
+    version: 1,
+    id: "quiet",
+    hideSection: () => false,
+  });
+  const preferences = createSidebarPreferencesStore({
+    available: true,
+    read: async () => ({
+      sections: [],
+      assignments: {},
+      starred: [],
+      muted: [],
+      sort: { solo: "alpha" },
+    }),
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const release = vi.fn();
+  const demandActivity = vi.fn(() => release);
+  h.session.channels.demandActivity = demandActivity;
+  render(h.view("alpha"));
+  await screen.findByRole("button", { name: "beta" });
+  await waitFor(() => expect(demandActivity).toHaveBeenCalled());
+  act(() => registry.disable());
+  await waitFor(() => expect(release).toHaveBeenCalled());
+  preferences.dispose();
+});
+
 it("keeps a card someone is using, through its own menu emptying it", async () => {
   const registry = rowRegistry({
     version: 1,

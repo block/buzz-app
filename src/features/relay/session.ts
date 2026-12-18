@@ -4533,6 +4533,29 @@ export function createRelaySession(
               return row && { row, events };
             }
           : undefined,
+        // An edit keeps the chips of the text the fold shows: its newest
+        // edit by the message's signer, from what this window holds.
+        (id) => [
+          ...new Map(
+            [
+              // A write the relay refused isn't an edit anyone sees.
+              ...local().flatMap(({ event, signed, refused }) =>
+                refused ? [] : [signed ?? event],
+              ),
+              ...recent.entries().map(([, item]) => item.event),
+              ...retainedThreadEvents(),
+              ...retainedChannelEvents(),
+            ]
+              .filter(
+                (event) =>
+                  event.kind === 40003 &&
+                  event.tags.some(
+                    ([name, value]) => name === "e" && value === id,
+                  ),
+              )
+              .map((event) => [event.id, event]),
+          ).values(),
+        ],
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {

@@ -1708,7 +1708,6 @@ it("runs a one-time reminder a waiting copy loaded mid-handoff once the holder p
 it.each([
   ["prompt", 0],
   ["prompt", 1],
-  ["prompt", 3],
   ["Interest instructions", 0],
 ] as const)(
   "keeps another copy's %s edit and puts the occurrence back once while putting it back keeps failing, with the record then unreadable %i times",

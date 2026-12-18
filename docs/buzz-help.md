@@ -491,6 +491,10 @@ if that desktop app is up and running.
   Private files need the `gh` CLI signed in (desktop only). Turn off
   **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
   preview cards on this device; links stay clickable.
+- **Files.** With the File viewer plugin on, choosing a shared PDF, Markdown,
+  code, text, CSV or TSV file opens it in a tab beside the conversation. Only
+  files shared in the current community open, text up to 20 MB and PDFs up to
+  100 MB.
 
 - **Video speed.** The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the

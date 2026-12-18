@@ -14,6 +14,7 @@ import * as mermaid from "./mermaid";
 import webhooksManifest from "./webhooks/manifest.json";
 import * as webhooks from "./webhooks";
 import chartsManifest from "./charts/manifest.json";
+import fileViewerManifest from "./file-viewer/manifest.json";
 import namingManifest from "./identity-naming/manifest.json";
 import * as naming from "./identity-naming";
 import feedbackManifest from "./feedback/manifest.json";
@@ -150,6 +151,11 @@ export const bundledPlugins: readonly BundledPlugin[] = [
   {
     manifest: { ...chartsManifest, apiVersion: 1 },
     load: () => import("./charts"),
+    enabledByDefault: false,
+  },
+  {
+    manifest: { ...fileViewerManifest, apiVersion: 1 },
+    load: () => import("./file-viewer"),
     enabledByDefault: false,
   },
   {

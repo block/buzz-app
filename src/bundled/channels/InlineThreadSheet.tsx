@@ -41,6 +41,52 @@ import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { Seen } from "../../features/seen/service";
 import { Button } from "../../shared/design-system/ui/Button";
+import { CaretDownIcon } from "../../shared/design-system/icons";
+import {
+  ContextMenuRoot,
+  ContextMenuTrigger,
+  MenuItem,
+  MenuPopup,
+} from "../../shared/design-system/ui/Menu";
+
+function ThreadTitleMenu({ jumpToStart }: { jumpToStart(): void }) {
+  const [open, setOpen] = useState(false);
+  const [buttonAnchor, setButtonAnchor] = useState<HTMLElement>();
+  const trigger = useRef<HTMLButtonElement>(null);
+  return (
+    <ContextMenuRoot open={open} onOpenChange={setOpen}>
+      <ContextMenuTrigger
+        render={
+          <Button
+            ref={trigger}
+            variant="ghost"
+            size="xs"
+            aria-haspopup="menu"
+            aria-expanded={open}
+            onClick={(event) => {
+              setButtonAnchor(event.currentTarget);
+              setOpen(true);
+            }}
+          >
+            Thread
+            <CaretDownIcon aria-hidden="true" />
+          </Button>
+        }
+        clearTextSelection
+        onContextMenu={() => setButtonAnchor(undefined)}
+        onTouchStart={() => setButtonAnchor(undefined)}
+      />
+      <MenuPopup
+        aria-label="Thread actions"
+        size="compact"
+        anchor={buttonAnchor}
+        finalFocus={trigger}
+      >
+        <MenuItem onClick={jumpToStart}>Jump to thread start</MenuItem>
+      </MenuPopup>
+    </ContextMenuRoot>
+  );
+}
 
 /** The reply box's placeholder, guessed from the root's row in the
  * view so the view's composer can turn into it as the sheet opens. The reply
@@ -117,6 +163,7 @@ export function InlineThreadSheet({
   channel,
   linked,
   parent,
+  jumpToStart,
   rootId,
   messageId,
   revealReply,
@@ -141,6 +188,7 @@ export function InlineThreadSheet({
   linked?: LinkedConversation | undefined;
   /** Where the thread lives, when that is not the conversation on screen. */
   parent?: ThreadPanelProps["parent"];
+  jumpToStart?: (() => void) | undefined;
   rootId: string;
   /** The reply a link named, which the thread opens at. */
   messageId?: string | undefined;
@@ -227,7 +275,9 @@ export function InlineThreadSheet({
         }}
         host={host}
         leavesFocus={leavesFocus}
-        title="Thread"
+        title={
+          jumpToStart ? <ThreadTitleMenu jumpToStart={jumpToStart} /> : "Thread"
+        }
         // The reader runs beneath the header, so the header names where the
         // thread lives, as a thread tab does above its history.
         // A long name ends in an ellipsis inside its own button, which keeps

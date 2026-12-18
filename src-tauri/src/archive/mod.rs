@@ -80,21 +80,22 @@ async fn execute(
     if !matches!(request, Request::Ingest { .. }) && identity.viewer().await? != viewer {
         return Err("Archive viewer changed".into());
     }
-    let request = if let Request::Ingest { event, revision } = request {
-        let expected = viewer.clone();
-        identity
-            .with_key(move |secret, current| {
-                if current != expected {
-                    return Err("Archive viewer changed".into());
-                }
-                // The trusted main renderer supplies fresh envelopes. This verifies
-                // cryptography/recipient, not relay delivery or agent ownership.
-                decode_archive(secret, current, &event, false)?;
-                Ok(Request::Ingest { event, revision })
-            })
-            .await?
-    } else {
-        request
+    let request = match request {
+        Request::Ingest { event, revision } => {
+            let expected = viewer.clone();
+            identity
+                .with_key(move |secret, current| {
+                    if current != expected {
+                        return Err("Archive viewer changed".into());
+                    }
+                    // The trusted main renderer supplies fresh envelopes. This verifies
+                    // cryptography/recipient, not relay delivery or agent ownership.
+                    decode_archive(secret, current, &event, false)?;
+                    Ok(Request::Ingest { event, revision })
+                })
+                .await?
+        }
+        other => other,
     };
     enum Reply {
         Complete(Value),

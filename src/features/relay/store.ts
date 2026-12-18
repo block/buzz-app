@@ -198,6 +198,7 @@ type Head = {
   readAt?: number;
   cached: boolean;
   restored?: true;
+  invalidated?: true;
 };
 export type ChannelMedia = {
   forget(channelIds: readonly string[]): Promise<void>;
@@ -366,6 +367,8 @@ const publicRank = (name: string, needle: string, exact?: boolean) =>
     : matchRank(name, needle);
 /** How long a completed read answers a repeated trigger without asking again. */
 export const FRESH_FOR = 60_000;
+export const WARM_CACHE_FRESH_FOR = 5 * 60_000;
+export const PROFILE_CACHE_FRESH_FOR = 15 * 60_000;
 /** Pages a reconnect catch-up reads back from the head before it gives up on
  * reaching the rows the reader kept across the disconnect. */
 const CATCH_UP_PAGES = 5;
@@ -689,6 +692,8 @@ export function createChannelStore(
   let current: string | undefined;
   const mediaIntents: string[] = [];
   let hydration: Promise<void> | undefined;
+  let hydrating = false;
+  let flushHydratedProfiles: (() => void) | undefined;
   let revealHydration: (() => void) | undefined;
   let initialHydration = new Promise<void>((resolve) => {
     revealHydration = resolve;
@@ -706,6 +711,7 @@ export function createChannelStore(
   let profilesRestored = false;
   // Event ids last written to the mirror; undefined when the disk copy is unknown.
   let mirrored: string | undefined;
+  let profilesRefreshedAt: number | undefined;
   // Verified heads last mirrored, kept while this session has no
   // verified-profile authority to hold newer ones.
   let savedVerified: readonly RelayEvent[] = [];
@@ -1169,6 +1175,7 @@ export function createChannelStore(
    * replaces the snapshot too (a cached head adopted on revisit is re-read).
    * `noticeHead` is false when its newest notices are already being read. */
   function adoptHead(state: WindowState, head: Head, noticeHead = true) {
+    if (head.restored) flushHydratedProfiles?.();
     state.events = head.events;
     state.aheadFull = undefined;
     // A head read with its newest notices needs no second read of them.
@@ -2175,174 +2182,200 @@ export function createChannelStore(
     )
       reveal?.();
     let full = false;
-    while (records.length) {
-      const priorityIndex = records.findIndex(
-        (record) => record.channelId === intent,
-      );
-      // Once the cache is full, only a channel opened meanwhile still restores.
-      if (full && priorityIndex < 0) break;
-      const [record] = records.splice(
-        priorityIndex >= 0 ? priorityIndex : 0,
-        1,
-      );
-      if (!record) break;
-      const initial = record.channelId === options.initialChannelId;
-      const accessVersion = accessVersions.get(record.channelId) ?? 0;
-      if (disposed || generation !== epoch) return;
-      if (
-        !allowed?.has(record.channelId) ||
-        heads.peek(record.channelId) ||
-        !Number.isFinite(record.savedAt) ||
-        record.savedAt > now() ||
-        now() - record.savedAt > 86_400_000
-      ) {
-        if (initial) reveal?.();
-        continue;
-      }
-      try {
-        // Verify in channel-sized batches and yield between them; cache parsing never monopolizes startup.
-        // Persisted input is untrusted even if an in-memory test object carries nostr-tools'
-        // cached verification symbol. Reconstruct only wire fields before verification.
-        const verifySaved = (value: unknown) =>
-          eventDto(JSON.parse(JSON.stringify(value)));
-        const saved = [
-          ...record.events,
-          ...(Array.isArray(record.notices) ? record.notices : []),
-        ];
-        // The host still validates every event; unavailable hosts use the JS path.
-        const nativeEvents = await transport
-          .verifyStored?.(saved)
-          .catch(() => {});
-        if (
-          disposed ||
-          generation !== epoch ||
-          accessVersion !== (accessVersions.get(record.channelId) ?? 0) ||
-          !allowed?.has(record.channelId)
-        )
-          return;
-        const verified: RelayEvent[] = nativeEvents ?? [];
-        for (let index = 0; !nativeEvents && index < saved.length; index += 8) {
-          const started = performance.now();
-          const batch = saved.slice(index, index + 8).map(verifySaved);
-          clientMetrics.cpu(
-            "verify.restore",
-            performance.now() - started,
-            batch.length,
-          );
-          verified.push(...batch);
-          await yieldToHost();
-          if (
-            disposed ||
-            generation !== epoch ||
-            accessVersion !== (accessVersions.get(record.channelId) ?? 0) ||
-            !allowed?.has(record.channelId)
-          )
-            return;
-        }
-        if (heads.peek(record.channelId)) continue;
-        const events = verified.slice(0, record.events.length);
-        const notices = transport
-          .visible(verified.slice(record.events.length))
-          .filter(
-            (event) =>
-              event.kind === 40099 &&
-              event.pubkey === transport?.relayAuthor &&
-              hasTag(event, "h", record.channelId),
-          );
-        const accessibleEvents = transport.visible(events);
-        const page = parseWindow(
-          record.channelId,
-          null,
-          transport.relayAuthor,
-          accessibleEvents,
+    const pendingProfiles = new Map<string, RelayEvent>();
+    const flushPendingProfiles = () => {
+      if (disposed || generation !== epoch || !pendingProfiles.size) return;
+      const flushed = [...pendingProfiles.values()];
+      pendingProfiles.clear();
+      directory.accept(flushed);
+    };
+    flushHydratedProfiles = flushPendingProfiles;
+    let sliceStarted = performance.now();
+    try {
+      while (records.length) {
+        const priorityIndex = records.findIndex(
+          (record) => record.channelId === intent,
         );
-        const rows = freezeArray(
-          foldChannelMessages(
-            record.channelId,
-            transport.relayAuthor,
-            page.events,
-          ),
+        // Once the cache is full, only a channel opened meanwhile still restores.
+        if (full && priorityIndex < 0) break;
+        const [record] = records.splice(
+          priorityIndex >= 0 ? priorityIndex : 0,
+          1,
         );
-        const head: Head = {
-          rows,
-          events: accessibleEvents,
-          ...(notices.length ? { notices } : {}),
-          cursor: page.cursor,
-          hasMore: page.hasMore,
-          savedAt: record.savedAt,
-          cached: true,
-          restored: true,
-        };
-        const reusedProfile = (value: unknown) => {
-          const candidate = value as { pubkey?: string; id?: string };
-          const existing =
-            candidate?.pubkey && directory.event(candidate.pubkey);
-          // Reuse the verified object, never raw bytes that merely claim its ID.
-          return existing && existing.id === candidate.id
-            ? existing
-            : undefined;
-        };
-        const nativeProfiles = await transport
-          .verifyStored?.(
-            record.profiles.map((value) => reusedProfile(value) ?? value),
-          )
-          .catch(() => {});
-        if (
-          disposed ||
-          generation !== epoch ||
-          accessVersion !== (accessVersions.get(record.channelId) ?? 0) ||
-          !allowed?.has(record.channelId)
-        )
-          return;
-        const verifiedProfiles: RelayEvent[] = nativeProfiles ?? [];
-        for (
-          let index = 0;
-          !nativeProfiles && index < record.profiles.length;
-          index += 8
-        ) {
-          for (const value of record.profiles.slice(index, index + 8))
-            verifiedProfiles.push(reusedProfile(value) ?? verifySaved(value));
-          await yieldToHost();
-          if (
-            disposed ||
-            generation !== epoch ||
-            accessVersion !== (accessVersions.get(record.channelId) ?? 0) ||
-            !allowed?.has(record.channelId)
-          )
-            return;
-        }
-        if (heads.peek(record.channelId)) continue;
-        directory.accept(verifiedProfiles);
-        // Profile subscribers can synchronously revoke/regrant or clear the
-        // session. That callback is a boundary just like an awaited read.
+        if (!record) break;
+        const initial = record.channelId === options.initialChannelId;
+        const accessVersion = accessVersions.get(record.channelId) ?? 0;
         if (disposed || generation !== epoch) return;
-        transport.restored?.(accessibleEvents);
-        // Evidence subscribers can synchronously revoke access or clear caches too.
-        if (disposed || generation !== epoch || !authorized(record.channelId))
-          return;
-        // Records arrive newest first, so each is less recent than every head
-        // already held. Stopping at the first that does not fit keeps the
-        // newest, and skips verifying records that would be evicted.
-        const evictions = heads.evictions;
-        if (record.channelId === intent) heads.set(record.channelId, head);
-        else if (!heads.setOldest(record.channelId, head)) {
-          full = true;
+        if (
+          !allowed?.has(record.channelId) ||
+          heads.peek(record.channelId) ||
+          !Number.isFinite(record.savedAt) ||
+          record.savedAt > now() ||
+          now() - record.savedAt > 86_400_000
+        ) {
+          if (initial) reveal?.();
           continue;
         }
-        headChanged(record.channelId, evictions);
-        const state = windows.get(record.channelId);
-        if (
-          state &&
-          (state.snapshot.status === "idle" ||
-            state.snapshot.status === "loading")
-        )
-          adoptHead(state, head);
-      } catch {
-        /* Corrupt or unsigned cache records cannot reach the read model. */
-      } finally {
-        if (initial) reveal?.();
+        try {
+          // Persisted input is untrusted even if an in-memory test object carries nostr-tools'
+          // cached verification symbol. Reconstruct only wire fields before verification.
+          const verifySaved = (value: unknown) =>
+            eventDto(JSON.parse(JSON.stringify(value)));
+          const saved = [
+            ...record.events,
+            ...(Array.isArray(record.notices) ? record.notices : []),
+          ];
+          const isReusedProfile = (value: unknown) => {
+            const candidate = value as { pubkey?: string; id?: string };
+            if (!candidate?.pubkey || !candidate.id) return false;
+            const existing =
+              directory.event(candidate.pubkey) ??
+              pendingProfiles.get(candidate.pubkey);
+            return existing !== undefined && existing.id === candidate.id;
+          };
+          const unseenProfiles = record.profiles.filter(
+            (value) => !isReusedProfile(value),
+          );
+          const combined = unseenProfiles.length
+            ? [...saved, ...unseenProfiles]
+            : saved;
+          // The host still validates every event; unavailable hosts use the JS path.
+          const nativeBatch = await transport
+            .verifyStored?.(combined)
+            .catch(() => {});
+          if (
+            disposed ||
+            generation !== epoch ||
+            accessVersion !== (accessVersions.get(record.channelId) ?? 0) ||
+            !allowed?.has(record.channelId)
+          )
+            return;
+          let verified: RelayEvent[];
+          let verifiedProfiles: RelayEvent[];
+          if (nativeBatch) {
+            verified = nativeBatch.slice(0, saved.length);
+            verifiedProfiles = nativeBatch.slice(saved.length);
+          } else {
+            verified = [];
+            for (let index = 0; index < saved.length; index += 8) {
+              const started = performance.now();
+              const batch = saved.slice(index, index + 8).map(verifySaved);
+              clientMetrics.cpu(
+                "verify.restore",
+                performance.now() - started,
+                batch.length,
+              );
+              verified.push(...batch);
+              await yieldToHost();
+              if (
+                disposed ||
+                generation !== epoch ||
+                accessVersion !== (accessVersions.get(record.channelId) ?? 0) ||
+                !allowed?.has(record.channelId)
+              )
+                return;
+            }
+            verifiedProfiles = [];
+            for (let index = 0; index < unseenProfiles.length; index += 8) {
+              for (const value of unseenProfiles.slice(index, index + 8))
+                verifiedProfiles.push(verifySaved(value));
+              await yieldToHost();
+              if (
+                disposed ||
+                generation !== epoch ||
+                accessVersion !== (accessVersions.get(record.channelId) ?? 0) ||
+                !allowed?.has(record.channelId)
+              )
+                return;
+            }
+          }
+          if (heads.peek(record.channelId)) continue;
+          const events = verified.slice(0, record.events.length);
+          const notices = transport
+            .visible(verified.slice(record.events.length))
+            .filter(
+              (event) =>
+                event.kind === 40099 &&
+                event.pubkey === transport?.relayAuthor &&
+                hasTag(event, "h", record.channelId),
+            );
+          const accessibleEvents = transport.visible(events);
+          const page = parseWindow(
+            record.channelId,
+            null,
+            transport.relayAuthor,
+            accessibleEvents,
+          );
+          const rows = freezeArray(
+            foldChannelMessages(
+              record.channelId,
+              transport.relayAuthor,
+              page.events,
+            ),
+          );
+          const head: Head = {
+            rows,
+            events: accessibleEvents,
+            ...(notices.length ? { notices } : {}),
+            cursor: page.cursor,
+            hasMore: page.hasMore,
+            savedAt: record.savedAt,
+            cached: true,
+            restored: true,
+          };
+          transport.restored?.(accessibleEvents);
+          // Evidence subscribers can synchronously revoke access or clear caches too.
+          if (disposed || generation !== epoch || !authorized(record.channelId))
+            return;
+          // Records arrive newest first, so each is less recent than every head
+          // already held. Stopping at the first that does not fit keeps the
+          // newest, and skips verifying records that would be evicted.
+          const evictions = heads.evictions;
+          if (record.channelId === intent) heads.set(record.channelId, head);
+          else if (!heads.setOldest(record.channelId, head)) {
+            full = true;
+            continue;
+          }
+          for (const profileEvent of verifiedProfiles) {
+            if (profileEvent.kind !== 0) continue;
+            const previous = pendingProfiles.get(profileEvent.pubkey);
+            if (newer(previous, profileEvent) === profileEvent)
+              pendingProfiles.set(profileEvent.pubkey, profileEvent);
+          }
+          if (
+            (initial || windows.has(record.channelId)) &&
+            pendingProfiles.size
+          ) {
+            flushPendingProfiles();
+            if (
+              disposed ||
+              generation !== epoch ||
+              !authorized(record.channelId)
+            )
+              return;
+          }
+          headChanged(record.channelId, evictions);
+          const state = windows.get(record.channelId);
+          if (
+            state &&
+            (state.snapshot.status === "idle" ||
+              state.snapshot.status === "loading")
+          )
+            adoptHead(state, head);
+        } catch {
+          /* Corrupt or unsigned cache records cannot reach the read model. */
+        } finally {
+          if (initial) reveal?.();
+        }
+        if (initial || performance.now() - sliceStarted >= 8) {
+          await yieldToHost();
+          sliceStarted = performance.now();
+        }
       }
-      await yieldToHost();
+    } finally {
+      if (flushHydratedProfiles === flushPendingProfiles)
+        flushHydratedProfiles = undefined;
+      flushPendingProfiles();
     }
   }
   function queueRosterRemoval(id: string, removal: RosterRemoval) {
@@ -2400,7 +2433,7 @@ export function createChannelStore(
   }
   /** Mirror the most recently used profiles so the next session starts with
    * their names. Like the directory, only a full cache clear empties it. */
-  function saveProfiles() {
+  function saveProfiles(force = false) {
     clearTimeout(profileSave);
     profileSave = undefined;
     if (!persistence || disposed) return;
@@ -2453,9 +2486,15 @@ export function createChannelStore(
       .map((event) => event.id)
       .sort()
       .join(":");
-    if (signature === mirrored) return;
+    if (!force && signature === mirrored) return;
     mirrored = signature;
-    void persistence.writeProfiles(events, statuses).catch(() => {
+    const write =
+      profilesRefreshedAt !== undefined
+        ? persistence.writeProfiles(events, statuses, {
+            refreshedAt: profilesRefreshedAt,
+          })
+        : persistence.writeProfiles(events, statuses);
+    void write.catch(() => {
       mirrored = undefined;
     });
   }
@@ -2464,8 +2503,15 @@ export function createChannelStore(
   async function restoreProfiles() {
     const generation = cleared;
     let saved: unknown[] | undefined;
+    let refreshedAt: number | undefined;
     try {
-      saved = await persistence?.readProfiles?.();
+      if (persistence?.readProfilesSnapshot) {
+        const snapshot = await persistence.readProfilesSnapshot();
+        saved = snapshot?.events;
+        refreshedAt = snapshot?.refreshedAt;
+      } else {
+        saved = await persistence?.readProfiles?.();
+      }
     } catch {
       // An unreadable copy may still be good: never overwrite it this session.
       return;
@@ -2491,6 +2537,23 @@ export function createChannelStore(
           await yieldToHost();
           if (disposed || generation !== cleared) return;
         }
+      if (
+        profiles.length === saved.length &&
+        mirrored === undefined &&
+        generation === cleared
+      ) {
+        mirrored = profiles
+          .map((event) => event.id)
+          .sort()
+          .join(":");
+      }
+      if (
+        refreshedAt !== undefined &&
+        Number.isFinite(refreshedAt) &&
+        generation === cleared
+      ) {
+        profilesRefreshedAt = refreshedAt;
+      }
       // Verified names first, so restored kind 0 names publish with them.
       savedVerified = profiles
         .filter((event) => event.kind === VERIFIED_PROFILE_KIND)
@@ -2501,14 +2564,31 @@ export function createChannelStore(
       transport?.statuses?.restore(
         profiles.filter((event) => event.kind === USER_STATUS_KIND),
       );
-      if (!options.cachedOnly && names.length)
+      const profilesFresh =
+        refreshedAt !== undefined &&
+        Number.isFinite(refreshedAt) &&
+        now() - refreshedAt >= 0 &&
+        now() - refreshedAt < PROFILE_CACHE_FRESH_FOR;
+      if (!options.cachedOnly && names.length && !profilesFresh) {
+        const cancelledBefore = directory.queries.cancelledReads?.() ?? 0;
         void directory
           .ensure(
             names.map((event) => event.pubkey),
             "background",
             true,
           )
+          .then(() => {
+            if (
+              disposed ||
+              generation !== cleared ||
+              (directory.queries.cancelledReads?.() ?? 0) !== cancelledBefore
+            )
+              return;
+            profilesRefreshedAt = now();
+            saveProfiles(true);
+          })
           .catch(() => {});
+      }
     } catch {
       // A corrupt copy never blocks fresh reads; the next save replaces it.
     } finally {
@@ -2849,6 +2929,15 @@ export function createChannelStore(
         void options.channelMedia?.retain([...nextAllowed]).catch(() => {});
       }
       appliedEpoch = epoch;
+      if (persistence && prepared && !hydration && (cached || complete)) {
+        const reveal = revealHydration;
+        hydrating = true;
+        const active = hydrate().finally(() => {
+          if (hydration === active) hydrating = false;
+          reveal?.();
+        });
+        hydration = active;
+      }
       const asOf = now();
       const rosterAsOf = complete ? asOf : list.rosterAsOf;
       setList(
@@ -2875,9 +2964,9 @@ export function createChannelStore(
     // Only a whole roster, saved or complete, can authorize the saved heads: a
     // lookup for one channel would skip the rest, and the roster completing
     // after the restore began would then discard every saved head.
-    if (prepared && !hydration && (cached || complete)) {
+    if (!persistence && prepared && !hydration && (cached || complete)) {
       const reveal = revealHydration;
-      hydration = hydrate().finally(() => reveal?.());
+      hydration = Promise.resolve().finally(() => reveal?.());
     }
     // A started chat the relay just confirmed now reads its history and live tail.
     for (const id of starting) {
@@ -4967,6 +5056,7 @@ export function createChannelStore(
     cleared++;
     creationReads.clear();
     hydration = undefined;
+    hydrating = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -4992,6 +5082,7 @@ export function createChannelStore(
     clearTimeout(profileSave);
     profileSave = undefined;
     mirrored = undefined;
+    profilesRefreshedAt = undefined;
     savedVerified = [];
     savedAuthority = undefined;
     savedMembershipAuthority = undefined;
@@ -5018,10 +5109,22 @@ export function createChannelStore(
     }
     return best;
   }
+  function isFreshForWarm(head: Head) {
+    const age = now() - head.savedAt;
+    if (age < 0) return false;
+    if (!head.cached) return age < FRESH_FOR;
+    return (
+      head.restored === true && !head.invalidated && age < WARM_CACHE_FRESH_FOR
+    );
+  }
   async function drainWarm() {
     if (warming || saveData()) return;
     warming = true;
+    const startEpoch = epoch;
     try {
+      const pendingHydration = hydrating ? hydration : undefined;
+      if (pendingHydration) await pendingHydration;
+      if (disposed || startEpoch !== epoch) return;
       while (warmCandidates.size) {
         const generation = epoch;
         const channelId = nextWarmId();
@@ -5035,11 +5138,13 @@ export function createChannelStore(
         if (!transport || !authorized(channelId)) continue;
         if (windows.has(channelId)) continue; // An open channel is demand-owned.
         const head = heads.peek(channelId);
-        if (head && !head.cached && now() - head.savedAt < FRESH_FOR) continue;
+        if (head && isFreshForWarm(head)) continue;
         await requestHead(channelId, "background").catch(() => {});
       }
     } finally {
       warming = false;
+      if (!disposed && startEpoch !== epoch && warmCandidates.size)
+        void drainWarm();
     }
   }
   /** Channel-link lookups. `withheld` keeps a lookup that admitted nothing (a
@@ -5925,6 +6030,7 @@ export function createChannelStore(
       if (!read.complete || !authorized(id)) creationReads.delete(id);
     revokedEpoch = epoch;
     hydration = undefined;
+    hydrating = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -6177,7 +6283,7 @@ export function createChannelStore(
       streamDrops++;
       dropped = true;
       for (const [id, head] of heads.entries())
-        heads.set(id, { ...head, cached: true });
+        heads.set(id, { ...head, cached: true, invalidated: true });
       for (const state of windows.values()) {
         if (state.grantKept) {
           state.kept ??= state.grantKept;

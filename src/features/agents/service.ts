@@ -8681,9 +8681,15 @@ export class AgentsService extends Service implements Agents {
             return runs ?? value;
           }
         : undefined);
+    // A change that leaves the record as it was, as a fresh copy of it or a
+    // value that normalizes to the saved one, saves nothing: saved onto the
+    // file, it would only write this copy's older view over another copy's.
+    // A write with its own condition still saves, to recover what it must.
+    const unchanged =
+      !until && !!base && !!next && recordText(next) === recordText(base);
     // A conditional write may save onto what another copy saved, which
     // this copy then keeps.
-    if (next)
+    if (next && !unchanged)
       await writeRecord(this.storage, next, onto).catch((error: unknown) => {
         if (refused !== undefined && error instanceof StaleWrite) {
           const { [key]: _, ...others } = this.records;
@@ -8693,17 +8699,20 @@ export class AgentsService extends Service implements Agents {
         }
         throw error;
       });
-    else {
+    else if (!next) {
       if (this.storage.get(recordKey(key)) !== null)
         await removeRecord(this.storage, key);
       await removeSessionPrompts(this.storage, key);
       await removeStandaloneSessions(this.storage, key);
       await removeAttentionWakes(this.storage, key);
     }
+    // Unwritten, it shows the file as read now.
+    const text =
+      unchanged && onto
+        ? await this.storage.read(recordKey(key)).catch(() => undefined)
+        : this.storage.get(recordKey(key));
     const saved =
-      next && onto
-        ? keptRecord(this.storage.get(recordKey(key)), key, next)
-        : next;
+      next && onto && text !== undefined ? keptRecord(text, key, next) : next;
     // Attention on the relay stays as the relay has it, not as a copy's
     // mirror in the file does.
     const kept =

@@ -9403,6 +9403,65 @@ describe("an agent in several communities", () => {
     await restarting;
     await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
   });
+  it.each([
+    "removes again through its tools a watch it already removed",
+    "saves its home config again unchanged",
+  ] as const)(
+    "keeps another copy's pause of an event watch when this copy %s, as a copy opening next reads it, and still saves real changes",
+    async (retry) => {
+      const { open, disk } = sharedFiles();
+      const ready = await joined({ storage: open() });
+      const { service, plugin } = ready;
+      const key =
+        retry === "saves its home config again unchanged" ? bot : away;
+      const saved = () => JSON.parse(disk.get(`buzz.agent.v1:${key}`) ?? "{}");
+      const watch = {
+        type: "event",
+        interest_id: "default",
+        enabled: true,
+        since: 1,
+        channels: "all",
+        kinds: [9],
+      } as const;
+      try {
+        await service.save(key, {
+          config: { reply: "Shared." },
+          attentionEnabled: true,
+          attention: { "watch/old": watch, "watch/keep": watch },
+        });
+        const attention = plugin.agents.handle(key)?.attention;
+        if (!attention) throw new Error("Expected the agent's handle");
+        const old = await attention.show("watch/old");
+        const remove = () =>
+          callAttentionTool(attention, "watch_remove", {
+            id: "old",
+            interest: "default",
+            expected_state: old.expected_state,
+          });
+        await remove();
+        // Another copy pauses the other watch, unseen here.
+        const theirs = saved();
+        theirs.attention["watch/keep"].value.enabled = false;
+        disk.set(`buzz.agent.v1:${key}`, JSON.stringify(theirs));
+        if (retry === "saves its home config again unchanged")
+          await service.save(bot, { config: { reply: "Shared." } });
+        else await remove();
+        expect(saved().attention["watch/keep"].value.enabled).toBe(false);
+        expect(
+          readRecords(open())[key]?.attention["watch/keep"]?.value,
+        ).toMatchObject({ enabled: false });
+        // A real change still saves.
+        await service.save(bot, { config: { reply: "Changed." } });
+        await service.save(key, { attention: { "watch/new": watch } });
+        expect(saved().attention["watch/new"]?.value).toEqual(watch);
+        expect(
+          JSON.parse(disk.get(`buzz.agent.v1:${bot}`) ?? "{}").config,
+        ).toEqual({ reply: "Changed." });
+      } finally {
+        await ready.ctx.fiber.dispose();
+      }
+    },
+  );
 });
 
 it("keeps an agent running while its community reconnects, and stops it on disconnect or leave", async () => {

@@ -183,6 +183,23 @@ export function MediaContextMenu({
           );
         },
       })}
+      {canTranscript && source ? (
+        <span
+          style={{
+            display: "flex",
+            gap: 8,
+            alignItems: "center",
+            marginTop: 4,
+            fontSize: 12,
+          }}
+        >
+          <span>{name || "Video"}</span>
+          <a href={source}>Open file</a>
+          <button type="button" onClick={() => setTranscriptOpen(true)}>
+            Transcript
+          </button>
+        </span>
+      ) : null}
       {target && current && (
         <ContextMenuRoot
           open={open}

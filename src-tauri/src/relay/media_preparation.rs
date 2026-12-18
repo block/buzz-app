@@ -10,9 +10,9 @@ use tokio::{
 
 static SLOTS: OnceLock<Semaphore> = OnceLock::new();
 
-const MAX_INPUT: usize = 500 * 1024 * 1024;
+const MAX_INPUT: usize = 3 * 1024 * 1024 * 1024;
 const MAX_IMAGE: u64 = 50 * 1024 * 1024;
-const MAX_VIDEO: u64 = 500 * 1024 * 1024;
+const MAX_VIDEO: u64 = 3 * 1024 * 1024 * 1024;
 // Fit the relay's 3840x2160 envelope in either orientation (Retina screen
 // recordings exceed it) at even dimensions, never upscale, then pad the odd
 // edges of unscaled input for yuv420p.

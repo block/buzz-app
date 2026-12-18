@@ -1200,8 +1200,8 @@ async fn read_bounded(
     }
     Ok(bytes)
 }
-/// The relay's largest accepted upload (videos).
-const MAX_UPLOAD: usize = 500 * 1024 * 1024;
+/// The relay's largest accepted upload (videos): 3 GiB.
+const MAX_UPLOAD: usize = 3 * 1024 * 1024 * 1024;
 
 /// A Blossom `Authorization` value. JS never signs these: `relay_sign` rejects
 /// kind 24242, so a script cannot mint a reusable read or a `delete` proof.

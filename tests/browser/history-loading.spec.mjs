@@ -1,3 +1,4 @@
+import { pauseClock } from "./clock.mjs";
 import { openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 import {
@@ -24,6 +25,7 @@ const history = (page) =>
   page.getByRole("region", { name: "Channel message history" });
 
 const tall = test.extend({ tallMessages: true });
+const recoveryTest = test.extend({ pluginFixtures: true });
 
 tall(
   "automatic history starts before the top in a production broker session",
@@ -287,9 +289,9 @@ test("saved top resumes automatic history on an upward gesture after remount", a
   app.pending.shift().release();
 });
 
-test.describe("quota retry without threshold-driven continuation", () => {
+test.describe("quota recovery without scrolling request storms", () => {
   test.use({ tallMessages: true });
-  test("older-page quota errors require deliberate retry instead of more scrolling requests", async ({
+  test("older-page quota errors recover automatically after admission reopens", async ({
     page,
     app,
   }) => {
@@ -320,32 +322,75 @@ test.describe("quota retry without threshold-driven continuation", () => {
         if (filters.some(olderAlpha)) browserCursors.push(filters);
       }
     });
-    // A hint past the first backoff ceiling surfaces instead of retrying quietly.
-    app.relay.quotaNextOlder("alpha");
+    // Keep the refusal beyond recovery's first timers. Freeze before the read
+    // can fail, so neither the client nor recovery can outrun these assertions.
+    await page.clock.install();
+    await pauseClock(page);
+    app.relay.quotaNextOlder("alpha", 6);
     const cursors = () =>
       app.report.queries.filter(({ filter }) => olderAlpha(filter));
-    // Opening already read ahead.
+    // Opening already read ahead. This journey tests admission, not native
+    // scrolling (covered above): position at the edge and dispatch upward
+    // intent explicitly, without waiting on native gestures under a fake clock.
     const opened = cursors().length;
-    await edge(page, -1);
-    await expect(history(page).getByRole("alert")).toContainText(
-      "rate-limited",
+    const refused = page.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/relay/primary/query" &&
+        response.status() === 429 &&
+        response.request().postDataJSON().some(olderAlpha),
     );
+    await history(page).evaluate((element) => {
+      element.scrollTop = 0;
+      element.dispatchEvent(
+        new WheelEvent("wheel", { deltaY: -500, bubbles: true }),
+      );
+    });
+    await page.clock.runFor(100);
+    await (await refused).finished();
+    const loading = history(page).getByRole("status").filter({
+      hasText: "Loading older…",
+    });
+    await expect(loading).toBeVisible();
+    await settle(page);
+    await expect.poll(() => history(page).evaluate((e) => e.scrollTop)).toBe(0);
+    await expect(history(page).getByRole("alert")).toHaveCount(0);
+    await expect(
+      history(page).getByRole("button", {
+        name: "Retry older messages",
+        exact: true,
+      }),
+    ).toHaveCount(0);
     const count = cursors().length;
     expect(count).toBe(opened + 1);
     expect(browserCursors).toHaveLength(1);
-    for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -500);
+    for (let i = 0; i < 3; i++) {
+      await history(page).dispatchEvent("wheel", { deltaY: -500 });
+      await page.clock.runFor(100);
+    }
+    // Cross the 1 s and 3 s recovery attempts, but not the admission deadline.
+    // Rejected recovery attempts must retain the failure, not clear it and
+    // let scrolling enqueue more reads (even ones the broker would refuse).
+    await page.clock.runFor(3_000);
     await settle(page);
+    await expect(loading).toBeVisible();
     expect(cursors()).toHaveLength(count);
     expect(browserCursors).toHaveLength(count - opened);
-    // Only the broker lane holds older-page retries; it reopens at this bound.
-    await expect.poll(() => app.relay.brokerCooldownOver()).toBe(true);
-    await history(page)
-      .getByRole("button", { name: "Retry older messages", exact: true })
-      .click();
+    expect(app.pending).toHaveLength(0);
+    // The broker uses real time. Open its lane first, while the paused client
+    // still owes its cooldown, then cross the client's deadline separately.
+    await expect
+      .poll(() => app.relay.brokerCooldownOver(), { timeout: 10_000 })
+      .toBe(true);
+    expect(cursors()).toHaveLength(count);
+    expect(browserCursors).toHaveLength(count - opened);
+    await page.clock.runFor(app.relay.rejected[0].retryAfterMs);
+    // No click or further gesture: the retained failure retries automatically.
     await expect.poll(() => app.pending.length).toBe(1);
     expect(cursors()).toHaveLength(count + 1);
     expect(browserCursors).toHaveLength(count - opened + 1);
+    expect(app.relay.rejected).toHaveLength(1);
     const retry = app.pending.shift();
+    await page.clock.resume();
     retry.release();
     await expect(history(page).getByRole("alert")).toHaveCount(0);
     // The landed page reads ahead while the reader is within the app's reach
@@ -1063,26 +1108,108 @@ test.describe("pages inside one second", () => {
       await expect(latest(page)).toHaveText("1 new message");
     });
 
-  test("a live message after a failed older load is new", async ({
-    page,
-    app,
-  }) => {
-    // The read ahead on open fails, so the alert does not prove the reader
-    // left the bottom. upper() does.
-    app.relay.quotaNextOlder("alpha");
-    await open(page, app, { cold: true });
-    await expect(history(page).getByRole("alert")).toContainText(
-      "rate-limited",
-    );
-    await upper(page);
-    await settle(page);
-    const { filter } = app.report.queries.find(
-      ({ filter }) =>
-        filter.until !== undefined && filter["#h"]?.includes("alpha"),
-    );
-    publish(app, filter.until, "999");
-    await expect(latest(page)).toHaveText("1 new message");
-  });
+  recoveryTest(
+    "a live message after a failed older load is new",
+    async ({ page, app }) => {
+      // Hold the opening's older read before broker admission, so upper() can
+      // establish a real above-bottom position before the quota failure. Do not
+      // use open()/readAhead(): its old alert-based stop would release retries.
+      const held = Promise.withResolvers();
+      let filter;
+      let heldRequest;
+      await page.route("**/api/relay/primary/query", async (route) => {
+        const older = route
+          .request()
+          .postDataJSON()
+          .find(
+            (candidate) =>
+              candidate.until !== undefined &&
+              candidate["#h"]?.includes("alpha") &&
+              candidate.kinds?.includes(9) &&
+              !(candidate.include_aux && !candidate.include_summaries),
+          );
+        if (!filter && older) {
+          filter = older;
+          heldRequest = route.request();
+          await held.promise;
+        }
+        await route.fallback();
+      });
+      await page.clock.install();
+      await page.goto(app.origin);
+      try {
+        await expect(
+          page.getByRole("textbox", { name: "Message #Alpha", exact: true }),
+        ).toBeVisible();
+        await expect(
+          history(page).locator("[data-message-id]").first(),
+        ).toBeVisible();
+        await expect.poll(() => !!filter).toBe(true);
+        await settle(page);
+        const reading = await upper(page);
+        // All native gestures have finished. Pause before the refusal starts
+        // either cooldown; publishing below must happen while recovery is owed.
+        await pauseClock(page);
+        app.relay.quotaNextOlder("alpha", 6);
+        const refused = page.waitForResponse(
+          (response) =>
+            response.request() === heldRequest && response.status() === 429,
+        );
+        held.resolve();
+        await refused;
+        // Response completion can remain pending in the browser after the
+        // server finishes the 429. Observe consumption by the actual reader,
+        // not that network barrier or the also-visible in-flight loading row.
+        const failedOlder = () =>
+          page.evaluate(() => {
+            const session = window.fixtureRelay.snapshot().session;
+            const state = session.channels.window("alpha");
+            return {
+              status: state.status,
+              loadingOlder: state.loadingOlder,
+              failed: !!state.error,
+              transient: state.transient === true,
+              recovering: session.recovery.snapshot().recovering,
+            };
+          });
+        const recoveryOwed = {
+          status: "ready",
+          loadingOlder: false,
+          failed: true,
+          transient: true,
+          recovering: true,
+        };
+        await expect.poll(failedOlder).toEqual(recoveryOwed);
+        await expect.poll(() => app.relay.rejected.length).toBe(1);
+        await expect(
+          history(page)
+            .getByRole("status")
+            .filter({ hasText: "Loading older…" }),
+        ).toBeAttached();
+        await expect(history(page).getByRole("alert")).toHaveCount(0);
+        // Let the first recovery timer attempt the still-blocked read. The
+        // failure must remain quiet and must not consume a later live arrival.
+        await page.clock.runFor(1_100);
+        expect(app.pending).toHaveLength(0);
+        await expect.poll(failedOlder).toEqual(recoveryOwed);
+        await settle(page);
+        await expect(
+          history(page)
+            .getByRole("status")
+            .filter({ hasText: "Loading older…" }),
+        ).toBeAttached();
+        await expectAnchor(page, reading);
+        await expect(latest(page)).toHaveText("Jump to latest");
+        publish(app, filter.until, "999");
+        await expect(latest(page)).toHaveText("1 new message");
+        await settle(page);
+        await expectAnchor(page, reading);
+        await expect(latest(page)).toHaveText("1 new message");
+      } finally {
+        held.resolve();
+      }
+    },
+  );
 });
 
 test("cancelled navigation keeps relay reads usable in the same document", async ({

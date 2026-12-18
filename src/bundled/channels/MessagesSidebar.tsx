@@ -24,6 +24,7 @@ import { SidebarSection } from "./SidebarSection";
 import { SIDEBAR_PAGES_SECTION } from "../../features/relay/sidebar-preferences";
 import { sidebarSectionTitle } from "./sidebar-sections";
 import { Button } from "../../shared/design-system/ui/Button";
+import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
 import type { Agents } from "../../features/agents/service";
@@ -47,8 +48,6 @@ import {
   CommunityRefusalNotice,
   CommunitySignIn,
   issuerMayAnswerAgain,
-  CommunityRecoveryNotice,
-  SavedSignInTrouble,
 } from "../../features/federated-identity/CommunitySignIn";
 import type { FederatedIdentity } from "../../features/federated-identity/service";
 import type { Membership } from "../../features/communities/service";
@@ -208,6 +207,7 @@ function ScopedSidebar({
           }
           preserveSidebar={preserveSidebar}
           connectionError={connection.error}
+          connectionRetrying={!!connection.retrying}
           render={({
             sidebar,
             workspaceComposition,
@@ -283,16 +283,9 @@ function ScopedSidebar({
                             : "required"
                         }
                       >
-                        {!connection.cached && (
-                          <CommunityRecoveryNotice
-                            recovery={connection.session.recovery}
-                            identity={communityIdentity(
-                              props.federatedIdentity,
-                              connection.origin,
-                            )}
-                            className={styles.recoveryCause}
-                          />
-                        )}
+                        {/* The app owns the announcement; this line covers any
+                            recovering read, not only the channel roster. */}
+                        <ComposerRecoveryNotice recovery={session.recovery} />
                         <LiveSignIn
                           session={connection.session}
                           identity={communityIdentity(
@@ -389,15 +382,6 @@ function ScopedSidebar({
                         ? "Couldn’t load channels."
                         : "Choose a community to see channels."}
                   </p>
-                  {(connection.status === "connecting" ||
-                    connection.retrying) && (
-                    <SavedSignInTrouble
-                      identity={communityIdentity(
-                        props.federatedIdentity,
-                        connection.origin,
-                      )}
-                    />
-                  )}
                   {connection.status === "error" && !connection.retrying && (
                     <>
                       <CommunitySignIn

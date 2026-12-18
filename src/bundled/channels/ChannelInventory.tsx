@@ -130,7 +130,6 @@ import {
 } from "../../shared/design-system/ui/Toast";
 import { MarkAllReadItem } from "../../features/communities/CommunityPickerItem";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
-import { ComposerRecoveryNotice } from "../../features/messages/ComposerRecoveryNotice";
 import { rosterRecovering } from "../../features/relay/live-recovery";
 import { clientMetrics } from "../../features/developer/client-metrics";
 import {
@@ -629,6 +628,7 @@ export function ChannelInventory({
   slotsReady,
   preserveSidebar = false,
   connectionError,
+  connectionRetrying,
   scope,
   viewer,
   sidebarSections: contributedSections,
@@ -650,6 +650,8 @@ export function ChannelInventory({
   slotsReady?: ((ids: readonly string[]) => boolean) | undefined;
   preserveSidebar?: boolean;
   connectionError?: string | undefined;
+  /** The connection retries by itself; the app's one notice reports it. */
+  connectionRetrying?: boolean | undefined;
   scope: string;
   viewer?: string | undefined;
   sidebarSections?: SidebarSections | undefined;
@@ -838,8 +840,14 @@ export function ChannelInventory({
   );
   const visibilityFailed = useSyncExternalStore(
     lifecycle.subscribe,
-    () => lifecycle.snapshot().status === "error",
-    () => lifecycle.snapshot().status === "error",
+    () => {
+      const visibility = lifecycle.snapshot();
+      return visibility.status === "error" && !visibility.transient;
+    },
+    () => {
+      const visibility = lifecycle.snapshot();
+      return visibility.status === "error" && !visibility.transient;
+    },
   );
   const visibilityRequest = useRef<AbortController | undefined>(undefined);
   // Roster commits join an in-flight refresh; only unmount or a new lifecycle
@@ -3440,9 +3448,6 @@ export function ChannelInventory({
             {list.error}
           </p>
         )}
-        {rosterRecovers && (
-          <ComposerRecoveryNotice recovery={queries.recovery} />
-        )}
         {startup.ready && list.status === "ready" && !channels.length && (
           <p className={styles.empty}>No channels yet.</p>
         )}
@@ -3450,7 +3455,7 @@ export function ChannelInventory({
     ),
     after: (
       <>
-        {cached && connectionError && (
+        {cached && connectionError && !connectionRetrying && (
           <p className={styles.preferenceNotice} role="status">
             Offline · Showing saved conversations.
             <Button onClick={relay.tryAgain}>Retry connection</Button>

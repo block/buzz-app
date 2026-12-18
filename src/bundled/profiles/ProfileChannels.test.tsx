@@ -33,13 +33,34 @@ function fixture() {
   } as unknown as ChannelQueries;
   const open = vi.fn(async () => ({ status: "opened" as const }));
   const navigation = { open } as unknown as Navigation;
-  const session = { channels } as RelaySession;
+  const liveSnapshot: ReturnType<RelaySession["live"]["snapshot"]> = {
+    status: "unavailable",
+    routes: [],
+    roster: { state: "idle" },
+    heads: [],
+  };
+  const session: Pick<RelaySession, "channels" | "live"> = {
+    channels,
+    live: {
+      snapshot: () => liveSnapshot,
+      subscribe: () => () => {},
+      retry() {},
+    },
+  };
   const update = (next: ChannelList) =>
     act(() => {
       list = next;
       for (const listener of listeners) listener();
     });
-  return { session, navigation, open, update, refreshList, ensureList };
+  return {
+    // ProfileChannels only reads these capabilities from the full session.
+    session: session as unknown as RelaySession,
+    navigation,
+    open,
+    update,
+    refreshList,
+    ensureList,
+  };
 }
 afterEach(cleanup);
 

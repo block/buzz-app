@@ -82,6 +82,7 @@ import type { HistoryPresentation } from "../../features/agents/history-presenta
 import { AgentConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { useAgentSettingsHost } from "./AgentSettingsHost";
 import { AgentEnvironment } from "./AgentEnvironment";
+import { AgentSharedChannels } from "./SharedChannels";
 import { AgentMcpServers } from "./AgentMcpServers";
 import styles from "./AgentsPage.module.css";
 import { PackedAgentAvatar } from "./PackedAgentAvatar";
@@ -647,6 +648,16 @@ export function AgentDetails({
                       {copyError}
                     </p>
                   )}
+                  {agent.place === "here" &&
+                    !agent.protection &&
+                    type &&
+                    agents.setSharedChannels && (
+                      <AgentSharedChannels
+                        key={agent.key}
+                        agent={agent}
+                        agents={agents}
+                      />
+                    )}
                   {agent.place === "here" &&
                     !agent.protection &&
                     type?.mcpServers && (

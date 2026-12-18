@@ -206,9 +206,11 @@ Call it while the host still has the signed root and any nested reply. The
 host verifies the exact address and saves it for this account and community.
 `registered` confirms the local save. `needs-recovery` means the host saved
 a short-lived request to look up missing events in the background.
-`unavailable` covers invalid routes, inaccessible channels, and a full recovery
-queue. Registration grants no posting access and makes no foreground relay
-request. With older hosts, skip registration and use the existing send path.
+Only active streams and forums with confirmed local access support registration.
+The host returns `unavailable` for invalid routes, other conversations, cached
+or pending channels, and a full recovery queue. Registration grants no posting
+access and makes no foreground relay request. With older hosts, skip registration
+and use the existing send path.
 
 To learn before other work whether a message can be admitted, call
 `messageDelivery.postingAccess?.(caller, { channel, root?, replyTo? })`. It

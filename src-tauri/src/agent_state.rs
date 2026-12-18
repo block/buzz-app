@@ -16,7 +16,7 @@
 //! key, and its file holds `{"key": …, "value": …}` so `load` can recover it.
 use std::collections::HashMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -63,14 +63,24 @@ pub(crate) struct AgentState {
     dir: Result<PathBuf, String>,
 }
 
+#[derive(Serialize)]
+pub(crate) struct AgentStateEntry {
+    value: String,
+    version: Option<String>,
+}
+
 /// What a conditional save did.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
 pub(crate) enum SetIf {
     /// The key held the value expected, and now holds the new one.
     Saved,
-    /// The key held `current` instead, which is kept: nothing was written.
-    Changed { current: Option<String> },
+    /// The key held `current` instead, as the file of `version`, which is
+    /// kept: nothing was written.
+    Changed {
+        current: Option<String>,
+        version: Option<String>,
+    },
     /// It failed before anything was written.
     Unsaved { error: String },
 }
@@ -174,15 +184,37 @@ impl AgentState {
     /// Reads one key. Only a missing file, or a name too long for the file system
     /// to hold, is absent; other failures stop the read.
     pub(crate) fn read(&self, key: &str) -> Result<Option<String>, String> {
+        Ok(self.read_entry(key, false)?.map(|entry| entry.value))
+    }
+
+    fn read_entry(&self, key: &str, versioned: bool) -> Result<Option<AgentStateEntry>, String> {
         if key.is_empty() {
             return Err("Invalid agent state key".into());
         }
         let dir = self.dir()?;
         let (name, other) = names(dir, key);
         for name in std::iter::once(name).chain(other) {
-            match fs::read_to_string(dir.join(&name)) {
-                Ok(text) => return stored_value(&name, key, text).map(Some),
-                Err(error) if missing(&error) => {}
+            match fs::File::open(dir.join(&name)) {
+                Ok(mut file) => {
+                    let failed = |_| "Could not read agent state".to_owned();
+                    let mut text = String::new();
+                    file.read_to_string(&mut text).map_err(failed)?;
+                    let version = if versioned {
+                        let metadata = file.metadata().map_err(failed)?;
+                        let id = crate::host_files::transcripts::file_id(&file, &metadata)?;
+                        let modified = metadata.modified().map_err(failed)?;
+                        // Stable replaces the file on a save, even if the
+                        // settings later return to the same bytes.
+                        Some(hex::encode(Sha256::digest(format!("{id}:{modified:?}"))))
+                    } else {
+                        None
+                    };
+                    return Ok(Some(AgentStateEntry {
+                        value: stored_value(&name, key, text)?,
+                        version,
+                    }));
+                }
+                Err(error) if missing(&error) => continue,
                 Err(_) => return Err("Could not read agent state".into()),
             }
         }
@@ -204,15 +236,19 @@ impl AgentState {
     }
 
     /// Saves `value` under an agent record's `key` only while it holds
-    /// `expected`, or nothing when `expected` is `None`, so a value another
-    /// program saved since it was read is never replaced. Other keys are never
-    /// saved this way. Errs only when the save failed after the new value
-    /// replaced the file.
+    /// `expected`, or nothing when `expected` is `None`, and, with a
+    /// `version`, only while it is still that file, so a value another
+    /// program saved since it was read is never replaced, even one with the
+    /// same text. An empty `version`, from a caller that couldn't read the
+    /// file, saves nothing while a file holds the key and returns it, so the
+    /// caller saves onto that file next. Other keys are never saved this way.
+    /// Errs only when the save failed after the new value replaced the file.
     pub(crate) fn set_if(
         &self,
         key: &str,
         value: &str,
         expected: Option<&str>,
+        version: Option<&str>,
     ) -> Result<SetIf, String> {
         let unsaved = |error: String| Ok(SetIf::Unsaved { error });
         if !key.starts_with(RECORD_PREFIX) {
@@ -222,12 +258,18 @@ impl AgentState {
             Ok(lock) => lock,
             Err(error) => return unsaved(error),
         };
-        let current = match self.read(key) {
-            Ok(current) => current,
+        let (current, held) = match self.read_entry(key, true) {
+            Ok(Some(entry)) => (Some(entry.value), entry.version),
+            Ok(None) => (None, None),
             Err(error) => return unsaved(error),
         };
-        if current.as_deref() != expected {
-            return Ok(SetIf::Changed { current });
+        if current.as_deref() != expected
+            || version.is_some_and(|version| held.as_deref() != Some(version))
+        {
+            return Ok(SetIf::Changed {
+                current,
+                version: held,
+            });
         }
         match self.write(key, Some(value), false) {
             Ok(_) => Ok(SetIf::Saved),
@@ -498,6 +540,15 @@ pub(crate) async fn app_agent_state_load(
     })
 }
 
+/// Reads the value and the identity of the same opened file.
+#[tauri::command]
+pub(crate) async fn app_agent_state_entry(
+    state: tauri::State<'_, AgentState>,
+    key: String,
+) -> Result<Option<AgentStateEntry>, String> {
+    state.read_entry(&key, true)
+}
+
 /// Saves or removes `value` under `key`. With `absent`, it saves only if no
 /// file holds the key, and returns what the file held when one did.
 #[tauri::command]
@@ -524,9 +575,10 @@ pub(crate) async fn app_agent_state_set_if(
     key: String,
     value: String,
     expected: Option<String>,
+    version: Option<String>,
 ) -> Result<SetIf, String> {
     let state = state.inner().clone();
-    blocking(move || state.set_if(&key, &value, expected.as_deref())).await
+    blocking(move || state.set_if(&key, &value, expected.as_deref(), version.as_deref())).await
 }
 
 async fn blocking<T: Send + 'static>(
@@ -579,7 +631,7 @@ mod tests {
             assert_eq!(state.read(&key).unwrap(), None);
             // A conditional save is only for records, so it never runs unlocked.
             assert_eq!(
-                state.set_if(&key, "x", None),
+                state.set_if(&key, "x", None, None),
                 Ok(SetIf::Unsaved {
                     error: "Only agent records save conditionally".into()
                 })
@@ -591,7 +643,7 @@ mod tests {
         for _ in 0..3 {
             assert_eq!(state.add(RECORD, "a").unwrap(), None);
             state.set(RECORD, Some("b")).unwrap();
-            assert_eq!(state.set_if(RECORD, "c", Some("b")), Ok(SetIf::Saved));
+            assert_eq!(state.set_if(RECORD, "c", Some("b"), None), Ok(SetIf::Saved));
             state.set(RECORD, None).unwrap();
         }
         assert_eq!(state.read(RECORD).unwrap(), None);
@@ -630,28 +682,84 @@ mod tests {
     }
 
     #[test]
+    fn saves_only_over_the_file_expected_even_when_its_replacement_has_the_same_text() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        state.set(RECORD, Some("a")).unwrap();
+        let read = state.read_entry(RECORD, true).unwrap().unwrap().version;
+        assert!(read.is_some());
+        // Another program replaces the file with the same text.
+        state.set(RECORD, Some("a")).unwrap();
+        let replaced = state.read_entry(RECORD, true).unwrap().unwrap().version;
+        assert_ne!(replaced, read);
+        assert_eq!(
+            state.set_if(RECORD, "b", Some("a"), read.as_deref()),
+            Ok(SetIf::Changed {
+                current: Some("a".into()),
+                version: replaced.clone(),
+            })
+        );
+        assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("a"));
+        assert_eq!(
+            state.set_if(RECORD, "b", Some("a"), replaced.as_deref()),
+            Ok(SetIf::Saved)
+        );
+        assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn tells_a_caller_that_could_not_read_the_file_which_one_it_is_before_saving() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state_in(root.path());
+        // Nothing holds the key: the caller learns there is no file.
+        assert_eq!(
+            state.set_if(RECORD, "a", None, Some("")),
+            Ok(SetIf::Changed {
+                current: None,
+                version: None,
+            })
+        );
+        assert_eq!(state.set_if(RECORD, "a", None, None), Ok(SetIf::Saved));
+        let held = state.read_entry(RECORD, true).unwrap().unwrap().version;
+        assert_eq!(
+            state.set_if(RECORD, "b", Some("a"), Some("")),
+            Ok(SetIf::Changed {
+                current: Some("a".into()),
+                version: held.clone(),
+            })
+        );
+        assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("a"));
+        assert_eq!(
+            state.set_if(RECORD, "b", Some("a"), held.as_deref()),
+            Ok(SetIf::Saved)
+        );
+    }
+
+    #[test]
     fn saves_only_over_the_value_expected() {
         let root = tempfile::tempdir().unwrap();
         let state = state_in(root.path());
-        assert_eq!(state.set_if(RECORD, "a", None), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(RECORD, "a", None, None), Ok(SetIf::Saved));
         assert_eq!(
-            state.set_if(RECORD, "b", None),
+            state.set_if(RECORD, "b", None, None),
             Ok(SetIf::Changed {
-                current: Some("a".into())
+                current: Some("a".into()),
+                version: state.read_entry(RECORD, true).unwrap().unwrap().version,
             })
         );
-        assert_eq!(state.set_if(RECORD, "b", Some("a")), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(RECORD, "b", Some("a"), None), Ok(SetIf::Saved));
         assert_eq!(
-            state.set_if(RECORD, "c", Some("a")),
+            state.set_if(RECORD, "c", Some("a"), None),
             Ok(SetIf::Changed {
-                current: Some("b".into())
+                current: Some("b".into()),
+                version: state.read_entry(RECORD, true).unwrap().unwrap().version,
             })
         );
         assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("b"));
         // A long key, saved under its hash, compares the same way.
         let long = format!("{RECORD_PREFIX}{}", "k".repeat(300));
-        assert_eq!(state.set_if(&long, "a", None), Ok(SetIf::Saved));
-        assert_eq!(state.set_if(&long, "b", Some("a")), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(&long, "a", None, None), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(&long, "b", Some("a"), None), Ok(SetIf::Saved));
         assert_eq!(state.read(&long).unwrap().as_deref(), Some("b"));
         // The locks are beside the state, never in it.
         assert!(root.path().join(LOCKS).join(hashed_name(RECORD)).exists());
@@ -667,7 +775,10 @@ mod tests {
         let other = state.clone();
         let waited = std::thread::spawn(move || {
             let started = Instant::now();
-            (other.set_if(RECORD, "b", Some("a")), started.elapsed())
+            (
+                other.set_if(RECORD, "b", Some("a"), None),
+                started.elapsed(),
+            )
         })
         .join()
         .unwrap();
@@ -680,7 +791,7 @@ mod tests {
         assert!(waited.1 >= LOCK_WAIT);
         drop(held);
         assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("a"));
-        assert_eq!(state.set_if(RECORD, "b", Some("a")), Ok(SetIf::Saved));
+        assert_eq!(state.set_if(RECORD, "b", Some("a"), None), Ok(SetIf::Saved));
     }
 
     #[test]
@@ -692,7 +803,7 @@ mod tests {
         let hashed = root.path().join("state").join(hashed_name(RECORD));
         fs::create_dir(&hashed).unwrap();
         fs::write(hashed.join("file"), "x").unwrap();
-        assert!(state.set_if(RECORD, "b", Some("a")).is_err());
+        assert!(state.set_if(RECORD, "b", Some("a"), None).is_err());
         assert_eq!(state.read(RECORD).unwrap().as_deref(), Some("b"));
     }
 
@@ -776,9 +887,9 @@ mod tests {
             }
             loop {
                 let value = append(seen.as_deref(), name);
-                match state.set_if(RECORD, &value, seen.as_deref()).unwrap() {
+                match state.set_if(RECORD, &value, seen.as_deref(), None).unwrap() {
                     SetIf::Saved => return,
-                    SetIf::Changed { current } => seen = current,
+                    SetIf::Changed { current, .. } => seen = current,
                     SetIf::Unsaved { error } => panic!("{error}"),
                 }
             }
@@ -806,6 +917,23 @@ mod tests {
             }
             _ => unreachable!(),
         }
+    }
+
+    #[test]
+    fn a_replacement_changes_the_version_even_with_the_same_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AgentState::new(Ok(dir.path().to_path_buf()));
+        state.set("key", Some("settings")).unwrap();
+        let before = state.read_entry("key", true).unwrap().unwrap();
+        assert_eq!(state.read("key").unwrap().as_deref(), Some("settings"));
+        assert_eq!(
+            state.read_entry("key", true).unwrap().unwrap().version,
+            before.version
+        );
+        state.set("key", Some("settings")).unwrap();
+        let after = state.read_entry("key", true).unwrap().unwrap();
+        assert_eq!(after.value, before.value);
+        assert_ne!(after.version, before.version);
     }
 
     #[test]

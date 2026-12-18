@@ -21,6 +21,7 @@ import { SYNCED_TEAMS_KEY } from "./team-config";
 import { TEAM_MOVES_KEY } from "./team-migration";
 import {
   localStore,
+  type AgentStateEntry,
   type AgentStore,
   ARCHIVE_UNCHECKED_KEY,
   RECORD_PREFIX,
@@ -30,6 +31,7 @@ import {
   UnsavedWrite,
   TEAMS_KEY,
   UNFINISHED_KEY,
+  WAKES_PREFIX,
 } from "./store";
 
 export { localStore, type AgentStore } from "./store";
@@ -48,6 +50,7 @@ export function isAgentKey(key: string) {
     key === AUTO_RESUME_KEY ||
     key.startsWith(AUTO_RESUMED_PREFIX) ||
     key.startsWith(RECORD_PREFIX) ||
+    key.startsWith(WAKES_PREFIX) ||
     key.startsWith("buzz.agent.execution.v1:") ||
     key.startsWith("buzz.agents.session-admission.v1:") ||
     // The standing instructions plugins gave agents' conversations.
@@ -109,7 +112,12 @@ export function executionStorage(fallback: AgentStore): AgentStore {
 /** What saving a key only over the value expected did. */
 export type SetIf =
   | { status: "saved" }
-  | { status: "changed"; current: string | null }
+  | {
+      status: "changed";
+      current: string | null;
+      /** The file that holds `current`, when the native side tells. */
+      version?: string | null;
+    }
   | { status: "unsaved"; error: string };
 
 /** Session admission's records of single requests: one per admitted turn,
@@ -130,26 +138,36 @@ type Native = Readonly<{
   load(key?: string, skip?: readonly string[]): Promise<Record<string, string>>;
   /** The saved keys that start with `prefix`, read without the others. */
   scan?(prefix: string): Promise<Record<string, string>>;
+  entry?(key: string): Promise<AgentStateEntry | null>;
   set(key: string, value: string | null): Promise<void>;
   /** Saves `value` only if no file holds `key`, in one step; resolves with
    * what the file held when one did, else null. */
   add?(key: string, value: string): Promise<string | null>;
   /** Saves `value` under an agent record's `key` only while it holds
    * `expected` (null: nothing), in one step another program can't come
-   * between. Rejects only when the save failed after the file was replaced. */
-  setIf?(key: string, value: string, expected: string | null): Promise<SetIf>;
+   * between, and with a `version`, only while it is still that file, even
+   * replaced with the same text; an empty `version`, for a file not known,
+   * saves nothing while one holds the key, and tells which. Rejects only when
+   * the save failed after the file was replaced. */
+  setIf?(
+    key: string,
+    value: string,
+    expected: string | null,
+    version?: string | null,
+  ): Promise<SetIf>;
 }>;
 
 const native: Native = {
   load: (key, skip) => invoke("app_agent_state_load", { key, skip }),
   scan: (prefix) => invoke("app_agent_state_load", { prefix }),
+  entry: (key) => invoke("app_agent_state_entry", { key }),
   set: async (key, value) => {
     await invoke("app_agent_state_set", { key, value });
   },
   add: (key, value) =>
     invoke("app_agent_state_set", { key, value, absent: true }),
-  setIf: (key, value, expected) =>
-    invoke("app_agent_state_set_if", { key, value, expected }),
+  setIf: (key, value, expected, version) =>
+    invoke("app_agent_state_set_if", { key, value, expected, version }),
 };
 
 /** Agent storage holds this key once every agent key in localStorage was
@@ -200,6 +218,7 @@ export async function loadAgentStorage(
             ),
           )),
       files.setIf,
+      files.entry,
     );
     const moved: string[] = [];
     for (let index = 0; index < local.length; index++) {
@@ -280,6 +299,7 @@ export function fileStore(
   read?: (key: string) => Promise<string | null>,
   scan?: AgentStore["scan"],
   setIf?: Native["setIf"],
+  entry?: AgentStore["readEntry"],
 ): AgentStore {
   /** What each key's file holds, as far as this program saved it. */
   const durable = new Map(items);
@@ -291,7 +311,8 @@ export function fileStore(
   /** Saves `value` onto what `key` holds, in one step with reading it: onto
    * what the file holds, or what this program last saved when it can't be
    * read, and again onto what it holds instead each time another program
-   * saved it since. */
+   * saved it since. Where the files tell which file holds it, `until` is
+   * told too, and the save goes ahead only onto that file. */
   const saveOnto = async (
     key: string,
     value: string,
@@ -299,14 +320,21 @@ export function fileStore(
     setIf: NonNullable<Native["setIf"]>,
   ) => {
     let known = true;
-    let expected = await (read ?? (async () => durable.get(key) ?? null))(
-      key,
+    let version: string | null | undefined;
+    let expected = await (entry
+      ? entry(key).then((held) => {
+          version = held?.version ?? null;
+          return held?.value ?? null;
+        })
+      : (read ?? (async () => durable.get(key) ?? null))(key)
     ).catch(() => {
       known = false;
+      // Which file holds it isn't known: the files say, before saving.
+      version = entry ? "" : undefined;
       return durable.get(key) ?? null;
     });
     for (let tries = 0; tries < SAVE_ONTO_TRIES; tries++) {
-      const saved = until(expected, value);
+      const saved = until(expected, value, version);
       // Onto a copy that may be out of date, it may only seem to no longer
       // apply.
       if (saved === false)
@@ -319,13 +347,14 @@ export function fileStore(
         await save(key, null);
         return null;
       }
-      const done = await setIf(key, saved, expected);
+      const done = await setIf(key, saved, expected, version);
       if (done.status === "saved") return saved;
       if (done.status === "unsaved")
         throw new UnsavedWrite(`Agent state ${key} was not saved`, {
           cause: done.error,
         });
       expected = done.current;
+      version = done.version;
       known = true;
     }
     throw new UnsavedWrite(`Agent state ${key} kept changing while saving`);
@@ -409,6 +438,12 @@ export function fileStore(
       });
       return read ? read(key) : (durable.get(key) ?? null);
     },
+    ...(entry && {
+      readEntry: async (key: string) => {
+        await pending.get(key);
+        return entry(key);
+      },
+    }),
     scan: async (prefix: string) => {
       await Promise.all(
         [...pending]

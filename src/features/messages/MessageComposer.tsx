@@ -501,6 +501,8 @@ export type MessageComposerProps = {
     sendButton?: false;
     /** Below the composer's own limit when the host's payload is smaller. */
     maxLength?: number;
+    /** Hears while a send prepares, before it submits. */
+    onPending?: (pending: boolean) => void;
     /** `addressed`: the toolbar's agents, when they are held apart from the text. */
     submit: (
       draft: MentionDraft,
@@ -797,6 +799,8 @@ function Composer({
   const sendHeld = useRef(replyHeld);
   sendHeld.current = replyHeld;
   const [sending, setSending] = useState(false);
+  const onPending = submission?.onPending;
+  useEffect(() => onPending?.(sending), [onPending, sending]);
   const sendAttempt = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => sendAttempt.current?.abort(), []);
   useLayoutEffect(() => {
@@ -4105,7 +4109,81 @@ function Composer({
         throw new Error(
           "Only your available agents can be mentioned in Solo chats. Remove the unavailable recipient and retry.",
         );
+      // An agent only an earlier Buzz runs would not answer; offer it here
+      // first. In Solo, a name outside the chat that isn't one of your agents
+      // is only a reference, so it is never offered. Other submissions hand
+      // off as before: a tag there only refers to someone.
+      const chat = solo ? mentionChannel(session, channelId) : undefined;
+      const member = (key: string) => !!chat?.members?.includes(key);
+      const known = () => [
+        ...session.agentChoices.snapshot().identities,
+        ...(pickedAgents(session.agentChoices) ?? []),
+      ];
+      // Admission reads agents again before adding anyone outside the chat; a
+      // new chat's start only for a name it doesn't know. Read as it will, so
+      // the offer and the delivery agree on which names are yours.
+      if (
+        solo &&
+        capturedRecipients.some(
+          (person) =>
+            !member(person.pubkey) &&
+            (!submission ||
+              !known().some((agent) => agent.pubkey === person.pubkey)),
+        )
+      ) {
+        setSending(true);
+        await session.agentChoices.refresh();
+        attempt.signal.throwIfAborted();
+      }
+      const yours = known();
+      const lookup = oldAgents.find(
+        submission && !solo
+          ? []
+          : solo
+            ? capturedRecipients.filter(
+                (person) =>
+                  member(person.pubkey) ||
+                  yours.some((agent) => agent.pubkey === person.pubkey),
+              )
+            : capturedRecipients,
+      );
+      // The draft and its agents stay locked while the lookup reads.
+      if (lookup instanceof Promise) setSending(true);
+      let old = lookup instanceof Promise ? await lookup : lookup;
+      const notYours = (key: string) =>
+        !yours.some((agent) => agent.pubkey === key);
+      if (solo && !submission && old.some((agent) => notYours(agent.pubkey))) {
+        // Only the cached roster made these candidates; a fresh one decides.
+        const fresh = await session.channelWrites.refreshMembership(channelId);
+        attempt.signal.throwIfAborted();
+        old = old.filter(
+          (agent) =>
+            !notYours(agent.pubkey) || fresh.members?.includes(agent.pubkey),
+        );
+      }
+      let declinedImports: readonly string[] = [];
+      if (old.length) {
+        setSending(true);
+        setError(undefined);
+        const decision = await oldAgents.ask(
+          old,
+          attempt.signal,
+          () =>
+            valueRef.current === captured &&
+            sameAttachmentSelection(sendingFiles(), capturedAttachments) &&
+            permitted.current,
+        );
+        if (decision === null) return;
+        declinedImports = decision;
+      }
       if (submission) {
+        // The lookup yielded; an edited or stopped draft is not this send.
+        attempt.signal.throwIfAborted();
+        if (
+          valueRef.current !== captured ||
+          !sameAttachmentSelection(sendingFiles(), capturedAttachments)
+        )
+          return;
         // SoloDraft filters the captured choices against its final recipient set.
         submission.submit(
           captured,
@@ -4122,7 +4200,6 @@ function Composer({
       // Undo for the agents this send added, offered once the message is out.
       let announceAdded = (_id: string, _root: string) => {};
       let recipients = capturedRecipients.map((item) => item.pubkey);
-      let declinedImports: readonly string[] = [];
       if (soloConversation || ownSoloConversation) {
         admission.current = true;
         setAdmitting(true);
@@ -4131,23 +4208,6 @@ function Composer({
           fromPill,
         ));
       } else if (recipients.length) {
-        // An agent only an earlier Buzz runs would not answer; offer it here first.
-        const lookup = oldAgents.find(captured.recipients);
-        const old = lookup instanceof Promise ? await lookup : lookup;
-        if (old.length) {
-          setSending(true);
-          setError(undefined);
-          const decision = await oldAgents.ask(
-            old,
-            attempt.signal,
-            () =>
-              valueRef.current === captured &&
-              sameAttachmentSelection(sendingFiles(), capturedAttachments) &&
-              permitted.current,
-          );
-          if (decision === null) return;
-          declinedImports = decision;
-        }
         const channel = session.channels
           .list()
           .channels.find((item) => item.id === channelId);

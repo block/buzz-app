@@ -314,7 +314,7 @@ type MessageContentProps = InternalMessageRowProps & {
   /** The thread summary's avatars leave out the message's author. */
   summaryWithoutAuthor?: boolean;
   renderMessage?: (
-    message: ReactNode,
+    messageContent: () => ReactElement,
     trigger: RefObject<HTMLButtonElement | null>,
     parts: Readonly<{
       /** The row's thread summary control, as accessories decorate it, or
@@ -1969,7 +1969,9 @@ function MessageRowContent({
       </div>
     )
   );
-  const message = (
+  // A title line uses the summary, actions and reactions alone. Build the
+  // full message and its own summary only when the renderer includes it.
+  const messageContent = () => (
     <div
       data-message-id={renderMessage ? undefined : row.id}
       aria-current={!renderMessage && threadOpen ? true : undefined}
@@ -2279,7 +2281,7 @@ function MessageRowContent({
   return renderMessage ? (
     <>
       {messageActions(
-        renderMessage(message, menuTrigger, {
+        renderMessage(messageContent, menuTrigger, {
           summary: summaryThread ? summaryContent(false) : null,
           response: responseContent(),
           reactions: withoutReactions ? null : reactionContent,
@@ -2295,9 +2297,9 @@ function MessageRowContent({
       {overlays}
     </>
   ) : row.membership || row.huddle ? (
-    message
+    messageContent()
   ) : (
-    messageActions(message, true)
+    messageActions(messageContent(), true)
   );
 }
 // A mounted row can distinguish a new numeric request from its initial props.
@@ -2631,7 +2633,7 @@ function AgentsMessageRow(
       layout="continuation"
       stackPrevious
       stackNext
-      renderMessage={(message, trigger) =>
+      renderMessage={(messageContent, trigger) =>
         failure ? (
           <div data-message-id={row.id} data-message-notice="execution-failure">
             <ActivityDisclosure
@@ -2660,7 +2662,7 @@ function AgentsMessageRow(
                 )
               }
             >
-              {message}
+              {messageContent()}
             </ActivityDisclosure>
           </div>
         ) : (
@@ -2760,7 +2762,9 @@ function AgentsMessageRow(
                 aria-hidden={!open || undefined}
               >
                 <div className={styles.activityExpansionContent}>
-                  <div className={styles.audienceContent}>{message}</div>
+                  <div className={styles.audienceContent}>
+                    {messageContent()}
+                  </div>
                 </div>
               </Collapsible.Panel>
             </Collapsible.Root>
@@ -2885,7 +2889,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
       layout="continuation"
       stackPrevious
       stackNext
-      renderMessage={(message, trigger) => (
+      renderMessage={(messageContent, trigger) => (
         <div
           className={styles.relayedRow}
           data-relayed=""
@@ -2985,7 +2989,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
               aria-hidden={!open || undefined}
             >
               <div className={styles.relayedBody}>
-                {message}
+                {messageContent()}
                 <p className={styles.relayedFooter}>
                   Sent as{" "}
                   {row.authorId === (props.viewer ?? session?.viewer)
@@ -3063,7 +3067,7 @@ function ThreadTitleRow(props: MessageRowProps) {
       stackPrevious
       stackNext
       renderMessage={(
-        _message,
+        _messageContent,
         trigger,
         { summary, response, reactions, toolbar, rowRef, open },
       ) => (

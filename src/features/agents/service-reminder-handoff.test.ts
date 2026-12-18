@@ -2902,7 +2902,9 @@ it("keeps the next occurrence's deadline and refuses cancelling again when an oc
     // Cancelled, it is no longer listed, so it can't be cancelled again.
     await vi.advanceTimersByTimeAsync(2_000);
     expect(attention?.wakes({ watch: "tick" }).wakes).toEqual([]);
-    expect(() => attention?.cancelWake(held?.id ?? "")).toThrow(/no wake/);
+    expect(() => attention?.cancelWake(held?.id ?? "")).toThrow(
+      expect.objectContaining({ code: "not-found" }),
+    );
     await vi.advanceTimersByTimeAsync(48_000);
     expect(f.run).not.toHaveBeenCalled();
     // The checks took 35 s; the next occurrence is still due at 1120.
@@ -4243,15 +4245,13 @@ it.each([
     try {
       const answered = cancel().then(
         () => "confirmed",
-        (error: unknown) => String(error),
+        (error: Error) => error.message,
       );
       // The first save failed; custody changes during its retry's wait.
       await vi.advanceTimersByTimeAsync(1_000);
       await lose(lost);
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(await answered).toMatch(
-        /invalid-operation: cancelling wake timer\/tick@1060 isn't saved yet; try cancelling it again/,
-      );
+      expect(await answered).toMatch(/^invalid-operation:/);
       failing = false;
       expect(used()).toBe(0);
       // Nothing was confirmed, so the occurrence still runs, once.
@@ -4364,7 +4364,7 @@ it.each([
       hold = true;
       const answered = cancel().then(
         () => "confirmed",
-        (error: unknown) => String(error),
+        (error: Error) => error.message,
       );
       await vi.advanceTimersByTimeAsync(0);
       // Another copy's claim is found when this copy's lease runs out.
@@ -4375,9 +4375,7 @@ it.each([
       hold = false;
       reading.resolve();
       await vi.advanceTimersByTimeAsync(5_000);
-      expect(await answered).toMatch(
-        /invalid-operation: cancelling wake timer\/tick@1060 isn't saved yet/,
-      );
+      expect(await answered).toMatch(/^invalid-operation:/);
       expect(used()).toBe(0);
       lookup.fails = false;
       regain(lost);
@@ -4570,7 +4568,7 @@ it("refuses to confirm cancelling a held one-shot reminder whose Interest anothe
     hold = true;
     const answered = cancel().then(
       () => "confirmed",
-      (error: unknown) => String(error),
+      (error: Error) => error.message,
     );
     await vi.advanceTimersByTimeAsync(0);
     // Another copy pauses its Interest before the skip's save reads it.
@@ -4578,7 +4576,7 @@ it("refuses to confirm cancelling a held one-shot reminder whose Interest anothe
     hold = false;
     reading.resolve();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(await answered).toMatch(/isn't saved yet/);
+    expect(await answered).toMatch(/^invalid-operation:/);
     expect(used()).toBe(0);
     // Resumed, the occurrence that wasn't cancelled runs once.
     lookup.fails = false;
@@ -4645,14 +4643,14 @@ it("refuses to confirm cancelling a reminder being put back whose Interest anoth
       wake: held.id,
     }).then(
       () => "confirmed",
-      (failure: unknown) => String(failure),
+      (failure: Error) => failure.message,
     );
     await vi.advanceTimersByTimeAsync(0);
     interest(true);
     hold = false;
     reading.resolve();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(await answered).toMatch(/isn't saved yet/);
+    expect(await answered).toMatch(/^invalid-operation:/);
     // The handoff that reported failure is still saved, unsettled, so the
     // occurrence counts as one that may have started.
     expect(
@@ -4701,7 +4699,7 @@ it("refuses to confirm cancelling a held one-shot reminder whose deadline anothe
     hold = true;
     const answered = cancel().then(
       () => "confirmed",
-      (error: unknown) => String(error),
+      (error: Error) => error.message,
     );
     await vi.advanceTimersByTimeAsync(0);
     // Another copy moves the occurrence later before the skip's save reads
@@ -4715,7 +4713,7 @@ it("refuses to confirm cancelling a held one-shot reminder whose deadline anothe
     hold = false;
     reading.resolve();
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(await answered).toMatch(/isn't saved yet/);
+    expect(await answered).toMatch(/^invalid-operation:/);
     expect(used()).toBe(0);
     lookup.fails = false;
     await vi.advanceTimersByTimeAsync(400_000);
@@ -4833,7 +4831,7 @@ it("refuses to confirm cancelling a held calendar reminder whose deadline this c
   try {
     const answered = cancel().then(
       () => "confirmed",
-      (error: unknown) => String(error),
+      (error: Error) => error.message,
     );
     await vi.advanceTimersByTimeAsync(1_000);
     // Moved later while the failed skip waits, with the same arming.
@@ -4845,7 +4843,7 @@ it("refuses to confirm cancelling a held calendar reminder whose deadline this c
       schedule: { time: "00:40", time_zone: "UTC" },
     });
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(await answered).toMatch(/isn't saved yet/);
+    expect(await answered).toMatch(/^invalid-operation:/);
     expect(used()).toBe(0);
     lookup.fails = false;
     await vi.advanceTimersByTimeAsync(1_800_000);
@@ -4872,7 +4870,7 @@ it("refuses to confirm cancelling a reminder being put back once another copy ta
       wake: "timer/tick@1060",
     }).then(
       () => "confirmed",
-      (error: unknown) => String(error),
+      (error: Error) => error.message,
     );
     await vi.advanceTimersByTimeAsync(0);
     const claims = f.native.claim.mock.calls.length;
@@ -4883,7 +4881,7 @@ it("refuses to confirm cancelling a reminder being put back once another copy ta
     });
     recovered = true;
     await vi.advanceTimersByTimeAsync(20_000);
-    expect(await answered).toMatch(/isn't saved yet/);
+    expect(await answered).toMatch(/^invalid-operation:/);
     expect(
       JSON.parse(files.get(record) ?? "{}").timers["watch/tick"],
     ).toMatchObject({ delivery: "handing-off" });

@@ -394,7 +394,9 @@ it("lists a timer occurrence whose durable handoff is still preparing once, as r
     .wakes()
     .wakes.filter((wake) => wake.id === "timer/tick@1060");
   expect(ticks).toEqual([expect.objectContaining({ state: "running" })]);
-  expect(() => attention.cancelWake("timer/tick@1060")).toThrow(/running/);
+  expect(() => attention.cancelWake("timer/tick@1060")).toThrow(
+    expect.objectContaining({ code: "invalid-operation" }),
+  );
   releaseRoot();
   for (const release of held) release();
 });

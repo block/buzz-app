@@ -146,9 +146,10 @@ export type Reminders = Readonly<{
   /** Hides the done and cancelled items among `ids` from snapshots now, and
    * deletes them from the relay once `delayMs` passes (15 seconds unless
    * given) or `commitNow()` runs, unless `undo()` comes first. `onCommit` runs
-   * at most once, when the window ends. Pending items, unknown ids and ids
-   * another removal holds are left out. Deletions go out one at a time,
-   * paced under the relay's request budget. */
+   * at most once, when the window ends, which is at once when nothing is
+   * held. Pending items, unknown ids and ids another removal holds are left
+   * out, and a store whose session ended holds nothing. Deletions go out one
+   * at a time, paced under the relay's request budget. */
   scheduleRemoval(
     ids: readonly string[],
     options?: Readonly<{ delayMs?: number; onCommit?: () => void }>,
@@ -261,8 +262,6 @@ const DELETION_INTERVAL_MS = 2_000;
 // sent again after the pause, a few times, before it counts as failed.
 const NOT_SENT_DELAYS_MS = [2_000, 5_000, 15_000, 30_000, 60_000];
 const NOT_SENT_ATTEMPTS = 8;
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms));
 /** "retry in Ns", as the relay and the request lane word a pause. */
 const retryHintMs = (error: unknown) => {
   const seconds =
@@ -447,6 +446,19 @@ export function createReminders(options: {
   const deletions: Deletion[] = [];
   let draining = false;
   let lastSent = -Infinity;
+  /** Waits `ms`, or until the session ends, so a drain cut off mid-backoff
+   * settles at once. */
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => {
+      if (signal.aborted) return resolve();
+      const done = () => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      signal.addEventListener("abort", done, { once: true });
+    });
   async function drain() {
     if (draining) return;
     draining = true;
@@ -463,7 +475,7 @@ export function createReminders(options: {
     for (let attempt = 0; ; attempt++) {
       if (signal.aborted) return deletion.settle("failed");
       const wait = lastSent + DELETION_INTERVAL_MS - Date.now();
-      if (wait > 0) await sleep(wait);
+      if (wait > 0) await pause(wait);
       if (signal.aborted) return deletion.settle("failed");
       const current = heads.get(id);
       // Already gone, here and so on the relay: nothing is left to delete.
@@ -490,7 +502,7 @@ export function createReminders(options: {
           options.isNotSent?.(error) &&
           attempt + 1 < NOT_SENT_ATTEMPTS
         ) {
-          await sleep(
+          await pause(
             Math.max(
               NOT_SENT_DELAYS_MS[
                 Math.min(attempt, NOT_SENT_DELAYS_MS.length - 1)
@@ -720,10 +732,14 @@ export function createReminders(options: {
         content: content(current, "cancelled", current.label),
       })),
     scheduleRemoval(ids, { delayMs = REMOVAL_DELAY_MS, onCommit } = {}) {
-      const held = [...new Set(ids)].filter((id) => {
-        const reminder = heads.get(id);
-        return reminder && reminder.status !== "pending" && !hidden.has(id);
-      });
+      // A store whose session ended holds nothing, so a stale caller's retry
+      // ends at once instead of failing again.
+      const held = signal.aborted
+        ? []
+        : [...new Set(ids)].filter((id) => {
+            const reminder = heads.get(id);
+            return reminder && reminder.status !== "pending" && !hidden.has(id);
+          });
       // Versions as of the edits already queued here, so one of this
       // device's own edits isn't taken for another device's.
       const versions = new Map(
@@ -791,7 +807,8 @@ export function createReminders(options: {
         commitNow,
         done,
       });
-      if (delayMs > 0) timer = setTimeout(commitNow, delayMs);
+      // With nothing held there is nothing to undo, so the window ends now.
+      if (delayMs > 0 && held.length) timer = setTimeout(commitNow, delayMs);
       else commitNow();
       return removal;
     },

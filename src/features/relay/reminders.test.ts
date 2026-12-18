@@ -900,10 +900,11 @@ function removalHarness(history: RelayEvent[]) {
   const deletions: ReminderDeletionIntent[] = [];
   const published: RelayEvent[] = [];
   const failures: unknown[] = [];
+  const session = new AbortController();
   let query = () => Promise.resolve(history);
   const model = createReminders({
     viewer,
-    signal: new AbortController().signal,
+    signal: session.signal,
     host: {
       decode: async (events) =>
         events.map((e) => ({ eventId: e.id, content: JSON.parse(e.content) })),
@@ -936,6 +937,7 @@ function removalHarness(history: RelayEvent[]) {
     setQuery(next: () => Promise<RelayEvent[]>) {
       query = next;
     },
+    end: () => session.abort(),
     visible,
   };
 }
@@ -1074,6 +1076,35 @@ describe("reminder removal", () => {
       failed: ["r2"],
       kept: [],
     });
+    expect(h.visible()).toContainEqual(["r2", "cancelled"]);
+  });
+
+  it("settles at once when the session ends mid-backoff, and holds nothing after", async () => {
+    vi.useFakeTimers({ now: 100_000 });
+    const h = removalHarness(history());
+    await h.model.capability.refresh();
+    h.failNext(new NotSent("Relay requests paused; retry in 50s"));
+    const cut = h.model.capability.scheduleRemoval(["r1"], { delayMs: 0 });
+    await vi.advanceTimersByTimeAsync(10);
+    h.end();
+    await expect(cut.done).resolves.toEqual({
+      deleted: [],
+      failed: ["r1"],
+      kept: [],
+    });
+    // A stale caller's retry ends at once, with nothing to undo.
+    const onCommit = vi.fn();
+    const retry = h.model.capability.scheduleRemoval(["r1", "r2"], {
+      onCommit,
+    });
+    expect(onCommit).toHaveBeenCalledOnce();
+    expect(retry.undo()).toBe(false);
+    await expect(retry.done).resolves.toEqual({
+      deleted: [],
+      failed: [],
+      kept: [],
+    });
+    expect(h.deletions).toHaveLength(1);
     expect(h.visible()).toContainEqual(["r2", "cancelled"]);
   });
 

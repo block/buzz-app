@@ -1077,12 +1077,13 @@ export async function connectNativeTransport(
         );
         signal.throwIfAborted();
         const coordinate = `30300:${transport.viewer}:${intent.d}`;
+        const tagged = (name: string, value: string) =>
+          event.tags.some(([key, tag]) => key === name && tag === value);
         if (
           event.pubkey !== transport.viewer ||
           event.kind !== 5 ||
-          !event.tags.some(
-            ([name, value]) => name === "a" && value === coordinate,
-          )
+          !tagged("a", coordinate) ||
+          !tagged("k", "30300")
         )
           throw new Error("Invalid reminder deletion");
         return event;

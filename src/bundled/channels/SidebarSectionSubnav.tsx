@@ -120,6 +120,7 @@ export function SidebarSectionSubnav({
   title,
   label,
   actions,
+  accessory,
   editor,
   children,
 }: {
@@ -127,6 +128,8 @@ export function SidebarSectionSubnav({
   title: string;
   label: ReactNode;
   actions: ReactNode;
+  /** See SidebarSection's headerAccessory. */
+  accessory?: ReactNode;
   editor?: ReactNode;
   children: ReactNode;
 }) {
@@ -141,6 +144,7 @@ export function SidebarSectionSubnav({
         title={title}
         label={label}
         actions={actions}
+        accessory={accessory}
         editor={editor}
         back={subnav.back}
       >
@@ -156,6 +160,7 @@ function CardPage({
   title,
   label,
   actions,
+  accessory,
   editor,
   back,
   children,
@@ -164,6 +169,7 @@ function CardPage({
   title: string;
   label: ReactNode;
   actions: ReactNode;
+  accessory: ReactNode;
   editor: ReactNode;
   back(): void;
   children: ReactNode;
@@ -180,7 +186,11 @@ function CardPage({
       data-sidebar-card=""
       data-sidebar-section={card}
     >
-      <NavigationSectionHeading disclosure actions={actions}>
+      <NavigationSectionHeading
+        disclosure
+        actions={actions}
+        trailing={accessory === undefined ? undefined : { accessory }}
+      >
         <button
           ref={backButton}
           data-sidebar-subnav-back=""

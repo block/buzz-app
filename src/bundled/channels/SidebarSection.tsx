@@ -115,7 +115,9 @@ export function SidebarSection({
   headerMetadata?: string | undefined;
   headerActions?: ReactNode;
   headerNotice?: ReactNode;
-  /** A status beside the title, in the heading's trailing slot. */
+  /** A status beside the title, in the heading's trailing slot. A section
+   * that can show one passes false while it has none, so the slot, and the
+   * actions and dialogs mounted beside it, stay in place when it appears. */
   headerAccessory?: ReactNode;
   onRemove?: (() => unknown) | undefined;
   menuActions?:
@@ -557,7 +559,7 @@ export function SidebarSection({
         revealActions
         actions={inSubnav ? undefined : headingActions}
         trailing={
-          headingMetadata || (headerAccessory && !inSubnav)
+          headingMetadata || headerAccessory !== undefined
             ? {
                 metadata: headingMetadata,
                 accessory: inSubnav ? undefined : headerAccessory,
@@ -661,6 +663,7 @@ export function SidebarSection({
           title={title}
           label={titleLabel}
           actions={inSubnav ? headingActions : undefined}
+          accessory={headerAccessory}
           editor={inSubnav ? nameEditor : undefined}
         >
           {display === "icons" ? (

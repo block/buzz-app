@@ -1688,51 +1688,52 @@ export function ChannelInventory({
         )
       : "[]",
   );
-  const shownSections = !hidesSections
-    ? filteredSections
-    : filteredSections.map((section) => {
-        if (
-          section.key === SIDEBAR_PAGES_SECTION ||
-          composedChatSections.has(section.key) ||
-          section.key === renamingSection ||
-          section.key === namingWorkspace?.key ||
-          heldSections.has(section.key) ||
-          (workspaceSettings &&
-            section.key === `group:${workspaceSettings.id}`) ||
-          (creatingSection && section.key === "channels") ||
-          (createChannelOpen && section.key === createChannelSection) ||
-          sectionDrafts(section.key).length > 0 ||
-          section.allRows.some(
-            ({ id }) =>
-              id === current?.id ||
-              id === moved?.channelId ||
-              id === actingOn ||
-              id === chatTool?.channel.id ||
-              id === creatingFor?.channel.id ||
-              id === lifecycleDialog?.channel.id,
-          ) ||
-          (dragHidden
-            ? !dragHidden.has(section.key)
-            : !sidebarSectionHidden(rowContributions, {
-                key: section.key,
-                title: section.title,
-                rows: section.rows.map((channel) =>
-                  sidebarRow(
-                    channel,
-                    pluginRowSectionKey(channel, section.key),
-                    sectionUnread.get(channel.id) ??
-                      queries.unread.snapshot({
-                        kind: "channel",
-                        channelId: channel.id,
-                      }),
-                    channel.id === shownSelected,
+  const shownSections =
+    !hidesSections && !dragHidden
+      ? filteredSections
+      : filteredSections.map((section) => {
+          if (
+            section.key === SIDEBAR_PAGES_SECTION ||
+            composedChatSections.has(section.key) ||
+            section.key === renamingSection ||
+            section.key === namingWorkspace?.key ||
+            heldSections.has(section.key) ||
+            (workspaceSettings &&
+              section.key === `group:${workspaceSettings.id}`) ||
+            (creatingSection && section.key === "channels") ||
+            (createChannelOpen && section.key === createChannelSection) ||
+            sectionDrafts(section.key).length > 0 ||
+            section.allRows.some(
+              ({ id }) =>
+                id === current?.id ||
+                id === moved?.channelId ||
+                id === actingOn ||
+                id === chatTool?.channel.id ||
+                id === creatingFor?.channel.id ||
+                id === lifecycleDialog?.channel.id,
+            ) ||
+            (dragHidden
+              ? !dragHidden.has(section.key)
+              : !sidebarSectionHidden(rowContributions, {
+                  key: section.key,
+                  title: section.title,
+                  rows: section.rows.map((channel) =>
+                    sidebarRow(
+                      channel,
+                      pluginRowSectionKey(channel, section.key),
+                      sectionUnread.get(channel.id) ??
+                        queries.unread.snapshot({
+                          kind: "channel",
+                          channelId: channel.id,
+                        }),
+                      channel.id === shownSelected,
+                    ),
                   ),
-                ),
-              }))
-        )
-          return section;
-        return { ...section, rows: [], hidden: true as const };
-      });
+                }))
+          )
+            return section;
+          return { ...section, rows: [], hidden: true as const };
+        });
   const hiddenSectionKeys = new Set(
     shownSections.flatMap((section) =>
       "hidden" in section ? [section.key] : [],
@@ -3094,7 +3095,7 @@ export function ChannelInventory({
                         title={section.title}
                         icon={section.icon}
                         session={queries}
-                        hold={hidesSections ? holdSection : undefined}
+                        hold={holdSection}
                         open={
                           !sidebar.collapsed.includes(section.key) ||
                           renamingSection === section.key

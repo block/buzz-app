@@ -3970,7 +3970,14 @@ it("leaves out a card a row contribution hides until it stops", async () => {
   act(() => registry.disable());
   await waitFor(() => expect(card("group:work")).not.toBeNull());
   expect(screen.getByRole("button", { name: "beta" })).toBeInTheDocument();
+  // A card in use when the hook registers stays until it is left.
+  const shownSummary = card("group:work")?.querySelector("summary");
+  assert(shownSummary instanceof HTMLElement);
+  act(() => shownSummary.focus());
   act(() => registry.enable());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(card("group:work")).not.toBeNull();
+  act(() => screen.getByRole("button", { name: "gamma" }).focus());
   await waitFor(() => expect(card("group:work")).toBeNull());
   preferences.dispose();
 });

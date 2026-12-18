@@ -3896,7 +3896,10 @@ it("leaves out a card a row contribution hides until it stops", async () => {
       hideSection: (section) => {
         seen.push({ key: section.key, rows: section.rows.map(({ id }) => id) });
         return section.rows.every(
-          (row) => row.id === "beta" && row.unread.observedCount !== 2,
+          (row) =>
+            row.id === "beta" &&
+            row.unread.observedCount !== 2 &&
+            row.channel.lastActivityAt !== 5,
         );
       },
     },
@@ -3953,11 +3956,77 @@ it("leaves out a card a row contribution hides until it stops", async () => {
   await waitFor(() => expect(card("group:work")).not.toBeNull());
   act(() => setBeta(null));
   await waitFor(() => expect(card("group:work")).toBeNull());
+  // So does fresh activity, though no sort or filter reads it.
+  h.publish("beta", { lastActivityAt: 5 });
+  await waitFor(() => expect(card("group:work")).not.toBeNull());
+  // While focus is in the card it stays; it goes once focus leaves.
+  const summary = card("group:work")?.querySelector("summary");
+  assert(summary instanceof HTMLElement);
+  act(() => summary.focus());
+  h.publish("beta", { lastActivityAt: 6 });
+  expect(card("group:work")).not.toBeNull();
+  act(() => screen.getByRole("button", { name: "gamma" }).focus());
+  await waitFor(() => expect(card("group:work")).toBeNull());
   act(() => registry.disable());
   await waitFor(() => expect(card("group:work")).not.toBeNull());
   expect(screen.getByRole("button", { name: "beta" })).toBeInTheDocument();
   act(() => registry.enable());
   await waitFor(() => expect(card("group:work")).toBeNull());
+  preferences.dispose();
+});
+
+it("keeps a card someone is using, through its own menu emptying it", async () => {
+  const registry = rowRegistry({
+    version: 1,
+    id: "empty",
+    hideSection: (section) => section.rows.length === 0,
+  });
+  let saved: SidebarPreferences = {
+    sections: [{ id: "work", name: "Work", order: 0 }],
+    assignments: { alpha: "work" },
+    starred: [],
+    muted: [],
+  };
+  const preferences = createSidebarPreferencesStore({
+    read: async () => saved,
+    available: true,
+    write: async () => saved,
+    writeStar: async () => [],
+    writeFilter: async (group, mode) => {
+      saved = { ...saved, filters: { [group]: mode } };
+      return { filters: { [group]: mode }, activeWindowSeconds: {} };
+    },
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const card = () =>
+    document.querySelector('[data-sidebar-section="group:work"]');
+  const user = userEvent.setup();
+  render(h.view("beta"));
+  const trigger = await screen.findByRole("button", {
+    name: "More actions for Work",
+  });
+  await user.click(trigger);
+  await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
+  fireEvent.click(
+    within(await screen.findByRole("menu", { name: "Filter Work" })).getByRole(
+      "menuitemradio",
+      { name: "Unreads" },
+    ),
+  );
+  await user.keyboard("{Escape}");
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(trigger).toHaveFocus());
+  expect(card()).not.toBeNull();
+  act(() => screen.getByRole("button", { name: "beta" }).focus());
+  await waitFor(() => expect(card()).toBeNull());
   preferences.dispose();
 });
 

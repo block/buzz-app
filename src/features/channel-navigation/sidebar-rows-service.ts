@@ -80,7 +80,8 @@ export type SidebarRowContribution = Readonly<{
    * header. Asked each time the menu renders. */
   menuItems?: (row: SidebarRow) => readonly SidebarRowMenuItem[];
   /** Return true to leave a whole card of channel rows out of the sidebar,
-   * heading included. Asked each time the sidebar draws the card, in
+   * heading included. A card someone is using stays shown without being
+   * asked. Otherwise asked each time the sidebar draws the card, in
    * contribution-key order until one answers true; a throw abstains. To have
    * every card asked again, register again from a new scope. */
   hideSection?: (section: SidebarRowSection) => boolean;

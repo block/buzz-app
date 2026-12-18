@@ -688,6 +688,8 @@ export function ChannelInventory({
     contributedRows?.snapshot ?? noSidebarRows,
     contributedRows?.snapshot ?? noSidebarRows,
   );
+  // A plugin that hides cards reads each row's data, as a plugin sort does.
+  const hidesSections = rowContributions.some((entry) => !!entry.hideSection);
   const rowSortModes = useMemo(
     () => sidebarRowSortModes(rowContributions),
     [rowContributions],
@@ -747,7 +749,7 @@ export function ChannelInventory({
   const activityChannel = useMemo<
     boolean | ((channel: ChannelSummary) => boolean)
   >(() => {
-    if (pluginSorted) return true;
+    if (pluginSorted || hidesSections) return true;
     const data = preferences.data;
     const stars = new Set(data?.starred);
     const groupIds = new Set(data?.sections.map((group) => group.id));
@@ -765,13 +767,15 @@ export function ChannelInventory({
       }
       return needsActivity(home);
     };
-  }, [pluginSorted, preferences.data, sectionSort]);
+  }, [pluginSorted, hidesSections, preferences.data, sectionSort]);
   const list = useChannelRoster(queries.channels, {
     activity: activityChannel,
-    preview: pluginSorted,
+    preview: pluginSorted || hidesSections,
     // Otherwise Recent order is the only reader of activity; most messages
     // land in a chat that already leads, so they leave the sidebar alone.
-    ...(pluginSorted || activeFiltered ? {} : { rank: recentAt }),
+    ...(pluginSorted || hidesSections || activeFiltered
+      ? {}
+      : { rank: recentAt }),
   });
   const rosterRecovers = useRecoveryOwns(queries, (live) =>
     rosterRecovering(live.roster),
@@ -1643,11 +1647,33 @@ export function ChannelInventory({
     sectionPreferences(preferences.data?.activeWindowSeconds),
     list.activityStatus === "ready",
   );
+  // Someone working in a card keeps it: focus in it or its dialogs.
+  const [heldSections, setHeldSections] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const holdSection = useCallback((key: string) => {
+    setHeldSections((previous) => new Set([...previous, key]));
+    return () =>
+      setHeldSections((previous) => {
+        if (!previous.has(key)) return previous;
+        const next = new Set(previous);
+        next.delete(key);
+        return next;
+      });
+  }, []);
+  // A drag measures the cards as they stood when it started, so which cards
+  // are hidden stays as it was until the drag ends.
+  const hiddenNow = useRef<ReadonlySet<string>>(new Set());
+  const [dragHidden, setDragHidden] = useState<ReadonlySet<string>>();
+  const draggingChange = useCallback(
+    (dragging: boolean) =>
+      setDragHidden(dragging ? hiddenNow.current : undefined),
+    [],
+  );
   // A row contribution can leave a whole card out. The card keeps its slot and
   // its place, and draws nothing; with no rows listed, nothing navigates into
-  // it. A card with the open conversation, a draft, an open editor or a row
-  // being acted on stays.
-  const hidesSections = rowContributions.some((entry) => !!entry.hideSection);
+  // it. A card with the open conversation, a draft, an open editor, a row
+  // being acted on or someone working in it stays.
   // Rows of a hidden card are not mounted, so nothing else reads their
   // unread state: read it here, so an answer that depends on it can change.
   const sectionUnread = useSidebarRowUnread(
@@ -1668,6 +1694,7 @@ export function ChannelInventory({
           composedChatSections.has(section.key) ||
           section.key === renamingSection ||
           section.key === namingWorkspace?.key ||
+          heldSections.has(section.key) ||
           sectionDrafts(section.key).length > 0 ||
           section.allRows.some(
             ({ id }) =>
@@ -1676,22 +1703,24 @@ export function ChannelInventory({
               id === actingOn ||
               id === lifecycleDialog?.channel.id,
           ) ||
-          !sidebarSectionHidden(rowContributions, {
-            key: section.key,
-            title: section.title,
-            rows: section.rows.map((channel) =>
-              sidebarRow(
-                channel,
-                pluginRowSectionKey(channel, section.key),
-                sectionUnread.get(channel.id) ??
-                  queries.unread.snapshot({
-                    kind: "channel",
-                    channelId: channel.id,
-                  }),
-                channel.id === shownSelected,
-              ),
-            ),
-          })
+          (dragHidden
+            ? !dragHidden.has(section.key)
+            : !sidebarSectionHidden(rowContributions, {
+                key: section.key,
+                title: section.title,
+                rows: section.rows.map((channel) =>
+                  sidebarRow(
+                    channel,
+                    pluginRowSectionKey(channel, section.key),
+                    sectionUnread.get(channel.id) ??
+                      queries.unread.snapshot({
+                        kind: "channel",
+                        channelId: channel.id,
+                      }),
+                    channel.id === shownSelected,
+                  ),
+                ),
+              }))
         )
           return section;
         return { ...section, rows: [], hidden: true as const };
@@ -1701,6 +1730,9 @@ export function ChannelInventory({
       "hidden" in section ? [section.key] : [],
     ),
   );
+  useLayoutEffect(() => {
+    hiddenNow.current = hiddenSectionKeys;
+  });
   const movedId = moved?.channelId;
   useReleaseOnLeave(movedId, () => setMoved(undefined));
   useReleaseOnLeave(actingOn, () => setActingOn(undefined));
@@ -2943,6 +2975,7 @@ export function ChannelInventory({
             );
         }}
         onReorder={reorderSection}
+        onDraggingChange={draggingChange}
         overlay={(id, group) => {
           if (group) {
             const section = sections.find(({ key }) => key === id);
@@ -3048,6 +3081,7 @@ export function ChannelInventory({
                         title={section.title}
                         icon={section.icon}
                         session={queries}
+                        hold={hidesSections ? holdSection : undefined}
                         open={
                           !sidebar.collapsed.includes(section.key) ||
                           renamingSection === section.key

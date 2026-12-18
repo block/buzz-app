@@ -1700,15 +1700,19 @@ it draws the card. `key` is `starred` (Favorites), `channels` (Team), `dms`
 `group:<id>` for a workspace. `rows` are the `SidebarRow`s the card would
 list after its own filter, before any contribution's `render`, so a plugin
 that hides rows with `render` can hide a card once none of its rows remain.
-Buzz asks again when a row's unread state changes.
+Rows carry the same live data a row's `render` gets, and Buzz asks again
+when a row's unread state, activity or preview changes.
 
 Return `true` to leave the whole card out, heading and its create actions
 included; the card keeps its saved place and comes back as soon as no
 contribution answers `true`. Buzz asks contributions in contribution-key
 order and stops at the first `true`, so a later one may not be asked. A
-thrown error or any answer other than `true` abstains. Buzz keeps a card shown while it holds a draft, a rename, or a row
-being moved or acted on, or the open conversation (which `selected` does
-not always mark, for example while a new message is being written). Cards
+thrown error or any answer other than `true` abstains. Buzz keeps a card shown, without asking, while someone is using
+it: while it holds the open conversation (which `selected` does not always
+mark, for example while a new message is being written), a draft, a rename,
+or a row being moved or acted on, while focus is in the card or one of its
+menus or dialogs, or while one of its dialogs is open. Cards hidden when a
+drag starts stay hidden, and no other card hides, until the drag ends. Cards
 that a Solo region composes are not asked. A hidden card is no drop target,
 and `rows` is empty for a new workspace and for a card whose own filter
 leaves nothing: hiding those too leaves people only **Move to** to fill them.

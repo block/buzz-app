@@ -253,7 +253,7 @@ function setup({
     scrollOffset: 3038,
     scrollSize: 3649.5,
     viewportSize: 668,
-    cache: [],
+    cache: [[], 40],
     findItemIndex: () => 0,
     getItemOffset: () => 0,
     scrollTo: vi.fn(),

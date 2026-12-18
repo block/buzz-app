@@ -254,7 +254,19 @@ const FILL_PAGES = 5;
 const OPEN_FILL_PAGES = 2;
 const OPEN_FILL_ROWS = 80;
 const OPEN_FILL_MS = 300;
+const OPEN_FILL_SCREENS = 1.5;
 const READ_AHEAD_SCREENS = 6;
+
+function measuredEnough(cache: VirtualizerHandle["cache"], height: number) {
+  // Unmeasured rows have a negative size. Estimates can hide a folded head.
+  let measured = 0;
+  for (const size of cache[0]) {
+    if (size > 0) measured += size;
+    if (measured >= OPEN_FILL_SCREENS * height) return true;
+  }
+  return false;
+}
+
 /** Within the reach of bottom follow. A mouse-wheel glide is judged where it
  * will come to rest, as its native notch would have landed in one frame. */
 function nearBottom(element: HTMLElement) {
@@ -2475,6 +2487,13 @@ function Timeline({
       latest.current.signature,
       measured,
     );
+    // Matching rows and width can prove a warm visit is full before paint.
+    if (
+      initialCache.current &&
+      element.clientHeight &&
+      measuredEnough(initialCache.current, element.clientHeight)
+    )
+      setOpeningSince(undefined);
     let measuredSize = { width: 0, height: 0, edgeHeight: 0 };
     const measure = () => {
       const next = {
@@ -2971,7 +2990,8 @@ function Timeline({
     const element = scroller.current;
     if (
       !element ||
-      !settled.current ||
+      // A page folded to zero rows has no initial position to settle.
+      (!settled.current && (!opening || rows.length > 0)) ||
       pendingReveal.current ||
       (targetId && revealedSignal !== targetSignal) ||
       fillPages.current >= FILL_PAGES ||
@@ -2987,7 +3007,7 @@ function Timeline({
       if (
         !window.hasMore ||
         fillPages.current >= OPEN_FILL_PAGES ||
-        handle.current.scrollSize >= 1.5 * element.clientHeight
+        handle.current.scrollSize >= OPEN_FILL_SCREENS * element.clientHeight
       ) {
         setOpeningSince(undefined);
         return;
@@ -3034,6 +3054,7 @@ function Timeline({
     channelId,
     canFill,
     opening,
+    rows.length,
     awaitingHead,
     targetId,
     targetSignal,
@@ -3272,8 +3293,16 @@ function Timeline({
           // Reflow must not evict the focused control or a pinned row.
           keepMounted={keptIndices}
           onResize={() => {
-            scheduleFill();
             const element = scroller.current;
+            if (
+              opening &&
+              !fillPages.current &&
+              handle.current &&
+              size.height &&
+              measuredEnough(handle.current.cache, size.height)
+            )
+              setOpeningSince(undefined);
+            else scheduleFill();
             // Rows can measure after native scrollend without moving the
             // scroll offset. Do not carry their estimated Y into the next hold.
             if (

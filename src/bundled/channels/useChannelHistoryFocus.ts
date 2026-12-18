@@ -40,13 +40,26 @@ export function useChannelHistoryFocus(
     const history = container.current?.querySelector<HTMLElement>(
       "[data-message-scroller]",
     );
-    if (
-      !history ||
-      history.closest('[hidden], [inert], [aria-hidden="true"]') ||
-      previous.closest('dialog[open], [aria-modal="true"], [role="menu"]')
-    )
-      return;
-    pending.current = null;
-    history.focus({ preventScroll: true });
+    if (!history) return;
+    const handoff = () => {
+      if (
+        signal?.aborted ||
+        pending.current !== previous ||
+        previous !== document.activeElement ||
+        history.closest('[hidden], [inert], [aria-hidden="true"]') ||
+        previous.closest('dialog[open], [aria-modal="true"], [role="menu"]')
+      )
+        return;
+      pending.current = null;
+      history.focus({ preventScroll: true });
+    };
+    // The head can be ready while the mounted history is still filling.
+    if (history.getAttribute("aria-busy") !== "true") return handoff();
+    const observer = new MutationObserver(() => {
+      observer.disconnect();
+      handoff();
+    });
+    observer.observe(history, { attributeFilter: ["aria-busy"] });
+    return () => observer.disconnect();
   }, [container, signal, plain, enabled, ready]);
 }

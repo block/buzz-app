@@ -34,7 +34,17 @@ for (const entry of ["sidebar", "search"]) {
       content: "Welcome to the announcements channel",
       created_at: 1699999900,
     });
-    app.histories.set(`primary/${id}`, [post]);
+    const earlier = Array.from(
+      { length: entry === "sidebar" ? 20 : 0 },
+      (_, i) =>
+        app.signRelay({
+          kind: 9,
+          tags: [["h", id]],
+          content: `Announcement ${i}`,
+          created_at: post.created_at - 20 + i,
+        }),
+    );
+    app.histories.set(`primary/${id}`, [...earlier, post]);
     await open(page, app, { cold: true });
     const channel = page.getByRole("button", { name: /^Lifecycle channel/ });
     await expect(channel.locator("[data-channel-unread]")).toHaveCount(1);

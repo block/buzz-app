@@ -113,7 +113,9 @@ vi.mock("virtua", async () => {
           get viewportSize() {
             return viewport.size;
           },
-          cache: [[], 40],
+          get cache() {
+            return [viewport.scrollHeight ? [viewport.scrollHeight] : [], 40];
+          },
           findItemIndex: () => viewport.start,
           getItemOffset: () => 0,
           scrollTo: vi.fn(),
@@ -1686,6 +1688,10 @@ function fillFixture({
     geometry,
     loadOlder,
     cancelOlder,
+    reopen() {
+      view.rerender(null);
+      view.rerender(content());
+    },
     verifyHead() {
       window = { ...window, refreshing: undefined, freshness: "verified" };
       view.rerender(content());
@@ -1733,33 +1739,49 @@ function fillFixture({
   };
 }
 
-it.each(["cached", "verified"] as const)(
-  "keeps a short %s head busy until enough history has landed",
-  (freshness) => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-    const h = fillFixture({ window: { freshness } });
-    try {
-      const history = screen.getByRole("region", {
-        name: "Channel message history",
-      });
-      expect(history).toHaveAttribute("aria-busy", "true");
-      act(() => vi.advanceTimersByTime(149));
-      expect(screen.queryByText(/Loading messages/)).toBeNull();
-      h.geometry.scrollHeight = 950;
-      h.deliverRequestedPage();
-      expect(history).toHaveAttribute("aria-busy", "false");
-      expect(screen.getByText("Older 1")).toBeVisible();
-      act(() => vi.advanceTimersByTime(151));
-      expect(screen.queryByText(/Loading messages/)).toBeNull();
-    } finally {
-      h.dispose();
-      vi.useRealTimers();
-    }
-  },
-);
+it.each([
+  { freshness: "cached" as const },
+  { freshness: "verified" as const },
+  { freshness: "verified" as const, rows: [] },
+])("keeps a short head %j busy until enough history has landed", (head) => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const h = fillFixture({ window: head });
+  try {
+    const history = screen.getByRole("region", {
+      name: "Channel message history",
+    });
+    expect(history).toHaveAttribute("aria-busy", "true");
+    act(() => vi.advanceTimersByTime(149));
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    h.geometry.scrollHeight = 950;
+    h.deliverRequestedPage();
+    expect(history).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByText("Older 1")).toBeVisible();
+    act(() => vi.advanceTimersByTime(151));
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+  } finally {
+    h.dispose();
+    vi.useRealTimers();
+  }
+});
 
-it("keeps a short cached head busy through revalidation and fills the verified page", () => {
-  const h = fillFixture({ window: { freshness: "cached", refreshing: true } });
+it("reopens a full measured timeline without another busy frame", () => {
+  const h = fillFixture();
+  try {
+    h.geometry.scrollHeight = 4500;
+    h.deliverRequestedPage();
+    h.reopen();
+    expect(
+      screen.getByRole("region", { name: "Channel message history" }),
+    ).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByText("Latest public message")).toBeVisible();
+  } finally {
+    h.dispose();
+  }
+});
+
+it("keeps a short head busy through revalidation and fills the verified page", () => {
+  const h = fillFixture({ window: { refreshing: true } });
   try {
     const history = screen.getByRole("region", {
       name: "Channel message history",
@@ -1888,6 +1910,13 @@ it.each([
   ["a read in flight", { window: { loadingOlder: true } }],
   ["limited history", { window: { historyLimited: true } }],
   ["a failed read", { window: { error: "Relay requests paused" } }],
+  [
+    "an unverified saved reading position",
+    {
+      window: { freshness: "cached" as const },
+      restore: "older" as const,
+    },
+  ],
   ["a cached-only session", { cachedOnly: true }],
   ["a recovering connection", { recovering: true }],
 ])("does not fill with %s", (_, options) => {

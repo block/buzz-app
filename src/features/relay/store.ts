@@ -2766,7 +2766,6 @@ export function createChannelStore(
       scanObservations,
       listing,
       follow,
-      deferred = [],
     }: {
       complete?: ReadonlySet<string> | undefined;
       started?: ReadonlyMap<string, RelayEvent>;
@@ -2784,9 +2783,6 @@ export function createChannelStore(
        * `false` when the caller is the follow itself, `"retry"` when it is a
        * read someone asked for, which ignores an earlier stalled follow. */
       follow?: false | "retry";
-      /** Channels that were pending and are decided now: their saved data
-       * goes if they lost access. */
-      deferred?: readonly string[];
     } = {},
   ) {
     if (disposed || !transport || !discovery) return;
@@ -2842,10 +2838,7 @@ export function createChannelStore(
           scanObservations,
         ) || discoveryChanged;
       if (removal) {
-        // A list that is only pending (see `keeps`) removes nothing saved yet.
-        const taken =
-          discovery.rosterVersion(removal.id)?.id === event.id &&
-          !discovery.pending(removal.id);
+        const taken = discovery.rosterVersion(removal.id)?.id === event.id;
         const unheld =
           discovery.overflowRevision !== removal.overflowed &&
           !discovery.authorized(removal.id);
@@ -2891,25 +2884,19 @@ export function createChannelStore(
     // A system channel never lists but stays readable: its saved history is
     // kept and restored like any other channel's.
     const nextAllowed = new Set(readable.map((channel) => channel.id));
-    // A channel whose list only omits the viewer while its membership is in
-    // transition has lost access, not its saved history and media: those go
-    // once the current list confirms the removal (`deferred`: a follow that
-    // just decided channels that were pending).
     const known = new Set([
       ...(allowed ?? []),
       ...windows.keys(),
       ...heads.keys(),
       ...tails.keys(),
-      ...deferred,
     ]);
-    const lost = [...known].filter((id) => !discovery.keeps(id));
+    const lost = [...known].filter((id) => !authorized(id));
     const revoked = lost.length > 0;
     for (const id of lost) {
       accessVersions.set(id, (accessVersions.get(id) ?? 0) + 1);
       void persistence?.remove(id).catch(() => {});
     }
     if (revoked) void options.channelMedia?.forget(lost).catch(() => {});
-    const lowered = [...(allowed ?? [])].some((id) => !nextAllowed.has(id));
     allowed = nextAllowed;
     let appliedEpoch = epoch;
     const commit = () => {
@@ -2918,9 +2905,8 @@ export function createChannelStore(
       for (const id of heads.keys()) if (!authorized(id)) heads.delete(id);
       for (const id of tails.keys()) if (!authorized(id)) tails.delete(id);
       if (complete) {
-        const kept = [...discovery.keptIds(nextAllowed)];
-        void persistence?.retain(kept).catch(() => {});
-        void options.channelMedia?.retain(kept).catch(() => {});
+        void persistence?.retain([...nextAllowed]).catch(() => {});
+        void options.channelMedia?.retain([...nextAllowed]).catch(() => {});
       }
       appliedEpoch = epoch;
       const asOf = now();
@@ -2972,10 +2958,7 @@ export function createChannelStore(
           // A channel in transition that the scan left out is undecided, not
           // absent: its saved row stays, or a restart would lose the signer.
           pendingCompleteRoster = {
-            ids: discovery.keptIds([
-              ...complete,
-              ...discovery.undecidedMembership(),
-            ]),
+            ids: new Set([...complete, ...discovery.undecidedMembership()]),
             startedAt: observedAt,
           };
         }
@@ -2984,11 +2967,8 @@ export function createChannelStore(
           for (const id of lost)
             if (!removals.has(id) && (!complete || complete.has(id)))
               queueRosterRemoval(id, { observedAt });
-        }
-        // Lowering access saves at once, as a revocation does: a close inside
-        // the debounce must not leave the roster that listed the viewer.
-        if (revoked || lowered) saveDiscovery();
-        else discoverySave ??= setTimeout(saveDiscovery, 500);
+          saveDiscovery();
+        } else discoverySave ??= setTimeout(saveDiscovery, 500);
       }
       for (const channel of confirmed) {
         // Disk rows were display-only during hydration. Fresh membership now
@@ -3211,12 +3191,6 @@ export function createChannelStore(
     // What this read starts with: it clears nothing owed after this point
     // (the parts of a split read share it).
     const since = owner.snapshot();
-    // What this read starts with held a grant (or the grant's withheld
-    // remains): one that is not kept when it ends may have been removed. An
-    // unknown id is not here: it was never the viewer's to lose.
-    const keptBefore = ids.filter(
-      (id) => owner.pending(id) || owner.authorized(id),
-    );
     const versions = (id: string) =>
       `${owner.rosterVersion(id)?.id}:${owner.metadataVersion(id)?.id}`;
     const begun = new Map(ids.map((id) => [id, versions(id)]));
@@ -3306,25 +3280,6 @@ export function createChannelStore(
         since,
         rosters.filter((event) => tag(event, "d") === id),
       );
-    // A channel kept before and not now is a candidate for removal, and is
-    // one only when it is settled on an accepted list that omits the viewer:
-    // an unknown id is kept before the first scan, and dropping out of that
-    // (metadata alone, no grant ever held) is no removal. Access ends, with
-    // the marker, and so does what was kept for it.
-    const { viewer } = transport;
-    const removed = keptBefore.filter((id) => {
-      if (owner.keeps(id)) return false;
-      const settled = owner.currentRoster(id).roster;
-      return !!settled && !hasTag(settled, "p", viewer);
-    });
-    for (const id of removed) owner.confirmRemoval(id);
-    if (removed.length)
-      applyDiscovery([], {
-        observedAt,
-        follow: false,
-        readProof: false,
-        deferred: removed,
-      });
     if (settings.consistency === "strong")
       for (const id of ids)
         if (
@@ -6154,11 +6109,7 @@ export function createChannelStore(
     }
     // Disk heads also carry profile and cross-channel auxiliary evidence. Drop
     // this disposable cache conservatively; pending writes use separate storage.
-    // Only what is pending survives: nothing there is decided.
-    if (hadHydration)
-      void persistence
-        ?.retain([...(discovery?.keptIds() ?? [])])
-        .catch(() => {});
+    if (hadHydration) void persistence?.retain([]).catch(() => {});
     setList(list);
     resetReferences();
     const open = current ? windows.get(current) : undefined;

@@ -5,9 +5,7 @@ import type { HeadPersistence, SavedHead } from "./persistence";
 import { mergeEvents } from "./channel-roster-persistence";
 import type { OutgoingEvent } from "./outbox";
 import { matchesEvent } from "./projection";
-import { createProfileDirectory } from "./profile-directory";
 import { createRelaySession } from "./session";
-import { createChannelStore } from "./store";
 import {
   bounds,
   cachedRoster,
@@ -375,441 +373,6 @@ it("drops a grant when the only list a scan returns is signed by another key", a
   }
 });
 
-it("follows a handoff that removed the viewer to the list that adds them back, keeping their saved history meanwhile", async () => {
-  const next = keypair(),
-    added = keypair();
-  const { persistence, channelMedia, saved } = savedState();
-  // Reads that ask the next authority fail while `blocked`, so the follow of
-  // the handoff can't finish.
-  let blocked = false;
-  const roster = (
-    signer: ReturnType<typeof keypair>,
-    created_at: number,
-    extra: readonly string[][] = [],
-    withViewer = true,
-  ): RelayEvent =>
-    signed(signer, {
-      kind: 39002,
-      content: "",
-      created_at,
-      tags: [
-        ...list.tags.filter(
-          ([name, value]) =>
-            name !== "valid_until" && (withViewer || value !== viewer.pubkey),
-        ),
-        ...extra,
-      ],
-    });
-  let events: RelayEvent[] = [list, decided];
-  const owner = createRelaySession(
-    {
-      viewer: viewer.pubkey,
-      relayAuthor: relay.pubkey,
-      membershipAuthority: true,
-      media: () => undefined,
-      query: async (filters) => {
-        if (blocked && filters.some((f) => f.authors?.includes(next.pubkey)))
-          throw new Error("relay unavailable");
-        return filters.flatMap((filter) =>
-          events
-            .filter((event) => matchesEvent(event, filter))
-            .slice(0, filter.limit),
-        );
-      },
-    },
-    { persistence, channelMedia },
-  );
-  const channels = owner.session.channels;
-  try {
-    channels.ensureList();
-    await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
-    expect(channels.get?.(channel)?.membershipAuthority).toBe(authority.pubkey);
-    await vi.waitFor(async () =>
-      expect(await saved.read(relay.pubkey, Date.now())).toBeDefined(),
-    );
-    // The authority hands off, removing the viewer, unseen; the relay
-    // re-signs metadata and keeps serving the handoff, and the next
-    // authority's list adds the viewer back.
-    const handedOff = [
-      metadata(relay, channel, "decided", 1_700_000_300, [
-        ["private"],
-        ["t", "stream"],
-        ["membership_authority", next.pubkey],
-      ]),
-      roster(
-        authority,
-        1_700_000_200,
-        [["membership_authority", next.pubkey]],
-        false,
-      ),
-    ];
-    // First the next authority can't be read: the handoff gates the channel.
-    events = handedOff;
-    blocked = true;
-    await channels
-      .resolve?.([channel], { consistency: "strong" })
-      .catch(() => {});
-    expect(channels.membership?.(channel)?.status).toBe("transition");
-    // A complete scan, and a restart, while it is gated keep what is saved: the
-    // history, the media and the roster row, whose signer a restart needs.
-    persistence.retain.mockClear();
-    channelMedia.retain.mockClear();
-    channels.refreshList?.();
-    await vi.waitFor(() => expect(persistence.retain).toHaveBeenCalled());
-    expect(persistence.retain).toHaveBeenLastCalledWith(
-      expect.arrayContaining([channel]),
-    );
-    expect(channelMedia.retain).toHaveBeenLastCalledWith(
-      expect.arrayContaining([channel]),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    expect(
-      JSON.stringify((await saved.read(relay.pubkey, Date.now())) ?? []),
-    ).toContain(channel);
-    // The row is the evidence the gate is rebuilt from: it holds the handoff
-    // the session accepted, which no longer names the viewer.
-    const row = JSON.stringify(
-      (await saved.read(relay.pubkey, Date.now())) ?? [],
-    );
-    expect(row).toContain(handedOff[1]?.id);
-    expect(row).not.toContain(list.id);
-    const restart = (
-      query: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>,
-    ) =>
-      createRelaySession(
-        {
-          viewer: viewer.pubkey,
-          relayAuthor: relay.pubkey,
-          membershipAuthority: true,
-          media: () => undefined,
-          query,
-        },
-        { persistence, channelMedia, prepared: true },
-      );
-    let restartEvents: RelayEvent[] = [...handedOff, ...history];
-    const served = readerOf(() => restartEvents);
-    // A restart with the relay unreachable: the channel stays gated. It isn't
-    // listed, and its saved history doesn't hydrate.
-    const offline = restart(async () => {
-      throw new Error("relay unavailable");
-    });
-    try {
-      await offline.restore();
-      const queries = offline.session.channels;
-      expect(queries.get?.(channel)).toBeUndefined();
-      expect(queries.list().channels).toEqual([]);
-      expect(queries.membership?.(channel)?.status).toBe("transition");
-      queries.ensure(channel);
-      for (let tick = 0; tick < 10; tick++) await flush();
-      expect(queries.window(channel).rows).toEqual([]);
-    } finally {
-      offline.dispose();
-    }
-    // A restart that reaches the relay but not the next authority: a complete
-    // scan keeps what is saved, and the channel stays gated.
-    persistence.retain.mockClear();
-    channelMedia.retain.mockClear();
-    let unreadable = true;
-    const stuck = restart(async (filters) => {
-      if (unreadable && filters.some((f) => f.authors?.includes(next.pubkey)))
-        throw new Error("relay unavailable");
-      return served(filters);
-    });
-    try {
-      await stuck.restore();
-      const queries = stuck.session.channels;
-      queries.ensureList();
-      await vi.waitFor(() => expect(persistence.retain).toHaveBeenCalled());
-      expect(persistence.retain).toHaveBeenLastCalledWith(
-        expect.arrayContaining([channel]),
-      );
-      expect(channelMedia.retain).toHaveBeenLastCalledWith(
-        expect.arrayContaining([channel]),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 700));
-      expect(
-        JSON.stringify((await saved.read(relay.pubkey, Date.now())) ?? []),
-      ).toContain(channel);
-      expect(queries.get?.(channel)).toBeUndefined();
-      queries.ensure(channel);
-      for (let tick = 0; tick < 10; tick++) await flush();
-      expect(queries.window(channel).rows).toEqual([]);
-      // The next authority becomes readable and lists the viewer: access and
-      // the saved history return.
-      unreadable = false;
-      const successor = roster(next, 1_700_000_400, [
-        ["p", added.pubkey, "", "member"],
-      ]);
-      restartEvents = [...handedOff, successor, ...history];
-      await queries.resolve?.([channel], { consistency: "strong" });
-      await vi.waitFor(() =>
-        expect(queries.get?.(channel)).toMatchObject({
-          membershipAuthority: next.pubkey,
-        }),
-      );
-      // What was accepted is saved: the next authority's list is the row now.
-      await vi.waitFor(async () =>
-        expect(
-          JSON.stringify((await saved.read(relay.pubkey, Date.now())) ?? []),
-        ).toContain(successor.id),
-      );
-    } finally {
-      stuck.dispose();
-    }
-    // A later restart, offline, restores the access and the saved history.
-    const restored = restart(async () => {
-      throw new Error("relay unavailable");
-    });
-    try {
-      await restored.restore();
-      const queries = restored.session.channels;
-      expect(queries.get?.(channel)).toBeDefined();
-      queries.ensure(channel);
-      await vi.waitFor(() =>
-        expect(queries.window(channel).rows).toMatchObject([
-          { content: "saved history" },
-        ]),
-      );
-    } finally {
-      restored.dispose();
-    }
-    // Then the next authority's list adds the viewer back.
-    blocked = false;
-    events = [
-      ...handedOff,
-      roster(next, 1_700_000_400, [["p", added.pubkey, "", "member"]]),
-    ];
-    await channels.resolve?.([channel], { consistency: "strong" });
-    await vi.waitFor(() =>
-      expect(channels.get?.(channel)).toMatchObject({
-        membershipAuthority: next.pubkey,
-        members: expect.arrayContaining([added.pubkey]),
-      }),
-    );
-    // The outgoing authority's handoff omitted the viewer, but it was not the
-    // list that counts: the next authority's list restored them. Access was
-    // only gated, so nothing saved was deleted.
-    expect(persistence.remove).not.toHaveBeenCalled();
-    expect(channelMedia.forget).not.toHaveBeenCalled();
-  } finally {
-    owner.dispose();
-  }
-});
-
-// The outgoing authority's handoff, which no longer names the viewer, while the
-// next authority can't be read: the channel is pending, not removed.
-function pendingHandoff() {
-  const next = keypair();
-  const handedOff = [
-    metadata(relay, channel, "decided", 1_700_000_300, [
-      ["private"],
-      ["t", "stream"],
-      ["membership_authority", next.pubkey],
-    ]),
-    signed(authority, {
-      kind: 39002,
-      content: "",
-      created_at: 1_700_000_200,
-      tags: [
-        ...list.tags.filter(
-          ([name, value]) => name !== "valid_until" && value !== viewer.pubkey,
-        ),
-        ["membership_authority", next.pubkey],
-      ],
-    }),
-  ];
-  let events: RelayEvent[] = [list, decided];
-  const query = readerOf(
-    () => events,
-    (filters) => {
-      if (
-        events !== state.initial &&
-        (filters as readonly ReadFilter[]).some((f) =>
-          f.authors?.includes(next.pubkey),
-        )
-      )
-        throw new Error("relay unavailable");
-    },
-  );
-  const state = {
-    initial: events,
-    handoff: () => {
-      events = handedOff;
-    },
-  };
-  return { next, handedOff, query, handoff: state.handoff };
-}
-
-it("keeps a pending channel's saved history through the access change in a hydrated session", async () => {
-  const { persistence, channelMedia } = savedState([list, decided]);
-  const { query, handoff } = pendingHandoff();
-  const owner = createRelaySession(
-    {
-      viewer: viewer.pubkey,
-      relayAuthor: relay.pubkey,
-      membershipAuthority: true,
-      media: () => undefined,
-      query,
-    },
-    { persistence, channelMedia, prepared: true },
-  );
-  const channels = owner.session.channels;
-  try {
-    await owner.restore();
-    channels.ensureList();
-    await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
-    expect(channels.get?.(channel)).toBeDefined();
-    persistence.retain.mockClear();
-    handoff();
-    await channels
-      .resolve?.([channel], { consistency: "strong" })
-      .catch(() => {});
-    await vi.waitFor(() => expect(channels.get?.(channel)).toBeUndefined());
-    expect(channels.membership?.(channel)?.status).toBe("transition");
-    // The access change purges what is cached for others, but not what is only
-    // pending: every retain keeps the channel, and nothing is removed.
-    expect(persistence.retain).toHaveBeenCalled();
-    for (const [ids] of persistence.retain.mock.calls)
-      expect(ids).toContain(channel);
-    expect(persistence.remove).not.toHaveBeenCalled();
-    expect(channelMedia.forget).not.toHaveBeenCalled();
-  } finally {
-    owner.dispose();
-  }
-});
-
-it("records a relay denial of a pending channel as a revocation", async () => {
-  const { persistence, channelMedia } = savedState();
-  const { query, handoff } = pendingHandoff();
-  const read = async (filters: readonly ReadFilter[]) => query(filters);
-  const store = createChannelStore(
-    {
-      read,
-      viewer: viewer.pubkey,
-      relayAuthor: relay.pubkey,
-      membershipAuthority: true,
-      media: () => undefined,
-      revokeAccess: (commit) => commit(),
-      visible: (events) => events,
-    },
-    createProfileDirectory({ read }),
-    { persistence, channelMedia, prepared: true },
-  );
-  const channels = store.queries;
-  try {
-    channels.ensureList();
-    await vi.waitFor(() => expect(channels.get?.(channel)).toBeDefined());
-    handoff();
-    await channels
-      .resolve?.([channel], { consistency: "strong" })
-      .catch(() => {});
-    await vi.waitFor(() => expect(channels.get?.(channel)).toBeUndefined());
-    expect(channels.membership?.(channel)?.status).toBe("transition");
-    expect(channels.revoked?.(channel)).toBe(false);
-    expect(persistence.remove).not.toHaveBeenCalled();
-    // Only the omitting list withholds access, so the relay's own denial is
-    // what removes the channel: it must leave the marker `deny` would skip.
-    store.denyChannel(channel, new Error("Relay read failed (403)"));
-    expect(channels.revoked?.(channel)).toBe(true);
-    await vi.waitFor(() => {
-      expect(persistence.remove).toHaveBeenCalledWith(channel);
-      expect(channelMedia.forget).toHaveBeenCalledWith([channel]);
-    });
-  } finally {
-    store.dispose();
-  }
-});
-
-it("keeps a pending channel's saved history when a replica has no list from the next authority that the writer holds", async () => {
-  const { persistence, channelMedia } = savedState();
-  const { next, handedOff } = pendingHandoff();
-  // The writer holds the list that restores the viewer; a replica lags it.
-  const restored = stepped(next, 1_700_000_400);
-  let events: RelayEvent[] = [list, decided];
-  const replicaAsked = vi.fn();
-  const owner = createRelaySession(
-    {
-      viewer: viewer.pubkey,
-      relayAuthor: relay.pubkey,
-      membershipAuthority: true,
-      media: () => undefined,
-      query: async (filters) => {
-        const strong = filters.some(
-          (filter) => filter.consistency === "strong",
-        );
-        if (!strong && filters.some((f) => f.authors?.includes(next.pubkey)))
-          replicaAsked();
-        const served =
-          events === handedOff && strong ? [...events, restored] : events;
-        return readerOf(() => served)(filters);
-      },
-    },
-    { persistence, channelMedia },
-  );
-  const channels = owner.session.channels;
-  try {
-    channels.ensureList();
-    await vi.waitFor(() => expect(channels.get?.(channel)).toBeDefined());
-    events = handedOff;
-    await channels.resolve?.([channel], { consistency: "strong" });
-    await vi.waitFor(() => expect(replicaAsked).toHaveBeenCalled());
-    for (let tick = 0; tick < 20; tick++) await flush();
-    // The replica's empty answer for the next authority discharged nothing:
-    // the channel is still in transition, withheld and kept.
-    expect(channels.membership?.(channel)?.status).toBe("transition");
-    expect(channels.get?.(channel)).toBeUndefined();
-    expect(persistence.remove).not.toHaveBeenCalled();
-    expect(channelMedia.forget).not.toHaveBeenCalled();
-    expect(channels.revoked?.(channel)).toBe(false);
-    // The writer's read brings the list that restores the viewer.
-    await channels.settleMembership?.([channel], { consistency: "strong" });
-    await vi.waitFor(() => expect(channels.get?.(channel)).toBeDefined());
-    expect(channels.membership?.(channel)?.status).toBe("settled");
-    expect(persistence.remove).not.toHaveBeenCalled();
-    expect(channelMedia.forget).not.toHaveBeenCalled();
-  } finally {
-    owner.dispose();
-  }
-});
-
-it("saves the omitting handoff when access is lowered, so a close inside the debounce keeps it", async () => {
-  const { persistence, channelMedia, saved } = savedState();
-  const { query, handoff, handedOff } = pendingHandoff();
-  const owner = createRelaySession(
-    {
-      viewer: viewer.pubkey,
-      relayAuthor: relay.pubkey,
-      membershipAuthority: true,
-      media: () => undefined,
-      query,
-    },
-    { persistence, channelMedia },
-  );
-  const channels = owner.session.channels;
-  try {
-    channels.ensureList();
-    await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
-    await vi.waitFor(async () =>
-      expect(await saved.read(relay.pubkey, Date.now())).toBeDefined(),
-    );
-    handoff();
-    await channels
-      .resolve?.([channel], { consistency: "strong" })
-      .catch(() => {});
-    await vi.waitFor(() => expect(channels.get?.(channel)).toBeUndefined());
-    expect(channels.membership?.(channel)?.status).toBe("transition");
-  } finally {
-    owner.dispose();
-  }
-  // Closed at once: the debounce never ran. What is on disk is the handoff,
-  // not the roster that listed the viewer.
-  const row = JSON.stringify(
-    (await saved.read(relay.pubkey, Date.now())) ?? [],
-  );
-  expect(row).toContain(handedOff[1]?.id);
-  expect(row).not.toContain(list.id);
-});
-
 it("keeps a channel's access and windows while a list that still names the viewer is in transition", async () => {
   const { persistence, channelMedia } = savedState();
   const next = keypair();
@@ -871,7 +434,7 @@ it("keeps a channel's access and windows while a list that still names the viewe
   }
 });
 
-it("deletes a channel's saved history once the handoff that omitted the viewer is the current list", async () => {
+it("clears a channel's saved history when a handoff's roster omits the viewer, and restores them from a later list that names them", async () => {
   const next = keypair();
   const { persistence, channelMedia } = savedState();
   let events: RelayEvent[] = [list, decided];
@@ -895,8 +458,8 @@ it("deletes a channel's saved history once the handoff that omitted the viewer i
     channels.ensureList();
     await vi.waitFor(() => expect(channels.list().status).toBe("ready"));
     // The authority handed off, removing the viewer, and the next authority
-    // has published nothing: the handoff stays the membership.
-    events = [
+    // has published nothing: the handoff is the list, and it omits the viewer.
+    const handedOff = [
       metadata(relay, channel, "decided", 1_700_000_300, [
         ["private"],
         ["t", "stream"],
@@ -915,23 +478,36 @@ it("deletes a channel's saved history once the handoff that omitted the viewer i
         ],
       }),
     ];
+    events = handedOff;
     await channels.resolve?.([channel], { consistency: "strong" });
-    // The background follow asks the next authority at replica consistency:
-    // its silence settles nothing, and nothing is deleted on it.
-    for (let tick = 0; tick < 20; tick++) await flush();
-    expect(persistence.remove).not.toHaveBeenCalled();
-    // The writer's empty answer is the evidence that the handoff stands.
-    await channels.settleMembership?.([channel], { consistency: "strong" });
+    // Removal as on any channel: history and media go, agents are told.
     await vi.waitFor(() => {
       expect(persistence.remove).toHaveBeenCalledWith(channel);
       expect(channelMedia.forget).toHaveBeenCalledWith([channel]);
     });
     expect(channels.get?.(channel)).toBeUndefined();
-    // The removal is confirmed: agents are told so, not that it is unknown.
     expect(channels.revoked?.(channel)).toBe(true);
     expect(owner.session.agentMessageAccess(viewer.pubkey, { channel })).toBe(
       "denied",
     );
+    // A later list that names the viewer restores them through the ordinary
+    // path.
+    events = [
+      ...handedOff,
+      signed(next, {
+        kind: 39002,
+        content: "",
+        created_at: 1_700_000_400,
+        tags: list.tags.filter(([name]) => name !== "valid_until"),
+      }),
+    ];
+    await channels.resolve?.([channel], { consistency: "strong" });
+    await vi.waitFor(() =>
+      expect(channels.get?.(channel)).toMatchObject({
+        membershipAuthority: next.pubkey,
+      }),
+    );
+    expect(channels.revoked?.(channel)).toBe(false);
   } finally {
     owner.dispose();
   }

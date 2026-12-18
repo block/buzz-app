@@ -499,6 +499,11 @@ test("dragging past a long draft's edge scrolls it and extends the selection", a
   await page.mouse.down();
   await page.mouse.move(box.x + 40, box.y + box.height + 20, { steps: 8 });
   const end = await input.evaluate((el) => el.value.length);
+  // It scrolls gradually, so the lines on the way pass on screen.
+  await expect
+    .poll(() => input.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(0);
+  expect(await input.evaluate((el) => el.selectionEnd)).toBeLessThan(end);
   await expect.poll(() => input.evaluate((el) => el.selectionEnd)).toBe(end);
   await page.mouse.move(box.x + 40, box.y - 20, { steps: 8 });
   await expect.poll(() => input.evaluate((el) => el.scrollTop)).toBe(0);

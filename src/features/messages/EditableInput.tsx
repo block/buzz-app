@@ -628,8 +628,11 @@ export function EditableInput({
     // move at the edge so ProseMirror extends the selection into the new text.
     let drag: MouseEvent | undefined;
     let frame = 0;
-    const scroll = () => {
+    let last: number | undefined;
+    const scroll = (now: number) => {
       frame = 0;
+      const elapsed = now - (last ?? now - 1000 / 60);
+      last = undefined;
       if (
         !drag?.defaultPrevented ||
         !root.hasAttribute("data-pointer-selecting")
@@ -637,9 +640,15 @@ export function EditableInput({
         return;
       const { top, bottom, left, right } = root.getBoundingClientRect();
       const y = drag.clientY;
+      const past = y < top ? y - top : y > bottom ? y - bottom : 0;
+      // Up to 800px a second, faster the further past the edge, so every line
+      // passes on screen at any refresh rate.
+      const speed = Math.min(Math.abs(past), 100) * 8;
       const before = root.scrollTop;
-      root.scrollTop += y < top ? y - top : y > bottom ? y - bottom : 0;
+      root.scrollTop +=
+        Math.sign(past) * Math.max(1, Math.round((speed * elapsed) / 1000));
       if (root.scrollTop === before) return;
+      last = now;
       root.dispatchEvent(
         new MouseEvent("mousemove", {
           bubbles: true,

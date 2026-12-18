@@ -371,11 +371,13 @@ it("an opening that names its root does not join a preview's older window read",
   const h = setup(reply.id, false, root.id);
   const preview = h.session.thread("a", root.id);
   void preview.refresh();
-  // It looks up its message, then reads the root before the window.
-  (await h.sent()).respond([root]);
-  (await h.sent()).respond([root]);
+  // The preview discovers its root in a single lookup.
+  const lookup = await h.sent();
+  expect(lookup.filters[0]?.ids).toEqual([root.id]);
+  lookup.respond([root]);
   const previewWindow = await h.sent();
   expect(previewWindow.filters[0]?.thread_window).toBe(true);
+  expect(preview.snapshot().root?.id).toBe(root.id);
   // The sibling the preview's read may still return is deleted.
   h.traffic.receive([deletion]);
   const loading = h.view.refresh();

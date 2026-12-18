@@ -1113,11 +1113,9 @@ export function createThreadView({
           }
         }
       }
+      let discoveredRoot: readonly RelayEvent[] | undefined;
       if (!rootId) {
-        const selected = await reader.read(
-          [{ ids: [messageId], "#h": [channelId], limit: 1 }],
-          { signal: owned.signal },
-        );
+        const selected = await readRoot(messageId);
         if (!active()) return;
         const event = selected.find(
           (event) =>
@@ -1129,7 +1127,10 @@ export function createThreadView({
           missing = true;
           throw new Error("The selected message is unavailable.");
         }
-        rootId = threadReference(event)?.rootId ?? event.id;
+        const reference = threadReference(event);
+        rootId = reference?.rootId ?? event.id;
+        // The selection lookup already read the root for this run.
+        if (!exact && !reference) discoveredRoot = selected;
       }
       const threadRoot = rootId;
       const requireRoot = (events: readonly RelayEvent[]) => {
@@ -1158,7 +1159,8 @@ export function createThreadView({
       // the first window's rows are read only after it.
       // Revalidate once per run, not once per page of a retained-range repair.
       const confirmed = early?.root === threadRoot ? early : undefined;
-      const rootRead = confirmed?.rootRead ?? readRoot(threadRoot, !!early);
+      const rootRead =
+        confirmed?.rootRead ?? discoveredRoot ?? readRoot(threadRoot, !!early);
       let firstWindow = confirmed?.window;
       // An admitting reader would drop root aux from a window answered
       // before the root; only an unadmitting one overlaps the window.
@@ -1172,9 +1174,13 @@ export function createThreadView({
       if (!active()) return;
       requireRoot(root);
       if (!retain(union(remote, related(root)))) return;
-      // An exact link can use proof for a root the reader already displays.
-      // The ordinary window still controls when a newly read root is shown.
-      if (
+      // The first lookup reached receive() before we knew the root ID.
+      // Show the verified root even if the reply window stalls or fails.
+      if (discoveredRoot) {
+        publish();
+        if (!active()) return;
+      } else if (
+        // An exact link can use proof for a root the reader already displays.
         snapshot.root?.id === threadRoot &&
         verifiedRootId === threadRoot &&
         !snapshot.rootVerified

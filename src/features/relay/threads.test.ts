@@ -855,7 +855,7 @@ it("purges atomically on access loss, fences late results and allows explicit re
   await loading;
   expect(h.view.snapshot().replies).toEqual([]);
   const fresh = h.view.refresh();
-  h.next().respond([root]);
+  // After the purge the first lookup must establish the root on its own.
   await respondThread(h, [reply("fresh", 13)]);
   await fresh;
   expect(h.view.snapshot().replies.map((row) => row.content)).toEqual([

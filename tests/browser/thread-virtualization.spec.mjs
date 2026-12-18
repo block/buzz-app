@@ -327,6 +327,14 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   await settle(page, scroller);
   await expect(ownRow).toHaveCount(0);
 
+  // With "Edit last message with Up Arrow" off (the default) and the newest
+  // own reply unmounted offscreen, plain ArrowUp must not enter edit mode.
+  await page.keyboard.press("ArrowUp");
+  await expect(composer).toBeFocused();
+  await expect(
+    thread.getByRole("textbox", { name: "Edit message" }),
+  ).toHaveCount(0);
+
   expectNoThreadErrors(app);
 });
 

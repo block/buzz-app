@@ -106,7 +106,10 @@ import {
   sidebarSortNeedsActivity,
   type SidebarSortMode,
 } from "../../features/relay/sidebar-sort";
-import type { UnreadSnapshot } from "../../features/relay/unread";
+import type {
+  ThreadActivityItem,
+  UnreadSnapshot,
+} from "../../features/relay/unread";
 import type { SidebarFrame } from "../../features/channel-navigation/SidebarFrame";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -1407,6 +1410,7 @@ export function ChannelInventory({
       channelId: string,
       messageId: string | undefined,
       threadRootId?: string,
+      revealReply?: string,
     ) => {
       if (!viewer || relay.snapshot().session !== queries) return;
       const trigger =
@@ -1420,7 +1424,11 @@ export function ChannelInventory({
         ...(messageId ? { messageId } : {}),
         // A page may claim the thread, as it may a link to it.
         ...(messageId && threadRootId
-          ? { threadRootId, messageLink: "thread" as const }
+          ? {
+              threadRootId,
+              messageLink: "thread" as const,
+              ...(revealReply ? { revealReply } : {}),
+            }
           : {}),
         scope: {
           viewer,
@@ -1453,8 +1461,21 @@ export function ChannelInventory({
     [viewer, relay, queries, activityThread, sidebar.list, navigator, scope],
   );
   const openActivityThread = useCallback(
-    (channelId: string, rootId: string) =>
-      openActivityMessage(channelId, rootId, rootId),
+    // A mention places the reader within the conversation; any other row
+    // opens the thread as usual, showing the reply it previewed.
+    (item: ThreadActivityItem) =>
+      item.mention
+        ? openActivityMessage(
+            item.channelId,
+            item.mention.messageId,
+            item.rootId,
+          )
+        : openActivityMessage(
+            item.channelId,
+            item.rootId,
+            item.rootId,
+            item.latestMessageId,
+          ),
     [openActivityMessage],
   );
   const openWorkingAgent = useCallback(

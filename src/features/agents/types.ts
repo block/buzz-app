@@ -80,7 +80,7 @@ import type {
   TimerState,
   TimerWatch,
 } from "./attention";
-import type { AttentionSpend } from "./attention-spend";
+import type { AttentionActivity, AttentionSpend } from "./attention-spend";
 import type {
   ClassifierAvailability,
   Shown,
@@ -776,6 +776,8 @@ export type AgentAttention = Readonly<{
   show(slug: string, interest?: string): Promise<Shown>;
   interests(search?: string): readonly string[];
   watches(filter?: WatchFilter): readonly WatchSummary[];
+  /** Recent lifecycle metadata on this device, including removed objects. */
+  recentActivity?(): Promise<readonly AttentionActivity[]>;
   /** The wakes its watches and timers have running, queued or held now:
    * running first, then queued oldest first, then held. One its watch's
    * change, removal or pause voided is left out. They live in memory, in this
@@ -2240,8 +2242,10 @@ export type Agents = {
    * leaves its channels and is removed from its provider before this resolves.
    * One on another device is deleted there. An agent here leaves every
    * community it is in this way, one at a time; one whose community cannot
-   * be reached stays, and the rejection names it. */
-  remove(agent: AgentKey): Promise<void>;
+   * be reached stays, and the rejection names it. Resolves with the channels
+   * it couldn't check, for an agent here. */
+  // biome-ignore lint/suspicious/noConfusingVoidType: fakes and hosted agents resolve with nothing
+  remove(agent: AgentKey): Promise<AgentRemoval | void>;
   /** The communities the owner's agent `pubkey` is in on this device, as
    * Delete leaves them: each one's origin, whether it is connected, and
    * whether a Delete or Remove there started and hasn't finished. */
@@ -2462,3 +2466,8 @@ export type AgentCommunities = Pick<
   Communities,
   "snapshot" | "subscribe" | "open"
 >;
+
+/** What a finished Delete couldn't check: channels where another key's roster
+ * lists the agent and the owner can no longer read the channel, so the owner
+ * can't remove it there (by id). */
+export type AgentRemoval = Readonly<{ unchecked: readonly string[] }>;

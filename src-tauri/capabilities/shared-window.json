@@ -7,6 +7,7 @@
     "allow-nsec-backup-state",
     "allow-nsec-backup-available",
     "allow-app-agent-state-load",
+    "allow-app-agent-state-entry",
     "allow-identity-restore",
     "allow-popout-window-close",
     "allow-input-mute-start",

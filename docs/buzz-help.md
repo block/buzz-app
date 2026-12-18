@@ -142,8 +142,12 @@ if that desktop app is up and running.
   a plugin's link to a message, returns you to that page when you close it.
   The channel's name at the top of a thread shown
   outside its channel goes to that channel at the thread's first message,
-  with the thread closed. Calls and apps always open as tabs on the
-  right.
+  with the thread closed. In Messages, open thread tabs return in the same
+  pane and order on this device after a restart, once their conversations are
+  available. The side pane keeps its selection and whether it was shown or
+  hidden. The main pane starts on the conversation unless you open a thread
+  link. Closed tabs stay closed; inline sheets do not reopen. Calls and apps
+  always open as tabs on the right.
 - **Canvas**: a channel with Canvas content shows **View canvas** in its
   header. Use **Channel actions → View canvas** to start one. Choose **Editing**
   for formatting tools. In Editing, toggle **Markdown source** to edit the
@@ -312,8 +316,9 @@ if that desktop app is up and running.
   default) or **Gutter marks** for title-only thread roots. This choice is
   local to your device and channel. Hover a mark to preview its title rows.
   Click a preview row to open its thread, or press Escape to dismiss the card.
-  Click the mark to show its title rows inline. Click the mark again or press
-  Escape to close the rows.
+  Membership changes between titles share one notice beside the marks.
+  Click a mark to see the titles and notices in order. Click the mark again
+  or press Escape to close the rows.
   Command- or Control-click a single mark to open it directly.
   With **Gutter marks**, newly arriving messages briefly pop out beside their
   mark (in full when short, or as a two-line preview when longer or with
@@ -767,7 +772,10 @@ plugins. Existing notes remain available to agents through `notes_get`,
 
 For a Git-installed plugin, an agent's update request or a pinned install link
 can switch the tracked branch even when the code is unchanged. Review and
-confirm the update to save the new source; no reinstall is needed.
+confirm the update to save the new source; no reinstall is needed. An agent's
+review says whether it pins the plugin to the commit or follows the branch. A
+request that follows the branch installs only while the branch is still at the
+reviewed commit, and it can unpin a pinned plugin, also with unchanged code.
 
 **Installed** shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in **Installed**. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Installed → Top bar update notices**. **Installed** and the profile menu’s **Plugins** list show every available update at any time. Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
 
@@ -880,6 +888,14 @@ this PR." The agent's **Attention** tab lists what it's following, and you can
 pause or delete each item there. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
+Ask the agent to check `interest_show`, `watch_show` or `watch_list` for recent
+Attention activity on this device. The tools keep up to seven days of metadata
+about fires, turn handoffs, completions and removals, including who removed an
+item and any reason they gave.
+By default, `watch_list` shows recently removed watches whose last delivery
+address matches the current conversation. Use `status: removed` to list removed
+watches from all conversations and independent Interests, or `watch_show` to
+look up a removed watch by ID.
 An agent can list the wake-ups its watches and timers have running, queued or
 held in this copy of the app with `wake_list`. It can cancel a waiting event or
 timer wake-up with `wake_cancel`. The list lives in memory and is gone when the

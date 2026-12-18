@@ -404,34 +404,6 @@ export class DiscoveryState {
           : undefined,
     };
   }
-  /** The held list omits the viewer while the channel is in transition: it
-   * may be an outgoing authority's handoff, and the next authority may have
-   * restored them. It is evidence, not a removal. Access is withheld (the list
-   * doesn't name them), but nothing destructive follows from it until the
-   * channel settles; see `keeps`. Derived from what was accepted (and saved),
-   * so a restart rebuilds it. */
-  pending(id: string): boolean {
-    const roster = this.rosters.get(id);
-    return (
-      !!roster &&
-      !this.denied.has(id) &&
-      !this.parse(roster).member &&
-      this.membership(id).status === "transition"
-    );
-  }
-  /** What a passive cleanup may not delete: what the viewer can access, and
-   * what is only pending. The one predicate every such path asks (a scan's
-   * omissions, saved history and media, the saved roster). Explicit removals
-   * (a confirmed leave or delete, a relay denial, a cache clear) don't. */
-  keeps(id: string): boolean {
-    return this.canAccess(id) || this.pending(id);
-  }
-  /** `allowed`, and the channels that are only pending. */
-  keptIds(allowed: Iterable<string> = []): Set<string> {
-    const kept = new Set(allowed);
-    for (const id of this.rosters.keys()) if (this.pending(id)) kept.add(id);
-    return kept;
-  }
   /** NIP-MA: the channel is settled on the relay as its signer and isn't
    * public. The relay removes a leaver's access before it emits the roster, so
    * on such a channel a writer-consistency read of the relay's list that
@@ -514,23 +486,10 @@ export class DiscoveryState {
     // While the writer's cleanup judges the channel, a replica read, or a
     // background follow that a strong caller shared, settles none of it.
     const replica = this.writerWait.has(id) && !strong;
-    // A replica with no list from the successor may only lag it. Where the
-    // handoff held omits the viewer, discharging the hop on that silence would
-    // make the handoff the current list and the viewer's removal final, so
-    // only the writer's answer (or the successor's list itself) discharges it:
-    // until then the channel stays in transition.
-    const heard =
-      strong ||
-      !roster ||
-      this.parse(roster).member ||
-      supplied.some(
-        (event) => event.pubkey === (owed.signer ?? this.relayAuthor),
-      );
     const asked =
       !replica &&
       (owed.signer === undefined ||
-        (heard &&
-          authors.includes(owed.signer ?? this.relayAuthor) &&
+        (authors.includes(owed.signer ?? this.relayAuthor) &&
           started(owed.signerAt, owed.signer, owed.signerAfter)));
     if (asked) {
       delete owed.signer;
@@ -1120,12 +1079,6 @@ export class DiscoveryState {
     if (next.id === event.id) this.accepted(id, event);
     // Only this version or a newer one confirms saved membership. An older
     // response must not promote a newer disk roster into write authority.
-    // The viewer had access before this list: it named them, or it is an
-    // omitting list held and saved since (see `pending`).
-    const hadViewer =
-      event.kind === 39002 &&
-      !!previous &&
-      (hasTag(previous, "p", this.viewer) || this.rosterObservations.has(id));
     const confirmed =
       event.kind === 39002 &&
       !cached &&
@@ -1159,19 +1112,13 @@ export class DiscoveryState {
       this.advance(id, event, !cached);
       this.absent.delete(id);
       if (cached) this.cached.add(id);
-      if (hadViewer && !hasTag(event, "p", this.viewer)) {
-        // A list that omits the viewer revokes only once it is the list that
-        // counts. While the channel is in transition it may be an outgoing
-        // authority's handoff, with the next authority's list (which may
-        // restore them) unread: access is withheld, nothing is revoked, and
-        // the list is saved as evidence (`pending`).
-        if (this.membership(id).status === "transition") {
-          if (observedAt !== undefined && !cached)
-            this.rosterObservations.set(id, observedAt);
-        } else {
-          this.denied.add(id);
-          this.revokedIds.add(id);
-        }
+      if (
+        previous &&
+        hasTag(previous, "p", this.viewer) &&
+        !hasTag(event, "p", this.viewer)
+      ) {
+        this.denied.add(id);
+        this.revokedIds.add(id);
       } else if (hasTag(event, "p", this.viewer)) this.regrant(id);
       // A signed roster without the viewer ends the start it stood in for.
       if (!hasTag(event, "p", this.viewer)) this.starting.delete(id);
@@ -1215,25 +1162,9 @@ export class DiscoveryState {
     this.denied.delete(id);
     this.revokedIds.delete(id);
   }
-  /** The current list confirmed the viewer's removal: the denial and its
-   * marker are recorded whether or not access was already withheld (a list that
-   * omitted the viewer in transition withheld it before this). */
-  confirmRemoval(id: string) {
-    if (this.undecided(id)) return;
-    this.absent.delete(id);
-    this.accessRevision++;
-    this.suspended.delete(id);
-    this.confirmedPreviews.delete(id);
-    this.denied.add(id);
-    this.revokedIds.add(id);
-  }
   /** `deny`, on the relay's answer for this channel itself: a denied read of
    * it, or a removal. */
   revoke(id: string) {
-    // Access withheld only because the list omitting the viewer is still in
-    // transition: the relay's denial is the removal, and `deny` would take
-    // that for a channel already gone and record nothing.
-    if (this.pending(id)) return this.confirmRemoval(id);
     this.deny(id);
     if (this.denied.has(id)) this.revokedIds.add(id);
   }
@@ -1619,17 +1550,7 @@ export class DiscoveryState {
     const channels = new Map<string, ConfirmedRoster>();
     for (const id of ids) {
       const roster = this.rosters.get(id);
-      // A pending channel's omitting list is saved, once the viewer is known to
-      // have had access (the observation set when it was accepted).
-      if (
-        !roster ||
-        !(
-          this.authorized(id) ||
-          (this.rosterObservations.has(id) && this.pending(id))
-        ) ||
-        this.cached.has(id)
-      )
-        continue;
+      if (!roster || !this.authorized(id) || this.cached.has(id)) continue;
       const events = [roster];
       const metadata = this.metadata.get(id);
       const creation = this.creations.get(id);

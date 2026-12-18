@@ -1,7 +1,6 @@
 import { forwardReference, type ForwardReference } from "./forward-clipboard";
 import { canonicalChatCard } from "./chat-cards";
-import { chipLabel } from "./composer-token";
-import type { TeamMention } from "../relay/team-mentions";
+import { composerToken, type ComposerToken } from "./composer-token";
 import {
   projectComposerDocument,
   readComposerDocument,
@@ -102,6 +101,9 @@ export type MentionDraft = {
   chatCards?: readonly string[];
   /** GIF image Markdown staged in the attachment row; sent after the caption. */
   gifs?: readonly string[];
+  /** Plugin chips in the row above the editor, signed with the message. They
+   * are never in its text. */
+  chips?: readonly PluginToken[];
   recipients: readonly DraftRecipient[];
   /** People named with `@.`: sent as references, so the message names them
    * without notifying them. Never recipients. */
@@ -143,6 +145,20 @@ export const MENTION_END_KEYS = Object.freeze([
 export const mentionTerminator = (key: string) =>
   MENTION_END_KEYS.includes(key);
 export const MAX_DRAFT_GIFS = 10;
+export type PluginToken = Extract<ComposerToken, { kind: "plugin" }>;
+/** A saved row's plugin chips, each once by owner and id; others drop. */
+function savedChips(value: unknown): PluginToken[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  return value.slice(0, 32).flatMap((item) => {
+    const token = composerToken(item);
+    if (token?.kind !== "plugin") return [];
+    const key = JSON.stringify([token.owner, token.id]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [token];
+  });
+}
 /** The lone image Markdown a staged GIF keeps, as the picker writes it. */
 export function stageableGif(value: unknown): value is string {
   return (
@@ -207,10 +223,10 @@ export function mentionDraft(value: unknown): MentionDraft {
           ),
         }
       : {}),
-    // See `savedDraft`: a generated document only carries the suggestions.
-    ...(doc && record.generated !== true
-      ? { document: document as ComposerSnapshot }
+    ...(savedChips(record.chips).length
+      ? { chips: savedChips(record.chips) }
       : {}),
+    ...(doc ? { document: document as ComposerSnapshot } : {}),
     recipients: safe
       .slice(0, 32)
       .map(
@@ -257,7 +273,8 @@ export function mentionDraft(value: unknown): MentionDraft {
       : {}),
   };
 }
-/** What counts as a draft everywhere: text, an attached chat or GIF, or `files`.
+/** What counts as a draft everywhere: text, an attached chat or GIF, a
+ * plugin chip, or `files`.
  * A typed tag is text the person put there; the composer no longer saves
  * tags of its own, and the ones earlier releases saved are not content. */
 export function hasDraftContent(value: MentionDraft, files = 0): boolean {
@@ -266,6 +283,7 @@ export function hasDraftContent(value: MentionDraft, files = 0): boolean {
     files > 0 ||
     !!value.chatCards?.length ||
     !!value.gifs?.length ||
+    !!value.chips?.length ||
     (!!value.text.trim() && !legacyFollowupDraft(value))
   );
 }
@@ -343,7 +361,8 @@ export function addressingOnly(value: MentionDraft): boolean {
     !value.recipients.length ||
     value.quiet?.length ||
     value.chatCards?.length ||
-    value.gifs?.length
+    value.gifs?.length ||
+    value.chips?.length
   )
     return false;
   return !withoutSpans(value.text, value.recipients).trim();

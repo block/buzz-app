@@ -2,7 +2,7 @@ import { type Ref, useContext, useSyncExternalStore } from "react";
 import {
   type EnvNamesState,
   IDLE_ENV_NAMES,
-  useEnvNames,
+  useDeviceEnvNames,
 } from "../bundled/agents/agent-env";
 import { AgentsContext } from "../features/agents/react";
 import type { RegisteredAgentType } from "../features/agents/service";
@@ -30,11 +30,49 @@ type DeclaredProcess = NonNullable<
 
 const DEVICE_ENV_PREVIEW_LIMIT = 5;
 
-function hasProcessAgentEnv(manifest: PluginManifest | undefined) {
+export function hasProcessAgentEnv(manifest: PluginManifest | undefined) {
   return (
     manifest?.host?.processes?.some((process) => process.agentEnv === true) ??
     false
   );
+}
+
+/** Whether approving `manifest` over `previousManifest` grants `agentEnv` to
+ * a plugin that didn't already have an effective `agentEnv` grant. */
+export function grantsNewProcessAgentEnv(
+  manifest: PluginManifest | undefined,
+  previousManifest?: PluginManifest | undefined,
+) {
+  return hasProcessAgentEnv(manifest) && !hasProcessAgentEnv(previousManifest);
+}
+
+/** Coordinates device-wide variable name loading, Retry, and approval gating
+ * for any review dialog rendering `PluginAccessReview`. */
+export function useAgentEnvReview(
+  active: boolean,
+  pairs: readonly (readonly [
+    PluginManifest | undefined,
+    PluginManifest | undefined,
+  ])[],
+  approvalPairs = pairs,
+) {
+  const needs =
+    active &&
+    pairs.some(
+      ([manifest, previous]) =>
+        hasProcessAgentEnv(manifest) || hasProcessAgentEnv(previous),
+    );
+  const grantsNew =
+    active &&
+    approvalPairs.some(([manifest, previous]) =>
+      grantsNewProcessAgentEnv(manifest, previous),
+    );
+  const { state, retry } = useDeviceEnvNames(needs);
+  return {
+    deviceEnv: state,
+    onRetryDeviceEnv: retry,
+    awaitingDeviceEnv: grantsNew && state.status !== "loaded",
+  };
 }
 
 function formatDeviceEnvPreview(names: readonly string[]) {
@@ -46,6 +84,10 @@ function formatDeviceEnvPreview(names: readonly string[]) {
 function processHint(process: DeclaredProcess, deviceEnv: EnvNamesState) {
   if (!process.agentEnv)
     return "Can start a background process with additional arguments, using your account’s full access.";
+  if (deviceEnv.status === "loading")
+    return "Can start a background process with your account’s full access, and can read your saved agent API keys and environment variables (loading saved variable names…).";
+  if (deviceEnv.status === "error")
+    return "Can start a background process with your account’s full access, and can read your saved agent API keys and environment variables (couldn’t load saved variable names).";
   if (deviceEnv.status === "loaded" && deviceEnv.names.length > 0)
     return `Can start a background process with your account’s full access, and can read your saved agent API keys and environment variables (device-wide: ${formatDeviceEnvPreview(deviceEnv.names)}).`;
   return "Can start a background process with additional arguments, using your account’s full access, and can read your saved agent API keys and environment variables.";
@@ -698,14 +740,45 @@ function ComputerAccessAccordion({ accordionKey }: { accordionKey: string }) {
   );
 }
 
+function DeviceEnvErrorAlert({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div
+      role="alert"
+      className="mt-3 flex flex-wrap items-center justify-between gap-2 text-body-sm"
+    >
+      <span>
+        Couldn’t load the saved device-wide variable names on this computer.
+      </span>
+      <Button size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  );
+}
+
 export function PluginBatchAccessReview({
   manifests,
+  deviceEnv,
+  onRetryDeviceEnv,
 }: {
   manifests: readonly PluginManifest[];
+  deviceEnv?: EnvNamesState | undefined;
+  onRetryDeviceEnv?: (() => void) | undefined;
 }) {
+  const anyAgentEnv = manifests.some((manifest) =>
+    hasProcessAgentEnv(manifest),
+  );
+  const ownedDeviceEnv = useDeviceEnvNames(
+    deviceEnv === undefined && anyAgentEnv,
+  );
+  const resolvedDeviceEnv = deviceEnv ?? ownedDeviceEnv.state;
+  const retryDeviceEnv = onRetryDeviceEnv ?? ownedDeviceEnv.retry;
   return (
     <section aria-label="Computer access" className="text-body-sm">
       <ComputerAccessAccordion accordionKey="computer-batch" />
+      {anyAgentEnv && resolvedDeviceEnv.status === "error" && (
+        <DeviceEnvErrorAlert onRetry={retryDeviceEnv} />
+      )}
       <div className="mt-4 flex flex-col gap-4">
         {manifests.map((manifest) => (
           <section key={manifest.id} aria-label={manifest.name}>
@@ -714,6 +787,8 @@ export function PluginBatchAccessReview({
               manifest={manifest}
               declarationsOnly
               declarationsLabel={`${manifest.name} declared scopes`}
+              deviceEnv={resolvedDeviceEnv}
+              onRetryDeviceEnv={retryDeviceEnv}
             />
           </section>
         ))}
@@ -730,6 +805,8 @@ export function PluginAccessReview({
   declarationsLabel,
   unchangedTrigger,
   onShowUnchanged,
+  deviceEnv: providedDeviceEnv,
+  onRetryDeviceEnv,
 }: {
   manifest: PluginManifest;
   previousManifest?: PluginManifest | undefined;
@@ -738,6 +815,8 @@ export function PluginAccessReview({
   declarationsLabel?: string;
   unchangedTrigger?: Ref<HTMLButtonElement>;
   onShowUnchanged?: () => void;
+  deviceEnv?: EnvNamesState | undefined;
+  onRetryDeviceEnv?: (() => void) | undefined;
 }) {
   const agents = useContext(AgentsContext);
   const types = useSyncExternalStore(
@@ -745,9 +824,13 @@ export function PluginAccessReview({
     agents?.types ?? noTypes,
     noTypes,
   );
-  const deviceEnv = useEnvNames(
-    hasProcessAgentEnv(manifest) || hasProcessAgentEnv(previousManifest),
+  const needsDeviceEnv =
+    hasProcessAgentEnv(manifest) || hasProcessAgentEnv(previousManifest);
+  const ownedDeviceEnv = useDeviceEnvNames(
+    providedDeviceEnv === undefined && needsDeviceEnv,
   );
+  const deviceEnv = providedDeviceEnv ?? ownedDeviceEnv.state;
+  const retryDeviceEnv = onRetryDeviceEnv ?? ownedDeviceEnv.retry;
   const updating = !!previousManifest;
   const declaredDetails = hostDeclarations(manifest, types, deviceEnv);
   const previousDetails = previousManifest
@@ -899,6 +982,9 @@ export function PluginAccessReview({
             </Button>
           )
         : allDeclarations}
+      {needsDeviceEnv && deviceEnv.status === "error" && (
+        <DeviceEnvErrorAlert onRetry={retryDeviceEnv} />
+      )}
     </section>
   );
 }

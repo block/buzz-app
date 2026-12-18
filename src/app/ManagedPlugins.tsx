@@ -19,6 +19,7 @@ import type {
 import {
   PluginAccessReview,
   pluginAccessIncreases,
+  useAgentEnvReview,
 } from "./PluginAccessReview";
 import type { UrlPluginSource } from "../features/navigation/targets";
 import { importLocation, importRollbackWarning } from "./PluginImport";
@@ -592,6 +593,10 @@ export function ManagedPluginReview({
     }
   }
 
+  const { deviceEnv, onRetryDeviceEnv, awaitingDeviceEnv } = useAgentEnvReview(
+    ready,
+    [[candidate?.manifest, existing?.manifest]],
+  );
   const busy = installing || managing || !ready;
   const name = candidate?.manifest.name ?? entry?.id ?? "plugin";
   if ((refusal || opened) && !installing)
@@ -686,7 +691,9 @@ export function ManagedPluginReview({
           {ready && (
             <Button
               variant="prominent"
-              disabled={busy || existing?.source === "bundled"}
+              disabled={
+                busy || existing?.source === "bundled" || awaitingDeviceEnv
+              }
               loading={installing}
               onClick={() => void install()}
             >
@@ -767,6 +774,8 @@ export function ManagedPluginReview({
               <PluginAccessReview
                 manifest={candidate.manifest}
                 previousManifest={existing?.manifest}
+                deviceEnv={deviceEnv}
+                onRetryDeviceEnv={onRetryDeviceEnv}
               />
               {rollbackWarning && (
                 <p className="mb-0 mt-4">{rollbackWarning}</p>

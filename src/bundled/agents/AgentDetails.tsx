@@ -663,6 +663,8 @@ export function AgentDetails({
                       <AgentEnvironment
                         key={`${agent.pubkey}:${agent.type}`}
                         agent={agent.pubkey}
+                        harnessTitle={type.title}
+                        harnessPlugin={type.pluginId}
                         restartAgent={() => agents.restartAgent(agent.pubkey)}
                         openSettings={openSettings}
                       />

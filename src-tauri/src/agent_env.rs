@@ -17,6 +17,7 @@
 //! agent runs, and this trusts installed plugin code.
 use crate::claude_key::KeyStore;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +41,11 @@ const AGENT_SERVICE: &str = if cfg!(debug_assertions) {
 } else {
     "xyz.block.buzz.desktop.agent-env.agent"
 };
+/// The plugin id an agent's own list was saved for, kept in a sibling item so
+/// older Buzz builds still read the agent's `<pubkey>` map unchanged.
+fn owner_key(pubkey: &str) -> String {
+    format!("owner:{pubkey}")
+}
 /// Each agent's MCP server values, under its pubkey as the account. Kept
 /// apart from its own list: they reach a process under Buzz's own names
 /// (`MCP_PREFIX`), and a harness that sends them in its protocol reads them
@@ -324,11 +330,21 @@ pub(crate) struct Row {
 }
 
 #[derive(Serialize, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Status {
     names: Vec<String>,
     /// Saved since the main page loaded, so running agents may have the old
     /// list.
     saved: bool,
+    /// True when an agent has saved variables that were saved for another
+    /// harness (or before harness tagging) and are withheld from its current
+    /// harness until shared or cleared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    unshared: bool,
+    /// Plugin id the withheld list was saved for, when recorded (`None` for
+    /// pre-upgrade lists or an interrupted save).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_for: Option<String>,
 }
 
 pub(crate) struct AgentEnv {
@@ -381,6 +397,8 @@ impl AgentEnv {
         Ok(Status {
             names: self.load().await?.keys().cloned().collect(),
             saved: self.saved.load(Ordering::Relaxed),
+            unshared: false,
+            saved_for: None,
         })
     }
     /// Replaces the list with `rows`. Nothing changes when a row is invalid
@@ -559,6 +577,35 @@ fn owner_plugin(agent_type: &str) -> Option<&str> {
     agent_type.split_once('/').map(|(owner, _)| owner)
 }
 
+/// The owning plugin id of `pubkey` if `pubkey` is an eligible unprotected
+/// local agent here (`None` when ineligible or its type names no plugin).
+pub(crate) fn eligible_owner<'a>(
+    rows: &'a [buzz_agent_controller::AppAgent],
+    pubkey: &str,
+) -> Option<&'a str> {
+    rows.iter()
+        .find(|agent| eligible_row(agent, pubkey))
+        .and_then(|agent| owner_plugin(&agent.agent_type))
+}
+
+/// Resolves `pubkey`'s eligible owning plugin, failing if `expected_owner` is
+/// supplied and no longer matches the agent's current harness.
+pub(crate) fn eligible_owner_for(
+    rows: &[buzz_agent_controller::AppAgent],
+    pubkey: &str,
+    expected_owner: Option<&str>,
+) -> Result<Option<String>, String> {
+    let Some(owner) = eligible_owner(rows, pubkey) else {
+        return Ok(None);
+    };
+    if let Some(expected) = expected_owner {
+        if owner != expected {
+            return Err("This agent's harness changed. Reload settings and try again.".into());
+        }
+    }
+    Ok(Some(owner.to_owned()))
+}
+
 /// Whether `pubkey` is an eligible local agent owned by `plugin`
 /// (`<plugin>/<type>`), matching `credential_service::bind`.
 fn owns_eligible(agents: &[buzz_agent_controller::AppAgent], pubkey: &str, plugin: &str) -> bool {
@@ -567,23 +614,35 @@ fn owns_eligible(agents: &[buzz_agent_controller::AppAgent], pubkey: &str, plugi
         .any(|agent| eligible_row(agent, pubkey) && owner_plugin(&agent.agent_type) == Some(plugin))
 }
 
-/// Whether switching `pubkey` to `next_type` moves it to an external plugin
-/// that doesn't already own it, so its own saved variables must be cleared
-/// before the new harness can read them.
-pub(crate) fn retype_clears_own(
-    rows: &[buzz_agent_controller::AppAgent],
-    pubkey: &str,
-    next_type: &str,
-) -> bool {
-    let Some(plugin) = owner_plugin(next_type) else {
-        return false;
-    };
-    if buzzodz_plugins::is_bundled(plugin) {
-        return false;
+fn list_digest(list: &List) -> Result<String, String> {
+    let text = Zeroizing::new(serde_json::to_string(list).map_err(|e| e.to_string())?);
+    Ok(hex::encode(Sha256::digest(text.as_bytes())))
+}
+
+fn format_owner_tag(plugin: &str, digest: &str) -> String {
+    format!("{plugin}\n{digest}")
+}
+
+/// Returns the plugin id bound to `digest`, or `None` when the tag is absent
+/// or its digest does not match the current stored list (pre-upgrade lists,
+/// lists modified by an older Buzz build, or an interrupted tag write).
+pub(crate) fn verified_owner<'a>(raw: Option<&'a str>, digest: &str) -> Option<&'a str> {
+    let (plugin, saved_digest) = raw?.split_once('\n')?;
+    (!plugin.is_empty() && saved_digest == digest).then_some(plugin)
+}
+
+/// Whether an agent's own list saved for `saved_for` may be read by
+/// `caller_plugin`. Lists without a verified tag (`None`) stay bundled-only so
+/// pre-upgrade switches and older-build writes never leak keys to an external
+/// plugin.
+pub(crate) fn own_env_readable(saved_for: Option<&str>, caller_plugin: &str) -> bool {
+    match saved_for {
+        None => buzzodz_plugins::is_bundled(caller_plugin),
+        Some(owner) if buzzodz_plugins::is_bundled(caller_plugin) => {
+            buzzodz_plugins::is_bundled(owner)
+        }
+        Some(owner) => owner == caller_plugin,
     }
-    rows.iter().any(|agent| {
-        agent.pubkey == pubkey && !agent.deleted && owner_plugin(&agent.agent_type) != Some(plugin)
-    })
 }
 
 type Open = dyn Fn(&str) -> Box<dyn KeyStore> + Send + Sync;
@@ -601,8 +660,10 @@ async fn blocking<T: Send + 'static>(
 pub(crate) struct AgentEnvs {
     open: Arc<Open>,
     lists: std::sync::Mutex<std::collections::HashMap<String, Arc<AgentEnv>>>,
-    /// Held across a save's eligibility check and write, a delete, and a
-    /// harness retype's clear-and-commit, so none lands inside another.
+    /// Cached plugin tag (`owner:<pubkey>`) for each agent's own list.
+    owners: std::sync::Mutex<std::collections::HashMap<String, Option<String>>>,
+    /// Held across a save's eligibility check and write, a delete, and
+    /// paired `(owner, list)` reads so none interleaves with another.
     turn: Mutex<()>,
 }
 
@@ -614,6 +675,7 @@ impl AgentEnvs {
         Self {
             open: Arc::from(open),
             lists: Default::default(),
+            owners: Default::default(),
             turn: Mutex::new(()),
         }
     }
@@ -625,14 +687,93 @@ impl AgentEnvs {
             .or_insert_with(|| Arc::new(AgentEnv::with((self.open)(key))))
             .clone()
     }
-    /// The device's variables for a process, then `agent`'s, then the
-    /// values of its MCP slots `mcp_slots` (the servers the process starts),
-    /// as `AgentEnv::for_process`.
-    pub(crate) async fn for_process(&self, agent: Option<&str>, mcp_slots: &[String]) -> Lists {
+    async fn read_owner(&self, pubkey: &str) -> Result<Option<String>, String> {
+        if let Some(cached) = self
+            .owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pubkey)
+            .cloned()
+        {
+            return Ok(cached);
+        }
+        let store = Arc::new((self.open)(&owner_key(pubkey)));
+        let owner = blocking(move || store.read())
+            .await?
+            .map(|text| text.to_string());
+        self.owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pubkey.to_owned(), owner.clone());
+        Ok(owner)
+    }
+    async fn write_owner(&self, pubkey: &str, owner: &str) -> Result<(), String> {
+        let store = Arc::new((self.open)(&owner_key(pubkey)));
+        let value = owner.to_owned();
+        blocking(move || store.replace(&value)).await?;
+        self.owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pubkey.to_owned(), Some(owner.to_owned()));
+        Ok(())
+    }
+    async fn delete_owner(&self, pubkey: &str) -> Result<(), String> {
+        let store = Arc::new((self.open)(&owner_key(pubkey)));
+        blocking(move || store.delete()).await?;
+        self.owners
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pubkey.to_owned(), None);
+        Ok(())
+    }
+    /// The device's variables for a process, then `agent`'s own list when its
+    /// digest-verified tag allows `plugin`, then the values of its MCP slots
+    /// `mcp_slots` (the servers the process starts), as `AgentEnv::for_process`.
+    pub(crate) async fn for_process(
+        &self,
+        agent: Option<(&str, &str)>,
+        mcp_slots: &[String],
+    ) -> Lists {
         let device = self.list(DEVICE).for_process().await;
-        let own = match agent.filter(|pubkey| agent_key(pubkey).is_ok()) {
-            Some(pubkey) => {
-                let mut own = self.list(pubkey).for_process().await;
+        let own = match agent.filter(|(pubkey, _)| agent_key(pubkey).is_ok()) {
+            Some((pubkey, plugin)) => {
+                let mut own = {
+                    let _turn = self.turn.lock().await;
+                    match self.list(pubkey).load().await {
+                        Ok(list) if list.is_empty() => Vec::new(),
+                        Ok(list) => match list_digest(&list) {
+                            Ok(digest) => match self.read_owner(pubkey).await {
+                                Ok(raw)
+                                    if own_env_readable(
+                                        verified_owner(raw.as_deref(), &digest),
+                                        plugin,
+                                    ) =>
+                                {
+                                    list.into_iter()
+                                        .map(|(name, value)| (name.into(), value.into()))
+                                        .collect()
+                                }
+                                Ok(_) => Vec::new(),
+                                Err(error) => {
+                                    eprintln!(
+                                        "Agents start without their environment variables: {error}"
+                                    );
+                                    Vec::new()
+                                }
+                            },
+                            Err(error) => {
+                                eprintln!(
+                                    "Agents start without their environment variables: {error}"
+                                );
+                                Vec::new()
+                            }
+                        },
+                        Err(error) => {
+                            eprintln!("Agents start without their environment variables: {error}");
+                            Vec::new()
+                        }
+                    }
+                };
                 for slot in mcp_slots {
                     own.extend(self.list(&slot_key(pubkey, slot)).for_process().await);
                 }
@@ -642,12 +783,30 @@ impl AgentEnvs {
         };
         Lists { device, own }
     }
-    /// `agent`'s list, or without one the device's.
-    pub(crate) async fn status(&self, agent: Option<&str>) -> Result<Status, String> {
+    /// `agent`'s list for its current plugin, or without one the device's.
+    pub(crate) async fn status(&self, agent: Option<(&str, &str)>) -> Result<Status, String> {
         match agent {
-            Some(pubkey) => {
+            Some((pubkey, plugin)) => {
                 agent_key(pubkey)?;
-                self.list(pubkey).status().await
+                let _turn = self.turn.lock().await;
+                let entry = self.list(pubkey);
+                let list = entry.load().await?;
+                let mut status = Status {
+                    names: list.keys().cloned().collect(),
+                    saved: entry.saved.load(Ordering::Relaxed),
+                    unshared: false,
+                    saved_for: None,
+                };
+                if !list.is_empty() {
+                    let digest = list_digest(&list)?;
+                    let raw = self.read_owner(pubkey).await?;
+                    let saved_for = verified_owner(raw.as_deref(), &digest);
+                    if !own_env_readable(saved_for, plugin) {
+                        status.unshared = true;
+                        status.saved_for = saved_for.map(str::to_owned);
+                    }
+                }
+                Ok(status)
             }
             None => self.list(DEVICE).status().await,
         }
@@ -669,20 +828,34 @@ impl AgentEnvs {
         let _turn = self.turn.lock().await;
         self.list(DEVICE).set(rows).await
     }
-    /// Saves the agent's list if `eligible` still holds once it is this
-    /// save's turn.
+    /// Saves the agent's list if `eligible_plugin` returns its current plugin
+    /// once it is this save's turn, binding `owner:<pubkey>` to the plugin id
+    /// and the SHA-256 digest of the saved list (or deleting the tag when
+    /// saving an empty list). Because every read verifies the digest, a failed
+    /// list write leaves the previous list intact and a failed tag write or
+    /// older-build overwrite fails closed for external plugins.
     pub(crate) async fn set(
         &self,
         pubkey: &str,
         rows: Vec<Row>,
-        eligible: impl FnOnce() -> Result<bool, String>,
+        eligible_plugin: impl FnOnce() -> Result<Option<String>, String>,
     ) -> Result<(), String> {
         agent_key(pubkey)?;
         let _turn = self.turn.lock().await;
-        if !eligible()? {
+        let Some(owner) = eligible_plugin()? else {
             return Err("This agent can't have environment variables of its own".into());
+        };
+        let list = self.list(pubkey);
+        let (next, text) = list.check(rows).await?;
+        if next.is_empty() {
+            list.write((next, text)).await?;
+            self.delete_owner(pubkey).await?;
+            return Ok(());
         }
-        self.list(pubkey).set(rows).await
+        let digest = hex::encode(Sha256::digest(text.as_bytes()));
+        let tag = format_owner_tag(&owner, &digest);
+        list.write((next, text)).await?;
+        self.write_owner(pubkey, &tag).await
     }
     /// `agent`'s MCP slots, from its index.
     async fn mcp_slots(&self, pubkey: &str) -> Result<Vec<String>, String> {
@@ -697,6 +870,8 @@ impl AgentEnvs {
         Ok(Status {
             names: self.mcp_values(pubkey).await?.into_keys().collect(),
             saved: false,
+            unshared: false,
+            saved_for: None,
         })
     }
     /// `agent`'s MCP server values, for a harness that sends them in its
@@ -803,13 +978,15 @@ impl AgentEnvs {
         }
         Ok(())
     }
-    /// Deletes the agent's lists, which is done when there are none. Their
-    /// read copies go only once the store items have.
+    /// Deletes the agent's lists and owner tag, which is done when there are
+    /// none. Their read copies go only once the store items have.
     pub(crate) async fn forget(&self, pubkey: &str) -> Result<(), String> {
         agent_key(pubkey)?;
         let _turn = self.turn.lock().await;
         let store = Arc::new((self.open)(pubkey));
         blocking(move || store.delete()).await?;
+        let owner_store = Arc::new((self.open)(&owner_key(pubkey)));
+        let owner_deleted = blocking(move || owner_store.delete()).await;
         let open = self.open.clone();
         let agent = pubkey.to_owned();
         let erased = blocking(move || erase_mcp(&*open, &agent)).await;
@@ -818,44 +995,20 @@ impl AgentEnvs {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|key, _| key != pubkey && !(erased.is_ok() && key.starts_with(&own)));
-        erased
-    }
-    /// Changes the agent's type in `agents`, clearing its own saved list first
-    /// when moving to an external plugin that doesn't already own it so keys
-    /// from another harness aren't carried over. MCP server values stay.
-    pub(crate) async fn set_type(
-        &self,
-        agents: &buzz_agent_controller::AppAgents,
-        pubkey: &str,
-        agent_type: &str,
-    ) -> Result<(), String> {
-        buzz_agent_controller::valid_type(agent_type)?;
-        let _turn = self.turn.lock().await;
-        let listed = agents.clone();
-        let rows = tokio::task::spawn_blocking(move || listed.list())
-            .await
-            .map_err(|_| "Agents are unavailable".to_string())??;
-        if retype_clears_own(&rows, pubkey, agent_type) {
-            agent_key(pubkey)?;
-            let store = (self.open)(pubkey);
-            blocking(move || store.delete()).await?;
-            self.lists
+        if owner_deleted.is_ok() {
+            self.owners
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(pubkey);
         }
-        let agents = agents.clone();
-        let pubkey = pubkey.to_owned();
-        let agent_type = agent_type.to_owned();
-        tokio::task::spawn_blocking(move || agents.set_type(&pubkey, &agent_type))
-            .await
-            .map_err(|_| "Agents are unavailable".to_string())?
+        owner_deleted?;
+        erased
     }
 }
 
-/// Deletes the own list and MCP values of every agent the registry names,
-/// for Sign out's removal of agents: run before their rows go, so a failure
-/// is retried.
+/// Deletes the own list, owner tag, and MCP values of every agent the registry
+/// names, for Sign out's removal of agents: run before their rows go, so a
+/// failure is retried.
 pub(crate) fn forget_registry(
     agents: &buzz_agent_controller::AppAgents,
     open: &dyn Fn(&str) -> Box<dyn KeyStore>,
@@ -863,6 +1016,7 @@ pub(crate) fn forget_registry(
     for agent in agents.list().map_err(|error| error.to_string())? {
         if agent_key(&agent.pubkey).is_ok() {
             open(&agent.pubkey).delete()?;
+            open(&owner_key(&agent.pubkey)).delete()?;
             erase_mcp(open, &agent.pubkey)?;
         }
     }
@@ -883,6 +1037,24 @@ pub(crate) fn os_store(key: &str) -> Box<dyn KeyStore> {
         service,
         account: account.to_owned(),
     })
+}
+
+/// The owning plugin id of `pubkey` if `pubkey` is a local agent here that may
+/// have its own list (`None` when ineligible).
+async fn eligible_owner_here(
+    agents: &crate::app_agents::AppAgentHost,
+    pubkey: &str,
+) -> Result<Option<String>, String> {
+    let agents = agents.agents()?;
+    let pubkey = pubkey.to_owned();
+    tokio::task::spawn_blocking(move || {
+        agents
+            .list()
+            .map(|rows| eligible_owner(&rows, &pubkey).map(str::to_owned))
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "Agents are unavailable".to_string())?
 }
 
 /// Whether `pubkey` is a local agent here that may have its own list,
@@ -990,7 +1162,7 @@ pub(crate) async fn for_spawn(
             if !eligible_here(agents, agent, Some(plugin)).await? {
                 return Err("That agent can't have environment variables of its own".into());
             }
-            Ok(envs.for_process(Some(agent), mcp_slots).await)
+            Ok(envs.for_process(Some((agent, plugin)), mcp_slots).await)
         }
     }
 }
@@ -1001,12 +1173,15 @@ pub(crate) async fn agent_env_status(
     agents: tauri::State<'_, crate::app_agents::AppAgentHost>,
     agent: Option<String>,
 ) -> Result<Status, String> {
-    if let Some(agent) = &agent {
-        if !eligible_here(&agents, agent, None).await? {
-            return Err("This agent can't have environment variables of its own".into());
+    match agent {
+        Some(pubkey) => {
+            let Some(owner) = eligible_owner_here(&agents, &pubkey).await? else {
+                return Err("This agent can't have environment variables of its own".into());
+            };
+            envs.status(Some((&pubkey, &owner))).await
         }
+        None => envs.status(None).await,
     }
-    envs.status(agent.as_deref()).await
 }
 
 #[tauri::command]
@@ -1015,6 +1190,7 @@ pub(crate) async fn agent_env_set(
     agents: tauri::State<'_, crate::app_agents::AppAgentHost>,
     agent: Option<String>,
     rows: Vec<Row>,
+    expected_owner: Option<String>,
 ) -> Result<(), String> {
     let Some(agent) = agent else {
         return envs.set_device(rows).await;
@@ -1022,10 +1198,8 @@ pub(crate) async fn agent_env_set(
     let agents = agents.agents()?;
     let pubkey = agent.clone();
     envs.set(&agent, rows, move || {
-        agents
-            .list()
-            .map(|rows| eligible(&rows, &pubkey))
-            .map_err(|error| error.to_string())
+        let rows = agents.list().map_err(|error| error.to_string())?;
+        eligible_owner_for(&rows, &pubkey, expected_owner.as_deref())
     })
     .await
 }

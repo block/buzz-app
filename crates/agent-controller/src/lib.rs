@@ -13,8 +13,8 @@ mod profile;
 mod secret;
 
 pub use app_agent::{
-    bounded, framed, signing_limit, valid_type, AppAgent, AppAgents, NewAppAgent, Published,
-    Removal, ARTIFACT_CONTENT_BYTES, ARTIFACT_MAX_EVENT_BYTES, CANVAS_MAX_EVENT_BYTES, JOINED,
+    bounded, framed, signing_limit, AppAgent, AppAgents, NewAppAgent, Published, Removal,
+    ARTIFACT_CONTENT_BYTES, ARTIFACT_MAX_EVENT_BYTES, CANVAS_MAX_EVENT_BYTES, JOINED,
     LIVE_CANVAS_BYTES,
 };
 mod protection;

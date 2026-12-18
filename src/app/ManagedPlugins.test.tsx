@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -1193,6 +1194,52 @@ it("shows added agentEnv access instead of no-op copy when reviewing a same-revi
   expect(within(dialog).queryByText(/keeps the plugin as it is/i)).toBeNull();
   fireEvent.click(within(dialog).getByRole("button", { name: "Update" }));
   await waitFor(() => expect(installedCalls).toEqual([["preview", "."]]));
+  cleanup();
+
+  // On desktop, Update stays disabled until device-wide variable names load.
+  type TauriGlobal = typeof globalThis & {
+    isTauri?: boolean;
+    __TAURI_INTERNALS__?: {
+      invoke: (command: string, args?: unknown) => Promise<unknown>;
+    };
+  };
+  let resolveEnv!: (value: unknown) => void;
+  const host = globalThis as TauriGlobal;
+  host.isTauri = true;
+  host.__TAURI_INTERNALS__ = {
+    invoke: (command: string) =>
+      command === "agent_env_status"
+        ? new Promise((resolve) => {
+            resolveEnv = resolve;
+          })
+        : Promise.resolve(null),
+  };
+  try {
+    show(manager, ready([{ ...artifact, state: "outdated" }]), [
+      {
+        ...installed,
+        revision: artifact.sha256,
+        manifest: withAgentEnv(false),
+        updateSource: { url: artifact.url, sha256: artifact.sha256 },
+      },
+    ]);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Review update example.managed" }),
+    );
+    const gatedDialog = await screen.findByRole("dialog");
+    const updateButton = within(gatedDialog).getByRole("button", {
+      name: "Update",
+    });
+    expect(updateButton).toBeDisabled();
+    await act(async () => {
+      resolveEnv({ names: ["SHARED_KEY"] });
+    });
+    await waitFor(() => expect(updateButton).toBeEnabled());
+    expect(gatedDialog).toHaveTextContent(/\(device-wide: SHARED_KEY\)/);
+  } finally {
+    delete host.isTauri;
+    delete host.__TAURI_INTERNALS__;
+  }
   cleanup();
 
   render(

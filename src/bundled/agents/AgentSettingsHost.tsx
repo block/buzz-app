@@ -1,13 +1,11 @@
 import { ProviderDialog } from "./ProviderDialog";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { awaitingRestart, type EnvNamesState, useEnvNames } from "./agent-env";
-import {
-  retypeClearsOwnEnv,
-  type Agent,
-  type AgentSettingsHost,
-  type Agents,
-  type Carry,
-  type RegisteredAgentType,
+import type {
+  Agent,
+  AgentSettingsHost,
+  Agents,
+  Carry,
+  RegisteredAgentType,
 } from "../../features/agents/service";
 import type { ConfigBase } from "../../features/agents/community-config";
 import { ArrowRightIcon } from "../../shared/design-system/icons";
@@ -116,7 +114,6 @@ export function useAgentSettingsHost({
             );
           },
         );
-        awaitingRestart.delete(agent.pubkey);
         setPendingType((current) => (current === saved ? undefined : current));
       }
     : undefined;
@@ -197,12 +194,6 @@ function TypeField({
     preview: ReturnType<Agents["previewRetype"]>;
     base: ConfigBase | undefined;
   }>();
-  const ownEnv = useEnvNames(
-    migration !== undefined &&
-      !agent.protection &&
-      retypeClearsOwnEnv(agent.type, migration.target),
-    agent.pubkey,
-  );
   const choose = (next: string) => {
     if (agent.place !== "here") return;
     if (next === selected) return;
@@ -413,7 +404,6 @@ function TypeField({
             target={migration.target}
             preview={migration.preview}
             discardDraft={dirty}
-            ownEnv={ownEnv}
           />
         )}
       </Dialog>
@@ -543,13 +533,11 @@ export function MigrationPreview({
   target,
   preview,
   discardDraft,
-  ownEnv,
 }: {
   source: RegisteredAgentType | undefined;
   target: RegisteredAgentType;
   preview: ReturnType<Agents["previewRetype"]>;
   discardDraft: boolean;
-  ownEnv?: EnvNamesState | undefined;
 }) {
   const SourceIcon = source?.icon;
   const TargetIcon = target.icon;
@@ -559,9 +547,6 @@ export function MigrationPreview({
       (key !== "sessionScope" && preview.moved.includes(key)),
   );
   const warning = source?.migrationWarning;
-  const clearedEnv =
-    ownEnv?.status === "error" ||
-    (ownEnv?.status === "loaded" && ownEnv.names.length > 0);
   return (
     <div className="grid gap-4">
       <div className="flex items-center gap-3 text-body">
@@ -586,7 +571,7 @@ export function MigrationPreview({
           Unsaved Settings changes will be discarded when you continue.
         </p>
       )}
-      {(carry.length > 0 || preview.settings.length > 0 || clearedEnv) && (
+      {(carry.length > 0 || preview.settings.length > 0) && (
         <dl className="m-0 grid gap-2">
           {carry.map((key) => {
             const moved = preview.moved.includes(key);
@@ -612,30 +597,7 @@ export function MigrationPreview({
               </dd>
             </div>
           ))}
-          {clearedEnv && (
-            <div className="flex justify-between gap-3">
-              <dt>Environment variables</dt>
-              <dd className="m-0 text-body-sm text-danger">Cleared</dd>
-            </div>
-          )}
         </dl>
-      )}
-      {ownEnv?.status === "loaded" && ownEnv.names.length > 0 && (
-        <p className="m-0 text-body-sm text-secondary">
-          Saved environment variables for this agent (
-          <code className="font-mono text-mono break-words">
-            {ownEnv.names.join(", ")}
-          </code>
-          ) will be cleared when moving to an external plugin harness so keys
-          from the previous harness are not carried over.
-        </p>
-      )}
-      {ownEnv?.status === "error" && (
-        <p className="m-0 text-body-sm text-secondary">
-          Any saved environment variables for this agent will be cleared when
-          moving to an external plugin harness so keys from the previous harness
-          are not carried over.
-        </p>
       )}
     </div>
   );

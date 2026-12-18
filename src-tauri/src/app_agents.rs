@@ -932,12 +932,11 @@ pub(crate) async fn app_agent_rename(
 #[tauri::command]
 pub(crate) async fn app_agent_set_type(
     state: tauri::State<'_, AppAgentHost>,
-    envs: tauri::State<'_, crate::agent_env::AgentEnvs>,
     pubkey: String,
     agent_type: String,
 ) -> Result<(), String> {
     let agents = state.agents.clone()?;
-    envs.set_type(&agents, &pubkey, &agent_type).await
+    blocking(move || agents.set_type(&pubkey, &agent_type)).await
 }
 
 /// Sets its picture in the community at `relay`, one that community serves.
@@ -2479,7 +2478,9 @@ mod tests {
         let agents = host.agents().unwrap();
         let (envs, stores) = crate::agent_env::tests::envs();
         let rows = vec![crate::agent_env::tests::set("FOO", "bar")];
-        envs.set(&home.pubkey, rows, || Ok(true)).await.unwrap();
+        envs.set(&home.pubkey, rows, || Ok(Some("buzz.goose".into())))
+            .await
+            .unwrap();
         let saved = || {
             stores.lock().unwrap()[&home.pubkey]
                 .text

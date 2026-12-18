@@ -35174,7 +35174,7 @@ it("moves the progress of every stream of an agent with many watches on a tick w
   }
 });
 
-it("derives RegisteredAgentType.agentEnv and external only from an issued pluginOwner", async () => {
+it("derives RegisteredAgentType.agentEnv only from an issued pluginOwner grant", async () => {
   const { ctx, service } = await setup();
   const base = {
     id: "custom",
@@ -35195,21 +35195,15 @@ it("derives RegisteredAgentType.agentEnv and external only from an issued plugin
     .agents.register(base);
   ctx
     .extend({
-      pluginOwner: bundledOwner(
-        issuedOwner(
-          Object.freeze({
-            id: "example.bundled",
-            revision: "bundled",
-            agentEnv: false,
-          }),
-        ),
+      pluginOwner: issuedOwner(
+        Object.freeze({
+          id: "example.plain",
+          revision: "one",
+          agentEnv: false,
+        }),
       ),
     })
-    .agents.register({
-      ...base,
-      agentEnv: true,
-      external: true,
-    } as typeof base);
+    .agents.register({ ...base, agentEnv: true } as typeof base);
   ctx
     .extend({
       pluginOwner: Object.freeze({
@@ -35218,101 +35212,10 @@ it("derives RegisteredAgentType.agentEnv and external only from an issued plugin
         agentEnv: true,
       }),
     })
-    .agents.register({ ...base, external: true } as typeof base);
+    .agents.register(base);
 
   const byKey = new Map(service.types().map((type) => [type.key, type]));
   expect(byKey.get("example.granted/custom")?.agentEnv).toBe(true);
-  expect(byKey.get("example.granted/custom")?.external).toBe(true);
-  expect(byKey.get("example.bundled/custom")?.agentEnv).toBeUndefined();
-  expect(byKey.get("example.bundled/custom")?.external).toBeUndefined();
+  expect(byKey.get("example.plain/custom")?.agentEnv).toBeUndefined();
   expect(byKey.get("example.forged/custom")?.agentEnv).toBeUndefined();
-  expect(byKey.get("example.forged/custom")?.external).toBeUndefined();
 });
-
-it.each([
-  ["bundled to external", "example.ext/custom", false, true],
-  ["bundled to bundled", "buzz.other/custom", false, false],
-  ["protected bundled to external", "example.ext/custom", true, false],
-] as const)(
-  "notes cleared environment variables on rolled-back retype save failure: %s",
-  async (_, targetType, isProtected, expectsClearedNote) => {
-    const base = memoryStorage();
-    let failWrites = false;
-    const storage: AgentStore = {
-      ...base,
-      set: (key, value) => {
-        if (failWrites) throw new Error("disk full");
-        return base.set(key, value);
-      },
-    };
-    const identities: AgentIdentity[] = [];
-    const { ctx, service, native } = await setup({
-      identities,
-      storage,
-      protection: isProtected ? true : undefined,
-      retire: isProtected ? async () => {} : undefined,
-    });
-    const typeDef = {
-      id: "custom",
-      title: "Custom",
-      defaults: () => ({ config: {} }),
-      run: async () => {},
-    };
-    ctx
-      .extend({
-        pluginOwner: issuedOwner(
-          Object.freeze({
-            id: "example.ext",
-            revision: "one",
-            agentEnv: true,
-          }),
-        ),
-      })
-      .agents.register(typeDef);
-    ctx
-      .extend({
-        pluginOwner: bundledOwner(
-          issuedOwner(
-            Object.freeze({
-              id: "buzz.other",
-              revision: "bundled",
-              agentEnv: true,
-            }),
-          ),
-        ),
-      })
-      .agents.register(typeDef);
-    const agent = await service.create({
-      type: "example/echo",
-      name: "Ada",
-    });
-    if (isProtected) {
-      const created = identities[0];
-      if (!created) throw new Error("Missing native identity");
-      identities[0] = {
-        ...created,
-        protection: { provider: "example", policy: {} },
-        protectionRevision: 1,
-      };
-      await service.refresh();
-    }
-    expect(Boolean(service.find(agent.key)?.protection)).toBe(isProtected);
-    failWrites = true;
-    const failure = await service.retype(agent.key, targetType).then(
-      () => undefined,
-      (reason: unknown) => reason,
-    );
-    expect(failure).toBeInstanceOf(Error);
-    const message = (failure as Error).message;
-    expect(message).toContain("disk full");
-    expect(
-      message.includes(
-        "Ada's saved environment variables were cleared; add them again in Settings.",
-      ),
-    ).toBe(expectsClearedNote);
-    expect(native.setType.mock.calls.slice(-2)).toEqual([
-      [agent.pubkey, targetType],
-      [agent.pubkey, "example/echo"],
-    ]);
-  },
-);

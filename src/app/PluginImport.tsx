@@ -24,6 +24,7 @@ import {
   PluginAccessReview,
   PluginBatchAccessReview,
   pluginAccessIncreases,
+  useAgentEnvReview,
 } from "./PluginAccessReview";
 import {
   sharedPluginUpdateChecks,
@@ -1171,6 +1172,13 @@ export function PluginImport({
       }
     }
   }
+  const reviewPairs = batchReview
+    ? batchTargets.map((item) => [item.manifest, undefined] as const)
+    : ([[singleReviewTarget?.manifest, existing?.manifest]] as const);
+  const { deviceEnv, onRetryDeviceEnv, awaitingDeviceEnv } = useAgentEnvReview(
+    open && reviewing,
+    reviewPairs,
+  );
   if (!imports) return null;
   const addButton = (
     <Button
@@ -1486,7 +1494,10 @@ export function PluginImport({
                     variant="prominent"
                     type="button"
                     disabled={
-                      blocked || retired || existing?.source === "bundled"
+                      blocked ||
+                      retired ||
+                      existing?.source === "bundled" ||
+                      awaitingDeviceEnv
                     }
                     onClick={() => void installCandidate()}
                   >
@@ -1530,6 +1541,8 @@ export function PluginImport({
             manifest={candidate.manifest}
             previousManifest={existing?.manifest}
             unchangedOnly
+            deviceEnv={deviceEnv}
+            onRetryDeviceEnv={onRetryDeviceEnv}
           />
         )}
         <div hidden={!!error || showUnchanged}>
@@ -1935,6 +1948,8 @@ export function PluginImport({
                 {batchReview && batchTargets.length > 1 && (
                   <PluginBatchAccessReview
                     manifests={batchTargets.map((item) => item.manifest)}
+                    deviceEnv={deviceEnv}
+                    onRetryDeviceEnv={onRetryDeviceEnv}
                   />
                 )}
                 {reviewing &&
@@ -1947,6 +1962,8 @@ export function PluginImport({
                       previousManifest={existing?.manifest}
                       unchangedTrigger={unchangedTrigger}
                       onShowUnchanged={() => setShowUnchanged(true)}
+                      deviceEnv={deviceEnv}
+                      onRetryDeviceEnv={onRetryDeviceEnv}
                     />
                   )}
                 {reviewing && existing?.source === "bundled" && !loading && (

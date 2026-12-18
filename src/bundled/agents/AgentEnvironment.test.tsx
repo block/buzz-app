@@ -21,7 +21,7 @@ import {
   noAvatarSources,
   stubAvatarBrowserApis,
 } from "../../features/agents/avatar-testing";
-import { awaitingRestart } from "./agent-env";
+import { awaitingRestart, ownEnvNames } from "./agent-env";
 import { AgentDetails } from "./AgentDetails";
 import { AgentEnvironment } from "./AgentEnvironment";
 import { AgentTabs } from "./AgentTabs";
@@ -37,18 +37,37 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 let names: string[];
+let unshared = false;
+let savedFor: string | undefined;
+let failSetWithUnshared = false;
 const restartAgent = vi.fn(async () => {});
 beforeEach(() => {
   awaitingRestart.clear();
   names = ["SAVED_KEY"];
+  unshared = false;
+  savedFor = undefined;
+  failSetWithUnshared = false;
   restartAgent.mockReset().mockResolvedValue(undefined);
   native.invoke.mockReset().mockImplementation(async (command, args) => {
-    if (command === "agent_env_status") return { names };
+    const payload = args as { agent?: string; rows?: { name: string }[] };
+    if (command === "agent_env_status") {
+      if (payload?.agent && unshared)
+        return { names, unshared: true, ...(savedFor ? { savedFor } : {}) };
+      return { names };
+    }
     if (command === "agent_env_set") {
-      const rows = (args as { rows: { name: string }[] }).rows;
+      const rows = payload.rows ?? [];
       if (rows.some((row) => row.name === "GOOSE_MODEL"))
         throw "GOOSE_MODEL chooses a model, provider or endpoint.";
+      if (failSetWithUnshared) {
+        names = rows.map((row) => row.name);
+        unshared = true;
+        savedFor = undefined;
+        throw "Owner tag write failed";
+      }
       names = rows.map((row) => row.name);
+      unshared = false;
+      savedFor = undefined;
     }
     return undefined;
   });
@@ -697,4 +716,100 @@ it("shows the per-agent environment editor in AgentDetails for any unprotected l
 
   view.rerender(renderDetails({ ...baseAgent, place: "hosted" }, declared));
   expect(screen.queryByText("Environment variables")).toBeNull();
+});
+
+it("withholds unshared harness variables until explicitly shared with the current harness", async () => {
+  unshared = true;
+  savedFor = "buzz.claude-code";
+  const user = userEvent.setup();
+  render(
+    <ToastProvider>
+      <AgentEnvironment
+        agent={AGENT}
+        harnessTitle="Custom Harness"
+        harnessPlugin="example.custom"
+        restartAgent={restartAgent}
+      />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByText(
+      "Saved for buzz.claude-code, not shared with Custom Harness.",
+    ),
+  ).toBeVisible();
+  expect(screen.getByText("Not shared")).toBeVisible();
+  expect(button("Add variable")).toBeDisabled();
+  expect(button("SAVED_KEY actions")).toBeDisabled();
+  expect(await ownEnvNames(AGENT)).toEqual([]);
+
+  await user.click(button("Share with Custom Harness"));
+  expect(calls("agent_env_set")).toEqual([
+    [
+      "agent_env_set",
+      {
+        agent: AGENT,
+        rows: [{ name: "SAVED_KEY", value: null }],
+        expectedOwner: "example.custom",
+      },
+    ],
+  ]);
+  expect(
+    await screen.findByText("Changes saved. Restart the agent to apply them."),
+  ).toBeVisible();
+  expect(screen.queryByText("Not shared")).toBeNull();
+  expect(button("Add variable")).toBeEnabled();
+  expect(await ownEnvNames(AGENT)).toEqual(["SAVED_KEY"]);
+});
+
+it("re-reads native status after a failed save so an unshared list is shown immediately", async () => {
+  failSetWithUnshared = true;
+  const user = userEvent.setup();
+  render(
+    <ToastProvider>
+      <AgentEnvironment
+        agent={AGENT}
+        harnessTitle="Custom Harness"
+        harnessPlugin="example.custom"
+        restartAgent={restartAgent}
+      />
+    </ToastProvider>,
+  );
+  await screen.findByText("SAVED_KEY");
+  await user.click(button("Add variable"));
+  await user.type(screen.getByLabelText("Variable name"), "SECOND_KEY");
+  await user.type(screen.getByLabelText("Value of SECOND_KEY"), "v2");
+  await user.click(button("Save"));
+  expect(await screen.findByText("Owner tag write failed")).toBeVisible();
+  expect(
+    await screen.findByText(
+      "Saved for another harness, not shared with Custom Harness.",
+    ),
+  ).toBeVisible();
+  expect(screen.getAllByText("Not shared")).toHaveLength(2);
+});
+
+it("lets a person clear an unshared pre-upgrade list and start fresh", async () => {
+  unshared = true;
+  const user = userEvent.setup();
+  render(
+    <ToastProvider>
+      <AgentEnvironment
+        agent={AGENT}
+        harnessTitle="Custom Harness"
+        restartAgent={restartAgent}
+      />
+    </ToastProvider>,
+  );
+  expect(
+    await screen.findByText(
+      "Saved for another harness, not shared with Custom Harness.",
+    ),
+  ).toBeVisible();
+
+  await user.click(button("Clear list"));
+  expect(calls("agent_env_set")).toEqual([
+    ["agent_env_set", { agent: AGENT, rows: [] }],
+  ]);
+  expect(await screen.findByText("No variables yet")).toBeVisible();
+  expect(button("Add variable")).toBeEnabled();
 });

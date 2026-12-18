@@ -9,7 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { deviceEnvSaved } from "../bundled/agents/agent-env";
 import { AgentsContext } from "../features/agents/react";
 import type { Agents } from "../features/agents/service";
@@ -19,27 +19,33 @@ import {
   pluginAccessIncreases,
 } from "./PluginAccessReview";
 
-const native = vi.hoisted(() => ({
-  tauri: false,
-  calls: [] as { command: string; args: unknown }[],
-  invoke: (async () => null) as (
-    command: string,
-    args?: unknown,
-  ) => Promise<unknown>,
-}));
-vi.mock("@tauri-apps/api/core", () => ({
-  isTauri: () => native.tauri,
-  invoke: (command: string, args?: unknown) => {
-    native.calls.push({ command, args });
-    return native.invoke(command, args);
-  },
-}));
+type TauriGlobal = typeof globalThis & {
+  isTauri?: boolean;
+  __TAURI_INTERNALS__?: {
+    invoke: (command: string, args?: unknown) => Promise<unknown>;
+  };
+};
+
+const nativeCalls: { command: string; args: unknown }[] = [];
+function installTauriInvoke(
+  handler: (command: string, args?: unknown) => Promise<unknown>,
+) {
+  const host = globalThis as TauriGlobal;
+  host.isTauri = true;
+  host.__TAURI_INTERNALS__ = {
+    invoke: (command: string, args?: unknown) => {
+      nativeCalls.push({ command, args });
+      return handler(command, args);
+    },
+  };
+}
 
 afterEach(() => {
   cleanup();
-  native.tauri = false;
-  native.calls.length = 0;
-  native.invoke = async () => null;
+  nativeCalls.length = 0;
+  const host = globalThis as TauriGlobal;
+  delete host.isTauri;
+  delete host.__TAURI_INTERNALS__;
 });
 
 const manifest = (files: boolean): PluginManifest => ({
@@ -812,10 +818,10 @@ it("still reports increased access when one process drops agentEnv and another p
 });
 
 it("warns about saved agent API keys in the collapsed row and refreshes concrete device-wide variable names", async () => {
-  native.tauri = true;
   let savedNames = ["GEMINI_API_KEY", "GITHUB_TOKEN"];
-  native.invoke = async (command) =>
-    command === "agent_env_status" ? { names: savedNames } : null;
+  installTauriInvoke(async (command) =>
+    command === "agent_env_status" ? { names: savedNames } : null,
+  );
 
   render(<PluginAccessReview manifest={agentProcess({ agentEnv: true })} />);
   const row = screen.getByRole("button", { name: /Start example-agent/ });
@@ -824,7 +830,7 @@ it("warns about saved agent API keys in the collapsed row and refreshes concrete
       /can read your saved agent API keys and environment variables \(device-wide: GEMINI_API_KEY, GITHUB_TOKEN\)/,
     ),
   );
-  expect(native.calls).toEqual([{ command: "agent_env_status", args: {} }]);
+  expect(nativeCalls).toEqual([{ command: "agent_env_status", args: {} }]);
 
   fireEvent.click(row);
   await waitFor(() =>
@@ -850,10 +856,10 @@ it("warns about saved agent API keys in the collapsed row and refreshes concrete
   ).toBeVisible();
 });
 
-it("handles loading, empty, error, and non-agentEnv states without calling native unnecessarily", async () => {
+it("handles loading, empty, error with Retry, and non-agentEnv states without calling native unnecessarily", async () => {
   const disclosure =
     /API keys and other secrets, and the plugin can read them through its spawned process/i;
-  native.tauri = true;
+  installTauriInvoke(async () => null);
   render(<PluginAccessReview manifest={agentProcess()} />);
   const plainRow = screen.getByRole("button", { name: /Start example-agent/ });
   expect(plainRow).not.toHaveTextContent(/saved agent API keys/i);
@@ -864,18 +870,22 @@ it("handles loading, empty, error, and non-agentEnv states without calling nativ
     ).toBeVisible(),
   );
   expect(screen.queryByText(disclosure)).not.toBeInTheDocument();
-  expect(native.calls).toHaveLength(0);
+  expect(nativeCalls).toHaveLength(0);
   cleanup();
 
   let resolveEnv!: (value: unknown) => void;
-  native.invoke = () =>
-    new Promise((resolve) => {
-      resolveEnv = resolve;
-    });
+  installTauriInvoke(
+    () =>
+      new Promise((resolve) => {
+        resolveEnv = resolve;
+      }),
+  );
 
   render(<PluginAccessReview manifest={agentProcess({ agentEnv: true })} />);
   const row = screen.getByRole("button", { name: /Start example-agent/ });
-  expect(row).toHaveTextContent(/can read your saved agent API keys/);
+  expect(row).toHaveTextContent(
+    /can read your saved agent API keys and environment variables \(loading saved variable names…\)/,
+  );
   fireEvent.click(row);
   await waitFor(() =>
     expect(
@@ -896,26 +906,30 @@ it("handles loading, empty, error, and non-agentEnv states without calling nativ
   );
   expect(row).not.toHaveTextContent("(device-wide:");
 
-  native.invoke = async () => {
+  installTauriInvoke(async () => {
     throw new Error("Credential store locked");
-  };
+  });
   act(() => {
     deviceEnvSaved.dispatchEvent(new Event("saved"));
   });
-  await waitFor(() =>
-    expect(
-      screen.getByText(
-        "Couldn’t load the saved device-wide variable names on this computer.",
-      ),
-    ).toBeVisible(),
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    "Couldn’t load the saved device-wide variable names on this computer.",
   );
-  expect(row).toHaveTextContent(/can read your saved agent API keys/);
+  expect(row).toHaveTextContent(/couldn’t load saved variable names/);
+
+  installTauriInvoke(async () => ({ names: ["RECOVERED_KEY"] }));
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await waitFor(() =>
+    expect(row).toHaveTextContent(/\(device-wide: RECOVERED_KEY\)/),
+  );
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 it("loads device-wide variable names when only the previous manifest declared agentEnv", async () => {
-  native.tauri = true;
-  native.invoke = async (command) =>
-    command === "agent_env_status" ? { names: ["SHARED_TOKEN"] } : null;
+  installTauriInvoke(async (command) =>
+    command === "agent_env_status" ? { names: ["SHARED_TOKEN"] } : null,
+  );
 
   const previous = agentProcess({ agentEnv: true });
   const next = agentProcess();

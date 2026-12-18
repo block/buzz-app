@@ -3698,6 +3698,12 @@ html[data-keyboard-navigation] .rawDiff:focus-visible {
   padding: 0;
   border-radius: 0;
 }
+/* Leave room at the end of a compact open-thread row for its marker. */
+:where(html[data-message-density="compact"])
+  .message[data-thread-open]
+  > .messageBody {
+  padding-inline-end: var(--space-2);
+}
 /* The compact hover and open-thread marker share geometry and paint. A pseudo
    element is generated only by the state selectors below. */
 :where(html[data-message-density="compact"])
@@ -4611,7 +4617,8 @@ html[data-keyboard-navigation] .message:focus-visible::after {
   z-index: -1;
   border-radius: var(--radius-row);
   background: var(--surface-message-highlight);
-  box-shadow: inset 0 0 0 2px var(--border-focus);
+  box-shadow: inset 0 0 0 1px
+    color-mix(in srgb, var(--border-focus) 50%, transparent);
   pointer-events: none;
 }
 @media (forced-colors: active) {

@@ -1395,7 +1395,7 @@ mod tests {
                 .set_modified(now - Duration::from_secs(seconds_ago))
                 .unwrap();
         };
-        settle(6);
+        settle(12);
         assert!(load().is_empty());
         writer.set(&key, Some("fire")).unwrap();
         let expected = HashMap::from([(key.clone(), "fire".to_owned())]);
@@ -1412,7 +1412,7 @@ mod tests {
             assert_eq!(values.unwrap(), expected);
         }
         assert_eq!(scans, 2);
-        settle(5);
+        settle(9);
         assert_eq!(load(), expected);
         assert_eq!(
             reader
@@ -1421,10 +1421,18 @@ mod tests {
             expected
         );
 
+        let stamp = || DirectoryStamp::read(&dir).unwrap();
+        let before_update = stamp();
         writer.set(&key, Some("fire and handoff")).unwrap();
-        settle(4);
+        assert!(stamp() != before_update, "update did not change the stamp");
+        settle(6);
         assert_eq!(load()[&key], "fire and handoff");
+        let before_removal = stamp();
         writer.set(&key, None).unwrap();
+        assert!(
+            stamp() != before_removal,
+            "removal did not change the stamp"
+        );
         settle(3);
         assert!(load().is_empty());
     }

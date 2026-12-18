@@ -294,6 +294,9 @@ export function createReminders(options: {
   const removedAt = new Map<string, number>();
   const tombstone = (id: string, createdAt: number) =>
     removedAt.set(id, Math.max(removedAt.get(id) ?? 0, createdAt));
+  /** The same for each version deleted by event ID, which may still be in a
+   * read or decode when its deletion lands. */
+  const removedEvents = new Map<string, number>();
   const listeners = new Set<() => void>();
   let state: RemindersState = Object.freeze({
     status: "loading",
@@ -345,7 +348,11 @@ export function createReminders(options: {
     });
   // The relay's replaceable rule: newest created_at wins, then the lowest event id.
   const merge = (reminder: Reminder) => {
-    if ((removedAt.get(reminder.id) ?? -1) >= reminder.createdAt) return false;
+    if (
+      (removedAt.get(reminder.id) ?? -1) >= reminder.createdAt ||
+      (removedEvents.get(reminder.eventId) ?? -1) >= reminder.createdAt
+    )
+      return false;
     const current = heads.get(reminder.id);
     if (
       current &&
@@ -435,6 +442,11 @@ export function createReminders(options: {
             ? value.slice(coordinate.length)
             : undefined;
         if (d) tombstone(d, event.created_at);
+        if (name === "e")
+          removedEvents.set(
+            value,
+            Math.max(removedEvents.get(value) ?? 0, event.created_at),
+          );
         const reminder =
           d !== undefined
             ? heads.get(d)

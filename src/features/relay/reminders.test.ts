@@ -1300,8 +1300,14 @@ describe("reminder removal", () => {
         }),
     );
     const read = h.model.capability.refresh();
-    h.model.receive([deletionOf("r1", 40), deletionOf("r2", 99)]);
-    answer(history());
+    // r4 is new in this read, so its deletion by event ID lands before the
+    // store holds it.
+    h.model.receive([
+      deletionOf("r1", 40),
+      deletionOf("r2", 99),
+      deletionOf("x", 99, "e", "e4"),
+    ]);
+    answer([...history(), wire("e4", 43, "done", "r4")]);
     await read;
     expect(h.visible()).toEqual([["r3", "pending"]]);
     // A version written after the deletion shows again.

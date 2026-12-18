@@ -123,6 +123,7 @@ type ProviderState = AgentProviderSnapshot &
     voiceChecking?: boolean;
     data: Catalog | undefined;
     error: string;
+    refreshError?: string;
     defaults: ProviderDefaults;
   }>;
 function voiceConfig(current: Config, voice: Config["voice"]): Config {
@@ -268,7 +269,7 @@ export class CodexProvider {
   private state: ProviderState;
   private readonly listeners = new Set<() => void>();
   private abort: AbortController | undefined;
-  private pending: Promise<void> | undefined;
+  private pending: { done: Promise<void>; quiet: boolean } | undefined;
   private readonly offSetup: (() => void) | undefined;
 
   constructor(
@@ -304,28 +305,35 @@ export class CodexProvider {
     this.state = Object.freeze({ ...this.state, ...change });
     for (const listener of this.listeners) listener();
   }
-  check() {
-    if (this.pending) return this.pending;
-    const pending = this.runCheck();
-    this.pending = pending;
-    void pending.finally(() => {
-      if (this.pending === pending) this.pending = undefined;
+  check({ quiet = false } = {}) {
+    const active = this.pending;
+    // Explicit checks, including the one after setup, supersede a quiet refresh.
+    if (active && (quiet || !active.quiet)) return active.done;
+    if (quiet && this.state.blocking) return Promise.resolve();
+    const warm = quiet && !!this.state.data;
+    const done = this.runCheck(warm);
+    this.pending = { done, quiet: warm };
+    void done.finally(() => {
+      if (this.pending?.done === done) this.pending = undefined;
     });
-    return pending;
+    return done;
   }
-  private async runCheck() {
+  private async runCheck(quiet: boolean) {
     this.abort?.abort();
     const abort = new AbortController();
     this.abort = abort;
     this.set({
       ...(this.state.data ? {} : { readiness: "checking" as const }),
-      checking: true,
+      checking: !quiet,
       previewChecking: false,
       voiceChecking: false,
       error: "",
+      refreshError: "",
     });
     try {
-      const status = await this.setup?.check();
+      // A warm catalog can go straight to the app-server's account and model
+      // reads. Setup's installation and sign-in checks belong to full checks.
+      const status = quiet ? undefined : await this.setup?.check();
       if (status && status.state !== "ready")
         throw new Error(
           status.state === "missing"
@@ -365,19 +373,29 @@ export class CodexProvider {
       }
     } catch (error) {
       const reason = message(error);
-      if (this.abort === abort && !abort.signal.aborted)
-        this.set({
-          readiness: "attention",
-          attentionLabel:
-            reason === NOT_INSTALLED
-              ? "Install Codex integration"
-              : reason === SIGN_IN_ERROR
-                ? "Log in to Codex"
-                : "Codex needs attention",
-          checking: false,
-          data: undefined,
-          error: reason,
-        });
+      if (this.abort !== abort || abort.signal.aborted) return;
+      // A transient refresh failure must leave the shared picker usable.
+      if (
+        quiet &&
+        this.state.data &&
+        reason !== NOT_INSTALLED &&
+        reason !== SIGN_IN_ERROR
+      ) {
+        this.set({ checking: false, refreshError: reason });
+        return;
+      }
+      this.set({
+        readiness: "attention",
+        attentionLabel:
+          reason === NOT_INSTALLED
+            ? "Install Codex integration"
+            : reason === SIGN_IN_ERROR
+              ? "Log in to Codex"
+              : "Codex needs attention",
+        checking: false,
+        data: undefined,
+        error: reason,
+      });
     }
   }
   /** Settles once the defaults are saved, and only then uses them; rejects,
@@ -405,6 +423,7 @@ export class CodexProvider {
     // A refresh under way keeps the last readiness meanwhile: wait for it.
     if (this.state.checking || this.state.readiness !== "ready")
       await this.check();
+    else if (this.pending) await this.pending.done;
     const { readiness, data, error } = this.state;
     if (readiness === "ready" && data) return offers(data, candidate);
     if (error === NOT_INSTALLED || error === SIGN_IN_ERROR) return false;
@@ -887,11 +906,16 @@ export function createTabs(
       data,
       checking,
       error,
+      refreshError,
       defaults: providerDefaults,
       bound,
       local,
       check,
     } = useProvider(agent);
+    // New agents should see models released since Buzz last checked.
+    useEffect(() => {
+      if (!agent) void provider.check({ quiet: true });
+    }, [agent]);
     // A pick here takes the agent off Recommended, from what it runs on.
     const current = offRecommended(
       followRecommended(
@@ -989,7 +1013,7 @@ export function createTabs(
           defaultModel={catalogModel(providerDefaults.model, data)?.model ?? ""}
           defaultLabel={providerDefaultLabel(providerDefaults.model, data)}
           loading={checking}
-          error={error}
+          error={error || (agent ? "" : (refreshError ?? ""))}
           retry={retry}
           onChange={(model) =>
             onChange(readConfig({ ...current, ...modelChange(model, data) }))

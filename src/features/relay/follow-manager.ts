@@ -828,7 +828,12 @@ export function createThreadFollowSync({
         await recovered(recovery);
       } catch (error) {
         if (!closed)
-          health({ status: "failed", complete, error: errorText(error) });
+          health({
+            status: "failed",
+            complete,
+            error: errorText(error),
+            ...(isTransientFailure(error) && { transient: true as const }),
+          });
       }
     });
   });
@@ -925,7 +930,8 @@ export function createThreadFollowSync({
             settled();
           // The new choices still reach subscribers; the failure stays.
           else emit();
-          if (dirtySlots(stored.state).length) schedule();
+          // Held work waits for Retry or a new choice, not a peer's event.
+          if (dirtySlots(stored.state).length && !stillHeld()) schedule();
         } catch (error) {
           if (!closed)
             health({ status: "failed", complete, error: errorText(error) });

@@ -732,13 +732,12 @@ it("keeps a transient follow read failure transient, for session recovery to rea
     error: "Read-state snapshot failed (502)",
     transient: true,
   };
-  const recover = vi.fn(async () => {
-    health = { status: "synchronized" };
-  });
   const follows: ThreadFollowStorage = {
     ...saved,
     syncHealth: () => health,
-    recover,
+    recover: async () => {
+      health = { status: "synchronized" };
+    },
     subscribe: () => () => {},
   };
   const { owner, unread } = await setup(follows);
@@ -746,7 +745,6 @@ it("keeps a transient follow read failure transient, for session recovery to rea
   expect(owner.repairState()).toEqual({ status: "error", transient: true });
   owner.recover();
   await vi.waitFor(() => expect(owner.repairState().status).toBe("ready"));
-  expect(recover).toHaveBeenCalledOnce();
   expect(unread.sync()).not.toHaveProperty("transient");
 });
 

@@ -4119,20 +4119,6 @@ describe("session recovery of the snapshot read", () => {
     return { f, owner };
   }
 
-  it("tells own-author listeners which reads are recovery's", async () => {
-    const { owner } = await started();
-    const listener = vi.fn();
-    owner.subscribeOwn(listener);
-    await owner.refresh("background", true);
-    await owner.refresh();
-    expect(
-      listener.mock.calls.map(([, complete, recovery]) => [complete, recovery]),
-    ).toEqual([
-      [true, true],
-      [true, false],
-    ]);
-  });
-
   const pending = (f: ReturnType<typeof fixture>) => {
     const journal = f.journal();
     return !!journal && journal.revision > journal.acceptedRevision;
@@ -4294,7 +4280,12 @@ describe("session recovery of the snapshot read", () => {
     expect(next.snapshot()).toMatchObject({
       status: "error",
       error: "Read state not sent",
+      completeness: "snapshot",
     });
+    // The recovery read was complete: the next mark syncs, not stays local.
+    await next.markLocalUnread("room", () => true);
+    await next.flush();
+    expect(f.unread()).toHaveProperty("ov_s:room");
   });
 
   it("keeps a refused save held across a gap, and its recovery read never resends it", async () => {

@@ -1297,7 +1297,11 @@ export function createReadState({
           !publishing
         ) {
           const shown = snapshot;
-          health({ status: "error", error: held.error ?? UNSENT });
+          health({
+            status: "error",
+            error: held.error ?? UNSENT,
+            completeness: complete ? "snapshot" : "bounded",
+          });
           // Held, not new: a reload or broadcast never sends it on its own.
           failedRevision = attemptedRevision = journal.revision;
           if (snapshot === shown) emit();

@@ -1138,6 +1138,33 @@ it("recovers owed marker and follow reads with one snapshot read", async () => {
   expect(snapshots() - before).toBe(1);
 });
 
+it("shows a follow failure that needs Retry over a marker read recovery retries", async () => {
+  const h = setup(1, true, undefined, true);
+  const failures: Error[] = [];
+  h.query.mockImplementation(async (filters) => {
+    if (filters[0]?.kinds?.includes(39002))
+      return [
+        roster(h.relay, "other", [h.viewer.pubkey], 10),
+        metadata(h.relay, "other", "other", 10),
+      ];
+    const failure = filters[0]?.kinds?.includes(30078) && failures.shift();
+    if (failure) throw failure;
+    return filters[0]?.kinds?.includes(9) ? [h.row] : [];
+  });
+  await h.session.unread.ensure();
+  // The marker read times out; the follow heads' read is then denied.
+  failures.push(
+    new ReadError("unavailable", "Relay read timed out"),
+    new ReadError("denied", "Follow choices denied", 403),
+  );
+  await h.session.unread.retrySync();
+  expect(h.session.unread.sync()).toMatchObject({
+    status: "error",
+    error: "Follow choices denied",
+  });
+  expect(h.session.unread.sync()).not.toHaveProperty("transient");
+});
+
 /** The recovery tick's own reads: unread evidence repairs and marker snapshots. */
 function tickReads(h: ReturnType<typeof setup>) {
   const count = (match: (filter: ReadFilter) => boolean) =>

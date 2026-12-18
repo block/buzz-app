@@ -1339,8 +1339,10 @@ export function createUnread({
     const incomplete =
       health?.complete === false &&
       (health.status === "synchronized" || health.status === "pending");
+    // An actionable follow failure outranks a snapshot read recovery retries.
     const error =
-      current.status === "error"
+      current.status === "error" &&
+      !(current.transient && failed && !health.transient)
         ? undefined
         : failed
           ? health.error

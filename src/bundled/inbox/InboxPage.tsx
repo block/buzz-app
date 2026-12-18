@@ -587,7 +587,9 @@ function InboxList({
   const listRef = useRef<HTMLUListElement | null>(null);
   const retryFocus = useRef(false);
   const retiredFocus = useRef(false);
+  const retryElement = useRef<HTMLButtonElement | null>(null);
   const retryButton = useCallback((button: HTMLButtonElement | null) => {
+    retryElement.current = button;
     if (!button) return;
     // Capture ownership before removal, not after focus has fallen to body.
     return () => {
@@ -1194,8 +1196,10 @@ function InboxList({
     retryFocus.current = false;
     // Refresh leaves while its read runs: move focus in the commit that
     // removes it, before the page falls back to its tab.
-    if (failure || document.activeElement !== document.body) return;
-    focusToolbar();
+    if (document.activeElement !== document.body) return;
+    // A failure that replaced Refresh takes its focus on Retry.
+    if (failure) retryElement.current?.focus({ preventScroll: true });
+    else focusToolbar();
   });
   const stale = inbox.freshness === "stale" || retrying;
   const filtered =

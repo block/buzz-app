@@ -263,7 +263,7 @@ function InboxPreviewCard({
     sync,
   ]);
   const [pending, setPending] = useState(false);
-  const retry = async () => {
+  const retry = async (retrySync: boolean) => {
     setPending(true);
     try {
       if (list.status !== "ready") {
@@ -275,7 +275,7 @@ function InboxPreviewCard({
           session.inboxFeed.refresh(),
           session.inboxFeed.reactions.refresh(),
         ]);
-      await session.unread.retrySync();
+      if (retrySync) await session.unread.retrySync();
     } finally {
       setPending(false);
     }
@@ -332,7 +332,9 @@ function InboxPreviewCard({
     });
   };
   const retryFocus = useRef(false);
+  const retryElement = useRef<HTMLButtonElement | null>(null);
   const retryButton = useCallback((button: HTMLButtonElement | null) => {
+    retryElement.current = button;
     if (!button) return;
     // Capture ownership before removal, not after focus has fallen to body.
     return () => {
@@ -343,8 +345,10 @@ function InboxPreviewCard({
     if (!retryFocus.current) return;
     retryFocus.current = false;
     // A recovered Retry or Refresh hands its focus to the card, as on the page.
-    if (failure || document.activeElement !== document.body) return;
-    unreadOnlyControl.current?.focus({ preventScroll: true });
+    if (document.activeElement !== document.body) return;
+    // A failure that replaced Refresh takes its focus on Retry.
+    if (failure) retryElement.current?.focus({ preventScroll: true });
+    else unreadOnlyControl.current?.focus({ preventScroll: true });
   });
   // Each conversation counts once, under its most specific kind, as the
   // page's filters with Unread only would list it. A Solo chat's own row has
@@ -408,8 +412,8 @@ function InboxPreviewCard({
           idle={inbox.status === "idle" || feed.status === "idle"}
           pending={pending}
           buttonRef={retryButton}
-          onRetry={() => void retry()}
-          onRefresh={() => void retry()}
+          onRetry={() => void retry(true)}
+          onRefresh={() => void retry(false)}
         />
       }
     >

@@ -11,6 +11,7 @@ import {
   // @ts-expect-error Test the production Node codec with disposable identities.
 } from "../../../browser-host/read-state.mjs";
 import { ReadError } from "./errors";
+import { PublishRejected } from "./outbox";
 import type { RelayEvent } from "./events";
 import { createThreadFollowSync } from "./follow-manager";
 import { followCoordinate, type ReadStateHost } from "./read-state-host";
@@ -147,6 +148,7 @@ function setup(
     sign?: (event: RelayEvent) => Promise<void>;
     legacy?: ReturnType<typeof memoryThreadFollows>;
     beforeRead?: () => Promise<void>;
+    beforeDecode?: () => Promise<void>;
     capacity?: Parameters<typeof createThreadFollowSync>[0]["capacity"];
     snapshot?: boolean;
     reader?: RelayReader;
@@ -159,6 +161,7 @@ function setup(
     ...(options.snapshot === false ? {} : { communityId: "community" }),
     decode: async () => [],
     async decodeFollows(events) {
+      await options.beforeDecode?.();
       return decodeThreadFollows(events, secret);
     },
     async signFollows(intent) {
@@ -1209,6 +1212,33 @@ it.each(["follow", "snapshot"] as const)(
   },
 );
 
+it("a lost connection while decoding a shared snapshot stays transient", async () => {
+  const own = ownReads();
+  let fail = false;
+  const follows = setup(
+    relay(),
+    { now: 1000 },
+    {
+      capacity: own.capacity,
+      beforeDecode: async () => {
+        if (fail) throw new TypeError("Failed to fetch");
+      },
+    },
+  );
+  await follows.refresh();
+  fail = true;
+  own.recover([
+    head(slotOf(9), 1500, { [keyOf(9)]: { follow: true, at: 1500 } }),
+  ]);
+  await vi.waitFor(() =>
+    expect(follows.snapshot()).toMatchObject({
+      status: "failed",
+      transient: true,
+    }),
+  );
+  follows.dispose();
+});
+
 it("a timeout during Retry leaves a refused packet's Retry for recovery to show again", async () => {
   const disk = memoryStorage();
   let sent = 0;
@@ -1523,6 +1553,38 @@ describe("a live follow event", () => {
         });
       }
       expect(refused).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      sync.dispose();
+    }
+  });
+
+  it("never republishes a definitely refused edit on an unrelated head", async () => {
+    const refused: RelayEvent[] = [];
+    const sync = setup(
+      relay(),
+      { now: 1000 },
+      {
+        publish: async (event) => {
+          refused.push(event);
+          throw new PublishRejected("Relay refused the follow choices");
+        },
+      },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await sync.refresh();
+      await sync.set(K, true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(refused).toHaveLength(1);
+      sync.accept([unrelated()]);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(sync.read().get(keyOf(9))).toBe(true);
+      expect(refused).toHaveLength(1);
+      expect(sync.snapshot()).toMatchObject({
+        status: "failed",
+        error: "Relay refused the follow choices",
+      });
     } finally {
       vi.useRealTimers();
       sync.dispose();

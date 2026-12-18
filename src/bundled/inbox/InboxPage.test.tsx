@@ -939,6 +939,40 @@ it("keeps the card's rows while reconnecting and refreshes once the connection r
   expect(screen.getByRole("switch", { name: "Unread only" })).toHaveFocus();
 });
 
+it.each(["page", "card"])(
+  "a failure that replaces a focused Refresh on the %s takes its focus on Retry",
+  async (host) => {
+    const h = fixture();
+    render(host === "page" ? h.view : previewAt(h));
+    act(() => h.live("connected"));
+    await waitFor(() =>
+      expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
+    );
+    act(() => h.live("retrying"));
+    screen.getByRole("button", { name: "Refresh" }).focus();
+    act(() => h.failSync("read state denied"));
+    expect(
+      screen.getByRole("button", { name: "Retry activity" }),
+    ).toHaveFocus();
+  },
+);
+
+it("the card's Refresh reads activity without Retry's read-state sync", async () => {
+  const h = fixture();
+  render(previewAt(h));
+  await waitFor(() => expect(previewRows()).toHaveLength(2));
+  act(() => h.live("connected"));
+  await waitFor(() =>
+    expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
+  );
+  act(() => h.live("retrying"));
+  const reads = h.evidenceReads();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  await waitFor(() => expect(h.evidenceReads()).toBeGreaterThan(reads));
+  await act(async () => {});
+  expect(h.retrySync).not.toHaveBeenCalled();
+});
+
 it("retries a timed-out card read quietly while connected, but shows a real failure beside it", async () => {
   const h = fixture();
   render(previewAt(h));

@@ -5,6 +5,7 @@ import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import type { ComposerSession } from "./composer-session";
 import type { RelaySession } from "../relay/session";
 import { useProfileOwner } from "../profiles/useProfileOwner";
+import { agentOwnerLabel, knownOwnerName } from "../profiles/owner-label";
 import { CloudIcon } from "../../shared/design-system/icons";
 import iconStyles from "./RemoteAgentHint.module.css";
 import styles from "./Messages.module.css";
@@ -77,11 +78,13 @@ export function AgentOwnerBadge({
   resolveName: (pubkey: string, fallback: string) => string;
 }) {
   if (!owner) return null;
-  let label = "Your agent";
-  if (owner.id !== viewer) {
-    if (!owner.profile || owner.profile.nameIsFallback) return null;
-    label = `${resolveName(owner.id, owner.profile.name)}’s agent`;
-  }
+  const name = knownOwnerName(owner.profile);
+  if (owner.id !== viewer && !name) return null;
+  const label = agentOwnerLabel(
+    owner.id,
+    viewer,
+    name ? resolveName(owner.id, name) : "",
+  );
   return (
     <Badge truncate title={label}>
       {label}

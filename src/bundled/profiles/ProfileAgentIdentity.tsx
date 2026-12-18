@@ -1,5 +1,9 @@
 import type { PanelProps } from "../../features/panels/service";
 import { profileTarget } from "../../features/profiles/target";
+import {
+  MANAGED_BY,
+  ownerNameLabel,
+} from "../../features/profiles/owner-label";
 import type { RelaySession } from "../../features/relay/session";
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Profiles.module.css";
@@ -18,7 +22,7 @@ export function ProfileAgentIdentity({
 }) {
   return (
     <section aria-label="Agent identity" className={styles.agentIdentity}>
-      <h3 className="text-body">Managed by</h3>
+      <h3 className="text-body">{MANAGED_BY}</h3>
       <OwnerLink
         session={session}
         owner={owner}
@@ -41,7 +45,7 @@ function OwnerLink({
   context: PanelProps["context"];
 }) {
   const shown = useProfileName(session, owner);
-  const name = self ? `${shown} (you)` : shown;
+  const name = ownerNameLabel(shown, self);
   const target = profileTarget(owner);
   return (
     <div>

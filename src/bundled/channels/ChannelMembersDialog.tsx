@@ -26,6 +26,10 @@ import {
   type RefObject,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
+import {
+  MANAGED_BY,
+  ownerNameLabel,
+} from "../../features/profiles/owner-label";
 import type { Navigation } from "../../features/navigation/controller";
 import type { Agents, Team } from "../../features/agents/service";
 import { useAgentChoices } from "../../features/agents/use-choices";
@@ -354,7 +358,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
           </span>
           {ownerName && (
             <span className={styles.manager}>
-              {"Managed by "}
+              {`${MANAGED_BY} `}
               {ownerClickable ? (
                 <BaseButton
                   className={referenceStyles.link}
@@ -2184,9 +2188,7 @@ export function ChannelMembersDialog({
         verifiedOwner={owner}
         onChange={chooseChange}
         ownerName={
-          owner
-            ? `${label(owner)}${owner === session.viewer ? " (you)" : ""}`
-            : ""
+          owner ? ownerNameLabel(label(owner), owner === session.viewer) : ""
         }
         target={target}
         clickable={!!target && !!onOpenLink && !!canOpenLink?.(target)}

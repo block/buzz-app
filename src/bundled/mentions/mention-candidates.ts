@@ -5,6 +5,10 @@ import {
   otherVerifiedName,
   verifiedLabel,
 } from "../../features/profiles/name-preference";
+import {
+  knownOwnerName,
+  managedByLabel,
+} from "../../features/profiles/owner-label";
 import { knownAgentPubkeys } from "../../features/agents/known";
 import type { Agent } from "../../features/agents/service";
 import { communityHost } from "../../features/messages/community-host";
@@ -68,9 +72,9 @@ export function managedByDetail(
     { name?: string | undefined; nameIsFallback?: true | undefined }
   >,
 ) {
-  const profile = owner && owner !== viewer ? profiles.get(owner) : undefined;
-  const name = profile && !profile.nameIsFallback && profile.name?.trim();
-  return name ? `Managed by ${name}` : undefined;
+  const name =
+    owner && owner !== viewer ? knownOwnerName(profiles.get(owner)) : undefined;
+  return name ? managedByLabel(name) : undefined;
 }
 
 type DirectoryPerson = MentionRecipient & {

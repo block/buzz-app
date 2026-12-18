@@ -44,7 +44,7 @@ function setup(options?: Parameters<typeof createRelaySession>[1]) {
     live?.established?.(undefined);
     await vi.advanceTimersByTimeAsync(0);
   };
-  return { owner, query, viewer, filter, establish };
+  return { owner, query, viewer, filter, establish, live: () => live };
 }
 
 it("retries a finite public read without changing transport edge classification", async () => {
@@ -282,3 +282,86 @@ it.each([
     expect(activityReads(h.query, kind)).toBe(2);
   },
 );
+
+const unavailable = () => new ReadError("unavailable", "offline", 503);
+/** Which Activity feed a query is the initial read of: 0 feed, 1 reactions. */
+const initialRead = (filters: readonly ReadFilter[]) =>
+  !filters[0]?.["#p"]
+    ? -1
+    : filters[0].kinds?.includes(7)
+      ? 1
+      : filters[0].kinds?.includes(40002)
+        ? 0
+        : -1;
+
+it.each(["first", "second"])(
+  "recovers both feeds when startup reads fail after the %s connection is established",
+  async (connection) => {
+    const h = setup();
+    const { inboxFeed: feed } = h.owner.session;
+    if (connection === "second") {
+      await h.establish();
+      h.live()?.state({ status: "retrying", routes: [] });
+    }
+    let down = true;
+    const attempts = [0, 0];
+    const held: (() => void)[] = [];
+    h.query.mockImplementation(async (filters) => {
+      const index = initialRead(filters);
+      if (index < 0 || !down) return [];
+      attempts[index] = (attempts[index] ?? 0) + 1;
+      // The last finite attempt is still running when replay finishes.
+      if (attempts[index] === 4) {
+        await new Promise<void>((resolve) => held.push(resolve));
+        throw unavailable();
+      }
+      throw unavailable();
+    });
+    void feed.refresh();
+    void feed.reactions.refresh();
+    for (let i = 0; i < 100 && held.length < 2; i++)
+      await vi.advanceTimersByTimeAsync(100);
+    expect(held).toHaveLength(2);
+    // The reconnect refresh joins the reads still running.
+    await h.establish();
+    down = false;
+    for (const release of held) release();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(feed.snapshot().status).toBe("ready");
+    expect(feed.reactions.snapshot().status).toBe("ready");
+  },
+);
+
+it("recovers reactions when the pass queued by establishment fails", async () => {
+  const h = setup();
+  const { reactions } = h.owner.session.inboxFeed;
+  // A dropped connection: the next replay has not finished.
+  await h.establish();
+  h.live()?.state({ status: "retrying", routes: [] });
+  let down = true;
+  let reads = 0;
+  let release!: () => void;
+  h.query.mockImplementation(async (filters) => {
+    if (initialRead(filters) !== 1) return [];
+    reads++;
+    // The startup read succeeds after establishment queues another pass.
+    if (reads === 1)
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    else if (down) throw unavailable();
+    return [];
+  });
+  void reactions.refresh();
+  await vi.advanceTimersByTimeAsync(0);
+  await h.establish();
+  release();
+  await vi.advanceTimersByTimeAsync(5_250);
+  expect(reactions.snapshot()).toMatchObject({
+    status: "error",
+    transient: true,
+  });
+  down = false;
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(reactions.snapshot().status).toBe("ready");
+});

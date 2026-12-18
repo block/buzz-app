@@ -55,8 +55,8 @@ export function createInboxFeed({
     prepare: (events: readonly RelayEvent[]) => void,
     priority?: Priority,
   ) => Promise<readonly RelayEvent[]>;
-  /** Whether a read starting now may leave its failure to session
-   * recovery; one before the first reconnect refresh leaves it to that. */
+  /** Whether a failure now may be left to session recovery; one before the
+   * first reconnect refresh is left to that refresh. */
   recoverable?: () => boolean;
   notify?: (listener: () => void) => void;
 }) {
@@ -160,7 +160,6 @@ export function createInboxFeed({
     controller = owned;
     // Do not clear incomplete targets on retry: the new first read can re-admit
     // the old body before its stored overlays are checked again.
-    const recovers = recoverable();
     let initial = true;
     work = (async () => {
       try {
@@ -228,8 +227,11 @@ export function createInboxFeed({
             error instanceof Error
               ? error.message
               : "Inbox history unavailable",
+          // Asked when it fails: a read that outlasts the first reconnect
+          // refresh, which joined it, is recovery's to retry.
           transient:
-            (recovers && initial && isTransientFailure(error)) || undefined,
+            (initial && isTransientFailure(error) && recoverable()) ||
+            undefined,
         });
       }
     })().finally(() => {

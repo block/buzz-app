@@ -276,7 +276,6 @@ export function createInboxReactions({
     }
     const owned = new AbortController();
     controller = owned;
-    const recovers = recoverable();
     let initial = true;
     work = Promise.resolve()
       .then(async () => {
@@ -304,9 +303,10 @@ export function createInboxReactions({
             error instanceof Error
               ? error.message
               : "Reaction activity unavailable",
-          ...(recovers &&
-            initial &&
-            isTransientFailure(error) && { transient: true as const }),
+          // Asked when it fails; see createInboxFeed.
+          ...(initial &&
+            isTransientFailure(error) &&
+            recoverable() && { transient: true as const }),
         });
         live.clear();
       })

@@ -11,6 +11,7 @@ import "@fontsource-variable/inter/wght-italic.css";
 import "@fontsource/jetbrains-mono/400.css";
 import { useKeyboardFocusVisibility } from "./shared/design-system/useKeyboardFocusVisibility";
 import { useOpenModifiedExternalLinks } from "./features/navigation/use-open-modified-external-links";
+import { useNativeEditUndo } from "./app/native-edit-undo";
 import { useRejectUnclaimedDrops } from "./features/messages/use-file-drop";
 import { TooltipProvider } from "./shared/design-system/ui/Tooltip";
 import { clearReactDevMeasures } from "./features/developer/react-dev-timing";
@@ -47,6 +48,7 @@ if (!startupUnsupported())
         useKeyboardFocusVisibility();
         useOpenModifiedExternalLinks();
         useRejectUnclaimedDrops();
+        useNativeEditUndo();
         return (
           <TooltipProvider>
             <App services={services} />

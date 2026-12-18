@@ -61,10 +61,6 @@ pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let paste_label = PredefinedMenuItem::paste(app, None)?
         .text()?
         .replace('&', "");
-    let undo_label = PredefinedMenuItem::undo(app, None)?
-        .text()?
-        .replace('&', "");
-    let undo = MenuItem::with_id(app, UNDO, &undo_label, true, Some("CmdOrCtrl+Z"))?;
     let mut replaced = 0;
     for item in menu.items()? {
         if let Some(submenu) = item.as_submenu() {
@@ -76,9 +72,6 @@ pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
                         submenu.insert(&close, index)?;
                         submenu.insert(&close_all, index + 1)?;
                         replaced += 1;
-                    } else if label == undo_label {
-                        submenu.remove(item)?;
-                        submenu.insert(&undo, index)?;
                     } else if label == paste_label {
                         submenu.insert(&paste_plain, index + 1)?;
                     }
@@ -155,6 +148,50 @@ fn show_and_request<R: Runtime>(app: &AppHandle<R>, event: &str) {
     if let Err(error) = window.eval(format!("window.dispatchEvent(new Event(\"{event}\"));")) {
         eprintln!("Could not send Buzz request: {error}");
     }
+}
+
+// Only a view that explicitly owns Undo replaces the predefined item. On other
+// surfaces AppKit keeps its own validation, label, and responder chain.
+pub(crate) fn set_view_undo<R: Runtime>(
+    app: &AppHandle<R>,
+    available: Option<bool>,
+) -> tauri::Result<()> {
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    for item in menu.items()? {
+        let Some(edit) = item.as_submenu() else {
+            continue;
+        };
+        // Tauri's default Edit menu starts with native Undo. Its label may
+        // already have changed to "Undo Typing", so locate it by position.
+        if edit.text()? != "Edit" {
+            continue;
+        }
+        let items = edit.items()?;
+        let Some(item) = items.first() else {
+            return Ok(());
+        };
+        if item.id().as_ref() == UNDO {
+            if let Some(enabled) = available {
+                if let Some(custom) = item.as_menuitem() {
+                    custom.set_enabled(enabled)?;
+                }
+            } else {
+                let native = PredefinedMenuItem::undo(app, None)?;
+                edit.remove(item)?;
+                edit.insert(&native, 0)?;
+            }
+        } else if let Some(enabled) = available {
+            if item.as_predefined_menuitem().is_some() {
+                let custom = MenuItem::with_id(app, UNDO, "Undo", enabled, Some("CmdOrCtrl+Z"))?;
+                edit.remove(item)?;
+                edit.insert(&custom, 0)?;
+            }
+        }
+        return Ok(());
+    }
+    Ok(())
 }
 
 fn undo_from_menu<R: Runtime>(app: &AppHandle<R>) {

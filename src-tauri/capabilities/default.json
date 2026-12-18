@@ -258,6 +258,7 @@
     "allow-speech-connect",
 
     "allow-title-bar-double-click",
+    "allow-set-view-undo",
     "allow-notification-show",
     "allow-notification-permission-state",
     "allow-request-notification-access",

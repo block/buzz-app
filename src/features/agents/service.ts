@@ -83,6 +83,7 @@ import {
   importedTeamId as syncedTeamId,
 } from "./config-channels";
 import {
+  type SyncedTeam,
   SyncedTeams,
   teamArtifact,
   teamBody,
@@ -683,6 +684,7 @@ type OwnConnection = Pick<Binding, "attending" | "controlling"> & {
   controller: AbortController;
   close: () => void;
   stop: () => void;
+  attentionSupported?: boolean | undefined;
 };
 /** A community the viewer has an agent in, and its session while live. */
 type Bound = {
@@ -819,6 +821,9 @@ type OwnLive = Readonly<{
   session: RelaySession;
   relay: RelayData;
   memoryListing?: AgentReads["memoryListing"];
+  /** False when the relay lacks NIP-AP attention support, though it may
+   * still sync config: its attention then neither syncs nor saves there. */
+  attentionSupported?: boolean;
 }>;
 type OwnAgent = Pick<Member, "key" | "owner" | "pubkey">;
 let bindOwn: (
@@ -8896,7 +8901,12 @@ export class AgentsService extends Service implements Agents {
             agentSubject(identity.pubkey),
             signal,
           ),
-        artifactSync: session.artifactSync,
+        artifactSync:
+          session.artifactSync &&
+          !(
+            "attentionSupported" in binding &&
+            binding.attentionSupported === false
+          ),
         sync: (filter) => session.artifacts.sync(filter),
         follow: (channel, changed, revoked) =>
           session.artifacts.follow([channel], changed, () => revoked()),
@@ -9192,6 +9202,23 @@ export class AgentsService extends Service implements Agents {
       ...(identity.deleting && { deleting: true }),
     });
   }
+  /** What buzz-agent-host's per-agent config readers fill: the synced
+   * copies, each agent's config home, and the teams they found. */
+  headlessConfig() {
+    return {
+      store: this.configStore,
+      home: (agent: Pick<Agent, "pubkey" | "relay">) => this.configHome(agent),
+      setTeams: (
+        owner: string,
+        community: string,
+        teams: readonly SyncedTeam[],
+      ) => {
+        this.syncedTeams.set(owner, community, teams);
+        this.teamsChanged();
+        this.update();
+      },
+    };
+  }
   /** What the agent starts with: its row, with each synced side's confirmed
    * copy over it. */
   /** The community whose config channel holds the agent's config: its home,
@@ -9466,6 +9493,7 @@ export class AgentsService extends Service implements Agents {
     const entry: OwnConnection = {
       binding,
       session: live.session,
+      attentionSupported: live.attentionSupported,
       scope: live.scope,
       start,
       controller: community.controller,

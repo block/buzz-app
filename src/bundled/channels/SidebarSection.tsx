@@ -558,6 +558,7 @@ export function SidebarSection({
                   id={`${id}-unread`}
                   session={session}
                   rows={unreadRows}
+                  countNeedsYou={workspace && !isOpen}
                 />
               )}
             </summary>

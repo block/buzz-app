@@ -20,6 +20,7 @@ import {
 } from "../../features/channel-navigation/WorkspaceComposition";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import type { InboxItem, InboxSnapshot } from "../../features/relay/inbox";
 import { createSidebarPreferencesStore } from "../../features/relay/sidebar-preferences-store";
 import type { SidebarPreferences } from "../../features/relay/sidebar-preferences";
 import {
@@ -802,6 +803,104 @@ it("keeps a collapsed workspace's unread cue until the chat is successfully mark
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     expect(screen.queryByRole("menu")).toBeNull();
     expect(cue()).toBeNull();
+  } finally {
+    store.dispose();
+  }
+});
+
+it("counts distinct conversations needing you in a collapsed workspace", async () => {
+  const h = fixture();
+  h.setSaved({ ...h.saved(), assignments: { chat: "work", other: "work" } });
+  const store = h.store();
+  const user = userEvent.setup();
+  let ordinaryUnread = true;
+  let inbox: InboxSnapshot = {
+    status: "ready",
+    items: [],
+    freshness: "observed",
+  };
+  const rowListeners = new Set<() => void>();
+  const inboxListeners = new Set<() => void>();
+  const setInbox = (items: readonly InboxItem[]) => {
+    act(() => {
+      inbox = { ...inbox, items };
+      for (const listener of inboxListeners) listener();
+    });
+  };
+  const item = (channelId: string, rootId: string): InboxItem => ({
+    id: `${channelId}:${rootId}`,
+    channelId,
+    target: { kind: "thread", channelId, rootId },
+    messageId: rootId,
+    latestMessageId: rootId,
+    messageIds: [rootId],
+    authorId: "peer",
+    preview: "",
+    previewMentions: { content: "", mentions: [] },
+    createdAt: 10,
+    mentioned: true,
+    messages: [],
+    thread: true,
+    unreadCount: 3,
+    manual: false,
+    readThrough: [],
+  });
+  const unread = {
+    sync: () => ({ capability: "frontier-sync" }),
+    snapshot: (target: { channelId: string }) => ({
+      target,
+      observedCount: target.channelId === "chat" && ordinaryUnread ? 1 : 0,
+      attentionCount: 0,
+      manual: "none",
+      coverage: "observed",
+      freshness: "observed",
+    }),
+    subscribe: (_: unknown, listener: () => void) => {
+      rowListeners.add(listener);
+      return () => rowListeners.delete(listener);
+    },
+    inbox: () => inbox,
+    subscribeInbox: (listener: () => void) => {
+      inboxListeners.add(listener);
+      return () => inboxListeners.delete(listener);
+    },
+  };
+  render(h.view(store.queries, "viewer:community", unread));
+  try {
+    const workspace = await screen.findByRole("button", { name: "Work" });
+    const heading = within(projectOf(workspace));
+    await user.click(workspace);
+    expect(workspace).toHaveAttribute("aria-expanded", "false");
+    expect(workspace).toHaveAccessibleDescription("Unread conversations");
+
+    const planning = [item("chat", "one"), item("chat", "two")];
+    setInbox([...planning, item("not-in-workspace", "three")]);
+    expect(workspace).toHaveAccessibleDescription("1 conversation needs you");
+    expect(
+      heading.getByRole("img", { name: "1 conversation needs you" }),
+    ).toHaveTextContent("1");
+    expect(
+      heading.queryByRole("img", { name: "Unread conversations" }),
+    ).toBeNull();
+
+    setInbox([...planning, item("other", "four")]);
+    expect(workspace).toHaveAccessibleDescription("2 conversations need you");
+    expect(
+      heading.getByRole("img", { name: "2 conversations need you" }),
+    ).toHaveTextContent("2");
+
+    h.setSaved({ ...h.saved(), muted: ["other"] });
+    await act(async () => store.queries.refresh());
+    expect(workspace).toHaveAccessibleDescription("1 conversation needs you");
+    setInbox([item("other", "four")]);
+    expect(workspace).toHaveAccessibleDescription("Unread conversations");
+
+    act(() => {
+      ordinaryUnread = false;
+      for (const listener of rowListeners) listener();
+    });
+    expect(workspace).not.toHaveAccessibleDescription();
+    expect(workspace).toHaveAttribute("aria-expanded", "false");
   } finally {
     store.dispose();
   }

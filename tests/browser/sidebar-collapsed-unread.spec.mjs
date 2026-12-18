@@ -82,6 +82,29 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   );
   await expect(cue).toBeVisible();
   await expect(beta).toBeHidden();
+  // Multiple mentions in one conversation replace the dot with a single count.
+  for (const text of [
+    "First mention while collapsed",
+    "Second mention while collapsed",
+  ])
+    app.append(
+      "primary",
+      "beta",
+      text,
+      true,
+      false,
+      undefined,
+      undefined,
+      [["p", app.viewer]],
+      now + 1,
+    );
+  const count = summary.getByRole("img", { name: "1 conversation needs you" });
+  await expect(count).toHaveText("1");
+  await expect(summary).toHaveAccessibleDescription("1 conversation needs you");
+  await expect(cue).toHaveCount(0);
+  await section.screenshot({
+    path: info.outputPath("collapsed-workspace-count.png"),
+  });
   // The conversation keeps its unread when it moves to a built-in section.
   await summary.press("Enter");
   await beta.click({ button: "right" });

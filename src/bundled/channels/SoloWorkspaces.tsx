@@ -771,6 +771,7 @@ export function SoloWorkspaces({
               id={unreadDescription}
               session={session}
               rows={project.rows}
+              countNeedsYou={!!project.id && !open}
             />
           </NavigationSectionHeading>
         )}

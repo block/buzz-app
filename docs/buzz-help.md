@@ -429,8 +429,9 @@ if that desktop app is up and running.
   only). To have **New channel** start with Private on, turn on **Start new
   channels as private** in **Settings → Appearance**. The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
-- **Workspaces.** A dot beside a workspace name means it has unread
-  conversations, even when it’s collapsed. Drag conversations in, or use
+- **Workspaces.** When a workspace is collapsed, a number shows how many
+  conversations need you, not how many messages. If it has unread conversations
+  but none need you, it shows a dot instead. Drag conversations in, or use
   **Move to**: it lists Favorites, then your workspaces in sidebar order, with
   the current place filled. **Remove from** sends a conversation back. A
   workspace can set the folders and default agents for new chats started in it.

@@ -111,6 +111,11 @@ export function AgentOwnerHint({
 }) {
   const owner = useProfileOwner(session, pubkey);
   return (
-    <AgentOwnerBadge owner={owner} viewer={viewer} resolveName={resolveName} />
+    <AgentOwnerBadge
+      key={pubkey}
+      owner={owner}
+      viewer={viewer}
+      resolveName={resolveName}
+    />
   );
 }

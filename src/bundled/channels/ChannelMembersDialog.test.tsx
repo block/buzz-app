@@ -2227,7 +2227,7 @@ it("shares the identity presentation with invitation rows without assigning a ch
   expect(
     within(row).queryByText("Agent", { exact: true }),
   ).not.toBeInTheDocument();
-  expect(within(row).getByText("Managed by Carl (you)")).toBeVisible();
+  expect(within(row).getByText("Your agent")).toBeVisible();
   // Rows never reveal public keys on hover.
   expect(row).not.toHaveTextContent(/npub/);
   expect(
@@ -2391,7 +2391,7 @@ it.each([
     expect(
       screen.queryByText("Agent", { exact: true }),
     ).not.toBeInTheDocument();
-    expect(owner.parentElement).toHaveTextContent("Managed by Carl (you)");
+    expect(owner.parentElement).toHaveTextContent("Your agent");
     if (source === "hint") {
       owner.focus();
       await t.user.keyboard("{Enter}");
@@ -2444,7 +2444,7 @@ it.each(["unavailable", "declined"] as const)(
       ),
     );
     await t.search();
-    await screen.findByText(/Managed by/);
+    await screen.findByText("Your agent");
     const actions = screen.getByRole("button", { name: /Add Morgan/ });
     expect(
       screen.queryByRole("button", { name: "Actions for Morgan" }),

@@ -26,10 +26,7 @@ import {
   type RefObject,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
-import {
-  MANAGED_BY,
-  ownerNameLabel,
-} from "../../features/profiles/owner-label";
+import { OWNER_SUFFIX, YOUR_AGENT } from "../../features/profiles/owner-label";
 import type { Navigation } from "../../features/navigation/controller";
 import type { Agents, Team } from "../../features/agents/service";
 import { useAgentChoices } from "../../features/agents/use-choices";
@@ -282,6 +279,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
   highlighted?: boolean | undefined;
   onHighlightMove?: ((key: string, event: PointerEvent) => void) | undefined;
 }) {
+  const ownAgent = !!verifiedOwner && verifiedOwner === session.viewer;
   const addButtonProps = {
     variant: "prominent",
     size: "xs",
@@ -358,18 +356,20 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
           </span>
           {ownerName && (
             <span className={styles.manager}>
-              {`${MANAGED_BY} `}
               {ownerClickable ? (
                 <BaseButton
                   className={referenceStyles.link}
-                  aria-label={`Open owner profile: ${ownerName}`}
+                  aria-label={`Open owner profile: ${ownerName}${ownAgent ? " (you)" : ""}`}
                   onClick={() => openProfile(ownerTarget)}
                 >
-                  {ownerName}
+                  {ownAgent ? YOUR_AGENT : ownerName}
                 </BaseButton>
+              ) : ownAgent ? (
+                YOUR_AGENT
               ) : (
                 ownerName
               )}
+              {!ownAgent && OWNER_SUFFIX}
             </span>
           )}
         </span>
@@ -2187,9 +2187,7 @@ export function ChannelMembersDialog({
         }
         verifiedOwner={owner}
         onChange={chooseChange}
-        ownerName={
-          owner ? ownerNameLabel(label(owner), owner === session.viewer) : ""
-        }
+        ownerName={owner ? label(owner) : ""}
         target={target}
         clickable={!!target && !!onOpenLink && !!canOpenLink?.(target)}
         ownerTarget={ownerTarget}

@@ -6,8 +6,8 @@ import {
   verifiedLabel,
 } from "../../features/profiles/name-preference";
 import {
+  agentOwnerLabel,
   knownOwnerName,
-  managedByLabel,
 } from "../../features/profiles/owner-label";
 import { knownAgentPubkeys } from "../../features/agents/known";
 import type { Agent } from "../../features/agents/service";
@@ -61,10 +61,10 @@ export function outsideMentionDetail(
 }
 
 /**
- * "Managed by" for an agent whose owner is attested (NIP-OA,
- * `profiles.owner`), once that owner has a real name. Never the viewer.
+ * `Your agent` or `<Owner>’s agent` for an agent whose owner is attested
+ * (NIP-OA, `profiles.owner`); another owner needs a real name first.
  */
-export function managedByDetail(
+export function agentOwnerDetail(
   owner: string | undefined,
   viewer: string | undefined,
   profiles: ReadonlyMap<
@@ -72,9 +72,11 @@ export function managedByDetail(
     { name?: string | undefined; nameIsFallback?: true | undefined }
   >,
 ) {
-  const name =
-    owner && owner !== viewer ? knownOwnerName(profiles.get(owner)) : undefined;
-  return name ? managedByLabel(name) : undefined;
+  if (!owner) return undefined;
+  const name = knownOwnerName(profiles.get(owner));
+  return owner === viewer || name
+    ? agentOwnerLabel(owner, viewer, name ?? "")
+    : undefined;
 }
 
 type DirectoryPerson = MentionRecipient & {

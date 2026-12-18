@@ -147,7 +147,7 @@ function mount(
 }
 const kind0 = (filter: ReadFilter) => filter.kinds?.includes(0);
 
-it("shows a verified owner as Managed by with profile ingress", async () => {
+it("names a verified owner’s agent with profile ingress", async () => {
   const agent = keypair();
   const owner = keypair();
   const { open } = mount(agent, (filter) =>
@@ -160,13 +160,13 @@ it("shows a verified owner as Managed by with profile ingress", async () => {
   const ownerLink = await screen.findByRole("button", {
     name: "Open owner profile: Owner Olivia",
   });
-  expect(identityRegion()).toHaveTextContent("Managed byOwner Olivia");
+  expect(identityRegion()).toHaveTextContent("Owner Olivia’s agent");
   expect(identityRegion()).not.toHaveTextContent("(you)");
   await userEvent.setup().click(ownerLink);
   expect(open).toHaveBeenCalledWith(profileTarget(owner.pubkey));
 });
 
-it("marks the owner as you when the viewer owns the agent", async () => {
+it("says Your agent when the viewer owns the agent", async () => {
   const agent = keypair();
   const owner = keypair();
   mount(
@@ -182,7 +182,7 @@ it("marks the owner as you when the viewer owns the agent", async () => {
   await screen.findByRole("button", {
     name: "Open owner profile: Owner Olivia (you)",
   });
-  expect(identityRegion()).toHaveTextContent("Managed byOwner Olivia (you)");
+  expect(identityRegion()).toHaveTextContent("Your agent");
 });
 
 it("does not trust a well-formed attestation with an invalid signature", async () => {

@@ -1,9 +1,6 @@
 import type { PanelProps } from "../../features/panels/service";
 import { profileTarget } from "../../features/profiles/target";
-import {
-  MANAGED_BY,
-  ownerNameLabel,
-} from "../../features/profiles/owner-label";
+import { agentOwnerLabel } from "../../features/profiles/owner-label";
 import type { RelaySession } from "../../features/relay/session";
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Profiles.module.css";
@@ -22,11 +19,10 @@ export function ProfileAgentIdentity({
 }) {
   return (
     <section aria-label="Agent identity" className={styles.agentIdentity}>
-      <h3 className="text-body">{MANAGED_BY}</h3>
       <OwnerLink
         session={session}
         owner={owner}
-        self={owner === viewer}
+        viewer={viewer}
         context={context}
       />
     </section>
@@ -36,16 +32,16 @@ export function ProfileAgentIdentity({
 function OwnerLink({
   session,
   owner,
-  self,
+  viewer,
   context,
 }: {
   session: RelaySession;
   owner: string;
-  self: boolean;
+  viewer: string | undefined;
   context: PanelProps["context"];
 }) {
   const shown = useProfileName(session, owner);
-  const name = ownerNameLabel(shown, self);
+  const name = agentOwnerLabel(owner, viewer, shown);
   const target = profileTarget(owner);
   return (
     <div>
@@ -53,7 +49,7 @@ function OwnerLink({
         <Button
           size="compact"
           variant="ghost"
-          aria-label={`Open owner profile: ${name}`}
+          aria-label={`Open owner profile: ${shown}${owner === viewer ? " (you)" : ""}`}
           onClick={() => (context.push ?? context.open)(target)}
         >
           {name}

@@ -1,18 +1,13 @@
 /** The wording for an agent's verified owner, shared by the member list,
  * mention menu, agent profile and message bylines. */
-export const MANAGED_BY = "Managed by";
-
-export const managedByLabel = (ownerName: string) =>
-  `${MANAGED_BY} ${ownerName}`;
-
-export const ownerNameLabel = (ownerName: string, isViewer: boolean) =>
-  isViewer ? `${ownerName} (you)` : ownerName;
+export const YOUR_AGENT = "Your agent";
+export const OWNER_SUFFIX = "’s agent";
 
 export const agentOwnerLabel = (
   owner: string,
   viewer: string | undefined,
   ownerName: string,
-) => (owner === viewer ? "Your agent" : `${ownerName}’s agent`);
+) => (owner === viewer ? YOUR_AGENT : `${ownerName}${OWNER_SUFFIX}`);
 
 /** The owner's real name, or undefined while only a fallback is known. */
 export function knownOwnerName(

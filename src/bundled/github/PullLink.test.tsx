@@ -524,15 +524,24 @@ it("renames a pasted pull request link with each title the store reads, and name
   expect(container).toHaveTextContent(/^buzz-app#7$/);
 });
 
-it("names a PR diff link by repository, pull number, and line range", () => {
+it("keeps the PR title on diff links and appends the line range", () => {
   const states = fakeStates({ state: "open", title: "Fix the lab" });
   const hash = "a".repeat(64);
   const { container, rerender } = render(
     <PullLink url={`${pull}/files#diff-${hash}R12-R30`} states={states} />,
   );
-  expect(container).toHaveTextContent(/^buzz-app#7 · Files \(R12–R30\)$/);
+  expect(container).toHaveTextContent(
+    /^buzz-app#7 · Fix the lab · lines 12–30$/,
+  );
+  rerender(<PullLink url={`${pull}/files#diff-${hash}R12`} states={states} />);
+  expect(container).toHaveTextContent(/^buzz-app#7 · Fix the lab · line 12$/);
   rerender(<PullLink url={`${pull}/files#diff-${hash}`} states={states} />);
-  expect(container).toHaveTextContent(/^buzz-app#7 · Files$/);
+  expect(container).toHaveTextContent(/^buzz-app#7 · Fix the lab$/);
+  act(() => states.set(undefined));
+  rerender(
+    <PullLink url={`${pull}/files#diff-${hash}R12-R30`} states={states} />,
+  );
+  expect(container).toHaveTextContent(/^buzz-app#7 · lines 12–30$/);
 });
 
 it("renames a pasted issue link with each title the store reads, and shows what is held of it while composing, without watching it", () => {

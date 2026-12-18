@@ -118,7 +118,6 @@ export function DiffViewer({
   splitLabels,
   selectedLines,
   scrollToSelected = false,
-  onSelectedScrolled,
 }: {
   content: string;
   files: FileData[] | undefined;
@@ -130,8 +129,6 @@ export function DiffViewer({
   selectedLines?: SelectedLineRange | undefined;
   /** Scroll the first selected line into view once the diff renders. */
   scrollToSelected?: boolean;
-  /** Called once a selected line has been scrolled into view. */
-  onSelectedScrolled?: (() => void) | undefined;
 }) {
   if (!files) return <RawDiff content={content} />;
   if (!files.length) return <p className="text-body-sm">No diff content</p>;
@@ -149,7 +146,6 @@ export function DiffViewer({
       splitLabels={splitLabels}
       selectedLines={selectedLines}
       scrollToSelected={scrollToSelected}
-      onSelectedScrolled={onSelectedScrolled}
     />
   );
 }
@@ -164,7 +160,6 @@ function ParsedDiff({
   splitLabels,
   selectedLines,
   scrollToSelected,
-  onSelectedScrolled,
 }: {
   content: string;
   files: FileData[];
@@ -175,7 +170,6 @@ function ParsedDiff({
   splitLabels: Readonly<{ old: string; new: string }> | undefined;
   selectedLines?: SelectedLineRange | undefined;
   scrollToSelected: boolean;
-  onSelectedScrolled?: (() => void) | undefined;
 }) {
   const parsed = useMemo(() => {
     try {
@@ -253,7 +247,6 @@ function ParsedDiff({
           visible={visible}
           selectedLines={selectedLines}
           scrollToSelected={scrollToSelected}
-          onSelectedScrolled={onSelectedScrolled}
         />
       ))}
     </div>
@@ -272,7 +265,6 @@ function PierreFile({
   visible,
   selectedLines,
   scrollToSelected,
-  onSelectedScrolled,
 }: {
   file: FileDiffMetadata;
   /** The same file as parsed for the strict gate, to size its placeholder. */
@@ -286,7 +278,6 @@ function PierreFile({
   visible: boolean;
   selectedLines?: SelectedLineRange | undefined;
   scrollToSelected: boolean;
-  onSelectedScrolled?: (() => void) | undefined;
 }) {
   // A long diff draws only the files near view; the rest hold their place
   // until the first render completes so WebKit never clamps scrollTop on a
@@ -301,13 +292,11 @@ function PierreFile({
     visible,
     selectedLines,
     scrollToSelected,
-    onSelectedScrolled,
   });
   selectionRef.current = {
     visible,
     selectedLines,
     scrollToSelected,
-    onSelectedScrolled,
   };
   const onFailureRef = useRef(onFailure);
   onFailureRef.current = onFailure;
@@ -316,7 +305,6 @@ function PierreFile({
       visible: isVisible,
       selectedLines: active,
       scrollToSelected: shouldScroll,
-      onSelectedScrolled: notifyScrolled,
     } = selectionRef.current;
     if (
       !isVisible ||
@@ -325,13 +313,13 @@ function PierreFile({
       scrolledSelection.current === active
     )
       return;
+    // The number, not the line: a long line would scroll the code sideways.
     const line = root?.querySelector(
-      "[data-column-number][data-selected-line], [data-selected-line]",
+      "[data-column-number][data-selected-line]",
     );
     if (line) {
       scrolledSelection.current = active;
       line.scrollIntoView?.({ block: "center" });
-      notifyScrolled?.();
     }
   }, []);
   useEffect(() => {

@@ -72,12 +72,11 @@ export function PullLink({ url, states }: { url: string; states: PullStates }) {
   const name =
     reference &&
     `${reference.repository.slice(reference.repository.indexOf("/") + 1)}${reference.label}`;
+  const baseLabel = name && state?.title ? `${name} · ${state.title}` : name;
   const label =
-    name && diffLink
-      ? `${name} · Files${diffLink.lines ? ` (${formatDiffLines(diffLink.lines)})` : ""}`
-      : name && state?.title
-        ? `${name} · ${state.title}`
-        : name;
+    baseLabel && diffLink?.lines
+      ? `${baseLabel} · ${formatDiffLines(diffLink.lines)}`
+      : baseLabel;
   return (
     <LinkLabel
       href={url}

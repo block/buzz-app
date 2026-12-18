@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { act, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PullFiles } from "./PullFiles";
 import { diffFileHash } from "./pull-diff-link";
@@ -20,7 +26,10 @@ beforeEach(() => {
     },
   );
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it("shows Kotlin syntax from a GitHub PR diff without losing its patch rows", async () => {
   const patch = `diff --git a/src/Main.kt b/src/Main.kt
@@ -272,4 +281,203 @@ it("shows a notice with the external link when targetFileHash is not in the diff
   expect(
     screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href"),
   ).toBe(filesUrl);
+});
+
+it("waits until visible before scrolling to the selected line", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const targetHash = await diffFileHash("a.ts");
+    const targetLines = {
+      start: { side: "R" as const, line: 1 },
+      end: { side: "R" as const, line: 1 },
+    };
+    const diff = vi.fn(async () => patch);
+    const { rerender } = render(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={diff}
+        visible={false}
+        targetFileHash={targetHash}
+        targetLines={targetLines}
+      />,
+    );
+    await screen.findByRole("figure", { name: "a.ts" });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+    rerender(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={diff}
+        visible={true}
+        targetFileHash={targetHash}
+        targetLines={targetLines}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" }),
+    );
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
+});
+
+it("scrolls a file-only diff link once across hidden tab toggles", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const targetHash = await diffFileHash("a.ts");
+    const diff = vi.fn(async () => patch);
+    const { rerender } = render(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={diff}
+        visible={true}
+        targetFileHash={targetHash}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" }),
+    );
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+    rerender(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={diff}
+        visible={false}
+        targetFileHash={targetHash}
+      />,
+    );
+    rerender(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={diff}
+        visible={true}
+        targetFileHash={targetHash}
+      />,
+    );
+    expect(scrollIntoView).toHaveBeenCalledTimes(1);
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
+});
+
+it("scrolls the file header into view when a line link falls back to raw diff rendering", async () => {
+  const patch = `diff --git a/image.png b/image.png
+Binary files a/image.png and b/image.png differ
+`;
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const targetHash = await diffFileHash("image.png");
+    render(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={async () => patch}
+        targetFileHash={targetHash}
+        targetLines={{
+          start: { side: "R", line: 1 },
+          end: { side: "R", line: 1 },
+        }}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" }),
+    );
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
+});
+
+it("scrolls the file header into view when linked lines are outside the rendered hunks", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const targetHash = await diffFileHash("a.ts");
+    render(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={async () => patch}
+        targetFileHash={targetHash}
+        targetLines={{
+          start: { side: "R", line: 999 },
+          end: { side: "R", line: 999 },
+        }}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "start" }),
+    );
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
+});
+
+it("does not re-scroll to linked lines after collapsing and re-expanding the file", async () => {
+  const patch = `diff --git a/a.ts b/a.ts
+--- a/a.ts
++++ b/a.ts
+@@ -1 +1 @@
+-const a = 1;
++const a = 2;
+`;
+  const scrollIntoView = vi.fn();
+  const originalScrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  try {
+    const targetHash = await diffFileHash("a.ts");
+    render(
+      <PullFiles
+        url="https://github.com/example-org/sample/pull/1"
+        pull={{ repository: "example-org/sample", base: "a", head: "b" }}
+        diff={async () => patch}
+        targetFileHash={targetHash}
+        targetLines={{
+          start: { side: "R", line: 1 },
+          end: { side: "R", line: 1 },
+        }}
+      />,
+    );
+    await vi.waitFor(() =>
+      expect(scrollIntoView).toHaveBeenCalledWith({ block: "center" }),
+    );
+    scrollIntoView.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "Collapse a.ts" }));
+    fireEvent.click(screen.getByRole("button", { name: "Expand a.ts" }));
+    await screen.findByRole("region", { name: "a.ts" });
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  } finally {
+    Element.prototype.scrollIntoView = originalScrollIntoView;
+  }
 });

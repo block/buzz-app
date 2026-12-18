@@ -557,14 +557,14 @@ function ObjectPanel({
   const [changesShown, setChangesShown] = useState(view === "changes");
   // The conversation likewise, so going back to Summary doesn't read it again.
   const [summaryShown, setSummaryShown] = useState(view === "summary");
-  const [focusTarget, setFocusTarget] = useState(!!targetFileHash);
+  const lastFilesUrl = useRef(filesUrl);
   useEffect(() => {
-    if (!targetFileHash || !filesUrl) return;
+    if (lastFilesUrl.current === filesUrl) return;
+    lastFilesUrl.current = filesUrl;
+    if (!filesUrl) return;
     setView("changes");
     setChangesShown(true);
-    setFocusTarget(true);
-  }, [targetFileHash, filesUrl]);
-  const clearFocusTarget = useCallback(() => setFocusTarget(false), []);
+  }, [filesUrl]);
   const other = useGitHubObject(reference, gh, !isPull);
   const loaded = isPull ? pull.loaded : other.loaded;
   // A change made here reads the conversation again too, even within the
@@ -782,15 +782,13 @@ function ObjectPanel({
             filesUrl={filesUrl}
             targetFileHash={targetFileHash}
             targetLines={targetLines}
-            focusTarget={focusTarget}
-            onTargetFocused={clearFocusTarget}
           />
         </div>
       )}
       {reference.kind !== "pull" && (
         <a
           className={styles.external}
-          href={filesUrl ?? reference.url}
+          href={reference.url}
           target="_blank"
           rel="noreferrer"
         >
@@ -813,7 +811,7 @@ function ObjectPanel({
                   render={
                     <a
                       className={styles.errorExternal}
-                      href={link}
+                      href={filesUrl ?? link}
                       target="_blank"
                       rel="noreferrer"
                     />
@@ -1007,10 +1005,12 @@ function ObjectPanel({
                   )}
                   {!(gh && typeof loaded === "object" && loaded.checklist) && (
                     <p className={styles.conversationNote}>
-                      This conversation isn't shown here.{" "}
+                      {filesUrl
+                        ? "Sign in to the gh CLI to view file changes here. "
+                        : "This conversation isn't shown here. "}
                       <a
                         className={inlineStyles.link}
-                        href={link}
+                        href={filesUrl ?? link}
                         target="_blank"
                         rel="noreferrer"
                       >

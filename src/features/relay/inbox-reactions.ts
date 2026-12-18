@@ -45,6 +45,7 @@ export function createInboxReactions({
   channels,
   relayAuthor = "",
   signingAuthority,
+  recoverable = () => true,
   notify,
 }: {
   reader: RelayReader;
@@ -52,6 +53,8 @@ export function createInboxReactions({
   channels: ChannelQueries;
   relayAuthor?: string | undefined;
   signingAuthority?: string | undefined;
+  /** See createInboxFeed. */
+  recoverable?: () => boolean;
   notify: (listener: () => void) => void;
 }) {
   let snapshot: ReactionFeedSnapshot = { status: "idle", items: [] };
@@ -273,6 +276,7 @@ export function createInboxReactions({
     }
     const owned = new AbortController();
     controller = owned;
+    const recovers = recoverable();
     let initial = true;
     work = Promise.resolve()
       .then(async () => {
@@ -300,7 +304,8 @@ export function createInboxReactions({
             error instanceof Error
               ? error.message
               : "Reaction activity unavailable",
-          ...(initial &&
+          ...(recovers &&
+            initial &&
             isTransientFailure(error) && { transient: true as const }),
         });
         live.clear();

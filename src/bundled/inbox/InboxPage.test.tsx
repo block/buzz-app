@@ -1068,6 +1068,8 @@ it.each([
         }),
       );
     render(previewAt(h));
+    // Session recovery owns reads that start after the first reconnect refresh.
+    act(() => h.live("connected"));
     const feed = h.owner.session.inboxFeed;
     await waitFor(() => expect(feed.snapshot().status).toBe("ready"));
     await waitFor(() => expect(feed.reactions.snapshot().status).toBe("ready"));
@@ -1116,6 +1118,12 @@ it("loads each failed Activity feed once on first connection", async () => {
     void feed.reactions.refresh();
     await vi.advanceTimersByTimeAsync(5250);
     expect(reads).toEqual([4, 4]);
+    // Before the first reconnect refresh, a failure keeps Retry: that refresh
+    // reads both feeds, so timed recovery does not read them beside it.
+    expect(feed.snapshot().transient).toBeUndefined();
+    expect(feed.reactions.snapshot().transient).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(reads).toEqual([4, 4]);
     offline = false;
     h.live("connected");
     await vi.advanceTimersByTimeAsync(1);
@@ -1136,6 +1144,7 @@ it("retries a timed-out card read quietly while connected, but shows a real fail
     },
   });
   render(previewAt(h));
+  act(() => h.live("connected"));
   await waitFor(() => expect(previewRows()).toHaveLength(2));
   await waitFor(() =>
     expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready"),
@@ -4327,6 +4336,7 @@ it("keeps an unfinished row's updating placeholder while recovery retries the fe
   h.events.push(old, edit);
   const release = h.holdAux();
   render(h.view);
+  act(() => h.live("connected"));
   try {
     await waitFor(() =>
       expect(h.owner.session.inboxFeed.snapshot().incomplete).toContain(old.id),

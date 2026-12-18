@@ -3,6 +3,7 @@ import { createRelaySession } from "./session";
 import { ReadError } from "./errors";
 import { keypair, profile } from "./testing";
 import type { ReadFilter, RelayEvent } from "./events";
+import type { LiveCallbacks } from "./live";
 
 const owners: ReturnType<typeof createRelaySession>[] = [];
 beforeEach(() => {
@@ -21,19 +22,29 @@ function setup(options?: Parameters<typeof createRelaySession>[1]) {
     async (_filters: readonly ReadFilter[], _signal?: AbortSignal) =>
       [] as RelayEvent[],
   );
+  let live: LiveCallbacks | undefined;
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
       relayAuthor: relay.pubkey,
       query,
       media: () => undefined,
-      subscribe: () => ({ update() {}, retry() {}, dispose() {} }),
+      subscribe: (callbacks) => {
+        live = callbacks;
+        return { update() {}, retry() {}, dispose() {} };
+      },
     },
     options,
   );
   owners.push(owner);
   const filter = [{ kinds: [0], authors: [viewer.pubkey], limit: 1 }];
-  return { owner, query, viewer, filter };
+  /** Connects and completes the first reconnect refresh. */
+  const establish = async () => {
+    live?.state({ status: "connected", routes: [] });
+    live?.established?.(undefined);
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  return { owner, query, viewer, filter, establish };
 }
 
 it("retries a finite public read without changing transport edge classification", async () => {
@@ -166,6 +177,8 @@ it("recovers Activity feeds only on demand, one read per recovery tick", async (
     h.query.mock.calls.filter(([filters]) =>
       filters.some((filter) => filter["#p"] && filter.kinds?.includes(kind)),
     ).length;
+  // Session recovery owns reads that start after the first reconnect refresh.
+  await h.establish();
   // Nobody asked for Activity: a credential change reads neither feed.
   h.owner.session.recovery?.retryAll();
   await vi.advanceTimersByTimeAsync(5_000);

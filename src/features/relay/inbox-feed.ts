@@ -36,6 +36,7 @@ export function createInboxFeed({
   addressedRead,
   retainedEvent,
   retainedEditIds,
+  recoverable = () => true,
   notify = (listener) => listener(),
 }: {
   viewer: string;
@@ -54,6 +55,9 @@ export function createInboxFeed({
     prepare: (events: readonly RelayEvent[]) => void,
     priority?: Priority,
   ) => Promise<readonly RelayEvent[]>;
+  /** Whether a read starting now may leave its failure to session
+   * recovery; one before the first reconnect refresh leaves it to that. */
+  recoverable?: () => boolean;
   notify?: (listener: () => void) => void;
 }) {
   const reactions = createInboxReactions({
@@ -62,6 +66,7 @@ export function createInboxFeed({
     channels,
     relayAuthor,
     signingAuthority,
+    recoverable,
     notify,
   });
   let closed = false;
@@ -155,6 +160,7 @@ export function createInboxFeed({
     controller = owned;
     // Do not clear incomplete targets on retry: the new first read can re-admit
     // the old body before its stored overlays are checked again.
+    const recovers = recoverable();
     let initial = true;
     work = (async () => {
       try {
@@ -222,7 +228,8 @@ export function createInboxFeed({
             error instanceof Error
               ? error.message
               : "Inbox history unavailable",
-          transient: (initial && isTransientFailure(error)) || undefined,
+          transient:
+            (recovers && initial && isTransientFailure(error)) || undefined,
         });
       }
     })().finally(() => {

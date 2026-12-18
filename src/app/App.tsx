@@ -713,7 +713,12 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
     return () => window.removeEventListener("buzz:check-for-updates", check);
   }, [services]);
   useEffect(
-    () => registerNavigationShortcuts(services.shortcuts, services.navigation),
+    () =>
+      registerNavigationShortcuts(
+        services.shortcuts,
+        services.navigation,
+        services.commands,
+      ),
     [services],
   );
   useEffect(installComposerClickFocus, []);

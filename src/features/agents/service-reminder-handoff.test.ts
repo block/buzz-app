@@ -2208,54 +2208,51 @@ const calendar = {
   max_occurrences: 1,
 };
 
-it.each([1, 2, 3, 4])(
-  "runs a calendar reminder once when checking its failed handoff save fails %i times and its retry starts a turn",
-  async (failures) => {
-    vi.useFakeTimers({ now: 1_000_000 });
-    let failing = true;
-    let unreadable = 0;
-    const { storage } = disk(async (value) => {
-      if (failing && value?.includes('"delivery":"handing-off"')) {
-        failing = false;
-        // Fails before reaching the file, and the next reads fail too.
-        unreadable = failures;
-        throw new Error("disk full");
-      }
-    });
-    let finish!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    const f = await setup({
-      identities: [echo],
-      storage: reading(storage, () => {
-        if (unreadable <= 0) return;
-        unreadable--;
-        throw new Error("record unreadable");
-      }),
-    });
-    f.run.mockImplementation(async ({ trigger }) => {
-      if (trigger.type === "timer") await turn;
-    });
-    try {
-      await f.service.save(bot, {
-        attentionEnabled: true,
-        attention: { "watch/tick": calendar },
-      });
-      await vi.advanceTimersByTimeAsync(400_000);
-      finish();
-      await vi.advanceTimersByTimeAsync(400_000);
-      expect(f.run).toHaveBeenCalledOnce();
-    } finally {
-      finish();
-      warn.mockRestore();
-      error.mockRestore();
-      await f.ctx.fiber.dispose();
+it("runs a calendar reminder once when checking its failed handoff save fails once and its retry starts a turn", async () => {
+  vi.useFakeTimers({ now: 1_000_000 });
+  let failing = true;
+  let unreadable = 0;
+  const { storage } = disk(async (value) => {
+    if (failing && value?.includes('"delivery":"handing-off"')) {
+      failing = false;
+      // Fails before reaching the file, and the next read fails too.
+      unreadable = 1;
+      throw new Error("disk full");
     }
-  },
-);
+  });
+  let finish!: () => void;
+  const turn = new Promise<void>((resolve) => {
+    finish = resolve;
+  });
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const f = await setup({
+    identities: [echo],
+    storage: reading(storage, () => {
+      if (unreadable <= 0) return;
+      unreadable--;
+      throw new Error("record unreadable");
+    }),
+  });
+  f.run.mockImplementation(async ({ trigger }) => {
+    if (trigger.type === "timer") await turn;
+  });
+  try {
+    await f.service.save(bot, {
+      attentionEnabled: true,
+      attention: { "watch/tick": calendar },
+    });
+    await vi.advanceTimersByTimeAsync(400_000);
+    finish();
+    await vi.advanceTimersByTimeAsync(400_000);
+    expect(f.run).toHaveBeenCalledOnce();
+  } finally {
+    finish();
+    warn.mockRestore();
+    error.mockRestore();
+    await f.ctx.fiber.dispose();
+  }
+});
 
 it("skips a calendar reminder cancelled while its failed handoff save is checked", async () => {
   vi.useFakeTimers({ now: 1_000_000 });

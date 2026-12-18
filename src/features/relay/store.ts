@@ -68,6 +68,7 @@ import {
   type WindowCursor,
 } from "./window";
 import { ByteLru, byteSize, listByteSize, PROFILE_CACHE_BASE } from "./budget";
+import { HEAD_MAX_AGE, UNCONFIRMED_HEAD_MAX_AGE } from "./head-age";
 import type { HeadPersistence, SavedHead } from "./persistence";
 import type {
   CompleteRoster,
@@ -134,6 +135,9 @@ type WindowState = {
   /** Rows came from IndexedDB and no relay read has replaced them. Freshness
    * cannot say this: a dropped socket also marks relay rows `cached`. */
   restored?: boolean;
+  /** The window still holds IndexedDB rows no relay head has replaced. An
+   * older page landing below them clears `restored`, not this. */
+  disk?: boolean;
   /** Channel rows held when the stream dropped, or read while it was down,
    * until a catch-up verifies or settles the window. The re-established stream
    * replays its last minutes before catch-up; those rows are newer than any
@@ -689,6 +693,9 @@ export function createChannelStore(
   let current: string | undefined;
   const mediaIntents: string[] = [];
   let hydration: Promise<void> | undefined;
+  /** Whether a restore has run, or is queued, under the relay's complete
+   * roster. One under the saved roster skips heads too old for it. */
+  let hydrationConfirmed = false;
   let revealHydration: (() => void) | undefined;
   let initialHydration = new Promise<void>((resolve) => {
     revealHydration = resolve;
@@ -1182,6 +1189,7 @@ export function createChannelStore(
     moveCursor(state, head.cursor);
     state.atHead = true;
     state.restored = head.restored === true;
+    state.disk = state.restored;
     state.readAt = head.readAt;
     if (dropped) {
       state.kept = rowIds(state);
@@ -2067,6 +2075,7 @@ export function createChannelStore(
     state.kept = undefined;
     state.grantKept = undefined;
     state.restored = false;
+    state.disk = false;
     moveCursor(state, page.cursor);
     setWindow(state, {
       status: "ready",
@@ -2160,7 +2169,8 @@ export function createChannelStore(
     }
     return retained;
   }
-  async function hydrate() {
+  /** `confirmed` is false while only the saved roster authorizes the heads. */
+  async function hydrate(confirmed: boolean) {
     const reveal = revealHydration;
     if (!persistence || !transport) return;
     const generation = epoch;
@@ -2194,8 +2204,13 @@ export function createChannelStore(
         heads.peek(record.channelId) ||
         !Number.isFinite(record.savedAt) ||
         record.savedAt > now() ||
-        now() - record.savedAt > 86_400_000
+        now() - record.savedAt >= HEAD_MAX_AGE
       ) {
+        if (initial) reveal?.();
+        continue;
+      }
+      // Membership a day old may not show messages older than itself.
+      if (!confirmed && now() - record.savedAt >= UNCONFIRMED_HEAD_MAX_AGE) {
         if (initial) reveal?.();
         continue;
       }
@@ -2877,7 +2892,16 @@ export function createChannelStore(
     // after the restore began would then discard every saved head.
     if (prepared && !hydration && (cached || complete)) {
       const reveal = revealHydration;
-      hydration = hydrate().finally(() => reveal?.());
+      hydrationConfirmed = !!complete;
+      hydration = hydrate(!!complete).finally(() => reveal?.());
+    } else if (prepared && hydration && !hydrationConfirmed && complete) {
+      // The pass under the saved roster may still be running, with older
+      // heads yet to skip: queue the confirmed pass whatever it has seen.
+      hydrationConfirmed = true;
+      const generation = epoch;
+      hydration = hydration.then(() => {
+        if (!disposed && generation === epoch) return hydrate(true);
+      });
     }
     // A started chat the relay just confirmed now reads its history and live tail.
     for (const id of starting) {
@@ -4967,6 +4991,7 @@ export function createChannelStore(
     cleared++;
     creationReads.clear();
     hydration = undefined;
+    hydrationConfirmed = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -5925,6 +5950,7 @@ export function createChannelStore(
       if (!read.complete || !authorized(id)) creationReads.delete(id);
     revokedEpoch = epoch;
     hydration = undefined;
+    hydrationConfirmed = false;
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -6273,16 +6299,39 @@ export function createChannelStore(
           takeNotices(retained, head.notices ?? [], null);
           retained.noticeHead = false;
         } else void fillNotices(retained, true);
+        // Saved rows are a display copy, not rows the reader kept across a
+        // drop: the head replaces them, deleted ones included, with no paging
+        // back to reach them. An older page read from their cursor goes with
+        // them. Rows the stream delivered meanwhile stay.
+        const fromDisk = !!retained.disk;
+        const delivered = new Set(retained.traffic.keys());
+        if (fromDisk) {
+          // An older read in flight continues from the saved cursor; its rows
+          // would merge below the head with the rows between them unread.
+          if (retained.snapshot.loadingOlder) retained.controller?.abort();
+          retained.floor = undefined;
+          retained.atHead = true;
+          setWindow(retained, { historyLimited: false, loadingOlder: false });
+          retained.events = retained.events.filter((event) =>
+            delivered.has(event.id),
+          );
+        }
         retained.restored = false;
+        retained.disk = false;
         retained.readAt = head.readAt;
         accept(head.events);
+        // The head's rows were read, not delivered: a later head read that
+        // meets them proves it continues the rows paged in below.
+        if (fromDisk)
+          for (const event of head.events)
+            if (!delivered.has(event.id)) retained.traffic.delete(event.id);
         page = head;
         const reached = (last: Page) =>
           !last.hasMore ||
           last.events.some(
             (event) => channelRowKind(event.kind) && kept.has(event.id),
           );
-        contiguous = !kept.size || reached(page);
+        contiguous = fromDisk || !kept.size || reached(page);
         for (let pages = 0; !contiguous && page.cursor; pages++) {
           if (pages >= CATCH_UP_PAGES) {
             settle(page);

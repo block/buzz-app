@@ -1,3 +1,4 @@
+import type { SavedHead } from "./persistence";
 import { ReadError } from "./errors";
 import { assert, describe, expect, it, vi, afterEach } from "vitest";
 import { createRelaySession } from "./session";
@@ -819,6 +820,241 @@ it("a reconnect catch-up head newer than every loaded row pages back until it re
   }
 });
 
+it.each([
+  ["a head that no longer holds it", false],
+  ["a busy channel's head far above it", true],
+])(
+  "a saved head first opened after the stream establishes gives way to %s",
+  async (_name, busy) => {
+    // Saved rows are a display copy, not rows a reader kept across a drop: the
+    // relay's head replaces them, with no paging back to reach them.
+    const records: SavedHead[] = [];
+    const h = reconnectHarness({
+      persistence: {
+        read: async () => records,
+        write: async () => {},
+        retain: async () => {},
+        remove: async () => {},
+        clear: async () => {},
+        close() {},
+      },
+    });
+    try {
+      const saved = message(h.alice, "c", "saved", 10),
+        between = message(h.alice, "c", "between", 20),
+        newest = message(h.alice, "c", "newest", 30);
+      records.push({
+        channelId: "c",
+        savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+        events: h.page("head", [saved], null),
+        profiles: [],
+      });
+      await h.list();
+      h.live.state({ status: "connected", routes: [] });
+      h.live.established("c");
+      await flush();
+      h.owner.session.channels.ensure("c");
+      await flush();
+      expect(h.rows()).toEqual([saved.id]);
+      h.read().respond(
+        busy ? h.page("head", [newest], between) : h.page("head", [], null),
+      );
+      await flush();
+      expect(h.rows()).toEqual(busy ? [newest.id] : []);
+      expect(h.window()).toMatchObject({
+        freshness: "verified",
+        hasMore: busy,
+      });
+      expect(h.reads()).toEqual([]);
+    } finally {
+      h.owner.dispose();
+    }
+  },
+);
+it("an older page read from a saved head's cursor is discarded once the relay's head replaces it", async () => {
+  // Merged, its rows would sit below the fresh head with the rows between
+  // them unread, and a terminal page would end paging above that hole.
+  const records: SavedHead[] = [];
+  const h = reconnectHarness({
+    persistence: {
+      read: async () => records,
+      write: async () => {},
+      retain: async () => {},
+      remove: async () => {},
+      clear: async () => {},
+      close() {},
+    },
+  });
+  try {
+    const old = message(h.alice, "c", "old", 5),
+      saved = message(h.alice, "c", "saved", 10),
+      newest = message(h.alice, "c", "newest", 30);
+    records.push({
+      channelId: "c",
+      savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+      events: h.page("head", [saved], saved),
+      profiles: [],
+    });
+    await h.list();
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established("c");
+    await flush();
+    h.owner.session.channels.ensure("c");
+    await flush();
+    h.owner.session.channels.loadOlder("c");
+    await flush();
+    const [head, older] = h
+      .reads()
+      .sort(
+        (a, b) =>
+          Number(a.filters[0]?.until !== undefined) -
+          Number(b.filters[0]?.until !== undefined),
+      );
+    assert(head && older);
+    expect(older.filters[0]).toMatchObject({ before_id: saved.id });
+    head.respond(h.page("head", [newest], newest));
+    await flush();
+    older.respond(h.page(h.cursor(saved), [old], null));
+    await flush();
+    expect(h.rows()).toEqual([newest.id]);
+    expect(h.window()).toMatchObject({
+      freshness: "verified",
+      hasMore: true,
+      loadingOlder: false,
+    });
+    h.owner.session.channels.loadOlder("c");
+    await flush();
+    expect(
+      h.reads().filter((entry) => entry !== head && entry !== older)[0]
+        ?.filters[0],
+    ).toMatchObject({ until: newest.created_at, before_id: newest.id });
+  } finally {
+    h.owner.dispose();
+  }
+});
+const savedHeads = (records: SavedHead[]) => ({
+  read: async () => records,
+  write: async () => {},
+  retain: async () => {},
+  remove: async () => {},
+  clear: async () => {},
+  close() {},
+});
+it.each([
+  ["before", true],
+  ["after", false],
+])(
+  "a deleted saved message goes when an older page lands %s the relay's head",
+  async (_name, olderFirst) => {
+    // The older page keeps the saved rows and ends their `restored` mark; the
+    // head must still replace them, and keep a row the stream delivered.
+    const records: SavedHead[] = [];
+    const h = reconnectHarness({ persistence: savedHeads(records) });
+    try {
+      const old = message(h.alice, "c", "old", 5),
+        gone = message(h.alice, "c", "gone", 8),
+        saved = message(h.alice, "c", "saved", 10),
+        newest = message(h.alice, "c", "newest", 30),
+        arrived = message(h.alice, "c", "arrived", 40);
+      records.push({
+        channelId: "c",
+        savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+        events: h.page("head", [gone, saved], gone),
+        profiles: [],
+      });
+      await h.list();
+      h.live.state({ status: "connected", routes: [] });
+      h.live.established("c");
+      await flush();
+      h.owner.session.channels.ensure("c");
+      await flush();
+      h.live.receive([arrived]);
+      await flush();
+      expect(h.rows()).toEqual([gone.id, saved.id, arrived.id]);
+      h.owner.session.channels.loadOlder("c");
+      await flush();
+      const [head, older] = h
+        .reads()
+        .sort(
+          (a, b) =>
+            Number(a.filters[0]?.until !== undefined) -
+            Number(b.filters[0]?.until !== undefined),
+        );
+      assert(head && older);
+      if (olderFirst) {
+        older.respond(h.page(h.cursor(gone), [old], old));
+        await flush();
+        expect(h.rows()).toEqual([old.id, gone.id, saved.id, arrived.id]);
+      }
+      head.respond(h.page("head", [saved, newest], saved));
+      await flush();
+      if (!olderFirst) {
+        older.respond(h.page(h.cursor(gone), [old], old));
+        await flush();
+      }
+      expect(h.rows()).toEqual([saved.id, newest.id, arrived.id]);
+      expect(h.window()).toMatchObject({
+        freshness: "verified",
+        hasMore: true,
+        loadingOlder: false,
+      });
+      const before = new Set(h.reads());
+      h.owner.session.channels.loadOlder("c");
+      await flush();
+      expect(
+        h.reads().filter((entry) => !before.has(entry))[0]?.filters[0],
+      ).toMatchObject({ until: saved.created_at, before_id: saved.id });
+    } finally {
+      h.owner.dispose();
+    }
+  },
+);
+it("history paged in below a saved head survives a revisit past the lease", async () => {
+  // The head that replaced the saved rows was read, not delivered: the next
+  // head read meeting its rows continues the page below them.
+  const records: SavedHead[] = [];
+  let clock = Date.now();
+  const h = reconnectHarness({
+    persistence: savedHeads(records),
+    now: () => clock,
+  });
+  try {
+    const older = message(h.alice, "c", "older", 5),
+      saved = message(h.alice, "c", "saved", 10);
+    records.push({
+      channelId: "c",
+      savedAt: clock - 60 * 60 * 1000,
+      events: h.page("head", [saved], saved),
+      profiles: [],
+    });
+    await h.list(["d"]);
+    h.live.state({ status: "connected", routes: [] });
+    h.live.established("c");
+    await flush();
+    h.owner.session.channels.ensure("c");
+    await flush();
+    h.read().respond(h.page("head", [saved], saved));
+    await flush();
+    h.owner.session.channels.loadOlder("c");
+    await flush();
+    h.read().respond(h.page(h.cursor(saved), [older], null));
+    await flush();
+    expect(h.rows()).toEqual([older.id, saved.id]);
+    h.owner.session.channels.ensure("d");
+    await flush();
+    h.wire.pending.length = 0;
+    clock += 61_000;
+    h.owner.session.channels.ensure("c");
+    await flush();
+    const head = h.reads().find((entry) => entry.filters[0]?.limit !== 1);
+    assert(head);
+    head.respond(h.page("head", [saved], saved));
+    await flush();
+    expect(h.rows()).toEqual([older.id, saved.id]);
+  } finally {
+    h.owner.dispose();
+  }
+});
 it("a row that arrived live before its channel first opened still anchors a reconnect catch-up", async () => {
   // The live row seeds the window's traffic; the head read repeating it must
   // still hold it as a row a catch-up has to reach.

@@ -373,6 +373,39 @@ test("an unchanged sidebar refresh recovers preferences cleared by another conne
   });
 });
 
+test("a head saved days ago stays on disk and one past a week is dropped", async ({
+  page,
+  context,
+  sourceOrigin,
+}) => {
+  const url = `${sourceOrigin}/relay-head-persistence-test`;
+  await context.route(url, (route) =>
+    route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
+  );
+  await page.goto(url);
+  const kept = await page.evaluate(async () => {
+    const { createHeadPersistence } = await import(
+      "/src/features/relay/persistence.ts"
+    );
+    const day = 24 * 60 * 60 * 1000;
+    const cache = createHeadPersistence("viewer-a", "https://example.org");
+    const head = (channelId, age) => ({
+      channelId,
+      events: [{ content: channelId }],
+      profiles: [],
+      savedAt: Date.now() - age,
+    });
+    await cache.write(head("recent", 3 * day));
+    await cache.write(head("expired", 8 * day));
+    // A later write prunes by age; the three-day head must survive it.
+    await cache.write(head("fresh", 0));
+    const rows = await cache.read();
+    cache.close();
+    return rows.map((row) => row.channelId);
+  });
+  expect(kept).toEqual(["fresh", "recent"]);
+});
+
 test("cached heads preserve the budget through an aborted save and version 2 cleanup", async ({
   page,
   context,

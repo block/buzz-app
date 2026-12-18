@@ -54,6 +54,7 @@ function disk() {
     preferences: { savedAt: Date.now(), data: preferences },
   };
   let rosterEvents: unknown[] = [...discovery];
+  let rosterExpired = false;
   let heads: SavedHead[] = [
     {
       channelId: "alpha",
@@ -70,7 +71,9 @@ function disk() {
     roster: {
       author: async () => relay.pubkey,
       read: vi.fn(async (author) =>
-        author === relay.pubkey ? structuredClone(rosterEvents) : undefined,
+        author === relay.pubkey && !rosterExpired
+          ? structuredClone(rosterEvents)
+          : undefined,
       ),
       write: vi.fn(async (_source, changes, removals, complete) => {
         const channelId = (event: RelayEvent) =>
@@ -120,6 +123,14 @@ function disk() {
     seedRoster(events: readonly unknown[]) {
       rosterEvents = [...events];
     },
+    /** `undefined` is a roster too old to read. */
+    expireRoster() {
+      rosterExpired = true;
+    },
+    seedHeads(saved: SavedHead[]) {
+      heads = [...saved];
+    },
+    heads: () => heads.map((row) => row.channelId),
   });
 }
 const owners: ReturnType<typeof createRelaySession>[] = [];
@@ -1202,6 +1213,136 @@ describe("device-local startup", () => {
       ).toBe(1),
     );
     expect(channels.window("beta").rows).toEqual([]);
+  });
+  it.each([
+    ["a saved roster", false, true],
+    ["a saved roster", false, false],
+    ["an expired saved roster", true, true],
+    ["an expired saved roster", true, false],
+  ])(
+    "holds a days-old saved head under %s until the relay answers (expired=%s, member=%s)",
+    async (_name, expired, member) => {
+      const storage = disk();
+      const beta = [
+        roster(relay, "beta", [viewer.pubkey]),
+        metadata(relay, "beta", "Beta"),
+      ];
+      storage.seedRoster([...discovery, ...beta]);
+      if (expired) storage.expireRoster();
+      storage.seedHeads([
+        {
+          channelId: "alpha",
+          savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+          events: head("saved"),
+          profiles: [],
+        },
+      ]);
+      const { owner, channels, query, membership } = setup(storage);
+      const read = deferred<RelayEvent[]>();
+      query.mockImplementation(async (filters) => {
+        if (filters.some((f) => f.kinds?.includes(39002)))
+          return membership.promise;
+        if (filters.some((f) => f["#h"]?.includes("alpha")))
+          return read.promise;
+        return [];
+      });
+      await owner.restore();
+      channels.ensureList();
+      channels.ensure("alpha");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Membership a day old at most may not show messages three days old.
+      expect(channels.window("alpha").rows).toEqual([]);
+      expect(
+        channels.list().channels.find((row) => row.id === "alpha")?.preview,
+      ).toBeUndefined();
+      membership.resolve(member ? [...discovery, ...beta] : beta);
+      if (member) {
+        await vi.waitFor(() =>
+          expect(channels.window("alpha")).toMatchObject({
+            freshness: "cached",
+            rows: [{ content: "saved" }],
+          }),
+        );
+        return;
+      }
+      await vi.waitFor(() => expect(storage.heads()).toEqual([]));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(channels.window("alpha").rows).toEqual([]);
+    },
+  );
+  it("restores a days-old head when the relay's roster lands while a newer head is still verifying", async () => {
+    const storage = disk();
+    const beta = [
+      roster(relay, "beta", [viewer.pubkey]),
+      metadata(relay, "beta", "Beta"),
+    ];
+    // An initial channel with no saved head lets startup show the list
+    // without waiting for the restore.
+    const gamma = [
+      roster(relay, "gamma", [viewer.pubkey]),
+      metadata(relay, "gamma", "Gamma"),
+    ];
+    const rosters = [...discovery, ...beta, ...gamma];
+    storage.seedRoster(rosters);
+    const recent = message(viewer, "beta", "recent", 20);
+    storage.seedHeads([
+      {
+        channelId: "beta",
+        savedAt: Date.now(),
+        events: [
+          recent,
+          bounds(relay, "beta", "head", { has_more: false, next_cursor: null }),
+        ],
+        profiles: [],
+      },
+      {
+        channelId: "alpha",
+        savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+        events: head("saved"),
+        profiles: [],
+      },
+    ]);
+    const verifying = deferred<void>();
+    let reached = false;
+    const { owner, channels, query, membership } = setup(
+      storage,
+      false,
+      "gamma",
+      false,
+      undefined,
+      async (saved) => {
+        if (saved.some((value) => (value as RelayEvent).id === recent.id)) {
+          reached = true;
+          await verifying.promise;
+        }
+        // No host verifier: the store verifies in JavaScript.
+        throw new Error("unavailable");
+      },
+    );
+    const read = deferred<RelayEvent[]>();
+    query.mockImplementation(async (filters) => {
+      if (filters.some((f) => f.kinds?.includes(39002)))
+        return membership.promise;
+      if (filters.some((f) => f["#h"]?.includes("alpha"))) return read.promise;
+      return [];
+    });
+    void owner.restore();
+    channels.ensureList();
+    // The newer head is held before the older one is reached or opened.
+    await vi.waitFor(() => expect(reached).toBe(true));
+    channels.ensure("alpha");
+    membership.resolve(rosters);
+    await vi.waitFor(() =>
+      expect(channels.list().channels.some((c) => c.cached)).toBe(false),
+    );
+    expect(channels.window("alpha").rows).toEqual([]);
+    verifying.resolve();
+    await vi.waitFor(() =>
+      expect(channels.window("alpha")).toMatchObject({
+        freshness: "cached",
+        rows: [{ content: "saved" }],
+      }),
+    );
   });
   it.each(["confirm", "omit", "deny"])(
     "revalidates demanded cached membership omitted by byte-limited discovery: %s",

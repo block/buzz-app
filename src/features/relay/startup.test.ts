@@ -1276,7 +1276,14 @@ describe("device-local startup", () => {
       roster(relay, "beta", [viewer.pubkey]),
       metadata(relay, "beta", "Beta"),
     ];
-    storage.seedRoster([...discovery, ...beta]);
+    // An initial channel with no saved head lets startup show the list
+    // without waiting for the restore.
+    const gamma = [
+      roster(relay, "gamma", [viewer.pubkey]),
+      metadata(relay, "gamma", "Gamma"),
+    ];
+    const rosters = [...discovery, ...beta, ...gamma];
+    storage.seedRoster(rosters);
     const recent = message(viewer, "beta", "recent", 20);
     storage.seedHeads([
       {
@@ -1300,7 +1307,7 @@ describe("device-local startup", () => {
     const { owner, channels, query, membership } = setup(
       storage,
       false,
-      undefined,
+      "gamma",
       false,
       undefined,
       async (saved) => {
@@ -1321,10 +1328,14 @@ describe("device-local startup", () => {
     });
     void owner.restore();
     channels.ensureList();
-    channels.ensure("alpha");
+    // The newer head is held before the older one is reached or opened.
     await vi.waitFor(() => expect(reached).toBe(true));
-    membership.resolve([...discovery, ...beta]);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    channels.ensure("alpha");
+    membership.resolve(rosters);
+    await vi.waitFor(() =>
+      expect(channels.list().channels.some((c) => c.cached)).toBe(false),
+    );
+    expect(channels.window("alpha").rows).toEqual([]);
     verifying.resolve();
     await vi.waitFor(() =>
       expect(channels.window("alpha")).toMatchObject({

@@ -135,6 +135,9 @@ type WindowState = {
   /** Rows came from IndexedDB and no relay read has replaced them. Freshness
    * cannot say this: a dropped socket also marks relay rows `cached`. */
   restored?: boolean;
+  /** The window still holds IndexedDB rows no relay head has replaced. An
+   * older page landing below them clears `restored`, not this. */
+  disk?: boolean;
   /** Channel rows held when the stream dropped, or read while it was down,
    * until a catch-up verifies or settles the window. The re-established stream
    * replays its last minutes before catch-up; those rows are newer than any
@@ -1186,6 +1189,7 @@ export function createChannelStore(
     moveCursor(state, head.cursor);
     state.atHead = true;
     state.restored = head.restored === true;
+    state.disk = state.restored;
     state.readAt = head.readAt;
     if (dropped) {
       state.kept = rowIds(state);
@@ -2071,6 +2075,7 @@ export function createChannelStore(
     state.kept = undefined;
     state.grantKept = undefined;
     state.restored = false;
+    state.disk = false;
     moveCursor(state, page.cursor);
     setWindow(state, {
       status: "ready",
@@ -6296,8 +6301,10 @@ export function createChannelStore(
         } else void fillNotices(retained, true);
         // Saved rows are a display copy, not rows the reader kept across a
         // drop: the head replaces them, deleted ones included, with no paging
-        // back to reach them. Rows the stream delivered meanwhile stay.
-        const fromDisk = retained.restored;
+        // back to reach them. An older page read from their cursor goes with
+        // them. Rows the stream delivered meanwhile stay.
+        const fromDisk = !!retained.disk;
+        const delivered = new Set(retained.traffic.keys());
         if (fromDisk) {
           // An older read in flight continues from the saved cursor; its rows
           // would merge below the head with the rows between them unread.
@@ -6305,14 +6312,19 @@ export function createChannelStore(
           retained.floor = undefined;
           retained.atHead = true;
           setWindow(retained, { historyLimited: false, loadingOlder: false });
-          retained.events = retained.events.filter(
-            (event) => !kept.has(event.id),
+          retained.events = retained.events.filter((event) =>
+            delivered.has(event.id),
           );
-          for (const id of kept) retained.traffic.delete(id);
         }
         retained.restored = false;
+        retained.disk = false;
         retained.readAt = head.readAt;
         accept(head.events);
+        // The head's rows were read, not delivered: a later head read that
+        // meets them proves it continues the rows paged in below.
+        if (fromDisk)
+          for (const event of head.events)
+            if (!delivered.has(event.id)) retained.traffic.delete(event.id);
         page = head;
         const reached = (last: Page) =>
           !last.hasMore ||

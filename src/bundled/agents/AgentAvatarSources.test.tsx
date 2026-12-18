@@ -1072,3 +1072,27 @@ it("keeps Tab inside the dialog and Escape closing it on a fill tab", async () =
   await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledOnce();
 });
+
+it("leaves the mouse wheel alone on a fill tab", async () => {
+  const { user } = setup("fill");
+  await user.click(screen.getByRole("tab", { name: "Faces" }));
+  const red = screen.getByRole("button", { name: /Red face/ });
+  const dock = red.closest("fieldset");
+  if (!dock) throw new Error("The source draws inside the dock");
+  // Wider than the tab, as a long grid would be: a strip would scroll it.
+  Object.defineProperties(dock, {
+    clientWidth: { configurable: true, value: 500 },
+    scrollWidth: { configurable: true, value: 3000 },
+  });
+  const scrollBy = vi.fn();
+  dock.scrollBy = scrollBy;
+  const wheel = new WheelEvent("wheel", {
+    deltaY: 120,
+    bubbles: true,
+    cancelable: true,
+  });
+  red.dispatchEvent(wheel);
+  // The source scrolls itself; the page keeps the gesture.
+  expect(wheel.defaultPrevented).toBe(false);
+  expect(scrollBy).not.toHaveBeenCalled();
+});

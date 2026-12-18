@@ -549,9 +549,10 @@ export function AgentAvatarPicker({
     const surface = dockSurface.current;
     if (!surface) return;
     // The dock hides its scrollbar; the dominant axis of any wheel moves it.
+    // A fill source does not scroll sideways: the wheel stays native there.
     const wheel = (event: WheelEvent) => {
       const dock = surface.querySelector("fieldset");
-      if (!dock || event.ctrlKey) return;
+      if (!dock || event.ctrlKey || surface.closest("[data-fill]")) return;
       const unit =
         event.deltaMode === WheelEvent.DOM_DELTA_PAGE
           ? dock.clientWidth

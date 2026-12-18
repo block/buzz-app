@@ -180,6 +180,7 @@ import {
 import { isTransientFailure, ReadError, readErrorKind } from "./errors";
 import {
   PublishRejected,
+  PublishNotSent,
   browserOutboxStorage,
   createOutbox,
   PublishDeferred,
@@ -2990,6 +2991,7 @@ export function createRelaySession(
           host: transport.reminders,
           query: (filters, signal) => transport.query(filters, signal),
           publish: (event, signal) => writer.publish(event, signal),
+          isNotSent: (error) => error instanceof PublishNotSent,
           signal: lifetime.signal,
         })
       : undefined;

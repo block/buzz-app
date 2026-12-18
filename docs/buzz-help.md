@@ -1005,6 +1005,14 @@ does an item filed under a label this version doesn't offer; change its label
 from the chip on its row. Saved items are stored encrypted on your relay so only
 you can read them, and sync across your devices.
 
+Under **Completed**, **⋯ → Delete** on a row deletes that item, and **Delete
+all** in the list's heading deletes every one. Each shows **Undo** for 15
+seconds before anything is sent to your relay. Closing that notice sends the
+delete right away; quitting Buzz before then deletes nothing. Once sent, a
+delete is permanent, and your other devices stop showing the item. If one
+fails, its item comes back with **Try again**. Only done and dismissed items
+can be deleted.
+
 ## Smart routing
 
 Smart routing is a bundled plugin, off by default. Turn it on in **Settings →

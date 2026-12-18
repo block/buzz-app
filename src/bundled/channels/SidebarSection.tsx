@@ -77,6 +77,7 @@ export function SidebarSection({
   headerMetadata,
   headerActions,
   headerNotice,
+  headerAccessory,
   hideMoreActions = false,
   createChannel,
   createSection,
@@ -113,6 +114,10 @@ export function SidebarSection({
   headerMetadata?: string | undefined;
   headerActions?: ReactNode;
   headerNotice?: ReactNode;
+  /** A status beside the title, in the heading's trailing slot. A section
+   * that can show one passes false while it has none, so the slot, and the
+   * actions and dialogs mounted beside it, stay in place when it appears. */
+  headerAccessory?: ReactNode;
   onRemove?: (() => unknown) | undefined;
   menuActions?:
     | ((
@@ -505,7 +510,14 @@ export function SidebarSection({
         disclosure
         revealActions
         actions={inSubnav ? undefined : headingActions}
-        trailing={headingMetadata ? { metadata: headingMetadata } : undefined}
+        trailing={
+          headingMetadata || headerAccessory !== undefined
+            ? {
+                metadata: headingMetadata,
+                accessory: inSubnav ? undefined : headerAccessory,
+              }
+            : undefined
+        }
       >
         {nameEditor && !inSubnav ? (
           nameEditor
@@ -603,6 +615,7 @@ export function SidebarSection({
           title={title}
           label={titleLabel}
           actions={inSubnav ? headingActions : undefined}
+          accessory={headerAccessory}
           editor={inSubnav ? nameEditor : undefined}
         >
           {display === "icons" ? (

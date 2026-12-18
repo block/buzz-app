@@ -992,7 +992,7 @@ it("offers a compact retry for a visibility failure recovery cannot fix", async 
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Hidden conversations could not be refreshed.",
     );
-    expect(document.querySelector('[data-channel-id="alpha"]')).not.toBeNull();
+    expect(await screen.findByRole("button", { name: "alpha" })).toBeVisible();
     expect(read).toHaveBeenCalledOnce();
     read.mockResolvedValue([]);
     fireEvent.click(retry);

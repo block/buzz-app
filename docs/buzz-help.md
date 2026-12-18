@@ -320,6 +320,9 @@ if that desktop app is up and running.
   the link as `<…>`.
 - **Thread replies.** Select **Also send to channel** beside Send when writing a
   direct reply to show it in the channel as well as in the thread.
+- **Minimize a message.** On your own top-level channel message, choose
+  **… → Minimize** to show it as a thread title for everyone. Choose
+  **… → Show in full** on the title to restore the message.
 - **Thread titles and agent relays.** In a channel or conversation **…**
   menu, choose **Compact rows** (the default) or **Gutter marks** for
   title-only thread roots and verified agent relays (including first-level

@@ -159,7 +159,8 @@ const identifier = /^(?=.{1,80}$)[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/;
 const section = /^[a-z0-9][a-z0-9._-]{0,127}(?:\/[a-z0-9][a-z0-9._-]{0,127})?$/;
 const provider = /^[a-z0-9][a-z0-9._-]{0,127}\/[a-z0-9][a-z0-9._-]{0,127}$/;
 const hex = /^[a-f0-9]{64}$/i;
-const channelPattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/;
+/** The channel ID grammar of conversation targets and links. */
+export const CHANNEL_ID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,255}$/;
 const paramKey = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const gitCommit = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i;
 const MAX_PARAMS = 16;
@@ -576,7 +577,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
               ? { rootId: text(input.rootId, hex).toLowerCase() }
               : {}),
             ...(input.channelId !== undefined
-              ? { channelId: text(input.channelId, channelPattern) }
+              ? { channelId: text(input.channelId, CHANNEL_ID) }
               : {}),
           });
         }
@@ -600,7 +601,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
               ? { rootId: text(input.rootId, hex).toLowerCase() }
               : {}),
             ...(input.channelId !== undefined
-              ? { channelId: text(input.channelId, channelPattern) }
+              ? { channelId: text(input.channelId, CHANNEL_ID) }
               : {}),
           };
           layer = Object.freeze(
@@ -619,7 +620,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
           version: 1,
           kind: "conversation",
           scope: boundScope(value.scope),
-          channelId: text(value.channelId, channelPattern),
+          channelId: text(value.channelId, CHANNEL_ID),
           ...(value.messageId !== undefined
             ? { messageId: text(value.messageId, hex).toLowerCase() }
             : {}),
@@ -648,7 +649,7 @@ export function parseOpenTarget(input: unknown): OpenTarget {
             ? { inlineReveal: text(value.inlineReveal, hex).toLowerCase() }
             : {}),
           ...(value.inlineChannel !== undefined
-            ? { inlineChannel: text(value.inlineChannel, channelPattern) }
+            ? { inlineChannel: text(value.inlineChannel, CHANNEL_ID) }
             : {}),
           ...(layer ? { layer } : {}),
         };

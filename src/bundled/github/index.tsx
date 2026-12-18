@@ -70,6 +70,7 @@ import {
   SoloPullLauncher,
 } from "./SoloPull";
 import { watchPulls } from "./watcher";
+import { AutoFix } from "./AutoFix";
 import { presentPull } from "./attention";
 import { SubmitReview } from "./SubmitReview";
 import { createPanelMemory, type PanelMemory } from "./panel-memory";
@@ -150,6 +151,16 @@ export const apply: PluginModule["apply"] = (ctx) => {
                 pullsFor={pullsFor}
                 channelId={channelId}
                 url={url}
+              />
+            ),
+            autoFix: (url: string, label: string, pull: Checklist) => (
+              <AutoFix
+                relay={ctx.relay}
+                agents={ctx.agents}
+                channelId={channelId}
+                url={url}
+                label={label}
+                pull={pull}
               />
             ),
           })}
@@ -435,6 +446,7 @@ export function GitHubPanel({
   memory: sharedMemory,
   chatLink,
   resolveActions,
+  autoFix,
 }: PanelProps & {
   resolveActions?:
     | ((
@@ -452,6 +464,10 @@ export function GitHubPanel({
   memory?: PanelMemory | undefined;
   /** Links a pull request to the chat the panel was opened from. */
   chatLink?: ((url: string) => ReactNode) | undefined;
+  /** Turns auto-fix on or off for the chat the panel was opened from. */
+  autoFix?:
+    | ((url: string, label: string, pull: Checklist) => ReactNode)
+    | undefined;
 }) {
   const [attempt, retry] = useState(0);
   const diffLink = useMemo(() => parsePullDiffLink(target), [target]);
@@ -480,6 +496,7 @@ export function GitHubPanel({
       channelId={context?.channelId}
       chatLink={chatLink}
       resolveActions={resolveActions}
+      autoFix={autoFix}
       retry={() => retry(attempt + 1)}
     />
   ) : (
@@ -520,6 +537,7 @@ function ObjectPanel({
   channelId,
   chatLink,
   resolveActions,
+  autoFix,
   retry,
 }: {
   reference: GitHubReference;
@@ -539,6 +557,9 @@ function ObjectPanel({
         pull: Checklist,
         action: "failures" | "conflicts",
       ) => ReactNode)
+    | undefined;
+  autoFix:
+    | ((url: string, label: string, pull: Checklist) => ReactNode)
     | undefined;
   retry(): void;
 }) {
@@ -993,6 +1014,14 @@ function ObjectPanel({
                     />
                   )}
                   {chatLink?.(reference.url)}
+                  {typeof loaded === "object" &&
+                    loaded.checklist &&
+                    gh &&
+                    autoFix?.(
+                      reference.url,
+                      `${repositoryName ?? reference.repository}${reference.label}`,
+                      loaded.checklist,
+                    )}
                   {result.body && (
                     <div className={styles.description}>
                       <GitHubBody

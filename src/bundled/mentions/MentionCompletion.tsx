@@ -46,11 +46,9 @@ import {
 // Retry, until a later read of those names succeeds or the demand resets.
 type Demand = {
   generation: number;
-  evictions: number;
   cancelledReads: number;
   limit: number;
-  pending: number;
-  ids: Set<string>;
+  ids: Map<string, number>;
   failed: Set<string>;
 };
 const demands = new WeakMap<ComposerSession, Demand>();
@@ -63,10 +61,6 @@ function settle(
 ) {
   // A reset demand starts over; its old outcome is stale.
   if (demands.get(session) !== demand) return;
-  // Don't restart on evictions from this read. At capacity, a page can trade
-  // one roster name for another without making any room for the rest.
-  if (--demand.pending === 0)
-    demand.evictions = session.profiles.evictions?.() ?? 0;
   for (const id of ids) {
     // A batch that failed may still have answered for some of its names.
     if (failed && !session.profiles.snapshot().has(id)) demand.failed.add(id);
@@ -118,6 +112,7 @@ export function MentionCompletion({
     ids: string[];
   }>(undefined);
   const [attempt, retry] = useState(0);
+  const [repairPass, continueRepair] = useState(0);
   const handledAttempt = useRef(0);
   // A failed read reports only names still unresolved: a member loaded since
   // (by any reader) or known unnamed, or one no longer in the roster, is not.
@@ -161,54 +156,96 @@ export function MentionCompletion({
     const cacheLimit = session.profiles.limit?.() ?? PROFILE_CACHE_BASE;
     const limit = profileRosterRoom(cacheLimit);
     // A shrink can cancel an active read even if the limit returns to its
-    // previous value. Unlike cache churn, cancellation invalidates in-flight
-    // demand and must survive settle() absorbing the combined eviction count.
+    // previous value. Cancelled reads need to be retried, not counted as churn.
     const cancelledReads = session.profiles.cancelledReads?.() ?? 0;
     let demand = demands.get(session);
     if (
       demand?.generation !== profileGeneration ||
       demand.limit !== cacheLimit ||
-      demand.cancelledReads !== cancelledReads ||
-      (!demand.pending && demand.evictions < evictions)
+      demand.cancelledReads !== cancelledReads
     ) {
       demand = {
         generation: profileGeneration,
-        evictions,
         cancelledReads,
         limit: cacheLimit,
-        pending: 0,
-        ids: new Set(),
+        ids: new Map(),
         failed: new Set(),
       };
       demands.set(session, demand);
       for (const listener of failureListeners.get(session) ?? []) listener();
     }
     const requested = demand.ids;
-    // A member a completed read found no profile for stays known unnamed, so
-    // reopening the menu does not read it again; Retry does.
+    const loaded = session.profiles.snapshot();
     const unnamed = session.profiles.unnamed?.();
     const roster = memberKey.split(":").filter(Boolean);
-    // Only this roster's earlier requests use its allowance: another channel's
-    // members must not stop this one from loading.
-    const asked = roster.filter((id) => requested.has(id)).length;
+    // Scope the cause to the channel, not the chooser mount: keystrokes may
+    // remount it, but a different channel's late pages don't own its demand.
+    const evictionSource = `mention-roster:${channelId ?? ""}`;
+    const repair: string[] = [];
+    let asked = 0;
+    for (const id of roster) {
+      const revision = requested.get(id);
+      if (revision === undefined) continue;
+      asked++;
+      // A verified name can stay in the snapshot without its kind-0 picture
+      // and agent metadata. Only the raw event proves that profile is resident.
+      const resident = session.profiles.event
+        ? !!session.profiles.event(id)
+        : loaded.has(id);
+      if (resident || unnamed?.has(id)) continue;
+      if (session.profiles.evictedSince?.(id, revision, evictionSource))
+        repair.push(id);
+    }
     const explicit = attempt !== handledAttempt.current;
     handledAttempt.current = attempt;
-    const ids = roster
-      .filter((id) => explicit || (!requested.has(id) && !unnamed?.has(id)))
-      .slice(0, explicit ? limit : Math.max(0, limit - asked));
+    const ids = explicit
+      ? roster.slice(0, limit)
+      : [
+          ...repair.slice(0, limit),
+          ...roster
+            .filter((id) => !requested.has(id) && !unnamed?.has(id))
+            .slice(0, Math.max(0, limit - asked)),
+        ];
     if (!ids.length) return;
-    for (const id of ids) requested.add(id);
+    for (const id of ids) requested.set(id, evictions);
+    // Touch the resident roster too, so repair evicts older, unrelated names
+    // before it pushes out more names from this channel.
+    if (!explicit && repair.length)
+      ids.push(
+        ...roster
+          .filter((id) => loaded.has(id) && session.profiles.event?.(id))
+          .slice(0, Math.max(0, cacheLimit - ids.length)),
+      );
     // Retry is explicit: a foreground read rereads known absences. The
     // outcome belongs to the session's demand, not this keystroke's mount.
     const current = demand;
-    current.pending++;
+    let active = true;
+    const finish = (failed: boolean) => {
+      settle(session, current, ids, failed);
+      // A settled repair might not evict anything. Recheck the still-eligible
+      // tail even then. If the chooser moved, its new effect owns demand.
+      if (active && !explicit && repair.length > limit)
+        continueRepair(repairPass + 1);
+    };
     void session.profiles
-      .ensure(ids, explicit ? "foreground" : "background")
+      .ensure(ids, explicit ? "foreground" : "background", { evictionSource })
       .then(
-        () => settle(session, current, ids, false),
-        () => settle(session, current, ids, true),
+        () => finish(false),
+        () => finish(true),
       );
-  }, [session, memberKey, attempt, draftRoster, profileGeneration, evictions]);
+    return () => {
+      active = false;
+    };
+  }, [
+    session,
+    channelId,
+    memberKey,
+    attempt,
+    draftRoster,
+    profileGeneration,
+    evictions,
+    repairPass,
+  ]);
   useEffect(() => {
     const members = memberKey ? memberKey.split(":") : [];
     const admitted =

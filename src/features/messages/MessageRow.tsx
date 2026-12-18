@@ -3,6 +3,7 @@ import {
   isThreadTitleLine,
   threadTitleText,
 } from "./thread-title-line";
+import { type MinimizedMessage, openMinimized } from "./minimized-messages";
 import { ForwardedMessage } from "./ForwardedMessage";
 import { DownloadImagesMenuItem } from "./MediaDownloadAction";
 import { requestWork, isSettledWork } from "../agents/request-work";
@@ -305,6 +306,8 @@ export type MessageRowProps = {
 
 // A thread keeps its request across row remounts. Plugins pass numbers.
 type InternalMessageRowProps = MessageRowProps & {
+  minimized?: MinimizedMessage | undefined;
+  keepExpanded?: boolean | undefined;
   localOnly?: boolean | undefined;
   mediaSeek?: MediaSeek | undefined;
   /** The summary of the row's reply branch, from the host that draws the
@@ -1985,7 +1988,7 @@ function MessageRowContent({
     >
       {day && <DayDivider createdAt={row.createdAt} />}
       <div
-        ref={rowRef}
+        ref={renderMessage && withToolbar ? undefined : rowRef}
         className={styles.message}
         data-highlight-surface=""
         data-thread-open={threadOpen || undefined}
@@ -2368,6 +2371,10 @@ export const MessageRow = memo(function AudienceMessageRow(
     row.threadTitle ? props.extensions?.messages : undefined,
     row,
   );
+  // A kept agents-only relay also needs the verified byline and attribution.
+  const showRelay = props.keepExpanded
+    ? row.relayedFrom?.verified
+    : isVerifiedRelay(row);
   // Plugin content in this row opens targets as the row's own links do.
   return (
     <TargetOpenerProvider
@@ -2395,7 +2402,11 @@ export const MessageRow = memo(function AudienceMessageRow(
             {branchSummary}
           </>
         )
-      ) : isVerifiedRelay(row) ? (
+      ) : props.keepExpanded && !showRelay ? (
+        <FullMessageRow {...props} />
+      ) : props.minimized ? (
+        <ThreadTitleRow {...props} />
+      ) : showRelay ? (
         <>
           <RelayedMessageRow {...line} />
           {branchSummary}
@@ -2856,41 +2867,33 @@ function withoutRelayNoticeRow(row: ChannelMessage): ChannelMessage {
   };
 }
 
-/** Another agent's message that its owner relayed here from another chat. It
- * reads as that agent's quiet line, never as the signer's own message, and
- * opens to the text without the notice older clients show in its place. */
-function RelayedMessageRow(props: InternalMessageRowProps) {
-  const { row, session, media, participantProfiles, agentPubkeys } = props;
-  const source = row.relayedFrom;
+function useLineAttribution(props: InternalMessageRowProps) {
+  const { row, session, participantProfiles } = props;
   const references = props.references ?? session;
-  const [localOpen, setLocalOpen] = useState(false);
-  const controlled = props.relayOpen !== undefined;
-  const open = controlled ? props.relayOpen : localOpen;
-  const keepMounted = props.keepMounted;
-  useEffect(() => {
-    if (open) return keepMounted?.(row.id);
-  }, [open, keepMounted, row.id]);
+  const source = row.relayedFrom?.verified ? row.relayedFrom : undefined;
   const resolveName = useChannelIdentityNames(references, row.channelId);
   // It reads only the chat the agent relayed from.
   const directory = useReferenceDirectory(references, participantProfiles, {
     texts: [],
-    channelIds: source?.channelId === undefined ? [] : [source.channelId],
+    channelIds: !source?.channelId ? [] : [source.channelId],
   });
-  const showTime = useMessageTimeVisible(references?.channels, row.channelId);
-  // The button's name carries the full date, so it follows time zone changes.
-  useLocalDay();
-  const shown = useMemo(() => withoutRelayNoticeRow(row), [row]);
-  if (!source) return null;
   const name = (pubkey: string) =>
     resolveName(
       pubkey,
       (pubkey === row.authorId ? props.profile : directory.profiles.get(pubkey))
         ?.name ?? pubkey.slice(0, 10),
     );
-  const agent = {
-    name: name(source.agent),
-    profile: directory.profiles.get(source.agent),
+  const authorId = effectiveMessageAuthor(row);
+  const authorProfile =
+    authorId === row.authorId
+      ? props.profile
+      : (directory.profiles.get(authorId) ??
+        session?.profiles.snapshot().get(authorId));
+  const author = {
+    name: resolveName(authorId, authorProfile?.name ?? authorId.slice(0, 10)),
+    profile: authorProfile,
   };
+  if (!source) return { author };
   const recipients = row.mentions
     .filter((pubkey) => pubkey !== source.agent)
     .map(name);
@@ -2898,6 +2901,66 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
   const chat = directory.channels.find((item) => item.id === source.channelId);
   const chatLabel =
     chat && `${chat.channelType === "dm" ? "" : "#"}${chat.name}`;
+  return {
+    author,
+    chatLabel,
+    chatLink: chat && (
+      <>
+        <span
+          className={styles.relayedSubtle}
+          data-relayed-source=""
+          data-relayed-from={chat.channelType === "dm" ? "dm" : ""}
+          aria-hidden="true"
+        >
+          from
+        </span>
+        <span className={styles.relayedChat} data-relayed-source="">
+          <MessageLink
+            url={`buzz://channel/${encodeURIComponent(chat.id)}`}
+            label={chatLabel}
+            registry={props.extensions?.links}
+            onOpenLink={(url) => props.onOpenLink(url)}
+            session={session}
+            scope={props.scope}
+            channelPrivate={!!chat.private}
+          />
+        </span>
+      </>
+    ),
+    footer: (
+      <p className={styles.relayedFooter}>
+        Sent as{" "}
+        {row.authorId === (props.viewer ?? session?.viewer)
+          ? "you"
+          : name(row.authorId)}
+        {recipients.length > 0 && ` · to ${recipients.join(", ")}`}
+      </p>
+    ),
+  };
+}
+
+/** Another agent's message that its owner relayed here from another chat. It
+ * reads as that agent's quiet line, never as the signer's own message, and
+ * opens to the text without the notice older clients show in its place. */
+function RelayedMessageRow(props: InternalMessageRowProps) {
+  const { row, session, media, agentPubkeys } = props;
+  const source = row.relayedFrom;
+  const references = props.references ?? session;
+  const [localOpen, setLocalOpen] = useState(false);
+  const controlled = props.relayOpen !== undefined;
+  const disclosed =
+    !props.keepExpanded && (controlled ? props.relayOpen : localOpen);
+  const open = props.keepExpanded || disclosed;
+  const keepMounted = props.keepMounted;
+  useEffect(() => {
+    if (disclosed) return keepMounted?.(row.id);
+  }, [disclosed, keepMounted, row.id]);
+  const attribution = useLineAttribution(props);
+  const { author: agent, chatLabel } = attribution;
+  const showTime = useMessageTimeVisible(references?.channels, row.channelId);
+  useLocalDay();
+  const shown = useMemo(() => withoutRelayNoticeRow(row), [row]);
+  if (!source) return null;
   const excerpt = Array.from(
     messagePreviewText(shown.content).replace(/\s+/g, " "),
   );
@@ -2938,6 +3001,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
             {/* The whole line opens it; only the source chat link sits above. */}
             <div className={styles.relayedHeader} data-open={open || undefined}>
               <Collapsible.Trigger
+                disabled={props.keepExpanded}
                 ref={trigger}
                 data-buzz-ui=""
                 className={styles.relayedTrigger}
@@ -2962,29 +3026,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
               <span className={styles.relayedName} aria-hidden="true">
                 {agent.name}
               </span>
-              {chat && (
-                <>
-                  <span
-                    className={styles.relayedSubtle}
-                    data-relayed-source=""
-                    data-relayed-from={chat.channelType === "dm" ? "dm" : ""}
-                    aria-hidden="true"
-                  >
-                    from
-                  </span>
-                  <span className={styles.relayedChat} data-relayed-source="">
-                    <MessageLink
-                      url={`buzz://channel/${encodeURIComponent(chat.id)}`}
-                      label={chatLabel}
-                      registry={props.extensions?.links}
-                      onOpenLink={(url) => props.onOpenLink(url)}
-                      session={session}
-                      scope={props.scope}
-                      channelPrivate={!!chat.private}
-                    />
-                  </span>
-                </>
-              )}
+              {attribution.chatLink}
               <span className={styles.relayedPreview} aria-hidden="true">
                 {!open && preview}
               </span>
@@ -3007,10 +3049,12 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
                   visible={showTime}
                 />
               </span>
-              <CaretRightIcon
-                className={styles.relayedCaret}
-                aria-hidden="true"
-              />
+              {!props.keepExpanded && (
+                <CaretRightIcon
+                  className={styles.relayedCaret}
+                  aria-hidden="true"
+                />
+              )}
             </div>
             <Collapsible.Panel
               className={styles.relayedPanel}
@@ -3019,13 +3063,7 @@ function RelayedMessageRow(props: InternalMessageRowProps) {
             >
               <div className={styles.relayedBody}>
                 {messageContent()}
-                <p className={styles.relayedFooter}>
-                  Sent as{" "}
-                  {row.authorId === (props.viewer ?? session?.viewer)
-                    ? "you"
-                    : name(row.authorId)}
-                  {recipients.length > 0 && ` · to ${recipients.join(", ")}`}
-                </p>
+                {attribution.footer}
               </div>
             </Collapsible.Panel>
           </Collapsible.Root>
@@ -3057,32 +3095,37 @@ const titleLine = (
  * reads as one line in the timeline: who started it, the title, the thread's
  * summary and the time. The line opens the thread, where the root is shown in
  * full, unless a plugin action placed `open` claims it; Reply and the summary
- * still open the thread. The message menu keeps its usual actions. */
-function ThreadTitleRow(props: MessageRowProps) {
-  const { row, session, media, agentPubkeys, onOpenThread } = props;
+ * still open the thread. Minimized renderers and Solo titles without replies
+ * open inline unless a plugin handles the click. */
+function ThreadTitleRow(props: InternalMessageRowProps) {
+  const {
+    row,
+    session,
+    media,
+    agentPubkeys,
+    onOpenThread,
+    minimized,
+    keepMounted,
+    relayOpen,
+  } = props;
+  const expanded = !!minimized && !!relayOpen;
+  useEffect(() => {
+    if (expanded) return keepMounted?.(row.id);
+  }, [expanded, keepMounted, row.id]);
+  const Entry = minimized ? Collapsible.Root : "div";
   const references = props.references ?? session;
-  const resolveName = useChannelIdentityNames(references, row.channelId);
-  // This row reads only author profiles, never channel mentions.
-  const directory = useReferenceDirectory(
-    references,
-    props.participantProfiles,
-    [],
-  );
+  const {
+    author: { name, profile: authorProfile },
+    chatLabel,
+    chatLink,
+    footer,
+  } = useLineAttribution(props);
   const showTime = useMessageTimeVisible(references?.channels, row.channelId);
   // The button's name carries the full date, so it follows time zone changes.
   useLocalDay();
   const authorId = effectiveMessageAuthor(row);
-  const authorProfile =
-    authorId === row.authorId
-      ? props.profile
-      : (directory.profiles.get(authorId) ??
-        session?.profiles.snapshot().get(authorId));
-  const name = resolveName(
-    authorId,
-    authorProfile?.name ?? authorId.slice(0, 10),
-  );
   const shown = useMemo(() => withoutRelayNoticeRow(row), [row]);
-  const bodyTitle = threadTitleText(shown.content);
+  const bodyTitle = minimized?.title ?? threadTitleText(shown.content);
   const title = bodyTitle || threadTitleText(shown.content, row.attachments);
   // The line shows the kind badge its gutter mark and hover row show.
   const mark = matchingGutterMark(
@@ -3101,7 +3144,7 @@ function ThreadTitleRow(props: MessageRowProps) {
       {...props}
       shownRow={shown}
       withToolbar
-      opensRow
+      opensRow={!minimized}
       summaryWithoutAuthor
       alignViewer={false}
       day={false}
@@ -3109,17 +3152,25 @@ function ThreadTitleRow(props: MessageRowProps) {
       stackPrevious
       stackNext
       renderMessage={(
-        _messageContent,
+        messageContent,
         trigger,
         { summary, response, reactions, toolbar, rowRef, open },
       ) => (
         <div
           className={styles.relayedRow}
           data-thread-title=""
-          data-layout="timeline"
+          data-layout={props.layout ?? "timeline"}
         >
           {props.day && <DayDivider createdAt={row.createdAt} />}
-          <div
+          <Entry
+            {...(minimized && {
+              open: expanded,
+              onOpenChange: (next: boolean) => {
+                if (next && openMinimized(row, minimized.renderer, mark))
+                  return;
+                props.onRelayOpenChange?.(row.id, next);
+              },
+            })}
             ref={rowRef}
             className={styles.relayedEntry}
             data-highlight-surface=""
@@ -3127,20 +3178,33 @@ function ThreadTitleRow(props: MessageRowProps) {
             aria-current={props.threadOpen ? true : undefined}
             data-message-id={row.id}
           >
-            <div className={styles.relayedHeader} data-message-action-anchor="">
-              <button
-                ref={trigger}
-                type="button"
-                data-buzz-ui=""
-                className={styles.relayedTrigger}
-                aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
-                onClick={(event) => {
-                  event.currentTarget.focus({ preventScroll: true });
-                  if (open?.activate()) return;
-                  if (props.onOpenTitle) props.onOpenTitle();
-                  else onOpenThread?.(row.id, row.id);
-                }}
-              />
+            <div
+              className={styles.relayedHeader}
+              data-open={expanded || undefined}
+              data-message-action-anchor=""
+            >
+              {minimized ? (
+                <Collapsible.Trigger
+                  ref={trigger}
+                  data-buzz-ui=""
+                  className={styles.relayedTrigger}
+                  aria-label={`${minimized.renderer?.title ?? mark?.title ?? "Message"} by ${name}${chatLabel ? ` from ${chatLabel}` : ""}: ${title}${attachmentNotice}, ${formatFullTimestamp(row.createdAt)}`}
+                />
+              ) : (
+                <button
+                  ref={trigger}
+                  type="button"
+                  data-buzz-ui=""
+                  className={styles.relayedTrigger}
+                  aria-label={`${open ? `${open.title}: ` : ""}${mark?.title ?? "Thread"} by ${name}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
+                  onClick={(event) => {
+                    event.currentTarget.focus({ preventScroll: true });
+                    if (open?.activate()) return;
+                    if (props.onOpenTitle) props.onOpenTitle();
+                    else onOpenThread?.(row.id, row.id);
+                  }}
+                />
+              )}
               <span className={styles.relayedAvatar} aria-hidden="true">
                 <AgentAvatar
                   session={session}
@@ -3162,11 +3226,16 @@ function ThreadTitleRow(props: MessageRowProps) {
               <span className={styles.relayedName} aria-hidden="true">
                 {name}
               </span>
+              {chatLink}
               <span className={styles.threadTitleIcon} aria-hidden="true">
-                <GutterMarkBadge mark={mark} />
+                <GutterMarkBadge
+                  mark={mark}
+                  message={row}
+                  renderer={minimized?.renderer}
+                />
               </span>
               <span className={styles.threadTitleText} aria-hidden="true">
-                {props.extensions && bodyTitle ? (
+                {!minimized?.renderer && props.extensions && bodyTitle ? (
                   <InlineText
                     registry={props.extensions.inline}
                     content={{ text: title, message: shown }}
@@ -3190,7 +3259,7 @@ function ThreadTitleRow(props: MessageRowProps) {
                   <EditedMarker />
                 </span>
               )}
-              {summary && (
+              {!expanded && summary && (
                 <span className={styles.threadTitleSummary}>{summary}</span>
               )}
               <span className={styles.relayedTime} aria-hidden="true">
@@ -3202,15 +3271,34 @@ function ThreadTitleRow(props: MessageRowProps) {
               {session?.relayAuthor && (
                 <PinnedLineMark session={session} row={row} />
               )}
+              {minimized && (
+                <CaretRightIcon
+                  className={styles.relayedCaret}
+                  aria-hidden="true"
+                />
+              )}
               {toolbar}
             </div>
-            {(reactions || response) && (
-              <div className={styles.threadTitleBelow}>
-                {reactions}
-                {response}
-              </div>
+            {minimized ? (
+              <Collapsible.Panel
+                className={styles.relayedPanel}
+                inert={!expanded || undefined}
+                aria-hidden={!expanded || undefined}
+              >
+                <div className={styles.relayedBody}>
+                  {messageContent()}
+                  {footer}
+                </div>
+              </Collapsible.Panel>
+            ) : (
+              (reactions || response) && (
+                <div className={styles.threadTitleBelow}>
+                  {reactions}
+                  {response}
+                </div>
+              )
             )}
-          </div>
+          </Entry>
         </div>
       )}
     />

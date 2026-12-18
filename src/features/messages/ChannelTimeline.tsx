@@ -1,4 +1,5 @@
 // biome-ignore-all lint/a11y/noNoninteractiveTabindex: The history region must support keyboard scrolling.
+import { useMinimization, useMinimizationFocus } from "./minimized-messages";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import { TargetOpenerProvider } from "../conversation/opener";
 import { GutterMarkRun } from "./GutterMarkRun";
@@ -981,16 +982,21 @@ function Timeline({
       });
   }, []);
   const titlePresentation = useThreadTitlePresentation(scope, channelId);
-  const messageRenderers = useSyncExternalStore(
-    extensions?.messages?.subscribe ?? noSubscribe,
-    extensions?.messages?.snapshot ?? noContributions,
-    noContributions,
+  const { messageRenderers, minimized, kept, separate } = useMinimization(
+    chronologicalRows,
+    extensions,
+    viewer ?? queries.viewer,
+    "timeline",
+    undefined,
+    startsThreads,
   );
   const titleRuns = useMemo(() => {
     if (titlePresentation !== "gutter") return [];
     return gutterRuns(
       chronologicalRows,
       (row) => {
+        if (kept.has(row.id)) return false;
+        if (minimized.has(row.id)) return true;
         if (findMessageRenderer(messageRenderers, row)) return false;
         if (isGutterEligibleRelay(row))
           return !row.threadRootId && row.replyCount === 0;
@@ -1004,6 +1010,8 @@ function Timeline({
     chronologicalRows,
     startsThreads,
     messageRenderers,
+    minimized,
+    kept,
     newMessageBoundaryId,
   ]);
   const gutterIds = useMemo(
@@ -1011,13 +1019,20 @@ function Timeline({
     [titleRuns],
   );
   const relayed = useMemo(
-    () => relayedRuns(chronologicalRows, newMessageBoundaryId, gutterIds),
-    [chronologicalRows, newMessageBoundaryId, gutterIds],
+    () =>
+      relayedRuns(
+        chronologicalRows,
+        newMessageBoundaryId,
+        new Set([...gutterIds, ...separate]),
+      ),
+    [chronologicalRows, newMessageBoundaryId, gutterIds, separate],
   );
   const presentation = useActivityPresentation(
     chronologicalRows,
     queries.agentActivity,
     agentPubkeys,
+    undefined,
+    separate,
   );
   const followingAgents = useMemo(
     () => agentsPostingAfter(chronologicalRows, agentPubkeys),
@@ -1482,9 +1497,19 @@ function Timeline({
   const detached = useRef(false);
   detached.current = !!window.hasNewer && !window.refreshing;
   const messageDensity = useMessageDensity();
+  useMinimizationFocus({
+    scroller,
+    kept,
+    focusedMessageId,
+    runs: titleRuns,
+    expandedActivity,
+    compact: messageDensity === "compact",
+    viewer: viewer ?? queries.viewer,
+  });
   const gutterArrival = useGutterArrivalPreview({
     enabled: titlePresentation === "gutter",
     runs: titleRuns,
+    minimized,
     rows,
     windowStatus: window.status,
     awaitingHead,
@@ -1760,10 +1785,10 @@ function Timeline({
           : run.gutter.map((row) => row.id),
       ),
     );
-    if (!hidden.size) return;
+    if (!hidden.size && !kept.size) return;
     const toPrune: string[] = [];
     for (const id of openRelays) {
-      if (hidden.has(id)) toPrune.push(id);
+      if (hidden.has(id) || kept.has(id)) toPrune.push(id);
     }
     if (!toPrune.length) return;
     setOpenRelays((current) => {
@@ -1779,10 +1804,10 @@ function Timeline({
       for (const id of toPrune) next.delete(id);
       return next;
     });
-  }, [openRelays, titleRuns, expandedActivity]);
+  }, [openRelays, titleRuns, expandedActivity, kept]);
   const activityReveal = useRef<unknown[]>([]);
-  const relayReveal = useRef<
-    { id: string; request: unknown; relayed: boolean } | undefined
+  const disclosureReveal = useRef<
+    { id: string; request: unknown; inline: boolean } | undefined
   >(undefined);
   useLayoutEffect(() => {
     const id = targetId ?? revealMessageId;
@@ -1804,18 +1829,22 @@ function Timeline({
       )
         setExpandedActivity((expanded) => new Set([...expanded, ...older]));
     }
-    const relayedTarget = isVerifiedRelay(targetRow);
-    const prior = relayReveal.current;
+    // A late renderer or root can introduce a disclosure after navigation.
+    // A kept card is already visible, so clearing a policy is not a new reveal.
+    const inline = isVerifiedRelay(targetRow) || separate.has(targetRow.id);
+    const prior = disclosureReveal.current;
     const sameReveal = prior?.id === id && Object.is(prior.request, request);
-    if (!sameReveal || prior.relayed !== relayedTarget) {
-      relayReveal.current = { id, request, relayed: relayedTarget };
-      if (relayedTarget) {
+    if (!sameReveal || prior.inline !== inline) {
+      disclosureReveal.current = { id, request, inline };
+      if (inline && !kept.has(targetRow.id)) {
         setOpenRelays((current) =>
           current.has(id) ? current : new Set([...current, id]),
         );
       }
     }
   }, [
+    separate,
+    kept,
     activity,
     chronologicalRows,
     targetId,
@@ -3306,7 +3335,7 @@ function Timeline({
             const stacksUnderPrevious =
               !!previousRow &&
               !foldedActivity.has(previousRow.id) &&
-              continuesMessageGroup(previousRow, row);
+              continuesMessageGroup(previousRow, row, minimized);
             const renderMessage = (
               row: ChannelMessage,
               inside = false,
@@ -3357,7 +3386,7 @@ function Timeline({
                       liveAgentsStackWithPrevious(liveAgents, row.authorId)) ||
                     (!!nextRow &&
                       !foldedActivity.has(nextRow.id) &&
-                      continuesMessageGroup(row, nextRow))
+                      continuesMessageGroup(row, nextRow, minimized))
                   }
                   session={queries}
                   scope={scope}
@@ -3379,6 +3408,8 @@ function Timeline({
                   canOpenLink={canOpenLink}
                   onOpenThread={onOpenThread}
                   onOpenTitle={onOpenTitle}
+                  minimized={minimized.get(row.id)}
+                  keepExpanded={kept.has(row.id)}
                   relayOpen={openRelays.has(row.id)}
                   onRelayOpenChange={handleRelayOpenChange}
                   startsThreads={startsThreads}
@@ -3452,6 +3483,7 @@ function Timeline({
                       })()}
                     {"gutter" in disclosure ? (
                       <GutterMarkRun
+                        minimized={minimized}
                         run={disclosure}
                         renderMembership={renderMembership}
                         gutterMarks={extensions?.gutterMarks}
@@ -3673,7 +3705,3 @@ function Timeline({
     </>
   );
 }
-
-const noSubscribe = () => () => {};
-const emptyContributions: readonly never[] = [];
-const noContributions = () => emptyContributions;

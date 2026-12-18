@@ -113,9 +113,16 @@ function ChannelSubscriptions({
   const inventory = status === "live" || status === "stale";
   const available = (
     archivePending || archiveError || !inventory ? [] : (integrations ?? [])
-  ).filter(
-    (entry) => !subscribed.has(entry.agent) && !archivedAgents.has(entry.agent),
-  );
+  )
+    .filter(
+      (entry) =>
+        !subscribed.has(entry.agent) && !archivedAgents.has(entry.agent),
+    )
+    .sort(
+      (a, b) =>
+        Number(!!session.viewer && b.owner === session.viewer) -
+        Number(!!session.viewer && a.owner === session.viewer),
+    );
   const identity = useIdentities(session, [
     ...subscriptions.map((entry) => entry.agent),
     ...(integrations ?? []).map((entry) => entry.owner),
@@ -403,7 +410,10 @@ function ChannelSubscriptions({
               key={`${current?.agent ?? ADD}:${form}`}
               value={filter}
               disabled={!!busy || !canManage}
-              onChange={setFilter}
+              onChange={(value) => {
+                if (adding) setAgent(chosen);
+                setFilter(value);
+              }}
             />
             {!canManage && (
               <p role="status" className={styles.help}>

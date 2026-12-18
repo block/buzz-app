@@ -10,12 +10,20 @@ async function openDelivery(
     seedHistory = true,
     privateChannel = false,
     communityOrigin = community,
+    transientAddressFailure = false,
   } = {},
 ) {
   await page.goto(`${sourceOrigin}/message-delivery-test`);
   return page.evaluate(
-    async ({ endpoint, seedHistory, privateChannel, communityOrigin }) => {
+    async ({
+      endpoint,
+      seedHistory,
+      privateChannel,
+      communityOrigin,
+      transientAddressFailure,
+    }) => {
       const { eventDto } = await import("/src/features/relay/events.ts");
+      const { httpReadError } = await import("/src/features/relay/errors.ts");
       const { createRelaySession } = await import(
         "/src/features/relay/session.ts"
       );
@@ -138,6 +146,8 @@ async function openDelivery(
           );
           if (address) {
             addressReads++;
+            if (transientAddressFailure && addressReads === 1)
+              throw httpReadError(503);
             await addressResponse;
             return [root, parent, otherParent]
               .filter(({ id }) => address.ids.includes(id))
@@ -307,7 +317,13 @@ async function openDelivery(
         otherParent: otherParent.id,
       };
     },
-    { endpoint, seedHistory, privateChannel, communityOrigin },
+    {
+      endpoint,
+      seedHistory,
+      privateChannel,
+      communityOrigin,
+      transientAddressFailure,
+    },
   );
 }
 
@@ -716,7 +732,7 @@ test("registers an exact address before sending and uses it after a cold restart
   expect(posts).toHaveLength(1);
 });
 
-test("resumes a cold registration after restart without asking the plugin again", async ({
+test("retries a cold registration after a restart and temporary relay failure", async ({
   page,
   context,
   sourceOrigin,
@@ -739,10 +755,13 @@ test("resumes a cold registration after restart without asking the plugin again"
     .toBe(1);
   expect(posts).toHaveLength(0);
 
-  await openDelivery(page, sourceOrigin, options);
+  await openDelivery(page, sourceOrigin, {
+    ...options,
+    transientAddressFailure: true,
+  });
   await expect
     .poll(() => page.evaluate(() => globalThis.deliveryTest.addressReads()))
-    .toBe(1);
+    .toBe(2);
   await expect
     .poll(() =>
       page.evaluate(async () => {
@@ -763,7 +782,7 @@ test("resumes a cold registration after restart without asking the plugin again"
   });
   expect(sent).toEqual({
     receipt: { operationId: "registered-after-restart", status: "queued" },
-    reads: 1,
+    reads: 2,
   });
   expect(posts).toHaveLength(1);
 });

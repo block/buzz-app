@@ -2035,15 +2035,20 @@ export function createRelaySession(
     return checkAgentMessageAddress(route, (id) => known.get(id));
   }
 
+  let addressRecoveryAfterReconnect = false;
   async function recoverRegisteredAddresses() {
     const journal = messageAddressRegistrations();
     const registrations = await journal.addressRecoveries(readScope);
+    addressRecoveryAfterReconnect = false;
     for (const registration of registrations) {
       if (closed) return;
       const { route, expiresAt } = registration;
       const epoch = accessEpoch;
       const current = () => !closed && epoch === accessEpoch;
-      if (expiresAt <= Date.now() || !canRegisterMessageAddress(route)) {
+      if (
+        expiresAt <= Date.now() ||
+        channels.queries.revoked?.(route.channel)
+      ) {
         await journal.settleAddressRecovery(
           readScope,
           registration,
@@ -2052,13 +2057,30 @@ export function createRelaySession(
         );
         continue;
       }
-      const signal = AbortSignal.any([
-        lifetime.signal,
-        AbortSignal.timeout(10_000),
-      ]);
-      const proof = await recoverMessageAddress(route, signal, true).catch(
-        () => undefined,
-      );
+      if (!canRegisterMessageAddress(route)) {
+        // A reconnect may still need to apply fresh channel metadata.
+        addressRecoveryAfterReconnect = true;
+        continue;
+      }
+      const proof = await finiteRead(
+        [{ "#h": [route.channel], limit: 1 }],
+        {
+          signal: AbortSignal.timeout(
+            Math.max(0, Math.min(10_000, expiresAt - Date.now())),
+          ),
+        },
+        (signal) => {
+          if (!current() || !canRegisterMessageAddress(route))
+            throw new DOMException(
+              "Stale message address recovery",
+              "AbortError",
+            );
+          return recoverMessageAddress(route, signal, true);
+        },
+      ).catch(() => {
+        addressRecoveryAfterReconnect = true;
+        return undefined;
+      });
       if (proof === undefined) continue;
       await journal.settleAddressRecovery(
         readScope,
@@ -3831,7 +3853,10 @@ export function createRelaySession(
   const stopLiveRecovery = live.subscribe(() => {
     const connected = live.snapshot().status === "connected";
     // The live layer owns its own reconnect recovery; retry the rest.
-    if (connected && !liveWasConnected) recovery?.retryNow(liveRecovery);
+    if (connected && !liveWasConnected) {
+      recovery?.retryNow(liveRecovery);
+      if (addressRecoveryAfterReconnect) scheduleAddressRecovery();
+    }
     liveWasConnected = connected;
   });
   function ownsMessages(messages: object): boolean {

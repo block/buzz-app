@@ -352,6 +352,7 @@ fn main() {
             "decide",
             "speech_connect",
             "title_bar_double_click",
+            "set_view_undo",
             "notification_show",
             "notification_permission_state",
             "request_notification_access",

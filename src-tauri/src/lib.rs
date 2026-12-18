@@ -841,6 +841,24 @@ fn update_reserve_restart(terminals: tauri::State<'_, Terminals>) -> bool {
 fn update_release_restart(terminals: tauri::State<'_, Terminals>) {
     terminals.release_update_restart();
 }
+#[tauri::command]
+fn set_view_undo<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    available: Option<bool>,
+) -> Result<(), String> {
+    if window.label() != "main" {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    return close_menu::set_view_undo(window.app_handle(), available)
+        .map_err(|error| error.to_string());
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = available;
+        Ok(())
+    }
+}
+
 fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
         credential_service::credential_pair_answer,
@@ -957,6 +975,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         media_copy_image,
         media_lift_subject,
         subject_lift::media_lift_subject_supported,
+        set_view_undo,
         clipboard::clipboard_write_text,
         clipboard::clipboard_read_pasted_image,
         media_stream_base,

@@ -21,6 +21,7 @@ const CLOSE_ALL: &str = "buzz-close-all";
 const NEXT: &str = "buzz-next-tab";
 const PREVIOUS: &str = "buzz-previous-tab";
 const PASTE_PLAIN: &str = "buzz-paste-plain";
+const UNDO: &str = "buzz-edit-undo";
 const SETTINGS: &str = "buzz-settings";
 const CHECK_UPDATES: &str = "buzz-check-for-updates";
 // The focused composer marks the paste that follows as raw, whether or not a
@@ -28,6 +29,7 @@ const CHECK_UPDATES: &str = "buzz-check-for-updates";
 const PASTE_PLAIN_REQUEST: &str = "if (browserSessionId === null) document.activeElement?.dispatchEvent(new Event(\"buzz:paste-plain\"));";
 const REQUEST: &str = include_str!("close-request.js");
 const SWITCH: &str = include_str!("switch-tab-request.js");
+const UNDO_REQUEST: &str = include_str!("undo-request.js");
 
 pub(crate) fn menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let menu = Menu::default(app)?;
@@ -122,6 +124,7 @@ pub(crate) fn handle<R: Runtime>(app: &AppHandle<R>, event: tauri::menu::MenuEve
         PREVIOUS => format!("{{ const tabEvent = \"buzz:previous-tab\";\n{SWITCH}}}"),
         SETTINGS => return show_and_request(app, "buzz:open-settings"),
         CHECK_UPDATES => return show_and_request(app, "buzz:check-for-updates"),
+        UNDO => return undo_from_menu(app),
         PASTE_PLAIN => {
             // On the UI thread the script is sent to the page at once, so it
             // runs before the paste command that follows it.
@@ -145,6 +148,88 @@ fn show_and_request<R: Runtime>(app: &AppHandle<R>, event: &str) {
     if let Err(error) = window.eval(format!("window.dispatchEvent(new Event(\"{event}\"));")) {
         eprintln!("Could not send Buzz request: {error}");
     }
+}
+
+// Only a view that explicitly owns Undo replaces the predefined item. On other
+// surfaces AppKit keeps its own validation, label, and responder chain.
+pub(crate) fn set_view_undo<R: Runtime>(
+    app: &AppHandle<R>,
+    available: Option<bool>,
+) -> tauri::Result<()> {
+    let Some(menu) = app.menu() else {
+        return Ok(());
+    };
+    for item in menu.items()? {
+        let Some(edit) = item.as_submenu() else {
+            continue;
+        };
+        // Tauri's default Edit menu starts with native Undo. Its label may
+        // already have changed to "Undo Typing", so locate it by position.
+        if edit.text()? != "Edit" {
+            continue;
+        }
+        let items = edit.items()?;
+        let Some(item) = items.first() else {
+            return Ok(());
+        };
+        if item.id().as_ref() == UNDO {
+            if let Some(enabled) = available {
+                if let Some(custom) = item.as_menuitem() {
+                    custom.set_enabled(enabled)?;
+                }
+            } else {
+                let native = PredefinedMenuItem::undo(app, None)?;
+                edit.remove(item)?;
+                edit.insert(&native, 0)?;
+            }
+        } else if let Some(enabled) = available {
+            if item.as_predefined_menuitem().is_some() {
+                let custom = MenuItem::with_id(app, UNDO, "Undo", enabled, Some("CmdOrCtrl+Z"))?;
+                edit.remove(item)?;
+                edit.insert(&custom, 0)?;
+            }
+        }
+        return Ok(());
+    }
+    Ok(())
+}
+
+fn undo_from_menu<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return native_undo();
+    };
+    if !window.is_focused().unwrap_or(false) {
+        return native_undo();
+    }
+    let browser = serde_json::to_string(&crate::browser::focused_session())
+        .expect("Browser session IDs are JSON strings");
+    let script = format!(
+        "(() => {{ const browserSessionId = {browser}; {UNDO_REQUEST}\nreturn _requestUndo(); }})()"
+    );
+    let target = window.clone();
+    if window
+        .eval_with_callback(script, move |result| {
+            if result == r#""unhandled""# {
+                let focused = target.clone();
+                let _ = target.run_on_main_thread(move || {
+                    if focused.is_focused().unwrap_or(false) {
+                        native_undo();
+                    }
+                });
+            }
+        })
+        .is_err()
+    {
+        native_undo();
+    }
+}
+
+fn native_undo() {
+    let Some(marker) = MainThreadMarker::new() else {
+        return;
+    };
+    // The first responder owns the undo manager, including a guest browser.
+    unsafe { NSApplication::sharedApplication(marker).sendAction_to_from(sel!(undo:), None, None) };
 }
 
 // As a native Paste and Match Style item does: the focused web view, main or

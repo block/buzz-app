@@ -359,6 +359,47 @@ describe("bounded visibility recovery", () => {
   });
 
   it.each([
+    ["a caller without a signal still reads", false, 2],
+    ["only a cancelled caller reads nothing more", true, 1],
+  ])(
+    "a trailing refresh joined by %s after the first caller cancels",
+    async (_name, alone, reads) => {
+      const h = harness();
+      const lifecycle = h.owner.capability;
+      let release!: (events: never[]) => void;
+      h.read.mockImplementationOnce(
+        () => new Promise((resolve) => (release = resolve)),
+      );
+      const pending = lifecycle.refreshVisibility();
+      h.read.mockResolvedValue([]);
+      // The sidebar queues first, then may be joined by Refresh channels.
+      const sidebar = new AbortController();
+      const queued = lifecycle.refreshVisibility(sidebar.signal, {
+        trailing: true,
+      });
+      const refresh = alone
+        ? Promise.resolve()
+        : lifecycle.refreshVisibility(undefined, {
+            consistency: "strong",
+            trailing: true,
+          });
+      sidebar.abort();
+      release([]);
+      await pending;
+      await queued;
+      await refresh;
+      expect(h.read).toHaveBeenCalledTimes(reads);
+      if (!alone)
+        expect(
+          h.read.mock.calls
+            .at(-1)?.[0]
+            .every((filter: ReadFilter) => filter.consistency === "strong"),
+        ).toBe(true);
+      h.owner.dispose();
+    },
+  );
+
+  it.each([
     new ReadError("denied", "denied", 403),
     new Error("Invalid DM visibility snapshot"),
   ])("surfaces permanent failure immediately: %s", async (error) => {

@@ -2090,18 +2090,20 @@ export function createRelaySession(
         waitForChannel();
         continue;
       }
-      if (proof === undefined) {
-        // The connection can return while the previous attempt winds down.
+      if (proof !== undefined && current())
+        await journal.settleAddressRecovery(
+          readScope,
+          registration,
+          proof === "verified",
+          () => current() && canRegisterMessageAddress(channel),
+        );
+      // Unrelated access changes retire reads for the whole session. A still
+      // eligible destination can recover with the new epoch on this connection.
+      if (epoch !== accessEpoch) scheduleAddressRecovery();
+      else if (proof === undefined) {
         if (addressRecoveryConnection !== connection) scheduleAddressRecovery();
         else addressRecoveryAfterReconnect = true;
-        continue;
       }
-      await journal.settleAddressRecovery(
-        readScope,
-        registration,
-        proof === "verified",
-        () => current() && canRegisterMessageAddress(channel),
-      );
     }
   }
 

@@ -32,6 +32,9 @@ async function openDelivery(
       const { relayPartition } = await import(
         "/src/features/relay/partition.ts"
       );
+      const { createHeadPersistence } = await import(
+        "/src/features/relay/persistence.ts"
+      );
       const { cachedRoster, keypair, metadata, signed } = await import(
         "/src/features/relay/testing.ts"
       );
@@ -97,13 +100,18 @@ async function openDelivery(
           ["e", wrongChannel.id, "", "reply"],
         ],
       });
-      const roster = (role, version, viewerPresent = true) =>
+      const roster = (
+        role,
+        version,
+        viewerPresent = true,
+        channelId = channel,
+      ) =>
         signed(relay, {
           kind: 39002,
           content: "",
           created_at: 1700000000 + version,
           tags: [
-            ["d", channel],
+            ["d", channelId],
             ...(viewerPresent ? [["p", viewer.pubkey, "", "owner"]] : []),
             ["p", caller.pubkey, "", role],
           ],
@@ -181,10 +189,8 @@ async function openDelivery(
           ? {
               prepared: true,
               persistence: {
+                ...createHeadPersistence(viewer.pubkey, communityOrigin),
                 roster: cachedRoster(relay.pubkey, Object.values(discovery)),
-                read: async () => [],
-                write: async () => {},
-                retain: async () => {},
               },
             }
           : undefined,
@@ -266,14 +272,7 @@ async function openDelivery(
               ["private"],
               ["t", "forum"],
             ]),
-            signed(relay, {
-              kind: 39002,
-              content: "",
-              tags: [
-                ["d", otherChannel],
-                ["p", viewer.pubkey, "", "owner"],
-              ],
-            }),
+            roster("bot", 0, true, otherChannel),
           ]);
           return otherChannel;
         },
@@ -299,6 +298,13 @@ async function openDelivery(
         drain: () => delivery.drain(op.partition, lifetime.signal),
         revoke: () => receive([roster("guest", 1)]),
         revokeViewer: (version = 1) => receive([roster("bot", version, false)]),
+        revokeOtherViewer: () =>
+          receive([roster("bot", 1, false, otherChannel)]),
+        otherAccess: () =>
+          session.agentMessageAccess(caller.pubkey, {
+            channel: otherChannel,
+            root: wrongChannel.id,
+          }),
         restoreViewer: () => receive([roster("bot", 2)]),
         observeOnRead: (event) => {
           observed = event;
@@ -798,10 +804,30 @@ test("resumes cold registration after channel confirmation and a temporary relay
       reads: globalThis.deliveryTest.addressReads(),
     })),
   ).toEqual({ access: "unknown", reads: 0 });
-  await page.evaluate(() => globalThis.deliveryTest.releaseDiscovery());
+  await page.evaluate(() => {
+    const host = globalThis.deliveryTest;
+    host.holdAddress();
+    host.releaseDiscovery();
+  });
   await expect
     .poll(() => page.evaluate(() => globalThis.deliveryTest.addressReads()))
     .toBe(2);
+  const accessAfterRevocation = await page.evaluate(() => {
+    const host = globalThis.deliveryTest;
+    host.addOtherChannel();
+    const before = host.otherAccess();
+    host.revokeOtherViewer();
+    host.releaseAddress();
+    return { before, after: host.otherAccess(), target: host.localAccess() };
+  });
+  expect(accessAfterRevocation).toEqual({
+    before: "allowed",
+    after: "denied",
+    target: "allowed",
+  });
+  await expect
+    .poll(() => page.evaluate(() => globalThis.deliveryTest.addressReads()))
+    .toBe(3);
   await expect
     .poll(() =>
       page.evaluate(async () => {
@@ -822,7 +848,7 @@ test("resumes cold registration after channel confirmation and a temporary relay
   });
   expect(sent).toEqual({
     receipt: { operationId: "registered-after-restart", status: "queued" },
-    reads: 2,
+    reads: 3,
   });
   expect(posts).toHaveLength(1);
 });

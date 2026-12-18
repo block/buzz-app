@@ -265,6 +265,12 @@ export type PullStates = Readonly<{
    * failed; its watchers are told. Whoever shows that diff reads it again
    * when this changes, so it is not left on screen. */
   diffDrops(url: string): number;
+  /** Reads `url`'s details before its panel opens, as when the pointer
+   * rests on its link, so the panel shows them at once and reads only to
+   * refresh them. Not while the store reads the public API, whose limit is
+   * the links' and the panel's own. What was read within the minute is left
+   * be. */
+  ahead(url: string): void;
 }>;
 
 type Rollup = "SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED";
@@ -1300,7 +1306,7 @@ export function createPullStates(
       if (listeners.size || requests.size) void refresh();
     });
   }
-  return {
+  const store: PullStates = {
     watch(raw, notify, level = "state", options = {}) {
       const url = keyOf(raw, level);
       if (!url) return () => {};
@@ -1444,5 +1450,13 @@ export function createPullStates(
       const url = keyOf(raw);
       return url ? (drops.get(url) ?? 0) : 0;
     },
+    ahead(url) {
+      if (readsPublic()) return;
+      // The panel shows why a read failed, when it opens.
+      store
+        .read(url, { maxAge: PULL_REFRESH_MS, level: "details" })
+        .catch(() => {});
+    },
   };
+  return store;
 }

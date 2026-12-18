@@ -1,12 +1,18 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LinkLabelContext } from "../../features/conversation/LinkLabelContext";
-import { GitHubLink } from "./GitHubLink";
+import type { GitHubCli } from "./gh";
+import { GitHubLink, REST_MS } from "./GitHubLink";
+import { createGitHubObjects } from "./object";
 import type { PullStates } from "./pull-states";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
 
 const states = () =>
   ({ get: vi.fn(), watch: vi.fn(() => () => {}) }) as unknown as PullStates &
@@ -51,4 +57,34 @@ it("keeps an authored label on repository and commit links", () => {
     expect(container).toHaveTextContent(/^the fix$/);
     unmount();
   }
+});
+
+it("reads an issue once the pointer rests on its link, not one only passed over", async () => {
+  vi.useFakeTimers();
+  const gh = vi.fn(async () => ({
+    repository: {
+      issueOrPullRequest: { __typename: "Issue", title: "A", state: "OPEN" },
+    },
+  }));
+  const objects = createGitHubObjects(gh as unknown as GitHubCli);
+  render(
+    <GitHubLink
+      url="https://github.com/example/project/issues/2"
+      states={states()}
+      ahead={objects.ahead}
+    />,
+  );
+  const label = screen.getByText(/#2/);
+  fireEvent.pointerEnter(label);
+  fireEvent.pointerLeave(label);
+  await vi.advanceTimersByTimeAsync(REST_MS);
+  expect(gh).not.toHaveBeenCalled();
+  fireEvent.pointerEnter(label);
+  await vi.advanceTimersByTimeAsync(REST_MS);
+  expect(gh).toHaveBeenCalledOnce();
+  // A modified click opens the browser, and a plain one finds that read.
+  fireEvent.pointerDown(label, { metaKey: true });
+  fireEvent.pointerDown(label);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(gh).toHaveBeenCalledOnce();
 });

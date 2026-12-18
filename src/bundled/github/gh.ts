@@ -108,6 +108,32 @@ export function gitHubCli(host: Pick<Host, "spawn">): GitHubCli | undefined {
   };
 }
 
+/** `gh` as given, and whether it answers: not before a call of it has, and
+ * not once one finds it unavailable, until one answers again. GitHub refusing
+ * a request is an answer. What is read before anyone asks, as for a link the
+ * pointer rests on, is read only while it does: without `gh` a read is one of
+ * the public API's 60 an hour. */
+export function answering(gh: GitHubCli): {
+  gh: GitHubCli;
+  answers(): boolean;
+} {
+  let answers = false;
+  return {
+    async gh(query, variables, signal) {
+      try {
+        const data = await gh(query, variables, signal);
+        answers = true;
+        return data as never;
+      } catch (error) {
+        if (error instanceof GhUnavailable) answers = false;
+        else if (error instanceof GitHubError) answers = true;
+        throw error;
+      }
+    },
+    answers: () => answers,
+  };
+}
+
 /** The diff is more than the panel shows. */
 export class OutputTooLarge extends Error {
   constructor() {

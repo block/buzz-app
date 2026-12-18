@@ -1438,7 +1438,9 @@ export type AgentType<Config = unknown> = {
  * must be safe to repeat. `community` is the agent's `wss://` community. */
 export type RemoteAgentType = Readonly<{
   /** Makes the agent and resolves with its pubkey and the picture it was
-   * made with, which a retried creation keeps. Not yet its owner's. */
+   * made with, which a retried creation keeps. Not yet its owner's. A shared
+   * agent is the provider's own, so its owner signs nothing for it: it says
+   * `shared`, and `activateShared` finishes it. */
   provision(
     input: Readonly<{
       name: string;
@@ -1448,7 +1450,7 @@ export type RemoteAgentType = Readonly<{
       config?: unknown;
       signal: AbortSignal;
     }>,
-  ): Promise<Readonly<{ pubkey: string; picture?: string }>>;
+  ): Promise<Readonly<{ pubkey: string; picture?: string; shared?: true }>>;
   /** Hands over the owner's attestation (NIP-OA), which the agent attaches to
    * what it signs. The provider publishes its profile with the name and
    * picture it was made with, and starts it. */
@@ -1458,6 +1460,20 @@ export type RemoteAgentType = Readonly<{
       name: string;
       community: string;
       auth: NipOaAuthorization;
+      config?: unknown;
+      signal: AbortSignal;
+    }>,
+  ): Promise<void>;
+  /** Whether creating with `config` asks for a shared agent. A new creation
+   * resumes only an unfinished setup of the same kind. */
+  asksShared?(config: unknown): boolean;
+  /** Activates an agent `provision` made `shared`, which its owner signs
+   * nothing for. Without it, a provider cannot make shared agents. */
+  activateShared?(
+    input: Readonly<{
+      pubkey: string;
+      name: string;
+      community: string;
       config?: unknown;
       signal: AbortSignal;
     }>,
@@ -1539,6 +1555,19 @@ export type RemoteAgentType = Readonly<{
       }>,
     ): Promise<BuzzEvent>;
   }>;
+  /** Whether its provider lets the signed-in owner delete the agent. False
+   * hides Delete; undefined, as from a provider that can't say, leaves it. */
+  canDelete?(
+    input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
+  ): Promise<boolean | undefined>;
+  /** Calls `listener` with what the provider now says of the agent `pubkey`
+   * whenever a read of it settles with a different answer than before, and
+   * with undefined when the owner signs in or switches account, which
+   * forgets every answer: ask again. Returns how to stop. */
+  canDeleteChanges?(
+    pubkey: string,
+    listener: (allowed: boolean | undefined) => void,
+  ): () => void;
   /** Stops it and deletes its key. An agent already gone counts as removed. */
   remove(
     input: Readonly<{ pubkey: string; community: string; signal: AbortSignal }>,
@@ -1587,6 +1616,13 @@ export type HostedInstructions = Readonly<{
   set(instructions: string, base: string, signal?: AbortSignal): Promise<void>;
 }>;
 export type RegisteredAgentType = Contribution<HostedAgentType>;
+/** A hosted provider's say on whether its owner can delete an agent. */
+export type DeletionCheck = Readonly<{
+  ask(signal: AbortSignal): Promise<boolean>;
+  /** `listener` gets the agent's new answer, or undefined once the account
+   * changed and `ask` must be called again. */
+  watch(listener: (allowed: boolean | undefined) => void): () => void;
+}>;
 export type RetypePreview = Readonly<{
   /** Destination settings after applying the target type's migration policy. */
   config: unknown;
@@ -2261,6 +2297,12 @@ export type Agents = {
    * it couldn't check, for an agent here. */
   // biome-ignore lint/suspicious/noConfusingVoidType: fakes and hosted agents resolve with nothing
   remove(agent: AgentKey): Promise<AgentRemoval | void>;
+  /** How to ask whether Delete is offered for a hosted agent whose provider
+   * can say; undefined for any other. Until `ask` answers, Delete waits. It
+   * answers false only when the provider says its owner can't delete the
+   * agent, and true for any doubt. A change to the account the provider
+   * answers for rejects `ask` with an AbortError and calls `watch`ers. */
+  deletion?(agent: AgentKey): DeletionCheck | undefined;
   /** The communities the owner's agent `pubkey` is in on this device, as
    * Delete leaves them: each one's origin, whether it is connected, and
    * whether a Delete or Remove there started and hasn't finished. */

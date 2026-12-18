@@ -30,6 +30,7 @@ import {
   StaleWrite,
   UnsavedWrite,
   TEAMS_KEY,
+  SHARED_UNFINISHED_KEY,
   UNFINISHED_KEY,
   WAKES_PREFIX,
 } from "./store";
@@ -42,6 +43,7 @@ export function isAgentKey(key: string) {
     key === STORAGE_KEY ||
     key === TEAMS_KEY ||
     key === UNFINISHED_KEY ||
+    key === SHARED_UNFINISHED_KEY ||
     key === ARCHIVE_UNCHECKED_KEY ||
     key === CATCH_UP_KEY ||
     key.startsWith(CATCH_UP_PREFIX) ||

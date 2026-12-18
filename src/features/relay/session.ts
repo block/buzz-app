@@ -3925,6 +3925,8 @@ export function createRelaySession(
           })) satisfies SnapshotRead)
       : undefined,
     configArtifactWriter: transport?.configArtifacts,
+    /** The relay advertises `buzz-groups`: it keeps `group` channels. */
+    groups: transport?.groups === true,
     workflowAuthority: transport?.archiveAuthority,
     authorizeAgentLog: transport?.authorizeAgentLog,
     authorizeGit: transport?.authorizeGit,

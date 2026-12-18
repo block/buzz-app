@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { describe, expect, it } from "vitest";
-import { computeMountedIndices, ThreadGeometry } from "./geometry";
+import {
+  computeMountedIndices,
+  findAdjacentSelectableIndices,
+  findFirstSelectableIndex,
+  ThreadGeometry,
+} from "./geometry";
 import { STRUCTURAL_ESTIMATES, type LayoutItem } from "./types";
 
 const item = (
@@ -206,5 +211,29 @@ describe("ThreadGeometry", () => {
     layout.update(400, rows);
     expect(layout.size(0)).toBe(64);
     expect(layout.size(2)).toBe(64);
+  });
+
+  it("picks ±1 adjacent and leading selectable units while skipping collapsed runs", () => {
+    const items: LayoutItem[] = [
+      { id: "r0", estimate: 36, kind: "collapsedRun", selectable: false },
+      { id: "m1", estimate: 64, kind: "singleMessage" },
+      { id: "r2", estimate: 36, kind: "collapsedRun", selectable: false },
+      { id: "r3", estimate: 36, kind: "collapsedRun", selectable: false },
+      { id: "m4", estimate: 64, kind: "singleMessage", selectable: true },
+      { id: "r5", estimate: 36, kind: "collapsedRun", selectable: false },
+      { id: "m6", estimate: 64, kind: "singleMessage" },
+      { id: "r7", estimate: 36, kind: "collapsedRun", selectable: false },
+    ];
+
+    expect(findFirstSelectableIndex(items)).toBe(1);
+    expect(findAdjacentSelectableIndices(items, 1)).toEqual([4]);
+    expect(findAdjacentSelectableIndices(items, 4)).toEqual([1, 6]);
+    expect(findAdjacentSelectableIndices(items, 6)).toEqual([4]);
+    expect(
+      findFirstSelectableIndex([
+        { id: "r0", estimate: 36, selectable: false },
+        { id: "r1", estimate: 36, selectable: false },
+      ]),
+    ).toBeUndefined();
   });
 });

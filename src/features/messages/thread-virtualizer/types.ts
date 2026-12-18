@@ -22,6 +22,8 @@ export type LayoutItem = Readonly<{
   id: string;
   estimate: number;
   kind?: UnitEstimateKind | undefined;
+  /** False when the unit currently renders no keyboard-selectable message row (e.g. collapsed folded runs). Defaults to true when omitted. */
+  selectable?: boolean | undefined;
 }>;
 
 export type ThreadScrollMode = "positioning" | "following" | "reading";

@@ -34,7 +34,7 @@ import { MessageLoading } from "./MessageLoading";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import { workflowLabel } from "../relay/workflow-attribution";
 import { usePanelTabHost } from "../panels/PanelWorkspace";
-import { moveMessageSelection } from "./message-selection";
+import { moveMessageSelection, selectedMessage } from "./message-selection";
 import { MessageSelection } from "./use-message-selection";
 import { MessageEditScope } from "./MessageEditScope";
 import { useMessageSelectionCopy } from "./selection-copy";
@@ -3243,7 +3243,15 @@ function ThreadMessages({
             controller.flushPending(true);
             intent.current++;
             moveMessageSelection(event);
-            if (event.defaultPrevented) return;
+            if (event.defaultPrevented) {
+              if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+                const current = selectedMessage();
+                if (current && scroller.current?.contains(current.element)) {
+                  controller.adoptNativeScroll(current.element, true);
+                }
+              }
+              return;
+            }
             if (
               [
                 "ArrowUp",

@@ -620,7 +620,7 @@ export class ThreadScrollController {
     return "unloaded";
   }
 
-  adoptNativeScroll(anchorRow?: HTMLElement): void {
+  adoptNativeScroll(anchorRow?: HTMLElement, sync = false): void {
     this.flushPending(false);
     const el = this.pane;
     if (!el) return;
@@ -635,11 +635,27 @@ export class ThreadScrollController {
     this._positioned = true;
     this.layout.freezeCalibration();
     this.ledger = { physical: el.scrollTop, maxScroll: this.max() };
-    if (this.mode === "positioning") {
+    if (
+      this.mode === "positioning" ||
+      (this.mode === "following" && this.effectiveRemaining() >= NEAR_BOTTOM_PX)
+    ) {
       this.mode = "reading";
+      this.followGap = 0;
+    } else if (this.mode === "following") {
+      this.followGap = Math.max(0, this.max() - this.legal());
     }
     this.capture(anchorRow, false);
-    this.publish();
+    if (sync) {
+      const prev = this.flushOnPublish;
+      this.flushOnPublish = true;
+      try {
+        this.publish(true);
+      } finally {
+        this.flushOnPublish = prev;
+      }
+    } else {
+      this.publish();
+    }
   }
 
   onScroll = (): void => {
@@ -1406,8 +1422,11 @@ export class ThreadScrollController {
       );
 
       const held =
-        this.browserHolds?.collect(this.layout, this.model?.ownerOf) ??
-        new Set<number>();
+        this.browserHolds?.collect(
+          this.layout,
+          this.model?.ownerOf,
+          this.applied?.items ?? this.model?.items,
+        ) ?? new Set<number>();
       for (const id of this.pins) {
         const idx = this.layout.indexOf(this.model?.ownerOf.get(id) ?? id);
         if (idx !== undefined) held.add(idx);

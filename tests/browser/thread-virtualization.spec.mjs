@@ -244,10 +244,20 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   page,
   app,
 }) => {
-  const { scroller, extra: ownReply } = await openLongThread(page, app, {
+  const {
+    root,
+    scroller,
+    topLevelIds,
+    extra: ownReply,
+  } = await openLongThread(page, app, {
     replies: 199,
     mutateReplies: ({ root }) => app.reply(root.id, true, false),
   });
+  expect(topLevelIds.at(-1)).toBe(ownReply.id);
+  const prevId = topLevelIds.at(-2);
+  const prev2Id = topLevelIds.at(-3);
+  const firstId = topLevelIds[0];
+  const secondId = topLevelIds[1];
   await jumpToBottom(page, scroller, ownReply.id);
 
   const thread = page.getByRole("complementary", {
@@ -261,9 +271,11 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   // At the bottom, plain ArrowUp selects/focuses the newest reply row.
   await page.keyboard.press("ArrowUp");
   const ownRow = scroller.locator(`[data-message-id="${ownReply.id}"]`);
-  await expect
-    .poll(() => ownRow.evaluate((row) => row.contains(document.activeElement)))
-    .toBe(true);
+  const prevRow = scroller.locator(`[data-message-id="${prevId}"]`);
+  const prev2Row = scroller.locator(`[data-message-id="${prev2Id}"]`);
+  const rowHasFocus = (row) =>
+    row.evaluate((node) => node.contains(document.activeElement));
+  await expect.poll(() => rowHasFocus(ownRow)).toBe(true);
 
   // Scroll far up (> 3000px away, well past overscan): focused row stays mounted & active.
   await scroller.evaluate((el) => {
@@ -275,15 +287,36 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   );
   expect(distanceFromBottom).toBeGreaterThan(3000);
   await expect(ownRow).toHaveCount(1);
-  expect(
-    await ownRow.evaluate((row) => row.contains(document.activeElement)),
-  ).toBe(true);
+  expect(await rowHasFocus(ownRow)).toBe(true);
 
-  // Focusing the composer releases the focus hold and unmounts the offscreen row.
+  // Pressing ArrowUp across the gap selects the immediately preceding reply
+  // rather than jumping into the distant top window; a rapid second ArrowUp
+  // steps directly to the reply before that.
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(() => rowHasFocus(prevRow)).toBe(true);
+  await expect(prevRow).toBeInViewport();
+  await page.keyboard.press("ArrowUp");
+  await expect.poll(() => rowHasFocus(prev2Row)).toBe(true);
+  await expect(prev2Row).toBeInViewport();
+
+  // Return focus to ownReply, scroll back to top, then move focus to the
+  // composer: both ownRow and its formerly held neighbor unmount.
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => rowHasFocus(prevRow)).toBe(true);
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => rowHasFocus(ownRow)).toBe(true);
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await settle(page, scroller);
+  await expect(ownRow).toHaveCount(1);
+  await expect(prevRow).toHaveCount(1);
+
   await composer.click();
   await expect(composer).toBeFocused();
   await settle(page, scroller);
   await expect(ownRow).toHaveCount(0);
+  await expect(prevRow).toHaveCount(0);
 
   // With "Edit last message with Up Arrow" off (the default) and the newest
   // own reply unmounted offscreen, plain ArrowUp must not enter edit mode.
@@ -292,6 +325,32 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   await expect(
     thread.getByRole("textbox", { name: "Edit message" }),
   ).toHaveCount(0);
+
+  // Symmetric ArrowDown across a gap: focus the root, scroll far to the bottom,
+  // and step Down into the true first and second replies without skipping.
+  const rootRow = scroller.locator(`[data-message-id="${root.id}"]`);
+  const firstRow = scroller.locator(`[data-message-id="${firstId}"]`);
+  const secondRow = scroller.locator(`[data-message-id="${secondId}"]`);
+  await rootRow.evaluate((node) => {
+    const target = node.querySelector(":scope > [data-layout]") ?? node;
+    if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  });
+  await expect.poll(() => rowHasFocus(rootRow)).toBe(true);
+  await scroller.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await settle(page, scroller);
+  const distanceFromTop = await scroller.evaluate((el) => el.scrollTop);
+  expect(distanceFromTop).toBeGreaterThan(3000);
+  await expect(firstRow).toHaveCount(1);
+
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => rowHasFocus(firstRow)).toBe(true);
+  await expect(firstRow).toBeInViewport();
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(() => rowHasFocus(secondRow)).toBe(true);
+  await expect(secondRow).toBeInViewport();
 
   expectNoThreadErrors(app);
 });

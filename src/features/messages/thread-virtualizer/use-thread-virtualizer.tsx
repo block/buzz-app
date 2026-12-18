@@ -82,6 +82,20 @@ export type ThreadVirtualizerHandle = {
   totalCount: number;
 };
 
+function hasSelectableRow(item: ThreadReplyItem): boolean {
+  if (item.group) {
+    if (!item.openHistory) return false;
+    const members =
+      "gutter" in item.group
+        ? item.group.gutter
+        : "relayed" in item.group
+          ? item.group.relayed
+          : item.group.history;
+    return members.some((row) => !row.membership);
+  }
+  return !item.row.membership || item.children.some(hasSelectableRow);
+}
+
 /**
  * Creates the single `ThreadGeometry` + `ThreadScrollController` for a thread
  * view, derives the layout model from the full-thread display projection, and
@@ -120,6 +134,7 @@ export function useThreadVirtualizer({
         id: item.id,
         estimate: item.estimate,
         kind: item.estimateKind,
+        selectable: hasSelectableRow(item),
       })),
       ownerOf: projection.ownerOf,
       deferScrollCorrection: true,

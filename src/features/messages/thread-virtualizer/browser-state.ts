@@ -1,5 +1,10 @@
-import type { ThreadGeometry } from "./geometry";
+import {
+  findAdjacentSelectableIndices,
+  findFirstSelectableIndex,
+  type ThreadGeometry,
+} from "./geometry";
 import { ownerElement } from "./landmark";
+import type { LayoutItem } from "./types";
 
 /**
  * Monitors native scroll motion and settles after 150ms of quiet plus 2
@@ -157,6 +162,7 @@ export type BrowserHoldCollector = Readonly<{
   collect: (
     layout: ThreadGeometry,
     ownerOf?: ReadonlyMap<string, string>,
+    items?: readonly LayoutItem[],
   ) => Set<number>;
   setPortalFocus: (next: PortalFocusHold | undefined) => void;
 }>;
@@ -164,7 +170,10 @@ export type BrowserHoldCollector = Readonly<{
 /**
  * Collects browser-owned offscreen focus holds as display-unit indices
  * strictly within `[0, layout.count)`:
- * - Native DOM focus inside `list`
+ * - Native DOM focus inside `list` (plus ±1 adjacent selectable units so
+ *   keyboard stepping never skips across an unmounted gap)
+ * - Native DOM focus inside `[data-thread-root]` (holding the first selectable
+ *   unit so ArrowDown from the root never skips across an unmounted gap)
  * - Portaled React-tree focus carrying `[data-message-id]` (such as row
  *   overflow and context menus whose popups portal to `document.body`)
  */
@@ -176,6 +185,17 @@ export function createBrowserHoldCollector(
 ): BrowserHoldCollector {
   const doc = pane.ownerDocument;
   let portalFocus: PortalFocusHold | undefined;
+  const inThreadRoot = (node: Node | null): boolean => {
+    const element = node instanceof Element ? node : node?.parentElement;
+    const root = element?.closest<HTMLElement>("[data-thread-root]");
+    return (
+      !!root &&
+      pane.contains(root) &&
+      !list.contains(root) &&
+      !root.closest("[inert], [hidden], [data-held-root]")
+    );
+  };
+  let rootFocused = inThreadRoot(doc.activeElement);
 
   list.addEventListener("focusin", onChange, { signal });
   list.addEventListener(
@@ -183,6 +203,32 @@ export function createBrowserHoldCollector(
     () => {
       queueMicrotask(() => {
         if (!signal.aborted) onChange();
+      });
+    },
+    { signal },
+  );
+  pane.addEventListener(
+    "focusin",
+    (event) => {
+      const next = inThreadRoot(event.target as Node | null);
+      if (next !== rootFocused) {
+        rootFocused = next;
+        onChange();
+      }
+    },
+    { signal },
+  );
+  pane.addEventListener(
+    "focusout",
+    (event) => {
+      if (!rootFocused && !inThreadRoot(event.target as Node | null)) return;
+      queueMicrotask(() => {
+        if (signal.aborted) return;
+        const next = inThreadRoot(doc.activeElement);
+        if (next !== rootFocused) {
+          rootFocused = next;
+          onChange();
+        }
       });
     },
     { signal },
@@ -212,6 +258,7 @@ export function createBrowserHoldCollector(
     "abort",
     () => {
       portalFocus = undefined;
+      rootFocused = false;
     },
     { once: true },
   );
@@ -219,24 +266,42 @@ export function createBrowserHoldCollector(
   const collect = (
     layout: ThreadGeometry,
     ownerOf?: ReadonlyMap<string, string>,
+    items?: readonly LayoutItem[],
   ) => {
     const holds = new Set<number>();
     const count = layout.count;
     if (count === 0) return holds;
 
-    // 1. Native DOM focus hold.
-    const focusedOwner = ownerElement(doc.activeElement);
+    // 1. Native DOM focus hold (plus ±1 adjacent selectable units).
+    const active = doc.activeElement;
+    const focusedOwner = ownerElement(active);
     const focusedId = focusedOwner?.dataset.owner;
     if (focusedOwner && focusedId && list.contains(focusedOwner)) {
       const idx = layout.indexOf(focusedId);
-      if (idx !== undefined && idx >= 0 && idx < count) holds.add(idx);
+      if (idx !== undefined && idx >= 0 && idx < count) {
+        holds.add(idx);
+        if (items && items.length === count) {
+          for (const neighbor of findAdjacentSelectableIndices(items, idx)) {
+            holds.add(neighbor);
+          }
+        } else {
+          if (idx > 0) holds.add(idx - 1);
+          if (idx + 1 < count) holds.add(idx + 1);
+        }
+      }
+    } else if (inThreadRoot(active)) {
+      const first =
+        items && items.length === count ? findFirstSelectableIndex(items) : 0;
+      if (first !== undefined && first >= 0 && first < count) {
+        holds.add(first);
+      }
     }
 
     // 2. Portaled React-tree focus hold (e.g. row overflow / context menus).
     if (portalFocus) {
       if (
         portalFocus.element.isConnected &&
-        portalFocus.element.contains(doc.activeElement)
+        portalFocus.element.contains(active)
       ) {
         const ownerId = ownerOf?.get(portalFocus.id) ?? portalFocus.id;
         const idx = layout.indexOf(ownerId);

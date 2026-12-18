@@ -211,3 +211,40 @@ export function computeMountedIndices(
   for (let i = range.start; i < range.end; i++) indices.add(i);
   return [...indices].sort((a, b) => a - b);
 }
+
+/**
+ * Finds the nearest preceding and following keyboard-selectable display-unit
+ * indices around `index`, skipping non-selectable units (such as collapsed runs).
+ */
+export function findAdjacentSelectableIndices(
+  items: readonly LayoutItem[],
+  index: number,
+): number[] {
+  const adjacent: number[] = [];
+  for (let i = index - 1; i >= 0; i--) {
+    if (items[i]?.selectable !== false) {
+      adjacent.push(i);
+      break;
+    }
+  }
+  for (let i = index + 1; i < items.length; i++) {
+    if (items[i]?.selectable !== false) {
+      adjacent.push(i);
+      break;
+    }
+  }
+  return adjacent;
+}
+
+/**
+ * Finds the first keyboard-selectable display-unit index in `items`, skipping
+ * leading non-selectable units (such as collapsed runs).
+ */
+export function findFirstSelectableIndex(
+  items: readonly LayoutItem[],
+): number | undefined {
+  for (let i = 0; i < items.length; i++) {
+    if (items[i]?.selectable !== false) return i;
+  }
+  return undefined;
+}

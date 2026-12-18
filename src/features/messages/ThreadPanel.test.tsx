@@ -3111,11 +3111,19 @@ it("keeps a thread preview until membership arrives, with failed joins retryable
 });
 
 it.each([
-  { access: "member", focused: "composer" },
-  { access: "guest", focused: "history" },
+  { label: "member", access: "member", focused: "composer" },
+  { label: "guest", access: "guest", focused: "history" },
+  // Nothing to reply to or in: the history takes focus.
+  {
+    label: "member, root deleted",
+    access: "member",
+    focused: "history",
+    rootDeleted: true,
+  },
+  { label: "archived", access: "archived", focused: "history" },
 ] as const)(
-  "moves focus within the thread when a requested join is approved while its receipt holds it ($access)",
-  async ({ access, focused }) => {
+  "moves focus within the thread when a requested join is approved while its receipt holds it ($label)",
+  async ({ access, focused, label: _, ...change }) => {
     const h = messagesHarness();
     const channel: ChannelSummary = {
       id: "channel",
@@ -3135,6 +3143,8 @@ it.each([
       },
     });
     Object.assign(h.session, {
+      // A connection that can write: only then is a reply box expected.
+      outbox: { supports: () => true, observeSend: () => () => {} },
       channels: {
         list: () => list,
         get: () => list.channels[0] ?? channel,
@@ -3160,6 +3170,11 @@ it.each([
     await userEvent.setup().keyboard("{Enter}");
     const receipt = await screen.findByText("Join requested");
     expect(receipt).toHaveFocus();
+    if ("rootDeleted" in change) {
+      h.snapshot.root = undefined;
+      h.render();
+      expect(receipt).toHaveFocus();
+    }
     const requests = () =>
       screen.queryByRole("region", { name: "Composer" })?.dataset.focusRequest;
     expect(requests() ?? "").toBe("");
@@ -3170,7 +3185,12 @@ it.each([
         channels: [
           access === "guest"
             ? { ...channel, viewerRole: "guest", joinRole: "guest" }
-            : { id: "channel", name: "General", channelType: "stream" },
+            : {
+                id: "channel",
+                name: "General",
+                channelType: "stream",
+                ...(access === "archived" && { archived: true as const }),
+              },
         ],
       };
       for (const listener of listeners) listener();

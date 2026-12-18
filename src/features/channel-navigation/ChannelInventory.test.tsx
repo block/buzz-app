@@ -4099,9 +4099,10 @@ it("keeps a card while a dialog opened from it is open", async () => {
     document.querySelector('[data-sidebar-section="group:work"]');
   const user = userEvent.setup();
   const mounted = render(h.view("alpha"));
-  await user.click(
-    await screen.findByRole("button", { name: "More actions for Work" }),
-  );
+  const moreActions = await screen.findByRole("button", {
+    name: "More actions for Work",
+  });
+  await user.click(moreActions);
   await user.click(
     await screen.findByRole("menuitem", { name: "Workspace settings" }),
   );
@@ -4115,6 +4116,10 @@ it("keeps a card while a dialog opened from it is open", async () => {
   expect(card()).not.toBeNull();
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  // Closing hands focus back to the card's menu button, which keeps it.
+  await waitFor(() => expect(moreActions).toHaveFocus());
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(card()).not.toBeNull();
   act(() => screen.getByRole("button", { name: "beta" }).focus());
   await waitFor(() => expect(card()).toBeNull());
   preferences.dispose();

@@ -300,6 +300,25 @@ function cardFocusFallback(
   );
 }
 
+/** The value while it is set, and for a frame and a task after it clears: a
+ * closing dialog returns focus to its trigger in that time. */
+function useUntilFocusReturns<T>(value: T | undefined): T | undefined {
+  const [kept, setKept] = useState(value);
+  if (value !== undefined && value !== kept) setKept(value);
+  useEffect(() => {
+    if (value !== undefined || kept === undefined) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const frame = requestAnimationFrame(() => {
+      timer = setTimeout(() => setKept(undefined));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      clearTimeout(timer);
+    };
+  }, [value, kept]);
+  return value ?? kept;
+}
+
 /** Release a row held in view once focus or a pointer goes anywhere but that
  * row or the menus and dialogs it opened, which portal outside it. */
 function useReleaseOnLeave(channelId: string | undefined, release: () => void) {
@@ -1689,6 +1708,19 @@ export function ChannelInventory({
         )
       : "[]",
   );
+  // Cards and rows that dialogs drawn outside the card came from. Each stays
+  // until its dialog has handed focus back, when the card's own hold takes over.
+  const settingsCard = useUntilFocusReturns(
+    workspaceSettings && `group:${workspaceSettings.id}`,
+  );
+  const createChannelCard = useUntilFocusReturns(
+    createChannelOpen ? createChannelSection : undefined,
+  );
+  const newWorkspaceCard = useUntilFocusReturns(
+    creatingSection ? "channels" : undefined,
+  );
+  const chatToolRow = useUntilFocusReturns(chatTool?.channel.id);
+  const creatingForRow = useUntilFocusReturns(creatingFor?.channel.id);
   const shownSections =
     !hidesSections && !dragHidden
       ? filteredSections
@@ -1696,26 +1728,25 @@ export function ChannelInventory({
           if (
             section.key === SIDEBAR_PAGES_SECTION ||
             composedChatSections.has(section.key) ||
-            section.key === renamingSection ||
-            section.key === namingWorkspace?.key ||
-            heldSections.has(section.key) ||
-            (workspaceSettings &&
-              section.key === `group:${workspaceSettings.id}`) ||
-            (creatingSection && section.key === "channels") ||
-            (createChannelOpen && section.key === createChannelSection) ||
-            sectionDrafts(section.key).length > 0 ||
-            section.allRows.some(
-              ({ id }) =>
-                id === current?.id ||
-                id === moved?.channelId ||
-                id === actingOn ||
-                id === chatTool?.channel.id ||
-                id === creatingFor?.channel.id ||
-                id === lifecycleDialog?.channel.id,
-            ) ||
             (dragHidden
               ? !dragHidden.has(section.key)
-              : !sidebarSectionHidden(rowContributions, {
+              : section.key === renamingSection ||
+                section.key === namingWorkspace?.key ||
+                heldSections.has(section.key) ||
+                section.key === settingsCard ||
+                section.key === createChannelCard ||
+                section.key === newWorkspaceCard ||
+                sectionDrafts(section.key).length > 0 ||
+                section.allRows.some(
+                  ({ id }) =>
+                    id === current?.id ||
+                    id === moved?.channelId ||
+                    id === actingOn ||
+                    id === chatToolRow ||
+                    id === creatingForRow ||
+                    id === lifecycleDialog?.channel.id,
+                ) ||
+                !sidebarSectionHidden(rowContributions, {
                   key: section.key,
                   title: section.title,
                   rows: section.rows.map((channel) =>

@@ -32,7 +32,6 @@ import {
   roster,
   signed,
 } from "../../features/relay/testing";
-import { formatPublicKey } from "../../shared/identity/public-key";
 import { ProfilePanel } from "./ProfilePanel";
 
 vi.mock("../../features/agents/owner-attestation", async (original) => {
@@ -60,6 +59,14 @@ async function verifiedFor(event: RelayEvent, since = 0) {
 const identityRegion = () =>
   screen.queryByRole("region", { name: "Agent identity" });
 
+const named = new Map<string, Key>();
+/** A key whose profile the live relay serves under `ownerName`. */
+function ownerKey() {
+  const key = keypair();
+  named.set(key.pubkey, key);
+  return key;
+}
+const ownerName = (key: Key) => `Owner ${key.pubkey.slice(0, 6)}`;
 const relayKey = keypair();
 const owners: { dispose(): void }[] = [];
 afterEach(() => {
@@ -158,7 +165,7 @@ it("names a verified owner’s agent with profile ingress", async () => {
         : [],
   );
   const ownerLink = await screen.findByRole("button", {
-    name: "Open owner profile: Owner Olivia",
+    name: "Owner Olivia’s agent, open owner profile",
   });
   expect(identityRegion()).toHaveTextContent("Owner Olivia’s agent");
   expect(identityRegion()).not.toHaveTextContent("(you)");
@@ -180,9 +187,33 @@ it("says Your agent when the viewer owns the agent", async () => {
     { viewer: owner.pubkey },
   );
   await screen.findByRole("button", {
-    name: "Open owner profile: Owner Olivia (you)",
+    name: "Your agent, open owner profile: Owner Olivia (you)",
   });
   expect(identityRegion()).toHaveTextContent("Your agent");
+});
+
+it("waits for another owner's real name but says Your agent at once", async () => {
+  const agent = keypair();
+  const owner = keypair();
+  const attested = agentProfile(agent, [auth(agent, owner)]);
+  mount(agent, (filter) =>
+    kind0(filter) && filter.authors?.includes(agent.pubkey) ? [attested] : [],
+  );
+  await verifiedFor(attested);
+  expect(identityRegion()).toBeNull();
+  expect(screen.queryByText(/’s agent/)).toBeNull();
+  cleanup();
+  mount(
+    agent,
+    (filter) =>
+      kind0(filter) && filter.authors?.includes(agent.pubkey) ? [attested] : [],
+    { viewer: owner.pubkey },
+  );
+  expect(
+    await screen.findByRole("button", {
+      name: /^Your agent, open owner profile: /,
+    }),
+  ).toHaveTextContent("Your agent");
 });
 
 it("does not trust a well-formed attestation with an invalid signature", async () => {
@@ -242,7 +273,14 @@ function live(agent: Key, first: RelayEvent) {
   let callbacks!: LiveCallbacks;
   const query = vi.fn(async (filters: readonly ReadFilter[]) =>
     filters.flatMap((filter) =>
-      kind0(filter) && filter.authors?.includes(agent.pubkey) ? [latest] : [],
+      !kind0(filter)
+        ? []
+        : filter.authors?.includes(agent.pubkey)
+          ? [latest]
+          : (filter.authors ?? []).flatMap((author) => {
+              const key = named.get(author);
+              return key ? [profile(key, { name: ownerName(key) })] : [];
+            }),
     ),
   );
   const viewer = keypair().pubkey;
@@ -305,7 +343,7 @@ function live(agent: Key, first: RelayEvent) {
   };
 }
 const ownerButton = (owner: Key) => ({
-  name: `Open owner profile: ${formatPublicKey(owner.pubkey)}`,
+  name: `${ownerName(owner)}’s agent, open owner profile`,
 });
 const agentReads = (query: ReturnType<typeof live>["query"]) =>
   query.mock.calls.filter(([filters]) =>
@@ -316,8 +354,8 @@ it.each(["remove", "duplicate", "replace"])(
   "follows the current signed profile after an auth-only %s",
   async (mode) => {
     const agent = keypair();
-    const a = keypair();
-    const b = keypair();
+    const a = ownerKey();
+    const b = ownerKey();
     const h = live(agent, timedProfile(agent, [auth(agent, a)], 100));
     await screen.findByRole("button", ownerButton(a));
     const before = h.session.profiles.snapshot().get(agent.pubkey);
@@ -345,7 +383,7 @@ it.each(["remove", "duplicate", "replace"])(
 
 it("does not resurrect older provenance from a lagging finite read", async () => {
   const agent = keypair();
-  const a = keypair();
+  const a = ownerKey();
   const h = live(agent, timedProfile(agent, [auth(agent, a)], 100));
   await screen.findByRole("button", ownerButton(a));
   // Live knows the newer profile; the finite replica still serves the older head.
@@ -359,8 +397,8 @@ it("does not resurrect older provenance from a lagging finite read", async () =>
 
 it("uses the lower event id between equal-time profiles", async () => {
   const agent = keypair();
-  const a = keypair();
-  const b = keypair();
+  const a = ownerKey();
+  const b = ownerKey();
   const first = timedProfile(agent, [auth(agent, a)], 100);
   const second = timedProfile(agent, [auth(agent, b)], 100);
   const [low, high] = first.id < second.id ? [first, second] : [second, first];
@@ -427,8 +465,8 @@ it("shows no owner for a known agent with no public profile", async () => {
 
 it("keeps the newer signed head after closing, cache eviction and a stale reopen read", async () => {
   const agent = keypair();
-  const a = keypair();
-  const sender = keypair();
+  const a = ownerKey();
+  const sender = ownerKey();
   const h = live(agent, timedProfile(agent, [auth(agent, a)], 100));
   await screen.findByRole("button", ownerButton(a));
   // The relay keeps serving the older attested head; live saw its removal.
@@ -468,7 +506,7 @@ it("keeps the newer signed head after closing, cache eviction and a stale reopen
 
 it("shows no owner without a relay view even when the directory holds a head", async () => {
   const agent = keypair();
-  const owner = keypair();
+  const owner = ownerKey();
   mount(
     agent,
     (filter) =>
@@ -493,8 +531,8 @@ it("shows no owner without a relay view even when the directory holds a head", a
 
 it("follows an auth-only head restored from disk while the pane is mounted", async () => {
   const agent = keypair();
-  const a = keypair();
-  const viewer = keypair();
+  const a = ownerKey();
+  const viewer = ownerKey();
   const attested = timedProfile(agent, [auth(agent, a)], 100);
   // Same owner key, forged signature: the displayed profile is identical, so only
   // the directory's winning-event notification can drive the pane.
@@ -535,7 +573,12 @@ it("follows an auth-only head restored from disk while the pane is mounted", asy
                   kind0(filter) && filter.authors?.includes(agent.pubkey),
               )
             ? [attested]
-            : [],
+            : filters.some(
+                  (filter) =>
+                    kind0(filter) && filter.authors?.includes(a.pubkey),
+                )
+              ? [profile(a, { name: ownerName(a) })]
+              : [],
       media: () => undefined,
       subscribe: () => ({ update() {}, retry() {}, dispose() {} }),
     },
@@ -587,8 +630,8 @@ it.each(["remove", "replace", "equal-time removal"])(
   "shows no owner at the real view cap through an auth-only %s, then a reopen recovers",
   async (mode) => {
     const agent = keypair();
-    const a = keypair();
-    const b = keypair();
+    const a = ownerKey();
+    const b = ownerKey();
     let first = timedProfile(agent, [auth(agent, a)], 100);
     let next = timedProfile(
       agent,

@@ -26,7 +26,11 @@ import {
   type RefObject,
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
-import { OWNER_SUFFIX, YOUR_AGENT } from "../../features/profiles/owner-label";
+import {
+  OWNER_SUFFIX,
+  ownerProfileButtonLabel,
+  YOUR_AGENT,
+} from "../../features/profiles/owner-label";
 import type { Navigation } from "../../features/navigation/controller";
 import type { Agents, Team } from "../../features/agents/service";
 import { useAgentChoices } from "../../features/agents/use-choices";
@@ -359,7 +363,11 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
               {ownerClickable ? (
                 <BaseButton
                   className={referenceStyles.link}
-                  aria-label={`Open owner profile: ${ownerName}${ownAgent ? " (you)" : ""}`}
+                  aria-label={ownerProfileButtonLabel(
+                    ownAgent ? YOUR_AGENT : `${ownerName}${OWNER_SUFFIX}`,
+                    ownerName,
+                    ownAgent,
+                  )}
                   onClick={() => openProfile(ownerTarget)}
                 >
                   {ownAgent ? YOUR_AGENT : ownerName}

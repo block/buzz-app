@@ -2381,7 +2381,7 @@ it.each([
       );
     } else await t.search();
     const owner = await screen.findByRole("button", {
-      name: "Open owner profile: Carl (you)",
+      name: "Your agent, open owner profile: Carl (you)",
     });
     const profileButton = screen.getByRole("button", {
       name: /Open profile for Morgan/,
@@ -2494,7 +2494,9 @@ it("removes ownership on a newer invalid signed head and never restores it from 
     ),
   );
   await t.search();
-  await screen.findByRole("button", { name: "Open owner profile: Carl (you)" });
+  await screen.findByRole("button", {
+    name: "Your agent, open owner profile: Carl (you)",
+  });
   expect(
     screen.getByRole("button", { name: "Retry member data" }),
   ).toBeVisible();
@@ -2507,7 +2509,9 @@ it("removes ownership on a newer invalid signed head and never restores it from 
     expect(memberData()).toHaveAttribute("data-refreshing", "false"),
   );
   expect(
-    screen.queryByRole("button", { name: "Open owner profile: Carl (you)" }),
+    screen.queryByRole("button", {
+      name: "Your agent, open owner profile: Carl (you)",
+    }),
   ).not.toBeInTheDocument();
   expect(screen.queryByText("Your agent")).not.toBeInTheDocument();
   expect(screen.queryByText(/’s agent/)).not.toBeInTheDocument();
@@ -2517,7 +2521,7 @@ it("removes ownership on a newer invalid signed head and never restores it from 
     expect(memberData()).toHaveAttribute("data-refreshing", "false"),
   );
   expect(
-    screen.queryByRole("button", { name: /Open owner profile/ }),
+    screen.queryByRole("button", { name: /open owner profile/ }),
   ).not.toBeInTheDocument();
   screen.getByRole("button", { name: /Add Morgan/ }).focus();
   await t.user.keyboard("{Shift>}{F10}{/Shift}");
@@ -2567,7 +2571,7 @@ it("retries ownership admission and failed owner names through the shared refres
   await t.search();
   await screen.findByText(/Some agent managers or their names could not load/);
   expect(
-    screen.queryByRole("button", { name: /Open owner profile/ }),
+    screen.queryByRole("button", { name: /open owner profile/ }),
   ).not.toBeInTheDocument();
   expect(
     screen.getByRole("button", { name: "Retry member data" }),
@@ -2577,7 +2581,9 @@ it("retries ownership admission and failed owner names through the shared refres
   );
   for (const view of held) view.dispose();
   await t.user.click(screen.getByRole("button", { name: "Retry member data" }));
-  await screen.findByRole("button", { name: /Open owner profile: npub/ });
+  await screen.findByRole("button", {
+    name: /^npub.*’s agent, open owner profile$/,
+  });
   await vi.waitFor(() =>
     expect(memberData()).toHaveAttribute("data-refreshing", "false"),
   );
@@ -2586,7 +2592,9 @@ it("retries ownership admission and failed owner names through the shared refres
   ).toBeVisible();
   failName = false;
   await t.user.click(screen.getByRole("button", { name: "Retry member data" }));
-  await screen.findByRole("button", { name: "Open owner profile: Manager" });
+  await screen.findByRole("button", {
+    name: "Manager’s agent, open owner profile",
+  });
   await vi.waitFor(() =>
     expect(memberData()).toHaveAttribute("data-refreshing", "false"),
   );

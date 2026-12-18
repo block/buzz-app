@@ -1274,7 +1274,7 @@ test("member search reuses unchanged rows and owner observations", async ({
   const data = dialog.getByRole("region", { name: "Member list" });
   await dialog.getByRole("tab", { name: "Agents · 60" }).click();
   await expect(
-    dialog.getByRole("button", { name: /^Open owner profile:/ }),
+    dialog.getByRole("button", { name: /open owner profile/ }),
   ).toHaveCount(50);
   await expect(data).toHaveAttribute("data-refreshing", "false");
   await expect(
@@ -1290,7 +1290,7 @@ test("member search reuses unchanged rows and owner observations", async ({
   await search.fill("Agent");
   await expect(data).toHaveAttribute("data-refreshing", "false");
   await expect(
-    dialog.getByRole("button", { name: /^Open owner profile:/ }),
+    dialog.getByRole("button", { name: /open owner profile/ }),
   ).toHaveCount(50);
   expect(await page.evaluate(() => window.focusFixture.searchWork.images)).toBe(
     workBefore.images,
@@ -1298,7 +1298,7 @@ test("member search reuses unchanged rows and owner observations", async ({
   await search.fill("");
   await expect(data).toHaveAttribute("data-refreshing", "false");
   await expect(
-    dialog.getByRole("button", { name: /^Open owner profile:/ }),
+    dialog.getByRole("button", { name: /open owner profile/ }),
   ).toHaveCount(50);
   await page.evaluate(() => {
     window.searchFrames = [];
@@ -1315,7 +1315,7 @@ test("member search reuses unchanged rows and owner observations", async ({
     await search.fill(query);
     await expect(data).toHaveAttribute("data-refreshing", "false");
     await expect(
-      dialog.getByRole("button", { name: /^Open owner profile:/ }),
+      dialog.getByRole("button", { name: /open owner profile/ }),
     ).toHaveCount(query === "Agent 1" || query === "Agent 2" ? 11 : 50);
   }
   const sample = await page.evaluate(() => {

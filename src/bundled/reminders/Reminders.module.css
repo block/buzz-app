@@ -57,12 +57,6 @@
   gap: var(--space-1);
 }
 
-/* Clear completed, at the top of the Completed list. */
-.groupActions {
-  display: flex;
-  justify-content: flex-end;
-}
-
 .list {
   position: relative;
   list-style: none;

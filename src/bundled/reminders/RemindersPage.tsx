@@ -530,8 +530,9 @@ function ReminderSections({
               value: item.value,
               label: item.label,
               ...(item.dot ? { icon: <LabelDot label={item.dot} /> } : {}),
-              // Completed only grows, so it shows no count. The space keeps
-              // the count apart from the label when read aloud.
+              // Completed shows its count in its heading, beside the button
+              // that deletes everything it counts, so the tab leaves it out.
+              // The space keeps the count apart from the label when read aloud.
               ...(item.value !== "completed"
                 ? {
                     trailing: (
@@ -584,31 +585,30 @@ function ReminderSections({
                   aria-label={group.label}
                   className={styles.group}
                 >
-                  {filter !== "completed" ? (
-                    <InlineHeader
-                      title={
-                        <span className={styles.groupHeading}>
-                          {group.label}
-                          <span className="text-caption text-subtle">
-                            {group.reminders.length}
-                          </span>
+                  <InlineHeader
+                    title={
+                      <span className={styles.groupHeading}>
+                        {group.label}
+                        <span className="text-caption text-subtle">
+                          {group.reminders.length}
                         </span>
-                      }
-                    />
-                  ) : (
-                    // Above the list, not beside the tabs: there it would
-                    // crowd them, and appear under the pointer that chose
-                    // Completed.
-                    <div className={styles.groupActions}>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={clearCompleted}
-                      >
-                        Clear completed
-                      </Button>
-                    </div>
-                  )}
+                      </span>
+                    }
+                    actions={
+                      // In the heading, not beside the tabs: there it would
+                      // crowd them, and appear under the pointer that chose
+                      // Completed.
+                      filter === "completed" && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={clearCompleted}
+                        >
+                          Clear completed
+                        </Button>
+                      )
+                    }
+                  />
                   <ul className={styles.list}>
                     <AnimatePresence initial={false} mode="popLayout" propagate>
                       {group.reminders.map(row)}
@@ -637,7 +637,7 @@ function emptyCopy(
 ) {
   if (filter === "completed")
     return {
-      title: "Nothing completed yet",
+      title: "No completed items",
       description: "Items you mark done or dismiss show here.",
     };
   const label = DEFAULT_LABELS.find((item) => item.id === filter);

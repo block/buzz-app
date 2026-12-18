@@ -154,7 +154,7 @@ recordedTest(
     await expect(rows).toHaveCount(1);
     await expect(more.first()).toBeFocused();
     await deleteFromMenu();
-    await expect(page.getByText("Nothing completed yet")).toBeVisible();
+    await expect(page.getByText("No completed items")).toBeVisible();
     await expect(tab).toBeFocused();
     expect(errors).toEqual([]);
   },

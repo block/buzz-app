@@ -1096,7 +1096,7 @@ it("clears every completed item, older copies too, and Undo brings them back", a
   await user.click(screen.getByRole("tab", { name: "Completed" }));
   expect(completedRows()).toHaveLength(2);
   await user.click(screen.getByRole("button", { name: "Clear completed" }));
-  expect(screen.getByText("Nothing completed yet")).toBeVisible();
+  expect(screen.getByText("No completed items")).toBeVisible();
   // The button leaves with the rows; the tab keeps focus.
   expect(screen.getByRole("tab", { name: "Completed" })).toHaveFocus();
   await waitFor(() =>
@@ -1124,7 +1124,7 @@ it("clears every completed item, older copies too, and Undo brings them back", a
       "second",
     ]),
   );
-  expect(screen.getByText("Nothing completed yet")).toBeVisible();
+  expect(screen.getByText("No completed items")).toBeVisible();
 });
 
 it("deletes one completed row from its menu, and closes the toast when the window ends", async () => {
@@ -1204,5 +1204,5 @@ it("reports only the deletes that failed, and Try again skips items restored sin
   // Without a new window, and only the item still completed.
   await elapse(5_000);
   await waitFor(() => expect(store.deleted).toEqual(["first"]));
-  expect(screen.getByText("Nothing completed yet")).toBeVisible();
+  expect(screen.getByText("No completed items")).toBeVisible();
 });

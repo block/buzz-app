@@ -53,7 +53,7 @@ export type AttachmentUpload = (
 ) => Promise<UploadedAttachment>;
 export const UPLOAD_FAILURES = {
   unavailable: "Uploads are unavailable on this connection.",
-  size: "File exceeds the supported limit: images 50 MiB, GIFs 10 MiB, documents 100 MiB, videos 500 MiB. The relay may enforce a lower limit.",
+  size: "File exceeds the supported limit: images 50 MiB, GIFs 10 MiB, documents 100 MiB, videos 3072 MiB. The relay may enforce a lower limit.",
   image: "Image conversion failed. This HEIC/HEIF photo could not be prepared.",
   ffmpeg:
     "Media conversion requires ffmpeg on this computer (version 8 or newer for HEIC images). Install or update it, then restart the app.",
@@ -68,7 +68,7 @@ export const UPLOAD_FAILURES = {
   dimensions:
     "Images can be at most 25 megapixels. Export this one at a smaller size, then retry.",
   duration:
-    "Videos can be at most 10 minutes long. Trim this recording, then retry.",
+    "Videos can be at most 4 hours long. Trim this recording, then retry.",
   codec:
     "This file’s codec isn’t supported. Use H.264 video and AAC audio, then retry.",
   type: "This file type isn’t supported.",

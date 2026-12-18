@@ -1,7 +1,8 @@
-/** Old Buzz relay defaults. The relay may enforce a lower deployment policy. */
+/** Matches self-host / current Buzz relay video defaults; the relay may enforce a lower deployment policy. */
 export const MIB = 1024 * 1024;
-export const UPLOAD_MAX_BYTES = 500 * MIB;
-export const UPLOAD_TIMEOUT_MS = 600_000;
+export const UPLOAD_MAX_BYTES = 3 * 1024 * MIB;
+/** Large video uploads need more than the old 10-minute window. */
+export const UPLOAD_TIMEOUT_MS = 3_600_000;
 /** How an uploaded image will be shown, sent as the upload's `usage` tag
  * (block/buzz docs/nips/NIP-B7-labels.md) so the relay can build the variant
  * that use reads before its first request. The desktop host keeps a copy in

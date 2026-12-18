@@ -48,7 +48,7 @@ const now = () => Math.floor(Date.now() / 1000);
  * strictest hosts, and base64 is 4 characters per 3 bytes. */
 const MEDIA_LIMIT = (5 * 1024 * 1024 * 3) / 4;
 /** The largest file an agent saves: the community's largest upload, a video. */
-const MEDIA_FILE_LIMIT = 500 * 1024 * 1024;
+const MEDIA_FILE_LIMIT = 3 * 1024 * 1024 * 1024;
 /** Images an agent can be shown. */
 const SHOWN_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
 
@@ -571,7 +571,7 @@ export function nodeClient(
             for await (const chunk of source) {
               size += chunk.length;
               if (size > MEDIA_FILE_LIMIT)
-                throw new Error("Media over 500 MiB cannot be saved");
+                throw new Error("Media over 3072 MiB cannot be saved");
               hash.update(chunk);
               if (shown && size <= MEDIA_LIMIT) image.push(chunk);
               yield chunk;

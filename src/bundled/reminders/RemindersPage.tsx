@@ -443,10 +443,10 @@ function ReminderSections({
     return () =>
       next?.isConnected && !next.closest("[inert]") ? next : selectedTab();
   };
-  const clearCompleted = () => {
+  const deleteAll = () => {
     remove(
       all.map((item) => item.id),
-      `Cleared ${itemCount(all.length)}`,
+      `Deleted ${itemCount(all.length)}`,
     );
     // The button leaves with the rows.
     selectedTab()?.focus();
@@ -599,12 +599,8 @@ function ReminderSections({
                       // crowd them, and appear under the pointer that chose
                       // Completed.
                       filter === "completed" && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={clearCompleted}
-                        >
-                          Clear completed
+                        <Button size="sm" variant="ghost" onClick={deleteAll}>
+                          Delete all
                         </Button>
                       )
                     }

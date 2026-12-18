@@ -1082,7 +1082,7 @@ const completedRows = () =>
     "listitem",
   );
 
-it("clears every completed item, older copies too, and Undo brings them back", async () => {
+it("deletes every completed item, older copies too, and Undo brings them back", async () => {
   const store = await removable([
     record("open item", "pending", 1),
     record("first", "done", 20),
@@ -1092,30 +1092,28 @@ it("clears every completed item, older copies too, and Undo brings them back", a
   ]);
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   // Only Completed offers it.
-  expect(screen.queryByRole("button", { name: "Clear completed" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Delete all" })).toBeNull();
   await user.click(screen.getByRole("tab", { name: "Completed" }));
   expect(completedRows()).toHaveLength(2);
-  await user.click(screen.getByRole("button", { name: "Clear completed" }));
+  await user.click(screen.getByRole("button", { name: "Delete all" }));
   expect(screen.getByText("No completed items")).toBeVisible();
   // The button leaves with the rows; the tab keeps focus.
   expect(screen.getByRole("tab", { name: "Completed" })).toHaveFocus();
   await waitFor(() =>
-    expect(
-      screen.queryByRole("button", { name: "Clear completed" }),
-    ).toBeNull(),
+    expect(screen.queryByRole("button", { name: "Delete all" })).toBeNull(),
   );
-  expect(await screen.findByText("Cleared 2 items")).toBeInTheDocument();
+  expect(await screen.findByText("Deleted 2 items")).toBeInTheDocument();
   // Sonner's swipe handling needs pointer capture, which jsdom lacks.
   fireEvent.click(
     await screen.findByRole("button", { name: "Undo", hidden: true }),
   );
   expect(completedRows()).toHaveLength(2);
-  expect(screen.getByRole("button", { name: "Clear completed" })).toBeVisible();
+  expect(screen.getByRole("button", { name: "Delete all" })).toBeVisible();
   // Undone, nothing is deleted when the window would have ended.
   await elapse(60_000);
   expect(store.deleted).toEqual([]);
   // Left alone, the window's end deletes all three records.
-  await user.click(screen.getByRole("button", { name: "Clear completed" }));
+  await user.click(screen.getByRole("button", { name: "Delete all" }));
   await elapse(30_000);
   await waitFor(() =>
     expect([...store.deleted].sort()).toEqual([
@@ -1167,8 +1165,8 @@ it("sends the delete at once when its toast is closed", async () => {
   const store = await removable([record("first", "done", 20)]);
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   await user.click(screen.getByRole("tab", { name: "Completed" }));
-  await user.click(screen.getByRole("button", { name: "Clear completed" }));
-  expect(await screen.findByText("Cleared 1 item")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Delete all" }));
+  expect(await screen.findByText("Deleted 1 item")).toBeInTheDocument();
   fireEvent.click(
     screen.getByRole("button", { name: "Dismiss notification", hidden: true }),
   );
@@ -1186,7 +1184,7 @@ it("reports only the deletes that failed, and Try again skips items restored sin
   const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   store.refuse("first", "second");
   await user.click(screen.getByRole("tab", { name: "Completed" }));
-  await user.click(screen.getByRole("button", { name: "Clear completed" }));
+  await user.click(screen.getByRole("button", { name: "Delete all" }));
   // Another device restored one during the window, so it is kept.
   await store.receive(record("third", "pending", 50));
   await elapse(30_000);

@@ -62,6 +62,7 @@
     "allow-plugin-update-check",
     "allow-plugin-update-preview",
     "allow-plugin-managed-refresh",
+    "allow-plugin-marketplace-catalog",
     "allow-plugin-change",
     "allow-plugin-reload",
     "allow-plugin-recover",

@@ -34,6 +34,10 @@ import {
 } from "../features/popout/agent-bridge";
 import { openPluginsForRequest } from "./plugin-request-settings";
 import {
+  inlineMarketplaceSlug,
+  legacyPublisherMarketplaceTarget,
+} from "../features/marketplace/publisher-catalog";
+import {
   bindDeepLinks,
   createRejectedLinks,
 } from "../features/navigation/deep-links";
@@ -164,7 +168,11 @@ export function createServices() {
   // The side window runs no agents: it reads main's over a channel.
   const agentBridge = secondaryWindow ? agentBridgeClient() : undefined;
   const agentActivity = agentBridge?.activity ?? localActivity.reader;
-  const navigationHost = provideNavigation(ctx);
+  const navigationHost = provideNavigation(ctx, undefined, (target) => {
+    const listing = legacyPublisherMarketplaceTarget(target);
+    // Admit listing links as overlays before the controller replaces the chat visit.
+    if (listing && inlineMarketplaceSlug(listing)) return listing;
+  });
   const navigation = navigationHost.navigation;
   const navigationToolbar = new NavigationToolbarService(ctx);
   const browser = new BrowserService(ctx);
@@ -316,6 +324,7 @@ export function createServices() {
     agentRestart,
   );
   ctx.effect(() => plugins.holdUpdates(agents.workingPlugins));
+  ctx.effect(() => plugins.drainReplaced(agents.drainExecutions));
   ctx.effect(() =>
     plugins.protectRemoval({
       protects: (id) => agents.protectedBy(id),

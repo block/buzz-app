@@ -752,24 +752,37 @@ workflow being enabled, so turning it on again is a separate choice.
 
 ## Plugins
 
-Open **All plugins** and choose the **Explore plugins** gear beside **Your plugins**
-to browse Core plugins. Each category
-previews up to five plugins. Choose **Show more** to see the full category,
-or use search or alphabetical order to see all matches.
-**Settings → Manage plugins** opens **All**, where you can browse categories,
-turn plugins on or off, and review recommendations. Select **Installed** to
-check for updates, manage local plugins, or add one from Git or a local folder.
-Select a row to open plugin details and local controls.
-When a repository or folder contains multiple plugins, you can select
-several (or choose **Select all**) to review and install them together. Don't assume an
-optional plugin is on. Agents can ask to install or enable one, which you
-approve or decline.
+Open **All plugins** and choose the **Explore plugins** gear beside **Your plugins**.
+**Settings → Manage plugins** and **Profile → Plugins** also open **All**.
+Choose **Installed**, where you can turn plugins off, update them, or add a plugin
+from a Git repository or a local folder. This view shows plugins you added and
+bundled plugins you have on. When a repository or folder contains multiple plugins, you can select
+several (or choose **Select all**) to review and install them together. Agents can ask to install or enable a plugin, which
+you approve or decline.
 
-The Community Marketplace is a bundled plugin, off by default. Turn it on in
-**Manage plugins**, then open it from the top bar to browse open plugins from
-public Git repositories and add one with **Add to Buzz**. It also lists plugins
-members keep in the community's git repositories. It connects only to
-`api.github.com` and `raw.githubusercontent.com`.
+Without a marketplace, **All** lists every bundled plugin directly. Sort by
+category or alphabetically. When a publisher catalog is configured, **All** keeps category shortcuts at the top, followed
+by preview cards grouped by source and then by category.
+Previews skip installed plugins and show each remaining plugin at most once.
+Choose **Explore all** to see the full list, including installed plugins. Core lists put Essentials first unless you
+choose alphabetical order. Search across sources from **All**.
+Groups, search results, and **Installed** show rows with actions for each
+plugin. Sort publisher listings by **Most adopted**, **Alphabetical**, **Newest**,
+or **Recently updated**. Select a card or row to open its details.
+On desktop, a Marketplace listing opens its product page, with the README and
+demos when available. A publisher listing link or artifact install link opens
+the overview over your current view. To share a listing, select the **Copy link**
+icon beside the close button. For Core plugins, the link opens the details
+sheet even when the plugin is off. Opening a link never enables a plugin.
+Choose **Install** to review permissions. Nothing installs until you confirm.
+The confirmation shows setup steps when available. Choose **Close** or
+**View plugin details**. To revisit setup, choose **Review setup steps**
+from the plugin’s actions menu.
+
+Community Marketplace is a separate bundled plugin, off by default. Enable it
+in **All**, then open it from the top bar to browse public plugins and plugins
+in your community’s Git repositories. Choose **Add to Buzz** to review a plugin.
+It connects to `api.github.com` and `raw.githubusercontent.com` for public listings.
 
 The Notes reader is no longer bundled. When it becomes available in the
 Marketplace, install and enable it on desktop to restore **Shared notes**.
@@ -784,14 +797,28 @@ review says whether it pins the plugin to the commit or follows the branch. A
 request that follows the branch installs only while the branch is still at the
 reviewed commit, and it can unpin a pinned plugin, also with unchanged code.
 
-**Installed** shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in **Installed**. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything. A new plugin update appears in the top bar at most once per interval: every 2 hours by default, or the choice in **Installed → Top bar update notices**. **Installed** and the profile menu’s **Plugins** list show every available update at any time. Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
+On desktop, the **Installed** tab shows the update count. Plugins with updates
+come first under **Added by you**. **Core** lists
+the bundled plugins you have on. Choose **Check for plugin updates** beside
+**Added by you** to refresh the publisher catalog and check eligible Git and
+folder sources. If a check fails, retry before assuming every plugin is current.
 
-If your desktop plugin catalog offers **Select updates…**, Buzz opens one review
-for supported package updates. Check the ones you want. **Select all** checks
-only those with no new declared access and no change of package URL origin;
-select other eligible updates individually after reviewing the change. Choose
-**Update N plugins** once. Unchecked updates stay pending, and each plugin can
-still be updated on its own.
+Choose **Update** to review a single release. **Select updates…** lets you review
+publisher packages together. **Select all** skips packages that request new
+access or change download origin. Select those individually to include them.
+Select a plugin row to open its details. The **…** menu there includes
+**Review access**, **Delete**, and **Reinstall** for matching publisher
+releases. Review the download before confirming.
+
+**Installed** shows **Update** as soon as the background check finds a newer version, and the top bar shows an **Update** button for it (one menu when several plugins have updates). Hover the button and choose its **×** to hide it until Buzz restarts or a newer version arrives; it stays in **Installed**. Buzz checks plugins that support updates, whether installed from a folder or Git, at startup and hourly while the app is visible; turn this off per plugin with **Check for updates automatically** in its menu. Saved folders are checked offline too. Opening Settings or returning to the window does not start a separate check. Automatic checks require update support; Git sources also need a network connection. To check a saved folder or Git source yourself, open the plugin’s details and choose **Check for updates**. Choosing **Update** opens a review before installing anything.
+
+By default, the top bar shows new plugin update notices at most once every 2
+hours. To change that interval, open **Installed** and choose **…** beside
+**Added by you**, then pick a frequency under **Top bar update notices**.
+Manage plugins and the profile menu’s **Plugins** list show every available
+update at any time.
+
+Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
 
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
@@ -823,8 +850,7 @@ data folder and build.
 ## Docs
 
 Docs is a bundled plugin for live Markdown documents shared with people and
-agents. It’s off by default. Enable **Docs** in **Settings → Plugins → Manage
-plugins**, then open it from the dock. Auto-save waits until you pause typing.
+agents. It’s off by default. Enable **Docs** in **Plugins → All plugins → Explore plugins**, then open it from the dock. Auto-save waits until you pause typing.
 You can keep editing while a save is in progress. If a save fails, use Retry save.
 Unsaved drafts survive browsing within the connected session and are cleared
 when you restart the app.

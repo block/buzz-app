@@ -12422,9 +12422,10 @@ async function mountQuietMentions(
   return h;
 }
 
-it("sends a name picked after @. as a mention tag without a p tag, beside a notified mention", async () => {
+it("sends a name picked after @. as a mention tag without a p tag, beside a notified mention, and pastes it back quiet from either clipboard flavor or a quiet profile link", async () => {
   const honey = keypair(),
-    bea = keypair();
+    bea = keypair(),
+    zed = keypair();
   const h = await mountQuietMentions({ Honey: honey, Bea: bea });
   const user = userEvent.setup();
   await user.type(h.input(), "Ask @.Be");
@@ -12470,6 +12471,16 @@ it("sends a name picked after @. as a mention tag without a p tag, beside a noti
       name: "Person Bea, won't be notified",
     }),
   ).toBeVisible();
+  // The plain flavor alone reads `@.Bea`, which resolves as a typed one does.
+  expect(copied.get("text/plain")).toBe("Ask @.Bea ");
+  act(() => h.input().setSelectionRange(0, h.input().value.length));
+  await user.keyboard("{Backspace}");
+  pasteText(h.input(), copied.get("text/plain") ?? "");
+  expect(
+    await within(h.input()).findByRole("img", {
+      name: "Person Bea, won't be notified",
+    }),
+  ).toBeVisible();
   await user.keyboard("about @Ho");
   await user.click(await screen.findByRole("option", { name: /^Honey/ }));
   // A quiet chip's X removes that chip alone, never her notified mention.
@@ -12496,16 +12507,25 @@ it("sends a name picked after @. as a mention tag without a p tag, beside a noti
   expect(honeys()).toHaveLength(2);
   act(() => h.input().undo(true));
   expect(honeys()).toHaveLength(1);
+  // Copy message writes a quiet name as `[@.Name](…)`: its key names them
+  // without notifying them, outside this conversation too.
+  pasteText(h.input(), `and [@.Zed](${profileTarget(zed.pubkey)}) `);
+  expect(
+    within(h.input()).getByRole("img", {
+      name: "Person Zed, won't be notified",
+    }),
+  ).toBeVisible();
   await user.keyboard("today");
   fireEvent.click(h.send());
   await waitFor(() => expect(h.publish).toHaveBeenCalledOnce());
   const event = h.publish.mock.calls[0]?.[0] as RelayEvent;
-  expect(event.content).toBe("Ask @Bea about @Honey today");
+  expect(event.content).toBe("Ask @Bea about @Honey and @Zed today");
   expect(event.tags.filter(([name]) => name === "p")).toEqual([
     ["p", honey.pubkey],
   ]);
   expect(event.tags.filter(([name]) => name === "mention")).toEqual([
     ["mention", bea.pubkey],
+    ["mention", zed.pubkey],
   ]);
 });
 
@@ -12983,17 +13003,20 @@ it("keeps pasted identity links and names without notifying display-only during 
   // A copied name-without-notifying keeps its identity as the same link.
   pasteText(
     h.input(),
-    "@Honey",
-    `<div data-buzz-copy><p><a data-buzz-quiet href="${profileTarget(second.pubkey)}">@Honey</a></p></div>`,
+    "@.Honey",
+    `<div data-buzz-copy><p><a data-buzz-quiet href="${profileTarget(second.pubkey)}">@.Honey</a></p></div>`,
   );
   expect(h.input()).toHaveValue(`Original message ${link} ${link}`);
+  // So does Copy message's plain link for one, under the edit's own label.
+  pasteText(h.input(), ` [@.Honey](${profileTarget(second.pubkey)})`);
+  expect(h.input()).toHaveValue(`Original message ${link} ${link} ${link}`);
   expect(
     screen.queryByRole("region", { name: "Explicit mentions" }),
   ).not.toBeInTheDocument();
   h.submit();
   expect(h.messages.edit).toHaveBeenCalledExactlyOnceWith(
     "c".repeat(64),
-    `Original message ${link} ${link}`,
+    `Original message ${link} ${link} ${link}`,
     "c".repeat(64),
   );
 });

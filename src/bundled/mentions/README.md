@@ -159,6 +159,14 @@ refused whole. Sending still refuses a quiet name for a DM's other member or a
 toolbar agent, in case the draft predates them. Only a bundled provider may
 mark a pick quiet. A follow-up draft never carries quiet names.
 
+Copies write a quiet name as `@.Name`: Copy message's plain text and a
+selection's Markdown as `[@.Name](nostr:…)`, a selection's or the composer's
+plain text as `@.Name`. A pasted `[@.Name](…)` link names that key quietly,
+member or not; a pasted standalone `@.Name` resolves as a pasted `@Name` does,
+from the members alone, and stays text when that finds no one person. Both
+count toward the 32-name limit. An edit keeps a pasted `[@.Name](…)` as the
+plain profile link `[@Name](…)`.
+
 ## 3. Matching (normative)
 
 Normalize the query and each name the same way. For each code point, apply

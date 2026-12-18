@@ -287,6 +287,8 @@ if that desktop app is up and running.
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
   handles; if one cannot be resolved, that send keeps the draft for you to check.
+  Pasted `@.handles` work the same way but name the person without notifying
+  them, and a copied name that wasn't notified pastes back as `@.Name`.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web

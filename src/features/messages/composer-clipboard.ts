@@ -26,14 +26,18 @@ import {
   spoilerDelimiter,
 } from "./selection-copy";
 
-/** The identity locator a whole source is: `[@Name](nostr:npub…)`. */
+/** The identity locator a whole source is: `[@Name](nostr:npub…)`, or
+ * `[@.Name](…)` for a name given without notifying them. */
 export function identityLink(
   source: string,
-): { pubkey: string; name: string } | undefined {
+): { pubkey: string; name: string; quiet?: true } | undefined {
   const link = markdownLink(source);
   const pubkey = link && profileKey(link.href);
-  const name = link?.label.replace(/^@/, "");
-  return pubkey && name ? { pubkey, name } : undefined;
+  const quiet = !!link?.label.startsWith("@.");
+  const name = link?.label.replace(quiet ? /^@\./ : /^@/, "");
+  return pubkey && name
+    ? { pubkey, name, ...(quiet ? { quiet: true as const } : {}) }
+    : undefined;
 }
 
 /** Read labels with Markdown semantics, including escapes and entities. */
@@ -115,7 +119,7 @@ const serializer = new DOMSerializer(
       const quiet = node.attrs.reference;
       const href = quiet && profileTarget(quiet.pubkey);
       if (href)
-        return ["a", { href, "data-buzz-quiet": "" }, node.attrs.source];
+        return ["a", { href, "data-buzz-quiet": "" }, `@.${quiet.name}`];
       const link = tokenLink(node);
       return link
         ? ["a", { href: link.href }, link.label]
@@ -137,6 +141,9 @@ function humanised(node: EditorNode): EditorNode {
   if (node.type.name === "token") {
     if (node.attrs.semantic)
       return composerSchema.text(node.attrs.source, node.marks);
+    // A quiet name pastes back as one, as a typed `@.Name` does.
+    if (node.attrs.reference)
+      return composerSchema.text(`@.${node.attrs.reference.name}`, node.marks);
     const link = node.attrs.recipient ? undefined : tokenLink(node);
     const buzz = link && parseBuzzLink(link.href);
     return link &&

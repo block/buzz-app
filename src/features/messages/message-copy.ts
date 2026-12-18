@@ -65,6 +65,13 @@ function copyParts(
   ];
 }
 
+/** A name the message didn't notify reads `@.Name`, as typed, so even a paste
+ * that keeps only its label or link names them without notifying them. */
+const copyLabel = (row: ChannelMessage, link: NonNullable<CopyPart["link"]>) =>
+  namedWithoutNotifying(row, profileKey(link.target))
+    ? link.label.replace(/^@(?!\.)/, "@.")
+    : link.label;
+
 export function messageCopyText(
   row: ChannelMessage,
   profiles: Parameters<typeof profileMentionParts>[1],
@@ -73,7 +80,7 @@ export function messageCopyText(
   return copyParts(row, profiles, agents)
     .map(({ text, link }) =>
       link
-        ? `[${link.label.replace(/[\\[\]]/g, "\\$&")}](${link.target})`
+        ? `[${copyLabel(row, link).replace(/[\\[\]]/g, "\\$&")}](${link.target})`
         : text,
     )
     .join("");
@@ -95,7 +102,7 @@ export function messageCopyHtml(
   const lines = parts
     .map((part) =>
       part.link
-        ? `<a${quiet(part) ? " data-buzz-quiet" : ""} href="${escapeHtml(part.link.target)}">${escapeHtml(part.link.label)}</a>`
+        ? `<a${quiet(part) ? " data-buzz-quiet" : ""} href="${escapeHtml(part.link.target)}">${escapeHtml(copyLabel(row, part.link))}</a>`
         : escapeHtml(part.text),
     )
     .join("")

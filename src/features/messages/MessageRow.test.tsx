@@ -6265,7 +6265,7 @@ it("shows a message for agents as one line from its author to whom it addresses"
   }
 });
 
-it("copies a name the message didn't notify so a paste keeps it unnotified", async () => {
+it("copies a name the message didn't notify, by Copy message or a selection, so a paste keeps it unnotified", async () => {
   const mic = "b".repeat(64);
   const written: Record<string, Blob>[] = [];
   vi.stubGlobal(
@@ -6315,6 +6315,21 @@ it("copies a name the message didn't notify so a paste keeps it unnotified", asy
       recipients: [],
       quiet: [{ pubkey: mic }],
     });
+    // Plain text keeps no marker, so its link reads `@.Mic`, as typed.
+    expect(await written[0]?.["text/plain"]?.text()).toBe(
+      `Ask [@.Mic](${profileTarget(mic)}) about it`,
+    );
+    // A selection's flavors read the same way.
+    const selection = document.getSelection();
+    if (!selection) throw new Error("jsdom selection missing");
+    const range = document.createRange();
+    range.selectNodeContents(screen.getByText(/about it/));
+    selection.removeAllRanges();
+    selection.addRange(range);
+    expect(serializeSelection(selection, "text")).toBe("Ask @.Mic about it");
+    expect(serializeSelection(selection, "markdown")).toBe(
+      `Ask [@.Mic](${profileTarget(mic)}) about it`,
+    );
   } finally {
     cleanup();
     vi.unstubAllGlobals();

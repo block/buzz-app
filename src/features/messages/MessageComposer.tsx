@@ -395,6 +395,7 @@ const pendingRefusals = {
   unavailable: "could not be tagged here",
   limit: "could not be tagged: a message can tag at most 32 recipients",
   length: "could not be tagged: the message would be too long",
+  quietLimit: `could not be named: ${QUIET_LIMIT.charAt(0).toLowerCase()}${QUIET_LIMIT.slice(1)}`,
 } as const;
 type PendingRefusal = { name: string; reason: keyof typeof pendingRefusals };
 function subscribeRecovery(
@@ -2945,6 +2946,8 @@ function Composer({
       {
         resolve: CompletionPending["resolve"];
         explicit?: true;
+        /** Typed `@.Name`: settles as a name given without notifying. */
+        quiet?: true;
         controller?: AbortController | undefined;
         /** Settles with the typed name and why when the chip returned to prose. */
         settled?: Promise<PendingRefusal | undefined> | undefined;
@@ -2959,24 +2962,39 @@ function Composer({
     const entry = pendingMentions.current.get(id);
     if (!entry || signal.aborted) return;
     // Exactly what Tab would have inserted: well formed (the resolution is a
-    // provider's answer), admitted now, within the cap.
+    // provider's answer), admitted now, within the cap. A quiet name adds and
+    // notifies no one, so only its own cap applies, and never to you.
+    const quiet = valueRef.current.quiet ?? [];
     const reason: PendingRefusal["reason"] | undefined = !wellFormedRecipient(
       recipient,
     )
       ? "unresolved"
-      : !admits()(recipient.pubkey)
-        ? "unavailable"
-        : valueRef.current.recipients.length >= 32
-          ? "limit"
-          : undefined;
+      : entry.quiet
+        ? recipient.pubkey === session.viewer
+          ? "unresolved"
+          : !quiet.some((person) => person.pubkey === recipient.pubkey) &&
+              quietPeople(quiet) >= MAX_QUIET
+            ? "quietLimit"
+            : undefined
+        : !admits()(recipient.pubkey)
+          ? "unavailable"
+          : valueRef.current.recipients.length >= 32
+            ? "limit"
+            : undefined;
     const accepted =
       recipient && !reason
-        ? {
-            pubkey: recipient.pubkey,
-            name: recipient.name,
-            ...(entry.explicit ? { explicit: true as const } : {}),
-            ...(recipient.agent === true ? { agent: true as const } : {}),
-          }
+        ? entry.quiet
+          ? {
+              pubkey: recipient.pubkey,
+              name: recipient.name,
+              quiet: true as const,
+            }
+          : {
+              pubkey: recipient.pubkey,
+              name: recipient.name,
+              ...(entry.explicit ? { explicit: true as const } : {}),
+              ...(recipient.agent === true ? { agent: true as const } : {}),
+            }
         : null;
     const name = valueRef.current.pending?.find((chip) => chip.id === id)?.name;
     // Held through an IME composition, the outcome is a promise: the chip is
@@ -3003,8 +3021,15 @@ function Composer({
       return;
     }
     pendingMentions.current.delete(id);
+    // Mention history never sees a quiet name.
+    if (
+      accepted?.quiet &&
+      valueRef.current.quiet?.some((p) => p.pubkey === accepted.pubkey)
+    )
+      return;
     if (
       accepted &&
+      !accepted.quiet &&
       valueRef.current.recipients.some((p) => p.pubkey === accepted.pubkey)
     ) {
       rememberMention(session, channelId, accepted.pubkey);
@@ -3015,7 +3040,13 @@ function Composer({
       name,
       reason:
         reason ??
-        (valueRef.current.recipients.length >= 32 ? "limit" : "length"),
+        (accepted?.quiet
+          ? quietPeople(valueRef.current.quiet) >= MAX_QUIET
+            ? "quietLimit"
+            : "length"
+          : valueRef.current.recipients.length >= 32
+            ? "limit"
+            : "length"),
     };
   }
   function resolvePendingMention(id: string) {
@@ -5721,12 +5752,14 @@ function Composer({
                           chips.map((chip) => chip.name),
                           () => currentRoster.current,
                         );
-                        for (const { id, name } of chips)
+                        for (const { id, name, quiet } of chips)
                           pendingMentions.current.set(id, {
                             resolve: (signal) => resolve(name, signal),
-                            ...(hasHumanMentionSelection()
-                              ? { explicit: true as const }
-                              : {}),
+                            ...(quiet
+                              ? { quiet }
+                              : hasHumanMentionSelection()
+                                ? { explicit: true as const }
+                                : {}),
                           });
                       }
                 }

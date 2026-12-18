@@ -4,6 +4,7 @@ import {
   keyboardKey,
 } from "../../shared/keyboard-key";
 import { MAX_QUIET, quietPeople } from "./quiet-mentions";
+import { profileTarget } from "../profiles/target";
 import {
   memo,
   useLayoutEffect,
@@ -399,7 +400,8 @@ function crossTokenLine(
   }
   return false;
 }
-type PendingChip = { id: string; name: string };
+/** `quiet`: typed `@.Name`, so it settles as a name given without notifying. */
+type PendingChip = { id: string; name: string; quiet?: true };
 // Pending chip ids outlive an editor: a host keeps its resolvers across remounts.
 let pendingChips = 0;
 // Token hosts are keyed so one chip leaving keeps every later chip mounted.
@@ -1739,8 +1741,17 @@ export function EditableInput({
     const applySettle = (id: string, recipient: MentionRecipient | null) => {
       const token = pendingToken(id);
       if (!token) return false;
+      const quiet = (token.node.attrs.pending as PendingChip).quiet === true;
+      const { draft } = projection();
       // Capacity can change between identity resolution and an IME replay.
-      if (projection().draft.recipients.length >= 32) recipient = null;
+      if (
+        quiet
+          ? !draft.quiet?.some(
+              (person) => person.pubkey === recipient?.pubkey,
+            ) && quietPeople(draft.quiet) >= MAX_QUIET
+          : draft.recipients.length >= 32
+      )
+        recipient = null;
       const convert = (person: MentionRecipient | null) =>
         editor.state.tr
           .replaceWith(
@@ -1748,7 +1759,16 @@ export function EditableInput({
             token.to,
             person
               ? composerSchema.nodes.token.create(
-                  { source: `@${person.name}`, recipient: person },
+                  quiet
+                    ? {
+                        source: `@${person.name}`,
+                        reference: {
+                          pubkey: person.pubkey,
+                          name: person.name,
+                          quiet: true,
+                        },
+                      }
+                    : { source: `@${person.name}`, recipient: person },
                   null,
                   token.node.marks,
                 )
@@ -1801,7 +1821,11 @@ export function EditableInput({
             token.from,
             token.to,
             composerSchema.nodes.token.create(
-              { source: `@${name}`, pending: { id, name }, editAsText: false },
+              {
+                source: `@${pending.quiet ? "." : ""}${name}`,
+                pending: { ...pending, name },
+                editAsText: false,
+              },
               null,
               token.node.marks,
             ),
@@ -2351,6 +2375,7 @@ export function EditableInput({
       let from = -1;
       let last = -1;
       let count = draft.recipients.length;
+      const quiet = new Set((draft.quiet ?? []).map((person) => person.pubkey));
       // Later tokens first: earlier positions stay valid, and each boundary
       // check sees the text that now follows the token.
       for (const token of [...tokens].reverse()) {
@@ -2363,6 +2388,57 @@ export function EditableInput({
         )
           continue;
         const identity = identityLink(token.node.attrs.source);
+        // `[@.Name](…)` names them without notifying them, outside an edit,
+        // which keeps the message's notifications and so its links.
+        if (identity?.quiet) {
+          const href = profileTarget(identity.pubkey);
+          if (current.current.quietAsLinks) {
+            // An edit keeps its notifications, so the name stays its link,
+            // under the label an edit's picker writes.
+            if (!href) continue;
+            tr.replaceWith(
+              token.from,
+              token.to,
+              token.node.type.create(
+                {
+                  ...token.node.attrs,
+                  source: `[@${identity.name.replace(/[\\[\]]/g, "\\$&")}](${href})`,
+                },
+                null,
+                token.node.marks,
+              ),
+            );
+            from = token.from;
+            if (last < 0) last = token.to;
+            continue;
+          }
+          if (
+            (!quiet.has(identity.pubkey) && quiet.size >= MAX_QUIET) ||
+            !mentionBoundary(
+              projectComposerDocument(tr.doc).draft.text,
+              token.end,
+            )
+          )
+            continue;
+          const reference = {
+            pubkey: identity.pubkey,
+            name: identity.name,
+            quiet: true as const,
+          };
+          tr.replaceWith(
+            token.from,
+            token.to,
+            composerSchema.nodes.token.create(
+              { source: `@${identity.name}`, reference },
+              null,
+              token.node.marks,
+            ),
+          );
+          from = token.from;
+          if (last < 0) last = token.to;
+          quiet.add(identity.pubkey);
+          continue;
+        }
         if (
           !identity ||
           count >= 32 ||
@@ -2395,14 +2471,22 @@ export function EditableInput({
       for (const handle of candidates.reverse()) {
         const from = tr.mapping.map(source.position(handle.start));
         const to = tr.mapping.map(source.position(handle.end, -1));
-        const pending = { id: `pending-${++pendingChips}`, name: handle.name };
+        const pending: PendingChip = {
+          id: `pending-${++pendingChips}`,
+          name: handle.name,
+          ...(handle.quiet ? { quiet: true as const } : {}),
+        };
         const literal = tr.doc.slice(from, to).content;
         pastedMentionFragments.set(pending, literal);
         tr.replaceWith(
           from,
           to,
           composerSchema.nodes.token.create(
-            { source: `@${handle.name}`, pending, editAsText: false },
+            {
+              source: `@${handle.quiet ? "." : ""}${handle.name}`,
+              pending,
+              editAsText: false,
+            },
             null,
             literal.firstChild?.marks,
           ),

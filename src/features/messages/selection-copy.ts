@@ -7,7 +7,7 @@ import {
 } from "prosemirror-model";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { parseBuzzLink } from "../navigation/buzz-links";
-import { profileKey } from "../profiles/target";
+import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl } from "../relay/message-content";
 import { composerSchema, projectComposerDocument } from "./composer-document";
 import {
@@ -279,14 +279,24 @@ export function unselectable(element: Element): boolean {
   return style.userSelect === "none" || style.webkitUserSelect === "none";
 }
 
-function anchor(node: Element, inner: string, format: CopyFormat): string {
+function anchor(
+  node: Element,
+  inner: string,
+  format: CopyFormat,
+  /** False reads a quiet name as its plain profile link, as an edit does. */
+  quietNames = true,
+): string {
   const target = node.getAttribute("href") ?? "";
   const panel = node.getAttribute("data-panel-target") === target;
   const href = panel ? target : safeHref(target);
   if (!href) return inner;
   // Message links state their label (empty for a raw destination). Other HTML,
   // including this module's own output, is raw when its text is the URL.
-  const label = node.getAttribute("data-link-label") ?? visibleText(node);
+  const shown = node.getAttribute("data-link-label") ?? visibleText(node);
+  const label =
+    !quietNames && node.hasAttribute("data-buzz-quiet")
+      ? shown.replace(/^@\./, "@")
+      : shown;
   // Unknown schemes stay source text in HTML; the editor's existing token
   // parser preserves them without adding an active clipboard destination.
   if (panel && format === "html")
@@ -308,9 +318,12 @@ function anchor(node: Element, inner: string, format: CopyFormat): string {
     profileKey(href) || (buzz?.format === "legacy" && !buzz.messageId)
       ? label
       : `${label} (${href})`;
-  const quiet = !!profileKey(href) && node.hasAttribute("data-buzz-quiet");
+  const quiet =
+    quietNames && !!profileKey(href) && node.hasAttribute("data-buzz-quiet");
   return link(format, href, label, plain, quiet);
 }
+
+const quietLabel = (label: string) => label.replace(/^@(?!\.)/, "@.");
 
 function sourceTokenHtml(source: string): string {
   return `<span data-source="${escapeHtml(source)}">${escapeHtml(source)}</span>`;
@@ -337,6 +350,12 @@ function link(
   plain = label,
   quiet = false,
 ): string {
+  // A quiet name reads `@.Name` in every flavor, so a paste that keeps only
+  // its label or link still names them without notifying them.
+  if (quiet) {
+    label = quietLabel(label);
+    plain = quietLabel(plain);
+  }
   if (format === "html")
     return `<a${quiet ? " data-buzz-quiet" : ""} href="${escapeHtml(href)}">${escapeHtml(label)}</a>`;
   if (format === "markdown")
@@ -352,8 +371,24 @@ function wrap(format: CopyFormat, inner: string, tag: string): string {
 /** Reuse the send serializer's CommonMark flanking, escaping and code delimiters. */
 function markdown(node: Node, range?: Range): string {
   return composerMarkdown(
-    projectComposerDocument(copyDocument(node, range)).draft,
+    projectComposerDocument(quietLinks(copyDocument(node, range))).draft,
   );
+}
+
+/** Quiet names as `[@.Name](…)` source, the Markdown that pastes back as one. */
+function quietLinks(node: EditorNode): EditorNode {
+  const reference = node.type.name === "token" && node.attrs.reference;
+  if (reference)
+    return composerSchema.nodes.token.create(
+      {
+        source: `[@.${reference.name.replace(/[\\`[\]*_~<>&|]/g, "\\$&")}](${profileTarget(reference.pubkey)})`,
+      },
+      null,
+      node.marks,
+    );
+  return node.isLeaf
+    ? node
+    : node.copy(Fragment.fromArray(node.content.content.map(quietLinks)));
 }
 
 /** The editor document this app's semantic HTML parses to: the nodes a paste
@@ -463,10 +498,17 @@ export function copyDocument(
           quiet &&
           element.hasAttribute("data-buzz-quiet") &&
           profileKey(element.getAttribute("href") ?? "");
-        const name = element.textContent?.replace(/^@/, "");
+        const name = element.textContent?.replace(/^@\.?/, "");
         return pubkey && name
           ? { source: `@${name}`, reference: { pubkey, name, quiet: true } }
-          : { source: anchor(element, element.textContent ?? "", "markdown") };
+          : {
+              source: anchor(
+                element,
+                element.textContent ?? "",
+                "markdown",
+                quiet,
+              ),
+            };
       },
     },
     {

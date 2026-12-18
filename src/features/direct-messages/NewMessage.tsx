@@ -1,3 +1,4 @@
+import { MAX_QUIET, QUIET_LIMIT } from "../messages/quiet-mentions";
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
@@ -278,7 +279,12 @@ export function NewMessage({
     [recipients, verified, profiles, session.profiles],
   );
   const recipientNames = named.map((person) => person.name).join(", ");
-  const roster = useMemo(() => ({ recipients }), [recipients]);
+  // One person in To starts a one-to-one DM with them.
+  const partner = recipients.length === 1 ? recipients[0]?.pubkey : undefined;
+  const roster = useMemo(
+    () => ({ recipients, ...(partner ? { partner } : {}) }),
+    [recipients, partner],
+  );
   // Text still in the To field may be a recipient not chosen yet, so Send
   // waits for it to become one or be cleared.
   const [typed, setTyped] = useState(false);
@@ -593,6 +599,24 @@ export function NewMessage({
       }
       if (!current) {
         validateAgents();
+        // Anyone named outside the DM is a reference, as in a DM.
+        const members = new Set([
+          session.viewer,
+          ...recipients.map((person) => person.pubkey),
+        ]);
+        const tagged = draft.recipients.map((person) => person.pubkey);
+        const mentions = tagged.filter((key) => members.has(key));
+        // Names typed with `@.` are references too, unless also tagged.
+        const references = [
+          ...new Set([
+            ...tagged.filter((key) => !members.has(key)),
+            ...(draft.quiet ?? [])
+              .map((person) => person.pubkey)
+              .filter((key) => !mentions.includes(key)),
+          ]),
+        ];
+        // Before the DM is opened, so a refused send leaves nothing behind.
+        if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
         // Before the DM opens, which brings named agents in.
         const blocked = session.viewer
           ? linksUnreachableBy(
@@ -630,13 +654,6 @@ export function NewMessage({
         );
         controller.signal.throwIfAborted();
         validateAgents();
-        // Anyone named outside the DM is a reference, as in a DM.
-        const members = new Set([
-          session.viewer,
-          ...recipients.map((person) => person.pubkey),
-        ]);
-        const tagged = draft.recipients.map((person) => person.pubkey);
-        const mentions = tagged.filter((key) => members.has(key));
         const messageId = sendWithOwnerMentions(
           session,
           explicitRecipientIds?.filter((key) => members.has(key)),
@@ -655,7 +672,7 @@ export function NewMessage({
                   ...(starred ? { starred } : {}),
                 }),
               },
-              tagged.filter((key) => !members.has(key)),
+              references,
             ),
         );
         current = {

@@ -63,6 +63,7 @@ import {
   type VirtualizerProps,
 } from "virtua";
 import { MessageRow, type MessageLinkOrigin } from "./MessageRow";
+import { MessageLoading } from "./MessageLoading";
 import { MessageContextMenus } from "./MessageActionBar";
 import {
   gutterRuns,
@@ -249,6 +250,10 @@ function DeferredVirtualizer<T>(
 // Older pages a visit reads unasked, and the screens of history they keep
 // above the reader so a fling on open stays inside loaded rows.
 const FILL_PAGES = 5;
+// The first two reads can delay presentation, never the rest of the visit.
+const OPEN_FILL_PAGES = 2;
+const OPEN_FILL_ROWS = 80;
+const OPEN_FILL_MS = 300;
 const READ_AHEAD_SCREENS = 6;
 /** Within the reach of bottom follow. A mouse-wheel glide is judged where it
  * will come to rest, as its native notch would have landed in one frame. */
@@ -386,6 +391,8 @@ export type ChannelTimelineProps = {
   /** A card over the end of the history, in its own scroll layer. */
   trailing?: ConversationWorkspaceProps["trailing"];
   launchPending?: boolean | undefined;
+  /** When a cold head read started, so filling continues its loading feedback. */
+  loadingSince?: number | undefined;
   /** An inactive timeline can show its rows but cannot replace its workspace. */
   offerMessageLinks?: boolean | undefined;
   /** Solo chats page history on scroll; retain an explicit button for errors. */
@@ -447,6 +454,7 @@ function Timeline({
   queries,
   window,
   launchPending,
+  loadingSince,
   intro,
   trailing,
   historyControl = "button",
@@ -663,12 +671,6 @@ function Timeline({
     window.status === "ready" &&
     window.freshness === "verified" &&
     !awaitingHead;
-  // The channel's row sees what this timeline shows: loaded messages on
-  // screen, not on entry or behind another tab.
-  const panelShown = usePanelShown();
-  useEffect(() => {
-    if (pageVerified && panelShown) return messageVisit?.show();
-  }, [pageVerified, panelShown, messageVisit]);
   const boundaryBaseline = useRef<NewMessageBoundaryBaseline | undefined>(
     retainedVisit?.baseline,
   );
@@ -1266,6 +1268,46 @@ function Timeline({
   // history edge does not repeat the reason. Recovery does not retry older
   // history, and paging stops on a failed read, so Retry stays either way.
   const { recovering } = useRecovery(queries.recovery);
+  // Only an opening at the end waits for more history. A saved reading
+  // position, a link or a sent message owns its own positioning.
+  const canFill =
+    !recovering &&
+    !queries.channels.cachedOnly &&
+    window.status === "ready" &&
+    !window.historyLimited &&
+    !window.error;
+  const [openingSince, setOpeningSince] = useState(() =>
+    canFill &&
+    window.hasMore &&
+    !window.loadingOlder &&
+    !transient &&
+    initialPosition?.bottom !== false
+      ? (loadingSince ?? performance.now())
+      : undefined,
+  );
+  const opening =
+    openingSince !== undefined &&
+    canFill &&
+    !window.hasNewer &&
+    !targetId &&
+    !revealMessageId &&
+    !returning;
+  useLayoutEffect(() => {
+    if (openingSince === undefined) return;
+    if (!opening) {
+      setOpeningSince(undefined);
+      return;
+    }
+    // A slow page can finish as ordinary read-ahead after the reveal.
+    const timer = setTimeout(() => setOpeningSince(undefined), OPEN_FILL_MS);
+    return () => clearTimeout(timer);
+  }, [opening, openingSince]);
+  // The channel's row sees what this timeline shows: loaded messages on
+  // screen, not on entry or behind another tab.
+  const panelShown = usePanelShown();
+  useEffect(() => {
+    if (!opening && pageVerified && panelShown) return messageVisit?.show();
+  }, [opening, pageVerified, panelShown, messageVisit]);
   const edgeError = recovering ? undefined : window.error;
   // Keep pagination space through EOF so removing its control cannot change
   // Virtua's start margin in the same measurement cycle as a prepend.
@@ -2057,6 +2099,7 @@ function Timeline({
     // same way, once entry has settled.
     enabled:
       marksRead &&
+      !opening &&
       !boundaryCandidate.awaitingPage &&
       !boundaryCandidate.awaitingRepair &&
       !(awayPending && !boundaryPending),
@@ -2932,37 +2975,52 @@ function Timeline({
       pendingReveal.current ||
       (targetId && revealedSignal !== targetSignal) ||
       fillPages.current >= FILL_PAGES ||
-      recovering ||
-      queries.channels.cachedOnly ||
-      window.freshness === "cached" ||
-      window.status !== "ready" ||
-      !window.hasMore ||
-      window.historyLimited ||
-      window.loadingOlder ||
-      window.error ||
-      latestScrollTop(element) - element.scrollTop >= 80
+      !canFill ||
+      window.loadingOlder
     )
       return;
-    const { distance, rows } = historyAhead(
-      pace.current,
-      performance.now(),
-      element.scrollTop,
-      element.clientHeight,
-      element.scrollHeight / Math.max(1, window.rows.length),
-    );
-    if (
-      element.scrollTop >=
-      Math.max(distance, READ_AHEAD_SCREENS * element.clientHeight)
-    )
+    let pageRows = OPEN_FILL_ROWS;
+    if (opening) {
+      // Virtua reports estimates until its first resize. Its resize callback
+      // schedules another measurement, including after a folded page lands.
+      if (!handle.current || handle.current.viewportSize === 0) return;
+      if (
+        !window.hasMore ||
+        fillPages.current >= OPEN_FILL_PAGES ||
+        handle.current.scrollSize >= 1.5 * element.clientHeight
+      ) {
+        setOpeningSince(undefined);
+        return;
+      }
+      // Revalidation owns the store's reader until the head lands.
+      if (awaitingHead) return;
+    } else {
+      if (
+        !window.hasMore ||
+        window.freshness === "cached" ||
+        latestScrollTop(element) - element.scrollTop >= 80
+      )
+        return;
+      const { distance, rows } = historyAhead(
+        pace.current,
+        performance.now(),
+        element.scrollTop,
+        element.clientHeight,
+        element.scrollHeight / Math.max(1, window.rows.length),
+      );
+      if (
+        element.scrollTop >=
+        Math.max(distance, READ_AHEAD_SCREENS * element.clientHeight)
+      )
+        return;
+      pageRows = fillPages.current ? MAX_PAGE : rows;
+    }
+    queries.channels.loadOlder(channelId, pageRows, true);
+    if (!queries.channels.window(channelId).loadingOlder) {
+      // A cached roster can still be awaiting authorization.
+      if (opening && window.freshness !== "cached") setOpeningSince(undefined);
       return;
-    // The first page fills the prefetch distance and lands light beside the
-    // opening paint; later ones are full.
-    queries.channels.loadOlder(
-      channelId,
-      fillPages.current ? MAX_PAGE : rows,
-      true,
-    );
-    if (!queries.channels.window(channelId).loadingOlder) return;
+    }
     olderRequested.current = {
       at: performance.now(),
       height: element.scrollHeight,
@@ -2974,13 +3032,15 @@ function Timeline({
     window,
     queries,
     channelId,
-    recovering,
+    canFill,
+    opening,
+    awaitingHead,
     targetId,
     targetSignal,
     revealedSignal,
   ]);
   // After positioning's frame, and again once Virtua measures estimated rows.
-  // The first read waits until the opening paint's work is done.
+  // A short opening reads immediately. Otherwise, leave the first paint free.
   const fillIdle = useRef<(() => void) | undefined>(undefined);
   const scheduleFill = useCallback(() => {
     if (fillFrame.current !== undefined)
@@ -2988,10 +3048,14 @@ function Timeline({
     fillIdle.current?.();
     fillFrame.current = requestAnimationFrame(() => {
       fillFrame.current = undefined;
-      if (fillPages.current) fillViewport();
+      if (opening) {
+        // A resize can bring more folded rows into range. Let those measure
+        // before trusting the height or revealing the newly mounted rows.
+        fillFrame.current = requestAnimationFrame(fillViewport);
+      } else if (fillPages.current) fillViewport();
       else fillIdle.current = afterIdle(fillViewport);
     });
-  }, [fillViewport]);
+  }, [fillViewport, opening]);
   // Window updates carry each page; positioning settles once the viewport is
   // measured.
   useLayoutEffect(() => {
@@ -3042,11 +3106,15 @@ function Timeline({
     <section
       ref={scroller}
       data-message-scroller
+      inert={opening}
+      aria-busy={opening}
       data-chat-presentation={chatPresentation || undefined}
       className={styles.feed}
       data-channel-timeline={channelId}
       data-activity-history-scope=""
-      data-buzz-launch-pending={launchPending ? "settling" : undefined}
+      data-buzz-launch-pending={
+        launchPending || opening ? "settling" : undefined
+      }
       data-jump-visible={jumpVisible || undefined}
       data-trailing={trailing ? "" : undefined}
       onWheel={(event) => gesture(event.deltaY < 0 && !event.ctrlKey)}
@@ -3663,6 +3731,11 @@ function Timeline({
   return (
     <>
       <MessageContextMenus>{feed}</MessageContextMenus>
+      {opening && (
+        <div className={styles.openingMessages}>
+          <MessageLoading timelineSince={openingSince} />
+        </div>
+      )}
       {/* After the history, so keyboard order follows the card's place
           between the history and the composer. */}
       {sheet && (

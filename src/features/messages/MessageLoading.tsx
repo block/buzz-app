@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import styles from "./Messages.module.css";
 import loading from "./MessageLoading.module.css";
@@ -9,31 +10,52 @@ import loading from "./MessageLoading.module.css";
 export function MessageLoading({
   label = "Loading messages…",
   placeholders = true,
+  timelineSince,
 }: {
   label?: string;
   placeholders?: boolean;
+  /** The head read and the opening fill share one quiet period. */
+  timelineSince?: number;
 }) {
+  const [delayMs] = useState(() =>
+    timelineSince === undefined
+      ? undefined
+      : 150 - (performance.now() - timelineSince),
+  );
   return (
-    <div className={styles.threadLoading} data-message-waiting="">
-      <LoadingRegion pending label={label} statusVisibility="screen-reader">
-        {placeholders && (
-          <div
-            className={loading.messages}
-            aria-hidden="true"
-            data-message-loading=""
-          >
-            {[0, 1, 2].map((row) => (
-              <div key={row} className={loading.row}>
-                <span className={`${loading.box} ${loading.avatar}`} />
-                <div className={loading.body}>
-                  <span className={`${loading.box} ${loading.name}`} />
-                  <span className={`${loading.box} ${loading.text}`} />
-                  <span className={`${loading.box} ${loading.tail}`} />
+    <div
+      className={
+        timelineSince === undefined ? styles.threadLoading : loading.timeline
+      }
+      data-message-waiting=""
+    >
+      <LoadingRegion
+        pending
+        delayMs={delayMs}
+        label={label}
+        statusVisibility="screen-reader"
+      >
+        {(shown) =>
+          placeholders &&
+          (timelineSince === undefined || shown) && (
+            <div
+              className={loading.messages}
+              aria-hidden="true"
+              data-message-loading=""
+            >
+              {[0, 1, 2].map((row) => (
+                <div key={row} className={loading.row}>
+                  <span className={`${loading.box} ${loading.avatar}`} />
+                  <div className={loading.body}>
+                    <span className={`${loading.box} ${loading.name}`} />
+                    <span className={`${loading.box} ${loading.text}`} />
+                    <span className={`${loading.box} ${loading.tail}`} />
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
+              ))}
+            </div>
+          )
+        }
       </LoadingRegion>
     </div>
   );

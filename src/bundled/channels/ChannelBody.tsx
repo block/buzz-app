@@ -5,6 +5,7 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  useRef,
 } from "react";
 import {
   ConversationTimeline,
@@ -77,6 +78,12 @@ export const ChannelBody = memo(function ChannelBody({
   // ChannelWorkspace already keys this lifetime by viewer/scope/generation.
   const continuityKey = useId();
   const window = useChannelWindow(queries.channels, channelId);
+  const waiting = holding || (window.status !== "ready" && !window.rows.length);
+  // Carry just this head read's start into the timeline's first render.
+  const loadingSince = useRef<number>(undefined);
+  useLayoutEffect(() => {
+    loadingSince.current = waiting ? performance.now() : undefined;
+  }, [waiting]);
   useLayoutEffect(() => {
     clientMetrics.channelMounted(channelId);
     return () => clientMetrics.channelUnmounted(channelId);
@@ -98,7 +105,7 @@ export const ChannelBody = memo(function ChannelBody({
         channelId,
         () =>
           !!document.querySelector(
-            `[data-channel-timeline="${CSS.escape(channelId)}"] [data-message-id]`,
+            `[data-channel-timeline="${CSS.escape(channelId)}"]:not([inert]) [data-message-id]`,
           ),
       );
     else if (settled) clientMetrics.channelEmpty(channelId);
@@ -146,18 +153,21 @@ export const ChannelBody = memo(function ChannelBody({
       </>
     );
   if (failure) return failure;
-  if (holding || (window.status !== "ready" && !window.rows.length))
+  if (waiting)
     return (
       <div
         className={`${styles.empty} ${styles.timelinePlaceholder} ${styles.timelineLoading}`}
         data-buzz-launch-pending={!cached ? "required" : undefined}
       >
-        <MessageLoading />
+        <MessageLoading
+          timelineSince={loadingSince.current ?? performance.now()}
+        />
       </div>
     );
   return (
     <ConversationTimeline
       continuityKey={continuityKey}
+      loadingSince={loadingSince.current}
       intro={intro}
       trailing={trailing}
       latestRequest={latestRequest}

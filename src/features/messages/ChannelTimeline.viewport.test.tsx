@@ -75,6 +75,7 @@ function LiveBubble({
 }
 
 const viewport = vi.hoisted(() => ({
+  scrollHeight: 0,
   wrapItems: false,
   size: 0,
   start: 0,
@@ -106,6 +107,9 @@ vi.mock("virtua", async () => {
       useImperativeHandle(
         ref,
         () => ({
+          get scrollSize() {
+            return viewport.scrollHeight;
+          },
           get viewportSize() {
             return viewport.size;
           },
@@ -1580,7 +1584,8 @@ function fillFixture({
 } = {}) {
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
   vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(600);
-  const geometry = { scrollHeight: 600 };
+  viewport.scrollHeight = 600;
+  const geometry = viewport;
   vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(
     () => geometry.scrollHeight,
   );
@@ -1648,6 +1653,7 @@ function fillFixture({
   const recovery = { recovering, attempt: 0, shown: false, reauthorized: 0 };
   // The store marks the window loading as it accepts a read.
   const loadOlder = vi.fn(() => {
+    if (window.refreshing) return;
     if (!window.loadingOlder) window = { ...window, loadingOlder: true };
   });
   const cancelOlder = vi.fn();
@@ -1680,6 +1686,15 @@ function fillFixture({
     geometry,
     loadOlder,
     cancelOlder,
+    verifyHead() {
+      window = { ...window, refreshing: undefined, freshness: "verified" };
+      view.rerender(content());
+      flush();
+    },
+    deliverRequestedPage() {
+      flush();
+      if (window.loadingOlder) this.land();
+    },
     /** An older page lands, or a read ends with the given patch. */
     land(next: Partial<ChannelWindow> = {}) {
       events = [
@@ -1713,20 +1728,76 @@ function fillFixture({
       view.unmount();
       owner.dispose();
       viewport.size = 0;
+      viewport.scrollHeight = 0;
     },
   };
 }
 
-it("a settled reader at the bottom fills a screen with nothing to scroll", () => {
-  const h = fillFixture();
+it.each(["cached", "verified"] as const)(
+  "keeps a short %s head busy until enough history has landed",
+  (freshness) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const h = fillFixture({ window: { freshness } });
+    try {
+      const history = screen.getByRole("region", {
+        name: "Channel message history",
+      });
+      expect(history).toHaveAttribute("aria-busy", "true");
+      act(() => vi.advanceTimersByTime(149));
+      expect(screen.queryByText(/Loading messages/)).toBeNull();
+      h.geometry.scrollHeight = 950;
+      h.deliverRequestedPage();
+      expect(history).toHaveAttribute("aria-busy", "false");
+      expect(screen.getByText("Older 1")).toBeVisible();
+      act(() => vi.advanceTimersByTime(151));
+      expect(screen.queryByText(/Loading messages/)).toBeNull();
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("keeps a short cached head busy through revalidation and fills the verified page", () => {
+  const h = fillFixture({ window: { freshness: "cached", refreshing: true } });
   try {
-    expect(h.loadOlder).toHaveBeenCalledExactlyOnceWith(
-      "alpha",
-      expect.any(Number),
-      true,
-    );
+    const history = screen.getByRole("region", {
+      name: "Channel message history",
+    });
+    expect(history).toHaveAttribute("aria-busy", "true");
+    h.verifyHead();
+    expect(history).toHaveAttribute("aria-busy", "true");
+    h.geometry.scrollHeight = 1000;
+    h.deliverRequestedPage();
+    expect(history).toHaveAttribute("aria-busy", "false");
+    expect(screen.getByText("Older 1")).toBeVisible();
   } finally {
     h.dispose();
+  }
+});
+
+it("announces a slow opening after the quiet period and releases the history even if the read stalls", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const h = fillFixture();
+  try {
+    const history = screen.getByRole("region", {
+      name: "Channel message history",
+    });
+    act(() => vi.advanceTimersByTime(150));
+    const status = screen.getByText(/Loading messages/);
+    expect(status).toHaveRole("status");
+    expect(status.closest('[aria-busy="true"]')).not.toBeNull();
+    act(() => vi.advanceTimersByTime(149));
+    expect(history).toHaveAttribute("aria-busy", "true");
+    act(() => vi.advanceTimersByTime(1));
+    expect(history).toHaveAttribute("aria-busy", "false");
+    expect(status).not.toBeInTheDocument();
+    expect(screen.getByText("Latest public message")).toBeVisible();
+    h.land({ hasMore: false });
+    expect(screen.getByText("Older 1")).toBeVisible();
+  } finally {
+    h.dispose();
+    vi.useRealTimers();
   }
 });
 
@@ -1758,11 +1829,16 @@ it("fills past a pending intro and shows it only when verified history reaches i
 it("filling reads at most five pages a visit", () => {
   const h = fillFixture();
   try {
-    for (let page = 0; page < 6; page++) h.land();
-    expect(h.loadOlder).toHaveBeenCalledTimes(5);
-    // Pages after the first are full.
-    for (const call of h.loadOlder.mock.calls.slice(1))
-      expect(call).toEqual(["alpha", 200, true]);
+    const history = screen.getByRole("region", {
+      name: "Channel message history",
+    });
+    h.deliverRequestedPage();
+    expect(history).toHaveAttribute("aria-busy", "true");
+    h.deliverRequestedPage();
+    expect(history).toHaveAttribute("aria-busy", "false");
+    for (let page = 2; page < 6; page++) h.deliverRequestedPage();
+    expect(screen.getByText("Older 5")).toBeVisible();
+    expect(screen.queryByText("Older 6")).toBeNull();
   } finally {
     h.dispose();
   }
@@ -1812,7 +1888,6 @@ it.each([
   ["a read in flight", { window: { loadingOlder: true } }],
   ["limited history", { window: { historyLimited: true } }],
   ["a failed read", { window: { error: "Relay requests paused" } }],
-  ["an unverified cached head", { window: { freshness: "cached" as const } }],
   ["a cached-only session", { cachedOnly: true }],
   ["a recovering connection", { recovering: true }],
 ])("does not fill with %s", (_, options) => {

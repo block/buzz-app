@@ -13,8 +13,11 @@ export function LoadingRegion({
   children,
   feedback,
   statusVisibility = "visible",
+  delayMs = 1000,
 }: {
   pending: boolean;
+  /** Match the quiet period of an existing loading treatment. */
+  delayMs?: number | undefined;
   /** The delayed status. Decorative motion inside it, such as `TypingDots`,
    * must be hidden from assistive technology so only the text is announced. */
   label: ReactNode;
@@ -28,11 +31,11 @@ export function LoadingRegion({
   const [announced, setAnnounced] = useState(false);
   useEffect(() => {
     setAnnounced(false);
-    if (!pending) return;
-    const timer = setTimeout(() => setAnnounced(true), 1000);
+    if (!pending || delayMs <= 0) return;
+    const timer = setTimeout(() => setAnnounced(true), delayMs);
     return () => clearTimeout(timer);
-  }, [pending]);
-  const showPending = pending && announced;
+  }, [pending, delayMs]);
+  const showPending = pending && (delayMs <= 0 || announced);
   const status = (
     <p
       className={

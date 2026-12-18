@@ -7,6 +7,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -21,6 +22,7 @@ import type { Navigation } from "../../features/navigation/controller";
 import userEvent from "@testing-library/user-event";
 import { RemindersPage } from "./RemindersPage";
 import { apply } from "./index";
+import { PRESETS } from "./model";
 import { mediaUrl } from "../../features/relay/transport";
 
 afterEach(cleanup);
@@ -216,6 +218,18 @@ it("marks done, snoozes, relabels and dismisses a pending item from its row", as
   await user.click(within(row).getByRole("button", { name: "Snooze: Ada" }));
   await user.click(await screen.findByRole("menuitem", { name: /^In 1 hour/ }));
   expect(reminders.snooze).toHaveBeenCalledWith("due soon", expect.any(Number));
+  // A custom time starts where Tomorrow would, since this one has passed.
+  await user.click(within(row).getByRole("button", { name: "Snooze: Ada" }));
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Custom time…" }),
+  );
+  const custom = await screen.findByRole("dialog", { name: "Snooze" });
+  await user.click(within(custom).getByRole("button", { name: "Save" }));
+  expect(reminders.snooze).toHaveBeenLastCalledWith(
+    "due soon",
+    PRESETS.tomorrow.at(),
+  );
+  expect(screen.queryByRole("dialog")).toBeNull();
   await user.click(within(row).getByRole("button", { name: "Snooze: Ada" }));
   await user.click(
     await screen.findByRole("menuitem", { name: "Remove due time" }),
@@ -227,6 +241,48 @@ it("marks done, snoozes, relabels and dismisses a pending item from its row", as
   expect(await screen.findByText("Ada · #general")).toBeVisible();
   await user.click(await screen.findByRole("menuitem", { name: "Dismiss" }));
   expect(reminders.cancel).toHaveBeenCalledWith("due soon");
+});
+
+it("adds or edits a saved item's note from its row, and keeps a note-only item's note", async () => {
+  const user = userEvent.setup();
+  const state = {
+    status: "ready" as const,
+    reminders: [
+      reminder("due soon", "pending", 1, now + 600),
+      {
+        id: "note",
+        eventId: "note-event",
+        createdAt: 2,
+        status: "pending" as const,
+        note: "stand-up",
+      },
+    ],
+  };
+  const reminders = {
+    snapshot: () => state,
+    subscribe: () => () => {},
+    editNote: vi.fn(() => Promise.resolve()),
+  } as unknown as Reminders;
+  page(reminders);
+  await user.click(screen.getByRole("button", { name: "More actions: Ada" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Add note…" }));
+  const add = await screen.findByRole("dialog", { name: "Add note" });
+  await user.type(within(add).getByLabelText(/^Note/), "Call back");
+  await user.click(within(add).getByRole("button", { name: "Save" }));
+  expect(reminders.editNote).toHaveBeenCalledWith("due soon", "Call back");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(
+    screen.getByRole("button", { name: "More actions: Reminder" }),
+  );
+  await user.click(await screen.findByRole("menuitem", { name: "Edit note…" }));
+  const edit = await screen.findByRole("dialog", { name: "Edit note" });
+  const field = within(edit).getByLabelText(/^Note/);
+  // Typing adds to the note, after its text.
+  await waitFor(() => expect(field).toHaveFocus());
+  await user.keyboard(" at 10");
+  expect(field).toHaveValue("stand-up at 10");
+  await user.clear(field);
+  expect(within(edit).getByRole("button", { name: "Save" })).toBeDisabled();
 });
 
 it("shows a note-only reminder without an open action", () => {

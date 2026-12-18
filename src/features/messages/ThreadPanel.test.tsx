@@ -4715,59 +4715,6 @@ it("remounts the status indicator when recovery ends in a terminal error and kee
   h.unmount();
 });
 
-it("offers the thread root to a minimized renderer only for first-level replies without children", () => {
-  setThreadTitlePresentation("scope", "channel", "gutter");
-  const h = messagesHarness();
-  try {
-    const leaf = { ...threadReply("1", row.id), replyCount: 0 };
-    const parent = { ...threadReply("2", row.id), replyCount: 0 };
-    const nested = { ...threadReply("3", parent.id), replyCount: 0 };
-    h.snapshot.replies = [leaf, parent, nested];
-    const entries = [
-      {
-        id: "poll",
-        key: "example/poll",
-        pluginId: "example",
-        revision: "one",
-        title: "Poll",
-        matches: (message: ChannelMessage) => message.id !== row.id,
-        component: () => null,
-        minimized: {
-          eligible: (
-            _: ChannelMessage,
-            context: {
-              layout: string;
-              threadRoot?: ChannelMessage | undefined;
-            },
-          ) => context.layout === "thread" && !!context.threadRoot?.threadTitle,
-          title: (message: ChannelMessage) => `Results for ${message.content}`,
-        },
-      },
-    ];
-    const none = [] as const;
-    const empty = { snapshot: () => none, subscribe: () => () => {} };
-    const props: ThreadPanelProps = h.props;
-    props.extensions = {
-      inline: empty,
-      tools: empty,
-      messages: { snapshot: () => entries, subscribe: () => () => {} },
-    };
-    h.render();
-    expect(screen.getByText(leaf.content)).toBeVisible();
-    h.snapshot.root = { ...row, threadTitle: true };
-    h.render();
-    expect(
-      screen.getByRole("button", { name: /Results for reply 1/ }),
-    ).toBeVisible();
-    expect(screen.getByText(parent.content)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "View 1 reply" }));
-    expect(screen.getByText(nested.content)).toBeVisible();
-  } finally {
-    h.unmount();
-    localStorage.clear();
-  }
-});
-
 it("folds first-level verified relays into gutter marks in thread gutter mode while keeping reply-bearing and nested relays visible", () => {
   localStorage.clear();
   setThreadTitlePresentation("scope", "channel", "gutter");

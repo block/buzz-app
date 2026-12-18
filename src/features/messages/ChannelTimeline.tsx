@@ -1885,13 +1885,14 @@ function Timeline({
     const sameReveal = prior?.id === id && Object.is(prior.request, request);
     if (!sameReveal || prior.relayed !== relayedTarget) {
       relayReveal.current = { id, request, relayed: relayedTarget };
-      if (relayedTarget) {
+      if (relayedTarget || (!sameReveal && minimized.has(targetRow.id))) {
         setOpenRelays((current) =>
           current.has(id) ? current : new Set([...current, id]),
         );
       }
     }
   }, [
+    minimized,
     activity,
     chronologicalRows,
     targetId,
@@ -3444,7 +3445,7 @@ function Timeline({
             const stacksUnderPrevious =
               !!previousRow &&
               !foldedActivity.has(previousRow.id) &&
-              continuesMessageGroup(previousRow, row);
+              continuesMessageGroup(previousRow, row, minimized);
             const renderMessage = (
               row: ChannelMessage,
               inside = false,
@@ -3495,7 +3496,7 @@ function Timeline({
                       liveAgentsStackWithPrevious(liveAgents, row.authorId)) ||
                     (!!nextRow &&
                       !foldedActivity.has(nextRow.id) &&
-                      continuesMessageGroup(row, nextRow))
+                      continuesMessageGroup(row, nextRow, minimized))
                   }
                   session={queries}
                   scope={scope}

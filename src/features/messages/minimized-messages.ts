@@ -12,6 +12,7 @@ import type {
 } from "../conversation/contracts";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import type { ChannelMessage } from "../relay/contracts";
+import { isAttachmentOnly } from "./message-grouping";
 import { isVerifiedRelay } from "./activity-groups";
 import { shortText } from "../markdown/plain-text";
 import {
@@ -130,10 +131,17 @@ export function useMinimization(
     if (policies.length || messageRenderers.some((entry) => entry.minimized)) {
       for (const message of rows) {
         if (!canMinimizeMessage(message)) continue;
+        // These rows never mount the renderer's body.
+        if (
+          message.notice === "execution-failure" &&
+          !message.edited &&
+          !message.attachments.length
+        )
+          continue;
         const renderer = findMessageRenderer(messageRenderers, message);
         if (
           renderer
-            ? !eligible(renderer, message, context)
+            ? isAttachmentOnly(message) || !eligible(renderer, message, context)
             : layout !== "timeline" ||
               isVerifiedRelay(message) ||
               !isThreadTitleLine(message, startsThreads)

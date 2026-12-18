@@ -4,14 +4,12 @@ import {
   getPublicKey,
   nip44,
 } from "nostr-tools";
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   decodeThreadFollows,
   signThreadFollows,
   // @ts-expect-error Test the production Node codec with disposable identities.
 } from "../../../browser-host/read-state.mjs";
-import { ReadError } from "./errors";
-import { PublishRejected } from "./outbox";
 import type { RelayEvent } from "./events";
 import { createThreadFollowSync } from "./follow-manager";
 import { followCoordinate, type ReadStateHost } from "./read-state-host";
@@ -148,7 +146,6 @@ function setup(
     sign?: (event: RelayEvent) => Promise<void>;
     legacy?: ReturnType<typeof memoryThreadFollows>;
     beforeRead?: () => Promise<void>;
-    beforeDecode?: () => Promise<void>;
     capacity?: Parameters<typeof createThreadFollowSync>[0]["capacity"];
     snapshot?: boolean;
     reader?: RelayReader;
@@ -161,7 +158,6 @@ function setup(
     ...(options.snapshot === false ? {} : { communityId: "community" }),
     decode: async () => [],
     async decodeFollows(events) {
-      await options.beforeDecode?.();
       return decodeThreadFollows(events, secret);
     },
     async signFollows(intent) {
@@ -307,37 +303,6 @@ it("a failed save rejects the tap and leaves the choice unchanged", async () => 
   await expect(sync.set(K, true)).rejects.toThrow("Storage unavailable");
   expect(sync.read().get(K)).toBeUndefined();
 });
-
-it.each([
-  [new ReadError("unavailable", "Read-state snapshot failed (502)", 502), true],
-  [new ReadError("denied", "Read-state snapshot failed (403)", 403), false],
-])(
-  "marks a failed read of the own heads transient only when retrying can fix it (%s)",
-  async (error, transient) => {
-    let fail = false;
-    const sync = setup(
-      relay(),
-      { now: 1000 },
-      {
-        beforeRead: async () => {
-          if (fail) throw error;
-        },
-      },
-    );
-    await sync.refresh();
-    fail = true;
-    await sync.refresh();
-    expect(sync.snapshot()).toEqual({
-      status: "failed",
-      complete: expect.any(Boolean),
-      error: error.message,
-      ...(transient && { transient: true }),
-    });
-    fail = false;
-    await sync.refresh();
-    expect(sync.snapshot()).not.toHaveProperty("transient");
-  },
-);
 
 it("an unreadable own head refuses taps and holds retained packets", async () => {
   const r = relay();
@@ -1077,20 +1042,16 @@ const offlineReader = () =>
 function ownReads(
   capacity: { observeSize?: (event: RelayEvent) => void } = {},
 ) {
-  let repair!: (
-    events: readonly RelayEvent[],
-    complete: boolean,
-    recovery?: boolean,
-  ) => void;
+  let repair!: (events: readonly RelayEvent[], complete: boolean) => void;
   return {
     repair: (events: readonly RelayEvent[]) => repair(events, true),
-    /** Session recovery's snapshot read. */
-    recover: (events: readonly RelayEvent[]) => repair(events, true, true),
     capacity: {
       admit() {},
       observeSize: capacity.observeSize ?? (() => {}),
       async refresh() {},
-      subscribeOwn(listener: typeof repair) {
+      subscribeOwn(
+        listener: (events: readonly RelayEvent[], complete: boolean) => void,
+      ) {
         repair = listener;
         return () => {};
       },
@@ -1172,446 +1133,6 @@ it("a reconnect's complete snapshot retries a retained packet with no dirty slot
   own.repair([]);
   await vi.waitFor(() => expect(r.heads.size).toBe(1));
   follows.dispose();
-});
-
-it.each(["follow", "snapshot"] as const)(
-  "session recovery's %s read never resends a refused packet",
-  async (path) => {
-    const r = relay();
-    const own = ownReads();
-    let sent = 0;
-    const follows = setup(
-      r,
-      { now: 1000 },
-      {
-        capacity: own.capacity,
-        publish: async () => {
-          sent++;
-          throw new Error("Relay refused the follow choices");
-        },
-      },
-    );
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await follows.refresh();
-      await follows.set(K, true);
-      // The debounced send is refused; nothing else is scheduled.
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(sent).toBe(1);
-      const failed = follows.snapshot();
-      if (path === "follow") await follows.recover();
-      else own.recover([]);
-      await vi.advanceTimersByTimeAsync(120_000);
-      expect(sent).toBe(1);
-      // The packet is still unsent, so its Retry stays.
-      expect(follows.snapshot()).toEqual(failed);
-    } finally {
-      vi.useRealTimers();
-      follows.dispose();
-    }
-  },
-);
-
-it("a lost connection while decoding a shared snapshot stays transient", async () => {
-  const own = ownReads();
-  let fail = false;
-  const follows = setup(
-    relay(),
-    { now: 1000 },
-    {
-      capacity: own.capacity,
-      beforeDecode: async () => {
-        if (fail) throw new TypeError("Failed to fetch");
-      },
-    },
-  );
-  await follows.refresh();
-  fail = true;
-  own.recover([
-    head(slotOf(9), 1500, { [keyOf(9)]: { follow: true, at: 1500 } }),
-  ]);
-  await vi.waitFor(() =>
-    expect(follows.snapshot()).toMatchObject({
-      status: "failed",
-      transient: true,
-    }),
-  );
-  follows.dispose();
-});
-
-it("a timeout during Retry leaves a refused packet's Retry for recovery to show again", async () => {
-  const disk = memoryStorage();
-  let sent = 0;
-  let fail = false;
-  const follows = setup(
-    relay(),
-    { now: 1000 },
-    {
-      storage: disk.storage,
-      beforeRead: async () => {
-        if (fail) throw new ReadError("unavailable", "Relay read timed out");
-      },
-      publish: async () => {
-        sent++;
-        throw new Error("Relay refused the follow choices");
-      },
-    },
-  );
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    await follows.refresh();
-    await follows.set(K, true);
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(sent).toBe(1);
-    fail = true;
-    await follows.retry();
-    expect(follows.snapshot()).toMatchObject({ transient: true });
-    fail = false;
-    await follows.recover();
-    await vi.advanceTimersByTimeAsync(120_000);
-    expect(sent).toBe(1);
-    expect(
-      Object.keys(disk.backup().follows?.state.packets ?? {}),
-    ).toHaveLength(1);
-    expect(follows.snapshot()).toEqual({
-      status: "failed",
-      complete: true,
-      error: "Relay refused the follow choices",
-    });
-  } finally {
-    vi.useRealTimers();
-    follows.dispose();
-  }
-});
-
-/** Two windows on one journal and its channel. */
-function windows(
-  options: {
-    refuseB?: boolean;
-    publishA?: (event: RelayEvent) => Promise<void>;
-  } = {},
-) {
-  const r = relay();
-  const disk = memoryStorage();
-  const broadcastName = `follows:${crypto.randomUUID()}`;
-  let failB = false;
-  const a = setup(
-    r,
-    { now: 1000 },
-    {
-      storage: disk.storage,
-      broadcastName,
-      ...(options.publishA && { publish: options.publishA }),
-    },
-  );
-  const b = setup(
-    r,
-    { now: 1000 },
-    {
-      storage: disk.storage,
-      broadcastName,
-      beforeRead: async () => {
-        if (failB) throw new ReadError("unavailable", "Relay read timed out");
-      },
-      ...(options.refuseB && {
-        publish: async () => {
-          throw new Error("Relay refused the follow choices");
-        },
-      }),
-    },
-  );
-  return {
-    a,
-    b,
-    disk,
-    failB: (value: boolean) => {
-      failB = value;
-    },
-  };
-}
-
-it("a peer's partial send keeps Retry for the held work it left", async () => {
-  const K2 = `room:${"2".repeat(64)}`;
-  let peerSends = 0;
-  const { a, b, disk } = windows({
-    refuseB: true,
-    // The peer's first send lands; the rest are refused.
-    publishA: async () => {
-      if (peerSends++) throw new Error("Peer refused");
-    },
-  });
-  await Promise.all([a.refresh(), b.refresh()]);
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  // B's debounced sends are refused; nothing of B's stays scheduled.
-  await b.set(K, true);
-  await vi.advanceTimersByTimeAsync(60_000);
-  await b.set(K2, true);
-  await vi.advanceTimersByTimeAsync(60_000);
-  const before = disk.backup().follows?.state;
-  await vi.waitFor(() => expect(a.read().get(K2)).toBe(true));
-  await a.flush();
-  expect(peerSends).toBeGreaterThan(1);
-  const after = disk.backup().follows?.state;
-  // Some, not all, of the held work was sent.
-  expect(after).not.toEqual(before);
-  expect(
-    Object.keys(after?.packets ?? {}).length +
-      Object.keys(after?.edits ?? {}).length,
-  ).toBeGreaterThan(0);
-  await vi.advanceTimersByTimeAsync(50);
-  a.dispose();
-  await b.recover();
-  vi.useRealTimers();
-  expect(b.snapshot()).toMatchObject({
-    status: "failed",
-    error: "Relay refused the follow choices",
-  });
-  b.dispose();
-});
-
-it("a peer's send keeps an unrelated read failure with the same text", async () => {
-  let failB = false;
-  const r = relay();
-  const disk = memoryStorage();
-  const broadcastName = `follows:${crypto.randomUUID()}`;
-  const a = setup(r, { now: 1000 }, { storage: disk.storage, broadcastName });
-  const b = setup(
-    r,
-    { now: 1000 },
-    {
-      storage: disk.storage,
-      broadcastName,
-      beforeRead: async () => {
-        if (failB) throw new ReadError("unavailable", "Relay read timed out");
-      },
-    },
-  );
-  await Promise.all([a.refresh(), b.refresh()]);
-  await b.set(K, true);
-  // The send's read before write times out, then Retry's read too.
-  failB = true;
-  await b.flush();
-  expect(b.snapshot().error).toBe("Relay read timed out");
-  await b.retry();
-  expect(b.snapshot()).toMatchObject({ transient: true });
-  await vi.waitFor(() => expect(a.read().get(K)).toBe(true));
-  await a.flush();
-  expect(disk.backup().follows?.state.packets).toEqual({});
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  // The read still failed: recovery keeps owing it.
-  expect(b.snapshot()).toMatchObject({ status: "failed", transient: true });
-  a.dispose();
-  b.dispose();
-});
-
-it("recovery shows no failure for a peer's save, before or after it sends", async () => {
-  const { a, b, failB } = windows();
-  await Promise.all([a.refresh(), b.refresh()]);
-  await a.set(K, true);
-  await vi.waitFor(() => expect(b.read().get(K)).toBe(true));
-  failB(true);
-  await b.refresh();
-  expect(b.snapshot()).toMatchObject({ transient: true });
-  failB(false);
-  await b.recover();
-  expect(b.snapshot().status).not.toBe("failed");
-  await a.flush();
-  expect(a.snapshot().status).toBe("synchronized");
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(b.snapshot().status).not.toBe("failed");
-  a.dispose();
-  b.dispose();
-});
-
-it("a peer's successful send clears this window's held follow failure", async () => {
-  const { a, b, disk } = windows({ refuseB: true });
-  await Promise.all([a.refresh(), b.refresh()]);
-  await b.set(K, true);
-  await b.flush();
-  expect(b.snapshot()).toMatchObject({
-    status: "failed",
-    error: "Relay refused the follow choices",
-  });
-  await vi.waitFor(() => expect(a.read().get(K)).toBe(true));
-  await a.flush();
-  expect(disk.backup().follows?.state.packets).toEqual({});
-  await vi.waitFor(() => expect(b.snapshot().status).not.toBe("failed"));
-  a.dispose();
-  b.dispose();
-});
-
-it("after a restart, recovery shows Retry for an unsent packet it found, sending nothing", async () => {
-  const { b, disk } = windows({ refuseB: true });
-  await b.refresh();
-  await b.set(K, true);
-  await b.flush();
-  b.dispose();
-  let fail = true;
-  let sent = 0;
-  const next = setup(
-    relay(),
-    { now: 1000 },
-    {
-      storage: disk.storage,
-      beforeRead: async () => {
-        if (fail) throw new ReadError("unavailable", "Relay read timed out");
-      },
-      publish: async () => {
-        sent++;
-      },
-    },
-  );
-  await next.refresh();
-  expect(next.snapshot()).toMatchObject({ transient: true });
-  fail = false;
-  await next.recover();
-  expect(next.snapshot()).toMatchObject({
-    status: "failed",
-    error: "Follow choices not sent",
-  });
-  expect(sent).toBe(0);
-  next.dispose();
-});
-
-describe("a live follow event", () => {
-  const unrelated = () =>
-    head(slotOf(9), 1500, { [keyOf(9)]: { follow: true, at: 1500 } });
-
-  it("keeps a timed-out read owed", async () => {
-    let fail = false;
-    const sync = setup(
-      relay(),
-      { now: 1000 },
-      {
-        beforeRead: async () => {
-          if (fail) throw new ReadError("unavailable", "Relay read timed out");
-        },
-      },
-    );
-    await sync.refresh();
-    fail = true;
-    await sync.refresh();
-    expect(sync.read().get(keyOf(9))).toBeUndefined();
-    const notified = vi.fn();
-    const stop = sync.subscribe(notified);
-    sync.accept([unrelated()]);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(sync.snapshot()).toMatchObject({
-      status: "failed",
-      transient: true,
-    });
-    // The new choice still reaches subscribers.
-    expect(notified).toHaveBeenCalled();
-    expect(sync.read().get(keyOf(9))).toBe(true);
-    stop();
-    sync.dispose();
-  });
-
-  it.each([
-    ["an unrelated head keeps", false],
-    ["the refused event's acknowledgement clears", true],
-  ])("%s a refused write's Retry", async (_name, acknowledged) => {
-    const r = relay();
-    const disk = memoryStorage();
-    const refused: RelayEvent[] = [];
-    const sync = setup(
-      r,
-      { now: 1000 },
-      {
-        storage: disk.storage,
-        publish: async (event) => {
-          refused.push(event);
-          throw new Error("Relay refused the follow choices");
-        },
-      },
-    );
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await sync.refresh();
-      await sync.set(K, true);
-      await vi.advanceTimersByTimeAsync(60_000);
-      await sync.recover();
-      const [event] = refused;
-      if (!event) throw new Error("Missing refused event");
-      expect(sync.read().get(keyOf(9))).toBeUndefined();
-      const notified = vi.fn();
-      const stop = sync.subscribe(notified);
-      sync.accept([acknowledged ? event : unrelated()]);
-      await vi.advanceTimersByTimeAsync(50);
-      expect(notified).toHaveBeenCalled();
-      stop();
-      if (!acknowledged) expect(sync.read().get(keyOf(9))).toBe(true);
-      const packets = disk.backup().follows?.state.packets ?? {};
-      if (acknowledged) {
-        expect(packets).toEqual({});
-        expect(sync.snapshot().status).toBe("synchronized");
-      } else {
-        expect(Object.keys(packets)).toHaveLength(1);
-        expect(sync.snapshot()).toMatchObject({
-          status: "failed",
-          error: "Relay refused the follow choices",
-        });
-      }
-      expect(refused).toHaveLength(1);
-    } finally {
-      vi.useRealTimers();
-      sync.dispose();
-    }
-  });
-
-  it("never republishes a definitely refused edit on an unrelated head", async () => {
-    const refused: RelayEvent[] = [];
-    const sync = setup(
-      relay(),
-      { now: 1000 },
-      {
-        publish: async (event) => {
-          refused.push(event);
-          throw new PublishRejected("Relay refused the follow choices");
-        },
-      },
-    );
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    try {
-      await sync.refresh();
-      await sync.set(K, true);
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(refused).toHaveLength(1);
-      sync.accept([unrelated()]);
-      await vi.advanceTimersByTimeAsync(120_000);
-      expect(sync.read().get(keyOf(9))).toBe(true);
-      expect(refused).toHaveLength(1);
-      expect(sync.snapshot()).toMatchObject({
-        status: "failed",
-        error: "Relay refused the follow choices",
-      });
-    } finally {
-      vi.useRealTimers();
-      sync.dispose();
-    }
-  });
-});
-
-it("retry keeps a timed-out read of the own heads transient, reading once", async () => {
-  let fail = false;
-  let reads = 0;
-  const sync = setup(
-    relay(),
-    { now: 1000 },
-    {
-      beforeRead: async () => {
-        reads++;
-        if (fail) throw new ReadError("unavailable", "Relay read timed out");
-      },
-    },
-  );
-  await sync.refresh();
-  fail = true;
-  reads = 0;
-  await sync.retry();
-  expect(reads).toBe(1);
-  expect(sync.snapshot()).toMatchObject({ status: "failed", transient: true });
-  sync.dispose();
 });
 
 it("hydrated choices show before a slow startup snapshot, with taps still closed", async () => {

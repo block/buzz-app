@@ -304,8 +304,10 @@ export function createInboxReactions({
     publish({
       ...snapshot,
       status: "loading",
-      error: undefined,
-      transient: undefined,
+      ...(priority === "foreground" && {
+        error: undefined,
+        transient: undefined,
+      }),
     });
     return work;
   }

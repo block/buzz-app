@@ -1,4 +1,3 @@
-import { isTransientFailure } from "./errors";
 import { eventDto, newer, type RelayEvent } from "./events";
 import {
   capture,
@@ -58,7 +57,6 @@ const MAX_AT = 4294967295;
 const encoder = new TextEncoder();
 const PEER = /^thread-follows:[0-9a-f]{32}$/;
 const FOLLOWS_CHANGED = "follows";
-const UNSENT = "Follow choices not sent";
 const EMPTY_STORED: StoredFollows = { state: EMPTY_FOLLOW_SYNC, slots: [] };
 
 const version = (raw: unknown) =>
@@ -202,8 +200,6 @@ export type FollowSyncSnapshot = Readonly<{
   status: "loading" | "pending" | "synchronized" | "failed" | "local";
   complete: boolean;
   error?: string;
-  /** A read of the own heads failed transiently (see `refresh`). */
-  transient?: true;
 }>;
 
 /** One installation's synced thread follow choices (rules §2–5, §7). The
@@ -239,11 +235,7 @@ export function createThreadFollowSync({
     refresh(): Promise<void>;
     /** The read-state owner's own-author reads: gap repair and snapshots. */
     subscribeOwn?(
-      listener: (
-        events: readonly RelayEvent[],
-        complete: boolean,
-        recovery?: boolean,
-      ) => void,
+      listener: (events: readonly RelayEvent[], complete: boolean) => void,
     ): () => void;
   };
   /** The read-state journal's cross-window channel: follow commits are
@@ -268,24 +260,6 @@ export function createThreadFollowSync({
   let snapshot: FollowSyncSnapshot = { status: "loading", complete: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sending: Promise<void> | undefined;
-  /** The unsent work this window owns, per packet and edit generation:
-   * what its publish failed to send, with that error, or what it found at
-   * startup. A peer's later work is not held; recovery shows held work
-   * again while any of it is still outstanding. */
-  let held: { items: ReadonlySet<string>; error?: string } | undefined;
-  /** The failure display a held write set, so only it is cleared. */
-  let shown: FollowSyncSnapshot | undefined;
-  let started = false;
-  /** Retained packets and every edit generation not yet acknowledged,
-   * whether or not a packet (perhaps a peer's) carries it. */
-  const outstanding = () => [
-    ...Object.keys(stored.state.packets).map((id) => `p:${id}`),
-    ...Object.entries(stored.state.edits).map(
-      ([key, edit]) => `e:${key}:${edit.r}`,
-    ),
-  ];
-  const stillHeld = () =>
-    !!held && outstanding().some((item) => held?.items.has(item));
   let work: Promise<unknown> = Promise.resolve();
   const queue = <T>(job: () => Promise<T>) => {
     const next = work.then(job);
@@ -521,10 +495,7 @@ export function createThreadFollowSync({
   function schedule(delay = debounceMs) {
     if (closed || !synced || !snapshotted()) return;
     clearTimeout(timer);
-    timer = setTimeout(() => {
-      timer = undefined;
-      void flush();
-    }, delay);
+    timer = setTimeout(() => void flush(), delay);
   }
   const snapshotted = () => !!host?.communityId && !!reader.readStateSnapshot;
   const budget = (snapshot = false) =>
@@ -612,19 +583,12 @@ export function createThreadFollowSync({
           await capacity?.refresh();
         }
         await (lock ? lock(signal, run) : run());
-        held = undefined;
         settled();
         // A successor may now be owed behind a resolved packet.
         if (dirtySlots(stored.state).length) schedule(0);
       } catch (error) {
-        const left = outstanding();
-        held = left.length
-          ? { items: new Set(left), error: errorText(error) }
-          : undefined;
-        if (!closed) {
+        if (!closed)
           health({ status: "failed", complete, error: errorText(error) });
-          shown = snapshot;
-        }
       }
     });
     sending = task.finally(() => {
@@ -733,16 +697,7 @@ export function createThreadFollowSync({
   }
   /** After either complete recovery path: the legacy import once, then any
    * pending work, dirty slots and retained packets alike. */
-  /** `recovery`: session recovery's read only reconciles heads. It never
-   * imports or publishes: work nothing will send keeps its Retry. */
-  async function recovered(recovery = false) {
-    if (recovery) {
-      if (snapshotted() && !timer && !sending && stillHeld()) {
-        health({ status: "failed", complete, error: held?.error ?? UNSENT });
-        shown = snapshot;
-      } else settled();
-      return;
-    }
+  async function recovered() {
     // Legacy import once, after a complete merge, only for unsynced keys.
     if (complete && !stored.imported) {
       const local = legacy.read();
@@ -786,38 +741,28 @@ export function createThreadFollowSync({
     )
       schedule(0);
   }
-  async function refresh(recovery = false) {
+  async function refresh() {
     if (closed) return;
     return queue(async () => {
       try {
         // Cached choices show now; taps stay closed until recovery.
         await load();
-        if (!started) {
-          started = true;
-          const left = outstanding();
-          if (left.length) held ??= { items: new Set(left) };
-        }
         if (!synced) {
           health({ status: "local", complete: false });
           return;
         }
         const signal = budget(snapshotted());
         complete = (await recover(signal, "background")) && !unreadable();
-        await recovered(recovery);
+        await recovered();
       } catch (error) {
         if (!closed)
-          health({
-            status: "failed",
-            complete,
-            error: errorText(error),
-            ...(isTransientFailure(error) && { transient: true as const }),
-          });
+          health({ status: "failed", complete, error: errorText(error) });
       }
     });
   }
   // Gap repair and reconnects: read state re-reads the complete snapshot,
   // and follow heads reconcile from that same read.
-  const stopOwn = capacity?.subscribeOwn?.((events, full, recovery) => {
+  const stopOwn = capacity?.subscribeOwn?.((events, full) => {
     if (!full || closed || !synced) return;
     void queue(async () => {
       try {
@@ -825,15 +770,10 @@ export function createThreadFollowSync({
         // A complete snapshot, durably ingested, opens the startup gate.
         ready = true;
         complete = !unreadable();
-        await recovered(recovery);
+        await recovered();
       } catch (error) {
         if (!closed)
-          health({
-            status: "failed",
-            complete,
-            error: errorText(error),
-            ...(isTransientFailure(error) && { transient: true as const }),
-          });
+          health({ status: "failed", complete, error: errorText(error) });
       }
     });
   });
@@ -844,11 +784,6 @@ export function createThreadFollowSync({
       void queue(async () => {
         try {
           await load();
-          // A peer sent all held work: only its failure no longer applies.
-          if (held && !stillHeld()) {
-            held = undefined;
-            if (snapshot === shown) settled();
-          }
         } catch (error) {
           if (!closed)
             health({ status: "failed", complete, error: errorText(error) });
@@ -904,11 +839,9 @@ export function createThreadFollowSync({
     syncHealth: () => snapshot,
     async retry() {
       await refresh();
-      // A failed read keeps its classification; nothing pending, no send.
-      if (snapshot.status === "pending") await flush();
+      await flush();
     },
     refresh,
-    recover: () => refresh(true),
     flush,
     /** Live own events: echoes and other devices' slots. */
     accept(events: readonly RelayEvent[]) {
@@ -924,14 +857,8 @@ export function createThreadFollowSync({
         try {
           await ingest(events, budget());
           complete = complete && !unreadable();
-          if (held && !stillHeld()) held = undefined;
-          // A failure stays until a read succeeds, or its held write lands.
-          if (snapshot.status !== "failed" || (snapshot === shown && !held))
-            settled();
-          // The new choices still reach subscribers; the failure stays.
-          else emit();
-          // Held work waits for Retry or a new choice, not a peer's event.
-          if (dirtySlots(stored.state).length && !stillHeld()) schedule();
+          settled();
+          if (dirtySlots(stored.state).length) schedule();
         } catch (error) {
           if (!closed)
             health({ status: "failed", complete, error: errorText(error) });

@@ -230,7 +230,13 @@ export function createInboxFeed({
       }
     });
     if (generation === epoch && controller === owned)
-      publish({ status: "loading", error: undefined, transient: undefined });
+      publish({
+        status: "loading",
+        ...(priority === "foreground" && {
+          error: undefined,
+          transient: undefined,
+        }),
+      });
     return work;
   }
   function clear(incomplete: readonly string[] = []) {

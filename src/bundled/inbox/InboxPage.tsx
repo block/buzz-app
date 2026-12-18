@@ -1177,11 +1177,11 @@ function InboxList({
   }
   const canRead = sync.capability === "frontier-sync";
   const loading =
-    reactionFeed.status === "loading" ||
+    (reactionFeed.status === "loading" && !reactionFeed.transient) ||
     list.status === "idle" ||
     list.status === "loading" ||
     inbox.status === "loading" ||
-    feed.status === "loading";
+    (feed.status === "loading" && !feed.transient);
   const roster = useRosterSource(session, list.error);
   const { failure, retrying } = activityFailure([
     reactionFeed,

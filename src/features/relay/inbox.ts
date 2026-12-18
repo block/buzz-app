@@ -161,6 +161,4 @@ export type InboxSnapshot = Readonly<{
   items: readonly InboxItem[];
   freshness: "unknown" | "observed" | "stale";
   error?: string | undefined;
-  /** The error is one session recovery retries (see loadState). */
-  transient?: true | undefined;
 }>;

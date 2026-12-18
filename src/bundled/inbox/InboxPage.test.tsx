@@ -967,10 +967,11 @@ it("the card's Refresh reads activity without Retry's read-state sync", async ()
   );
   act(() => h.live("retrying"));
   const reads = h.evidenceReads();
+  const snapshots = h.snapshotReads();
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   await waitFor(() => expect(h.evidenceReads()).toBeGreaterThan(reads));
   await act(async () => {});
-  expect(h.retrySync).not.toHaveBeenCalled();
+  expect(h.snapshotReads() - snapshots).toBe(1);
 });
 
 it("retries a timed-out card read quietly while connected, but shows a real failure beside it", async () => {
@@ -998,11 +999,17 @@ it("retries a timed-out card read quietly while connected, but shows a real fail
       ),
     ).toBeInTheDocument();
     expect(previewRows()).toHaveLength(2);
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    refresh.focus();
+    const release = h.holdAux();
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(refresh).toHaveFocus();
     // A failure retrying cannot fix outranks the one recovery retries.
     act(() => h.failSync("read state offline"));
     expect(screen.getByRole("alert")).toHaveTextContent("read state offline");
     act(() => h.failSync());
     h.failAux(false);
+    release();
     await act(() => vi.advanceTimersByTimeAsync(1000));
     expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready");
     expect(
@@ -1011,168 +1018,6 @@ it("retries a timed-out card read quietly while connected, but shows a real fail
       ),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  } finally {
-    random.mockRestore();
-    vi.useRealTimers();
-  }
-});
-
-it("recovers the card's unread, feed, reaction and read-state reads after a relay timeout, then settles", async () => {
-  const h = fixture();
-  render(previewAt(h));
-  await waitFor(() => expect(previewRows()).toHaveLength(2));
-  act(() => h.live("connected"));
-  await waitFor(() =>
-    expect(h.owner.session.inboxFeed.reactions.snapshot().status).toBe("ready"),
-  );
-  vi.useFakeTimers();
-  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
-  const session = h.owner.session;
-  const reconnecting = () =>
-    screen.queryByText(
-      "Reconnecting. Activity refreshes when the connection is back.",
-    );
-  try {
-    h.relayDown(new ReadError("unavailable", "Relay read timed out"));
-    // The stream reconnects while the relay's reads time out.
-    act(() => h.live("retrying"));
-    act(() => h.live("connected"));
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(session.unread.inbox()).toMatchObject({ transient: true });
-    expect(session.unread.sync()).toMatchObject({
-      status: "error",
-      transient: true,
-    });
-    expect(session.inboxFeed.snapshot()).toMatchObject({ transient: true });
-    expect(session.inboxFeed.reactions.snapshot()).toMatchObject({
-      transient: true,
-    });
-    expect(session.recovery?.snapshot().recovering).toBe(true);
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(reconnecting()).toBeInTheDocument();
-    expect(screen.queryByText("Nothing unread")).not.toBeInTheDocument();
-    h.relayDown();
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(session.unread.inbox().status).toBe("ready");
-    expect(session.unread.sync()).not.toHaveProperty("transient");
-    expect(session.inboxFeed.snapshot().status).toBe("ready");
-    expect(session.inboxFeed.reactions.snapshot().status).toBe("ready");
-    expect(session.recovery?.snapshot()).toMatchObject({
-      recovering: false,
-      shown: false,
-    });
-    expect(reconnecting()).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(previewRows()).toHaveLength(2);
-  } finally {
-    random.mockRestore();
-    vi.useRealTimers();
-  }
-});
-
-/** The card over a connected session whose activity has loaded, on fake
- * timers; `run` gets the session and restores timers after. */
-async function connectedCard(
-  run: (
-    h: ReturnType<typeof fixture>,
-    session: ReturnType<typeof fixture>["owner"]["session"],
-  ) => Promise<void>,
-  h = fixture(),
-) {
-  render(previewAt(h));
-  await waitFor(() => expect(previewRows()).toHaveLength(2));
-  act(() => h.live("connected"));
-  await waitFor(() =>
-    expect(h.owner.session.inboxFeed.reactions.snapshot().status).toBe("ready"),
-  );
-  vi.useFakeTimers();
-  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
-  try {
-    await run(h, h.owner.session);
-  } finally {
-    random.mockRestore();
-    vi.useRealTimers();
-  }
-}
-const timedOut = () => new ReadError("unavailable", "Relay read timed out");
-const cardReconnecting = () =>
-  screen.queryByText(
-    "Reconnecting. Activity refreshes when the connection is back.",
-  );
-
-it("recovers timed-out evidence and snapshot reads without sending a refused save again", () =>
-  connectedCard(async (h, session) => {
-    // A save is refused, then evidence and snapshot reads time out.
-    h.refuseReadSaves(true);
-    const [item] = session.unread.inbox().items;
-    if (!item) throw new Error("Missing activity row");
-    await markRead(h, item.channelId);
-    await act(() => vi.advanceTimersByTimeAsync(5_000));
-    expect(h.readSaves()).toBe(1);
-    h.relayDown(timedOut());
-    act(() => void session.unread.refresh());
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(session.unread.inbox()).toMatchObject({ transient: true });
-    // The refused save keeps its error while the snapshot read retries.
-    expect(session.unread.sync()).not.toHaveProperty("transient");
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Relay refused the read state",
-    );
-    const snapshots = h.snapshotReads();
-    h.relayDown();
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    // Recovery read evidence and the snapshot again, but never resent.
-    expect(session.unread.inbox().status).toBe("ready");
-    expect(h.snapshotReads()).toBeGreaterThan(snapshots);
-    expect(h.readSaves()).toBe(1);
-    // The refused save keeps its explicit Retry.
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "Relay refused the read state",
-    );
-  }));
-
-it("keeps a timed-out snapshot read reconnecting across a stream drop, then recovers it", () =>
-  connectedCard(async (h, session) => {
-    h.relayDown(timedOut(), "snapshot");
-    act(() => void session.unread.refresh());
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(session.unread.sync()).toMatchObject({
-      status: "error",
-      transient: true,
-    });
-    act(() => h.live("retrying"));
-    expect(session.unread.sync()).toMatchObject({
-      status: "stale",
-      transient: true,
-    });
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(cardReconnecting()).toBeInTheDocument();
-    h.relayDown();
-    act(() => h.live("connected"));
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(session.unread.sync()).not.toHaveProperty("transient");
-    expect(session.recovery?.snapshot().recovering).toBe(false);
-    expect(cardReconnecting()).not.toBeInTheDocument();
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  }));
-
-it("retries a timed-out snapshot read before the roster is ready", async () => {
-  const h = fixture({ failRoster: true });
-  render(previewAt(h));
-  expect(await screen.findByRole("alert")).toHaveTextContent("roster offline");
-  vi.useFakeTimers();
-  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
-  try {
-    h.relayDown(timedOut(), "snapshot");
-    // Retry asks for the roster, which still fails, and read state.
-    fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
-    await act(() => vi.advanceTimersByTimeAsync(10_000));
-    expect(h.owner.session.unread.sync()).toMatchObject({ transient: true });
-    const reads = h.snapshotReads();
-    h.relayDown();
-    await act(() => vi.advanceTimersByTimeAsync(30_000));
-    expect(h.snapshotReads()).toBeGreaterThan(reads);
-    expect(h.owner.session.unread.sync()).not.toHaveProperty("transient");
   } finally {
     random.mockRestore();
     vi.useRealTimers();
@@ -1293,11 +1138,6 @@ function fixture(
   let addressedGate: Promise<void> | undefined;
   let releaseAddressed = () => {};
   let failAux: boolean | Error = false;
-  let relayDown:
-    | { error: Error; reads: (filters: readonly ReadFilter[]) => boolean }
-    | undefined;
-  let refuseReadSaves = false;
-  let readSaves = 0;
   let snapshotReads = 0;
   let auxGate: Promise<void> | undefined;
   let releaseAux = () => {};
@@ -1478,7 +1318,6 @@ function fixture(
       query: async (filters) => {
         if (filters.some((filter) => filter.kinds?.includes(30078)))
           snapshotReads++;
-        if (relayDown?.reads(filters)) throw relayDown.error;
         if (
           filters.some(
             (filter) =>
@@ -1577,9 +1416,6 @@ function fixture(
                       intent: import("../../features/relay/read-state-host").ReadStateSigning,
                     ) => signReadState(intent, viewer.secret),
                     publish: async (event: RelayEvent) => {
-                      readSaves++;
-                      if (refuseReadSaves)
-                        throw new Error("Relay refused the read state");
                       events.push(event);
                     },
                   }),
@@ -1757,26 +1593,6 @@ function fixture(
       failAux = value;
     },
     live: (status: "connected" | "retrying") => liveState(status),
-    /** Reads fail with `error` until called without one: every read but the
-     * roster's, or only unread evidence or the read-state snapshot. */
-    relayDown(error?: Error, only?: "evidence" | "snapshot") {
-      const evidence = (filter: ReadFilter) =>
-        !!filter.include_aux && !!filter["#h"] && !!filter.kinds?.includes(9);
-      const snapshot = (filter: ReadFilter) => !!filter.kinds?.includes(30078);
-      relayDown = error && {
-        error,
-        reads: (filters) =>
-          only === "evidence"
-            ? filters.some(evidence)
-            : only === "snapshot"
-              ? filters.some(snapshot)
-              : !filters.some((filter) => filter.kinds?.includes(39002)),
-      };
-    },
-    refuseReadSaves(value: boolean) {
-      refuseReadSaves = value;
-    },
-    readSaves: () => readSaves,
     snapshotReads: () => snapshotReads,
     threadRequests,
     exactRequests,

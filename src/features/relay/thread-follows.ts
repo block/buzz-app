@@ -14,12 +14,8 @@ export type ThreadFollowStorage = Readonly<{
     status: string;
     complete?: boolean;
     error?: string;
-    /** The failure is a read session recovery retries with `refresh`. */
-    transient?: true;
   }>;
   retry?(): Promise<void>;
-  /** Synced stores: reads the own follow heads again, without publishing. */
-  recover?(): Promise<void>;
   /** Another window saved new choices. */
   subscribe(listener: () => void): () => void;
 }>;

@@ -3879,11 +3879,6 @@ export function createRelaySession(
           ? []
           : [
               recoverable(
-                unread.subscribeRepair,
-                () => loadState(unread.repairState()),
-                unread.recover,
-              ),
-              recoverable(
                 inboxFeed.subscribe,
                 () => loadState(inboxFeed.snapshot()),
                 inboxFeed.recover,

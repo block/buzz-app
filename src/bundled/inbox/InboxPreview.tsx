@@ -247,8 +247,8 @@ function InboxPreviewCard({
     list.status === "idle" ||
     list.status === "loading" ||
     inbox.status === "loading" ||
-    feed.status === "loading" ||
-    reactions.status === "loading";
+    (feed.status === "loading" && !feed.transient) ||
+    (reactions.status === "loading" && !reactions.transient);
   // As on the page, an empty result is only shown once activity was checked.
   const checked =
     inbox.status === "ready" ||

@@ -725,29 +725,6 @@ it("shows a follow publication error that happens after the tap, and retries it"
   stop();
 });
 
-it("keeps a transient follow read failure transient, for session recovery to read again", async () => {
-  const saved = memoryThreadFollows();
-  let health: { status: string; error?: string; transient?: true } = {
-    status: "failed",
-    error: "Read-state snapshot failed (502)",
-    transient: true,
-  };
-  const follows: ThreadFollowStorage = {
-    ...saved,
-    syncHealth: () => health,
-    recover: async () => {
-      health = { status: "synchronized" };
-    },
-    subscribe: () => () => {},
-  };
-  const { owner, unread } = await setup(follows);
-  expect(unread.sync()).toMatchObject({ status: "error", transient: true });
-  expect(owner.repairState()).toEqual({ status: "error", transient: true });
-  owner.recover();
-  await vi.waitFor(() => expect(owner.repairState().status).toBe("ready"));
-  expect(unread.sync()).not.toHaveProperty("transient");
-});
-
 it("startup gate: a refused Inbox follow changes nothing while mark unread still works", async () => {
   const saved = memoryThreadFollows();
   const follows: ThreadFollowStorage = {

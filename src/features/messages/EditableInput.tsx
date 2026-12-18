@@ -2353,6 +2353,23 @@ export function EditableInput({
       event.clipboardData?.setData("text/html", html);
       event.preventDefault();
     };
+    /** Whether pasting `text` would name more than `MAX_QUIET` people without
+     * notifying them, counting the draft's quiet names. An edit keeps quiet
+     * links as links, so it names no one. */
+    const overQuietLimit = (
+      text: string,
+      quiet: readonly MentionRecipient[] = [],
+    ) => {
+      if (current.current.quietAsLinks) return false;
+      const people = new Set(quiet.map((person) => person.pubkey));
+      for (const { position } of scanMarkdown(text).links) {
+        const identity =
+          position &&
+          identityLink(text.slice(position.start.offset, position.end.offset));
+        if (identity && identity.quiet) people.add(identity.pubkey);
+      }
+      return people.size > MAX_QUIET;
+    };
     /** Pasted identity links become recipients when the host accepts them; the
      * rest stay display chips. One transaction, so undo removes the paste whole. */
     const promoteRecipients = (
@@ -3601,6 +3618,13 @@ export function EditableInput({
                     );
                   return !!insertDocument(parsed, onTooLong);
                 }
+              }
+              // Promotion names `[@.Name](…)` links one at a time, so refuse
+              // the whole paste first when they would pass the cap, as the
+              // copied-HTML path does, rather than leave some as links.
+              if (overQuietLimit(value, source.draft.quiet)) {
+                current.current.onQuietLimit?.();
+                return true;
               }
               if (!insertPastedText(value, onTooLong)) return false;
               const inserted = projection().source(editor.state.selection.to);

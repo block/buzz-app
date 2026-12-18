@@ -396,7 +396,10 @@ const pendingRefusals = {
   limit: "could not be tagged: a message can tag at most 32 recipients",
   length: "could not be tagged: the message would be too long",
   quietLimit: `could not be named: ${QUIET_LIMIT.charAt(0).toLowerCase()}${QUIET_LIMIT.slice(1)}`,
-  quietNotified: "could not be named without notifying them here",
+  quietPartner:
+    "already gets every message in this DM, so you can't name them without notifying them",
+  quietNotified:
+    "could not be named without notifying them: they're selected in the agent picker",
 } as const;
 type PendingRefusal = { name: string; reason: keyof typeof pendingRefusals };
 function subscribeRecovery(
@@ -2957,7 +2960,10 @@ function Composer({
   );
   // Whom the `@.` chooser leaves out besides you, since the send notifies
   // them anyway: a one-to-one DM's other member and the toolbar's agents.
-  const quietExcluded = useRef<readonly string[]>([]);
+  const quietExcluded = useRef<{
+    partner?: string | undefined;
+    toolbar: readonly string[];
+  }>({ toolbar: [] });
   function settlePendingMention(
     id: string,
     recipient: MentionRecipient | null,
@@ -2976,12 +2982,14 @@ function Composer({
       : entry.quiet
         ? recipient.pubkey === session.viewer
           ? "unresolved"
-          : quietExcluded.current.includes(recipient.pubkey)
-            ? "quietNotified"
-            : !quiet.some((person) => person.pubkey === recipient.pubkey) &&
-                quietPeople(quiet) >= MAX_QUIET
-              ? "quietLimit"
-              : undefined
+          : recipient.pubkey === quietExcluded.current.partner
+            ? "quietPartner"
+            : quietExcluded.current.toolbar.includes(recipient.pubkey)
+              ? "quietNotified"
+              : !quiet.some((person) => person.pubkey === recipient.pubkey) &&
+                  quietPeople(quiet) >= MAX_QUIET
+                ? "quietLimit"
+                : undefined
         : !admits()(recipient.pubkey)
           ? "unavailable"
           : valueRef.current.recipients.length >= 32
@@ -5118,9 +5126,7 @@ function Composer({
     dmMembers?.length === 2
       ? dmMembers.find((key) => key !== session.viewer)
       : draftRoster?.partner;
-  quietExcluded.current = quietPartner
-    ? [quietPartner, ...toolbarAgents]
-    : toolbarAgents;
+  quietExcluded.current = { partner: quietPartner, toolbar: toolbarAgents };
   // Availability is read during render, so it stays a prop that changes with
   // the host's panels; dispatch goes through the latest handler.
   const accessoryCommands = useLatestCallbacks({

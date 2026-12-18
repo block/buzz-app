@@ -12589,9 +12589,22 @@ it("refuses a paste that would name more than 32 people without notifying them, 
         )
         .join(" ")}</p></div>`,
     );
-  paste(people);
+  // As Markdown text too: promotion would name only 32 and leave the first a
+  // link that a later send could notify, so the paste is refused whole.
+  pasteText(
+    h.input(),
+    people
+      .map(
+        ({ key, name }) =>
+          `[${name.replace("@", "@.")}](${profileTarget(key)})`,
+      )
+      .join(" "),
+  );
   expect(await screen.findByText(QUIET_LIMIT)).toBeVisible();
   expect(h.input()).toHaveValue("");
+  paste(people);
+  expect(h.input()).toHaveValue("");
+  expect(screen.getByText(QUIET_LIMIT)).toBeVisible();
   paste(people.slice(0, 32));
   expect(
     within(h.input()).getAllByRole("img", { name: /won't be notified/ }),
@@ -12654,6 +12667,11 @@ it("doesn't offer or settle a one-to-one DM's other member after @., since every
   // A pasted `@.Honey` stays text too, rather than a chip the send refuses.
   await user.clear(h.input());
   pasteText(h.input(), "@.Honey");
+  // A send that waits on it says why, as the send-time check would.
+  fireEvent.click(h.send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "@Honey already gets every message in this DM, so you can't name them without notifying them. Send again to send it as text.",
+  );
   await waitFor(() =>
     expect(within(h.input()).queryByRole("img", { name: /Honey/ })).toBeNull(),
   );

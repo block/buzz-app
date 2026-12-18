@@ -158,8 +158,8 @@ outside a DM or Solo chat, whatever team shares the name, but never the
 viewer, a one-to-one DM's other member or a toolbar agent. The caret at a chip's end opens no query.
 The message names that key as a reference (section 8), unless it also mentions
 the same key normally; a new conversation's first message and a forward's note
-do too. A draft names at most 32 people this way: a pick or paste past that is
-refused whole. Sending still refuses a quiet name for a DM's other member or a
+do too. A draft names at most 32 people this way: a pick or paste past that,
+copied rich text or Markdown links alike, is refused whole. Sending still refuses a quiet name for a DM's other member or a
 toolbar agent, in case the draft predates them. Only a bundled provider may
 mark a pick quiet. A follow-up draft never carries quiet names.
 

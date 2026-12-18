@@ -121,6 +121,7 @@ async function openDelivery(
         ["t", "forum"],
       ]);
       let receive;
+      let deny;
       let queryCount = 0;
       let addressReads = 0;
       let addressResponse;
@@ -131,6 +132,8 @@ async function openDelivery(
       let prepared = false;
       let resumeDispatch;
       const discovery = { 39000: summary, 39002: roster("bot", 0) };
+      const backgroundIds = new Set();
+      let backgroundReads;
       let releaseDiscovery;
       const discoveryResponse = cachedStartup
         ? new Promise((resolve) => {
@@ -157,6 +160,12 @@ async function openDelivery(
         relayAuthor: relay.pubkey,
         async query(filters) {
           queryCount++;
+          if (
+            filters.some(({ ids }) => ids?.some((id) => backgroundIds.has(id)))
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 6_000));
+            return [];
+          }
           const address = filters.find(
             (filter) => filter.ids?.length && filter.kinds?.includes(40002),
           );
@@ -180,6 +189,7 @@ async function openDelivery(
         media() {},
         subscribe(callbacks) {
           receive = callbacks.receive;
+          deny = callbacks.denied;
           return { update() {}, prioritize() {}, retry() {}, dispose() {} };
         },
       };
@@ -264,6 +274,26 @@ async function openDelivery(
       let wakes = 0;
       globalThis.deliveryTest = {
         registrationKey: [op.partition, route],
+        occupyBackgroundReader: () => {
+          const ids = Array.from({ length: 8 }, (_, index) =>
+            String(index).padStart(64, "0"),
+          );
+          for (const id of ids) backgroundIds.add(id);
+          backgroundReads = Promise.allSettled(
+            ids.map((id) =>
+              session.readRemote([{ ids: [id], limit: 1 }], {
+                priority: "background",
+              }),
+            ),
+          );
+        },
+        finishedBackgroundReads: () => backgroundReads,
+        confirmPreviewAfterDenial: async () => {
+          deny(channel, "restricted: not a channel member");
+          delete discovery[39002];
+          await session.channels.resolve([channel], { viewerLookup: true });
+          return session.channels.describe(channel);
+        },
         localAccess: () => session.agentMessageAccess(caller.pubkey, route),
         releaseDiscovery: () => releaseDiscovery(),
         addOtherChannel: () => {
@@ -851,6 +881,71 @@ test("resumes cold registration after channel confirmation and a temporary relay
     reads: 3,
   });
   expect(posts).toHaveLength(1);
+});
+
+test("keeps a pending registration while its lookup waits for a background read slot", async ({
+  page,
+  sourceOrigin,
+}) => {
+  await openDelivery(page, sourceOrigin, { seedHistory: false });
+  expect(
+    await page.evaluate(async () => {
+      const host = globalThis.deliveryTest;
+      host.occupyBackgroundReader();
+      return host.register();
+    }),
+  ).toBe("needs-recovery");
+  const reads = await page.evaluate(() =>
+    globalThis.deliveryTest.finishedBackgroundReads(),
+  );
+  expect(reads.map(({ status }) => status)).toEqual(Array(8).fill("fulfilled"));
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const { messageJournal } = await import(
+          "/src/features/agents/message-delivery-storage.ts"
+        );
+        return messageJournal().hasAddress(
+          ...globalThis.deliveryTest.registrationKey,
+        );
+      }),
+    )
+    .toBe(true);
+  expect(
+    await page.evaluate(async () => {
+      const host = globalThis.deliveryTest;
+      return {
+        receipt: await host.queue("registered-after-reader-pressure"),
+        reads: host.addressReads(),
+      };
+    }),
+  ).toEqual({
+    receipt: {
+      operationId: "registered-after-reader-pressure",
+      status: "queued",
+    },
+    reads: 1,
+  });
+});
+
+test("rejects address registration after a revoked channel becomes a public preview", async ({
+  page,
+  sourceOrigin,
+}) => {
+  await openDelivery(page, sourceOrigin, { seedHistory: false });
+  const result = await page.evaluate(async () => {
+    const host = globalThis.deliveryTest;
+    return {
+      preview: await host.confirmPreviewAfterDenial(),
+      registration: await host.register(),
+      reads: host.addressReads(),
+    };
+  });
+  expect(result).toMatchObject({
+    preview: { state: "found", joined: false },
+    registration: "unavailable",
+    reads: 0,
+  });
 });
 
 test("resolves a cold address after restart and keeps it for later sends", async ({

@@ -1982,6 +1982,7 @@ export function createRelaySession(
 
   function canRegisterMessageAddress(channel: string) {
     if (closed || revoking || cacheClearing || options.cachedOnly) return false;
+    if (channels.queries.revoked?.(channel)) return false;
     const summary = channels.queries.get?.(channel);
     return (
       !!summary &&
@@ -2073,9 +2074,8 @@ export function createRelaySession(
       const proof = await finiteRead(
         [{ "#h": [channel], limit: 1 }],
         {
-          signal: AbortSignal.timeout(
-            Math.max(0, Math.min(10_000, expiresAt - Date.now())),
-          ),
+          // The reader owns distinct deadlines for queueing and dispatch.
+          signal: AbortSignal.timeout(Math.max(0, expiresAt - Date.now())),
         },
         (signal) => {
           if (!current() || !canRegisterMessageAddress(channel))

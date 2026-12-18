@@ -122,7 +122,9 @@ if that desktop app is up and running.
   add a group chip that mentions the group. Its members in the conversation
   are notified. In a public channel, members who aren't in it may be
   notified too. Where you can add members, turn on **Add when I send** above
-  the composer to add them first.
+  the composer to add them first. A mention that reaches you through a group
+  you're in shows in **Activity** and alerts you like a mention of you, and
+  its notification says it mentioned a group you're in.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
   that runs on this device, you can edit, add or delete entries there

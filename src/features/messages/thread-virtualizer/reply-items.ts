@@ -92,12 +92,19 @@ export function projectThreadReplyItems(
       ),
     ];
     const grouped = new Map(
-      groups.flatMap((group) => group.ids.map((id) => [id, group] as const)),
+      groups.flatMap((group) => {
+        const entry = {
+          group,
+          openHistory: group.ids.some((id) => expandedActivity.has(id)),
+        };
+        return group.ids.map((id) => [id, entry] as const);
+      }),
     );
     const items: ThreadReplyItem[] = [];
     for (const [index, row] of siblings.entries()) {
-      const group = grouped.get(row.id);
-      const openHistory = !!group?.ids.some((id) => expandedActivity.has(id));
+      const groupedEntry = grouped.get(row.id);
+      const group = groupedEntry?.group;
+      const openHistory = groupedEntry?.openHistory ?? false;
       ownerOf.set(row.id, owner ?? group?.ids[0] ?? row.id);
       if (group && group.ids[0] !== row.id) {
         if (openHistory) {

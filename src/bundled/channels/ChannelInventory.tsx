@@ -1252,6 +1252,8 @@ export function ChannelInventory({
   };
   const [createChannelOpen, setCreateChannelOpen] = useState(false);
   const createChannelTrigger = useRef<HTMLButtonElement>(null);
+  // The card Create channel was opened from, kept while the dialog is open.
+  const [createChannelSection, setCreateChannelSection] = useState<string>();
   const removedRowFocus = useRef<
     { channelId: string; target: HTMLElement } | undefined
   >(undefined);
@@ -1695,12 +1697,18 @@ export function ChannelInventory({
           section.key === renamingSection ||
           section.key === namingWorkspace?.key ||
           heldSections.has(section.key) ||
+          (workspaceSettings &&
+            section.key === `group:${workspaceSettings.id}`) ||
+          (creatingSection && section.key === "channels") ||
+          (createChannelOpen && section.key === createChannelSection) ||
           sectionDrafts(section.key).length > 0 ||
           section.allRows.some(
             ({ id }) =>
               id === current?.id ||
               id === moved?.channelId ||
               id === actingOn ||
+              id === chatTool?.channel.id ||
+              id === creatingFor?.channel.id ||
               id === lifecycleDialog?.channel.id,
           ) ||
           (dragHidden
@@ -2868,6 +2876,11 @@ export function ChannelInventory({
         } else if (action === "chat") newChat(placement);
         else if (action === "channel") {
           createChannelTrigger.current = trigger;
+          setCreateChannelSection(
+            trigger
+              ?.closest("[data-sidebar-section]")
+              ?.getAttribute("data-sidebar-section") ?? undefined,
+          );
           setInitialStarred(!!placement.starred);
           setInitialGroup(placement.project ?? "");
           setCreateChannelOpen(true);
@@ -3208,6 +3221,7 @@ export function ChannelInventory({
                                 available: queries.channelCreation.available,
                                 open: (trigger) => {
                                   createChannelTrigger.current = trigger;
+                                  setCreateChannelSection("channels");
                                   setInitialStarred(false);
                                   setInitialGroup("");
                                   setCreateChannelOpen(true);

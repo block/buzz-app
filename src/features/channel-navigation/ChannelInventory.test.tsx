@@ -4030,6 +4030,54 @@ it("keeps a card someone is using, through its own menu emptying it", async () =
   preferences.dispose();
 });
 
+it("keeps a card while a dialog opened from it is open", async () => {
+  const registry = rowRegistry({
+    version: 1,
+    id: "work",
+    hideSection: (section) => section.key === "group:work",
+  });
+  const preferences = createSidebarPreferencesStore({
+    read: async () => ({
+      sections: [{ id: "work", name: "Work", order: 0 }],
+      assignments: { alpha: "work" },
+      starred: [],
+      muted: [],
+    }),
+    available: true,
+  });
+  await preferences.queries.ensure();
+  const h = fixture(
+    preferences.queries,
+    "ready",
+    undefined,
+    undefined,
+    registry,
+  );
+  const card = () =>
+    document.querySelector('[data-sidebar-section="group:work"]');
+  const user = userEvent.setup();
+  const mounted = render(h.view("alpha"));
+  await user.click(
+    await screen.findByRole("button", { name: "More actions for Work" }),
+  );
+  await user.click(
+    await screen.findByRole("menuitem", { name: "Workspace settings" }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  await waitFor(() =>
+    expect(dialog.contains(document.activeElement)).toBe(true),
+  );
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  mounted.rerender(h.view("beta"));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(card()).not.toBeNull();
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  act(() => screen.getByRole("button", { name: "beta" }).focus());
+  await waitFor(() => expect(card()).toBeNull());
+  preferences.dispose();
+});
+
 it("tells row renderers and sort modes which row is open", async () => {
   const seen = new Map<string, boolean>();
   const registry = rowRegistry({

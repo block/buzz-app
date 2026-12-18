@@ -876,11 +876,16 @@ it("shows an expanded row's time only when its minute changes, unless seconds sh
 it.each([
   { case: "another person's agent", own: false, label: "Logan’s agent" },
   { case: "the viewer's agent", own: true, label: "Your agent" },
+  { case: "an owner whose name is loading", own: false, label: "" },
 ])("names the agent's owner in the group header ($case)", ({ own, label }) => {
   const agent = keypair().pubkey;
   const ownerId = keypair().pubkey;
   const owner = createRelaySession(null);
-  const known = new Map([[ownerId, { name: "Logan" }]]);
+  const known = new Map(
+    own || label
+      ? [[ownerId, { name: "Logan" }]]
+      : [[ownerId, { name: "npub1logan", nameIsFallback: true as const }]],
+  );
   const session = {
     ...owner.session,
     viewer: own ? ownerId : keypair().pubkey,
@@ -908,8 +913,11 @@ it.each([
       />,
     );
     expect(screen.getByText("Dawg")).toBeVisible();
-    if (label) expect(screen.getByText(label)).toBeVisible();
-    else expect(screen.queryByText(/’s agent/)).toBeNull();
+    if (label) {
+      expect(screen.getByText(label)).toBeVisible();
+      // Only another owner's name arrives late, so only it fades in.
+      expect(!!screen.getByText(label).closest(".buzz-arrive")).toBe(!own);
+    } else expect(screen.queryByText(/’s agent/)).toBeNull();
   } finally {
     cleanup();
     owner.dispose();

@@ -6,24 +6,26 @@ export type BadgeTone = (typeof BADGE_TONES)[number];
 
 /** Non-interactive metadata; counts retain the dedicated CountBadge semantics.
  * `truncate` lets a badge in a tight row shrink to an ellipsis, with `title`
- * holding the full text. */
+ * holding the full text. `arrive` fades in a badge that appears late. */
 export function Badge({
   children,
   size = "xs",
   tone = "neutral",
   truncate,
   title,
+  arrive,
 }: {
   children: ReactNode;
   size?: "xs";
   tone?: BadgeTone;
   truncate?: boolean;
   title?: string;
+  arrive?: boolean;
 }) {
   return (
     <span
       data-buzz-ui=""
-      className="buzz-badge"
+      className={arrive ? "buzz-badge buzz-arrive" : "buzz-badge"}
       data-size={size}
       data-tone={tone}
       data-truncate={truncate || undefined}

@@ -86,7 +86,7 @@ export function AgentOwnerBadge({
     name ? resolveName(owner.id, name) : "",
   );
   return (
-    <Badge truncate title={label}>
+    <Badge truncate title={label} arrive={owner.id !== viewer}>
       {label}
     </Badge>
   );

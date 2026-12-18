@@ -26,7 +26,10 @@ export function ProfileAgentIdentity({
   const name = agentOwnerLabel(owner, viewer, known ?? "");
   const target = profileTarget(owner);
   return (
-    <section aria-label="Agent identity" className={styles.agentIdentity}>
+    <section
+      aria-label="Agent identity"
+      className={`${styles.agentIdentity}${self ? "" : " buzz-arrive"}`}
+    >
       <div>
         {target && context?.canOpen(target) ? (
           <Button

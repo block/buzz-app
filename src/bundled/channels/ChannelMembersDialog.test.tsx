@@ -2388,6 +2388,8 @@ it.each([
     });
     expect(profileButton).not.toContainElement(owner);
     expect(owner.closest("button button")).toBeNull();
+    // Your own agent's line is known at once, so it doesn't fade in.
+    expect(owner.closest(".buzz-arrive")).toBeNull();
     expect(
       screen.queryByText("Agent", { exact: true }),
     ).not.toBeInTheDocument();
@@ -2581,20 +2583,23 @@ it("retries ownership admission and failed owner names through the shared refres
   );
   for (const view of held) view.dispose();
   await t.user.click(screen.getByRole("button", { name: "Retry member data" }));
-  await screen.findByRole("button", {
-    name: /^npub.*’s agent, open owner profile$/,
-  });
   await vi.waitFor(() =>
     expect(memberData()).toHaveAttribute("data-refreshing", "false"),
   );
   expect(
     screen.getByText(/Some agent managers or their names could not load/),
   ).toBeVisible();
+  // Without the owner's real name there is no owner line, never a key.
+  expect(
+    screen.queryByRole("button", { name: /open owner profile/ }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByText(/’s agent/)).not.toBeInTheDocument();
   failName = false;
   await t.user.click(screen.getByRole("button", { name: "Retry member data" }));
-  await screen.findByRole("button", {
+  const owner = await screen.findByRole("button", {
     name: "Manager’s agent, open owner profile",
   });
+  expect(owner.closest(".buzz-arrive")).not.toBeNull();
   await vi.waitFor(() =>
     expect(memberData()).toHaveAttribute("data-refreshing", "false"),
   );

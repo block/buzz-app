@@ -27,6 +27,8 @@ import {
 } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import {
+  agentOwnerLabel,
+  knownOwnerName,
   OWNER_SUFFIX,
   ownerProfileButtonLabel,
   YOUR_AGENT,
@@ -358,13 +360,15 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
               </span>
             )}
           </span>
-          {ownerName && (
-            <span className={styles.manager}>
+          {verifiedOwner && ownerName && (
+            <span
+              className={`${styles.manager}${ownAgent ? "" : " buzz-arrive"}`}
+            >
               {ownerClickable ? (
                 <BaseButton
                   className={referenceStyles.link}
                   aria-label={ownerProfileButtonLabel(
-                    ownAgent ? YOUR_AGENT : `${ownerName}${OWNER_SUFFIX}`,
+                    agentOwnerLabel(verifiedOwner, session.viewer, ownerName),
                     ownerName,
                     ownAgent,
                   )}
@@ -1183,6 +1187,17 @@ export function ChannelMembersDialog({
         formatPublicKey(key) ??
         "Unknown member",
     );
+  // Another person's owner line waits for a real name, never a key.
+  const ownerLabel = (owner: string) => {
+    if (owner === session.viewer) return label(owner);
+    const verified = pageLabel(pageVerified(owner));
+    if (verified) return verified;
+    const name =
+      knownOwnerName(profiles.get(owner)) ??
+      knownOwnerName(searchProfiles.get(owner)) ??
+      knownOwnerName(known.get(owner));
+    return name ? resolveName(owner, name) : "";
+  };
   // A whole key or npub, with or without `nostr:`, finds its owner.
   const typedKey = typedPublicKey(text);
   const lowerText = text.toLowerCase();
@@ -2195,7 +2210,7 @@ export function ChannelMembersDialog({
         }
         verifiedOwner={owner}
         onChange={chooseChange}
-        ownerName={owner ? label(owner) : ""}
+        ownerName={owner ? ownerLabel(owner) : ""}
         target={target}
         clickable={!!target && !!onOpenLink && !!canOpenLink?.(target)}
         ownerTarget={ownerTarget}

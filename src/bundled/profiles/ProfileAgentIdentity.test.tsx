@@ -209,11 +209,23 @@ it("waits for another owner's real name but says Your agent at once", async () =
       kind0(filter) && filter.authors?.includes(agent.pubkey) ? [attested] : [],
     { viewer: owner.pubkey },
   );
-  expect(
-    await screen.findByRole("button", {
-      name: /^Your agent, open owner profile: /,
-    }),
-  ).toHaveTextContent("Your agent");
+  const yours = await screen.findByRole("button", {
+    name: /^Your agent, open owner profile: /,
+  });
+  expect(yours).toHaveTextContent("Your agent");
+  expect(yours.closest(".buzz-arrive")).toBeNull();
+  cleanup();
+  mount(agent, (filter) =>
+    kind0(filter) && filter.authors?.includes(agent.pubkey)
+      ? [attested]
+      : kind0(filter) && filter.authors?.includes(owner.pubkey)
+        ? [profile(owner, { name: "Owen" })]
+        : [],
+  );
+  const theirs = await screen.findByRole("button", {
+    name: "Owen’s agent, open owner profile",
+  });
+  expect(theirs.closest(".buzz-arrive")).not.toBeNull();
 });
 
 it("does not trust a well-formed attestation with an invalid signature", async () => {

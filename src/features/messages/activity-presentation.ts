@@ -465,6 +465,7 @@ export function activityPresentation(
     const anchor = neighbor(first.id, -1);
     const standalone =
       !anchor ||
+      exclude?.has(anchor.id) ||
       !!anchor.membership ||
       anchor.audience === "agents" ||
       anchor.authorId !== first.authorId ||

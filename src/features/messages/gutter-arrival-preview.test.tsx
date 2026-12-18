@@ -451,7 +451,16 @@ it.each(["rows", "gutter"] as const)(
           audience: "agents",
           createdAt: update.createdAt - 1,
         }),
-        { ...update, audience: "agents" as const },
+        mode === "rows"
+          ? {
+              ...update,
+              relayedFrom: {
+                agent: "agent-nova",
+                verified: true as const,
+                notice: "Relayed for Nova",
+              },
+            }
+          : { ...update, audience: "agents" as const },
         makeMessage("plain", {
           content: "Plain title",
           threadTitle: true,
@@ -463,7 +472,10 @@ it.each(["rows", "gutter"] as const)(
       expect(screen.queryByText("Detailed forecast")).toBeNull();
       expect(
         screen.getByRole("button", {
-          name: mode === "gutter" ? "2 updates" : /Weather by .*Rain tomorrow/,
+          name:
+            mode === "gutter"
+              ? "2 updates"
+              : /Weather by agent-nova: Rain tomorrow/,
         }),
       ).toBeVisible();
       if (mode === "rows")
@@ -476,6 +488,7 @@ it.each(["rows", "gutter"] as const)(
     other.view.unmount();
     createHarness(options);
     expect(screen.getByText("Detailed forecast")).toBeVisible();
+    if (mode === "rows") expect(screen.getByText("agent-nova")).toBeVisible();
     expect(screen.getAllByRole("button", { name: "Respond" })).toHaveLength(2);
     expect(
       screen.queryByRole("button", { name: /Thread by .*Plain title/ }),
@@ -496,13 +509,28 @@ it("leaves an ineligible card full size and falls back through a failed title, b
   vi.spyOn(console, "error").mockImplementation(() => {});
   vi.spyOn(console, "warn").mockImplementation(() => {});
   createHarness({
-    initialRows: [update, { ...update, id: "other" }],
+    initialRows: [
+      update,
+      { ...update, id: "other" },
+      {
+        ...update,
+        id: "file",
+        content: "",
+        attachments: [
+          {
+            kind: "file",
+            name: "notes.txt",
+            url: "https://example.org/notes.txt",
+          },
+        ],
+      },
+    ],
     gutterMode: false,
     additions: {
       messages: contribution<MessageRenderer>({
         ...renderer,
         minimized: {
-          eligible: (message) => message.id === "update" || fail(),
+          eligible: (message) => message.id !== "other" || fail(),
           title: fail,
           badge: fail,
         },
@@ -525,6 +553,8 @@ it("leaves an ineligible card full size and falls back through a failed title, b
     screen.getByRole("button", { name: /Plain text Additional information/ }),
   ).toBeVisible();
   expect(screen.getByText("Flag update")).toBeVisible();
+  expect(screen.getByText("notes.txt")).toBeVisible();
+  expect(screen.queryByText("Flag file")).toBeNull();
 });
 
 it("classifies short single-line titles as full and longer, multi-line, or attachment titles as bounded previews", () => {

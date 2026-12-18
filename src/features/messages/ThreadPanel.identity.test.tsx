@@ -542,13 +542,13 @@ it("minimizes only direct leaf replies of a titled root and opens them inline", 
   const scroll = HTMLElement.prototype.scrollIntoView;
   HTMLElement.prototype.scrollIntoView = () => {};
   try {
-    render(
+    const panel = (target: string) => (
       <ThreadPanel
         session={session}
         scope={scope}
         channelId="c"
         channelName="Example"
-        messageId="root"
+        messageId={target}
         onOpenLink={() => false}
         extensions={{
           tools: empty,
@@ -556,8 +556,9 @@ it("minimizes only direct leaf replies of a titled root and opens them inline", 
           messages: { ...empty, snapshot: () => messages },
           minimizationPolicies: { ...empty, snapshot: () => policies },
         }}
-      />,
+      />
     );
+    const view = render(panel("root"));
     expect(screen.getByText("Poll body leaf")).toBeVisible();
     thread.setRoot({ ...row("root"), threadTitle: true });
     expect(
@@ -571,6 +572,13 @@ it("minimizes only direct leaf replies of a titled root and opens them inline", 
     const line = () =>
       screen.getByRole("button", { name: /Poll by .*Results for leaf/ });
     fireEvent.click(line());
+    expect(screen.getByText("Poll body leaf")).toBeVisible();
+    fireEvent.click(line());
+    expect(line()).toHaveAttribute("aria-expanded", "false");
+    thread.setRoot(row("root"));
+    view.rerender(panel("leaf"));
+    thread.setRoot({ ...row("root"), threadTitle: true });
+    expect(line()).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Poll body leaf")).toBeVisible();
     active = true;
     act(refresh);

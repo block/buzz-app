@@ -7036,6 +7036,46 @@ describe("goose turns through the agent gateway", () => {
     }
   });
 
+  it("reports once the failure of a forwarded turn a steer joined", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      g.opens[0]?.onEvent({
+        type: "admitted",
+        request: 1,
+        class: "inference",
+        child: false,
+      });
+      await f.deliver(
+        message("2", "@Gander and the tests", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+        dispatched(),
+      );
+      const turn = f.fake.geese[0]?.turns[0];
+      await vi.waitFor(() => expect(turn?.steered).toHaveLength(1));
+      // The model fails after goose took the steer, which owns the error.
+      turn?.finish("refusal");
+      await vi.waitFor(() => expect(f.published).toHaveLength(1));
+      expect(f.published[0]?.content).toContain("goose refused the request");
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await flush(30);
+      expect(f.published).toHaveLength(1);
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
   it("asks a follow-up's model route once goose refuses its steer and it runs as the next prompt", async () => {
     const g = gateway();
     const f = setup({

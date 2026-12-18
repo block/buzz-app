@@ -1870,12 +1870,13 @@ export class GooseRuntime {
                   route ? { route } : {},
                 );
                 return {
-                  // Goose answers a steer with the turn's own end: a stop or
-                  // a failure the turn reports, said once.
+                  // A stop, or an error the turn reports itself, is the
+                  // turn's to say, once; any other failure is this steer's,
+                  // as goose answered it last.
                   settled: settled.then(async (result) => {
                     if (result.ok) return result;
                     const outcome = await done;
-                    return outcome.stopped || !outcome.ok
+                    return outcome.stopped || outcome.error !== undefined
                       ? { ok: true, stopped: true as const }
                       : result;
                   }),

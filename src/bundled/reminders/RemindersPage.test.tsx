@@ -26,6 +26,7 @@ import { mediaUrl } from "../../features/relay/transport";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 
 afterEach(cleanup);
+afterEach(() => vi.useRealTimers());
 
 const viewer = "v";
 const now = 1_000_000;
@@ -973,84 +974,74 @@ it("blocks competing row updates while saving and recovers after failure", async
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-/** A Completed list whose deletes the test holds, commits and settles. */
-function removable(items: Reminder[]) {
-  let current = items;
-  const hidden = new Set<string>();
-  let state = { status: "ready" as const, hydrated: true, reminders: items };
-  const listeners = new Set<() => void>();
-  const publish = () => {
-    state = {
-      ...state,
-      reminders: current.filter((item) => !hidden.has(item.id)),
-    };
-    for (const listener of listeners) listener();
-  };
-  const holds: {
-    ids: readonly string[];
-    delayMs: number | undefined;
-    end(): void;
-    settle(failed?: readonly string[], kept?: readonly string[]): void;
-    undo: ReturnType<typeof vi.fn>;
-    commitNow: ReturnType<typeof vi.fn>;
-  }[] = [];
-  const scheduleRemoval = vi.fn(
-    (
-      ids: readonly string[],
-      options?: { delayMs?: number; onCommit?: () => void },
-    ) => {
-      for (const id of ids) hidden.add(id);
-      publish();
-      type Outcome = {
-        deleted: readonly string[];
-        failed: readonly string[];
-        kept: readonly string[];
-      };
-      let settled!: (result: Outcome) => void;
-      const done = new Promise<Outcome>((resolve) => {
-        settled = resolve;
-      });
-      const hold = {
-        ids,
-        delayMs: options?.delayMs,
-        end: () => options?.onCommit?.(),
-        // Failed and kept items come back, as they are now.
-        settle(failed: readonly string[] = [], kept: readonly string[] = []) {
-          for (const id of [...failed, ...kept]) hidden.delete(id);
-          publish();
-          settled({
-            deleted: ids.filter(
-              (id) => !failed.includes(id) && !kept.includes(id),
-            ),
-            failed,
-            kept,
-          });
-        },
-        undo: vi.fn(() => {
-          for (const id of ids) hidden.delete(id);
-          publish();
-          settled({ deleted: [], failed: [], kept: [] });
-        }),
-        commitNow: vi.fn(),
-        done,
-      };
-      holds.push(hold);
-      return hold;
+/** A saved message's record as the relay holds it. */
+const record = (
+  d: string,
+  status: Reminder["status"],
+  createdAt: number,
+  { message = d, notBefore }: { message?: string; notBefore?: number } = {},
+) =>
+  ({
+    id: `${d}@${createdAt}`,
+    pubkey: viewer,
+    kind: 30300,
+    created_at: createdAt,
+    tags: [
+      ["d", d],
+      ...(notBefore === undefined ? [] : [["not_before", String(notBefore)]]),
+    ],
+    content: JSON.stringify({
+      status,
+      target: {
+        eventId: `${message}-message`,
+        channelId: "c",
+        preview: message,
+        authorPubkey: "a",
+      },
+    }),
+    sig: "",
+  }) as unknown as RelayEvent;
+
+/** Saved on the real reminders store, with a relay that keeps the deletions
+ * it accepts. Undo's window runs on fake timers. */
+async function removable(history: RelayEvent[]) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const deleted: string[] = [];
+  const refused = new Set<string>();
+  const model = createReminders({
+    viewer,
+    signal: new AbortController().signal,
+    host: {
+      decode: async (events) =>
+        events.map((e) => ({ eventId: e.id, content: JSON.parse(e.content) })),
+      sign: vi.fn(),
+      signDeletion: async ({ d, createdAt }) =>
+        ({
+          id: `delete ${d}`,
+          pubkey: viewer,
+          kind: 5,
+          created_at: createdAt,
+          tags: [
+            ["a", `30300:${viewer}:${d}`],
+            ["k", "30300"],
+          ],
+          content: "",
+          sig: "",
+        }) as unknown as RelayEvent,
     },
-  );
-  const reminders = {
-    snapshot: () => state,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
+    query: async () => history,
+    publish: async (event) => {
+      const coordinate = event.tags.find(([name]) => name === "a")?.[1] ?? "";
+      const d = coordinate.slice(`30300:${viewer}:`.length);
+      if (refused.has(d)) throw new Error("refused");
+      deleted.push(d);
     },
-    scheduleRemoval,
-  } as unknown as Reminders;
+  });
   const connection = {
     status: "ready",
     scope: `https://community:${viewer}`,
     viewer,
-    session: { reminders, ...sessionParts },
+    session: { reminders: model.capability, ...sessionParts },
   };
   render(
     <RemindersPage
@@ -1065,18 +1056,26 @@ function removable(items: Reminder[]) {
     />,
     { wrapper: ToastProvider },
   );
+  await act(() => model.recover());
   return {
-    scheduleRemoval,
-    holds,
-    /** Replaces an item, as a save from another device would. */
-    change(id: string, patch: Partial<Reminder>) {
-      current = current.map((item) =>
-        item.id === id ? { ...item, ...patch } : item,
-      );
-      publish();
+    /** Each item the relay deleted, in the order the deletions went out. */
+    deleted,
+    /** The relay turns down deleting these until `allow()`. */
+    refuse(...ids: string[]) {
+      for (const id of ids) refused.add(id);
     },
+    allow: () => refused.clear(),
+    /** A later save from another device, delivered live. */
+    receive: (event: RelayEvent) =>
+      act(async () => {
+        model.receive([event]);
+        await vi.advanceTimersByTimeAsync(0);
+      }),
   };
 }
+
+/** Lets Undo's window, and the paced deletions after it, run. */
+const elapse = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
 
 const completedRows = () =>
   within(screen.getByRole("region", { name: "Completed" })).getAllByRole(
@@ -1084,36 +1083,19 @@ const completedRows = () =>
   );
 
 it("clears every completed item, older copies too, and Undo brings them back", async () => {
-  const user = userEvent.setup();
-  const store = removable([
-    reminder("open item", "pending", 1),
-    reminder("first", "done", 20),
+  const store = await removable([
+    record("open item", "pending", 1),
+    record("first", "done", 20),
     // An older close of the same message: hidden behind the newer one.
-    {
-      ...reminder("first again", "cancelled", 10),
-      target: {
-        eventId: "first-message",
-        channelId: "c",
-        preview: "first",
-        authorPubkey: "a",
-      },
-    },
-    reminder("second", "cancelled", 30),
+    record("first again", "cancelled", 10, { message: "first" }),
+    record("second", "cancelled", 30),
   ]);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   // Only Completed offers it.
   expect(screen.queryByRole("button", { name: "Clear completed" })).toBeNull();
   await user.click(screen.getByRole("tab", { name: "Completed" }));
   expect(completedRows()).toHaveLength(2);
   await user.click(screen.getByRole("button", { name: "Clear completed" }));
-  expect(store.scheduleRemoval).toHaveBeenCalledOnce();
-  const [hold] = store.holds;
-  expect([...(hold?.ids ?? [])].sort()).toEqual([
-    "first",
-    "first again",
-    "second",
-  ]);
-  // The store's own 15-second window.
-  expect(hold?.delayMs).toBeUndefined();
   expect(screen.getByText("Nothing completed yet")).toBeVisible();
   // The button leaves with the rows; the tab keeps focus.
   expect(screen.getByRole("tab", { name: "Completed" })).toHaveFocus();
@@ -1127,19 +1109,31 @@ it("clears every completed item, older copies too, and Undo brings them back", a
   fireEvent.click(
     await screen.findByRole("button", { name: "Undo", hidden: true }),
   );
-  expect(hold?.undo).toHaveBeenCalledOnce();
-  expect(hold?.commitNow).not.toHaveBeenCalled();
   expect(completedRows()).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Clear completed" })).toBeVisible();
+  // Undone, nothing is deleted when the window would have ended.
+  await elapse(60_000);
+  expect(store.deleted).toEqual([]);
+  // Left alone, the window's end deletes all three records.
+  await user.click(screen.getByRole("button", { name: "Clear completed" }));
+  await elapse(30_000);
+  await waitFor(() =>
+    expect([...store.deleted].sort()).toEqual([
+      "first",
+      "first again",
+      "second",
+    ]),
+  );
+  expect(screen.getByText("Nothing completed yet")).toBeVisible();
 });
 
 it("deletes one completed row from its menu, and closes the toast when the window ends", async () => {
-  const user = userEvent.setup();
-  const store = removable([
-    reminder("due", "pending", 1, now + 600),
-    reminder("first", "done", 20),
-    reminder("second", "done", 30),
+  const store = await removable([
+    record("due", "pending", 1, { notBefore: now + 600 }),
+    record("first", "done", 20),
+    record("second", "done", 30),
   ]);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   // An open item has no Delete.
   await user.click(screen.getByRole("button", { name: "More actions: Ada" }));
   expect(
@@ -1153,55 +1147,62 @@ it("deletes one completed row from its menu, and closes the toast when the windo
   await user.click(
     within(newer).getByRole("button", { name: "More actions: Ada" }),
   );
-  const remove = await screen.findByRole("menuitem", { name: "Delete" });
-  await user.click(remove);
-  expect(store.holds.map((hold) => hold.ids)).toEqual([["second"]]);
+  await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
   expect(completedRows()).toHaveLength(1);
   expect(await screen.findByText("Item deleted")).toBeInTheDocument();
-  // The hold's timer, not the toast's, ends the window; then the toast goes.
-  act(() => store.holds[0]?.end());
+  // Within Undo's window, nothing has gone out.
+  await elapse(10_000);
+  expect(store.deleted).toEqual([]);
+  expect(screen.getByText("Item deleted")).toBeInTheDocument();
+  // The window's end, not the toast's own timer, sends it and closes the toast.
+  await elapse(5_000);
+  await waitFor(() => expect(store.deleted).toEqual(["second"]));
   await waitFor(() =>
     expect(screen.queryByText("Item deleted")).not.toBeInTheDocument(),
   );
-  expect(store.holds[0]?.undo).not.toHaveBeenCalled();
+  expect(completedRows()).toHaveLength(1);
 });
 
 it("sends the delete at once when its toast is closed", async () => {
-  const user = userEvent.setup();
-  const store = removable([reminder("first", "done", 20)]);
+  const store = await removable([record("first", "done", 20)]);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   await user.click(screen.getByRole("tab", { name: "Completed" }));
   await user.click(screen.getByRole("button", { name: "Clear completed" }));
   expect(await screen.findByText("Cleared 1 item")).toBeInTheDocument();
   fireEvent.click(
     screen.getByRole("button", { name: "Dismiss notification", hidden: true }),
   );
-  // Sonner reports the close after it re-renders.
-  await waitFor(() => expect(store.holds[0]?.commitNow).toHaveBeenCalledOnce());
-  expect(store.holds[0]?.undo).not.toHaveBeenCalled();
+  // Sonner reports the close after it re-renders, well inside the window.
+  await elapse(1_000);
+  await waitFor(() => expect(store.deleted).toEqual(["first"]));
 });
 
 it("reports only the deletes that failed, and Try again skips items restored since", async () => {
-  const user = userEvent.setup();
-  const store = removable([
-    reminder("first", "done", 20),
-    reminder("second", "done", 30),
-    reminder("third", "cancelled", 40),
+  const store = await removable([
+    record("first", "done", 20),
+    record("second", "done", 30),
+    record("third", "cancelled", 40),
   ]);
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  store.refuse("first", "second");
   await user.click(screen.getByRole("tab", { name: "Completed" }));
   await user.click(screen.getByRole("button", { name: "Clear completed" }));
-  act(() => store.holds[0]?.end());
-  // Another device restored one during the window, so it was kept.
-  act(() => store.change("third", { status: "pending" }));
-  await act(async () => store.holds[0]?.settle(["first", "second"], ["third"]));
+  // Another device restored one during the window, so it is kept.
+  await store.receive(record("third", "pending", 50));
+  await elapse(30_000);
   expect(
     await screen.findByText("Couldn't delete 2 items"),
   ).toBeInTheDocument();
+  expect(store.deleted).toEqual([]);
   expect(completedRows()).toHaveLength(2);
   // Restored on another device before the retry.
-  act(() => store.change("second", { status: "pending" }));
+  await store.receive(record("second", "pending", 60));
+  store.allow();
   fireEvent.click(
     await screen.findByRole("button", { name: "Try again", hidden: true }),
   );
-  expect(store.holds[1]?.ids).toEqual(["first"]);
-  expect(store.holds[1]?.delayMs).toBe(0);
+  // Without a new window, and only the item still completed.
+  await elapse(5_000);
+  await waitFor(() => expect(store.deleted).toEqual(["first"]));
+  expect(screen.getByText("Nothing completed yet")).toBeVisible();
 });

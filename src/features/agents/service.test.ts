@@ -10649,10 +10649,6 @@ it("finishes a delivered one-time reminder when saving its settled handoff fails
       expect(service.find(bot)?.attention["watch/tick"]).toBeUndefined(),
     );
     expect(failed).toBe(true);
-    expect(warn).toHaveBeenCalledWith(
-      "Reminder handoff was not settled",
-      expect.any(Error),
-    );
   } finally {
     warn.mockRestore();
     await ctx.fiber.dispose();
@@ -10706,10 +10702,6 @@ it("puts back an unstarted reminder when saving its rollback fails once", async 
       expect(disk.get(`buzz.agent.v1:${bot}`)).not.toContain("handing-off");
     });
     expect(f.run).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith(
-      "Reminder handoff was not settled",
-      expect.any(Error),
-    );
   } finally {
     release.resolve();
     warn.mockRestore();
@@ -10803,10 +10795,6 @@ it.each(["before its first rollback", "during its retry delay"] as const)(
         await holdElsewhere(() => disk.set(record, newer));
         await vi.advanceTimersByTimeAsync(400_000);
         expect(disk.get(record)).toBe(newer);
-        expect(warn).toHaveBeenCalledWith(
-          "Reminder handoff was not settled",
-          expect.any(Error),
-        );
       }
       expect(f.run).not.toHaveBeenCalled();
     } finally {

@@ -47,9 +47,11 @@ vi.mock("virtua", () => ({
     {
       children,
       data = [],
+      keepMounted = [],
     }: {
       children: ReactNode | ((row: unknown, index: number) => ReactNode);
       data?: readonly unknown[];
+      keepMounted?: readonly number[];
     },
     ref,
   ) {
@@ -67,9 +69,11 @@ vi.mock("virtua", () => ({
       <ol>
         {Children.toArray(
           typeof children === "function" ? data.map(children) : children,
-        ).map((child) => (
-          <li key={(child as ReactElement).key}>{child}</li>
-        ))}
+        ).map((child, index) =>
+          index < firstVisible && !keepMounted.includes(index) ? null : (
+            <li key={(child as ReactElement).key}>{child}</li>
+          ),
+        )}
       </ol>
     );
   }),
@@ -78,11 +82,13 @@ vi.mock("virtua", () => ({
 stubAvatarBrowserApis();
 
 const owners: { dispose(): void }[] = [];
+let firstVisible = 0;
 let reducedMotion = false;
 let originalShowPopover: typeof HTMLElement.prototype.showPopover;
 let originalHidePopover: typeof HTMLElement.prototype.hidePopover;
 
 beforeEach(() => {
+  firstVisible = 0;
   reducedMotion = false;
   vi.useFakeTimers();
   vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(800);
@@ -257,6 +263,7 @@ function createHarness(options?: {
   initialRows?: ChannelMessage[];
   gutterMode?: boolean;
   viewer?: string;
+  sourceChat?: boolean;
   startsThreads?: boolean;
   additions?: Partial<ConversationExtensions>;
   withTaskMark?: boolean;
@@ -269,6 +276,20 @@ function createHarness(options?: {
     media: (url) =>
       `https://media.example.org/thumb?src=${encodeURIComponent(url)}`,
   });
+  let session = owner.session;
+  if (options?.sourceChat) {
+    const list = {
+      ...owner.session.channels.list(),
+      status: "ready" as const,
+      channels: [
+        { id: "source", name: "outdoors", channelType: "stream" as const },
+      ],
+    };
+    session = {
+      ...session,
+      channels: { ...session.channels, list: () => list },
+    };
+  }
   owners.push(owner);
   if (options?.gutterMode === false) {
     setThreadTitlePresentation(SCOPE, CHANNEL, "rows");
@@ -286,7 +307,7 @@ function createHarness(options?: {
     winOverrides?: Partial<ChannelWindow>,
   ) => (
     <HarnessView
-      session={owner.session}
+      session={session}
       rows={rows}
       winOverrides={winOverrides}
       additions={options?.additions}
@@ -341,6 +362,7 @@ const renderer: MessageRenderer = {
 
 it("shows a renderer's badge and title on arrival and opens its full card from the gutter preview", async () => {
   const h = createHarness({
+    sourceChat: true,
     additions: { messages: contribution(renderer) },
     initialRows: [
       makeMessage("seed", {
@@ -351,8 +373,24 @@ it("shows a renderer's badge and title on arrival and opens its full card from t
     gutterMode: true,
   });
   expect(screen.getByText("Detailed forecast")).toBeVisible();
-  h.update([...h.initialRows, update]);
-  const mark = screen.getByRole("button", { name: /Weather: Rain tomorrow/ });
+  h.update([
+    ...h.initialRows,
+    {
+      ...update,
+      authorId: VIEWER,
+      mentions: [PEER],
+      relayedFrom: {
+        agent: "agent-nova",
+        verified: true,
+        notice: "Relayed for Nova",
+        channelId: "source",
+      },
+    },
+  ]);
+  const mark = screen.getByRole("button", {
+    name: /Rain tomorrow/,
+    expanded: false,
+  });
   expect(within(mark).getByText("update badge")).toBeVisible();
   const arrival = screen.getByRole("group", { name: /New message from/ });
   expect(within(arrival).getByText("Rain tomorrow")).toBeVisible();
@@ -362,7 +400,7 @@ it("shows a renderer's badge and title on arrival and opens its full card from t
   vi.useRealTimers();
   await userEvent.setup().hover(mark);
   const preview = await screen.findByRole("button", {
-    name: /Show message: .*Rain tomorrow/,
+    name: /Show message: agent-nova from #outdoors: Rain tomorrow/,
   });
   expect(within(preview).getByText("update badge")).toBeVisible();
   fireEvent.click(preview);
@@ -370,6 +408,8 @@ it("shows a renderer's badge and title on arrival and opens its full card from t
     name: /Weather by .*Rain tomorrow/,
   });
   expect(line).toHaveFocus();
+  expect(screen.getByRole("link", { name: /outdoors/ })).toBeVisible();
+  expect(screen.getByText(/Sent as you · to peer/)).toBeVisible();
   expect(screen.getAllByText("Detailed forecast")).toHaveLength(2);
   fireEvent.click(line);
   expect(line).toHaveAttribute("aria-expanded", "false");
@@ -486,8 +526,17 @@ it.each(["rows", "gutter"] as const)(
     const other = createHarness({ ...options, viewer: PEER_TWO });
     minimized();
     other.view.unmount();
-    createHarness(options);
+    const current = createHarness(options);
     expect(screen.getByText("Detailed forecast")).toBeVisible();
+    if (mode === "rows") {
+      // Policy-only expansion must survive eviction without pinning the card.
+      firstVisible = options.initialRows.length;
+      current.update([...options.initialRows]);
+      expect(screen.queryByText("Detailed forecast")).toBeNull();
+      firstVisible = 0;
+      current.update([...options.initialRows]);
+      expect(screen.getByText("Detailed forecast")).toBeVisible();
+    }
     if (mode === "rows") expect(screen.getByText("agent-nova")).toBeVisible();
     expect(screen.getAllByRole("button", { name: "Respond" })).toHaveLength(2);
     expect(

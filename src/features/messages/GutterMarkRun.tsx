@@ -431,7 +431,7 @@ export function GutterMarkRun({
   const sourceChannelIds = useMemo(() => {
     const ids: string[] = [];
     for (const row of rows) {
-      if (!isVerifiedRelay(row)) continue;
+      if (!row.relayedFrom?.verified) continue;
       const sourceId = row.relayedFrom?.channelId;
       if (sourceId && !ids.includes(sourceId)) ids.push(sourceId);
     }
@@ -481,7 +481,7 @@ export function GutterMarkRun({
       row.attachments,
     );
   const relayChatLabel = (row: ChannelMessage) => {
-    if (!isVerifiedRelay(row)) return undefined;
+    if (!row.relayedFrom?.verified) return undefined;
     const sourceChannelId = row.relayedFrom?.channelId;
     if (!sourceChannelId) return undefined;
     const chat = directory.channels.find((item) => item.id === sourceChannelId);
@@ -1265,7 +1265,7 @@ export function GutterMarkRun({
               const inline = minimized?.get(row.id);
               const renderer = inline?.renderer;
               const relayed = isVerifiedRelay(row);
-              const chatLabel = relayed ? relayChatLabel(row) : undefined;
+              const chatLabel = relayChatLabel(row);
               return (
                 <SurfaceButton
                   key={row.id}

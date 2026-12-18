@@ -702,6 +702,8 @@ export class CodexRuntime {
     }
   >();
   private disposed = false;
+  /** Agents' own servers started before Codex's sign-in changed. */
+  private readonly stale = new Set<Server>();
   private opening = new Map<
     string,
     {
@@ -1737,6 +1739,31 @@ export class CodexRuntime {
     this.stopping.clear();
     this.close();
   }
+  /** Codex's sign-in changed, and the running servers hold the old one: the
+   * shared server is replaced once idle, as after a release switch, and an
+   * agent's own once that agent has no turn running. The next turn starts a
+   * new one. */
+  restart() {
+    for (const server of this.ownServers.values()) this.stale.add(server);
+    this.renew();
+    this.recycleWhenIdle();
+  }
+  private idle(agent: AgentKey) {
+    const entry = this.entries.get(agent);
+    return !entry || (!entry.lanes.size && !entry.onces.size);
+  }
+  private renew() {
+    if (!this.stale.size) return;
+    for (const [agent, server] of this.ownServers)
+      if (this.stale.has(server) && this.idle(agent)) {
+        this.stale.delete(server);
+        void this.shutdown(agent, server).catch(() => undefined);
+      }
+    // A server that closed on its own is not replaced again.
+    const live = new Set(this.ownServers.values());
+    for (const server of this.stale)
+      if (!live.has(server)) this.stale.delete(server);
+  }
   /** Starts the shared server ahead of the first mention; at the host's
    * process limit it stops nothing to make room, unless a mention joins it. */
   warm() {
@@ -2703,8 +2730,10 @@ export class CodexRuntime {
           !lane.active &&
           !lane.queued.length &&
           entry.lanes.get(key) === lane
-        )
+        ) {
           entry.lanes.delete(key);
+          this.renew();
+        }
       })();
       if (rejected && lane.voice) {
         lane.voice.rejectedSpeechClosing = closing;
@@ -3835,6 +3864,7 @@ export class CodexRuntime {
           .finally(() => startups.get(server.rpc)?.delete(threadId));
       }
       entry.onces.delete(once);
+      this.renew();
       release();
     }
   }
@@ -4107,6 +4137,7 @@ export class CodexRuntime {
           !current.voiceOpening
         ) {
           entry.lanes.delete(key);
+          this.renew();
           if (this.entries.get(request.agent.key) !== entry) return;
           if (
             this.sessions(request.agent.key).find((view) => view.key === key)

@@ -23139,3 +23139,42 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+it("hints without blocking when tagging another person's agent in a channel, and avoids duplicating outside notices", async () => {
+  const sam = "9".repeat(64);
+  const outsider = "8".repeat(64);
+  const h = mount();
+  Object.assign(h.session.profiles, {
+    owner: (pubkey: string) =>
+      pubkey === second.pubkey || pubkey === outsider ? sam : undefined,
+  });
+  h.setProfiles(
+    new Map([
+      [sam, { name: "Sam" }],
+      [second.pubkey, { name: second.name, isAgent: true }],
+      [outsider, { name: "Scout", isAgent: true }],
+    ]),
+  );
+
+  act(() => {
+    h.commands().insertMention(second);
+    h.commands().insertMention({ pubkey: outsider, name: "Scout" });
+  });
+
+  const notice = screen.getByRole("status", {
+    name: "Agents owned by others",
+  });
+  expect(notice).toHaveTextContent(
+    `${second.name} is managed by Sam and won't respond to your mention.`,
+  );
+  // Scout is outside the channel, so only the outside strip covers it.
+  expect(notice).not.toHaveTextContent("Scout");
+  expect(outsideNotice()).toHaveTextContent(
+    "Scout isn't in this channel and won't be notified.",
+  );
+
+  fireEvent.submit(screen.getByRole("form"));
+  await act(async () => {});
+  expect(h.messages.send).toHaveBeenCalledOnce();
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([second.pubkey]);
+});

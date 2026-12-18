@@ -9964,6 +9964,67 @@ function guestTarget(guest: ReturnType<typeof fixture>): AgentExecution {
   };
 }
 
+it.each([
+  { remote: true, scope: "thread", docs: true, eager: true },
+  { remote: false, scope: "thread", docs: true, eager: false },
+  { remote: true, scope: "channel", docs: true, eager: false },
+  { remote: true, scope: "thread", docs: false, eager: false },
+])(
+  "lists the installed Docs reader only where needed ($remote, $scope, $docs)",
+  async ({ remote, scope, docs, eager }) => {
+    const guest = fixture();
+    const execution = remote ? async () => guestTarget(guest) : undefined;
+    const f = fixture(
+      [],
+      undefined,
+      false,
+      {},
+      undefined,
+      undefined,
+      execution,
+    );
+    if (docs) {
+      for (const name of ["doc_get", "doc_set"]) {
+        f.added.push({
+          name,
+          description: name,
+          inputSchema: { type: "object" },
+          call: async () => "",
+        });
+      }
+    }
+    const engine = remote ? guest : f;
+    try {
+      const delivery = f.delivery("Read the approved requirement", root);
+      await f.runtime.run({
+        ...delivery,
+        config: { ...(delivery.config as object), scope },
+      });
+      await vi.waitFor(() => expect(engine.starts()).toHaveLength(1));
+      const started = engine.sent.find(
+        ({ method }) => method === "thread/start",
+      );
+      const params = started?.params as {
+        dynamicTools: { tools: { name: string; deferLoading?: true }[] }[];
+      };
+      const tools = params.dynamicTools[0]?.tools;
+      const reader = tools?.find(({ name }) => name === "doc_get");
+      const writer = tools?.find(({ name }) => name === "doc_set");
+      if (docs) {
+        expect(reader).toBeDefined();
+        expect(reader?.deferLoading).toBe(eager ? undefined : true);
+        expect(writer?.deferLoading).toBe(true);
+      } else {
+        expect(reader).toBeUndefined();
+        expect(writer).toBeUndefined();
+      }
+      await engine.complete();
+    } finally {
+      await f.runtime.retire(pubkey);
+    }
+  },
+);
+
 it.each(["open", "new"])(
   "rejects and retries target cleanup that fails during %s",
   async (operation) => {

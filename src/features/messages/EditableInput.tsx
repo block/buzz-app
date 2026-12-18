@@ -456,6 +456,10 @@ export type EditableInputProps = Omit<
     | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
+  /** The draft's chips that stand outside its text, such as those an edit
+   * couldn't bring back into it: they count toward every chip limit, and
+   * their ids are in use. */
+  asideChips?: (() => readonly ComposerToken[]) | undefined;
 };
 
 const tableComponents: typeof sharedComponents = {
@@ -531,6 +535,7 @@ export function EditableInput({
   onPastedMentions,
   onAnnotationMenu,
   renderChip,
+  asideChips,
   ...events
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -564,6 +569,7 @@ export function EditableInput({
     acceptRecipient,
     onAnnotationMenu,
     onPastedMentions,
+    asideChips,
     disabled,
     placeholder,
     autocorrect,
@@ -590,6 +596,7 @@ export function EditableInput({
     acceptRecipient,
     onAnnotationMenu,
     onPastedMentions,
+    asideChips,
     disabled,
     placeholder,
     autocorrect,
@@ -1930,10 +1937,13 @@ export function EditableInput({
     };
     /** Every chip edit, a plugin's or a folder or skill completion's, keeps
      * the draft sendable: within the editor's length and signable as a
-     * whole. */
-    const accepts = (doc: EditorNode) => {
-      let chips = 0;
-      const tokens: ComposerToken[] = [];
+     * whole, with the chips it holds outside its text. */
+    const accepts = (
+      doc: EditorNode,
+      aside: readonly ComposerToken[] = current.current.asideChips?.() ?? [],
+    ) => {
+      let chips = aside.length;
+      const tokens: ComposerToken[] = [...aside];
       doc.descendants((node) => {
         if (node.type.name !== "token" || !node.attrs.semantic) return;
         chips++;
@@ -1968,7 +1978,17 @@ export function EditableInput({
         )
           used = true;
       });
-      if (used) return false;
+      if (
+        used ||
+        (current.current.asideChips?.() ?? []).some(
+          (item) =>
+            item.kind === "plugin" &&
+            token?.kind === "plugin" &&
+            item.owner === token.owner &&
+            item.id === token.id,
+        )
+      )
+        return false;
       const source = projection();
       const { from, to } = editor.state.selection;
       const start = source.source(from),
@@ -3972,6 +3992,11 @@ export function EditableInput({
       restoreChips: { configurable: true, value: restoreChips },
       removeChips: { configurable: true, value: removeChips },
       updateChips: { configurable: true, value: updateChips },
+      chipsFit: {
+        configurable: true,
+        value: (aside: readonly ComposerToken[]) =>
+          accepts(editor.state.doc, aside),
+      },
       toggleFormat: { configurable: true, value: toggleFormat },
       insertLineBreak: {
         configurable: true,

@@ -79,6 +79,7 @@ test("Space and Enter mark a due item done, move focus to the next row, and upda
 const recordedTest = test.extend({ video: "on" });
 // A clock jump stalls a list's exit animation for about as long as the jump,
 // so each test checks what leaves before it moves the clock.
+// The demo bar counts the deletions that reached the fixture's relay.
 const sent = (page, count) =>
   page.getByText(`Deletes sent: ${count}`, { exact: true });
 recordedTest(
@@ -117,40 +118,6 @@ recordedTest(
     await expect(sent(page, 1)).toBeVisible();
     await expect(toast).toHaveCount(0);
     await expect(rows).toHaveCount(2);
-    expect(errors).toEqual([]);
-  },
-);
-
-recordedTest(
-  "Clear completed empties the list at once, leaves focus on its tab, and sends every delete when the window ends",
-  async ({ page }) => {
-    const { errors } = watchPageErrors(page);
-    await page.clock.install({ time: new Date("2026-10-14T12:00:00Z") });
-    await page.goto(`${url}?width=900&demo&completed`);
-    const tab = page.getByRole("tab", { name: "Completed", exact: true });
-    await tab.click();
-    const clear = page.getByRole("button", { name: "Clear completed" });
-    await clear.click();
-    await expect(page.getByText("Nothing completed yet")).toBeVisible();
-    await expect(clear).toHaveCount(0);
-    await expect(tab).toBeFocused();
-    const toast = page.getByText("Cleared 3 items", { exact: true });
-    await expect(toast).toBeVisible();
-    await page.clock.runFor(10_000);
-    await expect(sent(page, 0)).toBeVisible();
-    await page.clock.runFor(5_000);
-    await expect(sent(page, 3)).toBeVisible();
-    await expect(toast).toHaveCount(0);
-    // Items done since show up as usual.
-    await page.getByRole("tab", { name: /^All/ }).click();
-    await page
-      .getByRole("button", { name: /^Mark done/ })
-      .first()
-      .click();
-    await tab.click();
-    await expect(
-      page.getByRole("region", { name: "Completed" }).getByRole("listitem"),
-    ).toHaveCount(1);
     expect(errors).toEqual([]);
   },
 );

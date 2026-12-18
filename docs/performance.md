@@ -170,32 +170,3 @@ moves these numbers adds its row.
 | --- | --- | --- | --- | --- | --- |
 | 2026-11-05 (`83c48be0aa`, before scrolling fixes) | 88 ms | 77 | 208 | 48 | 233 ms |
 | 2026-11-24 (`20c9e4c154`, `main`) | 31 ms | 12 | 27 | 0 | 0 ms |
-
-### Browser thread measurements
-
-Paired browser ABBA medians (`bin/pnpm perf`, six samples per arm on one idle
-Apple silicon macOS host, 2026-12-17) comparing unvirtualized `ThreadPanel`
-(`main`, `48b4720783`) against virtualized `ThreadPanel`.
-
-Chromium (`--scenario thread --cpu 4`):
-
-| Case | Mounted rows | `firstRowsMs` | `durationMs` | `scriptMs` | `taskMs` | `layoutMs` | `styleMs` | `loafBlockingMs` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `thread-scroll-open` | 442 → 7 | 7,113 → 1,590 ms | 7,332 → 1,807 ms | 3,946 → 693 ms | 7,163 → 1,487 ms | 533 → 50.1 ms | 1,357 → 106 ms | 4,983 → 537 ms |
-| `thread-scroll-fling` | 442 → 10 | — | 1,426 → 1,453 ms | 254 → 534 ms | 1,327 → 1,010 ms | 544 → 103 ms | 108 → 212 ms | 513 → 0.0 ms |
-| `thread-scroll-reverse` | 442 → 10 | — | 2,768 → 2,522 ms | 421 → 892 ms | 2,503 → 1,862 ms | 884 → 184 ms | 181 → 406 ms | 782 → 0.0 ms |
-| `thread-unread-open-60` | 58 → 7 | 1,668 → 862 ms | 1,933 → 1,081 ms | 1,205 → 492 ms | 1,889 → 885 ms | 98.5 → 44.3 ms | 280 → 124 ms | 1,073 → 327 ms |
-| `thread-unread-open-200` | 193 → 7 | 4,227 → 1,591 ms | 4,448 → 1,814 ms | 2,630 → 569 ms | 4,179 → 1,085 ms | 287 → 38.4 ms | 644 → 109 ms | 2,920 → 389 ms |
-| `thread-open-rich` | 101 → 8 | — | 3,596 → 1,545 ms | 1,346 → 635 ms | 3,423 → 1,270 ms | 271 → 46.4 ms | 558 → 188 ms | 1,464 → 505 ms |
-| `thread-close-rich` | 101 → 8 | — | 761 → 742 ms | 293 → 157 ms | 495 → 414 ms | 18.6 → 9.2 ms | 36.4 → 63.9 ms | 246 → 93.3 ms |
-| `thread-reopen-rich` | 101 → 8 | — | 3,458 → 1,226 ms | 796 → 417 ms | 3,189 → 953 ms | 251 → 45.5 ms | 430 → 140 ms | 925 → 378 ms |
-| `thread-hinted-warm` | — | — | 1,081 → 1,177 ms | 485 → 564 ms | 806 → 925 ms | 40.2 → 48.2 ms | 124 → 143 ms | 326 → 419 ms |
-| `thread-hinted-cold` | — | — | 1,089 → 1,033 ms | 577 → 517 ms | 970 → 934 ms | 47.2 → 49.8 ms | 150 → 154 ms | 418 → 366 ms |
-
-WebKit (`--scenario thread-scroll --browser webkit`):
-
-| Case | Mounted rows | `firstRowsMs` | `durationMs` | `rafP95GapMs` | `rafMaxGapMs` | `rafGapsOver33` | `domGapFrames` |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `thread-scroll-open` | 442 → 7 | 2,302 → 670 ms | 2,340 → 876 ms | — | — | — | — |
-| `thread-scroll-fling` | 442 → 10 | — | 1,165 → 827 ms | 38.0 → 26.5 ms | 46.5 → 30.5 ms | 3.0 → 0.0 | 0 → 0 |
-| `thread-scroll-reverse` | 442 → 10 | — | 2,008 → 1,303 ms | 40.5 → 24.5 ms | 51.0 → 30.0 ms | 8.0 → 0.0 | 0 → 0 |

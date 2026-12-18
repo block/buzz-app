@@ -14,7 +14,6 @@ import { parseMediaTimeReply } from "./media-timecode";
 import { validateMessageEdit } from "./message-edit";
 import { previewUrl } from "./preview-links";
 import { lastEditableMessage } from "./useMessageEdit";
-import { carriesChipItems } from "./message-tokens";
 
 const sourceOf = (row: ChannelMessage) => row.sourceContent ?? row.content;
 const hasLink = (content: string) => /\w:\/\/|www\./i.test(content);
@@ -44,14 +43,7 @@ export function LinkDismissalScope({
   session: RelaySession | undefined;
   children: ReactNode;
 }) {
-  // The rewrite is an edit of the text alone, which would drop the items of
-  // the message's chips for every reader.
-  if (
-    !session?.viewer ||
-    !hasLink(sourceOf(row)) ||
-    carriesChipItems(row.chips)
-  )
-    return children;
+  if (!session?.viewer || !hasLink(sourceOf(row))) return children;
   return (
     <Dismissable row={row} session={session}>
       {children}
@@ -129,14 +121,16 @@ function Dismissable({
               const next = target && angleLink(base, target);
               if (!next) throw new Error("This link can’t be changed here.");
               validateMessageEdit(latest, base, next);
+              // The message's chips stay, as the rewrite keeps their labels.
               return {
                 content: next,
                 attachmentSourceId: latest.attachmentSourceId ?? latest.id,
+                chips: latest.chips,
               };
             };
             if (own) {
-              const { content, attachmentSourceId } = rewrite();
-              session.messages.edit(row.id, content, attachmentSourceId);
+              const { content, attachmentSourceId, chips } = rewrite();
+              session.messages.edit(row.id, content, attachmentSourceId, chips);
             } else await session.messages.editOwnedAgent(row.id, rewrite);
           } finally {
             sending.delete(row.id);

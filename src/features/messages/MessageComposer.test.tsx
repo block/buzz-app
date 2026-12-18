@@ -24465,3 +24465,145 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+/** A composer that edits `row`, a sent message of the viewer's, with a
+ * plugin that owns chips and keeps its `props.chips`; the edit's mock
+ * captures the chip tags it signs. */
+function sentChipEdit(row: Partial<ChannelMessage>) {
+  const seen: { chips: ComposerAccessoryProps["chips"] } = { chips: undefined };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        seen.chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount({}, undefined, first.pubkey);
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  const signed: string[][][] = [];
+  const edit = h.messages.edit.getMockImplementation();
+  h.messages.edit.mockImplementation((id, content, source) => {
+    signed.push(signedMessageTokenTags(content));
+    return edit?.(id, content, source) ?? "edit-id";
+  });
+  h.setRows([editableMessage(row)]);
+  fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+  return { h, seen, signed };
+}
+
+const sentPlan = {
+  kind: "plugin" as const,
+  id: "plan",
+  label: "Plan",
+  owner: "test/fixture",
+  items: [
+    { id: "ship", text: "Ship it" },
+    { id: "docs", text: "Write the docs" },
+  ],
+};
+const sentWithPlan = (content: string) => ({
+  content,
+  chips: {
+    content,
+    tags: [
+      ...messageTokenTags([sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)],
+    ],
+  },
+});
+
+it("reopens a sent message's chips in its edit, offers them to their plugin, and signs those it keeps", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See Plan today"));
+  expect(
+    await within(h.input()).findByRole("button", { name: "Plan, 2 items" }),
+  ).toBeVisible();
+  // The plugin sees and can change its chip while the message is edited.
+  expect(seen.chips?.list).toEqual([
+    { id: "plan", label: "Plan", items: sentPlan.items },
+  ]);
+  act(() => {
+    const end = h.input().value.length;
+    h.input().setSelectionRange(end, end);
+  });
+  act(() => h.input().insertText(" please"));
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledExactlyOnceWith(
+    "c".repeat(64),
+    "See Plan today please",
+    "c".repeat(64),
+  );
+  // Its chip goes with the edit, items and all, bound to the new text.
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("See Plan today please")],
+    ],
+  ]);
+});
+
+it("sends an edit that only changes a sent chip's items, and nothing for an unchanged one", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See Plan today"));
+  await within(h.input()).findByRole("button", { name: "Plan, 2 items" });
+  // Opened and saved as it was, the edit sends nothing.
+  h.submit();
+  expect(h.messages.edit).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByText("Editing message")).toBeNull());
+  fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+  await within(h.input()).findByRole("button", { name: "Plan, 2 items" });
+  act(() => {
+    expect(
+      seen.chips?.update({
+        id: "plan",
+        label: "Plan",
+        items: [{ id: "ship", text: "Ship it" }],
+      }),
+    ).toBe(true);
+  });
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledExactlyOnceWith(
+    "c".repeat(64),
+    "See Plan today",
+    "c".repeat(64),
+  );
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([
+        { ...sentPlan, items: [{ id: "ship", text: "Ship it" }] },
+      ]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("See Plan today")],
+    ],
+  ]);
+});
+
+it("drops a chip removed from a sent message's edit, and keeps an ambiguous label as text", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See Plan today"));
+  await within(h.input()).findByRole("button", { name: "Plan, 2 items" });
+  act(() => {
+    expect(seen.chips?.remove("plan")).toBe(true);
+  });
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  expect(signed).toEqual([[]]);
+  cleanup();
+  const twice = sentChipEdit(sentWithPlan("Plan or Plan"));
+  await waitFor(() => expect(twice.h.input()).toHaveValue("Plan or Plan"));
+  expect(
+    within(twice.h.input()).queryByRole("button", { name: /^Plan/ }),
+  ).toBeNull();
+});

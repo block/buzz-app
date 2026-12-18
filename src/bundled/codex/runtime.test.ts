@@ -3062,6 +3062,9 @@ it("keeps a remote Codex session open across a provider update until its turn en
     await vi.waitFor(() => expect(f.starts()).toHaveLength(1));
     draining = true;
     closeIfIdle();
+    // The reply settles the delivery's work, but Codex's turn goes on.
+    await f.tool("send", { audience: "everyone", text: "answer", final: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(target.dispose).not.toHaveBeenCalled();
     failFirstTurn(f, "stopped");
     await vi.waitFor(() => expect(target.dispose).toHaveBeenCalledOnce());

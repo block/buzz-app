@@ -4031,6 +4031,9 @@ export class CodexRuntime {
       // Messages that joined a turn that never began queue on their own.
       .finally(() => next.begin());
     lane.tail = job;
+    // The reply settles the delivery's work before Codex's last model call,
+    // so a draining remote session stays open until the turn has ended.
+    this.target?.workingUntil(job);
     this.status(request.agent.key, key, "Starting");
     // Agents can deliver follow-ups and other conversations immediately.
     void job

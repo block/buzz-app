@@ -467,6 +467,16 @@ test("an update that changes the plugin's host access stops the old revision at 
   h.runtime.reconcile(desired([declared("two", {})]));
   await active("two");
   assert.deepEqual(stopped, ["one"]);
+  // A revision still draining from an earlier update stops too.
+  h.runtime.reconcile(desired([declared("three", {})]));
+  await active("three");
+  h.runtime.reconcile(
+    desired([declared("four", { agentInstructionReads: true })]),
+  );
+  await active("four");
+  await vi.waitFor(() =>
+    assert.deepEqual(stopped.sort(), ["one", "three", "two"]),
+  );
   await h.dispose();
 });
 

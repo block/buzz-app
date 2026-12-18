@@ -42,8 +42,9 @@ ends when its work does, so the next turn opens on the new revision. The old
 revision stays loaded until its last session ends, and at most one hour.
 Until then both revisions run: the old one's timers, subscriptions and storage
 writes go on beside the new one's, though only the new revision's
-registrations show. The host also refuses new processes from the old
-revision, so its running processes finish and nothing new starts there.
+registrations show. Native host calls check the current revision, so the
+old revision's new calls (requests, file reads, new processes) are refused:
+its running processes finish, and nothing new starts there.
 Turning the plugin off ends the old revision at once, and so does an update
 that changes the plugin's declared host access. An agent type that opens
 execution sessions hands each turn's work to its session's `workingUntil`; a

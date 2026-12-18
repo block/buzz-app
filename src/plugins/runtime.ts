@@ -163,10 +163,13 @@ export class PluginRuntime {
         this.publish();
       }
     }
-    // Turning a plugin off ends its draining revisions too.
-    for (const entry of this.draining)
-      if (!wanted.has(entry.plugin.manifest.id))
+    // Turning a plugin off ends its draining revisions too, and so does an
+    // update to host access that they don't share.
+    for (const entry of this.draining) {
+      const next = wanted.get(entry.plugin.manifest.id);
+      if (!next || !sameAccess(entry.plugin, next))
         void this.stop(entry).catch(() => {});
+    }
     for (const [id, plugin] of wanted) {
       const previous = this.entries.get(id);
       if (

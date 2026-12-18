@@ -496,16 +496,15 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "--affordance-reaction-self",
         variable: "--affordance-reaction-self",
-        pointsAt: "surface-message-own at Buzzin’; accent-9 at Chillin’",
-        use: "A reaction you made, on received bubbles and the panel: your own bubble's fill, paired with text-reaction-self.",
+        pointsAt: "accent 3",
+        use: "A reaction you made, on received bubbles and the panel: a soft accent tint inside border-reaction-self, paired with text-reaction-self.",
         status: "core",
       },
       {
         token: "--affordance-reaction-self-own",
         variable: "--affordance-reaction-self-own",
-        pointsAt:
-          "surface-message at Buzzin’; neutral-1 at Chillin’ (neutral-7 in dark mode)",
-        use: "A reaction you made inside your own bubble: the received bubble's fill, paired with text-reaction-self-own.",
+        pointsAt: "affordance-reaction-self",
+        use: "A reaction you made inside your own bubble: the same accent tint, paired with text-reaction-self-own.",
         status: "core",
       },
       {
@@ -805,14 +804,14 @@ export const ROLE_GROUPS: RoleGroup[] = [
       {
         token: "text-reaction-self",
         variable: "--text-reaction-self",
-        pointsAt: "text-message-own at Buzzin’; accent ink at Chillin’",
+        pointsAt: "accent 11",
         use: "Count of a reaction you made on received bubbles and the panel, paired with bg-affordance-reaction-self.",
         status: "core",
       },
       {
         token: "text-reaction-self-own",
         variable: "--text-reaction-self-own",
-        pointsAt: "text-standard",
+        pointsAt: "text-reaction-self",
         use: "Count of a reaction you made inside your own bubble, paired with bg-affordance-reaction-self-own.",
         status: "core",
       },
@@ -1064,6 +1063,13 @@ export const ROLE_GROUPS: RoleGroup[] = [
         variable: "--border-unread-divider",
         pointsAt: "accent 8",
         use: "Decorative lines beside the New messages divider label.",
+        status: "core",
+      },
+      {
+        token: "border-reaction-self",
+        variable: "--border-reaction-self",
+        pointsAt: "accent 8",
+        use: "Ring around a reaction you made, on bg-affordance-reaction-self.",
         status: "core",
       },
       {

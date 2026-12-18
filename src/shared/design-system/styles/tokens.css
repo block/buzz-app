@@ -1574,6 +1574,7 @@
   --size-emoji-line: calc(var(--type-rem) * 3);
   --size-emoji-inline: calc(var(--type-rem) * 1.375);
   --size-emoji-picker: calc(var(--type-rem) * 1.75);
+  --size-emoji-reaction: var(--type-rem);
 
   --text-primary: var(--text-standard);
   --text-secondary: var(--text-subtle);
@@ -1799,12 +1800,13 @@
   --affordance-accent: var(--affordance-subtle);
   --affordance-accent-hover: var(--affordance-subtle-hover);
   --surface-message-highlight: var(--accent-3);
-  /* A reaction you made swaps bubble fills: your bubble's fill on a received
-     message and the panel, and the received fill inside your own bubble. */
-  --affordance-reaction-self: var(--surface-message-own);
-  --text-reaction-self: var(--text-message-own);
-  --affordance-reaction-self-own: var(--surface-message);
-  --text-reaction-self-own: var(--text-standard);
+  /* A reaction you made is a soft accent tint with an accent ring and ink,
+     the same on every bubble, so the emoji stays the loudest thing in it. */
+  --affordance-reaction-self: var(--accent-3);
+  --text-reaction-self: var(--accent-11);
+  --border-reaction-self: var(--accent-8);
+  --affordance-reaction-self-own: var(--affordance-reaction-self);
+  --text-reaction-self-own: var(--text-reaction-self);
   --text-message-link: var(--accent-link);
   --text-unread-divider: var(--accent-link);
   --border-unread-divider: var(--accent-8);
@@ -1857,12 +1859,13 @@
   --affordance-accent: var(--affordance-subtle);
   --affordance-accent-hover: var(--affordance-subtle-hover);
   --surface-message-highlight: var(--accent-3);
-  /* A reaction you made swaps bubble fills: your bubble's fill on a received
-     message and the panel, and the received fill inside your own bubble. */
-  --affordance-reaction-self: var(--surface-message-own);
-  --text-reaction-self: var(--text-message-own);
-  --affordance-reaction-self-own: var(--surface-message);
-  --text-reaction-self-own: var(--text-standard);
+  /* A reaction you made is a soft accent tint with an accent ring and ink,
+     the same on every bubble, so the emoji stays the loudest thing in it. */
+  --affordance-reaction-self: var(--accent-3);
+  --text-reaction-self: var(--accent-11);
+  --border-reaction-self: var(--accent-8);
+  --affordance-reaction-self-own: var(--affordance-reaction-self);
+  --text-reaction-self-own: var(--text-reaction-self);
   --text-message-link: var(--accent-link);
   --text-unread-divider: var(--accent-link);
   --border-unread-divider: var(--accent-8);
@@ -2176,11 +2179,6 @@
   --surface-message-own: var(--accent-4);
   --text-message-own: var(--accent-12);
   --text-message-link-own: var(--accent-link);
-  /* The tinted bubble is too faint for a reaction you made, so it takes the
-     solid accent as at Buzzin’, and the panel fill inside your bubble. */
-  --affordance-reaction-self: var(--accent-9);
-  --text-reaction-self: var(--accent-ink);
-  --affordance-reaction-self-own: var(--neutral-1);
 }
 
 :root[data-color-level="touch"][data-color-mode="dark"],
@@ -2188,11 +2186,6 @@
   --surface-message-own: var(--accent-4);
   --text-message-own: var(--accent-12);
   --text-message-link-own: var(--accent-link);
-  /* As in light mode; inside your bubble a lifted neutral, since the panel is
-     darker than the bubble. */
-  --affordance-reaction-self: var(--accent-9);
-  --text-reaction-self: var(--accent-ink);
-  --affordance-reaction-self-own: var(--neutral-7);
 }
 
 :root[data-color-level="high"],
@@ -2313,6 +2306,7 @@
   --text-color-accent: var(--text-accent);
   --border-color-standard: var(--border-standard);
   --border-color-unread-divider: var(--border-unread-divider);
+  --border-color-reaction-self: var(--border-reaction-self);
   --border-color-message-thread: var(--border-message-thread);
   --border-color-prominent: var(--border-prominent);
   --border-color-drop-line: var(--border-drop-line);

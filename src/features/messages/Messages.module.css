@@ -487,10 +487,10 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
   border-radius: var(--radius-capsule);
   background: var(--reaction-surface, var(--affordance-reaction));
 }
-/* Your reactions take the other bubble's fill: yours on a received message,
-   the received one inside your bubble. */
+/* Your reactions take a soft accent tint inside an accent ring. */
 .reactionItem[data-mine] {
   background: var(--reaction-self-surface, var(--affordance-reaction-self));
+  box-shadow: inset 0 0 0 1px var(--border-reaction-self);
 }
 /* Forced colors replace the tint, so a system-color ring keeps it marked. */
 @media (forced-colors: active) {
@@ -569,9 +569,9 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 }
 .reactionNativeEmoji {
   display: inline-block;
-  min-width: 0.75rem;
+  min-width: var(--size-emoji-reaction);
   max-width: var(--compact-control-size, var(--size-control-sm));
-  font-size: var(--text-caption);
+  font-size: var(--size-emoji-reaction);
   line-height: 1;
   text-align: center;
   overflow: hidden;
@@ -583,30 +583,20 @@ html[data-keyboard-navigation] .agentAvatarGroupItem:focus-visible {
 .reactionGlyph .reactionNativeEmoji {
   padding: var(--space-half);
 }
+/* Custom emoji take a real box at the emoji size, so their shrunk copy (see
+   useSharpImage) is drawn pixel for pixel rather than scaled up. */
 .reactionCustomEmoji {
   display: block;
-  width: 0.75rem;
-  height: 0.75rem;
+  width: var(--size-emoji-reaction);
+  max-width: none;
+  height: var(--size-emoji-reaction);
   object-fit: contain;
 }
 /* A shortcode without usable artwork shows this neutral glyph, never its text. */
 .reactionPlaceholder {
   display: block;
-  width: 0.75rem;
-  height: 0.75rem;
-}
-/* Paint 12px artwork at 14px (10.5pt), keeping the capsule's layout box. */
-.reactionGlyph [data-reaction-artwork],
-.reactionGlyph .reactionPlaceholder {
-  scale: calc(7 / 6);
-}
-/* Custom emoji take a real 14px box instead, so their shrunk copy (see
-   useSharpImage) is drawn pixel for pixel rather than scaled up. */
-.reactionGlyph .reactionCustomEmoji {
-  width: 0.875rem;
-  max-width: none;
-  height: 0.875rem;
-  margin: calc(var(--space-half) / -2);
+  width: var(--size-emoji-reaction);
+  height: var(--size-emoji-reaction);
 }
 .reactionPreviewContent {
   display: grid;

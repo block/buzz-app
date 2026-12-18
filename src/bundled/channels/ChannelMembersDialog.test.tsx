@@ -2507,8 +2507,10 @@ it("removes ownership on a newer invalid signed head and never restores it from 
     expect(memberData()).toHaveAttribute("data-refreshing", "false"),
   );
   expect(
-    screen.queryByText("managed by", { exact: false }),
+    screen.queryByRole("button", { name: "Open owner profile: Carl (you)" }),
   ).not.toBeInTheDocument();
+  expect(screen.queryByText("Your agent")).not.toBeInTheDocument();
+  expect(screen.queryByText(/’s agent/)).not.toBeInTheDocument();
   head = first;
   await t.user.click(screen.getByRole("button", { name: "Retry member data" }));
   await vi.waitFor(() =>

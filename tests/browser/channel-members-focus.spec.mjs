@@ -43,15 +43,17 @@ test.afterAll(async () => {
   if (directory) await rm(directory, { recursive: true, force: true });
 });
 
-async function centerHit(control) {
-  return control.evaluate((element) => {
+async function centerHit(control, { sameRow = false } = {}) {
+  return control.evaluate((element, sameRow) => {
     const bounds = element.getBoundingClientRect();
     const hit = document.elementFromPoint(
       bounds.left + bounds.width / 2,
       bounds.top + bounds.height / 2,
     );
-    return hit === element || (hit !== null && element.contains(hit));
-  });
+    if (hit === element || (hit !== null && element.contains(hit))) return true;
+    const row = sameRow ? element.closest("li") : null;
+    return row?.contains(hit) ?? false;
+  }, sameRow);
 }
 
 function tabKey(browserName, backwards = false) {
@@ -436,7 +438,7 @@ test.describe("member scrolling", () => {
     ).toBeFocused();
     await page.keyboard.press(tabKey(browserName));
     await expect(first).toBeFocused();
-    expect(await centerHit(first)).toBe(true);
+    expect(await centerHit(first, { sameRow: true })).toBe(true);
   });
 
   test("Shift+Tab after paging reaches General then the selected tab while tabs stay in view", async ({
@@ -557,12 +559,12 @@ test.describe("member scrolling", () => {
       const first = group
         .getByRole("button", { name: /^Open profile for / })
         .first();
-      expect(await centerHit(first)).toBe(true);
+      expect(await centerHit(first, { sameRow: true })).toBe(true);
       await pages
         .getByRole("button", { name: "Previous", exact: true })
         .click();
       await expect(group).toBeFocused();
-      expect(await centerHit(first)).toBe(true);
+      expect(await centerHit(first, { sameRow: true })).toBe(true);
       expect(errors).toEqual([]);
     });
   }

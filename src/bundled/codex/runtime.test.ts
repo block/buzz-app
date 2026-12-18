@@ -3024,8 +3024,7 @@ it("keeps a remote Codex session open across a provider update until its turn en
   let working = 0;
   let draining = false;
   const closeIfIdle = () => {
-    if (draining && !working && !lifetime.signal.aborted)
-      void target.dispose();
+    if (draining && !working && !lifetime.signal.aborted) void target.dispose();
   };
   const target: AgentExecution = {
     workspace: "/guest/project",

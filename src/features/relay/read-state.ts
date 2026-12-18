@@ -54,7 +54,7 @@ import {
   type ReadStateStorage,
   type UnreadJournal,
 } from "./read-state-storage";
-import { freezeArray } from "../../shared/freeze-array";
+import type { TimingSamples } from "./timing-samples";
 import {
   LARGE_READ_DEADLINE_MS,
   type Priority,
@@ -387,6 +387,7 @@ export function createReadState({
   debounceMs = 5000,
   broadcastName,
   floor = () => now() - READ_RETENTION_SECONDS,
+  publishTiming,
 }: {
   viewer: string;
   reader: RelayReader;
@@ -399,6 +400,9 @@ export function createReadState({
   broadcastName?: string | undefined;
   /** Every message at or before this time counts as read. */
   floor?: (() => number) | undefined;
+  /** Publish-to-readback durations of confirmed sends, for shadow
+   * diagnostics; local storage writes stay outside them. */
+  publishTiming?: TimingSamples | undefined;
 }) {
   let closed = false;
   const lifetime = new AbortController();
@@ -420,13 +424,6 @@ export function createReadState({
   let failedRevision: number | undefined;
   /** Sends the relay proved it did not take since it last accepted one. */
   let notSent = 0;
-  /** Round-trip times (ms) for confirmed NIP-RS read-state publishes. */
-  const publishSamples: number[] = [];
-  const PUBLISH_SAMPLES_MAX = 200;
-  const perfNow = () =>
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
   let resend: number | undefined;
   /** `timer` is an automatic resend, which a stream drop cancels. */
   let resending = false;
@@ -1909,7 +1906,7 @@ export function createReadState({
     }
     // An automatic resend keeps showing the refusal until a send is accepted.
     if (!notSent) health({ status: "pending", error: undefined });
-    const publishStartedAt = perfNow();
+    const publishStartedAt = publishTiming?.start();
     let expired = false;
     try {
       await host.publish(pending.event, signal);
@@ -1942,6 +1939,7 @@ export function createReadState({
       ],
       { signal, priority: "background", fresh: true },
     );
+    const publishMs = publishTiming?.since(publishStartedAt);
     await ingest(events, signal);
     const own = slots.get(coordinate);
     const payload = (await decode([pending.event], signal))[0]?.parsed;
@@ -1972,6 +1970,7 @@ export function createReadState({
       });
       return;
     }
+    publishTiming?.add(publishMs);
     const saved = await save((current) => {
       if (current.pending?.event.id !== pending.event.id) return current;
       const { pending: _pending, ...rest } = current;
@@ -1980,16 +1979,11 @@ export function createReadState({
         acceptedRevision: Math.max(current.acceptedRevision, pending.revision),
       };
     });
-    publishSamples.push(Math.max(0, Math.round(perfNow() - publishStartedAt)));
-    if (publishSamples.length > PUBLISH_SAMPLES_MAX) publishSamples.shift();
-    const beforeHealth = snapshot;
     health({
       status:
         saved.revision > saved.acceptedRevision ? "pending" : "reconciled",
       error: undefined,
     });
-    // A new publish sample is news to subscribers even when status held.
-    if (snapshot === beforeHealth) emit();
   }
   /** Expiry moves with time, not only with saves: show it then, and save the
    * watermark (and any held group the clock reached) whenever it moves. The
@@ -2562,8 +2556,6 @@ export function createReadState({
           resumed || closed || generation !== epoch ? undefined : refresh(),
         );
     },
-    /** Rolling confirmed publish-to-observation round-trip times (ms). */
-    publishSamples: () => freezeArray([...publishSamples]),
     dispose() {
       closed = true;
       epoch++;

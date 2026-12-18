@@ -20,6 +20,7 @@ import {
   SHADOW_DEBOUNCE_MS,
   SHADOW_PERSISTENCE_MS,
   type ShadowBase,
+  type ShadowCommunityReport,
   type ShadowMember,
   type ShadowRelayState,
 } from "./activity-shadow";
@@ -1222,6 +1223,27 @@ it("groups shadow reports per communityOrigin and keeps per-community health mon
   registry.dispose();
 });
 
+it("shares a community list that stays frozen in production builds", () => {
+  vi.stubEnv("DEV", false);
+  const registry = createShadowReportRegistry();
+  registry.register({
+    snapshot: () => ({
+      communityOrigin: "wss://one.example.org",
+      mode: "shadow" as const,
+      relay: "unsupported" as const,
+      carryover: "held" as const,
+      summary: emptyShadowSummary(),
+    }),
+    subscribe: () => () => {},
+  });
+  const list = registry.communities();
+  expect(Object.isFrozen(list)).toBe(true);
+  expect(() => (list as ShadowCommunityReport[]).pop()).toThrow(TypeError);
+  expect(registry.communities()).toHaveLength(1);
+  registry.dispose();
+  vi.unstubAllEnvs();
+});
+
 it("aggregates NIP-RS vs relay timing stats across sessions", () => {
   const health = aggregateShadowHealth(
     [
@@ -1237,7 +1259,6 @@ it("aggregates NIP-RS vs relay timing stats across sessions", () => {
         reads: { since: 2, fill: 0, reset: 0, failures: 0, retryAfter: 0 },
         settleSamples: [100],
         readSamples: [40, 80],
-        firstReadyMs: 120,
         firstReadyKind: "since",
       },
       {
@@ -1252,17 +1273,18 @@ it("aggregates NIP-RS vs relay timing stats across sessions", () => {
         reads: { since: 0, fill: 1, reset: 0, failures: 0, retryAfter: 0 },
         settleSamples: [200],
         readSamples: [160],
-        firstReadyMs: 310,
         firstReadyKind: "fill",
       },
     ],
     [
       {
+        relayReadyMs: 120,
         nipRsReadyMs: 450,
         nipRsCalcSamples: [1.5, 4.5],
         nipRsPublishSamples: [300],
       },
       {
+        relayReadyMs: 310,
         nipRsReadyMs: 920,
         nipRsCalcSamples: [9.5],
         nipRsPublishSamples: [500, 900],

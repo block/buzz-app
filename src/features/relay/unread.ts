@@ -44,6 +44,7 @@ import {
   type ThreadFollowStorage,
 } from "./thread-follows";
 import { freezeArray } from "../../shared/freeze-array.ts";
+import type { TimingSamples } from "./timing-samples";
 import {
   agentSender,
   relayedAgentPending,
@@ -589,6 +590,7 @@ export function createUnread({
   notify = (listener) => listener(),
   follows = memoryThreadFollows(),
   incrementalInbox = true,
+  foldTiming,
 }: {
   reads: ReturnType<typeof createReadState>;
   channels: ChannelQueries;
@@ -604,6 +606,8 @@ export function createUnread({
   follows?: ThreadFollowStorage;
   /** Off, every Inbox projection rebuilds all channels. */
   incrementalInbox?: boolean;
+  /** Durations of uncached channel folds, for shadow diagnostics. */
+  foldTiming?: TimingSamples | undefined;
 }) {
   let closed = false,
     epoch = 0;
@@ -987,20 +991,10 @@ export function createUnread({
       overlayRefs.set(id, list);
     }
   }
-  const foldSamples: number[] = [];
-  const FOLD_SAMPLES_MAX = 200;
-  /** Folds come in bursts; one coalesced signal per window is enough. */
-  const FOLD_NOTIFY_MS = 2_000;
-  const foldSampleListeners = new Set<() => void>();
-  let foldNotify: ReturnType<typeof setTimeout> | undefined;
-  const perfNow = () =>
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
   function folded(channelId: string) {
     let rows = foldedRows.get(channelId);
     if (!rows) {
-      const startedAt = perfNow();
+      const startedAt = foldTiming?.start();
       indexEvidence();
       const own = foldRows.get(channelId) ?? [];
       // The overlays of its rows, and those of the overlays (a deleted edit).
@@ -1026,15 +1020,7 @@ export function createUnread({
           agentOwner: profiles?.owner && agentOwner,
         },
       );
-      const elapsedMs =
-        Math.round(Math.max(0, perfNow() - startedAt) * 100) / 100;
-      foldSamples.push(elapsedMs);
-      if (foldSamples.length > FOLD_SAMPLES_MAX) foldSamples.shift();
-      if (foldSampleListeners.size && foldNotify === undefined)
-        foldNotify = setTimeout(() => {
-          foldNotify = undefined;
-          for (const listener of [...foldSampleListeners]) notify(listener);
-        }, FOLD_NOTIFY_MS);
+      foldTiming?.add(foldTiming.since(startedAt));
       foldedRows.set(channelId, rows);
     }
     return rows;
@@ -6076,16 +6062,6 @@ export function createUnread({
       // of backing off.
       return { kind: "wait" };
     },
-    /** Rolling client-side channel fold durations (ms) for NIP-RS unread calculation. */
-    foldSamples: () => freezeArray([...foldSamples]),
-    /** Coalesced signal that `foldSamples()` grew. */
-    subscribeFoldSamples(listener: () => void) {
-      if (closed) return () => {};
-      foldSampleListeners.add(listener);
-      return () => {
-        foldSampleListeners.delete(listener);
-      };
-    },
     /** Host-only carryover signal: fires when repair or a thread lookup batch
      * finishes or fails, so carryover waits on the engine instead of a timer. */
     subscribeEvidence(listener: () => void) {
@@ -6303,9 +6279,6 @@ export function createUnread({
       activityDirty.clear();
       shadowDirtyListeners.clear();
       evidenceListeners.clear();
-      foldSampleListeners.clear();
-      clearTimeout(foldNotify);
-      foldNotify = undefined;
       previewEvents.clear();
       receiptHomes.clear();
       checkedReceiptIds.clear();

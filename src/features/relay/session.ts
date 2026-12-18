@@ -158,6 +158,7 @@ import {
 import { PRODUCT_FEEDBACK_KIND } from "./product-feedback";
 import { attemptEnded } from "./withdraw";
 import type { MediaSize, ReadTransport } from "./transport";
+import { createTimingSamples } from "./timing-samples";
 import type {
   LiveGlobal,
   LiveProvenance,
@@ -369,11 +370,17 @@ export function createRelaySession(
   let closed = false;
   // Thread views share the store's clock; thread() shadows `options`.
   const storeNow = options.now;
-  const sessionPerfNow = () =>
-    typeof performance !== "undefined" && typeof performance.now === "function"
-      ? performance.now()
-      : Date.now();
-  const sessionCreatedAt = sessionPerfNow();
+  const activityMode = options.activityMode ?? activityV1Mode();
+  // Shadow timing reads clocks only when this session reports it.
+  const sampleTiming =
+    !!transport && activityMode !== "off" && !!options.shadowReports;
+  const foldTiming = createTimingSamples(sampleTiming, (listener) =>
+    notify(listener),
+  );
+  const publishTiming = createTimingSamples(sampleTiming, (listener) =>
+    notify(listener),
+  );
+  const sessionStartedAt = foldTiming.start();
   const storeCachedOnly = !!options.cachedOnly;
   const lifetime = new AbortController();
   let uploadLifetime = new AbortController();
@@ -2177,6 +2184,7 @@ export function createRelaySession(
     broadcastName: transport?.readState
       ? `buzz-read-state:${readScope}`
       : undefined,
+    publishTiming,
   });
   // Synced follow choices share the read-state journal and publisher lock;
   // the device-local store is only the one-time legacy import.
@@ -2210,6 +2218,7 @@ export function createRelaySession(
       : {}),
     notify,
     follows: threadFollows,
+    foldTiming,
   });
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
@@ -2241,7 +2250,6 @@ export function createRelaySession(
   // The relay's read state, when this build enables it (`activityV1Mode`) and
   // the relay serves `/buzz/v1`. Marks stay held until the NIP-RS carryover
   // settles. Otherwise unchanged.
-  const activityMode = options.activityMode ?? activityV1Mode();
   const relayActivity =
     transport?.activityApi && activityMode !== "off"
       ? createActivityStore({
@@ -5486,60 +5494,75 @@ export function createRelaySession(
       (pref.status === "ready" && !pref.cached) || pref.status === "unsupported"
     );
   };
-  let nipRsReadyMs: number | undefined;
-  const checkNipRsReady = () => {
-    if (nipRsReadyMs !== undefined) return false;
-    const rs = reads.snapshot();
-    if (
-      (rs.capability === "unsupported" || rs.completeness !== "unknown") &&
-      isBadgeReady()
-    ) {
-      nipRsReadyMs = Math.max(
-        0,
-        Math.round(sessionPerfNow() - sessionCreatedAt),
-      );
-      return true;
-    }
-    return false;
-  };
-  const shadowTiming = () => {
-    checkNipRsReady();
-    return {
-      ...(nipRsReadyMs !== undefined ? { nipRsReadyMs } : {}),
-      nipRsCalcSamples: unread.foldSamples(),
-      nipRsPublishSamples: reads.publishSamples(),
-    };
-  };
-  const subscribeNipRsReady = (listener: () => void) => {
-    if (nipRsReadyMs !== undefined || checkNipRsReady()) return () => {};
-    let done = false;
+  /** Latches once `sourceReady` and the shared badge gates both hold, timed
+   * from session start on one clock for every source. */
+  const readyLatch = (
+    sourceReady: () => boolean,
+    subscribeSource: (listener: () => void) => () => void,
+  ) => {
+    let ms: number | undefined;
     const check = () => {
-      if (done) return;
-      // A snapshot read may have latched it first; detach either way.
-      if (nipRsReadyMs === undefined && !checkNipRsReady()) return;
-      done = true;
-      stopReads();
-      stopList();
-      stopPrefs();
-      listener();
+      if (ms === undefined && sourceReady() && isBadgeReady())
+        ms = foldTiming.since(sessionStartedAt);
+      return ms !== undefined;
     };
-    const stopReads = reads.subscribe(check);
-    const stopList = channels.queries.subscribeList(check, { traffic: false });
-    const stopPrefs = sidebarPreferences.queries.subscribe(check);
-    return () => {
-      if (done) return;
-      done = true;
-      stopReads();
-      stopList();
-      stopPrefs();
+    return {
+      value() {
+        check();
+        return ms;
+      },
+      subscribe(listener: () => void) {
+        if (check()) return () => {};
+        let stops: (() => void)[] = [];
+        const stop = () => {
+          for (const each of stops) each();
+          stops = [];
+        };
+        const changed = () => {
+          if (!check()) return;
+          stop();
+          listener();
+        };
+        stops = [
+          subscribeSource(changed),
+          channels.queries.subscribeList(changed, { traffic: false }),
+          sidebarPreferences.queries.subscribe(changed),
+        ];
+        return stop;
+      },
     };
   };
-  /** Readiness, NIP-RS publishes and folds all change `shadowTiming()`. */
+  const nipRsReady = readyLatch(
+    () => {
+      const rs = reads.snapshot();
+      return rs.capability === "unsupported" || rs.completeness !== "unknown";
+    },
+    (listener) => reads.subscribe(listener),
+  );
+  const relayReady = relayActivity
+    ? readyLatch(
+        () => relayActivity.healthSnapshot().firstReadyKind !== undefined,
+        (listener) => relayActivity.subscribe(listener),
+      )
+    : undefined;
+  const shadowTiming = () => {
+    const relayReadyMs = relayReady?.value();
+    const nipRsReadyMs = nipRsReady.value();
+    return {
+      ...(relayReadyMs !== undefined ? { relayReadyMs } : {}),
+      ...(nipRsReadyMs !== undefined ? { nipRsReadyMs } : {}),
+      nipRsCalcSamples: foldTiming.samples(),
+      nipRsPublishSamples: publishTiming.samples(),
+    };
+  };
+  /** Readiness latches tell at once; new samples arrive coalesced, after the
+   * work they time. */
   const subscribeShadowTiming = (listener: () => void) => {
     const stops = [
-      subscribeNipRsReady(listener),
-      reads.subscribe(listener),
-      unread.subscribeFoldSamples(listener),
+      nipRsReady.subscribe(listener),
+      ...(relayReady ? [relayReady.subscribe(listener)] : []),
+      foldTiming.subscribe(listener),
+      publishTiming.subscribe(listener),
     ];
     return () => {
       for (const stop of stops) stop();
@@ -5681,6 +5704,8 @@ export function createRelaySession(
     "abort",
     () => {
       stopShadowReport?.();
+      foldTiming.dispose();
+      publishTiming.dispose();
       shadowComparer?.dispose();
       relayBinding?.dispose();
     },

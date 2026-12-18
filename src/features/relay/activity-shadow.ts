@@ -238,7 +238,10 @@ export type ShadowTiming = Readonly<{
   nipRsPublishMs: ShadowLatencyStats;
 }>;
 
+/** Readiness times are from session start to when that source and the
+ * shared badge gates (member list, preferences) are both ready. */
 export type ShadowTimingSamples = Readonly<{
+  relayReadyMs?: number;
   nipRsReadyMs?: number;
   nipRsCalcSamples?: readonly number[];
   nipRsPublishSamples?: readonly number[];
@@ -299,14 +302,12 @@ export function aggregateShadowHealth(
     timingSamples.length > 0 ||
     snapshots.some(
       (snap) =>
-        snap.readSamples !== undefined ||
-        snap.firstReadyMs !== undefined ||
-        snap.firstReadyKind !== undefined,
+        snap.readSamples !== undefined || snap.firstReadyKind !== undefined,
     );
   let timing: ShadowTiming | undefined;
   if (hasTiming) {
-    const relayReadyValues = snapshots.flatMap((snap) =>
-      snap.firstReadyMs !== undefined ? [snap.firstReadyMs] : [],
+    const relayReadyValues = timingSamples.flatMap((sample) =>
+      sample.relayReadyMs !== undefined ? [sample.relayReadyMs] : [],
     );
     const nipRsReadyValues = timingSamples.flatMap((sample) =>
       sample.nipRsReadyMs !== undefined ? [sample.nipRsReadyMs] : [],
@@ -472,61 +473,46 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
   const listeners = createListeners();
   const retiredAll = createRetiredCounters();
   const retiredByOrigin = new Map<string, RetiredCounters>();
+  const snapshots = new Map<ShadowSessionSource, ShadowSessionReport>();
+  const reports = new Map<string, ShadowCommunityReport>();
   let current: ShadowReport | undefined;
-  let currentCommunities: readonly ShadowCommunityReport[] = freezeArray([]);
+  let currentCommunities: readonly ShadowCommunityReport[] | undefined;
   let recent: readonly ShadowDiagnosticMismatch[] = freezeArray([]);
+  let aggregateDirty = false;
+  let recentDirty = false;
 
-  const recompute = () => {
+  // Notifying is cheap: only readers build reports, and only for changed
+  // communities, so a write that notifies never waits on the rebuild.
+  const invalidate = (source: ShadowSessionSource) => {
     if (closed) return;
-    const entries = [...sources.keys()].map((source) => source.snapshot());
-    const next: ShadowReport | undefined = entries.length
-      ? buildReport(entries, retiredAll)
-      : undefined;
-    const grouped = new Map<string, ShadowSessionReport[]>();
-    for (const entry of entries) {
-      const origin = entry.communityOrigin ?? "";
-      const list = grouped.get(origin);
-      if (list) list.push(entry);
-      else grouped.set(origin, [entry]);
-    }
-    const nextCommunities = freezeArray(
-      [...grouped.entries()]
-        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([origin, groupEntries]) => {
-          const base = buildReport(
-            groupEntries,
-            retiredByOrigin.get(origin) ?? createRetiredCounters(),
-          );
-          return Object.freeze(
-            origin ? { ...base, communityOrigin: origin } : { ...base },
-          );
-        }),
-    );
-    const nextRecent = freezeArray(
-      entries
-        .flatMap((entry) => entry.recentMismatches ?? [])
-        .sort((a, b) => b.at - a.at)
-        .slice(0, SHADOW_RECENT_MAX),
-    );
-    if (
-      same(current, next) &&
-      same(currentCommunities, nextCommunities) &&
-      same(recent, nextRecent)
-    )
-      return;
-    current = next;
-    currentCommunities = nextCommunities;
-    recent = nextRecent;
+    const previous = snapshots.get(source);
+    if (previous) reports.delete(previous.communityOrigin ?? "");
+    snapshots.delete(source);
+    currentCommunities = undefined;
+    aggregateDirty = true;
+    recentDirty = true;
     listeners.emit();
   };
+
+  const entries = () =>
+    Array.from(sources.keys(), (source) => {
+      let entry = snapshots.get(source);
+      if (!entry) {
+        entry = source.snapshot();
+        snapshots.set(source, entry);
+        // A newly registered session may share an existing origin.
+        reports.delete(entry.communityOrigin ?? "");
+      }
+      return entry;
+    });
 
   return {
     register(source) {
       if (closed) return () => {};
       sources.get(source)?.();
-      const stop = source.subscribe(recompute);
+      const stop = source.subscribe(() => invalidate(source));
       sources.set(source, stop);
-      recompute();
+      invalidate(source);
       return () => {
         if (sources.get(source) !== stop) return;
         sources.delete(source);
@@ -536,6 +522,8 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
           addRetiredHealth(retiredAll, snap.health);
           if (snap.health) {
             const origin = snap.communityOrigin ?? "";
+            // The source may have joined and left between two reads.
+            reports.delete(origin);
             let bucket = retiredByOrigin.get(origin);
             if (!bucket) {
               bucket = createRetiredCounters();
@@ -544,12 +532,58 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
             addRetiredHealth(bucket, snap.health);
           }
         }
-        recompute();
+        invalidate(source);
       };
     },
-    snapshot: () => current,
-    communities: () => currentCommunities,
-    recentMismatches: () => recent,
+    snapshot() {
+      if (aggregateDirty) {
+        const next = sources.size
+          ? buildReport(entries(), retiredAll)
+          : undefined;
+        if (!same(current, next)) current = next;
+        aggregateDirty = false;
+      }
+      return current;
+    },
+    communities() {
+      if (currentCommunities) return currentCommunities;
+      const grouped = new Map<string, ShadowSessionReport[]>();
+      for (const entry of entries()) {
+        const origin = entry.communityOrigin ?? "";
+        const list = grouped.get(origin);
+        if (list) list.push(entry);
+        else grouped.set(origin, [entry]);
+      }
+      const rows = [...grouped]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([origin, group]) => {
+          const cached = reports.get(origin);
+          if (cached) return cached;
+          const base = buildReport(
+            group,
+            retiredByOrigin.get(origin) ?? createRetiredCounters(),
+          );
+          const report = origin
+            ? Object.freeze({ ...base, communityOrigin: origin })
+            : base;
+          reports.set(origin, report);
+          return report;
+        });
+      // Shared with bundled plugins: frozen in every build, not freezeArray.
+      currentCommunities = Object.freeze(rows);
+      return currentCommunities;
+    },
+    recentMismatches() {
+      if (recentDirty) {
+        const next = entries()
+          .flatMap((entry) => entry.recentMismatches ?? [])
+          .sort((a, b) => b.at - a.at)
+          .slice(0, SHADOW_RECENT_MAX);
+        if (!same(recent, next)) recent = freezeArray(next);
+        recentDirty = false;
+      }
+      return recent;
+    },
     subscribe: (listener) => (closed ? () => {} : listeners.add(listener)),
     dispose() {
       if (closed) return;
@@ -559,7 +593,9 @@ export function createShadowReportRegistry(): ShadowReportRegistry {
       retiredByOrigin.clear();
       listeners.clear();
       current = undefined;
-      currentCommunities = freezeArray([]);
+      snapshots.clear();
+      reports.clear();
+      currentCommunities = undefined;
       recent = freezeArray([]);
     },
   };

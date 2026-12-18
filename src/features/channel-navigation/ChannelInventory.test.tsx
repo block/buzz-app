@@ -992,6 +992,10 @@ it("offers a compact retry for a visibility failure recovery cannot fix", async 
     expect(screen.getByRole("alert")).toHaveTextContent(
       "Hidden conversations could not be refreshed.",
     );
+    // It sits in the Direct messages heading, so nothing above it moves.
+    expect(
+      retry.closest('[data-sidebar-section="dms"] .navigation-section-heading'),
+    ).not.toBeNull();
     expect(await screen.findByRole("button", { name: "alpha" })).toBeVisible();
     expect(read).toHaveBeenCalledOnce();
     read.mockResolvedValue([]);

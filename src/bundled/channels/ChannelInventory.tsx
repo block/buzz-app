@@ -2996,6 +2996,8 @@ export function ChannelInventory({
     },
     setFilter: setSectionFilter,
     dismissFilterError: preferences.dismissFilterError,
+    retryVisibility: () =>
+      void lifecycle.refreshVisibility(visibilityRequest.current?.signal),
     setSort: setSectionSort,
     openContextForTarget,
     closeRename: (id, focus) => {
@@ -3081,6 +3083,8 @@ export function ChannelInventory({
       savedSortModifiers,
       channelAvailable: queries.channelCreation.available,
       dmAvailable: queries.directMessages.available,
+      // Only Direct messages can show it; false keeps its heading slot.
+      visibilityFailed: key === "dms" ? !cached && visibilityFailed : undefined,
       // Contributed items need a Solo binding, which a cached or offline
       // connection lacks; the host's own items stay.
       createItems: regions.binding ? createActions : undefined,
@@ -3186,18 +3190,6 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
-        {!cached && visibilityFailed && (
-          <LoadStatusIndicator
-            state="error"
-            label="Retry hidden conversations"
-            reason="Hidden conversations could not be refreshed."
-            onRetry={() =>
-              void lifecycle.refreshVisibility(
-                visibilityRequest.current?.signal,
-              )
-            }
-          />
-        )}
       </>
     ),
     team: (children) => (
@@ -3937,6 +3929,7 @@ type TeamCardHost = {
     activeWindowSeconds?: number,
   ): Promise<unknown>;
   dismissFilterError(group: string): void;
+  retryVisibility(): void;
   setSort(key: string, mode: SidebarSortMode): void;
   openContextForTarget(target: EventTarget | null): boolean;
   closeRename(id: string, focus: boolean): void;
@@ -4016,6 +4009,7 @@ const TeamSectionCard = memo(function TeamSectionCard({
   savedSortModifiers,
   channelAvailable,
   dmAvailable,
+  visibilityFailed,
   createItems,
   sectionCreationWritable,
   hiddenSelected,
@@ -4082,6 +4076,9 @@ const TeamSectionCard = memo(function TeamSectionCard({
   savedSortModifiers: ReturnType<typeof useSidebarSortModifiers>;
   channelAvailable: boolean;
   dmAvailable: boolean;
+  /** Direct messages only: whether its hidden conversations failed to
+   * refresh in a way that needs the person. */
+  visibilityFailed: boolean | undefined;
   createItems: readonly RegisteredCreateAction[] | undefined;
   sectionCreationWritable: boolean;
   hiddenSelected: string | undefined;
@@ -4232,6 +4229,18 @@ const TeamSectionCard = memo(function TeamSectionCard({
             onClick={() => host.current.newChat()}
           />
         ) : null
+      }
+      headerAccessory={
+        visibilityFailed === undefined
+          ? undefined
+          : visibilityFailed && (
+              <LoadStatusIndicator
+                state="error"
+                label="Retry hidden conversations"
+                reason="Hidden conversations could not be refreshed."
+                onRetry={() => host.current.retryVisibility()}
+              />
+            )
       }
       heightScope={scope}
       iconView={key !== "solo"}

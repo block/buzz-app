@@ -888,7 +888,7 @@ pub(crate) async fn relay_transcript(
     if let Some(assertion) = assertion.as_ref() {
         fi.during_admitted_operation(host.inner(), assertion, false, operation)
             .await
-            .map_err(|_| "Relay unavailable".into())?
+            .map_err(|_| "Relay unavailable".to_owned())?
     } else {
         operation.await
     }

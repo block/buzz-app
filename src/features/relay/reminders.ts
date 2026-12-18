@@ -285,6 +285,11 @@ export function createReminders(options: {
   const heads = new Map<string, Reminder>();
   /** Items a removal holds or is deleting; snapshots leave them out. */
   const hidden = new Set<string>();
+  /** When each coordinate seen deleted was deleted, so a read or replay
+   * already under way can't bring back a version from before then. */
+  const removedAt = new Map<string, number>();
+  const tombstone = (id: string, createdAt: number) =>
+    removedAt.set(id, Math.max(removedAt.get(id) ?? 0, createdAt));
   const listeners = new Set<() => void>();
   let state: RemindersState = Object.freeze({
     status: "loading",
@@ -327,6 +332,7 @@ export function createReminders(options: {
     });
   // The relay's replaceable rule: newest created_at wins, then the lowest event id.
   const merge = (reminder: Reminder) => {
+    if ((removedAt.get(reminder.id) ?? -1) >= reminder.createdAt) return false;
     const current = heads.get(reminder.id);
     if (
       current &&
@@ -411,13 +417,19 @@ export function createReminders(options: {
       if (event.pubkey !== viewer || !isReminderDeletion(event)) continue;
       for (const [name, value] of event.tags) {
         if (!value) continue;
-        const reminder =
+        const d =
           name === "a" && value.startsWith(coordinate)
-            ? heads.get(value.slice(coordinate.length))
+            ? value.slice(coordinate.length)
+            : undefined;
+        if (d) tombstone(d, event.created_at);
+        const reminder =
+          d !== undefined
+            ? heads.get(d)
             : name === "e"
               ? [...heads.values()].find((head) => head.eventId === value)
               : undefined;
         if (reminder && reminder.createdAt <= event.created_at) {
+          if (d === undefined) tombstone(reminder.id, reminder.createdAt);
           heads.delete(reminder.id);
           changed = true;
         }
@@ -468,6 +480,7 @@ export function createReminders(options: {
           signal,
         );
         await options.publish(event, signal);
+        tombstone(id, event.created_at);
         const head = heads.get(id);
         if (head && head.createdAt <= event.created_at) heads.delete(id);
         return deletion.settle(head && heads.has(id) ? "kept" : "deleted");

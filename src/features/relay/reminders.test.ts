@@ -933,6 +933,9 @@ function removalHarness(history: RelayEvent[]) {
     setHistory(events: RelayEvent[]) {
       query = () => Promise.resolve(events);
     },
+    setQuery(next: () => Promise<RelayEvent[]>) {
+      query = next;
+    },
     visible,
   };
 }
@@ -1117,6 +1120,30 @@ describe("reminder removal", () => {
     h.model.receive([deletionOf("r1", 40), deletionOf("x", 99, "e", "e2")]);
     await settle();
     expect(h.visible()).toEqual([["r3", "pending"]]);
+  });
+
+  it("keeps a deleted item gone when a read already under way returns it", async () => {
+    const h = removalHarness(history());
+    await h.model.capability.refresh();
+    let answer: (events: RelayEvent[]) => void = () => {};
+    h.setQuery(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    const read = h.model.capability.refresh();
+    h.model.receive([deletionOf("r1", 40), deletionOf("r2", 99)]);
+    answer(history());
+    await read;
+    expect(h.visible()).toEqual([["r3", "pending"]]);
+    // A version written after the deletion shows again.
+    h.model.receive([wire("e9", 50, "pending", "r1")]);
+    await settle();
+    expect(h.visible()).toEqual([
+      ["r3", "pending"],
+      ["r1", "pending"],
+    ]);
   });
 
   it("recognizes only k-tagged reminder deletions", () => {

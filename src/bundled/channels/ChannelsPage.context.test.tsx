@@ -143,6 +143,7 @@ async function channelsPage({
   root = true,
   cached = false,
   holdHead = false,
+  prepared = false,
 } = {}) {
   const { viewer, authority, reply, newer, channels } = fixture;
   const alpha = [...(root ? [fixture.root] : []), reply, ...newer];
@@ -172,6 +173,7 @@ async function channelsPage({
   const outboxStorage = { load: () => [], save: () => {} };
   const owner = createRelaySession(transport, {
     outboxStorage,
+    prepared,
     ...(cached && {
       prepared: true,
       cachedOnly: true,
@@ -341,12 +343,16 @@ const timeline = (channelId: string) =>
 it.each([undefined, 40, 120])(
   "uses recent relay reads for cold channel feedback (%s ms)",
   async (latency) => {
-    const h = await channelsPage({ holdHead: true });
+    const h = await channelsPage({ holdHead: true, prepared: true });
     vi.useFakeTimers({ toFake: ["performance"] });
     try {
       if (latency !== undefined) {
+        // A click joins the sidebar hover's read near the end. Count the
+        // relay response once, even when the click itself waited only 5 ms.
+        h.session.channels.prepare?.("beta");
+        vi.advanceTimersByTime(latency - 5);
         h.session.channels.ensure("beta");
-        vi.advanceTimersByTime(latency);
+        vi.advanceTimersByTime(5);
         await flush();
       }
       vi.useFakeTimers({

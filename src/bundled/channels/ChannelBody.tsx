@@ -86,7 +86,8 @@ export const ChannelBody = memo(function ChannelBody({
   // reading, then carry its deadline into the timeline's first render.
   const headLoadingAt = useRef<number>(undefined);
   const loadingAt =
-    waiting && (window.status === "loading" || holding)
+    waiting &&
+    (window.status === "loading" || window.loadingOlder || window.refreshing)
       ? (headLoadingAt.current ??
         timelineLoadingAt(queries.channels.windowLatencyMs?.()))
       : undefined;
@@ -166,6 +167,7 @@ export const ChannelBody = memo(function ChannelBody({
     return (
       <div
         className={`${styles.empty} ${styles.timelinePlaceholder} ${styles.timelineLoading}`}
+        aria-busy="true"
         data-buzz-launch-pending={!cached ? "required" : undefined}
       >
         {loadingAt !== undefined && <MessageLoading timelineAt={loadingAt} />}

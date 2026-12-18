@@ -1653,7 +1653,6 @@ export function createChannelStore(
       saveDiscovery(new Map([[channelId, { observedAt }]]));
     }, [channelId]);
   }
-  let windowLatencyMs: number | undefined;
   /** A window page. A head read also asks, in the same request, for the
    * channel's newest membership notices, so that the head shows with them. */
   async function readPage(
@@ -1669,15 +1668,11 @@ export function createChannelStore(
     const filters = [windowFilter(channelId, cursor, limit, full, true)];
     if (withNotices && !cursor)
       filters.push(noticeFilter(channelId, source.relayAuthor, null));
-    // Time only the successful attempt, excluding any retry backoff.
-    let started = 0;
-    const read = (signal?: AbortSignal) => {
-      started = performance.now();
-      return source.read(filters, {
+    const read = (signal?: AbortSignal) =>
+      source.read(filters, {
         ...settings,
         ...(signal ? { signal } : {}),
       });
-    };
     // Head reads belong to session recovery; only manual pagination needs a
     // finite retry owner here.
     const received = cursor
@@ -1691,16 +1686,11 @@ export function createChannelStore(
     const events = notices
       ? received.filter((event) => event.kind !== 40099)
       : received;
-    const page = parseWindow(channelId, cursor, transport.relayAuthor, events);
-    if (!settings.signal?.aborted && !disposed) {
-      const elapsed = performance.now() - started;
-      // Give the latest response as much weight as all previous ones.
-      windowLatencyMs =
-        windowLatencyMs === undefined
-          ? elapsed
-          : (windowLatencyMs + elapsed) / 2;
-    }
-    return { events, notices, page };
+    return {
+      events,
+      notices,
+      page: parseWindow(channelId, cursor, transport.relayAuthor, events),
+    };
   }
   async function requestHead(
     channelId: string,
@@ -5256,7 +5246,6 @@ export function createChannelStore(
     return startup;
   }
   const queries: ChannelQueries = Object.freeze({
-    windowLatencyMs: () => windowLatencyMs,
     list: () => list,
     discoveryRevision: () => publishedDiscoveryRevision,
     get: (id: string) => {

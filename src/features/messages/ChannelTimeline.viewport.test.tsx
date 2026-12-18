@@ -1709,7 +1709,7 @@ function fillFixture({
       if (window.loadingOlder) this.land();
     },
     /** An older page lands, or a read ends with the given patch. */
-    land(next: Partial<ChannelWindow> = {}) {
+    land(next: Partial<ChannelWindow> = {}, measurePage = true) {
       events = [
         older ??
           message(
@@ -1728,7 +1728,7 @@ function fillFixture({
         ...next,
       };
       view.rerender(content());
-      flush();
+      if (measurePage) flush();
     },
     /** A live message arrives below. */
     live() {
@@ -1790,7 +1790,11 @@ it.each([undefined, 120])(
 );
 
 it("keeps a full opening quiet on a slow relay", () => {
-  const h = fillFixture({ latencyMs: 200, measure: false });
+  const h = fillFixture({
+    latencyMs: 200,
+    loadingAt: performance.now(),
+    measure: false,
+  });
   try {
     viewport.scrollHeight = 4500;
     expect(screen.queryByText(/Loading messages/)).toBeNull();
@@ -1901,8 +1905,12 @@ it("filling reads at most five pages a visit", () => {
     const history = screen.getByRole("region", {
       name: "Channel message history",
     });
-    h.deliverRequestedPage();
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+    h.land({}, false);
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    h.flush();
     expect(history).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
     h.deliverRequestedPage();
     expect(history).toHaveAttribute("aria-busy", "false");
     for (let page = 2; page < 6; page++) h.deliverRequestedPage();

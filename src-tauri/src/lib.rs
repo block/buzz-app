@@ -1096,6 +1096,7 @@ fn commands<R: tauri::Runtime>() -> impl Fn(tauri::ipc::Invoke<R>) -> bool + Sen
         agent_state::app_agent_state_entry,
         agent_state::app_agent_take_page_recovery,
         agent_state::app_agent_state_set,
+        agent_state::app_agent_state_set_if,
         decisions::decide,
         speech::speech_connect,
         title_bar_double_click,

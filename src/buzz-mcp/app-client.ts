@@ -323,6 +323,12 @@ export function appClient(
         check();
         return agent.attention.cancelWake(id, interest);
       },
+      cancelWakeSaved: async (id, interest) => {
+        check();
+        return agent.attention.cancelWakeSaved
+          ? await agent.attention.cancelWakeSaved(id, interest)
+          : agent.attention.cancelWake(id, interest);
+      },
       show: async (slug, interest) => {
         check();
         const result = await agent.attention.show(slug, interest);

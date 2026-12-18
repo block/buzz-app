@@ -348,6 +348,7 @@ fn main() {
             "app_agent_state_entry",
             "app_agent_take_page_recovery",
             "app_agent_state_set",
+            "app_agent_state_set_if",
             "decide",
             "speech_connect",
             "title_bar_double_click",

@@ -109,10 +109,10 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     recentRows.clear();
     for (const listener of listeners) listener();
   };
-  const clear = () => {
+  const clear = (dropTombstones = true) => {
     corpus.clear();
     indexed.clear();
-    tombstones.clear();
+    if (dropTombstones) tombstones.clear();
     changed();
   };
 
@@ -126,15 +126,10 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         ?.some((deletion) =>
           deletionApplies(deletion, event, session.relayAuthor),
         );
-    // Passive: connecting doesn't read the view from the relay.
-    const view = session.observe(
-      [{ kinds: [...SEARCH_KINDS, 5, 9005], limit: 500 }],
-      { passive: true },
-    );
     // Deletions are applied before the messages beside them are taken, and
     // kept, so a message that arrives again later stays out.
-    const observed = () => {
-      const { events } = view.snapshot();
+    const ingest = (events: readonly EventData[]) => {
+      if (!events.length) return;
       const gone = new Set<string>();
       for (const event of events) {
         if (event.kind !== 5 && event.kind !== 9005) continue;
@@ -153,6 +148,7 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
       // Access can change before the next notification.
       const searchable = new Map<string, boolean>();
       for (const event of events) {
+        if (event.kind === 5 || event.kind === 9005) continue;
         if (indexed.has(event.id) || deleted(event)) continue;
         const channelId = searchChannelId(event);
         if (!channelId) continue;
@@ -186,13 +182,14 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     };
     // Lost access drops the channel's messages at once, so nothing from it
     // can be shown or opened.
-    const evict = () => {
-      if (session.channels.list().status !== "ready") return;
+    const evict = (revoking = false) => {
+      if (!revoking && session.channels.list().status !== "ready") return;
       const channels = new Set<string>();
       for (const { channelId } of indexed.values()) channels.add(channelId);
       const gone = new Set(
         [...channels].filter(
-          (id) => !deviceSearchable(session, id) && lost(session, id),
+          (id) =>
+            !deviceSearchable(session, id) && (revoking || lost(session, id)),
         ),
       );
       if (!gone.size) return;
@@ -201,6 +198,15 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
       corpus.remove((doc) => gone.has(doc.channelId));
       changed();
     };
+    const stream = session.observeAccepted([...SEARCH_KINDS, 5, 9005], ingest, {
+      onReset(clearAll) {
+        if (clearAll) {
+          clear(false);
+        } else {
+          evict(true);
+        }
+      },
+    });
     // Names arriving relabel rows within a second, for author and place
     // matches. Only rows whose author or place name changed are redone.
     let pending: ReturnType<typeof setTimeout> | undefined;
@@ -232,7 +238,6 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
         changed();
       }, 1000);
     };
-    const stopView = view.subscribe(observed);
     const stopList = session.channels.subscribeList(
       () => {
         evict();
@@ -242,26 +247,25 @@ export function startDeviceIndex(relay: RelayData, cap = DEVICE_MESSAGES_CAP) {
     );
     const stopProfiles = session.profiles.subscribe(relabel);
     // Deletions made while the live connection was down may never arrive,
-    // so a drop keeps only what the view still holds, as the session does.
+    // so a drop keeps only what the session still holds.
     let connected = session.live.snapshot().status === "connected";
     const stopLive = session.live.subscribe(() => {
       const now = session.live.snapshot().status === "connected";
       if (connected && !now) {
         corpus.clear();
         indexed.clear();
-        observed();
+        ingest(stream.snapshot());
         changed();
       }
       connected = now;
     });
     attachedSession = session;
-    observed();
+    ingest(stream.snapshot());
     return () => {
       attachedSession = undefined;
       clearTimeout(pending);
       stopLive();
-      stopView();
-      view.dispose();
+      stream.dispose();
       stopList();
       stopProfiles();
     };

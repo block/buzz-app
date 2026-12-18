@@ -31,6 +31,7 @@ pub(crate) fn is_legacy_cli_arg(arg: &OsStr) -> bool {
             | "social"
             | "notes"
             | "repos"
+            | "git"
             | "gov"
             | "projects"
             | "raw"
@@ -78,6 +79,7 @@ mod tests {
             "social",
             "notes",
             "repos",
+            "git",
             "gov",
             "projects",
             "raw",

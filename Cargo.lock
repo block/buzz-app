@@ -13,6 +13,7 @@ dependencies = [
  "buzz-agent-controller",
  "buzz-audio-client",
  "buzz-credential-store",
+ "buzz-git-carrier",
  "buzz-mesh-compute",
  "buzz-nsec-backup",
  "buzz-pairing",
@@ -1130,6 +1131,22 @@ dependencies = [
  "nix 0.32.0",
  "security-framework",
  "zeroize",
+]
+
+[[package]]
+name = "buzz-git-carrier"
+version = "0.1.0"
+source = "git+https://github.com/block/buzz.git?rev=a522b1210188c3868619d79111481331d845793f#a522b1210188c3868619d79111481331d845793f"
+dependencies = [
+ "hex",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rand 0.10.5",
+ "reqwest",
+ "subtle",
+ "tokio",
+ "url",
 ]
 
 [[package]]

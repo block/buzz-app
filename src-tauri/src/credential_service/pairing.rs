@@ -318,8 +318,12 @@ impl Pairings {
     /// The pairing `token` names, if it still acts as `human`: an expired
     /// one, or one approved by anyone else, is deleted and answers `revoked`.
     /// Also returns the generation it was admitted under, for [`Self::holds`].
-    pub(crate) async fn admit(&self, token: &str, human: Human) -> Result<(Record, u64), Failure> {
-        let key = hex(&digest(token));
+    pub(crate) async fn admit(
+        &self,
+        token: &[u8; 32],
+        human: Human,
+    ) -> Result<(Record, u64), Failure> {
+        let key = hex(token);
         self.settled().await.map_err(Failure::unavailable)?;
         let generation = self.generation().ok_or_else(Failure::revoked)?;
         let records = self.loaded().await.map_err(Failure::unavailable)?;

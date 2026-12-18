@@ -1,8 +1,8 @@
 //! Paired tools: `pair`, and requests made with a paired token, which act as
 //! the human under the same operation policy as an agent's.
 use super::pairing::{Approver, Human, Record, SIGN_IN_AGAIN};
-use super::{digest, on_relay, permitted, unsupported};
 use super::{full_budgets, spend, CredentialService, Failure, Unsigned};
+use super::{on_relay, permitted, unsupported, Operation, Reply};
 use crate::identity::EventTemplate;
 use buzz_agent_controller::{bounded, framed, signing_limit};
 use serde_json::json;
@@ -66,11 +66,10 @@ impl CredentialService {
 
     pub(super) async fn owner_request(
         &self,
-        token: &str,
-        method: &str,
-        params: &[String],
-    ) -> Result<String, Failure> {
-        let (record, generation) = self.0.pairings.admit(token, self.human().await).await?;
+        parent: [u8; 32],
+        operation: Operation<'_>,
+    ) -> Result<Reply, Failure> {
+        let (record, generation) = self.0.pairings.admit(&parent, self.human().await).await?;
         // A pairing restored from an earlier build may name a relay this one blocks.
         crate::relay_policy::allowed(&record.relay)
             .map_err(|error| Failure::new("denied", &error))?;
@@ -81,8 +80,8 @@ impl CredentialService {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             spend(
-                budgets.entry(digest(token)).or_insert_with(full_budgets),
-                method,
+                budgets.entry(parent).or_insert_with(full_budgets),
+                operation.method(),
             )?;
         }
         let pubkey = match self.human().await {
@@ -91,7 +90,19 @@ impl CredentialService {
         };
         #[cfg(test)]
         drop(self.0.owner_call_gate.read().await);
-        let result = self.owner_call(&record, &pubkey, method, params).await;
+        let result = match operation {
+            Operation::Provider(method, params) => self
+                .owner_call(&record, &pubkey, method, params)
+                .await
+                .map(Reply::Text),
+            Operation::GitScope(params) => self
+                .issue_git_scope(parent, &record.relay, params)
+                .map(Reply::Text),
+            Operation::GitAuth(proof) => self
+                .owner_git_proof(&record.relay, &pubkey, proof)
+                .await
+                .map(Reply::Git),
+        };
         // Revoked, or the human changed, while it ran: whatever it made stays here.
         let still = matches!(self.human().await, Human::Ready(now) if now == record.approved_by);
         if !still || !self.0.pairings.holds(&record.id, generation) {

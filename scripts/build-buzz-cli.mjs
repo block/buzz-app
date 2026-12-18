@@ -1,4 +1,4 @@
-// Build the `buzz` CLI from the block/buzz revision this app already depends on
+// Build the `buzz` CLI from the block/buzz revision this app depends on
 // and stage it beside the other bundled helpers. Tauri ships src-tauri/resources/bin.
 import { spawnSync } from "node:child_process";
 import {
@@ -13,12 +13,14 @@ import { fileURLToPath } from "node:url";
 
 const pin =
   /buzz-audio-client\s*=\s*\{[^}]*\bgit\s*=\s*"(https:\/\/github\.com\/block\/buzz\.git)"[^}]*\brev\s*=\s*"([0-9a-f]{40})"/;
+const carrierPin =
+  /^\s*buzz-git-carrier\s*=\s*\{[^}]*\bgit\s*=\s*"(https:\/\/github\.com\/block\/buzz\.git)"[^}]*\brev\s*=\s*"([0-9a-f]{40})"/m;
 
 export function buzzPin(manifest) {
-  const match = pin.exec(manifest);
+  const match = carrierPin.exec(manifest) ?? pin.exec(manifest);
   if (!match)
     throw new Error(
-      "src-tauri/Cargo.toml has no buzz-audio-client git revision to build buzz from",
+      "src-tauri/Cargo.toml needs a buzz-git-carrier or buzz-audio-client git revision to build buzz",
     );
   return { git: match[1], rev: match[2] };
 }
@@ -45,9 +47,8 @@ export function cliBuildDir(target, rev) {
 
 if (import.meta.main) {
   const root = fileURLToPath(new URL("../", import.meta.url));
-  const { git, rev } = buzzPin(
-    readFileSync(join(root, "src-tauri/Cargo.toml"), "utf8"),
-  );
+  const manifest = readFileSync(join(root, "src-tauri/Cargo.toml"), "utf8");
+  const { git, rev } = buzzPin(manifest);
   const triple = process.env.TAURI_ENV_TARGET_TRIPLE;
   const dev = process.argv.includes("--dev");
   const windows = triple

@@ -12,14 +12,22 @@ import { useStageChanges } from "./use-stage-changes";
  * larger when the original is served in its place. */
 const VARIANT_EDGES = [1280, 2560];
 
+/** The image on stage: the files it can draw, smallest first (medium, large,
+ * original), and the original's size as its sender published it. */
+type StagedImage = {
+  levels: readonly string[];
+  dimensions?: Readonly<{ width: number; height: number }> | undefined;
+};
+
 type Detail = {
   key: string;
   /** Index into the levels of the file on stage. */
   shown: number;
   /** The file on stage is drawn upscaled at fit. */
   upscaled: boolean;
-  /** The file on stage is already the original's pixels. */
-  complete: boolean;
+  /** The file on stage is already the original's pixels; unknown until it
+   * has loaded and been measured. */
+  complete?: boolean | undefined;
   /** The level drawn before the one on stage, to return to if the original
    * fails to load on stage. */
   fallback?: number;
@@ -32,23 +40,25 @@ type Detail = {
 };
 
 /**
- * Which file the gallery stage draws, from `levels` (medium, large, original).
- * It opens on medium, which the timeline has already loaded and cached, moves
- * to large when the fitted stage draws medium upscaled, and to the original
- * once zoomed past fit. The stage keeps drawing the last file until the next
- * has loaded, and it steps back down only when the original fails to load.
+ * Which file the gallery stage draws from `staged.levels`. It opens on medium,
+ * which the timeline has already loaded and cached, moves to large when the
+ * fitted stage draws medium upscaled, and to the original once zoomed past
+ * fit. It never steps past the first file that holds every pixel the sender's
+ * size says the original has, since a larger one adds nothing. The stage keeps
+ * drawing the last file until the next has loaded, and it steps back down only
+ * when the original fails to load.
  */
 export function useImageDetail(
   image: RefObject<HTMLImageElement | null>,
   stage: RefObject<HTMLDivElement | null>,
-  levels: readonly string[],
+  { levels, dimensions }: StagedImage,
   zoom: number,
 ) {
   const key = levels.join("\n");
   const last = levels.length - 1;
   const [detail, setDetail] = useState(() => fresh(key, zoom));
   const opened = forImage(detail, key, zoom);
-  const target = targetLevel(opened, zoom, last);
+  const target = targetLevel(opened, zoom, last, dimensions);
   // The original goes straight onto the stage: browsers keep drawing the
   // current file until a new src has loaded, and a separate preload would
   // download an original too big for the desktop media cache twice.
@@ -60,7 +70,13 @@ export function useImageDetail(
   usePreload(target > current.shown ? levels[target] : undefined, () =>
     setDetail((value) =>
       value.key === key && value.shown < target
-        ? { ...value, shown: target, upscaled: false, fallback: value.shown }
+        ? {
+            ...value,
+            shown: target,
+            upscaled: false,
+            complete: undefined,
+            fallback: value.shown,
+          }
         : value,
     ),
   );
@@ -97,7 +113,6 @@ function fresh(key: string, zoom: number): Detail {
     key,
     shown: 0,
     upscaled: false,
-    complete: false,
     failed: false,
     inherited: zoom > 1,
   };
@@ -139,12 +154,23 @@ function usePreload(url: string | undefined, loaded: () => void) {
 }
 
 /** The level the stage should draw: the original past fit, large when medium
- * is drawn upscaled, and never below the file already on stage. */
-function targetLevel(detail: Detail, zoom: number, last: number): number {
-  if (detail.complete || detail.failed) return detail.shown;
+ * is drawn upscaled, never below the file already on stage, and never past
+ * the first level that holds every pixel of an original of `dimensions`. */
+function targetLevel(
+  detail: Detail,
+  zoom: number,
+  last: number,
+  dimensions: StagedImage["dimensions"],
+): number {
+  // Until the file on stage is measured, it may already be the original.
+  if (detail.complete !== false || detail.failed) return detail.shown;
   const zoomed = zoom > 1 && !detail.inherited;
   const wanted = zoomed ? last : detail.shown + Number(detail.upscaled);
-  return Math.min(Math.max(detail.shown, wanted), last);
+  const edge = dimensions
+    ? Math.max(dimensions.width, dimensions.height)
+    : Infinity;
+  const sharpest = VARIANT_EDGES.filter((variant) => variant < edge).length;
+  return Math.max(detail.shown, Math.min(wanted, sharpest, last));
 }
 
 /** `detail` with the file on stage measured against `bounds`. */

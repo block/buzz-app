@@ -1234,7 +1234,11 @@ it("tries the original once when the medium fails to load, then reports it", () 
 it("reports the image when the original and the variant it replaced both fail", async () => {
   vi.stubGlobal("devicePixelRatio", 1);
   const onImageError = vi.fn();
-  const { image, shown } = stubVariants({}, { onImageError });
+  const { image, shown } = stubVariants(
+    { medium: [1280, 1024] },
+    { onImageError },
+  );
+  fireEvent.load(image);
   press(image, { x: 500, y: 400 });
   await waitFor(() => expect(shown()).toBe("original"));
   fireEvent.error(image);
@@ -1264,7 +1268,7 @@ it("zooms by the original's measured pixels once it is drawn, not the sender's s
   vi.stubGlobal("devicePixelRatio", 1);
   const { image, shown } = stubVariants(
     { medium: [1280, 640], original: [3200, 1600] },
-    { dimensions: { width: 320, height: 160 } },
+    { dimensions: { width: 6400, height: 3200 } },
   );
   fireEvent.load(image);
   press(image, { x: 500, y: 400 });
@@ -1413,15 +1417,42 @@ it.each([
   ["smaller", [800, 640]],
   ["larger", [4000, 3200]],
 ] as const)(
-  "keeps a medium that fits the stage and is %s than the variant, even when zoomed",
+  "keeps a medium that fits the stage and is %s than the variant, even when zoomed before it loads",
   async (_, medium) => {
     vi.stubGlobal("devicePixelRatio", 1);
     const { image, reads, shown } = stubVariants({ medium: [...medium] });
-    fireEvent.load(image);
     press(image, { x: 500, y: 400 });
     expect(percent()).not.toBe("100%");
     await act(async () => {});
     expect(shown()).toBe("medium");
+    fireEvent.load(image);
+    await act(async () => {});
+    expect(shown()).toBe("medium");
     expect(reads).toEqual([]);
+  },
+);
+
+// At exactly a variant's edge, the decoded size can't tell the original from a
+// built variant; the sender's size can.
+it.each([
+  ["medium", { width: 1280, height: 1024 }, []],
+  ["large", { width: 2560, height: 2048 }, ["large"]],
+] as const)(
+  "stops at %s when the sender's size fits it, even when zoomed",
+  async (variant, dimensions, read) => {
+    vi.stubGlobal("devicePixelRatio", 2);
+    const { image, reads, shown } = stubVariants(
+      { medium: [1280, 1024], large: [2560, 2048] },
+      { dimensions },
+    );
+    fireEvent.load(image);
+    await waitFor(() => expect(shown()).toBe(variant));
+    fireEvent.load(image);
+    press(image, { x: 500, y: 400 });
+    await act(async () => {});
+    expect(shown()).toBe(variant);
+    expect(reads.map((url) => new URL(url).searchParams.get("size"))).toEqual(
+      read,
+    );
   },
 );

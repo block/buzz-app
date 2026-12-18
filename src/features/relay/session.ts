@@ -392,8 +392,8 @@ export function createRelaySession(
     AbortController,
     readonly ReadFilter[] | undefined
   >();
-  /** Activity's background reads are session recovery's own retries, which
-   * owns their backoff: they read once. */
+  /** Only the initial query uses session backoff. Target and overlay reads
+   * keep their finite retries even after a background start. */
   const recovering = (settings: ReadOptions | undefined) =>
     settings?.priority === "background";
   function finiteRead<T>(
@@ -2277,7 +2277,7 @@ export function createRelaySession(
           filters,
           settings,
           (signal) => relayRead(filters, { ...settings, signal }),
-          recovering(settings),
+          recovering(settings) && !!filters[0]?.["#p"],
         ),
     },
     relayAuthor: transport?.relayAuthor,
@@ -2286,29 +2286,25 @@ export function createRelaySession(
     // Fail closed at raw/admitted admission; do not relax reference visibility.
     reader: {
       read: (filters, settings) =>
-        finiteRead(
-          filters,
-          settings,
-          (signal) =>
-            readVerified(
-              filters,
-              { ...settings, signal },
-              true,
-              (visible, raw) => {
-                const admitted = new Set(visible.map((event) => event.id));
-                if (
-                  raw.some(
-                    (event) =>
-                      [40003, 5, 9005].includes(event.kind) &&
-                      !admitted.has(event.id),
-                  )
+        finiteRead(filters, settings, (signal) =>
+          readVerified(
+            filters,
+            { ...settings, signal },
+            true,
+            (visible, raw) => {
+              const admitted = new Set(visible.map((event) => event.id));
+              if (
+                raw.some(
+                  (event) =>
+                    [40003, 5, 9005].includes(event.kind) &&
+                    !admitted.has(event.id),
                 )
-                  throw new Error(
-                    "Inbox message updates could not be verified for current access. Retry inbox.",
-                  );
-              },
-            ),
-          recovering(settings),
+              )
+                throw new Error(
+                  "Inbox message updates could not be verified for current access. Retry inbox.",
+                );
+            },
+          ),
         ),
     },
     retainedEvent: unread.event,
@@ -3807,6 +3803,21 @@ export function createRelaySession(
     () => liveRecoveryStatus(live.snapshot()),
     live.retry,
   );
+  // Establishment refreshes both demanded feeds on connection.
+  const activityRecovery = options.cachedOnly
+    ? []
+    : [
+        recoverable(
+          inboxFeed.subscribe,
+          () => loadState(inboxFeed.snapshot()),
+          inboxFeed.recover,
+        ),
+        recoverable(
+          inboxFeed.reactions.subscribe,
+          () => loadState(inboxFeed.reactions.snapshot()),
+          inboxFeed.reactions.recover,
+        ),
+      ];
   let threadRecovery = () => {};
   const recovery = transport
     ? createRecovery([
@@ -3873,22 +3884,7 @@ export function createRelaySession(
             for (const thread of threads) thread.reauthorize();
           },
         ),
-        // Activity's finite reads; read-state saves keep their explicit Retry.
-        // A cached-only session cannot read until it is replaced.
-        ...(options.cachedOnly
-          ? []
-          : [
-              recoverable(
-                inboxFeed.subscribe,
-                () => loadState(inboxFeed.snapshot()),
-                inboxFeed.recover,
-              ),
-              recoverable(
-                inboxFeed.reactions.subscribe,
-                () => loadState(inboxFeed.reactions.snapshot()),
-                inboxFeed.reactions.recover,
-              ),
-            ]),
+        ...activityRecovery,
         // Visibility owns its quiet retries and exhausts without `transient`,
         // so this source only reports `busy`; its retry is not reached.
         recoverable(
@@ -3905,7 +3901,7 @@ export function createRelaySession(
     const connected = live.snapshot().status === "connected";
     // The live layer owns its own reconnect recovery; retry the rest.
     if (connected && !liveWasConnected) {
-      recovery?.retryNow(liveRecovery);
+      recovery?.retryNow(liveRecovery, ...activityRecovery);
       addressRecoveryConnection++;
       if (addressRecoveryAfterReconnect) scheduleAddressRecovery();
     }

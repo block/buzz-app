@@ -974,8 +974,119 @@ it("the card's Refresh reads activity without Retry's read-state sync", async ()
   expect(h.snapshotReads() - snapshots).toBe(1);
 });
 
+const timeout = () => new ReadError("unavailable", "Relay read timed out");
+
+it.each([
+  ["feed", false],
+  ["feed", true],
+  ["reactions", false],
+  ["reactions", true],
+  ["target", true],
+] as const)(
+  "offers Retry after late %s timeout (background start: %s)",
+  async (path, background) => {
+    let first = 0,
+      targets = 0,
+      overlays = 0;
+    let armed = false;
+    const h = fixture({
+      beforeQuery(filter) {
+        if (!armed) return;
+        if (filter["#p"] && filter.kinds?.includes(path === "feed" ? 9 : 7)) {
+          first++;
+          if (background && first <= 4) throw timeout();
+        }
+        if (filter.ids && filter.kinds?.includes(40008)) {
+          targets++;
+          if (path === "target") throw timeout();
+        }
+        if (filter["#e"] && filter.kinds?.includes(40003)) {
+          overlays++;
+          throw timeout();
+        }
+      },
+    });
+    if (!h.root) throw new Error("Missing fixture root");
+    if (path !== "feed")
+      h.addEvent(
+        signed(h.alice, {
+          kind: 7,
+          content: "❤️",
+          created_at: 23,
+          tags: [
+            ["e", h.root.id],
+            ["p", h.viewer.pubkey],
+          ],
+        }),
+      );
+    render(previewAt(h));
+    const feed = h.owner.session.inboxFeed;
+    await waitFor(() => expect(feed.snapshot().status).toBe("ready"));
+    await waitFor(() => expect(feed.reactions.snapshot().status).toBe("ready"));
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+    try {
+      armed = true;
+      act(() => void (path === "feed" ? feed : feed.reactions).refresh());
+      await act(() => vi.advanceTimersByTimeAsync(120_000));
+      expect([first, targets, overlays]).toEqual([
+        background ? 5 : 1,
+        path === "target" ? 4 : path === "reactions" ? 1 : 0,
+        path === "target" ? 0 : 4,
+      ]);
+      expect(
+        screen.getByRole("button", { name: "Retry activity" }),
+      ).toBeInTheDocument();
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  },
+);
+
+it("loads each failed Activity feed once on first connection", async () => {
+  let offline = true;
+  const reads = [0, 0];
+  const h = fixture({
+    beforeQuery(filter) {
+      if (!filter["#p"]) return;
+      const index = filter.kinds?.includes(7)
+        ? 1
+        : filter.kinds?.includes(9)
+          ? 0
+          : -1;
+      if (index < 0) return;
+      reads[index] = (reads[index] ?? 0) + 1;
+      if (offline) throw timeout();
+    },
+  });
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
+  try {
+    const feed = h.owner.session.inboxFeed;
+    void feed.refresh();
+    void feed.reactions.refresh();
+    await vi.advanceTimersByTimeAsync(5250);
+    expect(reads).toEqual([4, 4]);
+    offline = false;
+    h.live("connected");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reads).toEqual([5, 5]);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(reads).toEqual([5, 5]);
+  } finally {
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
 it("retries a timed-out card read quietly while connected, but shows a real failure beside it", async () => {
-  const h = fixture();
+  let offline = false;
+  const h = fixture({
+    beforeQuery(filter) {
+      if (offline && filter["#p"] && filter.kinds?.includes(9)) throw timeout();
+    },
+  });
   render(previewAt(h));
   await waitFor(() => expect(previewRows()).toHaveLength(2));
   await waitFor(() =>
@@ -984,7 +1095,7 @@ it("retries a timed-out card read quietly while connected, but shows a real fail
   vi.useFakeTimers();
   const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
   try {
-    h.failAux(new ReadError("unavailable", "Relay read timed out"));
+    offline = true;
     act(() => void h.owner.session.inboxFeed.refresh());
     // The read's own quiet retries run out, then session recovery owns it.
     await act(() => vi.advanceTimersByTimeAsync(5250));
@@ -1001,14 +1112,14 @@ it("retries a timed-out card read quietly while connected, but shows a real fail
     expect(previewRows()).toHaveLength(2);
     const refresh = screen.getByRole("button", { name: "Refresh" });
     refresh.focus();
-    const release = h.holdAux();
+    offline = false;
+    const release = h.holdAddressed();
     await act(() => vi.advanceTimersByTimeAsync(1000));
     expect(refresh).toHaveFocus();
     // A failure retrying cannot fix outranks the one recovery retries.
     act(() => h.failSync("read state offline"));
     expect(screen.getByRole("alert")).toHaveTextContent("read state offline");
     act(() => h.failSync());
-    h.failAux(false);
     release();
     await act(() => vi.advanceTimersByTimeAsync(1000));
     expect(h.owner.session.inboxFeed.snapshot().status).toBe("ready");
@@ -1092,6 +1203,7 @@ it("retries the card's connection, activity and read-state failures", async () =
 
 function fixture(
   options: {
+    beforeQuery?: (filter: ReadFilter) => void;
     failRoster?: boolean;
     archivedChannel?: boolean;
     withDm?: boolean;
@@ -1137,7 +1249,7 @@ function fixture(
   const historyGates = new Map<string, Promise<void>>();
   let addressedGate: Promise<void> | undefined;
   let releaseAddressed = () => {};
-  let failAux: boolean | Error = false;
+  let failAux = false;
   let snapshotReads = 0;
   let auxGate: Promise<void> | undefined;
   let releaseAux = () => {};
@@ -1316,6 +1428,7 @@ function fixture(
           }
         : {}),
       query: async (filters) => {
+        for (const filter of filters) options.beforeQuery?.(filter);
         if (filters.some((filter) => filter.kinds?.includes(30078)))
           snapshotReads++;
         if (
@@ -1337,7 +1450,6 @@ function fixture(
           )
         ) {
           await auxGate;
-          if (failAux instanceof Error) throw failAux;
           if (failAux) throw new Error("auxiliary history unavailable");
         }
         if (filters.some((filter) => filter.kinds?.includes(39002))) {
@@ -1589,7 +1701,7 @@ function fixture(
         releaseAux();
       };
     },
-    failAux(value: boolean | Error = true) {
+    failAux(value = true) {
       failAux = value;
     },
     live: (status: "connected" | "retrying") => liveState(status),

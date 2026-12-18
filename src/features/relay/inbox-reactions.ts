@@ -129,15 +129,14 @@ export function createInboxReactions({
       cursor = { until: last.created_at, before_id: last.id };
     }
   }
-  async function load(signal: AbortSignal, priority: Priority) {
-    const candidates = [
-      ...(await reader.read([{ kinds: [7], "#p": [viewer], limit: 50 }], {
-        signal,
-        priority,
-      })),
-      ...pending.values(),
-      ...retained,
-    ].filter(eligible);
+  async function load(
+    signal: AbortSignal,
+    priority: Priority,
+    addressed: readonly RelayEvent[],
+  ) {
+    const candidates = [...addressed, ...pending.values(), ...retained].filter(
+      eligible,
+    );
     signal.throwIfAborted();
     const reactions = [
       ...new Map(candidates.map((event) => [event.id, event])).values(),
@@ -274,11 +273,21 @@ export function createInboxReactions({
     }
     const owned = new AbortController();
     controller = owned;
+    let initial = true;
     work = Promise.resolve()
       .then(async () => {
         do {
           dirty = false;
-          await load(owned.signal, priority);
+          initial = true;
+          const addressed = await reader.read(
+            [{ kinds: [7], "#p": [viewer], limit: 50 }],
+            {
+              signal: owned.signal,
+              priority,
+            },
+          );
+          initial = false;
+          await load(owned.signal, priority, addressed);
         } while (dirty && !owned.signal.aborted);
       })
       .catch((error: unknown) => {
@@ -291,7 +300,8 @@ export function createInboxReactions({
             error instanceof Error
               ? error.message
               : "Reaction activity unavailable",
-          ...(isTransientFailure(error) && { transient: true as const }),
+          ...(initial &&
+            isTransientFailure(error) && { transient: true as const }),
         });
         live.clear();
       })

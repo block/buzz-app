@@ -155,6 +155,7 @@ export function createInboxFeed({
     controller = owned;
     // Do not clear incomplete targets on retry: the new first read can re-admit
     // the old body before its stored overlays are checked again.
+    let initial = true;
     work = (async () => {
       try {
         // Bounded addressed chat history; nonchat and approvals belong elsewhere.
@@ -179,6 +180,7 @@ export function createInboxFeed({
           priority,
         );
         if (closed || generation !== epoch) return;
+        initial = false;
         // Retry older failed targets even when newer addressed rows pushed them
         // beyond the latest page; never clear an unchecked exact ID.
         const targets = [
@@ -220,7 +222,7 @@ export function createInboxFeed({
             error instanceof Error
               ? error.message
               : "Inbox history unavailable",
-          transient: isTransientFailure(error) || undefined,
+          transient: (initial && isTransientFailure(error)) || undefined,
         });
       }
     })().finally(() => {

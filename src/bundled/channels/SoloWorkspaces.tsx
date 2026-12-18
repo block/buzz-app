@@ -90,6 +90,7 @@ import {
   type RegisteredSidebarRows,
 } from "../../features/channel-navigation/sidebar-rows-service";
 import { SidebarRowRenderer } from "../../features/channel-navigation/SidebarRowRenderer";
+import { isElement } from "../../shared/dom-realm";
 
 const emptyRows: readonly RegisteredSidebarRows[] = [];
 
@@ -1467,7 +1468,7 @@ function ChatActionsMenu({
     typeof content === "function" ? content(trigger) : content;
   // React bubbles events from portalled content through this trigger.
   const ownsContextTarget = ({ target, currentTarget }: SyntheticEvent) =>
-    target instanceof Element &&
+    isElement(target) &&
     currentTarget.contains(target) &&
     !target.closest(
       "[data-solo-workspace-accessory], [data-solo-leading-action]",

@@ -36,6 +36,7 @@ import { SpringLoadedNavigationItem } from "./SpringLoadedNavigationItem";
 import { conversationTarget, matchesConversation } from "./routes";
 import rowStyles from "../../bundled/channels/SoloWorkspaces.module.css";
 import styles from "./RegionChannelGroup.module.css";
+import { isElement, isNode } from "../../shared/dom-realm";
 
 const ChannelGroupsContext = createContext<ReadonlyMap<string, ChannelSummary>>(
   new Map(),
@@ -208,24 +209,28 @@ export const TeamRowTileAttentionContext = createContext<string | undefined>(
 
 /** Returns focus to a channel's Team row, or to a surviving heading when a
  * contribution hid the row. */
-function focusTeamRow(channelId: string, section: string) {
-  const candidates = [
-    document.querySelector<HTMLElement>(
+/** Focuses the row's own control in `doc`, the window that drew it, falling
+ * back to a surviving heading there; a row moved out of that window is looked
+ * for in this one. */
+function focusTeamRow(channelId: string, section: string, doc = document) {
+  const candidates = (from: Document) => [
+    from.querySelector<HTMLElement>(
       `button[data-channel-id="${CSS.escape(channelId)}"]`,
     ),
-    document.querySelector<HTMLElement>(
+    from.querySelector<HTMLElement>(
       `[data-sidebar-section="${CSS.escape(section)}"] summary`,
     ),
-    document.querySelector<HTMLElement>("[data-solo-heading]"),
-    ...document.querySelectorAll<HTMLElement>(
+    from.querySelector<HTMLElement>("[data-solo-heading]"),
+    ...from.querySelectorAll<HTMLElement>(
       '[data-sidebar-section^="solo-region:"] summary',
     ),
   ];
-  for (const candidate of candidates) {
-    if (!candidate || candidate.closest("[hidden], [inert]")) continue;
-    candidate.focus();
-    if (document.activeElement === candidate) return;
-  }
+  for (const from of doc === document ? [doc] : [doc, document])
+    for (const candidate of candidates(from)) {
+      if (!candidate || candidate.closest("[hidden], [inert]")) continue;
+      candidate.focus();
+      if (from.activeElement === candidate) return;
+    }
 }
 
 /** Frames a Team channel row with the region group that asked for its place. */
@@ -356,7 +361,8 @@ function TeamRowControl({
       node
         .closest("[data-sidebar-section]")
         ?.getAttribute("data-sidebar-section") ?? "";
-    let held = document.activeElement === node;
+    const doc = node.ownerDocument;
+    let held = doc.activeElement === node;
     const enter = () => {
       held = true;
     };
@@ -373,11 +379,10 @@ function TeamRowControl({
     return () => {
       node.removeEventListener("focus", enter);
       node.removeEventListener("blur", leave);
-      if (!held && document.activeElement !== node) return;
+      if (!held && doc.activeElement !== node) return;
       queueMicrotask(() => {
-        if (document.activeElement !== document.body || node.isConnected)
-          return;
-        focusTeamRow(channelId, section);
+        if (doc.activeElement !== doc.body || node.isConnected) return;
+        focusTeamRow(channelId, section, doc);
       });
     };
   }, [channelId]);
@@ -514,8 +519,10 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       portalSlot
         .closest("[data-sidebar-section]")
         ?.getAttribute("data-sidebar-section") ?? "";
+    // The slot may be drawn in the side window; its own document holds focus.
+    const doc = portalSlot.ownerDocument;
     const classify = (target: EventTarget | null) =>
-      target instanceof Element
+      isElement(target)
         ? {
             destination: !!target.closest("[data-solo-destination-root]"),
             collapsible: !!target.closest(
@@ -523,18 +530,18 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
             ),
           }
         : undefined;
-    if (document.activeElement && portalSlot.contains(document.activeElement)) {
-      slotFocus.current = classify(document.activeElement);
+    if (doc.activeElement && portalSlot.contains(doc.activeElement)) {
+      slotFocus.current = classify(doc.activeElement);
     }
     const enter = (event: FocusEvent) => {
       slotFocus.current = classify(event.target);
     };
     const leave = (event: FocusEvent) => {
       const next = event.relatedTarget;
-      if (next instanceof Node && portalSlot.contains(next)) return;
+      if (isNode(next) && portalSlot.contains(next)) return;
       if (next) slotFocus.current = undefined;
       // Focus moved to the page, not out with a removed control.
-      else if (event.target instanceof Node) {
+      else if (isNode(event.target)) {
         const target = event.target;
         queueMicrotask(() => {
           if (target.isConnected) slotFocus.current = undefined;
@@ -548,15 +555,15 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       portalSlot.removeEventListener("focusout", leave);
       const focus = slotFocus.current;
       slotFocus.current = undefined;
-      const focused = document.activeElement;
+      const focused = doc.activeElement;
       const held = focused && portalSlot.contains(focused);
-      if (!focus || (!held && focused !== document.body)) return;
+      if (!focus || (!held && focused !== doc.body)) return;
       // Destinations restore their own same-row/neighbor focus.
       if (focus.destination) return;
       queueMicrotask(() => {
-        const current = document.activeElement;
-        if (current !== document.body && !portalSlot.contains(current)) return;
-        focusTeamRow(channelId, section);
+        const current = doc.activeElement;
+        if (current !== doc.body && !portalSlot.contains(current)) return;
+        focusTeamRow(channelId, section, doc);
       });
     };
   }, [portalSlot, props.channelId]);
@@ -569,13 +576,14 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
       portalSlot
         .closest("[data-sidebar-section]")
         ?.getAttribute("data-sidebar-section") ?? "";
+    const doc = portalSlot.ownerDocument;
     return () => {
       const focus = slotFocus.current;
       if (!focus || focus.destination || !focus.collapsible) return;
       slotFocus.current = undefined;
       queueMicrotask(() => {
-        if (document.activeElement !== document.body) return;
-        focusTeamRow(channelId, section);
+        if (doc.activeElement !== doc.body) return;
+        focusTeamRow(channelId, section, doc);
       });
     };
   }, [portalSlot, expandable, props.channelId]);
@@ -588,7 +596,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
     const node = groupRef.current;
     if (!node || !shown || inTeamRow || !expandable) return;
     const classify = (target: EventTarget | null) =>
-      target instanceof Element
+      isElement(target)
         ? {
             destination: !!target.closest("[data-solo-destination-root]"),
             collapsible: !!target.closest(

@@ -99,7 +99,12 @@ it("loads details only on demand, offers lifecycle actions from live state, and 
   await screen.findByRole("menuitem", { name: "Delete channel" });
   expect(
     screen.getAllByRole("menuitem").map((item) => item.textContent),
-  ).toEqual(["View channel details", "Archive channel", "Delete channel"]);
+  ).toEqual([
+    "View channel details",
+    "Open in new window",
+    "Archive channel",
+    "Delete channel",
+  ]);
   expect(h.load).not.toHaveBeenCalled();
   expect(h.lifecycleLoad).not.toHaveBeenCalled();
   expect(h.run).not.toHaveBeenCalled();

@@ -1,7 +1,7 @@
 import {
   useLayoutEffect,
   useMemo,
-  useReducer,
+  useState,
   useSyncExternalStore,
 } from "react";
 import type { Contribution } from "../../plugins/contributions";
@@ -94,8 +94,9 @@ export function useMinimization(
       [...entries].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
     [entries],
   );
-  const [revision, refresh] = useReducer((n: number) => n + 1, 0);
+  const [revision, setRevision] = useState(0);
   useLayoutEffect(() => {
+    const refresh = () => setRevision((n) => n + 1);
     const cleanup: (() => void)[] = [];
     for (const source of [
       ...policies,

@@ -353,6 +353,37 @@ describe("an animated avatar", () => {
     expect(downloads(fetcher, url)).toBe(1);
   });
 
+  it("cancels a download when its play is stopped before the file arrives, and starts it again on the next play", async () => {
+    preloads(() => Promise.resolve());
+    const { url, descriptor } = fresh();
+    const requests: AbortSignal[] = [];
+    vi.stubGlobal("fetch", (request: string, init?: RequestInit) => {
+      if (request !== full(url)) return Promise.resolve(Response.json({}));
+      const signal = init?.signal as AbortSignal;
+      requests.push(signal);
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    });
+    const { result, rerender } = renderHook(
+      ({ play }: { play: number | undefined }) =>
+        useAvatarAnimation(descriptor, community, undefined, play),
+      { initialProps: { play: 1 as number | undefined } },
+    );
+    await waitFor(() => expect(requests).toHaveLength(1));
+    // Passing over a card on the way to another leaves nothing downloading.
+    rerender({ play: undefined });
+    expect(requests[0]?.aborted).toBe(true);
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(requests).toHaveLength(1);
+    rerender({ play: 2 });
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.aborted).toBe(false);
+    expect(result.current).toBeUndefined();
+  });
+
   it("plays a GIF saved before descriptors, but keeps animations over the playback budget still", async () => {
     const small = `${community}/media/${"c".repeat(64)}.gif`;
     const large = `${community}/media/${"d".repeat(64)}.gif`;

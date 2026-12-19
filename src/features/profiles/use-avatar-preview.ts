@@ -65,8 +65,9 @@ const FADE_MS = 220;
 
 /** Plays an animated avatar's full-size animation once per `play`: whole
  * loops for about 2.5 s, at most 5 s, then a fade back to the still. Nothing
- * is fetched until `play` is first set; each new value plays it again from
- * frame one, and clearing it fades back at once. The animation must first pass
+ * is fetched until `play` is set, and clearing it before the file arrives
+ * cancels the fetch; each new value plays it again from frame one, and
+ * clearing it fades back at once. The animation must first pass
  * the playback check; a failed check retries on the same schedule as a
  * mounted image, and when a connection recovers. Under reduced motion nothing
  * is fetched or played. Pass `media` where a session has already bound the
@@ -88,16 +89,19 @@ export function useAvatarAnimation(
   // Every animation is read before it plays, which only the community's media
   // access allows; one hosted elsewhere stays still.
   const resolved = preview === animation ? undefined : preview;
-  // Nothing downloads before the first play is asked for.
-  const [asked, setAsked] = useState<string>();
-  if (resolved && play !== undefined && asked !== resolved) setAsked(resolved);
-  const source = asked === resolved ? resolved : undefined;
   // A saved picture must also be the kind its name says.
   const type = saved?.type;
   const [loaded, setLoaded] = useState<{
     source: string;
     playback: AvatarAnimationPlayback;
   }>();
+  // Nothing downloads before a play is asked for, and a play cleared before
+  // its file arrives cancels the download and its retries. A loaded file is
+  // kept for the next play.
+  const source =
+    resolved && (play !== undefined || loaded?.source === resolved)
+      ? resolved
+      : undefined;
   useEffect(() => {
     if (!source) return;
     let live = true;

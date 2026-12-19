@@ -99,8 +99,8 @@ export function Avatar({
   statusBadgeSize?: "default" | "small";
   /** Immediate visible editors may bypass lazy scheduling, never image readiness. */
   loading?: "eager" | "lazy";
-  /** One decoded play of an animated picture, shown over `src`, which stays
-   * underneath; `ending` fades it back to `src`. */
+  /** One decoded play of an animated picture, shown in place of `src`, which
+   * stays mounted and returns if it fails; `ending` crossfades back to `src`. */
   animation?: { src: string; ending: boolean } | undefined;
 }) {
   const renderArtwork = useContext(AvatarArtworkContext);

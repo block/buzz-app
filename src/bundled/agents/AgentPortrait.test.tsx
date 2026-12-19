@@ -7,6 +7,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
@@ -101,5 +102,35 @@ it("plays a card's animation only while it is pointed at, from the start on each
     expect(playing(container)).toHaveProperty("src", plays[1]),
   );
   expect(playing(container)?.hasAttribute("data-ending")).toBe(false);
+  // A pointer arriving while it has focus starts it again.
+  fireEvent.pointerOver(card);
+  await waitFor(() =>
+    expect(playing(container)).toHaveProperty("src", plays[2]),
+  );
   expect(downloads()).toBe(1);
+});
+
+it("plays a card again on each hover after a click, and fades when the pointer leaves", async () => {
+  const clicked = `${relay}/media/${"d".repeat(64)}.png`;
+  const { plays } = setup(clicked);
+  const user = userEvent.setup();
+  const { container } = render(
+    <AgentCard agent={portrayed(clicked)} community={relay}>
+      <button type="button">Message</button>
+    </AgentCard>,
+  );
+  const button = screen.getByRole("button", { name: "Message" });
+  await user.hover(button);
+  await waitFor(() =>
+    expect(playing(container)).toHaveProperty("src", plays[0]),
+  );
+  // A click leaves focus on the card, but isn't a keyboard visit.
+  await user.click(button);
+  await user.unhover(button);
+  expect(playing(container)?.hasAttribute("data-ending")).toBe(true);
+  await user.hover(button);
+  await waitFor(() =>
+    expect(playing(container)).toHaveProperty("src", plays[1]),
+  );
+  expect(playing(container)?.hasAttribute("data-ending")).toBe(false);
 });

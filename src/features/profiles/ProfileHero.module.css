@@ -46,7 +46,9 @@
     opacity var(--profile-backdrop-duration, 0s) var(--easing-state),
     transform var(--profile-backdrop-duration, 0s) var(--easing-enter);
 }
-/* One play of an animated picture, over its still; it fades back to it. */
+/* One play of an animated picture, over its still. The still hides while it
+   plays, so a transparent animation never shows it through and the backdrop
+   keeps its strength; at the end the two crossfade. */
 .avatarBackdropPlay {
   position: absolute;
   inset: 0;
@@ -55,8 +57,16 @@
 .avatarBackdropPlay[data-ending] {
   opacity: 0;
 }
+.avatarBackdropImage[data-under-play="playing"] {
+  opacity: 0;
+  transition: none;
+}
+.avatarBackdropImage[data-under-play="ending"] {
+  transition: opacity var(--duration-settle) var(--easing-enter);
+}
 @media (prefers-reduced-motion: reduce) {
-  .avatarBackdropPlay {
+  .avatarBackdropPlay,
+  .avatarBackdropImage[data-under-play="ending"] {
     transition: none;
   }
 }

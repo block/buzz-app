@@ -11,8 +11,8 @@ export function ProfileBackdrop({
   src: string | null | undefined;
   children?: ReactNode;
   panelArtwork?: boolean;
-  /** One decoded play of an animated picture, over `src`, which stays
-   * underneath; `ending` fades it back to `src`. */
+  /** One decoded play of an animated picture, shown in place of `src`;
+   * `ending` crossfades back to `src`. */
   animation?: { src: string; ending: boolean } | undefined;
 }) {
   if (!src) return null;
@@ -24,6 +24,14 @@ export function ProfileBackdrop({
     >
       <div
         className={styles.avatarBackdropImage}
+        // Pack portraits drawn as children stay; only a still picture hides.
+        data-under-play={
+          animation && !children
+            ? animation.ending
+              ? "ending"
+              : "playing"
+            : undefined
+        }
         style={
           children
             ? undefined

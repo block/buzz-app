@@ -200,9 +200,10 @@ export function AgentCard({
   );
 }
 
-/** A card's portrait plays once each time a pointer or focus arrives, and
- * fades back as soon as both have left. Touch has no hover, so it never plays
- * a card. */
+/** A card's portrait plays once each time a pointer arrives, or keyboard
+ * focus does, and fades back as soon as both have left. Focus from a click
+ * isn't a visit, so hovering again after one still plays. Touch has no hover,
+ * so it never plays a card. */
 function usePlayWhilePointedAt(
   props: Pick<
     ComponentProps<"div">,
@@ -212,9 +213,8 @@ function usePlayWhilePointedAt(
   const [play, setPlay] = useState<number>();
   const hovered = useRef(false);
   const focused = useRef(false);
-  const arrive = () => {
-    if (!hovered.current && !focused.current) setPlay(0);
-  };
+  // Every arrival is a new play, from frame one.
+  const arrive = () => setPlay((visits) => (visits ?? 0) + 1);
   const leave = () => {
     if (!hovered.current && !focused.current) setPlay(undefined);
   };
@@ -224,8 +224,8 @@ function usePlayWhilePointedAt(
       onPointerEnter(event: PointerEvent<HTMLDivElement>) {
         props.onPointerEnter?.(event);
         if (event.pointerType === "touch") return;
-        arrive();
         hovered.current = true;
+        arrive();
       },
       onPointerLeave(event: PointerEvent<HTMLDivElement>) {
         props.onPointerLeave?.(event);
@@ -234,9 +234,11 @@ function usePlayWhilePointedAt(
       },
       onFocus(event: FocusEvent<HTMLDivElement>) {
         props.onFocus?.(event);
-        if (event.currentTarget.contains(event.relatedTarget)) return;
-        arrive();
-        focused.current = true;
+        const visible = event.target.matches(":focus-visible");
+        if (visible === focused.current) return;
+        focused.current = visible;
+        if (visible) arrive();
+        else leave();
       },
       onBlur(event: FocusEvent<HTMLDivElement>) {
         props.onBlur?.(event);

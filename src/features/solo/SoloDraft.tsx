@@ -159,6 +159,7 @@ function blankNewChat(
   const saved = mentionDraft(readView<unknown>(scope, `${key}:new-draft`, ""));
   return (
     (!composerMarkdown(saved).trim() || addressingOnly(saved)) &&
+    !saved.forward &&
     !attachmentDraftCount(session, `${scope}:${key}:new-draft`) &&
     (!Object.keys(parseSoloModelPicks(choices)).length ||
       allowUnclearedPicks) &&

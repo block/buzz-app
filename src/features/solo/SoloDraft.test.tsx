@@ -36,7 +36,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { RelaySession } from "../relay/session";
 import * as modelStorage from "../messages/solo-model-picks-storage";
-import * as composerForward from "../messages/ComposerForward";
+import { forwardClipboard } from "../messages/forward-clipboard";
+import type { ChannelMessage } from "../relay/contracts";
 import { forgetSoloModelPicks } from "../messages/solo-model-picks";
 import { readView, writeView } from "../../shared/view-state";
 import { linkedDraftKey, type LinkedChat } from "./linked-chat";
@@ -420,48 +421,61 @@ it("sends to a shared opening agent without requesting Admin", async () => {
   expect(startOptions(test)).toMatchObject({ admins: [] });
   expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["b".repeat(64)]);
 });
+const forwardHtml = (id: string) =>
+  forwardClipboard(
+    { version: 1, origin: "https://relay.example", channelId: "source", id },
+    "Original",
+  );
+const pasteForward = (id: string) => {
+  const payload = forwardHtml(id);
+  fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+};
 it("starts a chat with a pasted forward as its first message", async () => {
   const test = setup();
-  const row = { id: "c".repeat(64), channelId: "source" } as NonNullable<
-    ReturnType<typeof composerForward.useComposerForward>["row"]
-  >;
-  const loadForward = composerForward.useComposerForward;
-  const loaded = vi
-    .spyOn(composerForward, "useComposerForward")
-    .mockImplementation((...args) => ({
-      ...loadForward(...args),
-      row,
-      name: "Author",
-      problem: undefined,
-      blocked: false,
-    }));
+  // The source the viewer copied: a message in a channel they can read.
+  const row = {
+    id: "c".repeat(64),
+    channelId: "source",
+    authorId: "a".repeat(64),
+    content: "Original",
+    createdAt: 1,
+    mentions: [],
+    attachments: [],
+    participants: [],
+  } as unknown as ChannelMessage;
   const forward = vi.fn<RelaySession["messages"]["forward"]>(() =>
     "e".repeat(64),
   );
-  Object.assign(test.messages, { forward });
-  writeView("test", "solo:new-draft", {
-    ...taggedDraft("See this"),
-    forward: {
-      version: 1,
-      origin: "https://relay.example",
-      channelId: "source",
-      id: row.id,
-    },
+  Object.assign(test.messages, { forward, forwardProblem: () => undefined });
+  Object.assign(test.session, {
+    scope: `https://relay.example:${"f".repeat(64)}`,
+    unread: {},
+    thread: () => ({
+      snapshot: () => ({ status: "ready", root: row, replies: [] }),
+      subscribe: () => () => {},
+      refresh: async () => {},
+      dispose() {},
+    }),
   });
-  try {
-    render(
-      <SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />,
-    );
-    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
-    await waitFor(() => expect(forward).toHaveBeenCalledOnce());
-  } finally {
-    loaded.mockRestore();
-  }
-  expect(forward.mock.calls[0]?.slice(1, 4)).toEqual([
-    row,
-    "Author",
-    "@Member agent See this",
-  ]);
+  Object.assign(test.session.channels, {
+    describe: () => ({ state: "found" }),
+  });
+  writeView("test", "solo:new-draft", taggedDraft("See this"));
+  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
+  pasteForward(row.id);
+  await screen.findByRole("button", { name: "Remove forwarded message" });
+  const send = screen.getByRole("button", { name: "Send message" });
+  await waitFor(() => expect(send).toBeEnabled());
+  await userEvent.click(send);
+  await waitFor(() => expect(forward).toHaveBeenCalledOnce());
+  expect(forward.mock.calls[0]?.[1]).toMatchObject({ id: row.id });
+  expect(forward.mock.calls[0]?.[3]).toBe("@Member agent See this");
   expect(forward.mock.calls[0]?.[5]?.mentions).toEqual(["a".repeat(64)]);
   expect(test.messages.send).not.toHaveBeenCalled();
 });
@@ -484,6 +498,17 @@ it.each([
     kept: () =>
       expect(
         screen.getByRole("button", { name: "Remove notes.txt" }),
+      ).toBeInTheDocument(),
+  },
+  {
+    begun: "a forward",
+    begin: async () => {
+      pasteForward("c".repeat(64));
+      await screen.findByRole("button", { name: "Remove forwarded message" });
+    },
+    kept: () =>
+      expect(
+        screen.getByRole("button", { name: "Remove forwarded message" }),
       ).toBeInTheDocument(),
   },
   {

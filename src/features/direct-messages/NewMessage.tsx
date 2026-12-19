@@ -186,7 +186,14 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
         : {}),
     recipients: keyFor(people),
     draft: mentionDraft(value.draft),
-    attachments: item.event.tags.filter(([name]) => name === "imeta"),
+    // A forward's event also carries its source's media, ahead of the
+    // files this message added.
+    attachments: item.event.tags
+      .filter(([name]) => name === "imeta")
+      .filter(
+        (_tag, index, all) =>
+          !Number.isInteger(value.files) || index >= all.length - value.files,
+      ),
     people,
   };
 }
@@ -641,6 +648,7 @@ export function NewMessage({
                 draft,
                 ...(workspace ? { workspace } : {}),
                 ...(starred ? { starred } : {}),
+                ...(forward ? { files: uploaded.length } : {}),
               }),
             };
             return forward
@@ -870,6 +878,7 @@ export function NewMessage({
           channelId={draftChannel}
           focusRequest={composerFocus}
           channelName={recipientNames || "new message"}
+          forwardAudience="The recipients"
           label={recipientNames ? `Message ${recipientNames}` : "New message"}
           placeholder={recipientNames ? undefined : ""}
           disabled={!recipients.length}

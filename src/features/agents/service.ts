@@ -1,6 +1,7 @@
 import { createAgentWorkspaces } from "./agent-workspaces";
 import { connectExternalAgent } from "./external-bridge";
 import { MODEL_FIELDS, resolveModelRoute, routable } from "./model-routing";
+import type { AttentionPrototypeRoute } from "./attention-runner-prototype";
 import { hasMember } from "../relay/membership";
 import { wakeGap } from "../relay/wake-gap";
 import { followUpQueue } from "../messages/follow-up-queue";
@@ -1184,6 +1185,7 @@ export class AgentsService extends Service implements Agents {
      * the run handle below reaches it: cordis hands plugins a proxy that
      * reads any property, so it is no field. */
     deviceSettings?: DeviceSettings,
+    attentionPrototypeRoute?: AttentionPrototypeRoute,
   ) {
     super(ctx, "agents");
     const recovered = agentPageRecovered();
@@ -1301,6 +1303,24 @@ export class AgentsService extends Service implements Agents {
     /** The catch-up progress this program last read or saved. */
     let savedProgress: Checkpoints = {};
     const runners = new AgentRunners({
+      ...(import.meta.env.MODE === "test" &&
+        attentionPrototypeRoute && {
+          attentionPrototype: {
+            route: attentionPrototypeRoute,
+            authority: (agent) => {
+              const source = ownerReads(
+                this.relay(agent.key),
+                pubkeyOf(agent.key),
+              );
+              if (!source)
+                throw new Error("The agent's community is not connected");
+              return {
+                relayAuthor: source.relayAuthor?.(),
+                signingAuthority: source.workflowAuthority() ?? null,
+              };
+            },
+          },
+        }),
       startupRecovery: this.mentionListeners.restarting
         ? "restart"
         : recovered

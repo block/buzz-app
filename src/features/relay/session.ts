@@ -143,6 +143,7 @@ import {
 } from "./sidebar-preferences";
 import { sidebarSortNeedsActivity } from "./sidebar-sort";
 import { createSidebarPreferencesStore } from "./sidebar-preferences-store";
+import { newWorkspaceSortPreference } from "../channel-navigation/new-workspace-sort-preference";
 import { createUserStatuses } from "./user-status";
 import { USER_STATUS_KIND } from "./user-status-policy";
 import { createEmojiDirectory } from "./emoji-directory";
@@ -3311,6 +3312,7 @@ export function createRelaySession(
   const sidebarPreferences = createSidebarPreferencesStore({
     read: readPreferences,
     readAfterWrite: (signal) => readPreferences(signal, "strong"),
+    sortNewWorkspacesByRecent: newWorkspaceSortPreference.read,
     available: !!transport?.decodeSidebarPreferences,
     write: assignWorkspace ? writeWorkspaceAssignment : undefined,
     writeStar: (() => {

@@ -59,6 +59,7 @@ import {
   setNewChannelsPrivatePreference,
   useNewChannelsPrivatePreference,
 } from "../features/channels/new-channel-privacy-preference";
+import { newWorkspaceSortPreference } from "../features/channel-navigation/new-workspace-sort-preference";
 import {
   setMessageSortPreference,
   useMessageSortPreference,
@@ -139,6 +140,8 @@ export function AppearanceSettings({
   const unreadFirst = useUnreadFirstPreference();
   const linksInBrowser = useOpenLinksInBrowser();
   const newChannelsPrivate = useNewChannelsPrivatePreference();
+  const newWorkspacesRecent = newWorkspaceSortPreference.usePreference();
+  const newWorkspaceSortError = newWorkspaceSortPreference.useSaveError();
   const messageSort = useMessageSortPreference();
   const clock = useClockPreference();
   const names = useNamePreference();
@@ -650,6 +653,28 @@ export function AppearanceSettings({
                       }
                     >
                       Retry saving channel privacy preference
+                    </Button>
+                  </>
+                )
+              }
+            />
+            <SwitchPreferenceRow
+              label="Sort new workspaces by recent activity"
+              description="Sets the starting sort order for workspaces created on this device, including by your agents. You can still change each workspace’s sort."
+              checked={newWorkspacesRecent}
+              onCheckedChange={newWorkspaceSortPreference.set}
+              feedback={
+                newWorkspaceSortError && (
+                  <>
+                    <p role="alert">{newWorkspaceSortError}</p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        newWorkspaceSortPreference.set(newWorkspacesRecent)
+                      }
+                    >
+                      Retry saving workspace sort preference
                     </Button>
                   </>
                 )

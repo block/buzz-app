@@ -88,6 +88,14 @@ export function matchCompletion(
     }
   );
 }
+/** A provider's declared popup style, or undefined for the plain list. */
+export function completionStyle(
+  value: unknown,
+): NonNullable<ComposerCompletion["style"]> | undefined {
+  return value === "emoji" || value === "mention" || value === "channel"
+    ? value
+    : undefined;
+}
 const DEFAULT_END_KEYS: readonly string[] = Object.freeze([" "]);
 /** A provider's declared end keys, keeping only Space and single punctuation
  * or symbol characters (one UTF-16 unit, as the composer types a terminator);
@@ -143,6 +151,12 @@ export function completionResult(
       continue;
     const edit = item.edit;
     const host = chosenWorkspace(edit) !== undefined;
+    // Only a bundled provider names someone without notifying them; any
+    // other provider's choice is a plain mention.
+    const mentionEdit = ({ quiet, ...mention }: MentionRecipient) =>
+      quiet === true && provider && isBundledContribution(provider)
+        ? { ...mention, quiet }
+        : mention;
     // Provenance is the registered entry, never an id, title or flag the
     // provider reports about itself.
     const token =
@@ -185,7 +199,12 @@ export function completionResult(
         label: item.label,
         ...(typeof item.detail === "string" ? { detail: item.detail } : {}),
         preview: item.preview,
-        ...(item.agent === true && !supplement ? { agent: true } : {}),
+        ...(item.agent === true &&
+        !supplement &&
+        provider &&
+        isBundledContribution(provider)
+          ? { agent: true }
+          : {}),
         ...(typeof item.group === "string" &&
         item.group &&
         !supplement &&
@@ -221,7 +240,7 @@ export function completionResult(
                       ),
                     }
                   : "mention" in edit
-                    ? { mention: Object.freeze({ ...edit.mention }) }
+                    ? { mention: Object.freeze(mentionEdit(edit.mention)) }
                     : { text: edit.text },
             ),
       }),
@@ -243,6 +262,12 @@ export function completionResult(
           spacePending: Object.freeze({
             name: result.spacePending.name,
             resolve: result.spacePending.resolve,
+            ...(result.spacePending.quiet === true &&
+            !supplement &&
+            provider &&
+            isBundledContribution(provider)
+              ? { quiet: true as const }
+              : {}),
           }),
         }
       : {}),

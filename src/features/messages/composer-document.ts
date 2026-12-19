@@ -6,7 +6,8 @@ import {
 } from "prosemirror-model";
 import { bulletList, orderedList, listItem } from "prosemirror-schema-list";
 import { composerLinkUrl } from "./composer-link";
-import { MAX_MARKDOWN_LENGTH, scanMarkdown } from "../relay/message-content";
+import { scanMarkdown } from "../relay/message-content";
+import { DOCUMENT_DRAFT_LENGTH } from "../markdown/document-profile";
 import type {
   MentionDraft,
   DraftRecipient,
@@ -16,6 +17,7 @@ import type { ComposerResource } from "../conversation/contracts";
 import {
   composerToken,
   composerTokenText,
+  foreignToken,
   type ComposerToken,
 } from "./composer-token";
 
@@ -172,6 +174,10 @@ export const composerSchema = new Schema<
       attrs: {
         source: {},
         recipient: { default: null },
+        /** A person named with `@.`: a reference, never a recipient. Kept apart
+         * from `recipient` so a build without quiet mentions, which drops
+         * attributes it doesn't know, reads the chip as its plain text. */
+        reference: { default: null },
         /** Host-owned `{ uri, label }`; valid only while `source` is its link. */
         resource: { default: null },
         /** A `ComposerToken` whose label is `source`; never a recipient. */
@@ -302,8 +308,11 @@ export function readComposerDocument(
     const content = (node: EditorNode, position: number): EditorNode => {
       const start = source.source(position),
         end = source.source(position + node.nodeSize);
-      const valid = (identity: { pubkey: string; name: string }) =>
-        draft.recipients.some(
+      const valid = (
+        identity: { pubkey: string; name: string },
+        list: readonly DraftRecipient[] = draft.recipients,
+      ) =>
+        list.some(
           (item) =>
             item.pubkey === identity.pubkey &&
             item.name === identity.name &&
@@ -320,6 +329,12 @@ export function readComposerDocument(
         // The resolver died with the previous editor; the typed text stands.
         if (node.attrs.pending)
           return composerSchema.text(node.attrs.source, marks);
+        // A newer build's chip stays the literal text it stood for.
+        if (foreignToken(node.attrs.semantic))
+          return composerSchema.text(
+            node.attrs.source,
+            composerSchema.marks.literal.create().addToSet(marks),
+          );
         const resource = composerResource(node.attrs.resource);
         const semantic = composerToken(node.attrs.semantic);
         return node.type.create(
@@ -332,6 +347,11 @@ export function readComposerDocument(
             recipient:
               node.attrs.recipient && valid(node.attrs.recipient)
                 ? node.attrs.recipient
+                : null,
+            reference:
+              node.attrs.reference &&
+              valid(node.attrs.reference, draft.quiet ?? [])
+                ? node.attrs.reference
                 : null,
             resource:
               resource &&
@@ -369,6 +389,10 @@ export function readComposerDocument(
           editAsText: !!token.editAsText,
           recipient:
             draft.recipients.find(
+              (item) => item.start === token.start && item.end === token.end,
+            ) ?? null,
+          reference:
+            draft.quiet?.find(
               (item) => item.start === token.start && item.end === token.end,
             ) ?? null,
         }),
@@ -497,6 +521,7 @@ function project(doc: EditorNode) {
   let hasBlock = false;
   const positions = new Array<number>(doc.content.size + 1).fill(0);
   const recipients: DraftRecipient[] = [];
+  const quiet: DraftRecipient[] = [];
   const pending: PendingMention[] = [];
   const carets: number[] = [];
   const blocks: { from: number; to: number; start: number; code: boolean }[] =
@@ -585,6 +610,13 @@ function project(doc: EditorNode) {
       });
       if (node.attrs.recipient)
         recipients.push({ ...node.attrs.recipient, start, end: text.length });
+      if (node.attrs.reference)
+        quiet.push({
+          ...node.attrs.reference,
+          quiet: true,
+          start,
+          end: text.length,
+        });
       if (node.attrs.pending)
         pending.push({ ...node.attrs.pending, start, end: text.length });
     }
@@ -596,6 +628,7 @@ function project(doc: EditorNode) {
     draft: {
       text,
       recipients,
+      ...(quiet.length ? { quiet } : {}),
       ...(pending.length ? { pending } : {}),
       document: { version: 1, content: doc.toJSON() },
     } satisfies MentionDraft,
@@ -698,7 +731,7 @@ function read(
   )
     return;
   const pending = [{ node: value.content, depth: 0 }];
-  const limit = mode === "document" ? MAX_MARKDOWN_LENGTH : 16000;
+  const limit = mode === "document" ? DOCUMENT_DRAFT_LENGTH : 16000;
   let count = 0,
     length = 0;
   while (pending.length) {
@@ -745,9 +778,11 @@ function read(
       ) {
         const token = composerToken(node.attrs.semantic);
         if (
-          !token ||
-          composerTokenText(token) !== node.attrs.source ||
+          (token
+            ? composerTokenText(token) !== node.attrs.source
+            : !foreignToken(node.attrs.semantic) || !node.attrs.source) ||
           ("recipient" in node.attrs && node.attrs.recipient) ||
+          ("reference" in node.attrs && node.attrs.reference) ||
           ("resource" in node.attrs && node.attrs.resource) ||
           ("pending" in node.attrs && node.attrs.pending)
         )

@@ -1,5 +1,5 @@
-import { MentionCompletion } from "./MentionCompletion";
-import { mentionQuery } from "./mention-query";
+import { MentionCompletion, QuietMentionCompletion } from "./MentionCompletion";
+import { mentionQuery, quietMentionQuery } from "./mention-query";
 import type { PluginModule } from "../../plugins/api";
 import { MENTION_END_KEYS } from "../../features/messages/mention-draft";
 import { MentionPicker } from "./MentionPicker";
@@ -13,13 +13,25 @@ export const apply: PluginModule["apply"] = (ctx) => {
     title: "Mention",
     order: -10,
     endKeys: MENTION_END_KEYS,
-    match: ({ text, start }) => mentionQuery(text, start),
+    style: "mention",
+    match: ({ text, start }) =>
+      quietMentionQuery(text, start) ? null : mentionQuery(text, start),
     component: MentionCompletion,
+  });
+  ctx.conversation.registerCompletion({
+    id: "quiet",
+    title: "Name without notifying",
+    order: -10,
+    endKeys: MENTION_END_KEYS,
+    style: "mention",
+    match: ({ text, start }) => quietMentionQuery(text, start),
+    component: QuietMentionCompletion,
   });
   ctx.conversation.registerCompletion({
     id: "folders",
     title: "Folders",
     endKeys: MENTION_END_KEYS,
+    style: "mention",
     match: ({ text, start }) => folderQuery(text, start),
     component: FolderCompletion,
   });
@@ -27,6 +39,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     id: "skills",
     title: "Skills",
     endKeys: MENTION_END_KEYS,
+    style: "mention",
     match: ({ text, start }) => skillQuery(text, start),
     component: SkillCompletion,
   });

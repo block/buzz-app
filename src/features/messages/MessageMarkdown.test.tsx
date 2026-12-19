@@ -280,6 +280,13 @@ second
         "<table><thead><tr><th>a     b</th></tr></thead><tbody><tr><td>c   d</td></tr></tbody></table>" +
         '<p><code>a    b</code></p><pre><code tabindex="-1">one\n  two\n</code>',
     );
+    expect(
+      render(
+        "## Two\n\n### Three\n\n#### Four\n\n##### Five\n\n###### Six\n\ntext",
+      ),
+    ).toContain(
+      "<h2>Two</h2><h3>Three</h3><h4>Four</h4><h5>Five</h5><h6>Six</h6><p>text</p>",
+    );
   });
 
   it("renders inline and fenced code without parsing markdown inside it", () => {
@@ -2387,6 +2394,46 @@ it("marks a mention the message named only as a reference, since it notified nob
   });
   expect(copy).toContain("data-mention-kind");
   expect(copy).not.toContain("data-mention-reference");
+  // A profile link is a name, not a recipient: it notified someone only
+  // when the message also tagged them, so it reads as the draft did.
+  const link = `[@Sam](${profileTarget(other)}) can you look`;
+  const linked = render(link, {
+    participantProfiles: profiles,
+    patch: { mentions: [] },
+  });
+  expect(linked).toContain("Sam wasn&#x27;t notified");
+  expect(
+    render(link, {
+      participantProfiles: profiles,
+      patch: { mentions: [other] },
+    }),
+  ).not.toContain("wasn&#x27;t notified");
+  // An edit carries no tags, so the original recipients stay notified.
+  const edited = (mentions: string[]) =>
+    render(link, {
+      participantProfiles: profiles,
+      patch: { mentions, edited: true },
+    });
+  expect(edited([other])).not.toContain("wasn&#x27;t notified");
+  expect(edited([])).toContain("Sam wasn&#x27;t notified");
+});
+
+it("tells the viewer a name of theirs the message didn't tag wasn't notified", () => {
+  const session = { ...createRelaySession(null).session, viewer: smith };
+  const view = renderDom(
+    <MessageMarkdown
+      {...props("@Mic Smith and @Mic", {
+        session,
+        patch: { mentions: [mic], mentionReferences: [smith] },
+      })}
+    />,
+  );
+  expect(
+    view.getByRole("button", { name: "View Mic Smith profile" }),
+  ).toHaveAccessibleDescription("Mic Smith wasn't notified");
+  expect(
+    view.getByRole("button", { name: "View Mic profile" }),
+  ).not.toHaveAccessibleDescription();
 });
 
 it("renders frozen forwarded mention labels without source profiles or notifications", () => {

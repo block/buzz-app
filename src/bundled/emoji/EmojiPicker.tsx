@@ -38,7 +38,7 @@ import { GifPicker } from "./GifPicker";
 import type { EmojiSearchSelection } from "./emoji-mart";
 import { PREVIEW_ACTION_SLOT, type AddEmoji } from "./add-emoji";
 import { SKIN_TONE_SLOT, defaultSkinTone, toneHand } from "./skin-tone";
-import { rootFontSize, spaciousGrid } from "./picker-layout";
+import { composerAnchor, rootFontSize, spaciousGrid } from "./picker-layout";
 const NO_ADD_EMOJI = {
   snapshot: () => undefined,
   subscribe: () => () => {},
@@ -52,13 +52,32 @@ const MAX_PER_LINE = 8;
 const PICKER_COLUMN_CHROME = 44;
 // Two balanced scrollbar lanes plus the gaps between fixed-size slots.
 const PICKER_CHROME = 72;
-function tokenPx(document: Document, token: string, fallback: number) {
+const tokenPxCache = new WeakMap<
+  Document,
+  { fontSize: number; values: Map<string, number> }
+>();
+function tokenPx(
+  document: Document,
+  token: string,
+  fallback: number,
+  fontSize?: number,
+) {
+  const rootSize = fontSize ?? rootFontSize(document);
+  let entry = tokenPxCache.get(document);
+  if (!entry || entry.fontSize !== rootSize) {
+    entry = { fontSize: rootSize, values: new Map() };
+    tokenPxCache.set(document, entry);
+  }
+  const cached = entry.values.get(token);
+  if (cached !== undefined) return cached;
   const probe = document.createElement("div");
   probe.style.cssText = `position:absolute;visibility:hidden;width:var(${token})`;
   document.body.appendChild(probe);
   const width = probe.getBoundingClientRect().width;
   probe.remove();
-  return width || fallback;
+  const resolved = width || fallback;
+  if (width > 0) entry.values.set(token, resolved);
+  return resolved;
 }
 const NO_ENTRIES: readonly CustomEmoji[] = [];
 
@@ -179,9 +198,10 @@ export function EmojiPicker({
     if (!open || disabled || !(container instanceof HTMLElement)) return;
     const root = document.documentElement;
     const resize = () => {
-      const scale = rootFontSize(document) / 16;
-      const emojiSize = tokenPx(document, EMOJI_SIZE, 28 * scale);
-      const slot = tokenPx(document, EMOJI_SLOT, 40 * scale);
+      const rootSize = rootFontSize(document);
+      const scale = rootSize / 16;
+      const emojiSize = tokenPx(document, EMOJI_SIZE, 28 * scale, rootSize);
+      const slot = tokenPx(document, EMOJI_SLOT, 40 * scale, rootSize);
       setLayout({
         scale,
         emojiSize,
@@ -561,7 +581,12 @@ export function EmojiPicker({
         anchor={
           reaction
             ? (externalTrigger?.anchor ?? externalTrigger?.ref)
-            : () => controls.current?.closest("form") ?? trigger.current
+            : () => {
+                const form = controls.current?.closest("form");
+                return form && trigger.current
+                  ? composerAnchor(form, trigger.current)
+                  : (form ?? trigger.current);
+              }
         }
         sideOffset={reaction ? 6 : 4}
         collisionPadding={16}

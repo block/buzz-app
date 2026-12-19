@@ -1,3 +1,4 @@
+import type { RoutingStore } from "./routing-store";
 import type { PublishOptions } from "../../buzz-mcp/client";
 import type { DeviceSettings } from "../../shared/device-settings";
 import { freezeArray } from "../../shared/freeze-array.ts";
@@ -189,6 +190,8 @@ export type RunnerHandleHost = {
   /** What each of the agent's watches spent over the last week. */
   spend?(key: AgentKey, signal: AbortSignal): Promise<AttentionSpend>;
   recentAttention?(key: AgentKey): Promise<readonly AttentionActivity[]>;
+  /** The agent's routing records, for its handle. */
+  routing?(key: AgentKey): RoutingStore | undefined;
 };
 
 /** Runner wake-queue inspection and cancellation exposed through AgentAttention. */
@@ -441,6 +444,8 @@ export function createRunnerHandle(
   lifetime = runner.controller.signal,
 ): AgentHandle {
   const protection = host.protection?.(agent);
+  // Only for an agent whose controller runs routing records.
+  const routing = host.routing?.(agent.key);
   const settings = run ? host.settings?.() : undefined;
   const workspaces = run ? host.workspaces?.(agent) : undefined;
   const creations = new Map<string, (event: RelayEvent) => void>();
@@ -757,6 +762,25 @@ export function createRunnerHandle(
         return notes.map((note) => note.text);
       },
       attention: createRunnerAttention(host, agent.key, lifetime, wakeControls),
+      // Its changes are decided under this run's lifetime, as an Attention
+      // write's are.
+      ...(routing && {
+        routing: (({ read, update }) => ({
+          read,
+          update: (
+            slug: string,
+            change: Parameters<RoutingStore["update"]>[1],
+            options?: Parameters<RoutingStore["update"]>[2],
+          ) =>
+            update(slug, change, {
+              ...options,
+              check: () => {
+                lifetime.throwIfAborted();
+                options?.check?.();
+              },
+            }),
+        }))(routing),
+      }),
     },
     () => lifetime.throwIfAborted(),
   );

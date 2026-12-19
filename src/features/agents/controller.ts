@@ -9,6 +9,8 @@
 // allow. A controller that throws, times out or answers something invalid
 // counts as `default`: the wake goes on as if there were none.
 import type { AgentKey } from "./membership";
+import type { Diagnostic } from "./routing-store";
+import type { RouteValue, RoutingSet } from "./routing-records";
 import type { Trigger } from "./types";
 
 /** What a controller decides for one wake. */
@@ -88,6 +90,10 @@ export type AgentController = Readonly<{
    * (built-in delivery, a watch's classifier included), or `turn` for a
    * controller that replaces classifiers. */
   failure?: "default" | "turn";
+  /** Whether it runs the agent's routing records (`ctx.agents.routing`). Only
+   * an agent whose controller does is offered the routing tools: nothing else
+   * would run what they write. */
+  routing?: true;
   route(
     input: ControllerInput,
   ): Promise<ControllerDecision> | ControllerDecision;
@@ -111,6 +117,52 @@ export type ControllerTools = Readonly<{
   ): Promise<ControllerToolResult>;
 }>;
 
+/** An agent's routing on its community, from `ctx.agents.routing(agent)`
+ * (NIP-AP "Routing"): its route, function and settings
+ * records in its attention channel, and diagnostics in its diagnostics
+ * channel. The agent signs what is written. Only an agent whose Attention is
+ * kept on its community has them; every call rejects otherwise. */
+export type ControllerRouting = Readonly<{
+  /** Every routing record, from the agent's Attention set: applied routes by
+   * key (`mention` or `watch/<id>`), functions by id, the settings, and the
+   * records left out with why (`skipped`). A function applies only from a
+   * revision the agent or its owner signed; routes and settings trust the
+   * channel's roster. A route that chooses or drops for a timer is skipped,
+   * with its `entry` when it is valid and only not applied. Each entry has the
+   * record's `value` as stored, and its `head`. */
+  read(signal?: AbortSignal): Promise<RoutingSet>;
+  /** Classifier migration (NIP-AP "Classifier migration"): writes
+   * `route/watch/<watchId>` as the agent, only when the watch has no route, or
+   * its route is still `migrated` and its `classifier_hash` differs from
+   * `route`'s. `route` must be a `choice` with `migrated: true` and a
+   * `classifier_hash`, with exactly the options `turn` and `drop`, and the
+   * hash must be that of the watch's classifier now: a watch that is gone,
+   * has no classifier or has another one writes nothing. A route the agent or
+   * its owner wrote is never replaced. Otherwise it writes nothing and
+   * resolves why. The write goes over the head it read, and decides again
+   * over a newer head after a conflict. */
+  migrate(
+    watchId: string,
+    route: Omit<RouteValue, "type">,
+    signal?: AbortSignal,
+  ): Promise<
+    | Readonly<{ written: true; head: string | undefined }>
+    | Readonly<{ written: false; reason: string }>
+  >;
+  /** Posts one diagnostic as the agent in its diagnostics channel, only while
+   * the agent's routing settings have `telemetry` on; otherwise posts nothing.
+   * Resolves the message's event id, or undefined when nothing was posted.
+   * The message carries the `outcome`, `route`, `option`, `reason`, `event`
+   * and `link` tags and no text of the wake. */
+  diagnose(
+    diagnostic: Diagnostic,
+    signal?: AbortSignal,
+  ): Promise<string | undefined>;
+  /** The agent's diagnostics channel: hidden, private, its owner's and the
+   * agent's, and any agents its owner adds. Made on first use. */
+  diagnosticsChannel(signal?: AbortSignal): Promise<string>;
+}>;
+
 /** A controller as a plugin registers it, with `ctx.agents.registerController`.
  * Its `id` is local to the plugin: the host stores `<plugin id>/<id>`. */
 export type PluginController = Readonly<{
@@ -119,6 +171,10 @@ export type PluginController = Readonly<{
   description?: string;
   /** What its failure counts as; see `AgentController.failure`. */
   failure?: "default" | "turn";
+  /** Set when it runs the agent's routing records (`ctx.agents.routing`), so
+   * an agent that chooses it gets the routing tools (`attn_route_*`,
+   * `attn_fn_*`, `attn_telemetry`); no other agent does. */
+  routing?: true;
   route(
     input: Omit<ControllerInput, "acted"> &
       Readonly<{ tools: ControllerTools }>,

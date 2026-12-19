@@ -445,15 +445,12 @@ if that desktop app is up and running.
   **Reload settings**, then pick the harness again to review the updated preview.
 - **Animated picture**: in an agent's avatar picker choose **Upload image**
   and pick an animated GIF or WebP. It plays on the agent's card and details
-  page, in Attention, beside the agent's current response (including in compact
-  conversations) and, for your own agents, in its expanded profile. Hover or
-  focus a conversation avatar to play it and its open profile preview. Sidebar
-  entries and idle replies show a still. It keeps its transparent background,
-  and Reduce Motion keeps it still. The still stays visible while an animation
-  loads or if it can't load. Animations can be up to 512 × 512 pixels, 3.5 MB
-  and 64 frames at full size (smaller ones can have more frames); a larger
-  WebP, or GIF up to 10 MB, can be used as a still picture. GIF and WebP avatars
-  saved earlier play too, without uploading them again.
+  page and in Attention. It keeps its transparent background, and Reduce Motion
+  keeps it still. The still stays visible while an animation loads or if it
+  can't load. Animations can be up to 512 × 512 pixels, 3.5 MB and 64 frames at
+  full size (smaller ones can have more frames); a larger WebP, or GIF up to
+  10 MB, can be used as a still picture. GIF and WebP avatars saved earlier play
+  too, without uploading them again.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose or Pi agent starts with, such as API keys. They're
   kept in the OS credential store on this computer, never synced, and values

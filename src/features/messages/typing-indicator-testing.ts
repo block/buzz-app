@@ -33,12 +33,7 @@ export function fixture() {
     ],
     [other, { name: "Other" }],
   ]);
-  const library = {
-    identities: [
-      { pubkey: agent, name: "Agent" },
-      { pubkey: other, name: "Other" },
-    ],
-  };
+  const library = { identities: [{ pubkey: agent }, { pubkey: other }] };
   const rows = [
     { id: root, content: "First task" },
     { id: secondRoot, content: "Second task" },

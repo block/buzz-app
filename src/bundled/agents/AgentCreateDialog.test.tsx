@@ -668,11 +668,9 @@ it.each(["webp"])(
     // Once its animation decodes, the picker plays it as it does a pack avatar.
     await waitFor(() =>
       expect(
-        [
-          ...within(dialog)
-            .getByRole("img", { name: "Selected avatar" })
-            .querySelectorAll("img"),
-        ].at(-1),
+        within(dialog)
+          .getByRole("img", { name: "Selected avatar" })
+          .querySelector("img"),
       ).toHaveAttribute(
         "src",
         expect.stringContaining(encodeURIComponent(animation)),

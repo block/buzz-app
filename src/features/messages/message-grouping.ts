@@ -40,15 +40,6 @@ export function publicMessageNeighbor(
   direction: -1 | 1,
   gutterIds?: ReadonlySet<string>,
 ) {
-  return rows[publicMessageNeighborIndex(rows, index, direction, gutterIds)];
-}
-
-function publicMessageNeighborIndex(
-  rows: readonly ChannelMessage[],
-  index: number,
-  direction: -1 | 1,
-  gutterIds?: ReadonlySet<string>,
-) {
   for (
     let next = index + direction;
     next >= 0 && next < rows.length;
@@ -56,10 +47,10 @@ function publicMessageNeighborIndex(
   ) {
     const row = rows[next];
     if (!row || gutterIds?.has(row.id)) continue;
-    if (row.audience !== "agents") return next;
-    if (rows[index] && row.authorId !== rows[index]?.authorId) break;
+    if (row.audience !== "agents") return row;
+    if (rows[index] && row.authorId !== rows[index]?.authorId) return undefined;
   }
-  return -1;
+  return undefined;
 }
 
 /** The conversation's latest message for its working cue: the newest public
@@ -80,56 +71,6 @@ export function newestRow(
     if (row && test(row)) return row;
   }
   return undefined;
-}
-
-/** Bubbles end a group with its avatar; compact lists start it with one. Only
- * the group joined by the current response cue can borrow its playback. */
-/** The agent whose reply group's portrait plays: the cue's responding agent,
- * or one whose live bubble joins its own latest message, since in compact rows
- * that bubble hides its portrait and the group's shows instead. */
-export function respondingPortraitAgent(
-  activity: {
-    agents: readonly string[];
-    responding: readonly string[];
-    joined: readonly string[];
-  },
-  lastAuthorId: string | undefined,
-): string | undefined {
-  const cue = activity.agents[0];
-  if (cue && activity.responding.includes(cue)) return cue;
-  return activity.joined.find((agent) => agent === lastAuthorId);
-}
-
-export function responseAvatarAnchors(
-  rows: readonly ChannelMessage[],
-  respondingAgent: string | undefined,
-  sameGroup: (
-    previous: ChannelMessage,
-    current: ChannelMessage,
-  ) => boolean = continuesMessageGroup,
-): ReadonlySet<string> {
-  if (!respondingAgent) return new Set();
-  let index = publicMessageNeighborIndex(rows, rows.length, -1);
-  const last = rows[index];
-  if (
-    last?.authorId !== respondingAgent ||
-    last.membership ||
-    last.workflowOwnerId
-  )
-    return new Set();
-  let first = last;
-  while (index > 0) {
-    index = publicMessageNeighborIndex(rows, index, -1);
-    const previous = rows[index];
-    if (
-      !previous ||
-      previous.threadRootId !== first.threadRootId ||
-      !sameGroup(previous, first)
-    )
-      break;
-    first = previous;
-  }
-  return new Set([first.id, last.id]);
 }
 
 /** Consecutive eligible titles share a measured seam. Day and unread dividers

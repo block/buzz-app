@@ -684,8 +684,7 @@ export const COMPONENTS: readonly ComponentDefinition[] = [
     name: "Avatar",
     purpose:
       "Show a person or agent with an image or stable fallback. Use a circle for a person and a squircle for an agent, based on identity data supplied by the caller.",
-    behavior:
-      "Base UI Avatar. Optional fallbackSrc retains still artwork during alternate-image loading and failure.",
+    behavior: "Base UI Avatar.",
     variants: [
       "tiny",
       "compact",

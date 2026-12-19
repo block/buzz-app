@@ -889,6 +889,64 @@ it("retries an unchanged failed forward that carries its source's media", async 
   expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
 });
 
+it("retries an unchanged failed forward whose source can no longer be loaded", async () => {
+  const t = setup();
+  groupHistory(t);
+  // The source was deleted: the relay no longer serves it.
+  const source = message(another, group, "Look at this", 1_700_000_000);
+  const history = t.query.getMockImplementation();
+  t.query.mockImplementation(
+    async (filters) =>
+      (await threadWindowQuery(
+        { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+        filters,
+        t.events,
+      )) ??
+      (await history?.(filters)) ??
+      [],
+  );
+  // The forward's event copies the source's media; this message added none.
+  const event = message(viewer, channel, "Look at this", 1_700_000_001, [
+    ["imeta", "url https://relay.example/media/a.png", `x ${"a".repeat(64)}`],
+  ]);
+  await t.storage.save([
+    {
+      event,
+      signed: event,
+      delivery: "failed",
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new-forward",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: {
+            text: "",
+            recipients: [],
+            firstForward: {
+              version: 1,
+              origin: "https://relay.example",
+              channelId: group,
+              id: source.id,
+            },
+          },
+          files: 0,
+        }),
+      },
+    },
+  ]);
+  t.mount(t.create());
+  await screen.findByText(/^Couldn't load this message\./);
+  expect(send()).toBeDisabled();
+  await t.user.click(
+    screen.getByRole("button", { name: "Retry without changes" }),
+  );
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, event.id),
+  );
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
+});
+
 it("loads matching DM history inline and keeps the draft while recipients change", async () => {
   const t = setup();
   t.events.unshift(

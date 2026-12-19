@@ -6449,6 +6449,21 @@ describe("goose turns through the agent gateway", () => {
     try {
       await f.deliver(root, dispatched());
       await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      // A follow-up goose took fails with the turn, not as stopped.
+      const workingUntil = vi.fn<Delivery["workingUntil"]>();
+      await f.deliver(
+        message("2", "@Gander and the tests", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+        { ...dispatched(), workingUntil },
+      );
+      await vi.waitFor(() =>
+        expect(f.fake.geese[0]?.turns[0]?.steered).toHaveLength(1),
+      );
       g.opens[0]?.onEvent({
         type: "finished",
         request: 1,
@@ -6458,6 +6473,11 @@ describe("goose turns through the agent gateway", () => {
       await vi.waitFor(() => expect(f.published).toHaveLength(1));
       expect(f.published[0]?.content).toContain(refusedBy(403));
       expect(f.published[0]?.content).not.toContain(CHANGED);
+      await expect(workingUntil.mock.calls[0]?.[0]).resolves.toMatchObject({
+        ok: false,
+      });
+      await flush(30);
+      expect(f.published).toHaveLength(1);
     } finally {
       f.runtime.dispose();
     }

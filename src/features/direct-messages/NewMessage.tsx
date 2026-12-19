@@ -44,6 +44,7 @@ import { MessageComposer } from "../messages/MessageComposer";
 import {
   hasDraftContent,
   mentionDraft,
+  newConversationDraft,
   type MentionDraft,
 } from "../messages/mention-draft";
 import {
@@ -645,7 +646,7 @@ export function NewMessage({
               key: recoveryKey,
               value: JSON.stringify({
                 people: recipients.map(recipientView),
-                draft,
+                draft: newConversationDraft(draft),
                 ...(workspace ? { workspace } : {}),
                 ...(starred ? { starred } : {}),
                 ...(forward ? { files: uploaded.length } : {}),

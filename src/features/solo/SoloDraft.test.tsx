@@ -479,7 +479,23 @@ it("starts a chat with a pasted forward as its first message", async () => {
   const { row, forward } = forwardSource(test);
   writeView("test", "solo:new-draft", taggedDraft("See this"));
   render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
-  await sendForward(row.id);
+  pasteForward(row.id);
+  // Releases that can't send a forward first read `forward`: they must see
+  // this draft as its text alone.
+  await waitFor(() =>
+    expect(readView("test", "solo:new-draft", null)).toMatchObject({
+      firstForward: { id: row.id },
+    }),
+  );
+  expect(readView("test", "solo:new-draft", null)).not.toHaveProperty(
+    "forward",
+  );
+  cleanup();
+  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
+  await screen.findByRole("button", { name: "Remove forwarded message" });
+  const send = screen.getByRole("button", { name: "Send message" });
+  await waitFor(() => expect(send).toBeEnabled());
+  await userEvent.click(send);
   await waitFor(() => expect(forward).toHaveBeenCalledOnce());
   expect(forward.mock.calls[0]?.[1]).toMatchObject({ id: row.id });
   expect(forward.mock.calls[0]?.[3]).toBe("@Member agent See this");

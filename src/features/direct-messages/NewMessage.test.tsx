@@ -1210,6 +1210,11 @@ it("starts a DM with a pasted forward as its first message", async () => {
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
   expect(forward.mock.calls[0]?.[0]).toBe(channel);
   expect(forward.mock.calls[0]?.[1]).toMatchObject({ id: row.id });
+  // Releases that can't send a forward first read `forward`: a failed send
+  // they restore must be its text alone.
+  const kept = JSON.parse(forward.mock.calls[0]?.[4]?.value ?? "{}").draft;
+  expect(kept).toMatchObject({ firstForward: { id: row.id } });
+  expect(kept).not.toHaveProperty("forward");
   expect(t.messages.send).not.toHaveBeenCalled();
 });
 it("files a message begun from Favorites in Favorites once it is delivered", async () => {

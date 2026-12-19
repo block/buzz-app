@@ -867,7 +867,7 @@ it("retries an unchanged failed forward that carries its source's media", async 
           draft: {
             text: "",
             recipients: [],
-            forward: {
+            firstForward: {
               version: 1,
               origin: "https://relay.example",
               channelId: group,

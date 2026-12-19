@@ -21534,6 +21534,10 @@ it.each([
     outcome: "quiet",
     name: "Sam Examples",
   },
+  {
+    outcome: "failed",
+    name: "Sam Examples",
+  },
 ])(
   "releases the real PersonalComposer Solo roster after a $outcome member name read and Enter selects $name",
   async ({ outcome, name }) => {
@@ -21585,6 +21589,10 @@ it.each([
     }
 
     await act(async () => {
+      if (outcome === "failed") {
+        names.reject(new Error("Names unavailable"));
+        return;
+      }
       if (outcome === "named")
         h.setProfiles(
           new Map([
@@ -21596,8 +21604,18 @@ it.each([
       names.resolve();
     });
     await screen.findByRole("option", { name: new RegExp(name) });
+    if (outcome === "failed") {
+      expect
+        .soft(
+          screen.queryByText("Could not load some names. Retry to refresh."),
+        )
+        .toHaveAttribute("role", "status");
+      expect
+        .soft(screen.queryByRole("option", { name: "Retry suggestions" }))
+        .toBeInTheDocument();
+    }
     expect
-      .soft(screen.getAllByRole("option")[0])
+      .soft(screen.getAllByRole("option", { name: /Sam/ })[0])
       .toHaveAccessibleName(new RegExp(name));
     expect(screen.queryByText("Loading recipients…")).toBeNull();
     await h.user.keyboard("{Enter}");

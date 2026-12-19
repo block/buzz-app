@@ -9,8 +9,9 @@
 //! type has a grace period before a still-matching process is killed. A helper
 //! that exits on its own is forgotten instead.
 //!
-//! A helper the timer never saw reported is never killed. Checks pause while
-//! the webview has no content process or a reported identity cannot be read.
+//! On restart, only recover a previously reported Networking helper if it
+//! still blocks reads of this app's LocalStorage. Checks pause while the
+//! webview has no content process or a reported identity cannot be read.
 
 /// Seconds between checks. WebKit reports a GPU process for the 3 s it waits.
 #[cfg(target_os = "macos")]
@@ -35,7 +36,7 @@ struct Seen {
 
 /// One check. `reported` is the helper WebKit reports now, and `running`
 /// tells whether a helper seen earlier still runs. Returns the processes to
-/// kill, which are forgotten: a failed kill is not retried.
+/// kill. The caller can reinsert a process if the signal fails.
 fn abandoned(
     seen: &mut Vec<Seen>,
     reported: Option<Process>,
@@ -109,11 +110,23 @@ fn check_with_grace(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) use macos::install;
+pub(crate) use macos::install_with_recovery;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn install<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    install_with_recovery(app, macos::recovery_paths(app));
+}
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::{cell::RefCell, ptr::NonNull};
+    use std::{
+        cell::RefCell,
+        fs,
+        io::Write,
+        os::fd::AsRawFd,
+        path::{Path, PathBuf},
+        ptr::NonNull,
+    };
 
     use block2::RcBlock;
     use objc2::{msg_send, rc::Weak, runtime::Bool, sel};
@@ -121,7 +134,7 @@ mod macos {
     use objc2_web_kit::WKWebView;
     use tauri::{AppHandle, Manager, Runtime};
 
-    use super::{check, check_with_grace, Process, INTERVAL, NETWORK_GRACE};
+    use super::{check, check_with_grace, Process, Seen, INTERVAL, NETWORK_GRACE};
 
     /// The executable of every WebKit GPU process.
     const GPU_BINARY: &[u8] = b"/com.apple.WebKit.GPU";
@@ -156,14 +169,14 @@ mod macos {
         }
     }
 
-    pub(super) fn kill(expected: Process, binary: &[u8], kind: &str) {
+    pub(super) fn kill(expected: Process, binary: &[u8], kind: &str) -> bool {
         // Recheck at the signal boundary, not only during the timer's sample.
         if process(expected.pid, binary) != Some(expected) {
             log(&format!(
                 "Skipped signaling WebKit {kind} process {} because its identity no longer matched",
                 expected.pid
             ));
-            return;
+            return false;
         }
         // SAFETY: `kill` takes no pointers.
         if unsafe { libc::kill(expected.pid, libc::SIGKILL) } == 0 {
@@ -171,20 +184,241 @@ mod macos {
                 "Killed WebKit {kind} process {} that WebKit dropped but left running",
                 expected.pid
             ));
+            true
         } else {
             log(&format!(
                 "Could not kill WebKit {kind} process {} that WebKit dropped: {}",
                 expected.pid,
                 std::io::Error::last_os_error()
             ));
+            false
         }
     }
 
-    pub(crate) fn install<R: Runtime>(app: &AppHandle<R>) {
+    pub(super) fn save_helpers(file: &Path, seen: &[Seen]) -> std::io::Result<()> {
+        let dir = file.parent().unwrap();
+        fs::create_dir_all(dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+        for entry in seen {
+            let Process {
+                pid,
+                started: (seconds, micros),
+            } = entry.process;
+            writeln!(tmp, "{pid} {seconds} {micros}")?;
+        }
+        tmp.persist(file)?;
+        Ok(())
+    }
+
+    pub(super) fn restore_helpers(
+        file: &Path,
+        identity: impl Fn(i32) -> Option<Process>,
+        mut blocks_storage: impl FnMut(Process) -> bool,
+    ) -> Vec<Seen> {
+        fs::read_to_string(file)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split_whitespace();
+                let pid = fields.next()?.parse().ok()?;
+                let started = (fields.next()?.parse().ok()?, fields.next()?.parse().ok()?);
+                let process = Process { pid, started };
+                (pid > 0 && identity(pid) == Some(process) && blocks_storage(process)).then_some(
+                    Seen {
+                        process,
+                        unreported: 0,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    fn directories(root: &Path) -> impl Iterator<Item = PathBuf> {
+        fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+    }
+
+    fn owns_write_lock(path: &Path, pid: i32, start: i64, len: i64) -> bool {
+        use std::os::unix::fs::OpenOptionsExt;
+        let Ok(db) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+        else {
+            return false;
+        };
+        let mut lock = libc::flock {
+            l_start: start,
+            l_len: len,
+            l_pid: 0,
+            l_type: libc::F_RDLCK,
+            l_whence: libc::SEEK_SET as i16,
+        };
+        // SAFETY: db is open and F_GETLK writes one flock without taking a lock.
+        let result = unsafe { libc::fcntl(db.as_raw_fd(), libc::F_GETLK, &mut lock) };
+        result == 0 && lock.l_type == libc::F_WRLCK && lock.l_pid == pid
+    }
+
+    fn storage_lock_in(dir: &Path, pid: i32, depth: usize) -> Option<PathBuf> {
+        if dir.ends_with("LocalStorage") {
+            return blocks_storage(dir, pid).then(|| dir.to_owned());
+        }
+        if depth == 0 {
+            return None;
+        }
+        directories(dir).find_map(|child| storage_lock_in(&child, pid, depth - 1))
+    }
+
+    pub(super) fn blocks_storage(dir: &Path, pid: i32) -> bool {
+        // SQLite shared lock range and WAL_WRITE_LOCK (https://sqlite.org/walformat.html#locks).
+        owns_write_lock(&dir.join("localstorage.sqlite3"), pid, 0x4000_0002, 510)
+            || owns_write_lock(&dir.join("localstorage.sqlite3-shm"), pid, 120, 1)
+    }
+
+    pub(super) fn recovery_paths<R: Runtime>(app: &AppHandle<R>) -> Option<(PathBuf, PathBuf)> {
+        // Only packaged launches enforce single-instance ownership of this store.
+        if tauri::is_dev() {
+            return None;
+        }
+        let file = app.path().app_cache_dir().ok()?.join("webkit-networking");
+        let root = app
+            .path()
+            .home_dir()
+            .ok()?
+            .join("Library/WebKit")
+            .join(&app.config().identifier)
+            .join("WebsiteData/Default");
+        Some((file, root))
+    }
+
+    pub(super) struct NetworkWatcher<F> {
+        identity: F,
+        file: Option<PathBuf>,
+        restored: Vec<(Process, PathBuf)>,
+        dirty: bool,
+        seen: Vec<Seen>,
+    }
+
+    impl<F: Fn(i32) -> Option<Process>> NetworkWatcher<F> {
+        pub(super) fn new(recovery: Option<(PathBuf, PathBuf)>, identity: F) -> Self {
+            let mut restored = Vec::new();
+            let seen = recovery
+                .as_ref()
+                .map(|(file, root)| {
+                    restore_helpers(file, &identity, |helper| {
+                        let Some(dir) = storage_lock_in(root, helper.pid, 5) else {
+                            return false;
+                        };
+                        restored.push((helper, dir));
+                        true
+                    })
+                })
+                .unwrap_or_default();
+            Self {
+                identity,
+                file: recovery.map(|(file, _)| file),
+                restored,
+                dirty: false,
+                seen,
+            }
+        }
+
+        pub(super) fn finish_discovery(&mut self, recovered: Self) {
+            self.file = recovered.file;
+            // Live observations take precedence over the previous launch's snapshot.
+            for (process, dir) in recovered.restored {
+                if !self.seen.iter().any(|entry| entry.process == process) {
+                    self.restored.push((process, dir));
+                    self.seen.push(Seen {
+                        process,
+                        unreported: 0,
+                    });
+                }
+            }
+            self.dirty = true;
+        }
+
+        pub(super) fn check(
+            &mut self,
+            content: i32,
+            network: i32,
+            mut signal: impl FnMut(Process) -> bool,
+        ) {
+            let before: Vec<_> = self.seen.iter().map(|entry| entry.process).collect();
+            let dropped = check_with_grace(
+                &mut self.seen,
+                content,
+                network,
+                NETWORK_GRACE,
+                &self.identity,
+            );
+            for helper in dropped {
+                if self
+                    .restored
+                    .iter()
+                    .any(|(prior, dir)| *prior == helper && !blocks_storage(dir, helper.pid))
+                {
+                    continue;
+                }
+                if !signal(helper) {
+                    self.seen.push(Seen {
+                        process: helper,
+                        unreported: 0,
+                    });
+                }
+            }
+            self.persist_changes(before);
+        }
+
+        fn persist_changes(&mut self, before: Vec<Process>) {
+            let Some(file) = &self.file else { return };
+            let changed = before
+                .into_iter()
+                .ne(self.seen.iter().map(|entry| entry.process));
+            if changed || self.dirty {
+                let result = save_helpers(file, &self.seen);
+                if let Err(error) = &result {
+                    if !self.dirty {
+                        log(&format!("Could not remember WebKit helpers: {error}"));
+                    }
+                }
+                self.dirty = result.is_err();
+            }
+        }
+    }
+
+    fn network_checks(recovery: Option<(PathBuf, PathBuf)>) -> impl Fn(i32, i32) {
+        let identity = |pid| process(pid, NETWORK_BINARY);
+        let (send, ready) = std::sync::mpsc::channel();
+        let watcher = RefCell::new(NetworkWatcher::new(None, identity));
+        if recovery.is_some() {
+            std::thread::spawn(move || {
+                let _ = send.send(NetworkWatcher::new(recovery, identity));
+            });
+        }
+        move |content, network| {
+            let mut active = watcher.borrow_mut();
+            if let Ok(recovered) = ready.try_recv() {
+                active.finish_discovery(recovered);
+            }
+            active.check(content, network, |helper| {
+                kill(helper, NETWORK_BINARY, "Networking")
+            });
+        }
+    }
+
+    pub(crate) fn install_with_recovery<R: Runtime>(
+        app: &AppHandle<R>,
+        recovery: Option<(PathBuf, PathBuf)>,
+    ) {
         let Some(window) = app.get_webview_window("main") else {
             return;
         };
-        let installed = window.with_webview(|webview| {
+        let installed = window.with_webview(move |webview| {
             // SAFETY: Wry's macOS webview is a WKWebView.
             let webview = unsafe { &*webview.inner().cast::<WKWebView>() };
             let gpu_supported = webview.respondsToSelector(sel!(_gpuProcessIdentifier));
@@ -200,7 +434,7 @@ mod macos {
             }
             let webview = Weak::from(webview);
             let gpu_seen = RefCell::new(Vec::new());
-            let network_seen = RefCell::new(Vec::new());
+            let watcher = std::cell::LazyCell::new(move || network_checks(recovery));
             let check = RcBlock::new(move |timer: NonNull<NSTimer>| {
                 let Some(webview) = webview.load() else {
                     // SAFETY: the run loop supplies its live timer.
@@ -228,16 +462,7 @@ mod macos {
                     } else {
                         0
                     };
-                    let identity = |pid| process(pid, NETWORK_BINARY);
-                    for dropped in check_with_grace(
-                        &mut network_seen.borrow_mut(),
-                        content,
-                        network,
-                        NETWORK_GRACE,
-                        identity,
-                    ) {
-                        kill(dropped, NETWORK_BINARY, "Networking");
-                    }
+                    watcher(content, network);
                 }
             });
             // SAFETY: the block only runs on this thread, the main thread,
@@ -264,6 +489,151 @@ mod tests {
         pid: 42,
         started: (200, 0),
     };
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restart_recovers_only_a_previous_helper_still_blocking_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("networking");
+        let mut seen = Vec::new();
+        abandoned(&mut seen, Some(OLD), NETWORK_GRACE, |_| true);
+        macos::save_helpers(&file, &seen).unwrap();
+
+        let lookup = |pid| [OLD, NEW].into_iter().find(|p| p.pid == pid);
+        assert!(macos::restore_helpers(&file, lookup, |_| false).is_empty());
+        let reused = Process {
+            started: (300, 0),
+            ..OLD
+        };
+        assert!(macos::restore_helpers(&file, |_| Some(reused), |_| true).is_empty());
+
+        let mut restarted = macos::restore_helpers(&file, lookup, |helper| helper == OLD);
+        for _ in 1..NETWORK_GRACE {
+            assert!(check_with_grace(&mut restarted, 7, NEW.pid, NETWORK_GRACE, lookup).is_empty());
+        }
+        assert_eq!(
+            check_with_grace(&mut restarted, 7, NEW.pid, NETWORK_GRACE, lookup),
+            [OLD]
+        );
+        assert_eq!(pids(&restarted), [NEW.pid]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_helper_seen_only_during_discovery_still_gets_its_full_grace() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("helpers");
+        let lookup = |pid| [OLD, NEW].into_iter().find(|p| p.pid == pid);
+        let mut watcher = macos::NetworkWatcher::new(None, lookup);
+        watcher.check(7, OLD.pid, |_| panic!("active helper"));
+        let recovered =
+            macos::NetworkWatcher::new(Some((file.clone(), dir.path().to_owned())), lookup);
+        watcher.finish_discovery(recovered);
+        for _ in 1..NETWORK_GRACE {
+            watcher.check(7, NEW.pid, |_| panic!("within grace"));
+        }
+        assert_eq!(
+            pids(&macos::restore_helpers(&file, lookup, |_| true)),
+            [OLD.pid, NEW.pid]
+        );
+        let mut signaled = Vec::new();
+        watcher.check(7, NEW.pid, |helper| {
+            signaled.push(helper);
+            true
+        });
+        assert_eq!(signaled, [OLD]);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn retries_tracking_file_after_a_transient_write_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("helpers");
+        std::fs::create_dir(&file).unwrap();
+        let lookup = |pid| (pid == OLD.pid).then_some(OLD);
+        let mut watcher =
+            macos::NetworkWatcher::new(Some((file.clone(), dir.path().to_owned())), lookup);
+        watcher.check(7, OLD.pid, |_| panic!("active helper"));
+        std::fs::rename(&file, dir.path().join("unblocked")).unwrap();
+        watcher.check(7, OLD.pid, |_| panic!("active helper"));
+        assert_eq!(
+            pids(&macos::restore_helpers(&file, lookup, |_| true)),
+            [OLD.pid]
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn storage_blocker_must_own_the_exclusive_sqlite_lock() {
+        check_sqlite_lock("site/origin/LocalStorage", "BEGIN EXCLUSIVE;");
+        check_sqlite_lock(
+            "site/origin/LocalStorage",
+            "PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;",
+        );
+        check_sqlite_lock("partition/site/origin/LocalStorage", "BEGIN EXCLUSIVE;");
+    }
+
+    #[cfg(target_os = "macos")]
+    fn check_sqlite_lock(location: &str, transaction: &str) {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            process::{Command, Stdio},
+        };
+
+        let root = tempfile::tempdir().unwrap();
+        let storage = root.path().join(location);
+        std::fs::create_dir_all(&storage).unwrap();
+        let mut sqlite = Command::new("/usr/bin/sqlite3")
+            .args(["-batch", "-bail"])
+            .arg(storage.join("localstorage.sqlite3"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = sqlite.id() as i32;
+        let mut input = sqlite.stdin.take().unwrap();
+        let mut output = BufReader::new(sqlite.stdout.take().unwrap()).lines();
+        writeln!(input, "{transaction}\n.print locked").unwrap();
+        assert!(output.any(|line| line.unwrap() == "locked"));
+        assert!(macos::blocks_storage(&storage, pid));
+        assert!(!macos::blocks_storage(&storage, std::process::id() as i32));
+        let file = root.path().join("helpers");
+        let paths = || Some((file.clone(), root.path().to_owned()));
+        let old = Process { pid, ..OLD };
+        let lookup = |id| [old, NEW].into_iter().find(|p| p.pid == id);
+        let mut first = macos::NetworkWatcher::new(paths(), lookup);
+        first.check(7, pid, |_| panic!("active helper"));
+        drop(first);
+
+        let mut restarted = macos::NetworkWatcher::new(paths(), lookup);
+        for success in [false, true] {
+            let mut signaled = Vec::new();
+            for _ in 1..NETWORK_GRACE {
+                restarted.check(7, NEW.pid, |_| panic!("within grace"));
+            }
+            restarted.check(7, NEW.pid, |helper| {
+                signaled.push(helper);
+                success
+            });
+            assert_eq!(signaled, [old]);
+            assert_eq!(
+                macos::restore_helpers(&file, lookup, |helper| helper == old).is_empty(),
+                success
+            );
+        }
+        restarted.check(7, pid, |_| panic!("active helper"));
+        let mut released = macos::NetworkWatcher::new(paths(), lookup);
+        for _ in 1..NETWORK_GRACE {
+            released.check(7, NEW.pid, |_| panic!("within grace"));
+        }
+        writeln!(input, "ROLLBACK;\n.print released").unwrap();
+        assert!(output.any(|line| line.unwrap() == "released"));
+        released.check(7, NEW.pid, |_| panic!("no longer holds the lock"));
+        assert!(macos::restore_helpers(&file, lookup, |helper| helper == old).is_empty());
+        drop(input);
+        assert!(sqlite.wait().unwrap().success());
+        assert!(!macos::blocks_storage(&storage, pid));
+    }
 
     fn pids(seen: &[Seen]) -> Vec<i32> {
         seen.iter().map(|entry| entry.process.pid).collect()

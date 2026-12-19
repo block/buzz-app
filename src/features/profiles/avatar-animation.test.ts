@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
-  avatarAnimationFits,
+  avatarAnimationPlayback,
   playsAsAvatarAnimation,
 } from "./avatar-animation";
 import { ANIMATION_MAX } from "../relay/video-preparation";
@@ -27,6 +27,10 @@ const join = (...parts: Uint8Array[]) => {
 };
 const view = (b: Uint8Array) =>
   new DataView(b.buffer, b.byteOffset, b.byteLength);
+/** Whether the shared check lets an animation play. */
+const avatarAnimationFits = async (
+  ...args: Parameters<typeof avatarAnimationPlayback>
+) => !!(await avatarAnimationPlayback(...args));
 
 it.each(["gif", "webp", "png"])(
   "accepts the existing real %s animation bytes",
@@ -62,6 +66,7 @@ function webpFrames(
   edge = 32,
   codec = "VP8L",
   encodedEdge = edge,
+  durationMs = 0,
 ) {
   const head = new Uint8Array(10);
   head[0] = 2;
@@ -69,6 +74,7 @@ function webpFrames(
   const frame = new Uint8Array(16);
   for (const at of [6, 9])
     frame.set([(edge - 1) & 255, (edge - 1) >> 8, 0], at);
+  frame.set([durationMs & 255, (durationMs >> 8) & 255, durationMs >> 16], 12);
   const image = new Uint8Array(codec === "VP8L" ? 5 : 10);
   if (codec === "VP8L") {
     image[0] = 0x2f;
@@ -318,4 +324,56 @@ it("frees a desktop check slot whose response never arrives", async () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
+});
+
+/** How long a checked animation plays, from its own frame delays. */
+async function playMs(bytes: Uint8Array) {
+  vi.stubGlobal("fetch", async () => new Response(bytes.slice()));
+  try {
+    const playback = await avatarAnimationPlayback(
+      `/example/${Math.random()}`,
+      undefined,
+      new AbortController().signal,
+    );
+    return playback?.playMs;
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}
+
+it("plays whole loops for about 2.5 seconds, and never past 5", async () => {
+  const head = new Uint8Array([71, 73, 70, 56, 57, 97, 2, 0, 2, 0, 0, 0, 0]);
+  const image = new Uint8Array([44, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 2, 68, 1, 0]);
+  // Each frame's delay, in hundredths of a second.
+  const gif = (...delays: number[]) =>
+    join(
+      head,
+      ...delays.flatMap((delay) => [
+        new Uint8Array([33, 249, 4, 0, delay & 255, delay >> 8, 0, 0]),
+        image,
+      ]),
+      new Uint8Array([59]),
+    );
+  // A 1.2 s loop plays twice.
+  expect(await playMs(gif(30, 30, 30, 30))).toBe(2400);
+  // Browsers show unset delays for 100 ms, so a 0.4 s flicker plays six times.
+  expect(await playMs(gif(0, 0, 0, 0))).toBe(2400);
+  // A loop near the target plays once, whole.
+  expect(await playMs(gif(200, 200))).toBe(4000);
+  // A long loop stops at 5 s.
+  expect(await playMs(gif(300, 300))).toBe(5000);
+});
+
+it("reads a WebP's and an APNG's own frame durations", async () => {
+  // Two 700 ms WebP frames: a 1.4 s loop plays twice.
+  expect(await playMs(webpFrames(2, 32, "VP8L", 32, 700))).toBe(2800);
+  // Each APNG frame shows for delay_num / delay_den seconds: 3/4 s for each
+  // of the fixture's two frames, a 1.5 s loop that plays twice.
+  const bytes = fixture("png");
+  for (const { kind, payload } of pngChunks(bytes)) {
+    if (kind !== "fcTL") continue;
+    view(payload).setUint16(20, 3);
+    view(payload).setUint16(22, 4);
+  }
+  expect(await playMs(bytes)).toBe(3000);
 });

@@ -588,10 +588,12 @@ export function AgentAvatarPicker({
     return () => surface.removeEventListener("wheel", wheel);
   }, []);
   const preview = useAvatarPreview(selected ? "" : picture, community, "small");
-  // Uploaded animations play here once they have decoded.
+  // An uploaded animation plays once when it shows, as it will elsewhere.
   const animation = useAvatarAnimation(
     selected ? undefined : picture,
     community,
+    undefined,
+    0,
   );
   useEffect(() => {
     // Strict Mode runs this setup again after a cleanup: the picker is open.
@@ -1183,7 +1185,8 @@ export function AgentAvatarPicker({
                 />
               ) : (
                 <Avatar
-                  src={animation ?? shown ?? preview}
+                  src={shown ?? preview}
+                  animation={animation}
                   alt="Selected avatar"
                   fallback={name}
                   size="fill"

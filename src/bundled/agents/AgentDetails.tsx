@@ -84,14 +84,6 @@ import { AgentConfigHistoryRow } from "../../features/agents/AgentConfigHistoryR
 import { useAgentSettingsHost } from "./AgentSettingsHost";
 import { AgentEnvironment } from "./AgentEnvironment";
 import { AgentMcpServers } from "./AgentMcpServers";
-
-/** The bundled harnesses that start an agent with its own variables. */
-const OWN_ENV_TYPES = new Set([
-  "buzz.claude-code",
-  "buzz.codex",
-  "buzz.goose",
-  "buzz.pi",
-]);
 import styles from "./AgentsPage.module.css";
 import { PackedAgentAvatar, useSeenOnScreen } from "./PackedAgentAvatar";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
@@ -110,9 +102,11 @@ export function AgentDetails({
   memoryLinks,
   onRemoved,
   messageAction,
+  notice,
   conversation,
   initialActivity,
   initialTranscript,
+  memoryRequest,
   close,
   openConversation,
   openLink,
@@ -131,9 +125,15 @@ export function AgentDetails({
   memoryLinks?: MemoryLinks | undefined;
   onRemoved(): void;
   messageAction: (variant: "glass" | "subtle") => ReactNode;
+  /** Status text under the name, such as an archive notice. It stays
+   * mounted while the name is edited, with `hidden` set, so editing does not
+   * reread it; it renders nothing when there is nothing to say. */
+  notice?: ((hidden: boolean) => ReactNode) | undefined;
   conversation?: AgentConversation | undefined;
   initialActivity?: boolean;
   initialTranscript?: TranscriptRequest | undefined;
+  /** Each new value shows the Memory tab. */
+  memoryRequest?: string | undefined;
   /** Closes the panel showing the agent. */
   close?: () => void;
   /** Opens a turn's conversation from its activity; see AgentViewProps. */
@@ -146,12 +146,16 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
-  // An uploaded animation moves behind the portrait as a pack avatar does.
-  // Both wait until the header shows, not under a covering pane.
+  // An uploaded animation plays once behind the portrait as well as in it,
+  // when the header first shows, not under a covering pane; scrolling never
+  // plays it again.
   const [header, seen] = useSeenOnScreen<HTMLDivElement>();
+  const play = seen ? 0 : undefined;
   const animatedBackdrop = useAvatarAnimation(
-    pack || !seen ? undefined : agent.picture,
+    pack ? undefined : agent.picture,
     agent.relay,
+    undefined,
+    play,
   );
   const reducedMotion = useReducedMotion();
   const identityTransition = {
@@ -353,7 +357,11 @@ export function AgentDetails({
                     }
             }
           >
-            <ProfileBackdrop src={animatedBackdrop ?? backdrop} panelArtwork>
+            <ProfileBackdrop
+              src={backdrop}
+              animation={animatedBackdrop}
+              panelArtwork
+            >
               {pack ? (
                 <PackedAgentAvatar avatar={pack} fit="cover" />
               ) : undefined}
@@ -371,7 +379,7 @@ export function AgentDetails({
               <AgentPortrait
                 agent={agent}
                 community={agent.relay}
-                animated={seen}
+                play={play}
               />
             </motion.div>
             <motion.div
@@ -420,6 +428,7 @@ export function AgentDetails({
                 </div>
               )}
             </motion.div>
+            {notice?.(editingName)}
             <div className={hero.actions}>
               {!editingName && messageAction(backdrop ? "glass" : "subtle")}
               <ProfileActions
@@ -531,6 +540,7 @@ export function AgentDetails({
               conversation={conversation}
               initialActivity={initialActivity}
               initialTranscript={initialTranscript}
+              memoryRequest={memoryRequest}
               close={close}
               openConversation={openConversation}
               openLink={openLink}
@@ -672,10 +682,12 @@ export function AgentDetails({
                     )}
                   {agent.place === "here" &&
                     !agent.protection &&
-                    type &&
-                    OWN_ENV_TYPES.has(type.pluginId) && (
+                    type?.agentEnv && (
                       <AgentEnvironment
+                        key={`${agent.pubkey}:${agent.type}`}
                         agent={agent.pubkey}
+                        harnessTitle={type.title}
+                        harnessPlugin={type.pluginId}
                         restartAgent={() => agents.restartAgent(agent.pubkey)}
                         openSettings={openSettings}
                       />

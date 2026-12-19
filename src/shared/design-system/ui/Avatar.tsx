@@ -74,6 +74,7 @@ export function Avatar({
   statusBadge,
   statusBadgeSize = "default",
   loading,
+  animation,
 }: {
   src?: string | null | undefined;
   alt: string;
@@ -98,6 +99,9 @@ export function Avatar({
   statusBadgeSize?: "default" | "small";
   /** Immediate visible editors may bypass lazy scheduling, never image readiness. */
   loading?: "eager" | "lazy";
+  /** One decoded play of an animated picture, shown in place of `src`, which
+   * stays mounted and returns if it fails; `ending` crossfades back to `src`. */
+  animation?: { src: string; ending: boolean } | undefined;
 }) {
   const renderArtwork = useContext(AvatarArtworkContext);
   const artwork = src ? renderArtwork?.(src) : undefined;
@@ -142,6 +146,15 @@ export function Avatar({
               {content}
             </span>
           ))}
+        {animation && (
+          <img
+            key={animation.src}
+            src={animation.src}
+            data-avatar-animation=""
+            data-ending={animation.ending || undefined}
+            alt=""
+          />
+        )}
       </BaseAvatar.Root>
       {statusBadge && (
         <span className="buzz-avatar-status-dot" aria-hidden="true" />

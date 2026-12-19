@@ -17,6 +17,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
+import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
 import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import type {
   Agent,
@@ -752,7 +753,8 @@ it("shows every affected community with unsaved shared settings and submits the 
   expect(listeners.size).toBe(0);
 });
 
-it("plays an uploaded animation behind the portrait as well as in it", async () => {
+it("plays an uploaded animation once behind the portrait as well as in it, when it opens", async () => {
+  const plays = stubAnimationPlays();
   // The relay serves the animation as a fitting APNG.
   const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
   vi.stubGlobal("fetch", async (url: string) =>
@@ -809,15 +811,19 @@ it("plays an uploaded animation behind the portrait as well as in it", async () 
         messageAction={() => <Button>Message</Button>}
       />,
     );
-    const playing = () =>
-      [...container.querySelectorAll("img")].filter((image) =>
-        image.getAttribute("src")?.endsWith(encodeURIComponent(animation)),
-      );
-    // The portrait, and the backdrop artwork behind it.
-    await waitFor(() => expect(playing()).toHaveLength(1));
+    // The portrait, and the backdrop artwork behind it, each on its own copy
+    // over the still.
+    await waitFor(() => expect(plays).toHaveLength(2));
+    await waitFor(() =>
+      expect(
+        container
+          .querySelector("img[data-avatar-animation]")
+          ?.getAttribute("src"),
+      ).toBe(plays[0]),
+    );
     expect(
       [...container.querySelectorAll<HTMLElement>("[style]")].some((node) =>
-        node.style.backgroundImage.includes(encodeURIComponent(animation)),
+        node.style.backgroundImage.includes(plays[1] ?? "-"),
       ),
     ).toBe(true);
   } finally {

@@ -26,6 +26,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
 import { type ReactNode, useEffect, useSyncExternalStore } from "react";
 import { CreateModelChoices } from "../../features/agents/CreateModelChoices";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
@@ -335,12 +336,14 @@ it("cancels an in-flight Gloopy swap before switching to Emoji", async () => {
     cancel: ReturnType<typeof vi.fn>;
     finished: Promise<void>;
   }[] = [];
-  Element.prototype.animate = vi.fn(() => {
+  Element.prototype.animate = vi.fn((keyframes) => {
     const animation = {
       cancel: vi.fn(),
       finished: new Promise<void>(() => {}),
     };
-    animations.push(animation);
+    // Motion v15 starts WAAPI opacity animations for the backdrop crossfade
+    // synchronously; track only the swap's keyframe-array animations.
+    if (Array.isArray(keyframes)) animations.push(animation);
     return animation as unknown as Animation;
   });
   const { dialog, user } = setup([echo]);
@@ -631,6 +634,7 @@ it("pans and zooms an uploaded image, then saves the framed crop", async () => {
 it.each(["webp"])(
   "saves and previews an animated %s avatar",
   async (format) => {
+    const plays = stubAnimationPlays();
     const relay = "https://a.example";
     const animation = `${relay}/media/${"b".repeat(64)}.${format}`;
     const bytes = readFileSync(
@@ -665,17 +669,20 @@ it.each(["webp"])(
       within(dialog).queryByRole("application", { name: "Image position" }),
     ).toBeNull();
     expect(within(dialog).queryByRole("slider", { name: "Zoom" })).toBeNull();
-    // Once its animation decodes, the picker plays it as it does a pack avatar.
+    // The preview shows the still from the file, then, once checked and
+    // decoded, plays its own copy once over that still, as it will elsewhere.
+    await waitFor(() => expect(plays).toHaveLength(2));
+    const preview = within(dialog).getByRole("img", {
+      name: "Selected avatar",
+    });
     await waitFor(() =>
       expect(
-        within(dialog)
-          .getByRole("img", { name: "Selected avatar" })
-          .querySelector("img"),
-      ).toHaveAttribute(
-        "src",
-        expect.stringContaining(encodeURIComponent(animation)),
-      ),
+        preview.querySelector("img[data-avatar-animation]"),
+      ).toHaveAttribute("src", plays[1]),
     );
+    expect(
+      preview.querySelector("img:not([data-avatar-animation])"),
+    ).toHaveAttribute("src", plays[0]);
     await user.click(createButton());
     await waitFor(() =>
       expect(agents.create).toHaveBeenCalledExactlyOnceWith(

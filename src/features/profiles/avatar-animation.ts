@@ -31,9 +31,13 @@ const u24 = (b: Uint8Array, at: number) => {
   return view(b).getUint16(at, true) + (b[at + 2] ?? 0) * 65536;
 };
 
+// Browsers show a frame of 10 ms or less for 100 ms.
+const frameMs = (delay: number) => (delay > 10 ? delay : 100);
+
 /** Inspect compressed containers before handing any bytes to an image decoder.
- * The frame-pixel budget estimates RGBA storage, not total decoder memory. */
-function inspectAvatarAnimation(bytes: Uint8Array) {
+ * The frame-pixel budget estimates RGBA storage, not total decoder memory.
+ * Returns how long one loop lasts. */
+function inspectAvatarAnimation(bytes: Uint8Array): number {
   if (!bytes.length || bytes.length > ANIMATION_MAX) throw invalid();
   const type = imageType(bytes);
   const v = view(bytes);
@@ -41,6 +45,7 @@ function inspectAvatarAnimation(bytes: Uint8Array) {
   let height = 0;
   let frames = 0;
   let poster = 0;
+  let loopMs = 0;
   function canvas(w: number, h: number) {
     if (!fitsAvatarAnimation(w, h, 1, bytes.length)) throw invalid();
     width = w;
@@ -73,6 +78,8 @@ function inspectAvatarAnimation(bytes: Uint8Array) {
       if (payload.length !== 26) throw invalid();
       const f = view(payload);
       frame(f.getUint32(4), f.getUint32(8), f.getUint32(12), f.getUint32(16));
+      // The delay is a fraction of a second; a zero denominator means 100.
+      loopMs += frameMs((f.getUint16(20) / (f.getUint16(22) || 100)) * 1000);
     }
     if (view(controls[0].payload).getUint32(0) !== frames) throw invalid();
   } else if (type === "image/webp") {
@@ -87,6 +94,7 @@ function inspectAvatarAnimation(bytes: Uint8Array) {
       const w = u24(payload, 6) + 1;
       const h = u24(payload, 9) + 1;
       frame(w, h, u24(payload, 0) * 2, u24(payload, 3) * 2);
+      loopMs += frameMs(u24(payload, 12));
       // Check the encoded frame too: a small ANMF rectangle must not disguise
       // a larger VP8/VP8L image from the decoder.
       let images = 0;
@@ -129,6 +137,8 @@ function inspectAvatarAnimation(bytes: Uint8Array) {
       packed & 0x80 ? 3 << ((packed & 7) + 1) : 0;
     let at = 13 + table(bytes[10] ?? 0);
     let ended = false;
+    // A Graphic Control Extension sets the delay of the image after it.
+    let delay = 0;
     while (at < bytes.length) {
       const block = bytes[at++];
       if (block === 0x3b) {
@@ -144,12 +154,17 @@ function inspectAvatarAnimation(bytes: Uint8Array) {
           v.getUint16(at + 2, true),
           true,
         );
+        loopMs += frameMs(delay);
+        delay = 0;
         at += 9 + table(bytes[at + 8] ?? 0);
         // The LZW minimum code size precedes the image sub-blocks.
         if (at >= bytes.length) throw invalid();
         at++;
       } else if (block === 0x21) {
         if (at >= bytes.length) throw invalid();
+        // Centiseconds, after the label, block size and packed byte.
+        if (bytes[at] === 0xf9 && at + 4 <= bytes.length)
+          delay = v.getUint16(at + 3, true) * 10;
         at++;
       } else throw invalid();
       for (;;) {
@@ -164,6 +179,43 @@ function inspectAvatarAnimation(bytes: Uint8Array) {
   } else throw invalid();
   // One frame is a still: the thumbnail already shows it.
   if (frames < 2) throw invalid();
+  return loopMs;
+}
+
+// One play: whole loops for about this long, and never longer than the cap,
+// which is the longest motion that needs no pause control.
+const PLAY_MS = 2500;
+const PLAY_MAX_MS = 5000;
+
+/** How long one play of an animation lasts: whole loops for about 2.5 s, or
+ * 5 s of a longer loop. */
+export function avatarPlayMs(loopMs: number) {
+  if (loopMs >= PLAY_MAX_MS) return PLAY_MAX_MS;
+  const loops = Math.min(
+    Math.max(1, Math.round(PLAY_MS / loopMs)),
+    Math.floor(PLAY_MAX_MS / loopMs),
+  );
+  return loops * loopMs;
+}
+
+/** An animation that passed the playback check: its bytes, so each play opens
+ * its own copy at frame one without downloading it again, and how long a play
+ * lasts. */
+export type AvatarAnimationPlayback = Readonly<{ blob: Blob; playMs: number }>;
+
+/** The playback for these bytes, or undefined if they don't fit the budget. */
+function playback(
+  bytes: Uint8Array<ArrayBuffer>,
+): AvatarAnimationPlayback | undefined {
+  try {
+    const playMs = avatarPlayMs(inspectAvatarAnimation(bytes));
+    return {
+      blob: new Blob([bytes], { type: imageType(bytes) ?? "" }),
+      playMs,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether these bytes are a GIF, WebP or APNG animation within the playback
@@ -178,14 +230,30 @@ export function playsAsAvatarAnimation(bytes: Uint8Array) {
 }
 
 // Animations checked against the playback budget: settled verdicts by type
-// and source (the latest few), and checks in flight. A check nobody waits on any more is
+// and source (the latest few, and the bytes of those that play up to a
+// budget), and checks in flight. A check nobody waits on any more is
 // cancelled.
+type Verdict = AvatarAnimationPlayback | undefined;
 const VERDICTS_KEPT = 200;
-const verdicts = new Map<string, boolean>();
+const PLAYBACK_BYTES_KEPT = 32 * 1024 * 1024;
+const verdicts = new Map<string, Verdict>();
 const checking = new Map<
   string,
-  { verdict: Promise<boolean>; waiting: number; cancel: AbortController }
+  { verdict: Promise<Verdict>; waiting: number; cancel: AbortController }
 >();
+
+function remember(key: string, verdict: Verdict) {
+  verdicts.delete(key);
+  verdicts.set(key, verdict);
+  let bytes = 0;
+  for (const kept of verdicts.values()) bytes += kept?.blob.size ?? 0;
+  for (const [oldest, kept] of verdicts) {
+    if (verdicts.size <= VERDICTS_KEPT && bytes <= PLAYBACK_BYTES_KEPT) break;
+    // Avatars showing it hold their own copy; the next one checks again.
+    bytes -= kept?.blob.size ?? 0;
+    verdicts.delete(oldest);
+  }
+}
 // Checks download at most this many files at once, so a page of animated
 // avatars doesn't fetch them all together.
 const CHECKS_AT_ONCE = 2;
@@ -298,7 +366,7 @@ async function readAnimationRange(
     parts.push(value);
     length = next;
   }
-  const bytes = new Uint8Array(length);
+  const bytes = new Uint8Array(new ArrayBuffer(length));
   let offset = 0;
   for (const part of parts) {
     bytes.set(part, offset);
@@ -309,11 +377,11 @@ async function readAnimationRange(
   return { bytes, complete: !partial || length === size };
 }
 
-async function readAnimationFits(
+async function readAnimationPlayback(
   source: string,
   type: SavedAnimationType | undefined,
   signal: AbortSignal,
-) {
+): Promise<Verdict> {
   await checkSlot(signal);
   const timeout = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -342,11 +410,11 @@ async function readAnimationFits(
         progress,
         requesting,
       );
-      if (!head) return false;
+      if (!head) return undefined;
       if (head.complete)
-        return (
-          imageType(head.bytes) === type && playsAsAvatarAnimation(head.bytes)
-        );
+        return imageType(head.bytes) === type
+          ? playback(head.bytes)
+          : undefined;
     }
     // Include one byte over the budget so a large response can't pass as a
     // truncated animation when the host does not expose the total size.
@@ -358,46 +426,37 @@ async function readAnimationFits(
       progress,
       requesting,
     );
-    return (
-      !!full &&
-      (!type || imageType(full.bytes) === type) &&
-      playsAsAvatarAnimation(full.bytes)
-    );
+    return full && (!type || imageType(full.bytes) === type)
+      ? playback(full.bytes)
+      : undefined;
   } finally {
     clearTimeout(timer);
     freeCheckSlot();
   }
 }
 
-/** Whether an avatar's animation plays, with one shared check per source. It
- * rejects if the check fails, or if `signal` aborts first. */
-export function avatarAnimationFits(
+/** An avatar's animation if it plays, with one shared check per source:
+ * undefined when it stays still. It rejects if the check fails, or if `signal`
+ * aborts first. */
+export function avatarAnimationPlayback(
   source: string,
   type: SavedAnimationType | undefined,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<Verdict> {
   if (signal.aborted) return Promise.reject(signal.reason);
   // The saved type decides how the bytes are read, so the same URL saved as
   // another type gets its own check.
   const key = `${type ?? ""} ${source}`;
-  const known = verdicts.get(key);
-  if (known !== undefined) return Promise.resolve(known);
+  if (verdicts.has(key)) return Promise.resolve(verdicts.get(key));
   let check = checking.get(key);
   if (!check) {
     const cancel = new AbortController();
-    const verdict = readAnimationFits(source, type, cancel.signal);
+    const verdict = readAnimationPlayback(source, type, cancel.signal);
     const entry = { verdict, waiting: 0, cancel };
     checking.set(key, entry);
     void verdict
       .then(
-        (fits) => {
-          verdicts.delete(key);
-          verdicts.set(key, fits);
-          for (const oldest of verdicts.keys()) {
-            if (verdicts.size <= VERDICTS_KEPT) break;
-            verdicts.delete(oldest);
-          }
-        },
+        (verdict) => remember(key, verdict),
         () => {
           // Not remembered: the next attempt asks again.
         },

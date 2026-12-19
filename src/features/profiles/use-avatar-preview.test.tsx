@@ -26,6 +26,7 @@ import { AvatarEditor } from "./AvatarEditor";
 import { webpChunks } from "../messages/image-metadata";
 import { ANIMATION_MAX } from "../relay/video-preparation";
 import { useAvatarAnimation, useAvatarPreview } from "./use-avatar-preview";
+import { avatarAnimationPlayback } from "./avatar-animation";
 
 const community = "https://unjoined.example";
 const picture = `${community}/media/${"a".repeat(64)}.png`;
@@ -216,17 +217,27 @@ describe("an animated avatar", () => {
         import.meta.url,
       ),
     );
+  const full = (url: string) =>
+    `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(url)}`;
   /** The relay serves every animation as a fitting APNG. */
   const serve = async (url: string) =>
     url.includes("/media?")
       ? new Response(fixture("animated.png"))
       : Response.json({});
-  /** Images the hook preloads, each decoding as `decode` says. */
+  /** Plays' own copies of the checked bytes, by object URL. */
+  let opened: string[] = [];
+  let revoked: string[] = [];
+  let generation = 0;
   /** Preloads let go of, by clearing their source. */
   let released = 0;
+  /** Images the hook decodes before a play shows, each decoding as `decode`
+   * says. */
   function preloads(decode: () => Promise<void>) {
     const sources: string[] = [];
     released = 0;
+    opened = [];
+    revoked = [];
+    generation++;
     vi.stubGlobal(
       "Image",
       class {
@@ -239,29 +250,139 @@ describe("an animated avatar", () => {
         }
       },
     );
+    vi.spyOn(URL, "createObjectURL").mockImplementation(() => {
+      // Named per test: plays left over from an earlier one may still end.
+      const url = `blob:${generation}-play-${opened.length + 1}`;
+      opened.push(url);
+      return url;
+    });
+    vi.spyOn(URL, "revokeObjectURL").mockImplementation((url) => {
+      revoked.push(url);
+    });
     vi.stubGlobal("fetch", serve);
     return sources;
   }
+  // Checked animations are remembered, so a test that downloads one names its
+  // own.
+  let named = 0;
+  const fresh = () => {
+    const url = `${community}/media/${(++named).toString(16).padStart(64, "0")}.png`;
+    return {
+      url,
+      descriptor: `${picture}#buzz-anim=${encodeURIComponent(url)}`,
+    };
+  };
+  /** A hook that plays as soon as it can. */
+  const playing = (value: string) =>
+    renderHook(() => useAvatarAnimation(value, community, undefined, 0));
+  /** Downloads of the full-size animation. */
+  const downloads = (fetcher: { mock: { calls: unknown[][] } }, url: string) =>
+    fetcher.mock.calls.filter(([request]) => request === full(url)).length;
 
-  it("plays the full-size animation once it has decoded, keeping the poster until then", async () => {
+  it("plays its own decoded copy of the full-size animation, keeping the still until then", async () => {
     const decoded = deferred();
     const sources = preloads(() => decoded.promise);
-    const { result } = renderHook(() =>
-      useAvatarAnimation(descriptor, community),
-    );
+    const fetcher = vi.fn(serve);
+    vi.stubGlobal("fetch", fetcher);
+    const { result } = playing(descriptor);
+    await waitFor(() => expect(sources).toEqual([opened[0]]));
     // The relay's thumbnail is only the first frame.
-    const full = `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(animation)}`;
-    await waitFor(() => expect(sources).toEqual([full]));
+    expect(downloads(fetcher, animation)).toBe(1);
     expect(result.current).toBeUndefined();
     await act(async () => {
       decoded.resolve();
       await decoded.promise;
     });
-    expect(result.current).toBe(full);
+    expect(result.current).toEqual({ src: opened[0], ending: false });
   });
 
-  const full = (url: string) =>
-    `/api/relay/${encodeURIComponent(community)}/media?url=${encodeURIComponent(url)}`;
+  it("plays once, then fades back to the still", async () => {
+    preloads(() => Promise.resolve());
+    const { url, descriptor } = fresh();
+    const playback = await avatarAnimationPlayback(
+      full(url),
+      undefined,
+      new AbortController().signal,
+    );
+    const playMs = playback?.playMs ?? 0;
+    expect(playMs).toBeGreaterThan(0);
+    vi.useFakeTimers();
+    try {
+      const { result } = playing(descriptor);
+      await act(() => vi.advanceTimersByTimeAsync(0));
+      expect(result.current).toEqual({ src: opened[0], ending: false });
+      await act(() => vi.advanceTimersByTimeAsync(playMs - 1));
+      expect(result.current?.ending).toBe(false);
+      await act(() => vi.advanceTimersByTimeAsync(1));
+      expect(result.current).toEqual({ src: opened[0], ending: true });
+      expect(revoked.filter((url) => opened.includes(url))).toEqual([]);
+      await act(() => vi.advanceTimersByTimeAsync(220));
+      expect(result.current).toBeUndefined();
+      expect(revoked.filter((url) => opened.includes(url))).toEqual([
+        opened[0],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("downloads nothing until asked to play, then plays each time from frame one and fades back when stopped", async () => {
+    preloads(() => Promise.resolve());
+    const fetcher = vi.fn(serve);
+    vi.stubGlobal("fetch", fetcher);
+    const { url, descriptor } = fresh();
+    const { result, rerender } = renderHook(
+      ({ play }: { play: number | undefined }) =>
+        useAvatarAnimation(descriptor, community, undefined, play),
+      { initialProps: { play: undefined as number | undefined } },
+    );
+    await act(async () => {});
+    expect(downloads(fetcher, url)).toBe(0);
+    rerender({ play: 1 });
+    await waitFor(() =>
+      expect(result.current).toEqual({ src: opened[0], ending: false }),
+    );
+    // Leaving early fades back at once.
+    rerender({ play: undefined });
+    expect(result.current).toEqual({ src: opened[0], ending: true });
+    // The next play opens its own copy of the bytes already checked.
+    rerender({ play: 2 });
+    await waitFor(() =>
+      expect(result.current).toEqual({ src: opened[1], ending: false }),
+    );
+    expect(downloads(fetcher, url)).toBe(1);
+  });
+
+  it("cancels a download when its play is stopped before the file arrives, and starts it again on the next play", async () => {
+    preloads(() => Promise.resolve());
+    const { url, descriptor } = fresh();
+    const requests: AbortSignal[] = [];
+    vi.stubGlobal("fetch", (request: string, init?: RequestInit) => {
+      if (request !== full(url)) return Promise.resolve(Response.json({}));
+      const signal = init?.signal as AbortSignal;
+      requests.push(signal);
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    });
+    const { result, rerender } = renderHook(
+      ({ play }: { play: number | undefined }) =>
+        useAvatarAnimation(descriptor, community, undefined, play),
+      { initialProps: { play: 1 as number | undefined } },
+    );
+    await waitFor(() => expect(requests).toHaveLength(1));
+    // Passing over a card on the way to another leaves nothing downloading.
+    rerender({ play: undefined });
+    expect(requests[0]?.aborted).toBe(true);
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(requests).toHaveLength(1);
+    rerender({ play: 2 });
+    await waitFor(() => expect(requests).toHaveLength(2));
+    expect(requests[1]?.aborted).toBe(false);
+    expect(result.current).toBeUndefined();
+  });
 
   it("plays a GIF saved before descriptors, but keeps animations over the playback budget still", async () => {
     const small = `${community}/media/${"c".repeat(64)}.gif`;
@@ -303,10 +424,8 @@ describe("an animated avatar", () => {
     });
     // An uploaded descriptor meets the same check.
     const described = `${picture}#buzz-anim=${encodeURIComponent(wide)}`;
-    const views = [small, large, wide, elsewhere, described].map((saved) =>
-      renderHook(() => useAvatarAnimation(saved, community)),
-    );
-    await waitFor(() => expect(views[0]?.result.current).toBe(full(small)));
+    const views = [small, large, wide, elsewhere, described].map(playing);
+    await waitFor(() => expect(views[0]?.result.current?.src).toBe(sources[0]));
     await waitFor(() => expect(largeCancelled && wideRead).toBe(true));
     await act(() => new Promise((settled) => setTimeout(settled, 0)));
     expect(views.slice(1).map((view) => view.result.current)).toEqual([
@@ -315,7 +434,7 @@ describe("an animated avatar", () => {
       undefined,
       undefined,
     ]);
-    expect(sources).toEqual([full(small)]);
+    expect(sources).toHaveLength(1);
     // Never more than the budget is asked for, and never from another host.
     // The descriptor names no type, so it reads its own copy of the budget.
     expect(requests.filter(({ url }) => url.includes("media"))).toEqual([
@@ -340,7 +459,7 @@ describe("an animated avatar", () => {
         });
       });
     });
-    const { unmount } = renderHook(() => useAvatarAnimation(saved, community));
+    const { unmount } = playing(saved);
     await waitFor(() => expect(download).toBeDefined());
     unmount();
     expect(download?.aborted).toBe(true);
@@ -386,9 +505,7 @@ describe("an animated avatar", () => {
           });
         });
       });
-      const views = [first, second, healthy].map((avatar) =>
-        renderHook(() => useAvatarAnimation(avatar, community)),
-      );
+      const views = [first, second, healthy].map(playing);
       await act(async () => {});
       expect(signals).toHaveLength(2);
       expect(views[2]?.result.current).toBeUndefined();
@@ -397,9 +514,9 @@ describe("an animated avatar", () => {
       act(() => retryFailedImages());
       await act(() => vi.advanceTimersByTimeAsync(10_000));
       expect(signals.every((signal) => signal.aborted)).toBe(true);
-      expect(views[2]?.result.current).toBe(full(healthy));
+      expect(views[2]?.result.current?.ending).toBe(false);
       await act(() => vi.advanceTimersByTimeAsync(1));
-      expect(views[0]?.result.current).toBe(full(first));
+      expect(views[0]?.result.current?.ending).toBe(false);
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -439,12 +556,12 @@ describe("an animated avatar", () => {
           }),
         );
       });
-      const { result } = renderHook(() => useAvatarAnimation(saved, community));
+      const { result } = playing(saved);
       await act(async () => {});
       await act(() => vi.advanceTimersByTimeAsync(6_000));
       expect(result.current).toBeUndefined();
       await act(() => vi.advanceTimersByTimeAsync(6_000));
-      expect(result.current).toBe(full(saved));
+      expect(result.current?.ending).toBe(false);
     } finally {
       cleanup();
       vi.useRealTimers();
@@ -476,120 +593,107 @@ describe("an animated avatar", () => {
     const fetcher = vi.fn(serve);
     vi.stubGlobal("fetch", fetcher);
     const saved = `${community}/media/${"3".repeat(64)}.gif`;
-    renderHook(() => useAvatarAnimation(saved, community));
-    const { result } = renderHook(() =>
-      useAvatarAnimation(descriptor, community),
-    );
+    playing(saved);
+    const { result } = playing(descriptor);
     await act(async () => {});
     expect(sources).toEqual([]);
     expect(fetcher).not.toHaveBeenCalledWith(full(saved), expect.anything());
     setReduced(false);
-    await waitFor(() => expect(result.current).toBe(sources[0]));
+    await waitFor(() => expect(result.current?.src).toBe(sources[0]));
     setReduced(true);
     expect(result.current).toBeUndefined();
   });
 
-  it("never starts a second request while one is pending, and retries at once if a recovery came during it", async () => {
+  /** Downloads of the descriptor's animation, each answered by the test. */
+  function answeredDownloads(animation: string) {
     const attempts: {
-      promise: Promise<void>;
       resolve: () => void;
       reject: (reason: Error) => void;
     }[] = [];
-    const sources = preloads(() => {
-      let resolve!: () => void;
-      let reject!: (reason: Error) => void;
-      const promise = new Promise<void>((done, fail) => {
-        resolve = done;
-        reject = fail;
+    vi.stubGlobal("fetch", (url: string) => {
+      if (url !== full(animation)) return Promise.resolve(Response.json({}));
+      return new Promise<Response>((resolve, reject) => {
+        attempts.push({
+          resolve: () => resolve(new Response(fixture("animated.png"))),
+          reject,
+        });
       });
-      attempts.push({ promise, resolve, reject });
-      return promise;
     });
-    const { result } = renderHook(() =>
-      useAvatarAnimation(descriptor, community),
-    );
-    await waitFor(() => expect(sources).toHaveLength(1));
+    return attempts;
+  }
+
+  it("never starts a second request while one is pending, and retries at once if a recovery came during it", async () => {
+    preloads(() => Promise.resolve());
+    const { url, descriptor } = fresh();
+    const attempts = answeredDownloads(url);
+    const { result } = playing(descriptor);
+    await waitFor(() => expect(attempts).toHaveLength(1));
     act(() => retryFailedImages());
-    expect(sources).toHaveLength(1);
-    await act(async () => {
-      attempts[0]?.reject(new Error("Unavailable"));
-      await attempts[0]?.promise.catch(() => {});
-    });
-    await waitFor(() => expect(sources).toHaveLength(2));
-    await act(async () => {
-      attempts[1]?.resolve();
-      await attempts[1]?.promise;
-    });
-    expect(result.current).toBe(sources[0]);
+    expect(attempts).toHaveLength(1);
+    await act(async () => attempts[0]?.reject(new Error("Unavailable")));
+    await waitFor(() => expect(attempts).toHaveLength(2));
+    await act(async () => attempts[1]?.resolve());
+    await waitFor(() => expect(result.current?.ending).toBe(false));
   });
 
   it("plays in a waiting mount as soon as another mount of the same animation loads it", async () => {
-    let calls = 0;
-    const sources = preloads(() =>
-      calls++ === 0
-        ? Promise.reject(new Error("Unavailable"))
-        : Promise.resolve(),
-    );
-    const card = renderHook(() => useAvatarAnimation(descriptor, community));
-    await waitFor(() => expect(sources).toHaveLength(1));
-    await act(async () => {});
+    preloads(() => Promise.resolve());
+    const { url, descriptor } = fresh();
+    const attempts = answeredDownloads(url);
+    const card = playing(descriptor);
+    await waitFor(() => expect(attempts).toHaveLength(1));
+    await act(async () => attempts[0]?.reject(new Error("Unavailable")));
     expect(card.result.current).toBeUndefined();
     // Long before the card's own 2 s retry.
-    const details = renderHook(() => useAvatarAnimation(descriptor, community));
-    await waitFor(() => expect(details.result.current).toBe(sources[0]));
-    await waitFor(() => expect(card.result.current).toBe(sources[0]));
+    const details = playing(descriptor);
+    await waitFor(() => expect(attempts).toHaveLength(2));
+    await act(async () => attempts[1]?.resolve());
+    await waitFor(() => expect(details.result.current?.ending).toBe(false));
+    await waitFor(() => expect(card.result.current?.ending).toBe(false));
   });
 
   it("makes no request after unmounting, even with a retry scheduled", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const sources = preloads(() => Promise.reject(new Error("Unavailable")));
-      const { unmount } = renderHook(() =>
-        useAvatarAnimation(descriptor, community),
-      );
-      await waitFor(() => expect(sources).toHaveLength(1));
-      await act(async () => {});
+      preloads(() => Promise.resolve());
+      const { url, descriptor } = fresh();
+      const attempts = answeredDownloads(url);
+      const { unmount } = playing(descriptor);
+      await waitFor(() => expect(attempts).toHaveLength(1));
+      await act(async () => attempts[0]?.reject(new Error("Unavailable")));
       unmount();
       act(() => retryFailedImages());
       await act(() => vi.advanceTimersByTimeAsync(60_000));
-      expect(sources).toHaveLength(1);
+      expect(attempts).toHaveLength(1);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("lets go of a download still decoding once no avatar shows it", async () => {
+  it("lets go of a play still decoding once no avatar shows it", async () => {
     const sources = preloads(() => new Promise(() => {}));
-    const { unmount } = renderHook(() =>
-      useAvatarAnimation(descriptor, community),
-    );
+    const { unmount } = playing(descriptor);
     await waitFor(() => expect(sources).toHaveLength(1));
     expect(released).toBe(0);
     unmount();
     expect(released).toBe(1);
+    expect(revoked.filter((url) => opened.includes(url))).toEqual([opened[0]]);
   });
 
-  it("keeps the poster after a failed decode and retries on the mounted-image schedule", async () => {
+  it("keeps the still after a failed download and retries on the mounted-image schedule", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      let failures = 2;
-      const sources = preloads(() =>
-        failures-- > 0
-          ? Promise.reject(new Error("Unavailable"))
-          : Promise.resolve(),
-      );
-      const { result } = renderHook(() =>
-        useAvatarAnimation(descriptor, community),
-      );
-      await waitFor(() => expect(sources).toHaveLength(1));
-      await act(async () => {});
-      // The poster stays while the animation can't decode.
+      preloads(() => Promise.resolve());
+      const { url, descriptor } = fresh();
+      const attempts = answeredDownloads(url);
+      const { result } = playing(descriptor);
+      await waitFor(() => expect(attempts).toHaveLength(1));
+      await act(async () => attempts[0]?.reject(new Error("Unavailable")));
       expect(result.current).toBeUndefined();
       await act(() => vi.advanceTimersByTimeAsync(2_000));
-      expect(sources).toHaveLength(2);
-      await act(() => vi.advanceTimersByTimeAsync(10_000));
-      await waitFor(() => expect(result.current).toBe(sources[0]));
-      expect(sources).toHaveLength(3);
+      expect(attempts).toHaveLength(2);
+      await act(async () => attempts[1]?.resolve());
+      await waitFor(() => expect(result.current?.ending).toBe(false));
     } finally {
       vi.useRealTimers();
     }

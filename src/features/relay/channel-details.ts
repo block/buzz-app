@@ -1,15 +1,23 @@
 import { regionLabels } from "../solo/region-labels";
-import { getEventHash, verifyEvent } from "nostr-tools";
+import { getEventHash, verifyEvent, type EventTemplate } from "nostr-tools";
 import type { RelayReader } from "./reader";
 import type { ChannelQueries, ChannelSummary } from "./contracts";
 import { retryRead } from "./read-retry";
 import type { RelayWriter } from "./transport";
 import type { RelayEvent } from "./events";
 import { PublishRejected } from "./outbox";
-import { lifecycleChannelId } from "./channel-lifecycle-protocol";
 import {
+  lifecycleChannelId,
+  lifecycleRecord,
+  lifecycleSettings,
+} from "./channel-lifecycle-protocol";
+import {
+  conversionNoticeTemplate,
+  convertsDirectMessage,
   detailsSettings,
   detailsTemplate,
+  directMessageConversionTemplate,
+  storedConversion,
   sameLabels,
   validateDetailsDraft,
   summaryAccess,
@@ -45,8 +53,46 @@ export interface ChannelDetailsCapability {
   /** An in-memory revision of a matching title change initiated here. */
   localRename?(id: string, name: string): number | undefined;
   check(id: string, signal?: AbortSignal): Promise<ChannelDetails | undefined>;
+  /** Turn a group DM into a private channel in place, keeping its history and
+   * members. One way. Present only when the relay supports it. The viewer's
+   * message explaining the change is signed first and sent inside the
+   * conversion, so the relay stores both or neither. Repeating it after an
+   * uncertain result checks first and never converts twice. Rejects with
+   * `AlreadyConverted` when the conversation became a channel some other
+   * way. */
+  convertDirectMessage?(
+    id: string,
+    name: string,
+    signal?: AbortSignal,
+  ): Promise<void>;
+  /** Who converted this channel from a group DM with the conversion that
+   * stored the message `notice`, and the name they signed; undefined when no
+   * stored conversion carries that message. A proof is read once, then
+   * remembered: a stored event never changes. */
+  conversionProof?(
+    id: string,
+    notice: string,
+    signal?: AbortSignal,
+  ): Promise<ConversionProof | undefined>;
+  /** Changes when a proof that was missing or could not be read is worth
+   * asking for again: after a reconnect, and once channels are listed.
+   * Read it with `subscribe`. */
+  conversionProofEpoch?(): number;
+  /** Reads the conversation again and, where it is no longer a DM, lists it
+   * as the channel it is, with its members' roles. */
+  listConverted?(id: string, signal?: AbortSignal): Promise<void>;
   snapshot(id: string): DetailsAttempt | undefined;
   subscribe(listener: () => void): () => void;
+}
+/** What a stored conversion proves: its signer and the channel name they
+ * gave. */
+export type ConversionProof = Readonly<{ by: string; name: string }>;
+/** The conversation is a channel already, and not by this attempt. Nothing
+ * is left to convert, so trying again cannot help. */
+export class AlreadyConverted extends PublishRejected {
+  constructor(reason?: string) {
+    super("This conversation was already converted to a channel.", reason);
+  }
 }
 const uncertain =
   "The change may have been saved. Check its status before trying again.";
@@ -90,7 +136,9 @@ function onlyAutomaticNameChanged(before: RelayEvent, after: RelayEvent) {
 export function createChannelDetails({
   reader,
   writer,
+  messages,
   labels = false,
+  directMessageConversion = false,
   viewer,
   relayAuthor,
   canAccess,
@@ -98,8 +146,12 @@ export function createChannelDetails({
 }: {
   reader?: RelayReader | undefined;
   writer?: RelayWriter | undefined;
+  /** Signs the viewer's ordinary messages: a conversion's notice. */
+  messages?: Pick<RelayWriter, "sign"> | undefined;
   /** The relay keeps channel labels (NIP-CL). Without it, label edits are refused. */
   labels?: boolean;
+  /** The relay converts group DMs to private channels (`buzz-dm-convert`). */
+  directMessageConversion?: boolean;
   viewer: string;
   relayAuthor: string;
   canAccess(id: string): boolean;
@@ -204,8 +256,203 @@ export function createChannelDetails({
     if (!matchesDetails(details, draft)) throw new Error(uncertain);
     return { details, metadata };
   }
+  /** The conversation as the relay holds it now. Once that is no longer a
+   * DM, its details and its members' roles are listed together, here, before
+   * anything else is asked: every path that learns of a conversion reads
+   * through this. */
+  async function current(id: string, signal: AbortSignal) {
+    if (!reader)
+      throw new Error("Channel editing is unavailable on this connection.");
+    const events = await reader.read(
+      [39000, 39001, 39002].map((kind) => ({
+        kinds: [kind],
+        consistency: "strong" as const,
+        authors: [relayAuthor],
+        "#d": [id],
+        limit: 1,
+      })),
+      { signal, fresh: true, priority: "foreground" },
+    );
+    signal.throwIfAborted();
+    assertAccess(id);
+    const { details, metadata } = detailsSettings(
+      events,
+      id,
+      viewer,
+      relayAuthor,
+    );
+    const { channelType } = lifecycleSettings(events, id, viewer, relayAuthor);
+    if (channelType !== "dm")
+      acceptDiscovery([
+        metadata,
+        ...[39001, 39002].flatMap(
+          (kind) => lifecycleRecord(events, kind, id, relayAuthor) ?? [],
+        ),
+      ]);
+    return { details, channelType };
+  }
+  async function convertDirectMessage(
+    channelId: string,
+    name: string,
+    caller?: AbortSignal,
+  ) {
+    const id = lifecycleChannelId(channelId);
+    if (!writer || !reader || !messages)
+      throw new Error("Channel editing is unavailable on this connection.");
+    if (attempts.has(id))
+      throw new Error("Check the previous change before converting.");
+    const converting = reader;
+    const signer = writer;
+    const noticeSigner = messages;
+    return owned(
+      id,
+      async (signal) => {
+        const state = () => current(id, signal);
+        // The viewer's own stored conversion under this name.
+        const converted = async () => {
+          const stored = await converting.read(
+            [
+              {
+                kinds: [9002],
+                consistency: "strong" as const,
+                authors: [viewer],
+                "#h": [id],
+                limit: 20,
+              },
+            ],
+            { signal, fresh: true, priority: "foreground" },
+          );
+          signal.throwIfAborted();
+          return stored.some(
+            (event) =>
+              event.pubkey === viewer &&
+              convertsDirectMessage(event) &&
+              event.tags.some(
+                ([key, value]) => key === "name" && value === name,
+              ),
+          );
+        };
+        const before = await state();
+        if (before.channelType !== "dm") {
+          // Already a channel, and listed as one. This read only decides
+          // whether the attempt was the viewer's own.
+          if (
+            before.channelType !== "stream" ||
+            before.details.name !== name ||
+            !(await converted())
+          )
+            throw new AlreadyConverted();
+          return;
+        }
+        const sign = async (
+          by: Pick<RelayWriter, "sign">,
+          template: EventTemplate,
+        ) => {
+          const signed = await by.sign(structuredClone(template), signal);
+          signal.throwIfAborted();
+          if (
+            signed.pubkey !== viewer ||
+            signed.kind !== template.kind ||
+            signed.created_at !== template.created_at ||
+            signed.content !== template.content ||
+            JSON.stringify(signed.tags) !== JSON.stringify(template.tags) ||
+            getEventHash(signed) !== signed.id ||
+            !verifyEvent(signed)
+          )
+            throw new Error("Signer changed the channel details command.");
+          return signed;
+        };
+        // The notice is signed first and never published on its own: the
+        // relay stores it with the conversion, or refuses both.
+        const notice = await sign(
+          noticeSigner,
+          conversionNoticeTemplate(id, name),
+        );
+        const signed = await sign(
+          signer,
+          directMessageConversionTemplate(id, name, notice),
+        );
+        try {
+          await signer.publish(signed, signal);
+          const after = await state();
+          if (after.channelType !== "stream" || after.details.name !== name)
+            throw new Error(uncertain);
+        } catch (error) {
+          if (error instanceof Error && error.name === "AbortError")
+            throw error;
+          if (error instanceof PublishRejected) {
+            // Refused because another member converted it first: say so.
+            const now = await state().catch(() => undefined);
+            if (!now || now.channelType === "dm") throw error;
+            throw new AlreadyConverted(error.reason);
+          }
+          throw new Error(
+            "The conversion may have gone through. Convert again to check.",
+            { cause: error },
+          );
+        }
+      },
+      caller,
+    );
+  }
+  // Only a found proof is remembered. A read still running belongs to the
+  // caller that asked, so cancelling it never hands the next caller a
+  // cancelled answer; a failed read or a conversion not found is asked again.
+  const proofs = new Map<string, ConversionProof>();
+  let proofEpoch = 0;
+  function conversionProof(
+    channelId: string,
+    notice: string,
+    caller?: AbortSignal,
+  ) {
+    const id = lifecycleChannelId(channelId);
+    const key = `${id}:${notice}`;
+    const known = proofs.get(key);
+    if (known) return Promise.resolve(known);
+    const proving = reader;
+    if (!proving || !/^[0-9a-f]{64}$/.test(notice))
+      return Promise.resolve(undefined);
+    return owned(
+      id,
+      async (signal) => {
+        const events = await proving.read(
+          [
+            {
+              kinds: [9002],
+              "#e": [notice],
+              "#h": [id],
+              limit: 5,
+              consistency: "strong" as const,
+            },
+          ],
+          { signal, fresh: true },
+        );
+        for (const event of events) {
+          const stored = storedConversion(event, id);
+          if (stored?.notice !== notice) continue;
+          const proof = { by: event.pubkey, name: stored.name };
+          proofs.set(key, proof);
+          return proof;
+        }
+        return undefined;
+      },
+      caller,
+    );
+  }
   const capability: ChannelDetailsCapability = Object.freeze({
     available: !!reader && !!writer,
+    ...(reader
+      ? {
+          conversionProof,
+          conversionProofEpoch: () => proofEpoch,
+          async listConverted(id: string, caller?: AbortSignal) {
+            await owned(id, (signal) => current(id, signal), caller);
+          },
+        }
+      : {}),
+    ...(directMessageConversion && reader && writer && messages
+      ? { convertDirectMessage }
+      : {}),
     localRename(id: string, name: string) {
       const rename = manualNames.get(id);
       return rename?.name === name ? rename.revision : undefined;
@@ -431,6 +678,12 @@ export function createChannelDetails({
   };
   return {
     capability,
+    /** The relay can answer again: unproven conversions are worth re-reading. */
+    retryConversionProofs() {
+      if (closed) return;
+      proofEpoch++;
+      emit();
+    },
     cancel,
     // Cache clearing cannot prove that an already sent command failed.
     clear: cancel,
@@ -438,6 +691,7 @@ export function createChannelDetails({
       closed = true;
       cancel();
       attempts.clear();
+      proofs.clear();
       unsubscribeNames?.();
       manualNames.clear();
       automaticRevisions.clear();

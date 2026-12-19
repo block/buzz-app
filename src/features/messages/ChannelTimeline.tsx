@@ -25,10 +25,12 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { EmptyState } from "../../shared/design-system/ui/EmptyState";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
 import { MembershipRow } from "./MembershipRow";
+import { useConversionLine } from "./useConversionLine";
 import {
   type TimelineRow,
   membershipRows,
   renderedRowIndex,
+  withConversionLine,
   withoutStartingAgents,
 } from "./membership-rows";
 import {
@@ -67,6 +69,7 @@ import { MessageContextMenus } from "./MessageActionBar";
 import {
   gutterRuns,
   continuesMessageGroup,
+  isNoteRow,
   newestRow,
   latestConversationMessage,
   liveAgentsStackWithPrevious,
@@ -554,9 +557,11 @@ function Timeline({
       agentPubkeys,
     ],
   );
+  const listedRows = useMemo(() => membershipRows(visibleRows), [visibleRows]);
+  const conversionLine = useConversionLine(queries, channelId, listedRows);
   const chronologicalRows = useMemo(
-    () => membershipRows(visibleRows),
-    [visibleRows],
+    () => withConversionLine(listedRows, conversionLine),
+    [listedRows, conversionLine],
   );
   const messageVisit = useMessageVisit(queries, channelId);
   const ownsMessageVisit = messageVisit !== undefined && messageVisit !== null;
@@ -3353,7 +3358,7 @@ function Timeline({
                     presentation.bubbleAnchors.has(row.id) ||
                     (row.id === lastPublicMessage?.id &&
                       row.audience !== "agents" &&
-                      !row.membership &&
+                      !isNoteRow(row) &&
                       liveAgentsStackWithPrevious(liveAgents, row.authorId)) ||
                     (!!nextRow &&
                       !foldedActivity.has(nextRow.id) &&
@@ -3608,7 +3613,7 @@ function Timeline({
                     row.audience === "agents" || !!row.relayedFrom?.verified
                   }
                 >
-                  {row.membership
+                  {isNoteRow(row)
                     ? renderMembership(row, day)
                     : renderMessage(row)}
                 </ActivityExpansion>
@@ -3647,7 +3652,7 @@ function Timeline({
           channelId={channelId}
           latestMessageId={cueMessageId}
           previousAuthor={
-            lastPublicMessage && !lastPublicMessage.membership
+            lastPublicMessage && !isNoteRow(lastPublicMessage)
               ? lastPublicMessage.authorId
               : undefined
           }

@@ -1,3 +1,7 @@
+import {
+  CONVERSION_TEXT,
+  CONVERSION_WARNING,
+} from "../relay/channel-details-protocol";
 import type {
   ChannelMessage,
   MembershipChange,
@@ -234,4 +238,78 @@ export function membershipDescription(
       .map((part) => part.text)
       .join(""),
   };
+}
+
+/** The one line that explains a group DM becoming a channel, in place of the
+ * converter's fallback message. */
+export function conversionDescription(
+  row: ChannelMessage,
+  profiles: ReadonlyMap<string, Profile>,
+  viewer?: string,
+  resolveName?: (id: string, fallback: string) => string,
+) {
+  const author = row.authorId;
+  const fallback = profiles.get(author)?.name ?? author.slice(0, 10);
+  const parts: MembershipPart[] = [
+    {
+      id: author,
+      text:
+        author === viewer
+          ? "You"
+          : (resolveName?.(author, fallback) ?? fallback),
+    },
+    {
+      text: ` ${CONVERSION_TEXT}${row.conversion?.name ?? ""}. ${CONVERSION_WARNING}`,
+    },
+  ];
+  return {
+    targets: [author],
+    parts,
+    text: parts.map((part) => part.text).join(""),
+    title: "",
+  };
+}
+
+/** The first few loaded messages that say they explain a conversion.
+ * Bounded, so tagged messages cannot ask for unlimited proofs. */
+export function conversionClaims(rows: readonly ChannelMessage[]) {
+  const claims: string[] = [];
+  for (const row of rows) {
+    // Only a stored message can be the one a conversion carries; a local
+    // or malformed id proves nothing and must not use up the few proofs.
+    if (!row.conversion || !/^[0-9a-f]{64}$/.test(row.id)) continue;
+    claims.push(row.id);
+    if (claims.length === 3) break;
+  }
+  return claims;
+}
+
+/** The earliest loaded message a stored conversion proves: the one message
+ * the converter signed into it. Any other message carrying the tag stays an
+ * ordinary message. The name is the one the conversion signed, never the
+ * message's own. */
+export function conversionLine(
+  rows: readonly ChannelMessage[],
+  proven: ReadonlyMap<string, Readonly<{ by: string; name: string }>>,
+) {
+  for (const row of proven.size ? rows : []) {
+    const proof = row.conversion && proven.get(row.id);
+    if (proof?.by === row.authorId) return { id: row.id, name: proof.name };
+  }
+  return undefined;
+}
+
+/** `rows` with the proven conversion line marked by its signed name, so every
+ * reader of the timeline treats it as a note (`isNoteRow`), not a message. */
+export function withConversionLine<Row extends ChannelMessage>(
+  rows: readonly Row[],
+  line: Readonly<{ id: string; name: string }> | undefined,
+): readonly Row[] {
+  return line
+    ? rows.map((row) =>
+        row.id === line.id && row.conversion
+          ? { ...row, conversion: { ...row.conversion, name: line.name } }
+          : row,
+      )
+    : rows;
 }

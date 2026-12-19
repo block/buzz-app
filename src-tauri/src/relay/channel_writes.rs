@@ -20,7 +20,10 @@ fn common(event: &EventTemplate) -> bool {
     event.content.is_empty() && event.created_at <= i64::MAX as u64
 }
 fn details(event: &EventTemplate) -> bool {
-    if event.kind != 9002 || !common(event) || !(3..=14).contains(&event.tags.len()) {
+    if event.kind != 9002
+        || event.created_at > i64::MAX as u64
+        || !(3..=14).contains(&event.tags.len())
+    {
         return false;
     }
     let (Some(id), Some(name), Some(about)) = (
@@ -31,6 +34,26 @@ fn details(event: &EventTemplate) -> bool {
         return false;
     };
     let mut index = 3;
+    let converts = event
+        .tags
+        .iter()
+        .any(|t| t.first().is_some_and(|k| k == "channel_type"));
+    // Only a conversion has content: its notice.
+    if !converts && !event.content.is_empty() {
+        return false;
+    }
+    // A group DM becoming a private channel carries only its new name and
+    // type, and the converter's signed message that explains it.
+    if converts {
+        if event.tags.len() != 5
+            || !about.is_empty()
+            || tag(event, 3, "channel_type") != Some("stream")
+            || !tag(event, 4, "e").is_some_and(|e| conversion_notice(event, id, name, e))
+        {
+            return false;
+        }
+        index = 5;
+    }
     if let Some(visibility) = tag(event, index, "visibility") {
         if !matches!(visibility, "private" | "open") {
             return false;
@@ -66,6 +89,22 @@ fn details(event: &EventTemplate) -> bool {
             == name
         && about.chars().count() <= 1000
         && !about.contains("Buzz Huddle (")
+}
+
+/// The signed message a conversion carries in its content: a plain kind 9 in
+/// the same channel that names the same channel name and nothing else. The
+/// relay stores it with the conversion, or refuses both.
+fn conversion_notice(event: &EventTemplate, id: &str, name: &str, e: &str) -> bool {
+    let Ok(notice) = serde_json::from_str::<Value>(&event.content) else {
+        return false;
+    };
+    let text = |key: &str| notice.get(key).and_then(Value::as_str);
+    notice.as_object().is_some_and(|fields| fields.len() == 7)
+        && notice.get("kind").and_then(Value::as_u64) == Some(9)
+        && text("id") == Some(e)
+        && text("content").is_some_and(|c| !c.is_empty() && c.len() <= 2048)
+        && notice.get("tags") == Some(&serde_json::json!([["h", id], ["conversion", name]]))
+        && super::verify_signature(&notice).is_ok()
 }
 
 fn details_labels(labels: &[Vec<String>]) -> bool {
@@ -175,6 +214,15 @@ fn member_signer_mismatch(event: &EventTemplate, viewer: &str) -> bool {
     tag(event, 1, "p") == Some(viewer)
         || ownership_transfer(event).is_some_and(|owner| owner != viewer)
 }
+/// A conversion carries its signer's own notice, nobody else's. Checked when
+/// signing and again when publishing.
+fn notice_signer_mismatch(event: &EventTemplate, viewer: &str) -> bool {
+    !event.content.is_empty()
+        && serde_json::from_str::<Value>(&event.content)
+            .ok()
+            .and_then(|notice| Some(notice.get("pubkey")?.as_str()? != viewer))
+            .unwrap_or(true)
+}
 fn valid(route: &str, event: &EventTemplate) -> bool {
     match route {
         "channel-details" => details(event),
@@ -193,6 +241,7 @@ fn validate(route: &str, event: &Value, viewer: Option<&str>) -> Result<EventTem
         || viewer.is_some_and(|v| event.get("pubkey").and_then(Value::as_str) != Some(v))
         || (route == "member-administration"
             && viewer.is_some_and(|v| member_signer_mismatch(&parsed, v)))
+        || viewer.is_some_and(|v| notice_signer_mismatch(&parsed, v))
     {
         return Err("Invalid channel lifecycle command".into());
     }
@@ -211,8 +260,12 @@ pub(crate) async fn relay_channel_sign(
 ) -> Result<Value> {
     origin(&community)?;
     let parsed = validate(&route, &event, None)?;
-    if route == "member-administration" && member_signer_mismatch(&parsed, &host.viewer().await?) {
+    let viewer = host.viewer().await?;
+    if route == "member-administration" && member_signer_mismatch(&parsed, &viewer) {
         return Err("Invalid member administration command".into());
+    }
+    if notice_signer_mismatch(&parsed, &viewer) {
+        return Err("Invalid channel lifecycle command".into());
     }
     host.sign(parsed).await
 }
@@ -271,6 +324,102 @@ mod tests {
             vec!["about".into(), "".into()],
         ];
         assert!(valid("channel-details", &event));
+        // Only a conversion has content.
+        event.content = "x".into();
+        assert!(!valid("channel-details", &event));
+        // Converting a group DM admits `channel_type=stream`, the signed
+        // notice that explains it, and nothing after them.
+        let notice = |tags: Value, content: &str| {
+            let template = template(&serde_json::json!({
+                "kind": 9, "created_at": 1, "content": content, "tags": tags,
+            }))
+            .unwrap();
+            tauri::async_runtime::block_on(IdentityHost::fixture().sign(template)).unwrap()
+        };
+        let named = serde_json::json!([["h", uuid::Uuid::nil().to_string()], ["conversion", "C#"]]);
+        let good = notice(named.clone(), "I changed this");
+        let copy = |event: &EventTemplate| EventTemplate {
+            created_at: event.created_at,
+            kind: event.kind,
+            tags: event.tags.clone(),
+            content: event.content.clone(),
+        };
+        event.content.clear();
+        let converts = |notice: &Value, e: &str| {
+            let mut event = copy(&event);
+            event.content = notice.to_string();
+            event
+                .tags
+                .push(vec!["channel_type".into(), "stream".into()]);
+            event.tags.push(vec!["e".into(), e.into()]);
+            event
+        };
+        let id = good["id"].as_str().unwrap();
+        let conversion = converts(&good, id);
+        assert!(valid("channel-details", &conversion));
+        let long = notice(named.clone(), &"😀".repeat(512));
+        assert!(valid(
+            "channel-details",
+            &converts(&long, long["id"].as_str().unwrap())
+        ));
+        // Without its notice, or with one that is not exactly that message.
+        let mut bare = copy(&conversion);
+        bare.content.clear();
+        assert!(!valid("channel-details", &bare));
+        bare.tags.pop();
+        assert!(!valid("channel-details", &bare));
+        assert!(!valid("channel-details", &converts(&good, &"0".repeat(64))));
+        let mut altered = good.clone();
+        altered["content"] = "Something else".into();
+        assert!(!valid("channel-details", &converts(&altered, id)));
+        for (tags, content) in [
+            (
+                serde_json::json!([
+                    ["h", uuid::Uuid::nil().to_string()],
+                    ["conversion", "Other"]
+                ]),
+                "I changed this",
+            ),
+            (
+                serde_json::json!([["h", uuid::Uuid::max().to_string()], ["conversion", "C#"]]),
+                "I changed this",
+            ),
+            (
+                serde_json::json!([
+                    ["h", uuid::Uuid::nil().to_string()],
+                    ["conversion", "C#"],
+                    ["p", "0".repeat(64)]
+                ]),
+                "I changed this",
+            ),
+            (named.clone(), ""),
+            (named.clone(), &"x".repeat(2049)),
+            // Bytes, not characters.
+            (named.clone(), &"😀".repeat(513)),
+        ] {
+            let other = notice(tags, content);
+            assert!(!valid(
+                "channel-details",
+                &converts(&other, other["id"].as_str().unwrap())
+            ));
+        }
+        // The notice is the signer's own, at signing and at publishing.
+        let viewer = good["pubkey"].as_str().unwrap();
+        assert!(!notice_signer_mismatch(&conversion, viewer));
+        assert!(notice_signer_mismatch(&conversion, &"f".repeat(64)));
+        let unsigned = serde_json::to_value(copy(&conversion)).unwrap();
+        assert!(validate("channel-details", &unsigned, None).is_ok());
+        let signed =
+            tauri::async_runtime::block_on(IdentityHost::fixture().sign(copy(&conversion)))
+                .unwrap();
+        assert!(validate("channel-details", &signed, Some(viewer)).is_ok());
+        let mut event = conversion;
+        event.tags.push(vec!["visibility".into(), "open".into()]);
+        assert!(!valid("channel-details", &event));
+        event.tags.pop();
+        event.tags[3][1] = "dm".into();
+        assert!(!valid("channel-details", &event));
+        event.tags[3][1] = "stream".into();
         event.tags[1][1] = "#C".into();
         assert!(!valid("channel-details", &event));
     }

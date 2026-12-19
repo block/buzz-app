@@ -11,7 +11,11 @@ import referenceStyles from "../../shared/InlineReference.module.css";
 import { Fragment, memo } from "react";
 import { profileTarget } from "../profiles/target";
 import type { Profile } from "../relay/contracts";
-import { membershipDescription, type TimelineRow } from "./membership-rows";
+import {
+  conversionDescription,
+  membershipDescription,
+  type TimelineRow,
+} from "./membership-rows";
 import { DayDivider } from "./MessageTimestamp";
 import styles from "./Messages.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
@@ -44,15 +48,24 @@ export const MembershipRow = memo(function MembershipRow({
 }) {
   const globalName = useIdentityNames(names);
   const resolveName = scopedName ?? globalName;
-  const { targets, parts, title } = membershipDescription(
-    row.membershipRows ?? [row],
-    profiles,
-    viewer,
-    resolveName,
-    agentPubkeys,
-  );
+  // The channel's proven conversion line, not a membership change.
+  const conversion = !!row.conversion?.name;
+  const { targets, parts, title } = conversion
+    ? conversionDescription(row, profiles, viewer, resolveName)
+    : membershipDescription(
+        row.membershipRows ?? [row],
+        profiles,
+        viewer,
+        resolveName,
+        agentPubkeys,
+      );
   return (
-    <div data-message-id={row.id} data-membership-row="">
+    <div
+      data-message-id={row.id}
+      data-membership-row=""
+      // A person's message underneath: it is read like one.
+      data-conversion-row={conversion ? "" : undefined}
+    >
       {day && <DayDivider createdAt={row.createdAt} />}
       <div className={styles.membership} data-highlight-surface="">
         <span className={styles.membershipAvatars} aria-hidden="true">
@@ -84,7 +97,7 @@ export const MembershipRow = memo(function MembershipRow({
             </span>
           )}
         </span>
-        <p title={title}>
+        <p title={title || undefined}>
           {parts.map((part, index) => {
             const key = `${index}:${part.eventId ?? ""}:${part.id ?? ""}:${part.text}`;
             if (part.preview) {

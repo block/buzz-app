@@ -39,7 +39,13 @@ it("deletes after confirming, and keeps the dialog open with the error when Dele
   const onRemoved = vi.fn();
   render(
     <AgentDelete
-      agents={{ remove, memberships: () => [] } as unknown as Agents}
+      agents={
+        {
+          remove,
+          memberships: () => [],
+          promotions: async () => ({ count: 0, complete: true }),
+        } as unknown as Agents
+      }
       agent={agent}
       onRemoved={onRemoved}
     />,
@@ -50,7 +56,7 @@ it("deletes after confirming, and keeps the dialog open with the error when Dele
     "Credential store refused",
   );
   expect(onRemoved).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "Delete" }));
+  await user.click(screen.getByRole("button", { name: "Retry" }));
   await vi.waitFor(() => expect(onRemoved).toHaveBeenCalledOnce());
   expect(remove).toHaveBeenCalledWith(agent.key);
 });
@@ -64,7 +70,13 @@ it("tells the owner when Delete left channels it could no longer open", async ()
   render(
     <ToastProvider>
       <AgentDelete
-        agents={{ remove, memberships: () => [] } as unknown as Agents}
+        agents={
+          {
+            remove,
+            memberships: () => [],
+            promotions: async () => ({ count: 0, complete: true }),
+          } as unknown as Agents
+        }
         agent={agent}
         onRemoved={onRemoved}
       />
@@ -88,7 +100,13 @@ it("offers Remove from Buzz anyway with the provider's error once its provider c
   const onRemoved = vi.fn();
   render(
     <AgentDelete
-      agents={{ removeFromBuzz, memberships: () => [] } as unknown as Agents}
+      agents={
+        {
+          removeFromBuzz,
+          memberships: () => [],
+          promotions: async () => ({ count: 0, complete: true }),
+        } as unknown as Agents
+      }
       agent={{ ...agent, place: "hosted", strandedError: stranded }}
       onRemoved={onRemoved}
     />,
@@ -103,6 +121,111 @@ it("offers Remove from Buzz anyway with the provider's error once its provider c
   expect(removeFromBuzz).toHaveBeenCalledWith(agent.key);
 });
 
+it("waits for the owner-promotion count before Delete can be confirmed", async () => {
+  const user = userEvent.setup();
+  let answer = (_: { count: number; complete: boolean }) => {};
+  const promotions = vi.fn<Agents["promotions"]>(
+    () => new Promise((resolve) => (answer = resolve)),
+  );
+  const remove = vi.fn<Agents["remove"]>();
+  render(
+    <AgentDelete
+      agents={
+        { remove, memberships: () => [], promotions } as unknown as Agents
+      }
+      agent={agent}
+      onRemoved={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  // Loading: pressing it does nothing yet.
+  await user.click(screen.getByRole("button", { name: "Delete" }));
+  expect(remove).not.toHaveBeenCalled();
+  answer({ count: 3, complete: true });
+  expect(
+    await screen.findByText(/You'll become the owner of 3 channels it owns\./),
+  ).toBeVisible();
+  expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+  expect(screen.queryByText(/couldn't check every channel/)).toBeNull();
+  expect(promotions).toHaveBeenCalledWith(agent.pubkey);
+});
+
+it("says when it couldn't check every channel, and still lets Delete go ahead", async () => {
+  const user = userEvent.setup();
+  const promotions = vi
+    .fn<Agents["promotions"]>()
+    .mockResolvedValueOnce({ count: 1, complete: false })
+    .mockRejectedValueOnce(new Error("offline"));
+  render(
+    <AgentDelete
+      agents={{ memberships: () => [], promotions } as unknown as Agents}
+      agent={agent}
+      onRemoved={vi.fn()}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  expect(
+    await screen.findByText(/You'll become the owner of 1 channel it owns\./),
+  ).toBeVisible();
+  expect(screen.getByText(/couldn't check every channel/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "Delete" })).toBeEnabled();
+  // Checked again on the next open.
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  expect(await screen.findByText(/couldn't check every channel/)).toBeVisible();
+  expect(screen.queryByText(/You'll become the owner/)).toBeNull();
+  expect(promotions).toHaveBeenCalledTimes(2);
+});
+
+it("offers Remove from this device anyway after any failed Delete, and closes only once it is gone", async () => {
+  const user = userEvent.setup();
+  const remove = vi
+    .fn<Agents["remove"]>()
+    .mockRejectedValue(new Error("#ops: Actor not authorized"));
+  const removeFromDevice = vi
+    .fn<Agents["removeFromDevice"]>()
+    .mockRejectedValueOnce(new Error("Credential store refused"))
+    .mockResolvedValueOnce(undefined);
+  const onRemoved = vi.fn();
+  render(
+    <AgentDelete
+      agents={
+        {
+          remove,
+          removeFromDevice,
+          // A refusal before Delete marked anything.
+          memberships: () => [],
+          promotions: async () => ({ count: 0, complete: true }),
+        } as unknown as Agents
+      }
+      agent={agent}
+      onRemoved={onRemoved}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Delete agent" }));
+  expect(
+    screen.queryByRole("button", { name: "Remove from this device anyway" }),
+  ).toBeNull();
+  await user.click(await screen.findByRole("button", { name: "Delete" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Actor not authorized",
+  );
+  expect(screen.getByText(/deletes its key here for good/)).toBeVisible();
+  const anyway = screen.getByRole("button", {
+    name: "Remove from this device anyway",
+  });
+  await user.click(anyway);
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Credential store refused",
+  );
+  expect(onRemoved).not.toHaveBeenCalled();
+  await user.click(
+    screen.getByRole("button", { name: "Remove from this device anyway" }),
+  );
+  await vi.waitFor(() => expect(onRemoved).toHaveBeenCalledOnce());
+  expect(removeFromDevice).toHaveBeenCalledWith(agent.pubkey);
+});
+
 it("forgets a failed Delete's error when its dialog closes", async () => {
   const user = userEvent.setup();
   const remove = vi
@@ -110,7 +233,13 @@ it("forgets a failed Delete's error when its dialog closes", async () => {
     .mockRejectedValueOnce(new Error("Credential store refused"));
   render(
     <AgentDelete
-      agents={{ remove, memberships: () => [] } as unknown as Agents}
+      agents={
+        {
+          remove,
+          memberships: () => [],
+          promotions: async () => ({ count: 0, complete: true }),
+        } as unknown as Agents
+      }
       agent={agent}
       onRemoved={vi.fn()}
     />,
@@ -159,6 +288,7 @@ it.each(["delete", "remove"] as const)(
       remove,
       leave,
       memberships: () => [],
+      promotions: async () => ({ count: 0, complete: true }),
     } as unknown as Agents;
     const props = { agents, agent, onRemoved };
     render(

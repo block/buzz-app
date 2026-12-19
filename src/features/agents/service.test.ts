@@ -8603,6 +8603,82 @@ describe("an agent in several communities", () => {
     expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
   });
 
+  it("removes it from this device anyway, the community shown last, and a retry finishes after a key deletion fails", async () => {
+    const { service, native, select, second } = await joined();
+    select(second.origin);
+    // Nothing is marked yet, as when Delete is refused before it starts.
+    expect(service.memberships(bot).some((row) => row.deleting)).toBe(false);
+    const shown = (member: { pubkey: string; relay: string }) =>
+      member.relay === "wss://other.example.test";
+    const remove = native.remove.getMockImplementation();
+    let refusals = 1;
+    native.remove.mockImplementation(async (member) => {
+      if (shown(member) && refusals-- > 0)
+        throw new Error("Credential store refused");
+      return remove?.(member);
+    });
+    await expect(service.removeFromDevice(bot)).rejects.toThrow(
+      "Credential store refused",
+    );
+    // The one shown stays listed here to try again.
+    expect(service.memberships(bot)).toEqual([
+      {
+        key: away,
+        origin: "https://other.example.test",
+        connected: true,
+        deleting: true,
+      },
+    ]);
+    await service.removeFromDevice(bot);
+    expect(service.memberships(bot)).toEqual([]);
+    expect(service.find(bot)).toBeUndefined();
+    expect(native.remove.mock.calls.map(([member]) => shown(member))).toEqual([
+      false,
+      true,
+      true,
+    ]);
+    expect(forgetDefaultAgent).toHaveBeenCalledWith(bot);
+  });
+
+  it("removes it from this device without publishing its profile or waiting on a relay read", async () => {
+    const { service, native, session, select, second } = await joined();
+    select(second.origin);
+    await service.save(away, { name: "Renamed" });
+    native.publishProfile.mockClear();
+    // Agent choice reads that never settle.
+    for (const held of [session, second.session])
+      vi.mocked(held.agentChoices.refresh).mockReturnValue(
+        new Promise(() => {}),
+      );
+    await service.removeFromDevice(bot);
+    expect(service.memberships(bot)).toEqual([]);
+    expect(native.remove).toHaveBeenCalledTimes(2);
+    expect(native.publishProfile).not.toHaveBeenCalled();
+    expect(session.agentChoices.refresh).toHaveBeenCalledWith(true, {
+      fresh: true,
+    });
+  });
+
+  it("publishes nothing when removing it from this device fails, and keeps it to retry", async () => {
+    const { service, native, session, select, second } = await joined();
+    select(second.origin);
+    await service.save(away, { name: "Renamed" });
+    native.publishProfile.mockClear();
+    // As in the app, refreshing choices refreshes the agents.
+    for (const held of [session, second.session])
+      vi.mocked(held.agentChoices.refresh).mockImplementation(() =>
+        service.refresh(),
+      );
+    native.holdRemoval.mockRejectedValueOnce(
+      new Error("Echo is being removed in another copy of the app."),
+    );
+    await expect(service.removeFromDevice(bot)).rejects.toThrow("another copy");
+    expect(service.memberships(bot)).toHaveLength(2);
+    expect(native.remove).not.toHaveBeenCalled();
+    expect(session.agentChoices.refresh).not.toHaveBeenCalled();
+    expect(native.publishProfile).not.toHaveBeenCalled();
+  });
+
   it("reports the channels Delete couldn't check, once it finished everywhere else", async () => {
     const { service } = await joined();
     leaveChannels.mockResolvedValueOnce({ unchecked: ["hidden-channel"] });

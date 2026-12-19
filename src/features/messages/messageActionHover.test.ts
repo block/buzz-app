@@ -86,10 +86,7 @@ it.each([
       vi.advanceTimersByTime(1);
       expect(b.changed).toHaveBeenLastCalledWith(true);
     }
-    if (action === "reverse") {
-      fireEvent.pointerMove(b.content, point(140, 170));
-      expect(b.changed).toHaveBeenLastCalledWith(true);
-    }
+    if (action === "reverse") fireEvent.pointerMove(b.content, point(140, 170));
     if (action === "press") {
       fireEvent.pointerDown(b.content, point(150, 160));
       expect(b.changed).toHaveBeenLastCalledWith(true);

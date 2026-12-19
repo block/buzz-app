@@ -1,3 +1,4 @@
+import { history, undo } from "prosemirror-history";
 import type { Node as EditorNode } from "prosemirror-model";
 import { AllSelection, EditorState, TextSelection } from "prosemirror-state";
 import { expect, it } from "vitest";
@@ -5,10 +6,9 @@ import {
   activeBlockFormats,
   composerBlockPrefix,
   composerCodeBlockExit,
-  composerJoinBackward,
-  composerJoinForward,
   toggleComposerBlock,
 } from "./composer-blocks";
+import { composerJoinBackward, composerJoinForward } from "./composer-joins";
 import {
   projectComposerDocument,
   composerSchema as schema,
@@ -245,6 +245,62 @@ it.each([
   },
 );
 
+it.each(["newline", "hard break", "paragraph"])(
+  "joins only the adjacent line across containers with a %s",
+  (separator) => {
+    const tail = schema.text("outside\nstill outside", [
+      schema.marks.spoiler.create(),
+    ]);
+    const lines =
+      separator === "paragraph"
+        ? [prose(" more"), paragraph.create(null, tail)]
+        : [
+            paragraph.create(null, [
+              text(" more"),
+              separator === "newline"
+                ? text("\n")
+                : schema.nodes.hard_break.create(),
+              tail,
+            ]),
+          ];
+    const quote = blockquote.create(null, prose("quoted"));
+    const node = doc.create(null, [quote, ...lines]);
+    const expected = doc.create(null, [
+      blockquote.create(null, prose("quoted more")),
+      paragraph.create(null, tail),
+    ]);
+    const backward = run(at(node, quote.nodeSize + 1), composerJoinBackward);
+    const forward = run(at(node, quote.nodeSize - 2), composerJoinForward);
+    expect(backward?.doc.toJSON()).toEqual(expected.toJSON());
+    expect(forward?.doc.toJSON()).toEqual(expected.toJSON());
+
+    const list = (value: string) =>
+      bullet_list.create(null, list_item.create(null, prose(value)));
+    const first = list("first");
+    const wrapped = doc.create(null, [first, blockquote.create(null, lines)]);
+    const end = first.nodeSize - 3;
+    const original = EditorState.create({
+      doc: wrapped,
+      selection: TextSelection.create(wrapped, end),
+      plugins: [history()],
+    });
+    const joined = run(original, composerJoinForward);
+    expect(joined?.doc.toJSON()).toEqual(
+      doc
+        .create(null, [
+          list("first more"),
+          blockquote.create(null, paragraph.create(null, tail)),
+        ])
+        .toJSON(),
+    );
+    if (!joined) throw new Error("Expected Delete to join the quoted line");
+    expect(joined.selection.from).toBe(end);
+    const restored = run(joined, undo);
+    expect(restored?.doc.toJSON()).toEqual(wrapped.toJSON());
+    expect(restored?.selection.eq(original.selection)).toBe(true);
+  },
+);
+
 it("joins a paragraph after a blockquote into the quote's last paragraph", () => {
   const quote = blockquote.create(null, prose("quoted"));
   const node = doc.create(null, [quote, paragraph.create()]);
@@ -337,12 +393,15 @@ it("deletes a blank line above a heading or code block without stripping its for
 });
 
 it("joins a formatted paragraph into a preceding code block as plain text", () => {
-  const boldText = schema.text("bold", [schema.marks.bold.create()]);
+  const bold = schema.marks.bold.create();
   const node = doc.create(null, [
     code("code"),
-    paragraph.create(null, boldText),
+    paragraph.create(null, schema.text("bold\ntail", [bold])),
   ]);
-  const expected = doc.create(null, code("codebold"));
+  const expected = doc.create(null, [
+    code("codebold"),
+    paragraph.create(null, schema.text("tail", [bold])),
+  ]);
 
   expect(run(at(node, 7), composerJoinBackward)?.doc.toJSON()).toEqual(
     expected.toJSON(),
@@ -446,8 +505,10 @@ it("deletes a blank line above a list or quote without unwrapping its first bloc
     expect(next?.doc.toJSON()).toEqual(
       doc.create(null, [prose("a"), container]).toJSON(),
     );
-    // The caret moves to the start of the block that followed the blank line,
-    // matching Backspace on that same line.
+    const inline = doc.create(null, [prose("a\n"), container]);
+    expect(run(at(inline, 3), composerJoinForward)?.doc.toJSON()).toEqual(
+      next?.doc.toJSON(),
+    );
     expect(next?.selection.$from.parent.textContent).toBe(
       container === list ? "one" : "quoted",
     );

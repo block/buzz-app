@@ -223,7 +223,9 @@ function usePlayWhilePointedAt(
     {
       onPointerEnter(event: PointerEvent<HTMLDivElement>) {
         props.onPointerEnter?.(event);
-        if (event.pointerType === "touch") return;
+        // Removing a finished play from under a resting pointer makes WebKit
+        // report a fresh enter; only a real arrival plays again.
+        if (event.pointerType === "touch" || hovered.current) return;
         hovered.current = true;
         arrive();
       },

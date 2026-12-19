@@ -93,6 +93,13 @@ it("plays a card's animation only while it is pointed at, from the start on each
   await waitFor(() =>
     expect(playing(container)).toHaveProperty("src", plays[0]),
   );
+  // A resting pointer never replays it: WebKit reports the artwork changing
+  // beneath it as a fresh arrival from nowhere.
+  fireEvent.pointerOver(card.querySelector("img") as HTMLElement, {
+    relatedTarget: null,
+  });
+  await act(() => new Promise((settled) => setTimeout(settled, 20)));
+  expect(plays).toHaveLength(1);
   // Leaving early fades back at once.
   fireEvent.pointerOut(card, { relatedTarget: document.body });
   expect(playing(container)?.hasAttribute("data-ending")).toBe(true);

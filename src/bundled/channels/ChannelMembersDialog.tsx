@@ -31,7 +31,12 @@ import type { Agents, Team } from "../../features/agents/service";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import { AgentCommunityScope } from "../../features/agents/AgentCommunityScope";
 import type { CommunityReader } from "../../features/communities/service";
+import { MEMBERSHIP_SECTION } from "../../features/communities/CommunityPickerItem";
+import { communityFromScope } from "../../features/relay/gifs";
+import type { CommunityMembership } from "../moderation/membership";
+import { ChannelInviteSection } from "./ChannelInviteSection";
 import { communityPresentation } from "../../features/communities/community-icon";
+import { buzzOpenUrl } from "../../features/navigation/buzz-links";
 import { splitPartition } from "../../features/relay/partition";
 import { useIdentityNames } from "../../features/identity-names/react";
 import { usePresenceStatus } from "../../features/presence/react";
@@ -127,9 +132,9 @@ import { messagePersonLink } from "../../features/direct-messages/message-person
 
 const INVITATION_GROUP_SIZE = 4;
 const MEMBER_PAGE_SIZE = 50;
-const accessFilterNames = (["owner", "admin", "member", "guest"] as const).map(
-  memberAccessLabel,
-);
+const accessFilterNames = (
+  ["owner", "admin", "member", "guest", "writer"] as const
+).map(memberAccessLabel);
 const accessFilterLabel = (role: MemberRole | undefined) =>
   role === undefined || role === "unknown"
     ? undefined
@@ -147,6 +152,12 @@ const additionRoles = [
     label: "View only",
     action: "Add with view-only access",
     description: "Read messages and threads.",
+  },
+  {
+    role: "writer",
+    label: "Post only",
+    action: "Add with post-only access",
+    description: "Send messages, reply, and react. Can't read the channel.",
   },
   {
     role: "admin",
@@ -223,6 +234,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
   busy,
   addDisabled,
   canAddWithRole,
+  canGrantWriter,
   highlightId,
   highlighted,
   onHighlightMove,
@@ -263,6 +275,8 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
   busy: boolean;
   addDisabled: boolean;
   canAddWithRole: boolean;
+  /** Offer writer only where the viewer may grant it in a real channel; rows offer it only to agents. */
+  canGrantWriter: boolean;
   /** Set on rows the search highlight can choose. */
   highlightId?: string | undefined;
   highlighted?: boolean | undefined;
@@ -367,6 +381,7 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
       session={session}
       channelId={channelId}
       place={place}
+      canGrantWriter={canGrantWriter && isAgent}
       pubkey={pubkey}
       name={name}
       agent={isAgent}
@@ -405,23 +420,29 @@ const MemberIdentityRow = memo(function MemberIdentityRow({
                 menu={
                   <MenuGroup>
                     <MenuGroupLabel>Add as</MenuGroupLabel>
-                    {additionRoles.map((option) => (
-                      <MenuItem
-                        key={option.role}
-                        onClick={() =>
-                          onChange({
-                            pubkey,
-                            expectedRole: "absent",
-                            role: option.role,
-                          })
-                        }
-                      >
-                        <ChoiceRow
-                          label={option.label}
-                          description={option.description}
-                        />
-                      </MenuItem>
-                    ))}
+                    {additionRoles
+                      .filter(
+                        (option) =>
+                          option.role !== "writer" ||
+                          (canGrantWriter && isAgent),
+                      )
+                      .map((option) => (
+                        <MenuItem
+                          key={option.role}
+                          onClick={() =>
+                            onChange({
+                              pubkey,
+                              expectedRole: "absent",
+                              role: option.role,
+                            })
+                          }
+                        >
+                          <ChoiceRow
+                            label={option.label}
+                            description={option.description}
+                          />
+                        </MenuItem>
+                      ))}
                   </MenuGroup>
                 }
               />
@@ -614,6 +635,8 @@ export type ChannelMembersDialogProps = {
 type HostChannelMembersDialogProps = ChannelMembersDialogProps & {
   agents?: Agents;
   communities?: CommunityReader | undefined;
+  /** The community roster; its owners and admins can invite someone new. */
+  membership?: CommunityMembership | undefined;
   navigator?: Navigation | undefined;
   /** The visit that opened this dialog; leaving it retires late results. */
   signal?: AbortSignal | undefined;
@@ -637,6 +660,7 @@ export function ChannelMembersDialog({
   onOpenMessage,
   agents,
   communities,
+  membership,
   navigator,
   signal,
   visit = false,
@@ -902,6 +926,31 @@ export function ChannelMembersDialog({
   const solo = channel?.channelType === "solo";
   const dm = channel?.channelType === "dm";
   const place = solo ? "chat" : dm ? "DM" : "channel";
+  const inviteScope = splitPartition(session.scope);
+  const manageInviteLinks =
+    navigator && inviteScope
+      ? () => {
+          // Settings opens over this dialog's visit, which stays in history:
+          // closing Settings returns here. Settings owns focus meanwhile.
+          openingDestination.current = true;
+          void navigator
+            .open({
+              version: 1,
+              kind: "settings",
+              section: MEMBERSHIP_SECTION,
+              route: { version: 1, params: "invite" },
+              scope: inviteScope,
+            })
+            .finally(() => {
+              openingDestination.current = false;
+            });
+        }
+      : undefined;
+  // Only the host's own channel picker offers community invites.
+  const inviteCommunity =
+    channel && !solo && !dm && !memberActions
+      ? communityFromScope(session.scope)
+      : null;
   // The relay's moderation DM carries its notices; no one joins it.
   const moderationDm =
     dm &&
@@ -1048,10 +1097,11 @@ export function ChannelMembersDialog({
     [channel?.members],
   );
   const largeRoster = (channel?.members?.length ?? 0) > MEMBER_PAGE_SIZE;
+  // A General access change also changes who may grant writer.
   const administration = useMemberAdministration(
     session,
     channelId,
-    memberKey,
+    `${memberKey}|${channel?.visibility ?? ""}`,
     !!channel && !channel.cached,
   );
   const canAdd =
@@ -2031,8 +2081,15 @@ export function ChannelMembersDialog({
     (person) => person.pubkey === highlight.active,
   );
 
+  const fallbackLink = soloChatLink(channelId);
   const copyLink =
-    shareLink ?? (memberActions ? undefined : soloChatLink(channelId));
+    shareLink ??
+    (memberActions
+      ? undefined
+      : (buzzOpenUrl(
+          fallbackLink,
+          splitPartition(session.scope)?.communityOrigin,
+        ) ?? fallbackLink));
   const copy = async () => {
     if (!copyLink) return;
     try {
@@ -2201,6 +2258,13 @@ export function ChannelMembersDialog({
           administration.authority.canManage &&
           administration.operation?.status !== "pending" &&
           administration.operation?.status !== "uncertain"
+        }
+        canGrantWriter={
+          !memberActions &&
+          // A writer can't join a Huddle, and people added to its room are there to join it.
+          !channel?.huddle &&
+          administration.status === "ready" &&
+          administration.authority.canGrantWriter
         }
         highlightId={adding ? highlight.rowId(key) : undefined}
         highlighted={adding && highlight.active === key}
@@ -2481,7 +2545,7 @@ export function ChannelMembersDialog({
             {selection.role === "owner"
               ? `${selectedName} becomes the owner of this ${place} and you'll become an admin. They can change your role, remove you or delete the ${place}. Only an owner can make you an owner again.`
               : (selectedAddition?.description ??
-                `Change access from ${memberAccessLabel(selection.expectedRole)} to ${memberAccessLabel(selection.role)}. ${selection.role === "admin" ? `Admins can manage this ${place} and its members.` : `This changes what they can do in this ${place}.`}`)}
+                `Change access from ${memberAccessLabel(selection.expectedRole)} to ${memberAccessLabel(selection.role)}. ${selection.role === "admin" ? `Admins can manage this ${place} and its members.` : selection.role === "writer" ? `They can post in this ${place} but can't read it.` : `This changes what they can do in this ${place}.`}`)}
           </p>
         )
       ) : (
@@ -2957,6 +3021,12 @@ export function ChannelMembersDialog({
                   })}
                 </ul>
               </section>
+            )}
+            {inviteCommunity && membership && manageInviteLinks && (
+              <ChannelInviteSection
+                membership={membership}
+                onInvite={manageInviteLinks}
+              />
             )}
             {nameError && (
               <p role="status" className="text-body-sm text-subtle">

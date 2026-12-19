@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { mkdtemp, writeFile, symlink, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, symlink, rm, copyFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,12 +33,14 @@ test("generated author package exposes shared messages, captured-read Undo, host
       join(dir, "consumer.ts"),
       `
 import { createElement } from "react";
-import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
+import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
+import type { NavigationToolbar } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
   host: {
     commands: [{ id: "status", program: "example-cli", args: ["status"], maxOutputBytes: 65536 }],
     networkOrigins: ["https://api.example.com"],
+    processes: [{ id: "agent", program: "example-agent", agentEnv: true }],
     managedFiles: true,
     publicImages: true,
     publicPages: true,
@@ -258,6 +260,12 @@ export function apply(ctx: Context) {
       void [saved.path, saved.size, saved.sha256, saved.expiresAt, acknowledged];
     });
   });
+  const retrieval: HostRetrieveFileRequest = { url: "https://api.example.com/report.pdf", maxBytes: 50 * 1024 * 1024, timeoutMs: 120_000 };
+  void host.retrieveFile?.(retrieval).then((result: HostRetrievedFile) => {
+    void [result.status, result.file?.path, result.file?.sha256, result.type, result.location];
+  });
+  // @ts-expect-error File retrieval has no caller headers.
+  host.retrieveFile?.({ ...retrieval, headers: {} });
   void host.webhookGateway?.putIntegration("https://example.com", "id", { provider: "x" }).catch((error: WebhookGatewayError) => {
     void [error.status, error.code];
   });
@@ -333,6 +341,15 @@ export function apply(ctx: Context) {
   };
   const backdrops: Backdrops | undefined = ctx.reflect.get("backdrops");
   backdrops?.register({ id: "glow", component: () => null });
+  const controls: NavigationToolbar | undefined = ctx.reflect.get("navigationToolbar");
+  controls?.register({
+    id: "history",
+    title: "Recently viewed",
+    icon: createElement("svg"),
+    content: ({ close }) => createElement("button", { onClick: close }, "Done"),
+  });
+  // @ts-expect-error The host can predate the toolbar contribution point.
+  ctx.navigationToolbar.register({ id: "history", title: "History", icon: createElement("svg"), content: () => null });
   // @ts-expect-error A backdrop must be a React component.
   backdrops?.register({ id: "bad-glow", component: "div" });
   const notices: Notices | undefined = ctx.reflect.get("notices");
@@ -344,10 +361,18 @@ export function apply(ctx: Context) {
   sidebar?.register(section);
   const card: SidebarCardContribution = {
     id: "chart", title: "Chart", icon: createElement("span"),
+    padding: false,
     component: ({ Row, open, target }: SidebarCardBodyProps) =>
       createElement("div", null, createElement(Row, { label: "Open", trailing: "2", destination: { version: 1, kind: "home" } }), target.kind === "home" ? null : createElement("button", { type: "button", onClick: () => open({ version: 1, kind: "home" }) })),
   };
   sidebar?.registerCard?.(card);
+  const headerlessUnpaddedCard: SidebarCardContribution = {
+    id: "scene", title: "Scene", header: false, padding: false,
+    component: () => createElement("div"),
+  };
+  sidebar?.registerCard?.(headerlessUnpaddedCard);
+  // @ts-expect-error padding must be false or omitted.
+  sidebar?.registerCard?.({ id: "bad-padding", title: "Bad", padding: true, component: () => null });
   const soloNav: SoloNavigation | undefined = ctx.reflect.get("soloNavigation");
   if (soloNav && sidebar?.soloRegionCards) {
     const handle = soloNav.registerSource({
@@ -367,6 +392,8 @@ export function apply(ctx: Context) {
     sidebar.registerCard?.(soloCard);
     // @ts-expect-error A Solo region card cannot also set component.
     sidebar.registerCard?.({ id: "bad-solo", title: "Bad", soloRegion: handle, component: () => null });
+    // @ts-expect-error A Solo region card cannot set padding.
+    sidebar.registerCard?.({ id: "bad-solo-padding", title: "Board", soloRegion: handle, padding: false });
   }
   // @ts-expect-error A card's body is a component.
   sidebar?.registerCard?.({ id: "bad", title: "Bad", icon: null });
@@ -377,12 +404,34 @@ export function apply(ctx: Context) {
   void badCount;
   const hostRows: SidebarRows | undefined = ctx.reflect.get("sidebarRows");
   const supportsSortModifiers: true | undefined = hostRows?.sortModifiers;
-  void supportsSortModifiers;
+  const supportsMenuGroups: true | undefined = hostRows?.menuGroups;
+  const opened: boolean | undefined = hostRows?.openChannelMenu?.(
+    { session: relaySession, channelId: "record" }, document.createElement("button"),
+    { clientX: 24, clientY: 36 },
+  );
+  void [supportsSortModifiers, supportsMenuGroups, opened];
+  const exportGroup: readonly SidebarRowMenuGroup[] = [
+    { id: "example.export", label: "Export" },
+    { id: "formats", label: "Formats" },
+  ];
+  const exportItem: SidebarRowMenuItem = {
+    id: "text",
+    label: "Text file",
+    icon: createElement("svg"),
+    group: exportGroup,
+    onSelect: () => {},
+  };
+  // @ts-expect-error Row menu groups use a path array, not a bare object.
+  const bareGroup: SidebarRowMenuItem = { ...exportItem, group: { id: "export", label: "Export" } };
+  // @ts-expect-error Row menu groups use group objects, not a bare string.
+  const stringGroup: SidebarRowMenuItem = { ...exportItem, group: "export" };
+  void [bareGroup, stringGroup];
   const decoration: SidebarRowContribution = {
     version: 1, id: "details",
     render: (row, Default) => row.kind === "dm" ? createElement("div", { title: row.label }, Default) : Default,
     sortModes: [{ id: "reverse", label: "Reverse", compare: (a, b) => b.label.localeCompare(a.label) }],
     sortModifiers: [{ id: "active", label: "Active first", defaultEnabled: false, compare: (a, b) => Number(b.selected) - Number(a.selected) }],
+    menuItems: () => [exportItem],
   };
   hostRows?.register(decoration);
   // @ts-expect-error Host row contribution versions are explicit.
@@ -441,8 +490,8 @@ import type { createServices } from "@buzz/author";
       join(dir, "document-consumer.ts"),
       `
 import type { ComponentProps } from "react";
-import type { Agents, Context, Delivery, ImageViewerProps, MarkdownProps, PanelWorkspaceItem, PanelWorkspaceProps, PanelSplit } from "@buzz/author";
-export const inject = ["react", "agents", "conversation", "panels"];
+import type { Agents, Context, ConversationFolderFallback, Delivery, HarnessConversation, ImageViewerProps, MarkdownProps, PanelWorkspaceItem, PanelWorkspaceProps, PanelSplit, TurnFolder, TurnFolderErrorCode, TurnResult } from "@buzz/author";
+export const inject = ["react", "agents", "conversation", "host", "panels"];
 export function apply(ctx: Context) {
   const React = ctx.react;
   type TranscriptProps = ComponentProps<NonNullable<Agents["ui"]>["Transcript"]>;
@@ -512,10 +561,32 @@ export function apply(ctx: Context) {
     };
     return React.createElement(Subview, props);
   }
-  async function HarnessCheck(delivery: Delivery) {
+  async function HarnessCheck(delivery: Delivery, conversation: HarnessConversation) {
     await ctx.agents.harness.systemPrompt(delivery, {
       scope: "thread", cwd: "/repo", workspace: "/ws", instructions: "",
     });
+    const probe = ctx.host.probeDirectory;
+    if (probe && ctx.agents.harness.resolveConversationFolder) {
+      const resolved: ConversationFolderFallback | undefined =
+        await ctx.agents.harness.resolveConversationFolder(
+          delivery,
+          conversation,
+          { assigned: "/repo", workspace: "/ws", probe: (path) => probe(path) },
+        );
+      const folder: TurnFolder | undefined = resolved?.folder;
+      void folder?.fallback;
+    }
+    // @ts-expect-error Older hosts omit resolveConversationFolder; feature-detect it.
+    await ctx.agents.harness.resolveConversationFolder(delivery, conversation, {
+      assigned: "/repo", workspace: "/ws", probe: async () => null,
+    });
+    await ctx.agents.harness.reply(delivery.agent, conversation, "Failed", {
+      notifyOwner: true,
+      modelUnavailable: "example-model-1",
+    });
+    const code: TurnFolderErrorCode = "assigned-folder-unavailable";
+    const result: TurnResult = { ok: false, error: "Unavailable", errorCode: code };
+    void result;
   }
   void [Activity, SaveControl, TranscriptSubview, HarnessCheck];
   // @ts-expect-error Agents.ui is optional on older hosts and must be checked.
@@ -592,10 +663,17 @@ export function apply(ctx: Context) {
       join(dir, "plugin-status-consumer.ts"),
       `
 import type {
+  ActivePane,
+  CommandId,
+  Commands,
   Context,
+  KeymapScopeHandler,
   PluginInstallationArtifactHash,
   PluginInstaller,
   PluginUpdateBatchOutcome,
+  PluginUpdateBatchResult,
+  UiContext,
+  UiContextSnapshot,
   UrlPluginUpdateOffer,
 } from "@buzz/author";
 type OptionalArtifactHash = {} extends Pick<
@@ -605,7 +683,10 @@ type OptionalArtifactHash = {} extends Pick<
   ? true
   : false;
 const artifactHashRemainsOptional: OptionalArtifactHash = true;
-type OptionalUpdateBatch = {} extends Pick<PluginInstaller, "requestUpdateBatch">
+type OptionalUpdateBatch = {} extends Pick<
+  PluginInstaller,
+  "requestUpdateBatch" | "requestUpdateBatchWithResults"
+>
   ? true
   : false;
 const updateBatchRemainsOptional: OptionalUpdateBatch = true;
@@ -630,6 +711,15 @@ export function observePlugin(ctx: Context) {
     // @ts-expect-error The current installation's digest is required too.
     { id: updateOffer.id, url: updateOffer.url, sha256: updateOffer.sha256 },
   ]);
+  const reviewWithResults: Promise<PluginUpdateBatchResult> | undefined =
+    installer?.requestUpdateBatchWithResults?.([updateOffer]);
+  reviewWithResults?.then((result) => {
+    if (result.outcome !== "completed") return;
+    const confirmed: readonly string[] = result.updatedIds;
+    // @ts-expect-error Buzz supplies the confirmed IDs; plugins can't add to them.
+    result.updatedIds.push(updateOffer.id);
+    void confirmed;
+  });
   void [review, updateBatchRemainsOptional];
   if (hash?.status === "available") {
     const sha256: string = hash.sha256;
@@ -650,6 +740,19 @@ export function observePlugin(ctx: Context) {
     isActive: () => true,
     subscribe: () => () => {},
   };
+  const commands: Commands = ctx.commands;
+  const cmdId: CommandId = "search.global";
+  const ran: boolean = commands.run(cmdId);
+  const canRun: boolean = commands.canRun(cmdId);
+  const ids: readonly CommandId[] = commands.ids();
+  const uiContext: UiContext = ctx.uiContext;
+  const uiSnap: UiContextSnapshot = uiContext.snapshot();
+  const pane: ActivePane = uiSnap.activePane;
+  const stopUi: () => void = uiContext.subscribe(() => {});
+  const scopeHandler: KeymapScopeHandler = (event) => event.key === "j";
+  const popScope: () => void = ctx.shortcuts.pushScope(scopeHandler);
+  stopUi();
+  popScope();
   void [
     active,
     settled,
@@ -658,6 +761,10 @@ export function observePlugin(ctx: Context) {
     availableHash,
     absentHash,
     unavailableHash,
+    ran,
+    canRun,
+    ids,
+    pane,
   ];
   // @ts-expect-error A revision is a string, not a generation number.
   ctx.pluginStatus.isActive(id, 1);
@@ -669,6 +776,10 @@ export function observePlugin(ctx: Context) {
   owner.revision = "replacement";
 }
 `,
+    );
+    await copyFile(
+      join(root, "tests/fixtures/file-handoff-consumer/plugin.ts"),
+      join(dir, "file-handoff-consumer.ts"),
     );
     await writeFile(
       join(dir, "tsconfig.json"),
@@ -689,6 +800,7 @@ export function observePlugin(ctx: Context) {
           "consumer.ts",
           "plugin-status-consumer.ts",
           "document-consumer.ts",
+          "file-handoff-consumer.ts",
         ],
       }),
     );

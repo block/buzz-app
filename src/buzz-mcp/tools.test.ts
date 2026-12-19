@@ -1,3 +1,5 @@
+import type { AgentHandle } from "../features/agents/service";
+import { appClient } from "./app-client";
 import { LIVE_CANVAS_BYTES } from "../features/channel-templates/model";
 import {
   CANVAS_HISTORY_PAGE,
@@ -326,18 +328,26 @@ it.each(["read", "review"])(
   },
 );
 
-it.each(["send", "reply_in_subthread"])(
-  "refuses protected %s attachments before reads or side effects",
-  async (name) => {
+it.each(
+  ["send", "reply_in_subthread"].flatMap((name) =>
+    [["shot.png"], [{ path: "shot.png", name: "Report.pdf" }]].flatMap(
+      (files) => [false, true].map((gated) => ({ name, files, gated })),
+    ),
+  ),
+)(
+  "refuses protected $name attachments $files before reads or side effects (gated: $gated)",
+  async ({ name, files, gated }) => {
     const { client, published } = fake(community);
     client.protect = vi.fn(async () => {});
+    // A natively gated call skips the second review, never the file refusal.
+    if (gated) Object.assign(client, { nativeToolGate: true });
     await expect(
       callSessionTool(client, { channel: "chan", root }, name, {
         audience: "everyone",
         parent: root,
         text: "hello",
         path: "body.md",
-        files: ["shot.png"],
+        files,
       }),
     ).rejects.toThrow("Protected attachment uploads are not supported");
     expect(client.read).not.toHaveBeenCalled();
@@ -598,6 +608,18 @@ it("sends a thread title only as one top-level line or attachments, quiet for ag
     files: ["shot.png"],
     title: true,
   });
+  const report = { path: "out/7f3a.bin", name: "Q3 report.pdf" };
+  await callTool(client, context, "send", {
+    channel: "chan",
+    audience: "everyone",
+    files: [report],
+    title: true,
+  });
+  await callTool(client, context, "send", {
+    ...top,
+    files: [report],
+    title: true,
+  });
   expect(published.slice(0, 4).map((p) => p.tags)).toEqual([
     [
       ["h", "chan"],
@@ -649,6 +671,22 @@ it("sends a thread title only as one top-level line or attachments, quiet for ag
   expect(foldedHtmlBlock?.content).toBe("<div>Release notes</div>");
   expect(foldedHtmlBlock?.attachments).toHaveLength(1);
   expect(foldedHtmlBlock && isThreadTitleLine(foldedHtmlBlock)).toBe(true);
+  // A described file's title row shows its name, not the saved path's.
+  for (const posted of published.slice(7)) {
+    const [folded] = foldMessages("chan", "", [
+      {
+        id: "7".repeat(64),
+        pubkey: me,
+        kind: posted.kind,
+        content: posted.content,
+        tags: posted.tags.map((tag) => [...tag]),
+        created_at: 100,
+      },
+    ]);
+    expect(folded?.attachments.map((item) => item.name)).toEqual([
+      "Q3 report.pdf",
+    ]);
+  }
   // Toggling a real file-only send preserves attachments and leaves edited unset.
   const fileOnlyId = "a".repeat(64);
   const fileOnlyEvent = event({
@@ -735,6 +773,14 @@ it("sends a thread title only as one top-level line or attachments, quiet for ag
     ],
     ["send", { ...top, audience: "details" }],
     ["send", { ...top, audience: "details", files: ["shot.png"] }],
+    [
+      "send",
+      {
+        ...top,
+        text: "Release notes\nwith a second line",
+        files: [{ path: "out/7f3a.bin", name: "Q3 report.pdf" }],
+      },
+    ],
   ] as const)
     await expect(
       callTool(client, context, name, { ...args, title: true }),
@@ -1035,8 +1081,8 @@ it("stamps the context size only on the session's own conversation", async () =>
   ).toBe(true);
 });
 
-it("stamps a subthread reply anywhere in the session's task subthread", async () => {
-  const inTask = event({
+it("stamps a subthread reply anywhere in the session's routed subthread", async () => {
+  const inSubthread = event({
     id: "3".repeat(64),
     tags: [
       ["h", "chan"],
@@ -1051,10 +1097,10 @@ it("stamps a subthread reply anywhere in the session's task subthread", async ()
       ["e", root, "", "reply"],
     ],
   });
-  const { client, published } = fake([...community, inTask, sibling]);
+  const { client, published } = fake([...community, inSubthread, sibling]);
   const stamped = { ...client, contextTokens: () => 435_123 };
   const context = { channel: "chan", root: nested, sourceRoot: root };
-  for (const parent of [nested, inTask.id, sibling.id])
+  for (const parent of [nested, inSubthread.id, sibling.id])
     await callTool(stamped, context, "reply_in_subthread", {
       parent,
       text: "x",
@@ -1068,7 +1114,7 @@ it("stamps a subthread reply anywhere in the session's task subthread", async ()
   expect(published[1]?.tags.slice(0, 3)).toEqual([
     ["h", "chan"],
     ["e", root, "", "root"],
-    ["e", inTask.id, "", "reply"],
+    ["e", inSubthread.id, "", "reply"],
   ]);
 });
 
@@ -1870,7 +1916,88 @@ it("replies to a message inside a thread at the thread's root, and posts a file'
   expect(published[1]?.content).toBe(
     "    *literal*\n    second line\n\n![shot.png](<https://relay/media/x.png>)",
   );
+  await callTool(client, { channel: "chan", root }, "send", {
+    audience: "everyone",
+    text: "    *literal*",
+    files: [{ path: "out/7f3a.bin", name: "Q3 report.pdf" }],
+  });
+  expect(published[2]?.content).toBe(
+    "    *literal*\n\n[Q3 report.pdf](<https://relay/media/x.png>)",
+  );
 });
+
+it.each(["send", "reply_in_subthread"])(
+  "%s labels and types described files without changing what it reads",
+  async (name) => {
+    const { client, published } = fake(community);
+    await callTool(client, { channel: "chan", root }, name, {
+      audience: "everyone",
+      text: "Results",
+      ...(name === "send" ? { reply: nested } : { parent: nested }),
+      files: [
+        {
+          path: "out/7f3a.bin",
+          name: "Q3 report.pdf",
+          type: "Application/PDF; charset=binary",
+        },
+        { path: "out/shot.png", name: "../../[x](y).png", type: "text/plain" },
+        "plain.txt",
+      ],
+    });
+    expect(vi.mocked(client.read).mock.calls.map(([path]) => path)).toEqual([
+      "out/7f3a.bin",
+      "out/shot.png",
+      "plain.txt",
+    ]);
+    // Recognized bytes win over the hint; an unrecognized file takes it.
+    expect(vi.mocked(client.upload).mock.calls.map(([, type]) => type)).toEqual(
+      ["application/pdf", "image/png", "application/octet-stream"],
+    );
+    const filenames = published[0]?.tags
+      .filter(([tag]) => tag === "imeta")
+      .map((tag) =>
+        tag.find((field) => field.startsWith("filename "))?.slice(9),
+      );
+    expect(filenames).toEqual([
+      "Q3 report.pdf",
+      ".. .. [x](y).png",
+      "plain.txt",
+    ]);
+    expect(published[0]?.content).toContain(
+      "[Q3 report.pdf](<https://relay/media/x.png>)",
+    );
+    expect(published[0]?.content).toContain(
+      "![.. .. \\[x\\]\\(y\\).png](<https://relay/media/x.png>)",
+    );
+  },
+);
+
+it.each([
+  ["not a list", "shot.png"],
+  ["a blank path", ["shot.png", " "]],
+  ["a number", ["shot.png", 7]],
+  ["no path", [{ name: "a.pdf" }]],
+  ["an unknown field", [{ path: "a.bin", source: "token" }]],
+  ["a list", [["a.bin"]]],
+  ["an overlong name", [{ path: "a.bin", name: "n".repeat(1025) }]],
+  ["a non-text type", [{ path: "a.bin", type: 1 }]],
+  ["a malformed type", [{ path: "a.bin", type: "pdf" }]],
+])(
+  "refuses files with %s before reading or uploading any",
+  async (_, files) => {
+    const { client } = fake(community);
+    await expect(
+      callTool(client, { channel: "chan" }, "send", {
+        audience: "everyone",
+        text: "attachment",
+        files,
+      }),
+    ).rejects.toThrow(/files must be|1 KiB|MIME type/);
+    expect(client.read).not.toHaveBeenCalled();
+    expect(client.upload).not.toHaveBeenCalled();
+    expect(client.publish).not.toHaveBeenCalled();
+  },
+);
 
 it("posts at the channel's top level when given a channel", async () => {
   const { client, published } = fake(community);
@@ -2246,6 +2373,36 @@ it.each([
     expect(message.sig).toBe(signature);
   },
 );
+
+it("accepts same-community HTTPS /open/ links in read and search and rejects other origins", async () => {
+  const origin = "https://community.example";
+  const { client } = fake([
+    ...community,
+    event({
+      kind: 39000,
+      tags: [
+        ["d", "chan"],
+        ["name", "chan"],
+      ],
+    }),
+    event({ id: "9".repeat(64), content: "hello chan", tags: [["h", "chan"]] }),
+  ]);
+  const scoped = { ...client, communityOrigin: origin };
+  const byMessage = (await callTool(scoped, {}, "read", {
+    message_url: `${origin}/open/message?channel=chan&id=${nested}&thread=${root}`,
+  })) as string;
+  expect(byMessage).toContain(`thread ${root} in chan`);
+  const byChannel = (await callTool(scoped, {}, "search", {
+    in: `${origin}/open/channel/chan`,
+    query: "hello",
+  })) as string;
+  expect(byChannel).toContain("hello chan");
+  await expect(
+    callTool(scoped, {}, "read", {
+      message_url: `https://other.example/open/message?channel=chan&id=${nested}`,
+    }),
+  ).rejects.toThrow("message_url must be a Buzz message link.");
+});
 
 it("shows a message's meaningful tags in a read, but not its bookkeeping", async () => {
   const id = "4".repeat(64);
@@ -3793,6 +3950,43 @@ it("reports uncertainty after a gated durable placement loses its app lifetime",
   expect(answer).toContain("Check your owner's sidebar");
   expect(answer).not.toContain("not filed");
 });
+
+it.each([
+  ["workspace_list", {}],
+  ["workspace_conversations", { workspace: "work" }],
+  ["conversation_workspace", {}],
+  ["channel_move", { workspace: "work" }],
+  ["channel_create", { name: "Triage", visibility: "open", workspace: "work" }],
+  ["workspace_create", { name: "Triage" }],
+  ["workspace_rename", { workspace: "work", name: "Triage" }],
+  ["workspace_remove", { workspace: "work" }],
+  ["workspace_order", {}],
+] as const)(
+  "explains denied workspace access through %s",
+  async (tool, args) => {
+    const { client } = relay();
+    await expect(
+      callTool(client, { channel: "chat" }, tool, args),
+    ).rejects.toThrow("Workspaces are unavailable on this host");
+    const denial =
+      "Workspace tools are available in your owner’s private chat with you";
+    const guarded = appClient(
+      {
+        workspaces: () => {
+          throw new Error(denial);
+        },
+      } as unknown as AgentHandle,
+      {
+        workspaceContext: {},
+        read: async () => new Uint8Array(),
+        memories: async () => ({ entries: [], partial: false }),
+      },
+    );
+    await expect(
+      callTool(guarded, { channel: "chat" }, tool, args),
+    ).rejects.toThrow(denial);
+  },
+);
 
 it("starts a team channel with its members and the workspace's defaults", async () => {
   const { client, published } = relay();
@@ -6979,7 +7173,7 @@ it("validates creation inputs and reports hosts without agent creation", async (
   });
 });
 
-it("hands off between saved tasks in one source thread", async () => {
+it("hands off between saved routed subthreads in one source thread", async () => {
   const second = "3".repeat(64);
   const { client } = fake([
     event({ kind: 39000, tags: [["d", "chan"]] }),
@@ -6996,7 +7190,7 @@ it("hands off between saved tasks in one source thread", async () => {
   const handoff = vi.fn();
   Object.assign(client, {
     handoff,
-    isTaskThread: (_channel: string, id: string) => id === second,
+    isRoutedSubthread: (_channel: string, id: string) => id === second,
   });
   const context: import("./client").Context = {
     channel: "chan",
@@ -7315,6 +7509,85 @@ it.each(["send", "reply_in_subthread"])(
   },
 );
 
+it.each(["send", "reply_in_subthread"])(
+  "%s refuses an owner mention where agents' mentions of the owner stay quiet",
+  async (name) => {
+    const { client, published } = fake(community);
+    const asked: unknown[][] = [];
+    const quiet = {
+      ...client,
+      owner: alice,
+      quietOwnerMentions: (channel: string, rootId?: string) => {
+        asked.push([channel, rootId]);
+        return { hint: "Ask in the decision panel instead." };
+      },
+    };
+    const context = { channel: "chan", root };
+    const input = { audience: "everyone", parent: root };
+    const refused = callTool(quiet, context, name, {
+      ...input,
+      text: "@Alice Smith please approve",
+    });
+    await expect(refused).rejects.toThrow("would not notify them");
+    await expect(refused).rejects.toThrow("Ask in the decision panel instead.");
+    expect(published).toEqual([]);
+    expect(asked).toContainEqual(["chan", root]);
+
+    await callTool(quiet, context, name, { ...input, text: "@Bob run it" });
+    await callTool({ ...client, owner: alice }, context, name, {
+      ...input,
+      text: "@Alice Smith please approve",
+    });
+    expect(published.map((event) => event.content)).toEqual([
+      "@Bob run it",
+      "@Alice Smith please approve",
+    ]);
+  },
+);
+
+it("refuses an edit that adds an owner mention where it stays quiet, not one the message had", async () => {
+  const asked = "4".repeat(64);
+  const { client, published } = fake([
+    ...community,
+    event({
+      id: asked,
+      content: "@Alice Smith can you check this?",
+      tags: [
+        ["h", "chan"],
+        ["p", alice],
+      ],
+    }),
+  ]);
+  const quiet = {
+    ...client,
+    owner: alice,
+    quietOwnerMentions: () => ({ hint: "Example hint." }),
+  };
+  const context = { channel: "chan", root };
+  // Fifty other people named first don't push the owner out of the check.
+  const crowd = Array.from(
+    { length: 50 },
+    (_, index) => `nostr:${npubEncode(index.toString(16).padStart(64, "c"))}`,
+  ).join(" ");
+  for (const text of [
+    "@Alice Smith please approve",
+    // A name no one holds beside it doesn't hide the owner.
+    "@Alice Smith please check with @nobody-here",
+    `${crowd} @Alice Smith please approve`,
+    `${crowd} nostr:${npubEncode(alice)} please approve`,
+  ])
+    await expect(
+      callTool(quiet, context, "edit", { id: root, text }),
+    ).rejects.toThrow("would not notify them");
+  expect(published).toEqual([]);
+  // Fixing a typo keeps the mention the message already had.
+  await callTool(quiet, context, "edit", {
+    id: asked,
+    text: "@Alice Smith can you check this one?",
+  });
+  expect(published).toHaveLength(1);
+});
+
 it.each(["everyone", "agents"])(
   "replies under a thread's root as send does, for audience %s",
   async (audience) => {
@@ -7602,7 +7875,7 @@ it.each(["send", "reply_in_subthread"])(
       text: "attachment",
       audience: "everyone",
       ...(name === "send" ? { reply: nested } : { parent: nested }),
-      files: ["shot.png", "shot.png"],
+      files: ["shot.png", { path: "shot.png", name: "Chart.png" }],
     });
     expect(client.publish).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: 9 }),
@@ -7797,7 +8070,7 @@ it("preserves ordinary attachment sends when snapshot hashing is unavailable", a
   }
 });
 
-it("keeps ordinary routed sends in the task branch and preserves an explicit source reply", async () => {
+it("keeps ordinary routed sends in the subthread branch and preserves an explicit source reply", async () => {
   const { client, published } = fake(community);
   const context = { channel: "chan", root: nested, sourceRoot: root };
   await callTool(client, context, "send", {
@@ -7809,6 +8082,14 @@ it("keeps ordinary routed sends in the task branch and preserves an explicit sou
     text: "Source",
     reply: root,
   });
+  await expect(
+    callTool(client, context, "send", {
+      audience: "everyone",
+      text: "Wrong channel",
+      channel: "elsewhere",
+      reply: root,
+    }),
+  ).rejects.toThrow("The reply's parent is in a different channel.");
   expect(published.map((event) => event.tags)).toEqual([
     [
       ["h", "chan"],
@@ -7822,7 +8103,7 @@ it("keeps ordinary routed sends in the task branch and preserves an explicit sou
   ]);
 });
 
-it("reads nested task replies when their parents are on later pages", async () => {
+it("reads nested routed-subthread replies when their parents are on later pages", async () => {
   const parent = event({
     id: "3".repeat(64),
     content: "Task parent",
@@ -7887,7 +8168,7 @@ it("reads nested task replies when their parents are on later pages", async () =
   ).rejects.toThrow("different channel");
 });
 
-it("keeps an explicit flat reply to a nested task message in the task", async () => {
+it("keeps an explicit flat reply to a nested routed-subthread message in the subthread", async () => {
   const parent = event({
     id: "3".repeat(64),
     tags: [

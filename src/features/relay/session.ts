@@ -2290,6 +2290,7 @@ export function createRelaySession(
         event: unread.event,
         projection: unread.messageProjection,
         display: activityMode === "on" ? "relay" : "local",
+        connection: () => liveGeneration,
       })
     : unread.capability;
   /** Set once sidebar preferences exist, below. */

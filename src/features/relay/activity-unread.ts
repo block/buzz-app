@@ -352,6 +352,9 @@ export type ActivityUnreadOptions = Readonly<{
   /** `"relay"` (default) shows relay row state in the UI; `"local"` keeps
    * NIP-RS row state while still forwarding marks to the relay store. */
   display?: "local" | "relay";
+  /** Changes when the relay connection does, so a repeated read is sent
+   * again once rows may be stale. */
+  connection?: () => unknown;
 }>;
 
 /** The store's rows, indexed per channel once per change. */
@@ -513,54 +516,51 @@ class ActivityIntents {
 
   /** The messages a bottom catch-up reads through: `messageId`, the newest
    * shown message the relay counts in `target`, and the relay row's preview
-   * when the reader was shown it or it sorts at or above `messageId`. The
-   * relay orders by arrival, not by the timeline's order, and counts an "Also
-   * send to channel" reply in the channel, so the timeline's bottom may not
-   * be the relay's newest message, and a row listed before a replayed message
-   * still previews an older one. */
+   * when the reader was shown it. The relay orders by arrival, not by the
+   * timeline's order, and counts an "Also send to channel" reply in the
+   * channel, so the timeline's bottom may not be the relay's newest message,
+   * and a row listed before a replayed message still previews an older one.
+   * A message the reader was not shown is never read through. */
   catchUpAnchors(
     target: ReadTarget,
     messageId: string,
     shown: ReadonlySet<string>,
   ): string[] {
     const previewId = this.rows.row(target)?.preview?.id;
-    const newest = [...shown]
-      .flatMap((id) => {
-        const found = this.event(id);
-        return found && this.counts(target, found) ? [order(found)] : [];
-      })
-      .sort(compareMessages)
-      .at(-1)?.id;
+    const counted = [...shown].flatMap((id) => {
+      const found = this.event(id);
+      return found && this.counts(target, found) ? [order(found)] : [];
+    });
+    const newest = counted.sort(compareMessages).at(-1)?.id;
+    const preview = counted.some(({ id }) => id === previewId);
     return [
       ...new Set([
         messageId,
         ...(newest ? [newest] : []),
-        ...(previewId &&
-        (shown.has(previewId) || this.atOrAbove(previewId, messageId))
-          ? [previewId]
-          : []),
+        ...(preview && previewId ? [previewId] : []),
       ]),
     ];
   }
 
   /** Whether the relay counts `event` in `target`'s row: a thread's replies,
-   * or a channel's top-level messages and "Also send to channel" replies. */
+   * or a channel's top-level messages and "Also send to channel" replies to
+   * a top-level message. */
   private counts(target: ReadTarget, event: RelayEvent) {
-    if (target.kind === "message" || channelOf(event) !== target.channelId)
+    if (
+      target.kind === "message" ||
+      !isContent(event) ||
+      channelOf(event) !== target.channelId
+    )
       return false;
-    const rootId = threadReference(event)?.rootId;
-    if (target.kind === "thread") return rootId === target.rootId;
+    const ref = threadReference(event);
+    if (target.kind === "thread") return ref?.rootId === target.rootId;
     return (
-      !rootId ||
-      event.tags.some(([name, value]) => name === "broadcast" && value === "1")
+      !ref ||
+      (ref.parentId === ref.rootId &&
+        event.tags.some(
+          ([name, value]) => name === "broadcast" && value === "1",
+        ))
     );
-  }
-
-  /** Whether loaded message `id` sorts at or above loaded message `than`. */
-  private atOrAbove(id: string, than: string) {
-    const a = this.event(id);
-    const b = this.event(than);
-    return !!a && !!b && compareMessages(order(a), order(b)) <= 0;
   }
 
   through(target: ReadTarget, messageId: string): ReadIntent[] {
@@ -683,9 +683,37 @@ function relayReading(
   intents: ActivityIntents,
   send: Send,
   tagsYou: (id: string) => boolean,
+  connection: () => unknown,
 ) {
-  /** The messages each row's last catch-up read through. */
-  const caughtUp = new Map<string, ReadonlySet<string>>();
+  /** The messages each kind of mark already went out for, per row. */
+  const sent = new Map<string, { connection: unknown; ids: Set<string> }>();
+  /** `ids` less those `type` already went out for while the relay lists the
+   * row read on this connection, recording what goes out. A mark still held
+   * or retrying shows the row read meanwhile, and one that fails, a new
+   * message, or Mark as unread lists it unread again. A message replayed
+   * after a reconnect is not on the row until its next read, so it is new
+   * here; a reconnect forgets what went out, as the row may be stale. Muted
+   * rows never list unread. */
+  const unsent = (
+    type: ReadIntent["type"],
+    target: ActivityTarget,
+    ids: readonly string[],
+  ) => {
+    const key = `${type}:${scopeKeyOf(target)}`;
+    const now = connection();
+    const prior = sent.get(key);
+    const read = rows.listsRead(
+      target.rootId
+        ? { kind: "thread", channelId: target.channelId, rootId: target.rootId }
+        : { kind: "channel", channelId: target.channelId },
+    );
+    const kept =
+      prior && read && prior.connection === now ? prior.ids : new Set<string>();
+    const fresh = ids.filter((id) => !kept.has(id));
+    if (fresh.length)
+      sent.set(key, { connection: now, ids: new Set([...kept, ...fresh]) });
+    return fresh;
+  };
   return (
     channelId: string,
     rootId?: string,
@@ -704,7 +732,15 @@ function relayReading(
       // unread invalidated must not clear it on every device.
       async observe(messageIds: readonly string[]) {
         const read = (await handle.observe(messageIds)) ?? [];
-        send(intents.messages(read.filter(tagsYou)));
+        send(
+          intents
+            .messages(read.filter(tagsYou))
+            .filter(
+              (intent) =>
+                intent.type === "mark_read" &&
+                unsent(intent.type, intent.target, [intent.messageId]).length,
+            ),
+        );
         return read;
       },
       async catchUp(messageId: string, replyRoot?: string) {
@@ -714,18 +750,12 @@ function relayReading(
         const target: ReadTarget = root
           ? { kind: "thread", channelId, rootId: root }
           : { kind: "channel", channelId };
-        // Staying at the bottom catches up again and again. A row the relay
-        // lists read needs no mark through messages already sent for it: a
-        // mark still held or retrying shows read meanwhile, and one that
-        // fails, or Mark as unread, lists it unread again. A message replayed
-        // after a reconnect is not on the row until its next read, so a new
-        // message is always sent. Muted rows never list unread.
-        const anchors = intents.catchUpAnchors(target, messageId, shown);
-        const key = scopeKeyOf(activityTarget(target));
-        const sent = caughtUp.get(key);
-        if (rows.listsRead(target) && anchors.every((id) => sent?.has(id)))
-          return true;
-        caughtUp.set(key, new Set(anchors));
+        // Staying at the bottom catches up again and again.
+        const anchors = unsent(
+          "mark_through",
+          activityTarget(target),
+          intents.catchUpAnchors(target, messageId, shown),
+        );
         send(anchors.flatMap((id) => intents.through(target, id)));
         return true;
       },
@@ -966,6 +996,7 @@ export function createActivityUnread({
   event,
   projection,
   display = "relay",
+  connection = () => 0,
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
@@ -981,7 +1012,7 @@ export function createActivityUnread({
     ...(display === "relay"
       ? rowViews(base, rows, store, event, projection)
       : {}),
-    reading: relayReading(base, rows, intents, send, tagsYou),
+    reading: relayReading(base, rows, intents, send, tagsYou, connection),
     ...readMarks(base, intents, send),
     ...rowMarks(base, rows, store, event, display, intents, send),
   });

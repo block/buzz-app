@@ -466,6 +466,27 @@ test("staying at the bottom marks through once while the relay row stays read", 
   ]);
 });
 
+test("reading a message that tags you again sends one mark while the relay row stays read", async () => {
+  const mention = message(peer, CHANNEL, "hi", 6, [["p", me.pubkey]]);
+  const h = await setup(
+    [mention],
+    [conversationRow(CHANNEL, { unread: false, preview: mention.id })],
+  );
+  await h.loaded();
+  for (let at = 0; at < 3; at++)
+    await h.unread.reading(CHANNEL).observe([mention.id]);
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  expect(h.sent).toEqual([
+    [
+      {
+        type: "mark_read",
+        target: { channelId: CHANNEL },
+        messageId: mention.id,
+      },
+    ],
+  ]);
+});
+
 const ROOT = hex("9");
 const reply = (content: string, created: number, tags: string[][] = []) =>
   message(peer, CHANNEL, content, created, [
@@ -475,7 +496,8 @@ const reply = (content: string, created: number, tags: string[][] = []) =>
   ]);
 
 /** Each case: the messages in arrival order, the timeline's bottom (the
- * catch-up message), which ones the reader was shown, and the anchors sent. */
+ * catch-up message), which ones the reader was shown, the relay row's preview
+ * (the newest arrival unless given), and the anchors sent. */
 test.each([
   {
     name: "an Also send to channel reply shown at the bottom",
@@ -499,6 +521,27 @@ test.each([
     shown: [0],
     anchors: [0],
   },
+  {
+    name: "a deeper reply also sent to the channel",
+    root: undefined,
+    posts: () => {
+      const sent = reply("also sent", 200, [["broadcast", "1"]]);
+      return [
+        message(peer, CHANNEL, "post", 100),
+        sent,
+        // The relay counts only a reply to a top-level message in the channel.
+        message(peer, CHANNEL, "deeper", 300, [
+          ["e", ROOT, "", "root"],
+          ["e", sent.id, "", "reply"],
+          ["broadcast", "1"],
+        ]),
+      ];
+    },
+    bottom: 0,
+    shown: [0, 1, 2],
+    preview: 1,
+    anchors: [0, 1],
+  },
   ...[undefined, ROOT].flatMap((root) => {
     const post = (content: string, created: number, tags: string[][] = []) =>
       root
@@ -512,7 +555,7 @@ test.each([
         // Arrives first, but its clock puts it below the next one.
         posts: () => [post("ahead", 103), post("on time", 101)],
         bottom: 0,
-        shown: [0],
+        shown: [0, 1],
         anchors: [0, 1],
       },
       {
@@ -523,7 +566,7 @@ test.each([
             b.id.localeCompare(a.id),
           ),
         bottom: 0,
-        shown: [0],
+        shown: [0, 1],
         anchors: [0, 1],
       },
       {
@@ -531,8 +574,16 @@ test.each([
         root,
         posts: () => [post("live", 105), post("queued", 100)],
         bottom: 0,
-        shown: [0],
+        shown: [0, 1],
         anchors: [0, 1],
+      },
+      {
+        name: `an older arrival never shown ${where}`,
+        root,
+        posts: () => [post("live", 105), post("queued", 100)],
+        bottom: 0,
+        shown: [0],
+        anchors: [0],
       },
       {
         name: `a newer arrival never shown ${where}`,
@@ -546,7 +597,7 @@ test.each([
   }),
 ])("bottom dwell marks the relay's newest message: $name", async (spec) => {
   const posts = spec.posts();
-  const head = posts.at(-1) as RelayEvent;
+  const head = posts.at("preview" in spec ? spec.preview : -1) as RelayEvent;
   const h = await setup(posts, [
     spec.root
       ? threadRow(spec.root, CHANNEL, { unread: true, preview: head.id })

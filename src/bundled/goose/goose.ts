@@ -259,7 +259,7 @@ const gooseHooks = (protectedProcess: boolean): AcpHooks => ({
     // `summon` when subagents are enabled for unprotected Goose) and the Buzz
     // tools, so extensions in the owner's goose config and plugins never load
     // into it. The pinned Goose persists this list, including the Buzz MCP
-    // token; aaif-goose/goose#12908 is not in v1.62.0. Keep the entry until
+    // token; aaif-goose/goose#12908 is not in v1.63.0. Keep the entry until
     // upstream supports client MCP servers alongside this allowlist. The
     // non-persistence acceptance test remains a known failure.
     // Mesh sessions pass a narrower `platform` set (see mesh-compute).

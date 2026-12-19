@@ -33,6 +33,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DraftSlot } from "./draft-slot";
+import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { ownedSoloAgents } from "../relay/solo-admins";
 import {
@@ -443,11 +444,12 @@ function SoloDraftEditor({
     draftPicks?: DraftPicks,
     draftPicksRevision?: string | null,
     explicitRecipientIds?: readonly string[],
+    forward?: { row: ChannelMessage; name: string },
   ) {
     const text = composerMarkdown(draft);
     if (
       submitting.current ||
-      !text.trim() ||
+      (!text.trim() && !forward) ||
       !available ||
       canStart?.() === false
     )
@@ -717,22 +719,36 @@ function SoloDraftEditor({
             session,
             explicitRecipientIds?.filter((id) => recipients.includes(id)),
             () =>
-              references.length || Object.keys(firstPicks).length
-                ? session.messages.send(
+              forward
+                ? session.messages.forward(
                     channelId,
+                    forward.row,
+                    forward.name,
                     text,
-                    recipients,
-                    uploaded,
                     undefined,
-                    references,
-                    firstPicks,
+                    {
+                      mentions: recipients,
+                      references,
+                      attachments: uploaded,
+                      picks: firstPicks,
+                    },
                   )
-                : session.messages.send(
-                    channelId,
-                    text,
-                    recipients,
-                    ...(uploaded.length ? [uploaded] : []),
-                  ),
+                : references.length || Object.keys(firstPicks).length
+                  ? session.messages.send(
+                      channelId,
+                      text,
+                      recipients,
+                      uploaded,
+                      undefined,
+                      references,
+                      firstPicks,
+                    )
+                  : session.messages.send(
+                      channelId,
+                      text,
+                      recipients,
+                      ...(uploaded.length ? [uploaded] : []),
+                    ),
           ),
         );
         files.clear();
@@ -1054,6 +1070,7 @@ function SoloDraftEditor({
             unsaved.current = held;
           },
           onDraftChange: draftEdited,
+          forward: true,
           submit: (
             draft,
             files,
@@ -1062,6 +1079,7 @@ function SoloDraftEditor({
             draftPicks,
             revision,
             explicitRecipientIds,
+            forward,
           ) => {
             void start(
               draft,
@@ -1071,6 +1089,7 @@ function SoloDraftEditor({
               draftPicks,
               revision,
               explicitRecipientIds,
+              forward,
             );
           },
         }}

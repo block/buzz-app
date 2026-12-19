@@ -36,6 +36,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { RelaySession } from "../relay/session";
 import * as modelStorage from "../messages/solo-model-picks-storage";
+import * as composerForward from "../messages/ComposerForward";
 import { forgetSoloModelPicks } from "../messages/solo-model-picks";
 import { readView, writeView } from "../../shared/view-state";
 import { linkedDraftKey, type LinkedChat } from "./linked-chat";
@@ -418,6 +419,51 @@ it("sends to a shared opening agent without requesting Admin", async () => {
   await waitFor(() => expect(test.messages.send).toHaveBeenCalledOnce());
   expect(startOptions(test)).toMatchObject({ admins: [] });
   expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["b".repeat(64)]);
+});
+it("starts a chat with a pasted forward as its first message", async () => {
+  const test = setup();
+  const row = { id: "c".repeat(64), channelId: "source" } as NonNullable<
+    ReturnType<typeof composerForward.useComposerForward>["row"]
+  >;
+  const loadForward = composerForward.useComposerForward;
+  const loaded = vi
+    .spyOn(composerForward, "useComposerForward")
+    .mockImplementation((...args) => ({
+      ...loadForward(...args),
+      row,
+      name: "Author",
+      problem: undefined,
+      blocked: false,
+    }));
+  const forward = vi.fn<RelaySession["messages"]["forward"]>(() =>
+    "e".repeat(64),
+  );
+  Object.assign(test.messages, { forward });
+  writeView("test", "solo:new-draft", {
+    ...taggedDraft("See this"),
+    forward: {
+      version: 1,
+      origin: "https://relay.example",
+      channelId: "source",
+      id: row.id,
+    },
+  });
+  try {
+    render(
+      <SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(forward).toHaveBeenCalledOnce());
+  } finally {
+    loaded.mockRestore();
+  }
+  expect(forward.mock.calls[0]?.slice(1, 4)).toEqual([
+    row,
+    "Author",
+    "@Member agent See this",
+  ]);
+  expect(forward.mock.calls[0]?.[5]?.mentions).toEqual(["a".repeat(64)]);
+  expect(test.messages.send).not.toHaveBeenCalled();
 });
 type User = ReturnType<typeof userEvent.setup>;
 it.each([

@@ -519,6 +519,8 @@ export type MessageComposerProps = {
     maxLength?: number;
     /** Hears while a send prepares, before it submits. */
     onPending?: (pending: boolean) => void;
+    /** The host sends a pasted forward as the conversation's first message. */
+    forward?: true;
     /** `addressed`: the toolbar's agents, when they are held apart from the text. */
     submit: (
       draft: MentionDraft,
@@ -528,6 +530,8 @@ export type MessageComposerProps = {
       draftPicks?: DraftPicks,
       draftPicksRevision?: string | null,
       explicitRecipientIds?: readonly string[],
+      /** The draft's pasted forward, loaded; only with `forward` set. */
+      forward?: { row: ChannelMessage; name: string },
     ) => void;
   };
 };
@@ -4314,6 +4318,14 @@ function Composer({
           !sameAttachmentSelection(sendingFiles(), capturedAttachments)
         )
           return;
+        const forward =
+          captured.forward && forwarded.row
+            ? { row: forwarded.row, name: forwarded.name }
+            : undefined;
+        if (captured.forward && !forward)
+          throw new Error(
+            "Couldn't load this message. Remove it or try pasting again.",
+          );
         // SoloDraft filters the captured choices against its final recipient set.
         submission.submit(
           captured,
@@ -4322,7 +4334,8 @@ function Composer({
           ownSoloConversation ? capturedRunPicks : undefined,
           ownSoloConversation ? capturedPicks : undefined,
           ownSoloConversation ? capturedPicksRevision : undefined,
-          ...(explicit ? [explicit] : []),
+          ...(explicit || forward ? [explicit] : []),
+          ...(forward ? [forward] : []),
         );
         return;
       }
@@ -5699,10 +5712,14 @@ function Composer({
                 onSemanticPaste={(data) => {
                   const reference = pastedForward(data);
                   if (reference) {
-                    if (editing.target || submission) {
+                    if (editing.target) {
                       setError(
                         "Finish this edit before pasting a forwarded message.",
                       );
+                      return true;
+                    }
+                    if (submission && !submission.forward) {
+                      setError("A forwarded message can't be pasted here.");
                       return true;
                     }
                     if (valueRef.current.forward) {

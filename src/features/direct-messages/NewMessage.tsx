@@ -5,7 +5,11 @@ import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { agentUnavailable } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useChannelWindow } from "../relay/react";
-import type { ChannelSummary, Profile } from "../relay/contracts";
+import type {
+  ChannelMessage,
+  ChannelSummary,
+  Profile,
+} from "../relay/contracts";
 import { sameDirectMessage } from "../relay/direct-message-policy";
 import {
   ConversationChannel,
@@ -534,13 +538,14 @@ export function NewMessage({
     draft: MentionDraft,
     files?: AttachmentDraft,
     explicitRecipientIds?: readonly string[],
+    forward?: { row: ChannelMessage; name: string },
   ) {
     const content = composerMarkdown(draft);
     if (
       attempt.current ||
       !ready ||
       !recipients.length ||
-      (!content.trim() && !files?.snapshot().length && !pending) ||
+      (!content.trim() && !forward && !files?.snapshot().length && !pending) ||
       !session.directMessages.available
     )
       return;
@@ -628,23 +633,34 @@ export function NewMessage({
         const messageId = sendWithOwnerMentions(
           session,
           explicitRecipientIds?.filter((key) => members.has(key)),
-          () =>
-            session.messages.send(
-              id,
-              content,
-              mentions,
-              uploaded,
-              {
-                key: recoveryKey,
-                value: JSON.stringify({
-                  people: recipients.map(recipientView),
-                  draft,
-                  ...(workspace ? { workspace } : {}),
-                  ...(starred ? { starred } : {}),
-                }),
-              },
-              references,
-            ),
+          () => {
+            const recovery = {
+              key: recoveryKey,
+              value: JSON.stringify({
+                people: recipients.map(recipientView),
+                draft,
+                ...(workspace ? { workspace } : {}),
+                ...(starred ? { starred } : {}),
+              }),
+            };
+            return forward
+              ? session.messages.forward(
+                  id,
+                  forward.row,
+                  forward.name,
+                  content,
+                  recovery,
+                  { mentions, references, attachments: uploaded },
+                )
+              : session.messages.send(
+                  id,
+                  content,
+                  mentions,
+                  uploaded,
+                  recovery,
+                  references,
+                );
+          },
         );
         current = {
           id: messageId,
@@ -861,6 +877,7 @@ export function NewMessage({
             draftKey,
             attachments: true,
             allowAttachmentOnly: true,
+            forward: true,
             recoveredDraft: restoredDraft,
             onDraftChange: draftEdited,
             locked,
@@ -878,7 +895,8 @@ export function NewMessage({
               _draftPicks,
               _revision,
               explicitRecipientIds,
-            ) => void send(draft, files, explicitRecipientIds),
+              forward,
+            ) => void send(draft, files, explicitRecipientIds, forward),
           }}
         />
       </DraftMentionRoster.Provider>

@@ -51,6 +51,8 @@ import { NewMessage } from "./NewMessage";
 import { readView, writeView } from "../../shared/view-state";
 import { QUIET_LIMIT } from "../messages/quiet-mentions";
 import { mentionDraft } from "../messages/mention-draft";
+import * as composerForward from "../messages/ComposerForward";
+import { forwardClipboard } from "../messages/forward-clipboard";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
 
@@ -1144,6 +1146,59 @@ it("addresses the draft to the person it was opened from, creating the DM only o
   expect(t.messages.send).toHaveBeenCalledOnce();
 });
 
+it("starts a DM with a pasted forward as its first message", async () => {
+  const t = setup();
+  const [person] = people;
+  if (!person) throw new Error("No person");
+  t.profiles.set(person.pubkey, { name: person.name });
+  const row = { id: "c".repeat(64), channelId: "source" } as NonNullable<
+    ReturnType<typeof composerForward.useComposerForward>["row"]
+  >;
+  const loadForward = composerForward.useComposerForward;
+  const loaded = vi
+    .spyOn(composerForward, "useComposerForward")
+    .mockImplementation((...args) => ({
+      ...loadForward(...args),
+      ...(args[1] ? { row, name: "Author" } : {}),
+      problem: undefined,
+      blocked: false,
+    }));
+  onTestFinished(() => loaded.mockRestore());
+  const forward = vi.fn<RelaySession["messages"]["forward"]>(() =>
+    "e".repeat(64),
+  );
+  Object.assign(t.messages, { forward });
+  t.mount(undefined, person.pubkey);
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  const payload = forwardClipboard(
+    {
+      version: 1,
+      origin: "https://relay.example",
+      channelId: "source",
+      id: row.id,
+    },
+    "Original",
+  );
+  fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+  expect(
+    await screen.findByRole("button", { name: "Remove forwarded message" }),
+  ).toBeVisible();
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(forward.mock.calls[0]?.slice(0, 4)).toEqual([
+    channel,
+    row,
+    "Author",
+    "",
+  ]);
+  expect(t.messages.send).not.toHaveBeenCalled();
+});
 it("files a message begun from Favorites in Favorites once it is delivered", async () => {
   const t = setup();
   t.mount(undefined, undefined, undefined, true);

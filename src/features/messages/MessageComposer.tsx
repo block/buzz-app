@@ -4305,7 +4305,14 @@ function Composer({
         !captured.forward &&
         !!agents &&
         !!recipients.length &&
-        minimizeMention(session, channelId, recipients, agents, attempt.signal);
+        minimizeMention(
+          session,
+          channelId,
+          recipients,
+          agents,
+          extensions?.minimizationPolicies,
+          attempt.signal,
+        );
       if (minimize instanceof Promise) setSending(true);
       const threadTitle =
         minimize instanceof Promise ? await minimize : minimize;

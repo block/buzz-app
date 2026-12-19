@@ -517,7 +517,7 @@ struct State {
     /// browser's session as the account just signed out. Only a completed
     /// browser sign-in clears it; a restored session takes the file as it
     /// is, so a restore checked before another copy's sign-out cannot erase
-    /// that sign-out. Expiry, refusals and close never set it.
+    /// that sign-out. Expiry, refusals and ordinary shutdown never set it.
     force_login: bool,
 }
 impl State {
@@ -1219,6 +1219,15 @@ impl FederatedIdentity {
         state.renewal = None;
         state.snapshot.renewing = false;
         state.cancellation = CancellationToken::new();
+    }
+    /// A profile exit leaves browser sessions alive. Close first so no
+    /// pending login can clear a mark and no new community server can join
+    /// the list. Each server consumes its own mark on browser sign-in.
+    pub(crate) fn close_for_profile_exit(&self) {
+        self.close();
+        for server in self.servers() {
+            server.mark_signed_out(&mut server.state(), true);
+        }
     }
     pub(crate) fn close(&self) {
         for peer in &self.0.peers {

@@ -1394,6 +1394,7 @@ pub(crate) async fn sign_out<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     wipe: bool,
     remove_agents: bool,
+    force_login: Option<bool>,
 ) -> Result<(), Failure> {
     if let Some(message) = current_refusal(wipe, remove_agents) {
         return Err(refuse(message));
@@ -1427,8 +1428,13 @@ pub(crate) async fn sign_out<R: tauri::Runtime>(
     // Close the signer and any pairing that already holds a copy of the key.
     let close = || {
         backup.close();
-        app.state::<crate::federated_identity::FederatedIdentity>()
-            .close();
+        let federated = app.state::<crate::federated_identity::FederatedIdentity>();
+        // Replacing a key during setup resumes the same browser account.
+        if force_login == Some(true) {
+            federated.close_for_profile_exit();
+        } else {
+            federated.close();
+        }
         identity.close();
         pairing.close();
     };

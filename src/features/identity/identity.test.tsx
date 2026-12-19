@@ -11336,7 +11336,7 @@ it.each(["sign-out", "switch"] as const)(
     await user.click(screen.getByRole("checkbox"));
     await user.click(confirm);
     expect(signOuts()).toEqual([
-      ["sign_out", { wipe: false, removeAgents: false }],
+      ["sign_out", { wipe: false, removeAgents: false, forceLogin: true }],
     ]);
     unmount();
 

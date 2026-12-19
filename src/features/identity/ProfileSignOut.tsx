@@ -50,7 +50,11 @@ export function ProfileSignOut({
     let withdraw: (() => void) | undefined;
     try {
       withdraw = prepareProfileExit(action);
-      await identity.signOut({ wipe: false, removeAgents: false });
+      await identity.signOut({
+        wipe: false,
+        removeAgents: false,
+        forceLogin: true,
+      });
     } catch (reason) {
       withdraw?.();
       setError(signOutFailure(reason));

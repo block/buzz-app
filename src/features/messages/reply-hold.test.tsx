@@ -3,7 +3,8 @@ import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { RelaySession } from "../relay/session";
 import { followUpQueue } from "./follow-up-queue";
-import { ReplyHold } from "./reply-hold";
+import { carryHeldDraft, ReplyHold } from "./reply-hold";
+import { readView, writeView } from "../../shared/view-state";
 
 afterEach(cleanup);
 
@@ -63,4 +64,57 @@ it("a held workspace keeps its chat's queued messages while its reader swaps com
   expect(publish).not.toHaveBeenCalled();
   mounted.rerender(view(false, "Thread composer"));
   await waitFor(() => expect(publish).toHaveBeenCalledOnce());
+});
+
+const plan = (items: string[]) => ({
+  kind: "plugin" as const,
+  id: "plan",
+  label: "Plan",
+  owner: "test/fixture",
+  items: items.map((text) => ({ id: text, text })),
+});
+
+it("carries held plugin chips into the saved draft's row, each once", () => {
+  const other = { ...plan(["B"]), id: "other" };
+  writeView("carry", "to", {
+    text: "Saved",
+    recipients: [],
+    chips: [plan(["A"])],
+  });
+  writeView("carry", "from", {
+    text: "Held",
+    recipients: [],
+    chips: [plan(["A"]), other],
+  });
+  expect(carryHeldDraft("carry", "from", "to")).toBe(true);
+  expect(readView("carry", "to", null)).toMatchObject({
+    text: "Saved\n\nHeld",
+    chips: [plan(["A"]), other],
+  });
+  expect(readView("carry", "from", null)).toBeNull();
+});
+
+it("keeps both drafts when their plugin chips share an id but differ", () => {
+  const saved = { text: "Saved", recipients: [], chips: [plan(["A"])] };
+  const held = { text: "Held", recipients: [], chips: [plan(["B"])] };
+  writeView("carry", "to", saved);
+  writeView("carry", "from", held);
+  expect(carryHeldDraft("carry", "from", "to")).toBe(false);
+  expect(readView("carry", "to", null)).toEqual(saved);
+  expect(readView("carry", "from", null)).toEqual(held);
+});
+
+it("keeps both drafts when their plugin chips together wouldn't fit the chip tag", () => {
+  const many = (prefix: string) =>
+    Array.from({ length: 20 }, (_, index) => ({
+      ...plan(["A"]),
+      id: `${prefix}${index}`,
+    }));
+  const saved = { text: "Saved", recipients: [], chips: many("s") };
+  const held = { text: "Held", recipients: [], chips: many("h") };
+  writeView("carry", "to", saved);
+  writeView("carry", "from", held);
+  expect(carryHeldDraft("carry", "from", "to")).toBe(false);
+  expect(readView("carry", "to", null)).toEqual(saved);
+  expect(readView("carry", "from", null)).toEqual(held);
 });

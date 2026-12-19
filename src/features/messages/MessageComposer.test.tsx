@@ -4,7 +4,15 @@ import { createMemoryHistory } from "../navigation/history";
 import { createShortcutBindings } from "../shortcuts/preferences";
 import { ShortcutsService } from "../shortcuts/service";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
-import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
+import {
+  MESSAGE_TOKENS_TAG,
+  MESSAGE_TOKENS_TEXT_TAG,
+  messageTokenTags,
+  signMessageTokens,
+  signedMessageTokenTags,
+  tokensTextDigest,
+} from "./message-tokens";
+import { pluginChip } from "./ComposerPluginChip";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "../conversation/service";
@@ -58,6 +66,7 @@ import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerAccessory,
   ComposerAccessoryProps,
+  ComposerChip,
   ComposerCompletion,
   ComposerCompletionProps,
   ComposerTool,
@@ -715,6 +724,8 @@ function mount(
     emojiListeners,
     user: userEvent.setup(),
     commands: () => commands,
+    extensions: () =>
+      props.extensions as NonNullable<MessageComposerProps["extensions"]>,
     completionRequests,
     publish(index: number, text = "chosen") {
       const request = completionRequests[index];
@@ -838,6 +849,20 @@ const outsideNotice = () =>
 const addSwitch = (name: string) =>
   screen.getByRole("switch", { name: `Add ${name} when I send` });
 
+it("sends a draft with a plugin chip as a message, never as a slash command that would drop the chip", async () => {
+  writeView("scope", "draft:channel", {
+    text: "/leave",
+    recipients: [],
+    chips: [heldPlan],
+  });
+  const onCommand = vi.fn(() => Promise.resolve(true));
+  const h = mount({ onCommand });
+  expect(h.input()).toHaveValue("/leave");
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(onCommand).not.toHaveBeenCalled();
+});
+
 it("consumes a handled slash command without publishing it", async () => {
   const onCommand = vi.fn((command: string) =>
     command === "/leave" ? Promise.resolve(true) : false,
@@ -894,6 +919,71 @@ it("carries a held edit not yet saved to the target confirmed in the same render
   c.remount(true);
   expect(c.input()).toHaveProperty("value", "Quick words");
   expect(tool()).toHaveAttribute("data-held", "false");
+});
+
+const heldPlan = {
+  kind: "plugin" as const,
+  id: "plan",
+  label: "Plan",
+  owner: "test/fixture",
+  items: [{ id: "ship", text: "Ship it" }],
+};
+
+it("carries held text into a saved draft with text and a plugin chip, keeping both and its row", () => {
+  writeView("scope", "draft:channel", {
+    text: "Saved words",
+    recipients: [],
+    chips: [heldPlan],
+  });
+  const c = mount();
+  expect(c.input()).toHaveProperty("value", "Saved words");
+  c.holdReplies(true);
+  fillComposer(c.input(), "Quick words");
+  c.holdReplies(false);
+  expect(c.input()).toHaveProperty("value", "Saved words\n\nQuick words");
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "Saved words\n\nQuick words",
+    chips: [heldPlan],
+  });
+});
+
+it("keeps a saved draft's plugin chips when its older chat card is restored, through an edit and a reopen", () => {
+  const link = "[Session: PR 45 fixes](buzz://channel/session-id)";
+  writeView("scope", "draft:channel", {
+    text: "Saved words",
+    recipients: [],
+    chatCards: [link],
+    chips: [heldPlan],
+  });
+  const c = mount();
+  expect(c.input().value).toContain(link);
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+  fillComposer(c.input(), `${c.input().value} more`);
+  saveInFocus(c.input());
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    chips: [heldPlan],
+  });
+  c.remount();
+  expect(c.input().value).toContain("more");
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+});
+
+it("never takes a saved draft holding only a plugin chip as untouched when held text arrives", () => {
+  writeView("scope", "draft:channel", {
+    text: "",
+    recipients: [],
+    chips: [heldPlan],
+  });
+  const c = mount();
+  c.holdReplies(true);
+  fillComposer(c.input(), "Quick words");
+  c.holdReplies(false);
+  expect(c.input().value).toContain("Quick words");
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    chips: [heldPlan],
+  });
 });
 
 it("keeps held text in its editor until the release can move it", () => {
@@ -3441,6 +3531,59 @@ it("does not overwrite a later local edit when a background upload fails", async
   expect(
     screen.queryByRole("button", { name: "Retry failed send recovery" }),
   ).toBeNull();
+  expect(h.publish).not.toHaveBeenCalled();
+});
+
+it("does not overwrite a later plugin chip alone when a background upload fails, and Retry keeps it", async () => {
+  const seen: { chips: ComposerAccessoryProps["chips"] } = { chips: undefined };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        seen.chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = await mountUploadComposer({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  attachByPaste(h.input(), attachmentFile("original.txt"));
+  await userEvent.type(h.input(), "original caption");
+  fireEvent.click(h.send());
+  await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  // The follow-up holds only a chip, no text.
+  const chip = { id: "plan", label: "Plan", items: [{ id: "a", text: "A" }] };
+  act(() => {
+    expect(seen.chips?.insert(chip)).toBe(true);
+  });
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+  await act(async () => h.uploadCalls[0]?.result.reject(new Error("offline")));
+  expect(h.input()).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+  expect(readView(h.scope, "draft:channel", null)).toMatchObject({
+    chips: [{ kind: "plugin", ...chip, owner: "test/fixture" }],
+  });
+  const retry = await screen.findByRole("button", {
+    name: "Retry failed send recovery",
+  });
+  await userEvent.click(retry);
+  expect(h.input()).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+  expect(seen.chips?.list).toEqual([chip]);
   expect(h.publish).not.toHaveBeenCalled();
 });
 
@@ -10939,6 +11082,137 @@ it("keeps a plugin's later answers out of a scheduled message being edited", () 
   expect(h.input()).toHaveValue(scheduled);
   defaults.answer(undefined);
   expect(h.input()).toHaveValue(scheduled);
+});
+
+it("keeps following a plugin's default after a scheduled edit is changed and cancelled", () => {
+  const defaults = pluginDefault(second.pubkey);
+  const h = mount({ extensions: defaults.extensions });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("@Bea ");
+  const issue = {
+    kind: "plugin" as const,
+    id: "i",
+    label: "#123: Draft",
+    owner: "example/docs",
+  };
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"], ...messageTokenTags([issue])],
+        content: "See the draft now",
+      },
+    }),
+  );
+  expect(h.input()).toHaveValue("See the draft now");
+  // Changing the scheduled message, as a plugin's chip update or the viewer
+  // does, edits it, not the draft.
+  h.fill("See the draft now, revised");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+  expect(h.input()).toHaveValue("@Bea ");
+  // So the draft's prefill still follows the plugin.
+  defaults.answer(first.pubkey);
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
+it("saves a scheduled edit that comes to read exactly as the draft's prefill", async () => {
+  const defaults = pluginDefault(second.pubkey);
+  const edit = vi.fn(async (..._args: unknown[]) => {});
+  const schedules = { schedules: [] };
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  // The fixture tool beside the plugin's default.
+  h.retarget({
+    extensions: {
+      ...h.extensions(),
+      composerDefaults: defaults.extensions.composerDefaults,
+    },
+    session: {
+      ...h.session,
+      messages: {
+        ...h.session.messages,
+        sendTemplate: (channelId: string, content: string) => ({
+          kind: 9,
+          content,
+          tags: [["h", channelId]],
+        }),
+      },
+      scheduledSends: {
+        edit,
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true },
+      },
+    } as unknown as RelaySession,
+  });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  expect(h.input()).toHaveValue("@Bea ");
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"]],
+        content: "old copy",
+      },
+    }),
+  );
+  act(() =>
+    expect(
+      h.commands().replaceRecipients([{ pubkey: second.pubkey, name: "Bea" }]),
+    ).toBe(true),
+  );
+  expect(h.input().value).toContain("old copy");
+  // Deleting the rest leaves exactly the draft's prefill, which is still this
+  // edit's own change.
+  const end = h.input().value.length;
+  act(() => h.input().setSelectionRange(end, end));
+  await userEvent.keyboard("{Backspace}".repeat("old copy".length));
+  expect(h.input()).toHaveValue("@Bea ");
+  // The edit holds a recipient, so ↑ stays in it rather than leaving for the
+  // newest message.
+  h.setRows([editableMessage({ authorId: viewer })]);
+  expect(fireEvent.keyDown(h.input(), { key: "ArrowUp" })).toBe(true);
+  h.submit();
+  await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+  expect(edit.mock.calls[0]?.[1]).toMatchObject({ content: "@Bea " });
+  // Saving brings back the draft set aside for the edit, still following the
+  // plugin's default.
+  await waitFor(() => expect(h.input()).toHaveValue("@Bea "));
+  defaults.answer(first.pubkey);
+  expect(h.input()).toHaveValue("@Honey ");
 });
 
 it.each([
@@ -18962,6 +19236,114 @@ it("queues a tagged agent follow-up while agent choices no longer list it", asyn
   expect(h.messages.send).not.toHaveBeenCalled();
 });
 
+it("drops a queued message's folder chip that its edit shows as text, and never saves over the draft", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  const chips = folderChips();
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+  const activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const channelList = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        members: [first.pubkey],
+      },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    extensions: { tools: none, inline: none, completions: chips.completions },
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => channelList },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          members: [first.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: () => () => {},
+      },
+    } as unknown as RelaySession,
+  });
+  chips.type(h, "Use @no");
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText(" now");
+  });
+  await choicesLoaded();
+  h.submit();
+  const queue = await screen.findByRole("region", {
+    name: "Queued follow-ups",
+  });
+  const saved = () =>
+    Object.keys(localStorage)
+      .filter((key) => key.includes("follow-up:"))
+      .map((key) => JSON.parse(localStorage.getItem(key) ?? "null"));
+  expect(saved().map((row) => row.tokens)).toEqual([[chips.folder]]);
+
+  const edit = async () => {
+    await userEvent.click(
+      within(queue).getByRole("button", { name: "Edit queued message" }),
+    );
+    await waitFor(() => expect(h.input().value).toMatch(/^Use /));
+  };
+  // Opening an edit never saves it over the message draft.
+  h.fill("Draft A");
+  await waitFor(() =>
+    expect(readView("scope", "draft:channel", null)).toMatchObject({
+      text: "Draft A",
+    }),
+  );
+  await edit();
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  expect(readView("scope", "draft:channel", null)).toMatchObject({
+    text: "Draft A",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+  expect(h.input()).toHaveValue("Draft A");
+  h.fill("");
+  // The folder comes back as plain text, so the edit no longer signs it,
+  // even with that text left as it was.
+  await edit();
+  expect(screen.queryByRole("button", { name: "@notes" })).toBeNull();
+  const text = h.input().value;
+  h.fill(`${text} please`);
+  h.submit();
+  await waitFor(() =>
+    expect(saved().map((row) => row.text)).toEqual([`${text} please`]),
+  );
+  expect(saved().map((row) => row.tokens ?? [])).toEqual([[]]);
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
 it.each([
   "available",
   "archived",
@@ -19821,7 +20203,7 @@ function folderChips() {
   };
   bundledContribution(provider);
   const providers = [provider];
-  const folder = { kind: "folder", id: "/notes", label: "@notes" };
+  const folder = { kind: "folder" as const, id: "/notes", label: "@notes" };
   return {
     folder,
     completions: { snapshot: () => providers, subscribe: () => () => {} },
@@ -19853,17 +20235,23 @@ it("inserts a bundled provider's chip as one atom and signs it into the sent mes
   ).toHaveTextContent(/^@notes$/);
   // The relay writer reads the chips the composer is signing as it sends.
   let signed: string[][] = [];
-  h.messages.send.mockImplementation(() => {
-    signed = signedMessageTokenTags();
+  h.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
     return "channel-id";
   });
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(1));
   // The chip sends its text, the folder's path, in place of its label.
   expect(h.messages.send.mock.calls[0]?.[1]).toBe("Use /notes ");
-  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([folder])]]);
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([folder])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(h.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
   // Nothing is left for a later, unrelated send.
-  expect(signedMessageTokenTags()).toEqual([]);
+  expect(signedMessageTokenTags("")).toEqual([]);
 });
 
 /** A mention provider the test publishes for, over the real `@` syntax. */
@@ -23387,15 +23775,82 @@ it("lets a send gate keep or refuse a message the composer would publish, and pu
   expect(later).toEqual(["Send me"]);
 
   let signed: string[][] = [];
-  h.messages.send.mockImplementation(() => {
-    signed = signedMessageTokenTags();
+  h.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
     return "channel-id";
   });
   await expect(
     publishOutgoing(session as RelaySession, kept[0] as OutgoingMessage),
   ).resolves.toBe("channel-id");
   expect(h.messages.send.mock.calls[1]?.[1]).toBe("Hold /notes ");
-  expect(signed).toEqual([[MESSAGE_TOKENS_TAG, JSON.stringify([folder])]]);
+  expect(signed).toEqual([
+    [MESSAGE_TOKENS_TAG, JSON.stringify([folder])],
+    [
+      MESSAGE_TOKENS_TEXT_TAG,
+      tokensTextDigest(h.messages.send.mock.calls.at(-1)?.[1] ?? ""),
+    ],
+  ]);
+});
+it("never offers a scheduled edit to a send gate, which couldn't keep its send time", async () => {
+  const hold = vi.fn(() => true);
+  const gates = [
+    { id: "gate", key: "test/gate", pluginId: "test", revision: "1", hold },
+  ];
+  const edit = vi.fn(async () => {});
+  const schedules = { schedules: [] };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      sendGates: { snapshot: () => gates, subscribe: () => () => {} },
+    },
+    session: {
+      ...h.session,
+      messages: {
+        ...h.session.messages,
+        sendTemplate: (channelId: string, content: string) => ({
+          kind: 9,
+          content,
+          tags: [["h", channelId]],
+        }),
+      },
+      scheduledSends: {
+        edit,
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true },
+      },
+    } as unknown as RelaySession,
+  });
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"]],
+        content: "Ship it",
+      },
+    }),
+  );
+  h.fill("Ship it later");
+  h.submit();
+  await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+  expect(hold).not.toHaveBeenCalled();
+  expect(h.messages.send).not.toHaveBeenCalled();
 });
 
 function mountAccessory(component: ComponentType<ComposerAccessoryProps>) {
@@ -23422,6 +23877,384 @@ function mountAccessory(component: ComponentType<ComposerAccessoryProps>) {
   });
   return h;
 }
+
+it("signs and stores only each plugin item's id and text", async () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  h.fill("See ");
+  const leaky = (text: string) =>
+    [{ id: "c", text, privateNote: "mine only" }] as unknown as NonNullable<
+      ComposerChip["items"]
+    >;
+  act(() => {
+    expect(chips?.insert({ id: "a", label: "Plan", items: leaky("one") })).toBe(
+      true,
+    );
+  });
+  act(() => {
+    expect(chips?.update({ id: "a", label: "Plan", items: leaky("two") })).toBe(
+      true,
+    );
+  });
+  // Saved drafts and queued rows store the editor's chips.
+  await waitFor(() =>
+    expect(JSON.stringify(readView("scope", "draft:channel", null))).toContain(
+      '"text":"two"',
+    ),
+  );
+  expect(
+    JSON.stringify(readView("scope", "draft:channel", null)),
+  ).not.toContain("privateNote");
+  let signed: string[][] = [];
+  h.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
+    return "channel-id";
+  });
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledTimes(1));
+  expect(signed[0]?.[1]).toContain('"text":"two"');
+  expect(JSON.stringify(signed)).not.toContain("privateNote");
+});
+
+it("puts a plugin's chips in the row before the draft's text, never in it, and signs the row", async () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  const plan = {
+    id: "plan",
+    label: "Plan",
+    items: [{ id: "i", text: "Ship" }],
+  };
+  const notes = { id: "notes", label: "Notes" };
+  act(() => {
+    expect(chips?.insert(plan)).toBe(true);
+  });
+  act(() => {
+    expect(chips?.insert(notes)).toBe(true);
+  });
+  // An id in use refuses, and leaves the chip it names alone.
+  act(() => {
+    expect(chips?.insert({ ...plan, items: [] })).toBe(false);
+  });
+  expect(chips?.list).toEqual([plan, notes]);
+  // In the row, before the text, which holds no label.
+  const chip = screen.getByRole("button", { name: "Plan" });
+  expect(h.input()).not.toContainElement(chip);
+  expect(
+    chip.compareDocumentPosition(h.input()) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(h.input()).toHaveValue("");
+  // Chips alone don't send: the message needs text.
+  h.submit();
+  expect(h.messages.send).not.toHaveBeenCalled();
+  // Removed from the row with its last item, it goes.
+  await userEvent.click(chip);
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Remove: Ship" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Plan/ })).toBeNull(),
+  );
+  expect(chips?.list).toEqual([notes]);
+  h.fill("See these");
+  let signed: string[][] = [];
+  h.messages.send.mockImplementation((_to, content) => {
+    signed = signedMessageTokenTags(content);
+    return "channel-id";
+  });
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe("See these");
+  expect(signed).toEqual([
+    ...messageTokenTags([{ kind: "plugin", ...notes, owner: "test/fixture" }]),
+    [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("See these")],
+  ]);
+  // The row leaves with its message.
+  await waitFor(() => expect(chips?.list).toEqual([]));
+  expect(screen.queryByRole("button", { name: "Notes" })).toBeNull();
+});
+
+it("offers no scheduling for a draft with plugin chips, and says why", async () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const schedules = { schedules: [] };
+  const schedule = vi.fn(async () => "id");
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+    session: {
+      ...h.session,
+      scheduledSends: {
+        schedule,
+        edit: vi.fn(async () => {}),
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true, maxPending: 10, maxAhead: 86_400 * 30 },
+      },
+    } as unknown as RelaySession,
+  });
+  h.fill("See ");
+  const button = () => screen.getByRole("button", { name: "Schedule send" });
+  expect(button()).not.toHaveAttribute("aria-disabled", "true");
+  act(() => {
+    expect(
+      chips?.insert({
+        id: "a",
+        label: "Plan",
+        items: [{ id: "i", text: "notes" }],
+      }),
+    ).toBe(true);
+  });
+  expect(button()).toHaveAttribute("aria-disabled", "true");
+  await userEvent.hover(button());
+  expect(
+    await screen.findByText(
+      "Messages with plugin chips can't be scheduled. Send it now, or remove the chips.",
+    ),
+  ).toBeInTheDocument();
+  expect(schedule).not.toHaveBeenCalled();
+});
+
+it("offers no chips while a scheduled message is edited, and keeps the draft's own commands to the draft", () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const schedules = { schedules: [] };
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+    session: {
+      ...h.session,
+      scheduledSends: {
+        edit: vi.fn(async () => {}),
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true },
+      },
+    } as unknown as RelaySession,
+  });
+  act(() => {
+    expect(
+      chips?.insert({
+        id: "a",
+        label: "Plan",
+        items: [{ id: "i", text: "draft notes" }],
+      }),
+    ).toBe(true);
+  });
+  const draft = chips;
+  const plan = {
+    kind: "plugin" as const,
+    id: "a",
+    label: "Plan",
+    owner: "test/fixture",
+  };
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [["h", "channel"], ...messageTokenTags([plan])],
+        content: "See Plan",
+      },
+    }),
+  );
+  // A scheduled message can't carry items, so the edit takes no chips...
+  expect(chips).toBeUndefined();
+  // ...and a slow update the plugin started for the draft misses it.
+  act(() => {
+    expect(
+      draft?.update({
+        id: "a",
+        label: "Plan",
+        items: [{ id: "i", text: "late notes" }],
+      }),
+    ).toBe(false);
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel edit" }));
+  expect(chips?.list).toEqual([
+    { id: "a", label: "Plan", items: [{ id: "i", text: "draft notes" }] },
+  ]);
+});
+
+it("keeps a chip command from the sent message out of the next draft", async () => {
+  let chips: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  h.fill("Ship it");
+  act(() => {
+    expect(
+      chips?.insert({
+        id: "a",
+        label: "Plan",
+        items: [{ id: "i", text: "first" }],
+      }),
+    ).toBe(true);
+  });
+  // A slow update the plugin started for the message that is then sent...
+  const sent = chips;
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  await waitFor(() => expect(h.input()).toHaveValue(""));
+  // The sent chip leaves the row with its message.
+  expect(chips?.list).toEqual([]);
+  expect(screen.queryByRole("button", { name: /^Plan/ })).toBeNull();
+  // ...and the same plan attached again to the next draft, with new notes.
+  act(() => {
+    expect(
+      chips?.insert({
+        id: "a",
+        label: "Plan",
+        items: [{ id: "i", text: "second" }],
+      }),
+    ).toBe(true);
+  });
+  act(() => {
+    expect(
+      sent?.update({
+        id: "a",
+        label: "Plan",
+        items: [{ id: "i", text: "late" }],
+      }),
+    ).toBe(false);
+  });
+  expect(chips?.list).toEqual([
+    { id: "a", label: "Plan", items: [{ id: "i", text: "second" }] },
+  ]);
+  act(() => {
+    expect(
+      chips?.update({
+        id: "a",
+        label: "Plan",
+        items: [{ id: "i", text: "third" }],
+      }),
+    ).toBe(true);
+  });
+  expect(chips?.list).toEqual([
+    { id: "a", label: "Plan", items: [{ id: "i", text: "third" }] },
+  ]);
+});
 
 it("returns focus to the composer when a focused accessory control goes away", () => {
   function Accessory({ onFocusedRemoval }: ComposerAccessoryProps) {
@@ -23567,3 +24400,830 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+/** A composer that edits `row`, a sent message of the viewer's, with a
+ * plugin that owns chips and keeps its `props.chips`; the edit's mock
+ * captures the chip tags it signs. */
+function sentChipEdit(
+  row: Partial<ChannelMessage>,
+  completions?: ReturnType<typeof folderChips>["completions"],
+) {
+  const seen: { chips: ComposerAccessoryProps["chips"] } = { chips: undefined };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        seen.chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount({}, undefined, first.pubkey);
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: completions ?? none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+  });
+  const signed: string[][][] = [];
+  const edit = h.messages.edit.getMockImplementation();
+  h.messages.edit.mockImplementation((id, content, source) => {
+    signed.push(signedMessageTokenTags(content));
+    return edit?.(id, content, source) ?? "edit-id";
+  });
+  h.setRows([editableMessage(row)]);
+  fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+  return { h, seen, signed };
+}
+
+const sentPlan = {
+  kind: "plugin" as const,
+  id: "plan",
+  label: "Plan",
+  owner: "test/fixture",
+  items: [
+    { id: "ship", text: "Ship it" },
+    { id: "docs", text: "Write the docs" },
+  ],
+};
+const sentWithPlan = (content: string) => ({
+  content,
+  chips: {
+    content,
+    tags: [
+      ...messageTokenTags([sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)],
+    ],
+  },
+});
+
+it("opens a sent message's edit with its chips in the row, offers them to their plugin, and signs them", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See Plan today"));
+  // In the row before the text, never in it.
+  const chip = await screen.findByRole("button", { name: "Plan, 2 items" });
+  expect(chip).toBeVisible();
+  expect(h.input()).not.toContainElement(chip);
+  expect(h.input()).toHaveValue("See Plan today");
+  // The plugin sees and can change its chip while the message is edited.
+  expect(seen.chips?.list).toEqual([
+    { id: "plan", label: "Plan", items: sentPlan.items },
+  ]);
+  act(() => {
+    const end = h.input().value.length;
+    h.input().setSelectionRange(end, end);
+  });
+  act(() => h.input().insertText(" please"));
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledExactlyOnceWith(
+    "c".repeat(64),
+    "See Plan today please",
+    "c".repeat(64),
+  );
+  // Its chip goes with the edit, items and all, bound to the new text.
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("See Plan today please")],
+    ],
+  ]);
+});
+
+const sentWithFolder = (
+  content: string,
+  folder: ReturnType<typeof folderChips>["folder"],
+) => ({
+  content,
+  chips: {
+    content,
+    tags: [
+      ...messageTokenTags([folder, sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)],
+    ],
+  },
+});
+
+it("drops a sent message's folder chip that its edit shows as text, even left as it was", async () => {
+  const chips = folderChips();
+  const { h, signed } = sentChipEdit(
+    sentWithFolder("Use @notes now", chips.folder),
+    chips.completions,
+  );
+  await screen.findByRole("button", { name: "Plan, 2 items" });
+  expect(h.input()).toHaveValue("Use @notes now");
+  expect(screen.queryByRole("button", { name: "@notes" })).toBeNull();
+  act(() => {
+    const end = h.input().value.length;
+    h.input().setSelectionRange(end, end);
+  });
+  act(() => h.input().insertText(" please"));
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  // Only the row's chip, which the user sees, goes with the edit.
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("Use @notes now please")],
+    ],
+  ]);
+});
+
+it("adds no folder chip to a sent message's edit from completion, which edits refuse", async () => {
+  const chips = folderChips();
+  const { h, signed } = sentChipEdit(
+    sentWithFolder("Use @notes now", chips.folder),
+    chips.completions,
+  );
+  await screen.findByRole("button", { name: "Plan, 2 items" });
+  chips.type(h, "Use @no");
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  const text = String(h.messages.edit.mock.calls[0]?.[1]);
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(text)],
+    ],
+  ]);
+});
+
+function scheduledFolderEdit() {
+  const chips = folderChips();
+  const edit = vi.fn(async (..._args: unknown[]) => {});
+  const schedules = { schedules: [] };
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: { tools: none, inline: none, completions: chips.completions },
+    session: {
+      ...h.session,
+      messages: {
+        ...h.session.messages,
+        sendTemplate: (channelId: string, content: string) => ({
+          kind: 9,
+          content,
+          tags: [["h", channelId], ...signedMessageTokenTags(content)],
+        }),
+      },
+      scheduledSends: {
+        edit,
+        snapshot: () => schedules,
+        subscribe: () => () => {},
+        refresh: async () => {},
+        limits: { accepting: true },
+      },
+    } as unknown as RelaySession,
+  });
+  const at = Math.floor(Date.now() / 1000) + 3600;
+  const content = "Use @notes now";
+  act(() =>
+    requestScheduledEdit({
+      id: "a".repeat(32),
+      eventId: "e",
+      createdAt: at - 3600,
+      generation: 1,
+      state: "pending",
+      sendAt: at,
+      channelId: "channel",
+      message: {
+        id: "m",
+        pubkey: "p",
+        created_at: at,
+        kind: 9,
+        tags: [
+          ["h", "channel"],
+          ...messageTokenTags([chips.folder]),
+          [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)],
+        ],
+        content,
+      },
+    }),
+  );
+  const tokens = () => {
+    const template = edit.mock.calls[0]?.[1] as { tags: string[][] };
+    return template.tags.filter(([name]) => name?.startsWith("buzz-tokens"));
+  };
+  return { h, chips, edit, tokens };
+}
+
+it("drops a scheduled message's folder chip that its edit shows as text, even left as it was", async () => {
+  const { h, edit, tokens } = scheduledFolderEdit();
+  await waitFor(() => expect(h.input()).toHaveValue("Use @notes now"));
+  h.fill("Use @notes now please");
+  h.submit();
+  await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+  expect(tokens()).toEqual([]);
+});
+
+it("signs a scheduled message's folder chip that its edit picks again from completion", async () => {
+  const { h, chips, edit, tokens } = scheduledFolderEdit();
+  await waitFor(() => expect(h.input()).toHaveValue("Use @notes now"));
+  chips.type(h, "Use @no");
+  h.submit();
+  await waitFor(() => expect(edit).toHaveBeenCalledOnce());
+  const template = edit.mock.calls[0]?.[1] as { content: string };
+  expect(tokens()).toEqual([
+    ...messageTokenTags([chips.folder]),
+    [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(template.content)],
+  ]);
+});
+
+it("sends an edit that only changes a sent chip's items, and nothing for an unchanged one", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See Plan today"));
+  await screen.findByRole("button", { name: "Plan, 2 items" });
+  // Opened and saved as it was, the edit sends nothing.
+  h.submit();
+  expect(h.messages.edit).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByText("Editing message")).toBeNull());
+  fireEvent.keyDown(h.input(), { key: "ArrowUp" });
+  await screen.findByRole("button", { name: "Plan, 2 items" });
+  act(() => {
+    expect(
+      seen.chips?.update({
+        id: "plan",
+        label: "Plan",
+        items: [{ id: "ship", text: "Ship it" }],
+      }),
+    ).toBe(true);
+  });
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledExactlyOnceWith(
+    "c".repeat(64),
+    "See Plan today",
+    "c".repeat(64),
+  );
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([
+        { ...sentPlan, items: [{ id: "ship", text: "Ship it" }] },
+      ]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("See Plan today")],
+    ],
+  ]);
+});
+
+it("drops a chip removed from a sent message's edit", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See Plan today"));
+  await screen.findByRole("button", { name: "Plan, 2 items" });
+  act(() => {
+    expect(seen.chips?.remove("plan")).toBe(true);
+  });
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  expect(signed).toEqual([[]]);
+});
+
+it("keeps a sent message's edit when its chips changed elsewhere meanwhile", async () => {
+  const { h } = sentChipEdit(sentWithPlan("See Plan today"));
+  await screen.findByRole("button", { name: "Plan, 2 items" });
+  // Another device changed the chip's items, not the text.
+  const elsewhere = {
+    ...sentPlan,
+    items: [{ id: "ship", text: "Ship it" }],
+  };
+  h.setRows([
+    editableMessage({
+      content: "See Plan today",
+      chips: {
+        content: "See Plan today",
+        tags: [
+          ...messageTokenTags([elsewhere]),
+          [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("See Plan today")],
+        ],
+      },
+    }),
+  ]);
+  act(() => {
+    const end = h.input().value.length;
+    h.input().setSelectionRange(end, end);
+  });
+  act(() => h.input().insertText(" please"));
+  h.submit();
+  expect(h.messages.edit).not.toHaveBeenCalled();
+  expect(
+    await screen.findByText(/This message changed while you were editing/),
+  ).toBeVisible();
+  expect(h.input()).toHaveValue("See Plan today please");
+});
+
+it("offers no chips in the edit of a message another key signed for the viewer", async () => {
+  const { h, seen, signed } = sentChipEdit({
+    ...sentWithPlan("See Plan today"),
+    signerId: "d".repeat(64),
+  });
+  await waitFor(() => expect(h.input()).toHaveValue("See Plan today"));
+  // No row: readers take chips only from the message's signer.
+  expect(screen.queryByRole("button", { name: /^Plan/ })).toBeNull();
+  expect(seen.chips).toBeUndefined();
+  // Saved, the edit signs no chips.
+  appendToEdit(h, " please");
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  expect(signed).toEqual([[]]);
+});
+
+it("lists a queued message's chip items, read-only, as release will sign them", async () => {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  let chips: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount();
+  h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+  const activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const channelList = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        members: [first.pubkey],
+      },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => channelList },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          members: [first.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: () => () => {},
+      },
+    } as unknown as RelaySession,
+  });
+  const issue = {
+    id: "i",
+    label: "#123: Draft",
+    items: [
+      { id: "a", text: "First note" },
+      { id: "b", text: "Second note" },
+    ],
+  };
+  h.fill("**Heads up:** see ");
+  act(() => {
+    const end = h.input().value.length;
+    h.input().setSelectionRange(end, end);
+  });
+  act(() => {
+    expect(chips?.insert(issue)).toBe(true);
+  });
+  act(() => {
+    h.commands().insertMention(first);
+  });
+  await choicesLoaded();
+  h.submit();
+  const queue = await screen.findByRole("region", {
+    name: "Queued follow-ups",
+  });
+  const chip = await within(queue).findByRole("button", {
+    name: "#123: Draft, 2 items",
+  });
+  await userEvent.click(chip);
+  const list = await screen.findByRole("dialog", { name: "#123: Draft" });
+  expect(list).toHaveTextContent("First note");
+  expect(list).toHaveTextContent("Second note");
+  expect(within(list).queryByRole("button")).toBeNull();
+});
+
+const signedWith = (
+  content: string,
+  tokens: Parameters<typeof messageTokenTags>[0],
+) => ({
+  content,
+  chips: {
+    content,
+    tags: [
+      ...messageTokenTags(tokens),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(content)],
+    ],
+  },
+});
+const appendToEdit = (h: ReturnType<typeof mount>, text: string) => {
+  act(() => {
+    const end = h.input().value.length;
+    h.input().setSelectionRange(end, end);
+  });
+  act(() => h.input().insertText(text));
+};
+
+it("refuses a sent message's edit whose chips no longer fit beside its text, keeping the draft", async () => {
+  const big = (id: string) => ({
+    kind: "plugin" as const,
+    id,
+    label: id.toUpperCase(),
+    owner: "test/fixture",
+    items: [{ id: "i", text: id.repeat(4000) }],
+  });
+  // Chips near 12 KB beside text near 15 KB: one message, just.
+  const content = `See them ${"あ".repeat(5000)}`;
+  const { h } = sentChipEdit(
+    signedWith(content, [big("a"), big("b"), big("c")]),
+  );
+  await waitFor(() => expect(h.input()).toHaveValue(content));
+  // More text no longer fits beside them.
+  appendToEdit(h, "あ".repeat(500));
+  h.submit();
+  expect(h.messages.edit).not.toHaveBeenCalled();
+  expect(
+    await screen.findByText(
+      "This message and its chips are too large to send together. Remove a chip or shorten the message.",
+    ),
+  ).toBeVisible();
+  expect(screen.getByText("Editing message")).toBeVisible();
+  expect(h.input()).toHaveValue(`${content}${"あ".repeat(500)}`);
+});
+
+/** A queued message with a plugin chip in its row, its edit open. */
+async function queuedChipEdit() {
+  localStorage.setItem("buzz-follow-up-behavior.v1", "queue");
+  let chips: ComposerAccessoryProps["chips"];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const accessories: readonly Contribution<ComposerAccessory>[] = [
+    {
+      id: "fixture",
+      key: "test/fixture",
+      pluginId: "test",
+      revision: "1",
+      title: "Fixture",
+      component: (props: ComposerAccessoryProps) => {
+        chips = props.chips;
+        return null;
+      },
+      chip: {},
+    },
+  ];
+  const h = mount();
+  h.setLibrary([{ pubkey: first.pubkey, name: "Honey" }]);
+  const activity = {
+    status: "unavailable",
+    records: [],
+    turns: [],
+    typing: [],
+    local: [
+      {
+        agent: first.pubkey,
+        channelId: "channel",
+        messageId: "previous",
+        state: "working",
+        scope: "scope",
+        threadRootId: "",
+        startedAt: 1,
+      },
+    ],
+  };
+  const channelList = {
+    status: "ready",
+    channels: [
+      {
+        id: "channel",
+        channelType: "solo",
+        creator: "viewer",
+        members: [first.pubkey],
+      },
+    ],
+  };
+  h.retarget({
+    ownSoloConversation: true,
+    requireMention: true,
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: none,
+      accessories: { snapshot: () => accessories, subscribe: () => () => {} },
+    },
+    session: {
+      ...h.session,
+      viewer: "viewer",
+      channels: { ...h.session.channels, list: () => channelList },
+      channelWrites: {
+        refreshMembership: async () => ({
+          id: "channel",
+          members: [first.pubkey],
+        }),
+        addAgents: vi.fn(),
+      },
+      agentActivity: {
+        activate: () => () => {},
+        snapshot: () => activity,
+        subscribe: () => () => {},
+      },
+    } as unknown as RelaySession,
+  });
+  const issue = {
+    id: "i",
+    label: "#123: Draft",
+    items: [
+      { id: "a", text: "First note" },
+      { id: "b", text: "Second note" },
+    ],
+  };
+  h.fill("**Heads up:** see ");
+  act(() => {
+    expect(chips?.insert(issue)).toBe(true);
+  });
+  act(() => {
+    h.commands().insertMention(first);
+  });
+  await choicesLoaded();
+  h.submit();
+  const queue = await screen.findByRole("region", {
+    name: "Queued follow-ups",
+  });
+  const saved = () =>
+    Object.keys(localStorage)
+      .filter((key) => key.includes("follow-up:"))
+      .map((key) => JSON.parse(localStorage.getItem(key) ?? "null"));
+  await userEvent.click(
+    within(queue).getByRole("button", { name: "Edit queued message" }),
+  );
+  await waitFor(() => expect(h.input().value).toMatch(/^Heads up:/));
+  return {
+    h,
+    chips: () => chips,
+    saved,
+    // In the order the host signs a chip's fields.
+    issue: {
+      kind: "plugin" as const,
+      id: issue.id,
+      label: issue.label,
+      owner: "test/fixture",
+      items: issue.items,
+    },
+  };
+}
+
+/** What release signs for a saved queued message. */
+const releasedTags = (entry: { text: string; tokens?: never[] }) =>
+  entry.tokens?.length
+    ? signMessageTokens(entry.tokens, () => signedMessageTokenTags(entry.text))
+    : signedMessageTokenTags(entry.text);
+const replaceEdit = (h: ReturnType<typeof mount>, text: string) => {
+  act(() => h.input().setSelectionRange(0, h.input().value.length));
+  act(() => h.input().insertText(text));
+};
+
+it("opens a queued message's edit with its chip in the row, signs it, and drops it once removed there", async () => {
+  const { h, saved, issue, chips } = await queuedChipEdit();
+  const queue = screen.getByRole("region", { name: "Queued follow-ups" });
+  // The composer's row, not the queued message's read-only list.
+  const row = () => {
+    const [chip, ...rest] = screen
+      .getAllByRole("button", { name: "#123: Draft, 2 items" })
+      .filter((each) => !queue.contains(each));
+    expect(rest).toEqual([]);
+    return chip as HTMLElement;
+  };
+  // It is the edit's, so its plugin lists it, and the text never holds it.
+  expect(chips()?.list).toEqual([
+    { id: "i", label: "#123: Draft", items: issue.items },
+  ]);
+  replaceEdit(h, "Never mind");
+  expect(h.input()).toHaveValue("Never mind");
+  expect(h.input()).not.toContainElement(row());
+  expect(row()).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  // The text keeps the bold it was typed into.
+  await waitFor(() => expect(saved()[0]?.text).toBe("**Never mind**"));
+  expect(saved()[0]?.tokens).toEqual([issue]);
+  expect(releasedTags(saved()[0])).toEqual([
+    ...messageTokenTags([issue]),
+    [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("**Never mind**")],
+  ]);
+  // Opened again, it's still in the row; removed there, it goes.
+  await userEvent.click(
+    within(queue).getByRole("button", { name: "Edit queued message" }),
+  );
+  await waitFor(() => expect(h.input()).toHaveValue("Never mind"));
+  await userEvent.click(row());
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Remove: First note" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Remove: Second note" }),
+  );
+  await waitFor(() =>
+    expect(
+      screen
+        .queryAllByRole("button", { name: /^#123/ })
+        .filter((each) => !queue.contains(each)),
+    ).toEqual([]),
+  );
+  expect(chips()?.list).toEqual([]);
+  appendToEdit(h, "!");
+  await userEvent.click(screen.getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(saved()[0]?.text).toContain("!"));
+  expect(saved()[0]?.tokens).toBeUndefined();
+  expect(releasedTags(saved()[0])).toEqual([]);
+});
+
+it("signs a sent edit's row whatever its text, and drops a chip removed there", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See it today"));
+  await waitFor(() => expect(h.input()).toHaveValue("See it today"));
+  const row = () => screen.getByRole("button", { name: "Plan, 2 items" });
+  expect(h.input()).not.toContainElement(row());
+  expect(seen.chips?.list).toEqual([
+    { id: "plan", label: "Plan", items: sentPlan.items },
+  ]);
+  replaceEdit(h, "Never mind");
+  expect(row()).toBeVisible();
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([sentPlan]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest("Never mind")],
+    ],
+  ]);
+  // The row leaves with the edit.
+  await waitFor(() => expect(screen.queryByText("Editing message")).toBeNull());
+  expect(screen.queryByRole("button", { name: /^Plan/ })).toBeNull();
+  expect(seen.chips?.list).toEqual([]);
+  cleanup();
+  const removed = sentChipEdit(sentWithPlan("See it today"));
+  await waitFor(() => expect(removed.h.input()).toHaveValue("See it today"));
+  replaceEdit(removed.h, "Never mind");
+  // The chip goes from the row with its last item.
+  await userEvent.click(row());
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Remove: Ship it" }),
+  );
+  await userEvent.click(
+    await screen.findByRole("button", { name: "Remove: Write the docs" }),
+  );
+  await waitFor(() =>
+    expect(screen.queryByRole("button", { name: /^Plan/ })).toBeNull(),
+  );
+  expect(removed.seen.chips?.list).toEqual([]);
+  removed.h.submit();
+  expect(removed.h.messages.edit).toHaveBeenCalledOnce();
+  expect(removed.signed).toEqual([[]]);
+});
+
+it("refuses a plugin's insert that reuses a row chip's id, leaving its items", async () => {
+  const { h, seen, signed } = sentChipEdit(sentWithPlan("See it today"));
+  await waitFor(() => expect(h.input()).toHaveValue("See it today"));
+  appendToEdit(h, " ");
+  act(() => {
+    expect(
+      seen.chips?.insert({
+        id: "plan",
+        label: "Plan",
+        items: [{ id: "other", text: "Something else" }],
+      }),
+    ).toBe(false);
+  });
+  expect(seen.chips?.list).toEqual([
+    { id: "plan", label: "Plan", items: sentPlan.items },
+  ]);
+  // Its plugin can still change it where it is.
+  act(() => {
+    expect(
+      seen.chips?.update({
+        id: "plan",
+        label: "Plan",
+        items: [{ id: "ship", text: "Ship it" }],
+      }),
+    ).toBe(true);
+  });
+  expect(screen.getByRole("button", { name: "Plan" })).toBeVisible();
+  h.submit();
+  expect(h.messages.edit).toHaveBeenCalledOnce();
+  const sent = String(h.messages.edit.mock.calls[0]?.[1]);
+  expect(signed).toEqual([
+    [
+      ...messageTokenTags([
+        { ...sentPlan, items: [{ id: "ship", text: "Ship it" }] },
+      ]),
+      [MESSAGE_TOKENS_TEXT_TAG, tokensTextDigest(sent)],
+    ],
+  ]);
+});
+
+it("counts the row's chips against the chip tag before an insert", async () => {
+  const big = (id: string) => ({
+    kind: "plugin" as const,
+    id,
+    label: id.toUpperCase(),
+    owner: "test/fixture",
+    items: [{ id: "i", text: id.repeat(4000) }],
+  });
+  // Three chips near 12 KB of the 16 KB tag.
+  const { h, seen } = sentChipEdit(
+    signedWith("See them", [big("a"), big("b"), big("c")]),
+  );
+  await waitFor(() => expect(h.input()).toHaveValue("See them"));
+  appendToEdit(h, " ");
+  // Alone it would fit; beside them it doesn't.
+  act(() => {
+    expect(
+      seen.chips?.insert({
+        id: "d",
+        label: "D",
+        items: [{ id: "i", text: "d".repeat(4000) }],
+      }),
+    ).toBe(false);
+  });
+  expect(seen.chips?.list?.map((chip) => chip.id)).toEqual(["a", "b", "c"]);
+  // A small one still fits.
+  act(() => {
+    expect(seen.chips?.insert({ id: "e", label: "E" })).toBe(true);
+  });
+  // At the end of the row.
+  expect(seen.chips?.list?.map((chip) => chip.id)).toEqual([
+    "a",
+    "b",
+    "c",
+    "e",
+  ]);
+});
+
+it("counts a row chip's change against the chip tag before an update", async () => {
+  const chip = (id: string, size: number) => ({
+    kind: "plugin" as const,
+    id,
+    label: id.toUpperCase(),
+    owner: "test/fixture",
+    items: [{ id: "i", text: id.repeat(size) }],
+  });
+  const { h, seen } = sentChipEdit(
+    signedWith("See them", [chip("a", 4000), chip("b", 4000), chip("c", 10)]),
+  );
+  await waitFor(() => expect(h.input()).toHaveValue("See them"));
+  appendToEdit(h, " ");
+  act(() => {
+    expect(seen.chips?.insert(pluginChip(chip("d", 4000)))).toBe(true);
+  });
+  act(() => {
+    expect(seen.chips?.insert(pluginChip(chip("e", 2000)))).toBe(true);
+  });
+  // Grown, the chip would no longer fit beside the rest.
+  act(() => {
+    expect(seen.chips?.update(pluginChip(chip("c", 4000)))).toBe(false);
+  });
+  expect(seen.chips?.list?.find((each) => each.id === "c")?.items).toEqual(
+    chip("c", 10).items,
+  );
+  act(() => {
+    expect(seen.chips?.update(pluginChip(chip("c", 20)))).toBe(true);
+  });
+  expect(seen.chips?.list?.find((each) => each.id === "c")?.items).toEqual(
+    chip("c", 20).items,
+  );
+});

@@ -4,11 +4,17 @@ import { createMessages } from "./messages";
 import {
   messageTokenTags,
   signMessageTokens,
+  tokensTextDigest,
 } from "../messages/message-tokens";
 import { createOutbox } from "./outbox";
-import { foldMessages } from "./fold";
+import { currentMessageChips, foldMessages } from "./fold";
+import type { ComposerToken } from "../messages/composer-token";
 import { keypair, message, signed } from "./testing";
-import type { EventData, RelayEvent } from "./events";
+import { eventDto, type EventData, type RelayEvent } from "./events";
+import type { ProfileQueries } from "./profile-directory";
+import { createHash } from "node:crypto";
+import { schnorr } from "@noble/curves/secp256k1.js";
+import { bytesToHex } from "nostr-tools/utils";
 
 const author = keypair();
 const other = keypair();
@@ -320,6 +326,15 @@ function linkedSetup() {
       events.filter((event) =>
         event.tags.some(([n, v]) => n === "buzz:copy-of" && v === id),
       ),
+    undefined,
+    undefined,
+    undefined,
+    (id) =>
+      currentMessageChips(
+        id,
+        [...events, ...outbox.snapshot().map((item) => item.event)],
+        other.pubkey,
+      ),
   );
   void base;
   const send = () => {
@@ -342,7 +357,7 @@ function linkedSetup() {
         event.tags.filter(([n]) => n === "e").map(([, id]) => id),
       )
       .sort();
-  return { messages, outbox, send, targets, copies };
+  return { messages, outbox, send, targets, copies, events };
 }
 it("editing the reply or one of two copies also updates the others", async () => {
   const { messages, outbox, send, targets, copies } = linkedSetup();
@@ -358,6 +373,250 @@ it("editing the reply or one of two copies also updates the others", async () =>
   const next = outbox.snapshot().length;
   messages.edit(reply.id, "Changed again", reply.id);
   expect(targets(next, 40003)).toEqual([a.id, b.id, reply.id].sort());
+});
+it("an edit keeps each linked copy's own chips, and gives the composer's only to the message it edits", async () => {
+  const { messages, outbox, send, copies, events } = linkedSetup();
+  await outbox.ready();
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "ship", text: "Ship it" }],
+  };
+  const notes = { ...plan, id: "notes", label: "Notes" };
+  const bound = (tokens: ComposerToken[], content: string) => [
+    ...messageTokenTags(tokens),
+    ["buzz-tokens-text", tokensTextDigest(content)],
+  ];
+  // The reply carries items when it is copied; the copy carries none.
+  events.push(
+    signed(author, {
+      kind: 40003,
+      content: "See the Plan",
+      created_at: 3,
+      tags: [
+        ["h", "channel"],
+        ["e", reply.id],
+        ...bound([plan], "See the Plan"),
+      ],
+    }),
+  );
+  send();
+  const [copy] = copies;
+  assert.exists(copy);
+  const chipsOf = (before: number) =>
+    Object.fromEntries(
+      outbox
+        .snapshot()
+        .slice(before)
+        .map(({ event }) => [
+          event.tags.find(([name]) => name === "e")?.[1],
+          event.tags.filter(([name]) => name?.startsWith("buzz-tokens")),
+        ]),
+    );
+  // Editing the copy, outside the composer, keeps the reply's chips on the
+  // reply and none on the copy.
+  let before = outbox.snapshot().length;
+  messages.edit(copy.id, "See the Plan now", copy.id);
+  expect(chipsOf(before)).toEqual({
+    [copy.id]: [],
+    [reply.id]: bound([plan], "See the Plan now"),
+  });
+  // The composer's chips go on the message it edits; the other keeps its own.
+  before = outbox.snapshot().length;
+  signMessageTokens([notes], () =>
+    messages.edit(copy.id, "See the Notes and Plan", copy.id),
+  );
+  expect(chipsOf(before)).toEqual({
+    [copy.id]: bound([notes], "See the Notes and Plan"),
+    [reply.id]: bound([plan], "See the Notes and Plan"),
+  });
+  before = outbox.snapshot().length;
+  signMessageTokens([], () => messages.edit(reply.id, "Just text", reply.id));
+  expect(chipsOf(before)).toEqual({
+    [copy.id]: bound([notes], "Just text"),
+    [reply.id]: [],
+  });
+});
+it("keeps the chips the message shows, never those of an edit its author deleted", async () => {
+  const { messages, outbox, events } = linkedSetup();
+  await outbox.ready();
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+  };
+  const added = signed(author, {
+    kind: 40003,
+    content: "See the Plan",
+    created_at: 3,
+    tags: [
+      ["h", "channel"],
+      ["e", reply.id],
+      ...messageTokenTags([plan]),
+      ["buzz-tokens-text", tokensTextDigest("See the Plan")],
+    ],
+  });
+  const deleted = signed(author, {
+    kind: 5,
+    content: "",
+    created_at: 4,
+    tags: [
+      ["h", "channel"],
+      ["e", added.id],
+      ["k", "40003"],
+    ],
+  });
+  events.push(added, deleted);
+  const before = outbox.snapshot().length;
+  messages.edit(reply.id, "See the Plan now", reply.id);
+  expect(
+    outbox
+      .snapshot()
+      .slice(before)
+      .map(({ event }) =>
+        event.tags.filter(([name]) => name?.startsWith("buzz-tokens")),
+      ),
+  ).toEqual([[]]);
+});
+it("signs no chips in an edit of a relay-signed message attributed to the viewer", async () => {
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+    items: [{ id: "ship", text: "Private notes" }],
+  };
+  const attributed = signed(other, {
+    kind: 9,
+    content: "See the Plan",
+    created_at: 5,
+    tags: [
+      ["h", "channel"],
+      ["actor", author.pubkey],
+      ...messageTokenTags([plan]),
+      ["buzz-tokens-text", tokensTextDigest("See the Plan")],
+    ],
+  });
+  const writer = {
+    kinds: [9, 5, 40003],
+    sign: vi.fn(async (event) => signed(author, event)),
+    publish: vi.fn(async (_event: RelayEvent) => {}),
+  };
+  const { outbox } = createOutbox(author.pubkey, writer, {
+    load: () => [],
+    save: () => {},
+  });
+  await outbox.ready();
+  const events = [attributed];
+  const messages = createMessages(
+    outbox,
+    author.pubkey,
+    (id) => events.find((event) => event.id === id),
+    () => [],
+    () => {},
+    () => true,
+    undefined,
+    undefined,
+    other.pubkey,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    (id) => currentMessageChips(id, events, other.pubkey, other.pubkey),
+  );
+  for (const tokens of [undefined, [plan]]) {
+    const edit = () =>
+      messages.edit(attributed.id, "See the Plan now", attributed.id);
+    const id = tokens ? signMessageTokens(tokens, edit) : edit();
+    const sent = outbox.snapshot().find((item) => item.event.id === id)?.event;
+    expect(sent?.content).toBe("See the Plan now");
+    expect(JSON.stringify(sent?.tags)).not.toContain("Private notes");
+    expect(sent?.tags.some(([name]) => name?.startsWith("buzz-tokens"))).toBe(
+      false,
+    );
+  }
+});
+it("signs no chips in an agent owner's edit, which readers take chips from only when the agent signs", async () => {
+  const agent = keypair();
+  const owner = author;
+  const plan = {
+    kind: "plugin" as const,
+    id: "plan",
+    label: "Plan",
+    owner: "example/plans",
+  };
+  const bound = [
+    ...messageTokenTags([plan]),
+    ["buzz-tokens-text", tokensTextDigest("See the Plan")],
+  ];
+  const original = message(agent, "channel", "See the Plan", 2, bound);
+  const digest = createHash("sha256")
+    .update(`nostr:agent-auth:${agent.pubkey}:`)
+    .digest();
+  const profile = eventDto(
+    signed(agent, {
+      kind: 0,
+      created_at: 1,
+      content: "{}",
+      tags: [
+        [
+          "auth",
+          owner.pubkey,
+          "",
+          bytesToHex(schnorr.sign(digest, owner.secret)),
+        ],
+      ],
+    }),
+  );
+  const writer = {
+    kinds: [9, 5, 40003],
+    sign: vi.fn(async (event) => signed(owner, event)),
+    publish: vi.fn(async (_event: RelayEvent) => {}),
+  };
+  const { outbox } = createOutbox(owner.pubkey, writer, {
+    load: () => [],
+    save: () => {},
+  });
+  await outbox.ready();
+  const messages = createMessages(
+    outbox,
+    owner.pubkey,
+    (id) => (id === original.id ? original : undefined),
+    () => [],
+    () => {},
+    () => true,
+    undefined,
+    undefined,
+    undefined,
+    {
+      ensure: async () => {},
+      event: (pubkey: string) =>
+        pubkey === agent.pubkey ? profile : undefined,
+      owner: () => owner.pubkey,
+    } as unknown as ProfileQueries,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    // The agent's message shows its chips.
+    (id) => currentMessageChips(id, [original], agent.pubkey),
+  );
+  const id = await messages.editOwnedAgent(
+    original.id,
+    "See the Plan now",
+    original.id,
+  );
+  const edit = outbox.snapshot().find((item) => item.event.id === id)?.event;
+  expect(edit).toMatchObject({ kind: 40003, content: "See the Plan now" });
+  expect(edit?.tags.some(([name]) => name?.startsWith("buzz-tokens"))).toBe(
+    false,
+  );
 });
 it("deleting the reply or either copy removes every linked copy", async () => {
   const { messages, outbox, send, targets, copies } = linkedSetup();

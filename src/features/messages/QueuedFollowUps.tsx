@@ -20,6 +20,12 @@ import {
   PencilSimpleIcon,
 } from "../../shared/design-system/icons";
 import { followUpQueue } from "./follow-up-queue";
+import { SentChipRow } from "./ComposerPluginChip";
+import type { ComposerToken } from "./composer-token";
+import type {
+  ComposerAccessory,
+  ContributionReader,
+} from "../conversation/contracts";
 import styles from "./QueuedFollowUps.module.css";
 
 export const QueuedFollowUps = memo(function QueuedFollowUps({
@@ -28,12 +34,15 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
   disabled,
   focusComposer,
   onEdit,
+  chipRegistry,
 }: {
   session: RelaySession;
   channelId: string;
   disabled: boolean;
   focusComposer(): void;
   onEdit?(id: string): void;
+  /** Draws a queued message's plugin chips, read-only, as a sent message's. */
+  chipRegistry?: ContributionReader<ComposerAccessory> | undefined;
 }) {
   const queue = followUpQueue(session);
   const entries = useSyncExternalStore(queue.subscribe, queue.snapshot).filter(
@@ -103,6 +112,12 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
         {entries.map((entry) => (
           <li key={entry.id} className={styles.row} data-queue-entry={entry.id}>
             <div className={styles.content}>
+              {/* What release will sign: its plugin chips, read-only, before
+                  its text as the sent message draws them. */}
+              <QueuedChips
+                tokens={entry.message?.tokens}
+                registry={chipRegistry}
+              />
               <QueuePreview
                 text={
                   entry.text ||
@@ -232,6 +247,22 @@ export const QueuedFollowUps = memo(function QueuedFollowUps({
     </section>
   );
 });
+
+function QueuedChips({
+  tokens,
+  registry,
+}: {
+  tokens: readonly ComposerToken[] | undefined;
+  registry: ContributionReader<ComposerAccessory> | undefined;
+}) {
+  const plugins = (tokens ?? []).filter(
+    (token): token is Extract<ComposerToken, { kind: "plugin" }> =>
+      token.kind === "plugin",
+  );
+  return plugins.length ? (
+    <SentChipRow chips={{ tokens: plugins, registry }} />
+  ) : null;
+}
 
 function QueuePreview({ text, onFocus }: { text: string; onFocus(): void }) {
   const [expanded, setExpanded] = useState(false);

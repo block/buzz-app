@@ -438,12 +438,51 @@ export type ComposerAccessoryProps = Readonly<{
   openThread?: (() => boolean) | undefined;
   /** Return keyboard focus to a stable host control when a focused accessory retires. */
   onFocusedRemoval?: (() => void) | undefined;
+  /** A composer accessory that registered `chip`: its own chips in this
+   * draft's row, above its text, in row order. They ride with the sent
+   * message (their `items` in its signed chip tag, for readers and agents)
+   * and leave the draft when it sends. While a sent or queued message is
+   * edited, they are that message's chips, in the row; the edit signs
+   * exactly these. While a scheduled one is edited, or one another key
+   * signed, this is undefined. The commands return false once the draft
+   * can't take the edit. */
+  chips?: ComposerChips | undefined;
   /** Presentation only; the host re-resolves targets. No editor or access grant. */
   canOpen(target: string): boolean;
   /** False after contribution removal or the originating composer retires.
    * A message-placed accessory's target opens in that message's thread, like
    * a link in its body. */
   open(target: string): boolean;
+}>;
+/** One row a chip carries. `text` is exactly what is sent; a plugin may draw
+ * the row richer with `renderItem`, and readers without it see the text. */
+export type ComposerChipItem = Readonly<{ id: string; text: string }>;
+/** A chip a plugin puts in the composer draft's row, above its text.
+ * `label` shows in the chip only, never in the message text. `items` (at
+ * most 32 with unique ids, their text up to 4 KB of UTF-8 together, and the
+ * whole chip, JSON-escaped, within 8 KB) ride with the message in its signed
+ * chip tag. The host lists them in the chip's popover, in the draft and in
+ * the sent message, so the sender and every reader see what it carries. The
+ * sent message draws its chips in a row above its text. A message needs text
+ * to send, and a draft with plugin chips can't be scheduled. */
+export type ComposerChip = Readonly<{
+  id: string;
+  label: string;
+  items?: readonly ComposerChipItem[] | undefined;
+}>;
+export type ComposerChips = Readonly<{
+  list: readonly ComposerChip[];
+  /** At the end of the row; false when the draft can't take it, `id` is in
+   * use, or the message's chips would outgrow its 16 KB chip tag. */
+  insert(chip: ComposerChip): boolean;
+  remove(id: string): boolean;
+  /** Change a chip's label or items in place; false when it isn't there
+   * or the change wouldn't fit. */
+  update(chip: ComposerChip): boolean;
+}>;
+export type ComposerChipItemProps = Readonly<{
+  chip: ComposerChip;
+  item: ComposerChipItem;
 }>;
 export type ComposerAccessory = Readonly<{
   /** Defaults to the composer. Message accessories sit beside reactions;
@@ -459,6 +498,33 @@ export type ComposerAccessory = Readonly<{
   title: string;
   order?: number;
   component: ComponentType<ComposerAccessoryProps>;
+  /** Composer accessories only: this accessory owns chips in the draft
+   * (`props.chips`). Pressing a chip opens the host's popover listing its
+   * items, with a remove control on each in the draft; sent messages show the
+   * same list, read-only, to every reader. The plugin draws each row's
+   * content; the host draws the list and the remove controls. */
+  chip?:
+    | Readonly<{
+        /** Drawn before each chip's label, scaled to the chip's icon box.
+         * In a sent message `chip` is whatever its sender signed: untrusted
+         * sender data, never a handle to this device's state. */
+        icon?: ComponentType<{ chip: ComposerChip }> | undefined;
+        /** Draws the whole of one item's row in the popover, as it should
+         * look; the host adds only the row's remove control in the draft,
+         * and draws `item.text` without it, and where the plugin is absent
+         * or fails. In a sent
+         * message `chip` and `item` come from whoever signed it, and the
+         * owner that routed them here is a string the sender chose: treat
+         * them as untrusted sender data, and never look up local or private
+         * state by `item.id` as if this plugin had made it. */
+        renderItem?: ComponentType<ComposerChipItemProps> | undefined;
+        /** Called after the user removes an item in the draft; the host has
+         * already removed it, and the chip with its last item. */
+        onRemoveItem?:
+          | ((chip: ComposerChip, itemId: string) => void)
+          | undefined;
+      }>
+    | undefined;
 }>;
 /** A whole message body, not an inline Markdown segment. No data or delivery ownership. */
 export type MessageRenderer = Readonly<{
@@ -684,7 +750,8 @@ export type ComposerDefault = Readonly<{
  * reason, a promise or a throw, passes to the next gate, and the host
  * publishes the message now when no gate decides. A message with a pasted
  * forward is never offered to gates: it publishes at once, and can't be
- * refused. */
+ * refused. Neither is a scheduled message or a scheduled edit: it doesn't go
+ * out now, and a held message couldn't keep its send time. */
 export type SendGate = Readonly<{
   id: string;
   hold(

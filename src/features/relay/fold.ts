@@ -402,6 +402,38 @@ export function threadTitleDecision(
   };
 }
 
+/** A loaded message's chips as its row shows them: the fold of the message
+ * with its edits and deletions, and the deletions of those edits, from
+ * `events`. Undefined when the message isn't there or shows none. */
+export function currentMessageChips(
+  id: string,
+  events: readonly EventData[],
+  relayAuthor: string,
+  signingAuthority?: string,
+): ChannelMessage["chips"] {
+  const original = events.find((event) => event.id === id);
+  const channelId = original?.tags.find(([name]) => name === "h")?.[1];
+  if (!original || !channelId) return undefined;
+  const names = (event: EventData, ids: ReadonlySet<string>) =>
+    event.tags.some(([name, value]) => name === "e" && ids.has(value ?? ""));
+  const about = events.filter((event) => names(event, new Set([id])));
+  const edits = new Set(
+    about.filter((event) => event.kind === 40003).map((event) => event.id),
+  );
+  const removals = events.filter(
+    (event) => (event.kind === 5 || event.kind === 9005) && names(event, edits),
+  );
+  const related = [
+    ...new Map(
+      [original, ...about, ...removals].map((event) => [event.id, event]),
+    ).values(),
+  ];
+  return foldMessages(channelId, relayAuthor, related, {
+    includeReplies: true,
+    ...(signingAuthority ? { signingAuthority } : {}),
+  }).find((row) => row.id === id)?.chips;
+}
+
 export function foldMessages(
   channelId: string,
   relayAuthor: string,
@@ -666,6 +698,22 @@ export function foldMessages(
           );
           return data.length === 1 && data[0]?.[1]
             ? { messageData: data[0][1] }
+            : {};
+        })(),
+        ...(() => {
+          const source = edits[0] ?? event;
+          if (source.pubkey !== event.pubkey) return {};
+          const tags = source.tags.filter(
+            ([name]) =>
+              name === "buzz-tokens-v1" || name === "buzz-tokens-text",
+          );
+          return tags.some(([name]) => name === "buzz-tokens-v1")
+            ? {
+                chips: Object.freeze({
+                  content: source.content,
+                  tags: freezeArray(tags.map((tag) => freezeArray(tag))),
+                }),
+              }
             : {};
         })(),
         ...(event.kind === 40008

@@ -74,6 +74,7 @@ import {
   type ComposerToken,
 } from "./composer-token";
 import { ComposerSkillChip } from "./ComposerSkillChip";
+import { messageTokenTags } from "./message-tokens";
 import {
   activeBlockFormats,
   apply,
@@ -165,7 +166,10 @@ import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { composerLinkUrl } from "./composer-link";
 import { messageLinkParts } from "./message-link-parts";
 import { updatePlainLinks, type PlainLink } from "./composer-link-edit";
-import { InlineChip } from "../../shared/design-system/ui/InlineChip";
+import {
+  InlineChip,
+  InlineChipFrame,
+} from "../../shared/design-system/ui/InlineChip";
 import "prosemirror-view/style/prosemirror.css";
 import styles from "./EditableInput.module.css";
 
@@ -441,6 +445,9 @@ export type EditableInputProps = Omit<
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
   onAnnotationMenu?: ((request: AnnotationMenuRequest) => void) | undefined;
+  /** The draft's plugin chips, in the row above the editor: they count
+   * toward every chip limit beside the chips in its text. */
+  rowChips?: (() => readonly ComposerToken[]) | undefined;
 };
 
 const tableComponents: typeof sharedComponents = {
@@ -515,6 +522,7 @@ export function EditableInput({
   acceptRecipient,
   onPastedMentions,
   onAnnotationMenu,
+  rowChips,
   ...events
 }: EditableInputProps & {
   draft: MentionDraft;
@@ -548,6 +556,7 @@ export function EditableInput({
     acceptRecipient,
     onAnnotationMenu,
     onPastedMentions,
+    rowChips,
     disabled,
     placeholder,
     autocorrect,
@@ -574,6 +583,7 @@ export function EditableInput({
     acceptRecipient,
     onAnnotationMenu,
     onPastedMentions,
+    rowChips,
     disabled,
     placeholder,
     autocorrect,
@@ -882,17 +892,19 @@ export function EditableInput({
         .setMeta("addToHistory", false);
       editor.dispatch(editor.hasFocus() ? tr.scrollIntoView() : tr);
     };
+    /** The editor's own length rule: what a command checks before it
+     * reports success is what the transaction filter enforces. */
+    const fits = (doc: EditorNode) => {
+      const { markdownMode, maxLength, serializeDraft } = current.current;
+      const length = markdownMode === "chat" ? plainChatLength(doc) : undefined;
+      return (
+        (length ?? serializeDraft(projectComposerDocument(doc).draft).length) <=
+        maxLength
+      );
+    };
     const normalize = new Plugin({
       filterTransaction(tr) {
-        if (!tr.docChanged) return true;
-        const { markdownMode, maxLength, serializeDraft } = current.current;
-        const length =
-          markdownMode === "chat" ? plainChatLength(tr.doc) : undefined;
-        return (
-          (length ??
-            serializeDraft(projectComposerDocument(tr.doc).draft).length) <=
-          maxLength
-        );
+        return !tr.docChanged || fits(tr.doc);
       },
       appendTransaction(transactions, old, state) {
         for (const tr of transactions) {
@@ -1877,18 +1889,48 @@ export function EditableInput({
           composerSchema.text(" "),
         ]),
       );
-      const next = projectComposerDocument(tr.doc);
-      if (
-        next.tokens.filter((item) => item.node.attrs.semantic).length > 32 ||
-        next.draft.text.length > current.current.maxLength
-      )
-        return false;
+      if (!accepts(tr.doc)) return false;
       tr.setSelection(
         Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1),
       );
       editor.dispatch(tr.scrollIntoView());
       editor.focus();
       return true;
+    };
+    /** False when the message couldn't sign these chips: a duplicate, or
+     * more than the message's chip tag holds. */
+    const signable = (tokens: readonly ComposerToken[], content: string) => {
+      try {
+        messageTokenTags(tokens, content);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    /** Every chip a completion adds, and every change to the row's plugin
+     * chips, keeps the draft sendable: within the editor's length and
+     * signable as a whole, the chips in its text with those in the row. */
+    const accepts = (
+      doc: EditorNode,
+      row: readonly ComposerToken[] = current.current.rowChips?.() ?? [],
+    ) => {
+      let chips = row.length;
+      const tokens: ComposerToken[] = [...row];
+      doc.descendants((node) => {
+        if (node.type.name !== "token" || !node.attrs.semantic) return;
+        chips++;
+        const token = composerToken(node.attrs.semantic);
+        if (token) tokens.push(token);
+      });
+      return (
+        chips <= 32 &&
+        fits(doc) &&
+        (!tokens.length ||
+          signable(
+            tokens,
+            current.current.serializeDraft(projectComposerDocument(doc).draft),
+          ))
+      );
     };
     /** True, or the reason shown by the host. The link must survive its context. */
     const insertResource = (value: ComposerResource): true | string => {
@@ -3770,6 +3812,11 @@ export function EditableInput({
       },
       insertResource: { configurable: true, value: insertResource },
       insertToken: { configurable: true, value: insertToken },
+      chipsFit: {
+        configurable: true,
+        value: (row: readonly ComposerToken[]) =>
+          accepts(editor.state.doc, row),
+      },
       toggleFormat: { configurable: true, value: toggleFormat },
       insertLineBreak: {
         configurable: true,
@@ -4268,14 +4315,11 @@ export function EditableInput({
               returnCaret={() => caretAfter(host.position)}
             />
           ) : host.semantic ? (
-            <span
-              data-buzz-ui=""
-              className="inline-chip"
-              role="img"
+            <InlineChipFrame
+              kind={host.semantic.kind}
+              label={host.semantic.label}
               aria-label={composerTokenName(host.semantic)}
-            >
-              <span className="inline-chip-label">{host.semantic.label}</span>
-            </span>
+            />
           ) : host.pending ? (
             <InlineChip
               address={{ kind: "person", id: host.pending.id }}

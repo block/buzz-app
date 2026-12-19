@@ -200,7 +200,7 @@ import { messageRoute } from "../agents/message-delivery-intent";
 import { messageAddressRegistrations } from "../agents/message-delivery-storage";
 import { createOwnerMentionStore } from "./owner-mentions";
 import { retryRead } from "./read-retry";
-import { foldMessages, messageAuthor } from "./fold";
+import { currentMessageChips, foldMessages, messageAuthor } from "./fold";
 import { createThreadView, resumeAfter, type ThreadResume } from "./threads";
 import { ByteLru } from "./budget";
 import { runtimePerformance } from "../developer/runtime-performance";
@@ -4533,6 +4533,23 @@ export function createRelaySession(
               return row && { row, events };
             }
           : undefined,
+        // An edit keeps a message's chips as its row shows them, from what
+        // this window holds.
+        (id) =>
+          currentMessageChips(
+            id,
+            [
+              // A write the relay refused isn't an edit anyone sees.
+              ...local().flatMap(({ event, signed, refused }) =>
+                refused ? [] : [signed ?? event],
+              ),
+              ...recent.entries().map(([, item]) => item.event),
+              ...retainedThreadEvents(),
+              ...retainedChannelEvents(),
+            ],
+            transport?.relayAuthor ?? "",
+            transport?.archiveAuthority,
+          ),
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {

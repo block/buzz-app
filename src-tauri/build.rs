@@ -47,6 +47,7 @@ fn main() {
         println!("cargo:rustc-env={POLICY}={value}");
     }
     configure_nsec_backup();
+    configure_apple_speech();
     configure_federated_identity();
     configure_enterprise_auth();
     configure_plugin_catalog(&root);
@@ -353,6 +354,10 @@ fn main() {
             "app_agent_state_set_if",
             "decide",
             "speech_connect",
+            "apple_speech_status",
+            "apple_speech_start",
+            "apple_speech_finish",
+            "apple_speech_cancel",
             "title_bar_double_click",
             "notification_show",
             "notification_permission_state",
@@ -439,6 +444,91 @@ fn configure_nsec_backup() {
         println!("cargo:rustc-env={SERVICE}={}", config.service_url);
         println!("cargo:rustc-env={NAMESPACE}={}", config.namespace);
     }
+}
+
+/// Compiles `native/AppleSpeech.swift` into the macOS app when the SDK has
+/// Apple's SpeechAnalyzer (macOS 26). Without it, or with
+/// `BUZZ_APPLE_SPEECH=0`, the app builds without on-device speech and Settings
+/// never offers it. The app still runs on older macOS: the Swift code checks
+/// availability at run time.
+fn configure_apple_speech() {
+    println!("cargo:rustc-check-cfg=cfg(buzz_apple_speech)");
+    println!("cargo:rerun-if-env-changed=BUZZ_APPLE_SPEECH");
+    println!("cargo:rerun-if-changed=native/AppleSpeech.swift");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
+        || std::env::var("BUZZ_APPLE_SPEECH").as_deref() == Ok("0")
+    {
+        return;
+    }
+    let xcrun = |args: &[&str]| {
+        std::process::Command::new("xcrun")
+            .args(args)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let sdk_major = xcrun(&["--sdk", "macosx", "--show-sdk-version"])
+        .and_then(|version| version.split('.').next()?.parse::<u32>().ok());
+    let (Some(sdk), Some(swiftc), Some(26..)) = (
+        xcrun(&["--sdk", "macosx", "--show-sdk-path"]),
+        xcrun(&["--sdk", "macosx", "--find", "swiftc"]),
+        sdk_major,
+    ) else {
+        println!("cargo:warning=Building without on-device speech: needs the macOS 26 SDK");
+        return;
+    };
+    let arch = match std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
+        Ok("aarch64") => "arm64",
+        Ok("x86_64") => "x86_64",
+        _ => return,
+    };
+    let minimum = std::env::var("MACOSX_DEPLOYMENT_TARGET").unwrap_or_else(|_| "12.0".into());
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
+    let status = std::process::Command::new(&swiftc)
+        .args([
+            "-sdk",
+            &sdk,
+            "-target",
+            &format!("{arch}-apple-macos{minimum}"),
+        ])
+        .args([
+            "-swift-version",
+            "6",
+            "-parse-as-library",
+            "-O",
+            "-whole-module-optimization",
+        ])
+        .args([
+            "-emit-library",
+            "-static",
+            "-module-name",
+            "BuzzAppleSpeech",
+        ])
+        .arg("native/AppleSpeech.swift")
+        .arg("-o")
+        .arg(out.join("libbuzz_apple_speech.a"))
+        .status()
+        .expect("Could not run swiftc");
+    assert!(
+        status.success(),
+        "swiftc failed on native/AppleSpeech.swift"
+    );
+    // The Swift runtime ships with macOS; the toolchain has its back-deploy shims.
+    let toolchain = std::path::Path::new(&swiftc)
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("swiftc's toolchain")
+        .join("lib/swift/macosx");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-search=native={}", toolchain.display());
+    println!("cargo:rustc-link-search=native=/usr/lib/swift");
+    println!("cargo:rustc-link-arg=-Wl,-rpath,/usr/lib/swift");
+    println!("cargo:rustc-link-lib=static=buzz_apple_speech");
+    for framework in ["AVFoundation", "Speech"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
+    println!("cargo:rustc-cfg=buzz_apple_speech");
 }
 
 fn configure_enterprise_auth() {

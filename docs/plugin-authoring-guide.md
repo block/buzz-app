@@ -1039,6 +1039,20 @@ detection off: the host commits the audio at each pause and at the end. Use
 ignore it. `status()` reports `ready`, `checking`, `unconfirmed` or
 `needs-setup`, and `Settings` is its sign-in or setup UI.
 
+A provider that transcribes on the device registers `transcribe(events)`
+instead of `connect`. It opens the microphone itself, calls
+`events.onListening()` once it is open, `events.onText(text, settled)` for the
+segment in progress (each replaces the last) and for its settled text, then
+exactly one of `events.onEnd()` or `events.onError(failure, message?)`. It
+returns `{ finish, cancel }`: `finish` stops the microphone and reports the
+last words before `onEnd`; `cancel` drops them. The host keeps the pauses, the
+end of a listen and the caller's cap the same as for a hosted provider. A
+listen fails with `timeout` if the microphone isn't open within 30 seconds,
+so get a model ready before `status()` reports `ready`, not in `transcribe`.
+Check `ctx.speech.localProviders === true` before registering one. Older hosts
+omit the marker and would try to call `connect`, so don't register a local
+provider there.
+
 ## Add custom emoji without replacing an entry
 
 After the user confirms the name and image, check

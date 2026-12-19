@@ -199,7 +199,9 @@ if that desktop app is up and running.
     **Notifications**, **Shortcuts**, **Agent setup**, **Decisions API**,
     **Speech to text**, **External apps** and **Software updates**. In the
     Mac app, **Buzz → Check for Updates…** opens **Software updates** and
-    checks.
+    checks. On macOS 26 or later, **Speech to text** uses **Apple
+    (on-device)** by default, which transcribes on the Mac so audio never
+    leaves it, until you choose another provider such as Builderlab.
   - **Plugins**: **Manage plugins**, plus each plugin's own page (Builderlab,
     Attention, Claude, GitHub, Focus and so on).
     Owners delete an archived hosted community on the web: in Builderlab,

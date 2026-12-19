@@ -70,6 +70,7 @@ import {
   addressingOnly,
   followupDraft,
   mentionDraft,
+  newConversationDraft,
   type MentionDraft,
   type MentionRecipient,
 } from "../messages/mention-draft";
@@ -914,7 +915,12 @@ function SoloDraftEditor({
               // The text first: when it can't be saved, an open New chat may hold
               // unsaved text of its own, so nothing else is given back.
               const returned =
-                blank && writeView(scope, `${draftKey}:new-draft`, draft);
+                blank &&
+                writeView(
+                  scope,
+                  `${draftKey}:new-draft`,
+                  newConversationDraft(draft),
+                );
               if (blank && !returned) {
                 await undoPrepared();
                 failedPromptWrite = true;
@@ -927,7 +933,10 @@ function SoloDraftEditor({
               const missing: string[] = [];
               const returnedTo = `${scope}\n${draftKey}`;
               if (returned) {
-                restoredPrompts.set(returnedTo, JSON.stringify(draft));
+                restoredPrompts.set(
+                  returnedTo,
+                  JSON.stringify(newConversationDraft(draft)),
+                );
                 if (source && !writeView(scope, draftKey, source))
                   missing.push("link");
                 if (!writeView(scope, `${draftKey}:settings`, draftSettings))

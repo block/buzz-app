@@ -688,6 +688,30 @@ it("a refused start gives its prompt, files and settings back to a blank New cha
   );
   expect(uploadForNewChat).toHaveBeenCalledOnce();
 });
+it("a refused start gives its forward back as releases that drop it can't read it", async () => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    onFailed = vi.fn();
+  const { row } = forwardSource(test);
+  const refuse = refusedStart(test);
+  writeView("test", "solo:new-draft", taggedDraft("See this"));
+  const first = render(
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      onStarted={onStarted}
+      onFailed={onFailed}
+    />,
+  );
+  await sendForward(row.id);
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  first.unmount();
+  await refuse();
+  await waitFor(() => expect(onFailed).toHaveBeenCalledOnce());
+  const kept = readView("test", "solo:new-draft", null);
+  expect(kept).toMatchObject({ firstForward: { id: row.id } });
+  expect(kept).not.toHaveProperty("forward");
+});
 it("a start refused before New chat reopens saves its files with the draft", async () => {
   const test = setup(),
     onStarted = vi.fn(),

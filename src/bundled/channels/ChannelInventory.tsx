@@ -200,7 +200,12 @@ import {
 } from "../../features/channel-navigation/ChannelNavigationState";
 import { splitPartition } from "../../features/relay/partition";
 import styles from "./Channels.module.css";
-import { dmIdentity } from "../../features/identity-names/participant-order";
+import {
+  dmDisambiguatingAgents,
+  dmIdentity,
+  dmUnnamedAgents,
+} from "../../features/identity-names/participant-order";
+import { useIdentityNames } from "../../features/identity-names/react";
 import {
   setSidebarSortModifier,
   useSidebarSortModifiers,
@@ -888,11 +893,11 @@ export function ChannelInventory({
   );
   const lifecycleFocus = useRef<string | undefined>(undefined);
   const lifecycleTrigger = useRef<HTMLElement | undefined>(undefined);
-  const {
-    channels,
-    profiles: dmProfiles,
-    dmAgents,
-  } = useChannelLabels(list.channels, queries.profiles, queries.names);
+  const { channels, profiles: dmProfiles } = useChannelLabels(
+    list.channels,
+    queries.profiles,
+    queries.names,
+  );
   const unreadDmPreviews = useMemo(
     () => unreadPreviews(channels, dmProfiles, queries.media),
     [channels, dmProfiles, queries.media],
@@ -953,15 +958,23 @@ export function ChannelInventory({
     queries.live.subscribe,
     () => queries.live.snapshot().status === "connected",
   );
+  const resolveDmName = useIdentityNames(queries.names);
+  const hiddenDmIds = useMemo(
+    () => new Set([...hiddenDms.hiddenIds, ...visibilityHidden]),
+    [hiddenDms.hiddenIds, visibilityHidden],
+  );
   const archiveDemand =
     list.status === "ready" &&
     channels.some(
       (channel) =>
         channel.channelType === "dm" &&
-        channel.participants?.length === 1 &&
-        channel.participants[0] !== viewer &&
         !channel.metadataPending &&
-        !channel.huddle,
+        !channel.huddle &&
+        ((channel.participants?.length === 1 &&
+          channel.participants[0] !== viewer) ||
+          (!hiddenDmIds.has(channel.id) &&
+            dmUnnamedAgents(channel.participants ?? [], dmProfiles).length >
+              0)),
     );
   const archived = useArchivedKeys(queries, archiveDemand && archiveConnected);
   const archivedKeys = useMemo(() => new Set(archived), [archived]);
@@ -1021,6 +1034,20 @@ export function ChannelInventory({
       queries.unread,
     ],
   );
+  const dmAgents = useMemo(
+    () =>
+      dmDisambiguatingAgents(
+        sidebarChannels.filter(
+          (channel) =>
+            channel.channelType === "dm" && !hiddenDmIds.has(channel.id),
+        ),
+        dmProfiles,
+        (id) => archivedKeys.has(id),
+        resolveDmName,
+        { onlyCollisions: false },
+      ),
+    [sidebarChannels, hiddenDmIds, dmProfiles, archivedKeys, resolveDmName],
+  );
   const currentDraft =
     target.kind === "page" && target.pluginId === "buzz.channels"
       ? soloDraft(target.route?.params)
@@ -1072,7 +1099,7 @@ export function ChannelInventory({
       sidebarSections(
         sidebarChannels,
         preferences.data,
-        new Set([...hiddenDms.hiddenIds, ...visibilityHidden]),
+        hiddenDmIds,
         chatsOnly,
         new Set<string>(JSON.parse(activeDraftSections)),
         regions.managed,
@@ -1082,8 +1109,7 @@ export function ChannelInventory({
       hasPages,
       sidebarChannels,
       preferences.data,
-      hiddenDms.hiddenIds,
-      visibilityHidden,
+      hiddenDmIds,
       chatsOnly,
       activeDraftSections,
       regions.managed,

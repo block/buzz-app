@@ -20,7 +20,10 @@ import { PluginRuntime } from "../../plugins/runtime";
 import { SIDEBAR_REVEAL_BUDGET_MS } from "../../bundled/channels/useSidebarStartup";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { DiscoveryState } from "../relay/discovery";
+import { npubEncode } from "nostr-tools/nip19";
 import { keypair, metadata, roster, signed } from "../relay/testing";
+import { bindNames } from "../identity-names/service";
+import { createAgentDirectory } from "../identity-names/testing";
 import { huddleDescription } from "../huddle/lifecycle";
 import { createRelaySession } from "../relay/session";
 import { createChannelLifecycle } from "../relay/channel-lifecycle";
@@ -733,6 +736,107 @@ it("keeps archive filtering independent from manual hiding", async () => {
   await f.archive(true);
   await f.archive(false);
   expect(f.row("retired")).toBeNull();
+});
+
+it("qualifies same-name agents across colliding sidebar DMs, marks archived ones, and keeps the suffix when one is hidden", async () => {
+  const authority = keypair();
+  const alice = keypair().pubkey;
+  const liveScout = keypair().pubkey;
+  let oldScout = keypair().pubkey;
+  while (npubEncode(oldScout).slice(-4) === npubEncode(liveScout).slice(-4))
+    oldScout = keypair().pubkey;
+  const liveSuffix = npubEncode(liveScout).slice(-4);
+  const oldSuffix = npubEncode(oldScout).slice(-4);
+  const f = fixture(undefined, "ready", [
+    {
+      id: "dm-alice-live-scout",
+      name: "Group DM (3)",
+      channelType: "dm",
+      participants: [alice, liveScout],
+    },
+    {
+      id: "dm-alice-old-scout",
+      name: "Group DM (3)",
+      channelType: "dm",
+      participants: [alice, oldScout],
+    },
+  ]);
+  const knownProfiles = new Map([
+    [alice, { pubkey: alice, name: "Alice" }],
+    [liveScout, { pubkey: liveScout, name: "Scout", isAgent: true as const }],
+    [oldScout, { pubkey: oldScout, name: "Scout", isAgent: true as const }],
+  ]);
+  f.session.profiles = {
+    ...f.session.profiles,
+    snapshot: () => knownProfiles,
+    ensure: async () => {},
+  };
+  const directory = createAgentDirectory();
+  const names = bindNames(
+    {
+      viewer: f.session.viewer,
+      profiles: f.session.profiles,
+      agentLibrary: f.session.agentLibrary,
+    },
+    {
+      snapshot: () => [directory],
+      subscribe: () => () => {},
+    },
+  );
+  owners.push(names);
+  f.session.names = names;
+  const snapshot = signed(authority, {
+    kind: 13535,
+    created_at: 1,
+    content: "",
+    tags: [["-"], ["p", oldScout]],
+  });
+  const owner = createIdentityArchives(
+    { read: async () => [snapshot] },
+    authority.pubkey,
+  );
+  owners.push(owner);
+  f.session.archives = owner.queries;
+  const connected = {
+    ...f.session.live.snapshot(),
+    status: "connected" as const,
+  };
+  f.session.live = { ...f.session.live, snapshot: () => connected };
+
+  render(f.view("dm-alice-live-scout"));
+  await waitFor(() =>
+    expect(
+      screen.getByRole("button", {
+        name: `Alice, with agents Scout · ${oldSuffix} (archived)`,
+      }),
+    ).toBeInTheDocument(),
+  );
+  expect(
+    screen.getByRole("button", {
+      name: `Alice, with agents Scout · ${liveSuffix}`,
+    }),
+  ).toBeInTheDocument();
+
+  // Closing the colliding DM leaves one mixed Alice DM: it keeps its sidebar
+  // agent suffix while dropping the namesake key qualifier.
+  const archivedRow = document.querySelector<HTMLElement>(
+    '[data-channel-id="dm-alice-old-scout"]',
+  );
+  assert(archivedRow);
+  fireEvent.keyDown(archivedRow, { key: "ContextMenu" });
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: "Close conversation" }),
+  );
+  await waitFor(() =>
+    expect(
+      document.querySelector('[data-channel-id="dm-alice-old-scout"]'),
+    ).toBeNull(),
+  );
+  const remaining = document.querySelector<HTMLElement>(
+    '[data-channel-id="dm-alice-live-scout"]',
+  );
+  assert(remaining);
+  expect(remaining).toHaveAccessibleName("Alice, with agents Scout");
 });
 
 it("shows an archived DM while its conversation is unread and hides it when read", async () => {

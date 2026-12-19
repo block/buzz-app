@@ -22,6 +22,7 @@ import { createAgentLibrary } from "../../features/agents/library";
 import { bindNames } from "../../features/identity-names/service";
 import { agentDirectory } from "../../features/identity-names/testing";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
+import { writeView } from "../../shared/view-state";
 import { WorkflowCommunity } from "./WorkflowsPage";
 import {
   createWorkflowFixture,
@@ -40,11 +41,34 @@ vi.stubGlobal(
 );
 afterEach(cleanup);
 
+const visibilityScope = "wss://relay.example:workflows-viewer";
+/** The sidebar's DM visibility inputs: relay-hidden DMs and archived people. */
+function dmVisibility(
+  hidden: readonly string[] = [],
+  archived: readonly string[] = [],
+) {
+  const lifecycle = { status: "ready", hidden };
+  const archives = { status: "ready", archived };
+  return {
+    scope: visibilityScope,
+    channelLifecycle: {
+      subscribe: () => () => {},
+      snapshot: () => lifecycle,
+    },
+    archives: {
+      subscribe: () => () => {},
+      snapshot: () => archives,
+      ensure: async () => {},
+    },
+  };
+}
+
 function mount(
   initialYaml = fixtureYaml,
   owner = fixtureViewer,
   save = true,
   identity: Partial<Pick<RelaySession, "profiles" | "names" | "media">> = {},
+  visibility = dmVisibility(),
 ) {
   const fixture = createWorkflowFixture(identity.profiles);
   fixture.definitions.update({
@@ -61,6 +85,7 @@ function mount(
   const listeners = new Set<() => void>();
   const session = {
     profiles: createProfileDirectory({ read: async () => [] }).queries,
+    ...visibility,
     ...identity,
     workflows: save
       ? fixture.capability
@@ -1337,6 +1362,7 @@ it("does not add a channel-loading banner above retained workflow cards", async 
   };
   const session = {
     profiles: createProfileDirectory({ read: async () => [] }).queries,
+    ...dmVisibility(),
     workflows: fixture.capability,
     channels: {
       list: () => list,
@@ -1636,6 +1662,7 @@ it("closes the side pane when the final channel leaves", async () => {
   const listeners = new Set<() => void>();
   const session = {
     profiles: createProfileDirectory({ read: async () => [] }).queries,
+    ...dmVisibility(),
     workflows: fixture.capability,
     channels: {
       list: () => list,
@@ -1704,6 +1731,7 @@ function renderSinglePage() {
         session={
           {
             profiles: createProfileDirectory({ read: async () => [] }).queries,
+            ...dmVisibility(),
             workflows: fixture.capability,
             channels: {
               list: () => list,
@@ -1818,6 +1846,54 @@ it("offers only live channels to New workflow and disables it when only archived
   expect(screen.getAllByRole("button", { name: "New workflow" })).toEqual([
     screen.getByRole("button", { name: "New workflow" }),
   ]);
+});
+
+it("leaves DMs the sidebar hides out of New workflow and keeps their workflows listed", async () => {
+  const archivedPeer = "a".repeat(64);
+  writeView(visibilityScope, "hidden-dms", [{ id: "saved-hidden-dm" }]);
+  try {
+    const fixture = mount(
+      fixtureYaml,
+      fixtureViewer,
+      true,
+      {},
+      dmVisibility(["relay-hidden-dm"], [archivedPeer]),
+    );
+    const user = userEvent.setup();
+    const dm = (id: string, name: string, peer = "b".repeat(64)) => ({
+      id,
+      name,
+      channelType: "dm" as const,
+      participants: [peer],
+    });
+    act(() =>
+      fixture.setChannels({
+        status: "ready",
+        channels: [
+          { ...dm(fixtureChannel, "Archived peer DM", archivedPeer) },
+          dm("saved-hidden-dm", "Saved hidden DM"),
+          dm("relay-hidden-dm", "Relay hidden DM"),
+          dm("visible-dm", "Visible DM"),
+          { id: "live-channel", name: "Live channel" },
+        ],
+      }),
+    );
+    // The workflow on the archived person's DM stays findable.
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: /^Open Message helper:/ }),
+      ).toBeVisible(),
+    );
+    await user.click(screen.getByRole("button", { name: "New workflow" }));
+    await screen.findByRole("dialog", { name: "Create workflow" });
+    expect(
+      (await screen.findAllByRole("option")).map(
+        (option) => option.textContent,
+      ),
+    ).toEqual([expect.stringMatching(/^b+$/), "Live channel"]);
+  } finally {
+    writeView(visibilityScope, "hidden-dms", []);
+  }
 });
 
 it("keeps an open editor and its draft when its channel is archived, and blocks saving it enabled and Run now", async () => {

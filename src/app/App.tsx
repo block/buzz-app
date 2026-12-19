@@ -1405,6 +1405,7 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
           joinReports={joinReports}
           onInviteClose={closeJoin}
           settingsCards={services.settingsCards}
+          identity={services.identity}
           accountActions={services.accountActions}
           appearance={services.appearance}
           pluginRecommendations={pluginRecommendations}

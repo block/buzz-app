@@ -7,6 +7,14 @@ and use only the options the app actually shows; don't invent a sequence.
 
 ## Account identity on desktop
 
+Open your profile and choose **Sign out** to return to the welcome screen
+or **Switch account** to choose another sign-in or private key. Both remove
+the current private key from this device and restart Buzz. Make sure you can
+restore the ID first. If Buzz can’t confirm a backup, save your key before
+continuing. Local data stays on the device. Each sign-in server asks for
+fresh credentials the next time you sign in through your browser, even if
+you imported a private key. Other devices and browser sessions can stay signed in.
+
 When your sign-in provider supports it, **Settings → Identity** offers:
 
 - **Unpair identity** disconnects community access but keeps your private key

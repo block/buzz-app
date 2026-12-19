@@ -24,6 +24,7 @@ import { SidebarIcon } from "../../shared/design-system/icons";
 import { isTauri } from "@tauri-apps/api/core";
 import type { SettingsCards } from "../../features/settings/service";
 import type { RegisteredPage } from "../../features/pages/service";
+import type { Identity } from "../../features/identity/service";
 import type { AccountActionsService } from "../../features/account-actions/service";
 import type { Communities } from "../../features/communities/service";
 import type { CommunityUnreads } from "../../features/notifications/community-unread";
@@ -96,6 +97,7 @@ function AppShellContent({
   settingsCards,
   settingsOpen = false,
   federatedIdentity,
+  identity,
   accountActions,
   appearance,
   pluginRecommendations = 0,
@@ -143,6 +145,7 @@ function AppShellContent({
   /** Settings is open over the shell. */
   settingsOpen?: boolean;
   federatedIdentity?: FederatedIdentity | undefined;
+  identity?: Identity | undefined;
   accountActions: AccountActionsService;
   appearance: Appearance;
   /** Managed plugin recommendations awaiting review, pointed out beside Plugins. */
@@ -425,6 +428,7 @@ function AppShellContent({
             />
             <ProfileButton
               communities={communities}
+              identity={identity}
               accountActions={accountActions}
               settingsSelected={selected === "settings"}
               settingsOpen={settingsOpen}

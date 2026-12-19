@@ -1,9 +1,5 @@
-import { IconButton } from "../../shared/design-system/ui/IconButton";
-import {
-  UserIcon,
-  ChatCircleIcon,
-  RobotIcon,
-} from "../../shared/design-system/icons";
+import { Button } from "../../shared/design-system/ui/Button";
+import { ChatCircleIcon, RobotIcon } from "../../shared/design-system/icons";
 import { useProfileMessage } from "./useProfileMessage";
 import {
   useState,
@@ -22,16 +18,15 @@ import { AgentAvatar } from "../agents/AgentAvatar";
 import { usePresenceStatus } from "../presence/react";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import type { RelaySession } from "../relay/session";
-import { UserStatusDisplay } from "../user-status/StatusDisplay";
+import { ProfileStatusBubble } from "./ProfileStatusBubble";
 import { ProfileBackdrop } from "./ProfileBackdrop";
-import { ProfileLocalTime } from "./ProfileLocalTime";
-import styles from "./ProfilePeek.module.css";
+import { ProfileHeaderTime } from "./ProfileHeaderTime";
 import {
   otherVerifiedName,
   useNamePreference,
   verifiedLabel,
 } from "./name-preference";
-
+import styles from "./ProfilePeek.module.css";
 type ProfilePeekProps = {
   trigger: ReactElement;
   name: string;
@@ -66,26 +61,6 @@ function OtherName({
   return otherName ? (
     <div className="text-caption text-secondary">{otherName}</div>
   ) : null;
-}
-
-/** Their shared local time, read only while the preview is open. */
-function LocalTime({
-  session,
-  pubkey,
-}: {
-  session: RelaySession;
-  pubkey: string;
-}) {
-  const timeZone = useSyncExternalStore(
-    session.profiles.subscribe,
-    () => session.profiles.snapshot().get(pubkey)?.tz,
-  );
-  return (
-    <ProfileLocalTime
-      timeZone={timeZone}
-      className="text-caption text-secondary"
-    />
-  );
 }
 
 /** Mounted only while the preview portal is open so closed timeline rows never
@@ -124,12 +99,8 @@ function ProfilePeekContent({
   onClose: () => void;
   openingRef: RefObject<boolean>;
 }) {
-  const [hoveredAction, setHoveredAction] = useState<"profile" | "message">();
-  const [wasOpen, setWasOpen] = useState(open);
-  if (open !== wasOpen) {
-    setWasOpen(open);
-    if (open) setHoveredAction(undefined);
-  }
+  const statusId = useId();
+  const identityId = useId();
   const presence = usePresenceStatus(
     open ? session?.presence : undefined,
     pubkey,
@@ -157,88 +128,64 @@ function ProfilePeekContent({
   return (
     <div className={styles.content} {...focusRegion}>
       <div className={styles.lockup} data-no-picture={!picture || undefined}>
-        <div className={styles.backdrop}>
-          <ProfileBackdrop src={picture} />
-        </div>
-        <div className={styles.artwork}>
-          <div className={styles.portrait}>
-            <AgentAvatar
-              session={session}
-              agentPubkey={pubkey}
-              channelId={channelId}
-              src={picture}
-              alt=""
-              fallback={name}
-              size="fill"
-              shape={agent ? "squircle" : "circle"}
-              statusBadge={presence === "unknown" ? undefined : presence}
-            />
-          </div>
-        </div>
-        <div className={styles.identity}>
-          <div className={`${styles.name} text-label-sm`}>
-            {agent && <RobotIcon aria-label="Agent" size={14} />}
-            {name}
-          </div>
-          {session && <OtherName session={session} pubkey={pubkey} />}
-          {session && <LocalTime session={session} pubkey={pubkey} />}
+        <div id={statusId} className={styles.status}>
           {session && (
-            <UserStatusDisplay
-              session={session}
-              userId={pubkey}
-              size="caption"
-            />
+            <ProfileStatusBubble session={session} pubkey={pubkey} compact />
           )}
         </div>
-      </div>
-      <div
-        className={styles.actions}
-        data-hovered-action={hoveredAction}
-        onPointerLeave={() => setHoveredAction(undefined)}
-      >
-        <IconButton
+        <button
           ref={profileButton}
-          data-profile-action="profile"
-          onPointerEnter={(event) => {
-            if (event.pointerType !== "touch") setHoveredAction("profile");
-          }}
-          size="sm"
-          shape="round"
-          variant="subtle"
+          type="button"
+          className={styles.openProfile}
           aria-label="View profile"
+          aria-describedby={`${identityId} ${statusId}`}
           onClick={openProfile}
-          icon={
-            <span className={styles.actionContent}>
-              {agent ? <RobotIcon size={16} /> : <UserIcon size={16} />}
-              <span className={styles.actionText} aria-hidden="true">
-                Profile
-              </span>
-            </span>
-          }
-        />
-        {message.available && (
-          <IconButton
+        >
+          <div className={styles.backdrop}>
+            <ProfileBackdrop src={picture} />
+          </div>
+          <div className={styles.artwork}>
+            <div className={styles.portrait}>
+              <AgentAvatar
+                session={session}
+                agentPubkey={pubkey}
+                channelId={channelId}
+                src={picture}
+                alt=""
+                fallback={name}
+                size="fill"
+                shape={agent ? "squircle" : "circle"}
+                statusBadgeSize="compact"
+                statusBadge={presence === "unknown" ? undefined : presence}
+              />
+            </div>
+          </div>
+          <div id={identityId} className={styles.identity}>
+            <div className={`${styles.name} text-label-sm`}>
+              {agent && <RobotIcon aria-label="Agent" size={14} />}
+              {name}
+            </div>
+            {session && <OtherName session={session} pubkey={pubkey} />}
+            {session && (
+              <ProfileHeaderTime showZone session={session} pubkey={pubkey} />
+            )}
+          </div>
+        </button>
+      </div>
+      {message.available && (
+        <div className={styles.actions}>
+          <Button
             size="sm"
-            shape="round"
             variant="subtle"
-            data-profile-action="message"
-            onPointerEnter={(event) => {
-              if (event.pointerType !== "touch") setHoveredAction("message");
-            }}
             aria-label="Message"
             loading={message.opening}
             onClick={() => void message.open()}
-            icon={
-              <span className={styles.actionContent}>
-                <ChatCircleIcon size={16} />
-                <span className={styles.actionText} aria-hidden="true">
-                  Message
-                </span>
-              </span>
-            }
-          />
-        )}
-      </div>
+          >
+            <ChatCircleIcon size={16} />
+            Message
+          </Button>
+        </div>
+      )}
       {message.error && (
         <p role="alert" className="text-body-sm text-danger">
           {message.error}

@@ -96,6 +96,24 @@ const reply = message(viewer, "one", "Thread @Pinky", 12, [
   ["e", root.id, "", "reply"],
   ["p", pinky.pubkey],
 ]);
+const extraChannels = new URLSearchParams(location.search).has("long-channels")
+  ? Array.from({ length: 48 }, (_, index) => {
+      const id = `extra-${index}`;
+      const name = `Shared channel ${index}`;
+      return {
+        members: roster(authority, id, [viewer.pubkey]),
+        metadata: signed(authority, {
+          kind: 39000,
+          content: JSON.stringify({ name }),
+          tags: [
+            ["d", id],
+            ["name", name],
+            ["t", "stream"],
+          ],
+        }),
+      };
+    })
+  : [];
 const picture = "https://images.test/avatar.png";
 const pinkyPicture = "https://images.test/pinky-animated.gif";
 const pictureFixture = "/tests/fixtures/design-system/assets/avatar.png";
@@ -259,6 +277,7 @@ function session() {
                 pinky.pubkey,
               ]),
               roster(authority, "two", [viewer.pubkey]),
+              ...extraChannels.map((channel) => channel.members),
               ...(existingDmProbe
                 ? dmEvents().filter((event) => event.kind === 39002)
                 : []),
@@ -284,6 +303,7 @@ function session() {
                   ["t", "stream"],
                 ],
               }),
+              ...extraChannels.map((channel) => channel.metadata),
               ...(existingDmProbe
                 ? dmEvents().filter((event) => event.kind === 39000)
                 : []),
@@ -291,12 +311,17 @@ function session() {
           if (
             filter.kinds?.includes(30315) &&
             filter.authors?.includes(viewer.pubkey) &&
-            new URLSearchParams(location.search).has("long-status")
+            (new URLSearchParams(location.search).has("long-status") ||
+              new URLSearchParams(location.search).has("short-status"))
           )
             return [
               signed(viewer, {
                 kind: 30315,
-                content: "Working EST hours until Oct 23",
+                content: new URLSearchParams(location.search).has(
+                  "short-status",
+                )
+                  ? "In a meeting"
+                  : "Working EST hours until Oct 23",
                 tags: [
                   ["d", "general"],
                   ["emoji", "🇺🇸"],

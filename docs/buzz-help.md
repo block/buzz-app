@@ -207,6 +207,9 @@ if that desktop app is up and running.
     **Delete on the web**.
     Builderlab's **Connections** lists the apps your agents use for you, tells
     you when one expires and reconnects it in your browser.
+- **Profiles**: Hover over a chat avatar to see the person’s status and
+  shared local time. Click the portrait to open their profile. In **About**,
+  click a verified username to copy it. Use **Copy npub** to copy the full public key.
 - **Time zone**: **Settings → Profile** shows your local time on your profile
   in a time zone you choose. When this computer is in another time zone,
   Buzz updates the zone in the community you have open and tells you.

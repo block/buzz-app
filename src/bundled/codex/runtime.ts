@@ -11,6 +11,10 @@ import {
   rememberCommunitySource,
   sessionSource,
 } from "../../features/agent-harness/session-scope";
+import {
+  ownPick,
+  standalonePick,
+} from "../../features/agent-harness/standalone";
 import { openVoice } from "./voice";
 import { isHuddleRoom } from "../../features/huddle/lifecycle";
 import type {
@@ -3626,6 +3630,9 @@ export class CodexRuntime {
           created_at: Date.now() / 1000,
           tags: [],
         } as EventData,
+        // Its route chooses as the turn begins, as for a message's turn.
+        ...ownPick(delivery),
+        ...(delivery.route ? { route: delivery.route } : {}),
         ...(delivery.synced ? { synced: delivery.synced } : {}),
         ...(delivery.gateway ? { gateway: delivery.gateway } : {}),
         ...(delivery.gatewayFallback
@@ -3732,12 +3739,16 @@ export class CodexRuntime {
       const workspace = await this.workspace(settings.workspace);
       signal.throwIfAborted();
       once.workspace = workspace;
+      const text = await prompt();
+      if (text === undefined) return { ok: true };
+      const pick = await abortable(standalonePick(delivery)(), signal);
+      if (!pick) return { ok: true };
       const prepared = await this.prepare(
         rpc,
         agent,
         settings,
         workspace,
-        {},
+        pick,
         delivery.synced,
       );
       const { model, effort, summary, bridge } = prepared;
@@ -3758,8 +3769,6 @@ export class CodexRuntime {
         if (routed.ok) params = routed.value;
         else notice = unattributed(routed.message);
       }
-      const text = await prompt();
-      if (text === undefined) return { ok: true };
       const memory = await this.core(agent.key, signal);
       signal.throwIfAborted();
       const started = await rpc.request<{ thread: { id: string } }>(

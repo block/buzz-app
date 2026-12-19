@@ -74,6 +74,8 @@ export async function setup({
   revision = "one",
   /** The example type's id, "echo" unless a test needs a real harness's. */
   typeId = "echo",
+  /** The model the example type's agents run on without a pick. */
+  currentModel = "fast",
   conversationFolders = undefined as true | undefined,
   conversationSections = undefined as true | undefined,
   execution = undefined as true | undefined,
@@ -201,7 +203,7 @@ export async function setup({
       },
     }),
     models: async () => ({
-      current: "fast",
+      current: currentModel,
       models: [
         {
           id: "fast",

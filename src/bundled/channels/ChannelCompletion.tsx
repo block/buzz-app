@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { viewerMember } from "../../features/relay/membership";
 import { useContext, useLayoutEffect, useSyncExternalStore } from "react";
 import { channelIcon } from "../../features/channels/channel-icon";
@@ -72,6 +73,7 @@ export function ChannelCompletion({
   query,
   publish,
 }: ComposerCompletionProps) {
+  const { t } = useLingui();
   const needle = query.query.toLowerCase();
   // A new chat's workspaces come first; choosing one leaves no link.
   const preferences = useContext(WorkspaceCompletion)?.preferences;
@@ -158,8 +160,8 @@ export function ChannelCompletion({
           (char) => `%${char.charCodeAt(0).toString(16)}`,
         );
         const detail = [
-          channel.private ? "Private channel" : "",
-          member ? "" : "Not joined",
+          channel.private ? t`Private channel` : "",
+          member ? "" : t`Not joined`,
           duplicate ? channel.id : "",
         ]
           .filter(Boolean)
@@ -185,18 +187,18 @@ export function ChannelCompletion({
         };
       };
       const status = list.error
-        ? "Could not refresh channels."
+        ? t`Could not refresh channels.`
         : !shown.length && settling
-          ? "Loading channels…"
+          ? t`Loading channels…`
           : searching
-            ? "Searching open channels…"
+            ? t`Searching open channels…`
             : error
-              ? "Could not search open channels."
+              ? t`Could not search open channels.`
               : mine.length + others.length > room
-                ? "Keep typing to narrow the list."
+                ? t`Keep typing to narrow the list.`
                 : // Prose stays silent: the note joins rows already shown.
                   partial && shown.length && !others.length
-                  ? "Only the newest open channels were searched."
+                  ? t`Only the newest open channels were searched.`
                   : undefined;
       const retry = list.error
         ? session.channels.refreshList &&
@@ -244,6 +246,7 @@ export function ChannelCompletion({
     partial,
     error,
     retrySearch,
+    t,
   ]);
   return null;
 }

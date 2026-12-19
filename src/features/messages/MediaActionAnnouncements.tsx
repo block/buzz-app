@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   createContext,
   useCallback,
@@ -14,6 +15,7 @@ export function MediaActionAnnouncements({
 }: {
   children: ReactNode;
 }) {
+  const { t, i18n } = useLingui();
   const [notice, setNotice] = useState({ text: "", sequence: 0 });
   const announce = useCallback((text: string) => {
     setNotice((previous) => ({ text, sequence: previous.sequence + 1 }));
@@ -26,7 +28,8 @@ export function MediaActionAnnouncements({
       <span
         className="sr-only"
         role="status"
-        aria-label="Media actions"
+        lang={i18n.locale}
+        aria-label={t`Media actions`}
         aria-live="polite"
       >
         {notice.text && <span key={notice.sequence}>{notice.text}</span>}

@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import { useEffect, useRef, useState } from "react";
 import { useAgentChoices } from "../../features/agents/use-choices";
 import type { AgentChoicesSnapshot } from "../../features/agents/choices";
@@ -26,8 +28,7 @@ export function onBestieMade(listener: (pubkey: string) => void) {
 }
 
 /** What a remote agent as Bestie can't do, said before it is chosen. */
-export const REMOTE_BESTIE_WARNING =
-  "Some bestie features aren’t available with remote agents.";
+export const REMOTE_BESTIE_WARNING = msg`Some bestie features aren’t available with remote agents.`;
 
 /** Whether an agent runs somewhere other than this device. */
 export const remoteAgent = (place: AgentPlace | undefined) =>
@@ -222,11 +223,15 @@ function BestieReplacement({
   onChoose(): void;
   onClose(): void;
 }) {
+  const { t } = useLingui();
   const proceed = useRef<HTMLButtonElement>(null);
+  const currentName = bestieName(current);
+  const replacingName = bestieName(replacing);
+  const warning = remote ? ` ${t(REMOTE_BESTIE_WARNING)}` : "";
   return (
     <AlertDialog
-      title={`Make ${bestieName(replacing)} your bestie?`}
-      description={`Your existing chats with ${bestieName(current)} will still be available in your DMs.${remote ? ` ${REMOTE_BESTIE_WARNING}` : ""}`}
+      title={t`Make ${replacingName} your bestie?`}
+      description={t`Your existing chats with ${currentName} will still be available in your DMs.${warning}`}
       initialFocus={proceed}
       pending={pending}
       onClose={onClose}
@@ -234,7 +239,7 @@ function BestieReplacement({
       actions={
         <>
           <Button disabled={pending} onClick={onClose}>
-            Keep {bestieName(current)}
+            {t`Keep ${currentName}`}
           </Button>
           <Button
             ref={proceed}
@@ -242,7 +247,7 @@ function BestieReplacement({
             loading={pending}
             onClick={onChoose}
           >
-            Switch to {bestieName(replacing)}
+            {t`Switch to ${replacingName}`}
           </Button>
         </>
       }
@@ -265,11 +270,12 @@ export function RemoteBestieConfirm({
   onConfirm(): void;
   onClose(): void;
 }) {
+  const { t } = useLingui();
   const cancel = useRef<HTMLButtonElement>(null);
   return (
     <AlertDialog
-      title={`Use ${name} as your bestie?`}
-      description={REMOTE_BESTIE_WARNING}
+      title={t`Use ${name} as your bestie?`}
+      description={t(REMOTE_BESTIE_WARNING)}
       initialFocus={cancel}
       pending={pending}
       onClose={onClose}
@@ -277,10 +283,10 @@ export function RemoteBestieConfirm({
       actions={
         <>
           <Button ref={cancel} disabled={pending} onClick={onClose}>
-            Cancel
+            {t`Cancel`}
           </Button>
           <Button variant="prominent" loading={pending} onClick={onConfirm}>
-            Use as bestie
+            {t`Use as bestie`}
           </Button>
         </>
       }
@@ -302,13 +308,18 @@ function RemoveBestie({
   remove(): Promise<void>;
   onClose(): void;
 }) {
+  const { t } = useLingui();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const keep = useRef<HTMLButtonElement>(null);
   return (
     <AlertDialog
-      title={`Remove ${name} as your Bestie?`}
-      description={`${name} stays in Agents, with your chats in your DMs. Its check-ins stop. Its memory rules and private channels stay; turn them off in its Former Bestie tab${remote ? " on the device it runs on" : ""}.`}
+      title={t`Remove ${name} as your Bestie?`}
+      description={
+        remote
+          ? t`${name} stays in Agents, with your chats in your DMs. Its check-ins stop. Its memory rules and private channels stay; turn them off in its Former Bestie tab on the device it runs on.`
+          : t`${name} stays in Agents, with your chats in your DMs. Its check-ins stop. Its memory rules and private channels stay; turn them off in its Former Bestie tab.`
+      }
       initialFocus={keep}
       pending={pending}
       onClose={onClose}
@@ -316,7 +327,7 @@ function RemoveBestie({
       actions={
         <>
           <Button ref={keep} disabled={pending} onClick={onClose}>
-            Cancel
+            {t`Cancel`}
           </Button>
           <Button
             variant="prominent"
@@ -334,7 +345,7 @@ function RemoveBestie({
                 .finally(() => setPending(false));
             }}
           >
-            Remove as Bestie
+            {t`Remove as Bestie`}
           </Button>
         </>
       }

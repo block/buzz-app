@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   type RefObject,
   useCallback,
@@ -68,6 +69,7 @@ export function useChannelPanels(
     fallbackFocus?: RefObject<HTMLElement | null> | undefined;
   }>,
 ) {
+  const { t } = useLingui();
   const available = useSyncExternalStore(
     panels.subscribe,
     panels.snapshot,
@@ -105,6 +107,7 @@ export function useChannelPanels(
     available.includes(opened.panel)
       ? opened
       : undefined;
+  const panelTitle = selected?.panel.title;
   const retained = side?.opening;
   const forgetRetained = side?.set;
   useLayoutEffect(() => {
@@ -241,7 +244,7 @@ export function useChannelPanels(
       <Panel
         flat
         tabIndex={-1}
-        aria-label={`${selected.panel.title} panel`}
+        aria-label={t`${panelTitle} panel`}
         onKeyDown={(event) => {
           // Shift+Escape is Mark all as read, not a dismissal.
           if (event.key === "Escape" && !event.shiftKey) {
@@ -269,7 +272,7 @@ export function useChannelPanels(
         className={styles.channelDrawer}
       >
         {selected && selected.panel.channelPlacement !== "side" && (
-          <section aria-label={`${selected.panel.title} drawer`}>
+          <section aria-label={t`${panelTitle} drawer`}>
             <PanelView
               panel={selected.panel}
               opening={selected}

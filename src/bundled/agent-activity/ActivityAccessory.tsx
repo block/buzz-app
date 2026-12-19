@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import {
   useChannelActivitySnapshot,
   useChannelActivitySubscription,
@@ -254,6 +256,7 @@ function MessageWork(
     onIdle: () => void;
   },
 ) {
+  const { t } = useLingui();
   const { session, channelId, message, canOpen, stoppedAgent } = props;
   const { hasWork, onIdle, workingAgent } = props;
   const messageId = message?.id;
@@ -452,9 +455,7 @@ function MessageWork(
   const section = useRef<HTMLElement>(null);
   const focusAfterRetry = () =>
     section.current
-      ?.querySelector<HTMLButtonElement>(
-        'button[aria-label^="View agent activity:"]',
-      )
+      ?.querySelector<HTMLButtonElement>("button[data-activity-summary]")
       ?.focus();
   const retained = useRef<Entry[]>([]);
   const [leaving, setLeaving] = useState<Entry[] | null>(null);
@@ -532,7 +533,7 @@ function MessageWork(
       data-arrive="grow"
       data-leaving={shown.length ? undefined : ""}
       data-buzz-ui=""
-      aria-label="Agent activity on this message"
+      aria-label={t`Agent activity on this message`}
       aria-hidden={shown.length ? undefined : true}
     >
       <AgentResponsePreview
@@ -651,6 +652,7 @@ function ActivityBubble({
   /** The work's row, which goes inert with this bubble when work ends. */
   section: RefObject<HTMLElement | null>;
 }) {
+  const { t } = useLingui();
   const [expanded, setExpanded] = useState(false);
   useLayoutEffect(() => {
     if (entries.length === 1 && !compact) setExpanded(false);
@@ -708,10 +710,9 @@ function ActivityBubble({
       // Retry replaces the compact failure trigger with the active work row.
       queueMicrotask(onRetried);
     } catch (error) {
-      notify(
-        `Couldn’t retry ${entry.name}. ${error instanceof Error ? error.message : String(error)}`,
-        "error",
-      );
+      const name = entry.name;
+      const detail = error instanceof Error ? error.message : String(error);
+      notify(t`Couldn’t retry ${name}. ${detail}`, "error");
     }
   };
   const trigger = useRef<HTMLButtonElement>(null);
@@ -851,12 +852,12 @@ function ActivityBubble({
           ...(entry.notice ? { notice: entry.notice } : {}),
         })
       : entry.state === "error"
-        ? "failed"
+        ? t`failed`
         : entry.state === "stopped"
-          ? "Stopped"
+          ? t`Stopped`
           : entry.working
-            ? "working"
-            : "status unknown";
+            ? t`working`
+            : t`status unknown`;
   const failedEntries = entries.filter((entry) => entry.state === "error");
   const otherEntries = entries.filter(
     (entry) => !failedEntries.includes(entry),
@@ -920,7 +921,10 @@ function ActivityBubble({
           )}
           <WarningCircleIcon size={12} aria-hidden="true" />
           <span>
-            {failedCount === 1 ? "Couldn’t finish" : `${failedCount} failed`}
+            {plural(failedCount, {
+              one: "Couldn’t finish",
+              other: "# failed",
+            })}
           </span>
         </span>
       )}
@@ -931,11 +935,12 @@ function ActivityBubble({
     const control = controls.get(entry.agent);
     if (!control) return null;
     const stopping = stops.has(control.key);
+    const name = entry.name;
     return (
       <Button
         size="sm"
         variant="plain"
-        aria-label={`Stop ${entry.name}`}
+        aria-label={t`Stop ${name}`}
         loading={stopping}
         tabIndex={interactive ? undefined : -1}
         onClick={(event) => {
@@ -950,18 +955,22 @@ function ActivityBubble({
         }}
       >
         <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
-        <span>Stop</span>
+        <span>{t`Stop`}</span>
       </Button>
     );
   };
-  const activityLabel = `View agent activity: ${entries
+  const participants = entries
     .map((entry) => {
       const control = controls.get(entry.agent);
+      const name = entry.name;
       const status =
-        control && stops.has(control.key) ? "Stopping…" : label(entry);
-      return `${entry.name}, ${entry.remoteStatus ? "remote, " : ""}${status}`;
+        control && stops.has(control.key) ? t`Stopping…` : label(entry);
+      return entry.remoteStatus
+        ? t`${name}, remote, ${status}`
+        : t`${name}, ${status}`;
     })
-    .join("; ")}`;
+    .join("; ");
+  const activityLabel = t`View agent activity: ${participants}`;
   const single = entries.length === 1 ? entries[0] : undefined;
   const singleControl = single && controls.get(single.agent);
   const singleStopping = !!singleControl && stops.has(singleControl.key);
@@ -975,6 +984,7 @@ function ActivityBubble({
           : undefined;
         const control = controls.get(entry.agent);
         const stopping = !!control && stops.has(control.key);
+        const name = entry.name;
         return (
           <div key={entry.agent} className={styles.previews}>
             {compact && (
@@ -993,7 +1003,7 @@ function ActivityBubble({
             <NavigationCard>
               <NavigationItem
                 variant="option"
-                aria-label={`View activity for ${entry.name}`}
+                aria-label={t`View activity for ${name}`}
                 disabled={!target || !props.canOpen(target)}
                 onClick={() => {
                   if (openActivity(entry)) setExpanded(false);
@@ -1015,16 +1025,16 @@ function ActivityBubble({
                     <ShimmerText
                       active={stopping || entry.working || starting(entry)}
                     >
-                      {(stopping ? "Stopping…" : undefined) ??
+                      {(stopping ? t`Stopping…` : undefined) ??
                         (compact
-                          ? "View activity"
+                          ? t`View activity`
                           : entry.lifecycle || entry.state === "error"
                             ? label(entry)
                             : !entry.working
-                              ? "Activity interrupted or out of date"
+                              ? t`Activity interrupted or out of date`
                               : (preview?.title ??
                                 entry.remoteStatus ??
-                                "Waiting for activity details"))}
+                                t`Waiting for activity details`))}
                     </ShimmerText>
                     {preview?.detail && (
                       <span className={styles.detail}>
@@ -1042,19 +1052,19 @@ function ActivityBubble({
                     <Button
                       size="sm"
                       variant="subtle"
-                      aria-label={`Retry ${entry.name}`}
+                      aria-label={t`Retry ${name}`}
                       onClick={(event) => {
                         event.stopPropagation();
                         retry(entry);
                       }}
                     >
-                      Retry
+                      {t`Retry`}
                     </Button>
                   )}
                   <IconButton
                     size="sm"
                     variant="ghost"
-                    aria-label={`Dismiss error from ${entry.name}`}
+                    aria-label={t`Dismiss error from ${name}`}
                     icon={<XIcon />}
                     onClick={(event) => {
                       event.stopPropagation();
@@ -1088,6 +1098,9 @@ function ActivityBubble({
       })}
     </div>
   );
+  const history = entries
+    .map((entry) => `${entry.name}, ${label(entry)}`)
+    .join("; ");
   if (compact)
     return (
       <ActivityDisclosure
@@ -1096,7 +1109,11 @@ function ActivityBubble({
         trigger={trigger}
         container={popup}
         interactive={interactive}
-        label={`${expanded ? "Collapse" : "Show"} activity history: ${entries.map((entry) => `${entry.name}, ${label(entry)}`).join("; ")}`}
+        label={
+          expanded
+            ? t`Collapse activity history: ${history}`
+            : t`Show activity history: ${history}`
+        }
         summary={content}
         expandedSummary={content}
       >
@@ -1144,7 +1161,7 @@ function ActivityBubble({
               {singleControl ? (
                 <span className={styles.overlayContent}>
                   {singleStopping ? (
-                    <ShimmerText active>Stopping…</ShimmerText>
+                    <ShimmerText active>{t`Stopping…`}</ShimmerText>
                   ) : (
                     content
                   )}
@@ -1173,7 +1190,7 @@ function ActivityBubble({
         }
         side="top"
         padding="list"
-        aria-label="Agent activity"
+        aria-label={t`Agent activity`}
       >
         {expanded && details}
       </PopoverPopup>

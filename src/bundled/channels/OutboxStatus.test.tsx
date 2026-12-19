@@ -64,7 +64,7 @@ function show(item: OutgoingEvent) {
       memberAdditions={{ add }}
     />,
   );
-  fireEvent.click(screen.getByText("Outbox · 1 items"));
+  fireEvent.click(screen.getByText("Outbox · 1 item"));
   return { retry, add, acknowledge };
 }
 
@@ -112,7 +112,7 @@ it("offers no retry for a pin command refused as too old and reads its list agai
       pins={pins}
     />,
   );
-  fireEvent.click(screen.getByText("Outbox · 1 items"));
+  fireEvent.click(screen.getByText("Outbox · 1 item"));
   expect(screen.getByText(EXPIRED_PIN_RECOVERY)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
@@ -465,7 +465,7 @@ it.each(
         />,
       );
       try {
-        fireEvent.click(screen.getByText("Outbox · 1 items"));
+        fireEvent.click(screen.getByText("Outbox · 1 item"));
         fireEvent.click(screen.getByRole("button", { name: "Retry" }));
         await waitFor(() =>
           expect(
@@ -570,7 +570,7 @@ it.each(["agent", "team", "solo", "agent-share"] as const)(
           memberAdditions={{ add: vi.fn(async () => {}) }}
         />,
       );
-      fireEvent.click(screen.getByText("Outbox · 1 items"));
+      fireEvent.click(screen.getByText("Outbox · 1 item"));
       fireEvent.click(
         screen.getByRole("button", { name: "Remove from outbox" }),
       );

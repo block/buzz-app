@@ -2,6 +2,8 @@
 // profile panel): the type's tabs, settings, and Memory.
 // Memory is relay-backed for both local and hosted agents. Agents classified
 // as `elsewhere` expose no sections in these views.
+import type { MessageDescriptor } from "@lingui/core";
+import { msg } from "@lingui/core/macro";
 import { useId, useState, type ReactNode } from "react";
 import {
   MemoryPanel,
@@ -31,7 +33,8 @@ export type AgentSection = Readonly<{
    * `agent:added:<plugin>/<tab id>` or `agent:memory`; never collides with a
    * host tab. */
   value: `agent:${string}`;
-  label: string;
+  /** Host labels are descriptors; type and plugin tab titles are strings. */
+  label: string | MessageDescriptor;
   render(): ReactNode;
 }>;
 
@@ -101,7 +104,7 @@ export function agentSections({
     settingsHost && settingsTab
       ? [settingsTab, ...typeTabs.filter((tab) => tab !== settingsTab)]
       : typeTabs;
-  const tabs = orderedTabs.map(
+  const tabs: AgentSection[] = orderedTabs.map(
     ({ id, title, role, reconcilesConfig, component: Component }) => ({
       value: (role ? `agent:${role}` : `agent:type:${id}`) as `agent:${string}`,
       label: title,
@@ -178,7 +181,7 @@ export function agentSections({
   )
     tabs.unshift({
       value: "agent:settings",
-      label: "Settings",
+      label: msg`Settings`,
       render: () => (
         <div className="grid gap-4">
           {execution === "remote" && (
@@ -203,7 +206,7 @@ export function agentSections({
     ...tabs,
     {
       value: "agent:memory",
-      label: "Memory",
+      label: msg`Memory`,
       render: () => (
         <MemoryPanel
           agents={agents}

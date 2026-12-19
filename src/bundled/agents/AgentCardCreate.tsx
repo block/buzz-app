@@ -1,4 +1,5 @@
 // Create agent, filled in from a published agent card (`buzz://agent/new`).
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useState } from "react";
 import {
   fetchAgentCard,
@@ -34,6 +35,7 @@ export function AgentCardCreate({
   onClose(): void;
   onCreated(agent: Agent): void;
 }) {
+  const { t } = useLingui();
   const [loaded, setLoaded] = useState<Loaded>();
   const [attempt, setAttempt] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt retries the same card.
@@ -68,14 +70,14 @@ export function AgentCardCreate({
   return (
     <Dialog
       open
-      title="Agent card"
+      title={t`Agent card`}
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
       actions={
         current && (
           <Button variant="primary" onClick={() => setAttempt((n) => n + 1)}>
-            Try again
+            {t`Try again`}
           </Button>
         )
       }
@@ -86,7 +88,7 @@ export function AgentCardCreate({
         </p>
       ) : (
         <p role="status" className="m-0 text-body-sm text-secondary">
-          Loading agent card…
+          {t`Loading agent card…`}
         </p>
       )}
     </Dialog>

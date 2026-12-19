@@ -5,6 +5,7 @@ import {
   useState,
   type ComponentType,
 } from "react";
+import { useLingui } from "@lingui/react/macro";
 import type { ComposerCaptureProps } from "../conversation/contracts";
 import { MAX_ATTACHMENT_FILES, type AttachmentDraft } from "./attachment-draft";
 
@@ -23,6 +24,7 @@ export function useVoiceCapture(
   disabled: boolean,
   report: (error: string) => void,
 ) {
+  const { t } = useLingui();
   const [capture, setCapture] = useState<{
     component: ComponentType<ComposerCaptureProps>;
     token: object;
@@ -56,7 +58,7 @@ export function useVoiceCapture(
     )
       return false;
     if (store.snapshot().length >= MAX_ATTACHMENT_FILES) {
-      report(`Attach at most ${MAX_ATTACHMENT_FILES} files per message.`);
+      report(t`Attach at most ${MAX_ATTACHMENT_FILES} files per message.`);
       return false;
     }
     const value = { component, token: {} };
@@ -86,7 +88,7 @@ export function useVoiceCapture(
             report(
               error instanceof Error
                 ? error.message
-                : "Could not attach voice note.",
+                : t`Could not attach voice note.`,
             );
             return false;
           }

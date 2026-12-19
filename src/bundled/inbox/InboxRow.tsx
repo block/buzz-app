@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
 import { memo, useId, useState } from "react";
 import type { InboxReaction } from "../../features/relay/inbox-reactions";
 import { groupReactions } from "../../features/relay/fold";
@@ -18,6 +20,7 @@ import type { InboxFeedSnapshot } from "../../features/relay/inbox-feed";
 import type { RelaySession } from "../../features/relay/session";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
 import { messagePreview } from "../../features/notifications/content";
+import { i18n } from "../../features/localization/service";
 import { ByteLru } from "../../features/relay/budget";
 import { avatarMedia } from "../../shared/avatar-source";
 import { LightningIcon, SmileyIcon } from "../../shared/design-system/icons";
@@ -65,8 +68,8 @@ export const incompletePreview = (
 ) =>
   ids.some((id) => id !== undefined && feed.incomplete.includes(id))
     ? feed.status === "error" && !feed.transient
-      ? "Preview unavailable. Retry activity."
-      : "Preview updating…"
+      ? i18n._(msg`Preview unavailable. Retry activity.`)
+      : i18n._(msg`Preview updating…`)
     : undefined;
 
 /** Where a DM row's message is: plain "DM" when `sender`, whom the row
@@ -82,7 +85,7 @@ function dmContext(
   return channel.participants?.length === 1 &&
     channel.participants[0] === sender
     ? "DM"
-    : `DM${join}${dmLabel(channel.participants, profiles, name, channel.name ?? "Direct message")}`;
+    : `DM${join}${dmLabel(channel.participants, profiles, name, channel.name ?? i18n._(msg`Direct message`))}`;
 }
 
 /** Who sent a row and where, as the Inbox page and its sidebar preview name
@@ -119,7 +122,7 @@ function senderName(
   const profile = profiles.get(id);
   const resolved = name(
     id,
-    profile?.name ?? formatPublicKey(id) ?? "Unknown sender",
+    profile?.name ?? formatPublicKey(id) ?? i18n._(msg`Unknown sender`),
     channel?.members,
   );
   return {
@@ -147,7 +150,7 @@ export function rowIdentity(
         )
       : channel
         ? channelText(channel)
-        : "Conversation";
+        : i18n._(msg`Conversation`);
   return {
     sender,
     context,
@@ -186,12 +189,21 @@ function moreUnread(
   });
   const names = people.map((person) => person.name);
   const rest = others.length - people.length;
-  if (rest) names.push(`${rest} ${rest === 1 ? "other" : "others"}`);
-  const label = `and ${more.count} more ${more.count === 1 ? "message" : "messages"}`;
+  if (rest)
+    names.push(
+      i18n._(msg`${plural(rest, { one: "# other", other: "# others" })}`),
+    );
+  const { count } = more;
+  const label = i18n._(
+    msg`and ${count} more ${plural(count, { one: "message", other: "messages" })}`,
+  );
+  const listedNames = new Intl.ListFormat(undefined, {
+    type: "conjunction",
+  }).format(names);
   return {
     people,
     description: names.length
-      ? `${label} from ${new Intl.ListFormat(undefined, { type: "conjunction" }).format(names)}`
+      ? i18n._(msg`${label} from ${listedNames}`)
       : label,
   };
 }
@@ -232,12 +244,13 @@ export const InboxRowButton = memo(function InboxRowButton({
   ComponentProps<typeof NavigationItem>,
   "icon" | "label" | "trailing" | "aria-label"
 >) {
+  const { t } = useLingui();
   const unread = hasUnread(item);
   const summaryId = useId();
   return (
     <MessageListRow
       {...props}
-      aria-label={`Open ${sender} in ${context}`}
+      aria-label={t`Open ${sender} in ${context}`}
       aria-describedby={
         [previewId, more && summaryId].filter(Boolean).join(" ") || undefined
       }
@@ -333,6 +346,7 @@ function ReactionRow({
   name: ResolveName;
   channel: ChannelSummary | undefined;
 } & Pick<ComponentProps<typeof NavigationItem>, "selected" | "onClick">) {
+  const { t } = useLingui();
   const reactionName = useReactionName();
   // Its name reads the preview as shown, with mention chips' labels.
   const nameId = useId();
@@ -343,16 +357,22 @@ function ReactionRow({
     .map((id) =>
       name(
         id,
-        profiles.get(id)?.name ?? formatPublicKey(id) ?? "Someone",
+        profiles.get(id)?.name ?? formatPublicKey(id) ?? t`Someone`,
         channel?.members,
       ),
     );
+  const [firstName, secondName, thirdName] = names;
+  const listed = names.join(", ");
+  const rest = authors.length - 2;
+  const restLabel = plural(rest, { one: "# other", other: "# others" });
   const sender =
     authors.length > 3
-      ? `${names.join(", ")} and ${authors.length - 2} others`
+      ? t`${listed} and ${restLabel}`
       : authors.length === 3
-        ? `${names[0]}, ${names[1]} and ${names[2]}`
-        : names.join(" and ");
+        ? t`${firstName}, ${secondName} and ${thirdName}`
+        : authors.length === 2
+          ? t`${firstName} and ${secondName}`
+          : names.join(" and ");
   const profile = profiles.get(authors[0] ?? "");
   const context =
     channel?.channelType === "dm"
@@ -365,7 +385,7 @@ function ReactionRow({
         )
       : channel
         ? channelText(channel)
-        : "Conversation";
+        : t`Conversation`;
   const reactions = groupReactions(item.events);
   const preview = rowPreview(item.message.content);
   const emojiNames = reactions
@@ -394,7 +414,7 @@ function ReactionRow({
       label={
         <span className={rowStyles.content}>
           <span id={nameId} hidden>
-            {`${sender} reacted with ${emojiNames} to your message:`}
+            {t`${sender} reacted with ${emojiNames} to your message:`}
           </span>
           <span className={rowStyles.heading}>
             <span className={rowStyles.identity}>
@@ -407,7 +427,7 @@ function ReactionRow({
                 <span
                   className={`text-body-sm text-standard ${styles.reactionTail}`}
                 >
-                  {"\u00a0reacted "}
+                  {t`\u00a0reacted `}
                   {reactions.map((reaction) => (
                     <ActivityReactionGlyph
                       key={JSON.stringify([
@@ -441,7 +461,7 @@ function ReactionRow({
             />
           </span>
           <span className={`text-caption ${rowStyles.source}`}>
-            in {context}
+            {t`in ${context}`}
           </span>
         </span>
       }

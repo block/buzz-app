@@ -1,9 +1,11 @@
+import { msg } from "@lingui/core/macro";
 import type { ChannelSummary } from "../relay/contracts";
 import {
   ChatCircleIcon,
   HashIcon,
   LockIcon,
 } from "../../shared/design-system/icons/index";
+import { i18n } from "../localization/service";
 
 /** What names a channel and chooses how it is shown. */
 export type ChannelLabel = Pick<
@@ -44,9 +46,11 @@ export function channelIcon(
 
 /** What `channelIcon` shows, in words, for readers who can't see it. */
 export function channelIconLabel(channel: Parameters<typeof channelIcon>[0]) {
-  if (channel?.channelType === "solo") return "Chat";
-  if (channel?.channelType === "dm") return "Direct message";
-  return channel?.private ? "Private channel" : "Public channel";
+  if (channel?.channelType === "solo") return i18n._(msg`Chat`);
+  if (channel?.channelType === "dm") return i18n._(msg`Direct message`);
+  return channel?.private
+    ? i18n._(msg`Private channel`)
+    : i18n._(msg`Public channel`);
 }
 
 /** The channel's name as plain text, `#`-prefixed only where its icon is a hash. */

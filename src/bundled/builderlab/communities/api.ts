@@ -1,4 +1,7 @@
 // Block-hosted community accounts through a Builderlab account backend.
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../../features/localization/service";
+import type { MessageDescriptor } from "@lingui/core";
 export const HOST_SUFFIX = "communities.buzz.xyz";
 export const VALID_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
@@ -48,19 +51,17 @@ export const IDENTITY_ALREADY_BOUND =
 export const PUBKEY_ALREADY_BOUND =
   "This Buzz identity is already connected to a different Builderlab account. You may have signed in with a different email before. Try that one. If that doesn’t work, contact support.";
 
-const messages: Record<string, string> = {
-  missing_mapping: "Connect your Buzz identity before creating a community.",
-  invalid_name: "Use lowercase letters, numbers, and hyphens.",
-  taken: "That Buzz address is already taken.",
-  limit_reached: "You've reached your community limit.",
-  unauthorized:
-    "This Builderlab account can't manage Buzz identities right now. Try signing in again.",
-  relay_unavailable: "Community provisioning is temporarily unavailable.",
-  identity_already_bound: IDENTITY_ALREADY_BOUND,
-  pubkey_already_bound: PUBKEY_ALREADY_BOUND,
-  not_owner: "Only the community owner can do that.",
-  transferee_not_registered:
-    "That person needs a connected Buzz identity before you can transfer ownership to them.",
+const messages: Record<string, MessageDescriptor> = {
+  missing_mapping: msg`Connect your Buzz identity before creating a community.`,
+  invalid_name: msg`Use lowercase letters, numbers, and hyphens.`,
+  taken: msg`That Buzz address is already taken.`,
+  limit_reached: msg`You've reached your community limit.`,
+  unauthorized: msg`This Builderlab account can't manage Buzz identities right now. Try signing in again.`,
+  relay_unavailable: msg`Community provisioning is temporarily unavailable.`,
+  identity_already_bound: msg`This Builderlab account already has a different Buzz identity. You may have used Buzz with this email on another device. Sign in with that identity’s private key, or try another email. If that doesn’t work, contact support.`,
+  pubkey_already_bound: msg`This Buzz identity is already connected to a different Builderlab account. You may have signed in with a different email before. Try that one. If that doesn’t work, contact support.`,
+  not_owner: msg`Only the community owner can do that.`,
+  transferee_not_registered: msg`That person needs a connected Buzz identity before you can transfer ownership to them.`,
 };
 
 /** What leads a failure's reference code, on its own line after the copy. */
@@ -97,10 +98,13 @@ export function withReference(message: string): {
 }
 
 export function quotaLimitMessage(limit?: number | null) {
-  if (limit === 0) return "You can't create more communities right now.";
+  if (limit === 0)
+    return i18n._(msg`You can't create more communities right now.`);
   return limit && Number.isSafeInteger(limit) && limit > 0
-    ? `You've reached your limit of ${limit} communities.`
-    : "You've reached your community limit.";
+    ? i18n._(msg`You've reached your limit of ${limit} communities.`.id, {
+        limit,
+      })
+    : i18n._(msg`You've reached your community limit.`);
 }
 
 /** A Builderlab account backend: the development broker or the packaged-app adapter. */
@@ -137,10 +141,14 @@ export const broker: Backend = {
       return auth;
     if (response.ok || response.status === 404)
       throw new Unsupported(
-        "Hosted communities need the Buzz development broker and are unavailable in this build.",
+        i18n._(
+          msg`Hosted communities need the Buzz development broker and are unavailable in this build.`,
+        ),
       );
+    const status = response.status;
     throw new Error(
-      value?.error ?? `Builderlab request failed (${response.status})`,
+      value?.error ??
+        i18n._(msg`Builderlab request failed (${status})`.id, { status }),
     );
   },
   async send(action, body, signal) {
@@ -156,21 +164,22 @@ export const broker: Backend = {
     });
     const text = await response.text();
     if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES)
-      throw new Error("Builderlab response was too large");
+      throw new Error(i18n._(msg`Builderlab response was too large`));
     let value: unknown;
     try {
       value = JSON.parse(text);
     } catch {
-      throw new Error("Builderlab returned an invalid response");
+      throw new Error(i18n._(msg`Builderlab returned an invalid response`));
     }
     if (!value || typeof value !== "object" || Array.isArray(value))
-      throw new Error("Builderlab returned an invalid response");
+      throw new Error(i18n._(msg`Builderlab returned an invalid response`));
     const error = (value as { error?: unknown }).error;
+    const status = response.status;
     if (!response.ok && (!error || typeof error !== "object"))
       throw new Error(
         typeof error === "string"
           ? error
-          : `Builderlab request failed (${response.status})`,
+          : i18n._(msg`Builderlab request failed (${status})`.id, { status }),
       );
     return { status: response.status, value };
   },
@@ -208,11 +217,14 @@ export const brokerApi = createApi(broker);
 export function check(reply: Reply, fallback: string, quotaLimit?: number) {
   if (!reply.error) return reply;
   const code = reply.error.code ?? "";
+  const known = messages[code];
   throw new ApiFailure(
     code,
     code === "limit_reached"
       ? quotaLimitMessage(quotaLimit)
-      : (messages[code] ?? reply.error.message ?? fallback),
+      : known
+        ? i18n._(known)
+        : (reply.error.message ?? fallback),
     reply.correlation_id,
   );
 }

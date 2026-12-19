@@ -1,5 +1,7 @@
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 import { focusWithKeyboard } from "../../shared/design-system/useKeyboardFocusVisibility";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { markHostKeyEvent } from "../shortcuts/service";
 import type { ChannelMessage } from "../relay/contracts";
 
@@ -158,7 +160,7 @@ export function reactionTrigger(element: HTMLElement) {
 export function replyTrigger(element: HTMLElement) {
   return Array.from(
     element.querySelectorAll<HTMLButtonElement>(
-      '[role="group"] button[aria-label="Reply"]:not(:disabled)',
+      `[role="group"] button[aria-label="${i18n._(msg`Reply`)}"]:not(:disabled)`,
     ),
   ).find((trigger) => trigger.closest(ROW) === element);
 }

@@ -1,4 +1,7 @@
 import type { ChannelSummary } from "../../features/relay/contracts";
+import type { MessageDescriptor } from "@lingui/core";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import {
   SIDEBAR_PAGES_SECTION,
   workspaceSectionOrder,
@@ -229,17 +232,18 @@ export function compareRecent(a: ChannelSummary, b: ChannelSummary) {
   return compareName(a, b);
 }
 
-const titles: Record<string, string> = {
-  pages: "Plugins",
-  starred: "Favorites",
-  solo: "Solo",
-  channels: "Team",
-  dms: "Direct messages",
+const titles: Record<string, MessageDescriptor> = {
+  pages: msg`Plugins`,
+  starred: msg`Favorites`,
+  solo: msg`Solo`,
+  channels: msg`Team`,
+  dms: msg`Direct messages`,
 };
 
 /** A home card's title, such as Plugins for the pages card. */
 export function sidebarSectionTitle(key: string) {
-  return titles[key] ?? key;
+  const title = titles[key];
+  return title ? i18n._(title) : key;
 }
 
 /** Preferences only arrange the supplied authorized roster; they never add channels. */

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   type ReactNode,
   useEffect,
@@ -94,6 +95,7 @@ export function LinkedKeyCheck({
   /** Rendered throughout, told whether this check is asking. */
   children?: (asking: boolean) => ReactNode;
 }) {
+  const { t } = useLingui();
   const session = useSession(federated);
   const revision =
     session?.status === "signed-in" && session.authority
@@ -163,7 +165,7 @@ export function LinkedKeyCheck({
     rememberDismissed(question);
     setFound(undefined);
   };
-  const account = session?.email ?? "Your Builderlab account";
+  const account = session?.email ?? t`Your Builderlab account`;
   const prompt = found.restorable ? (
     <AlertDialog
       title="Your account has a different Buzz identity"
@@ -190,7 +192,7 @@ export function LinkedKeyCheck({
       title="Your account’s identity is on another device"
       description={`${account} uses a Buzz identity that isn’t on this computer and isn’t backed up, so Buzz keeps using this computer’s identity.`}
       onClose={dismiss}
-      actions={<Button onClick={dismiss}>OK</Button>}
+      actions={<Button onClick={dismiss}>{t`OK`}</Button>}
     >
       <p className="m-0 text-body text-subtle">
         To use it here, open Buzz on the device that has it and back up its key

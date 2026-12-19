@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { memo, useId, useLayoutEffect, useRef } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
@@ -6,8 +8,20 @@ import {
   cancelBackgroundUpload,
   dismissBackgroundUploadNotice,
   useBackgroundUploads,
+  type BackgroundUploads,
 } from "./background-upload";
 import styles from "./Messages.module.css";
+
+// Logic keys stay English (set in background-upload); display labels are
+// localized separately.
+const PHASE_LABELS: Record<
+  BackgroundUploads["phase"],
+  ReturnType<typeof msg>
+> = {
+  "Preparing upload": msg`Preparing upload`,
+  Uploading: msg`Uploading`,
+  "Finishing upload": msg`Finishing upload`,
+};
 
 /** Desktop's composer upload pill and failure toasts, for this session's sends. */
 export const BackgroundUploadStatus = memo(function BackgroundUploadStatus({
@@ -24,9 +38,13 @@ export const BackgroundUploadStatus = memo(function BackgroundUploadStatus({
   /** The hosting composer's link handler opens a notice's conversation. */
   onOpenLink?: ((target: string) => boolean) | undefined;
 }) {
+  const { t } = useLingui();
   const uploads = useBackgroundUploads(session);
   const focusedCancel = useRef(false);
   const phase = useId();
+  const phaseText = t(PHASE_LABELS[uploads.phase]);
+  const destinationName = uploads.destination?.name;
+  const others = uploads.others;
   useLayoutEffect(() => {
     if (uploads.uploading || !focusedCancel.current) return;
     focusedCancel.current = false;
@@ -46,8 +64,8 @@ export const BackgroundUploadStatus = memo(function BackgroundUploadStatus({
           {/* The text takes the spare width, so the bar and Cancel stay put
               as it changes. */}
           <span id={phase} role="status" className="min-w-0 flex-1 truncate">
-            {`${uploads.phase} to ${uploads.destination.name}`}
-            {uploads.others > 0 && ` and ${uploads.others} more`}
+            {t`${phaseText} to ${destinationName}`}
+            {others > 0 && t` and ${others} more`}
           </span>
           {/* Desktop's bar: measured bytes, or an indeterminate sweep while
               the host reports none. It never shows a number. */}
@@ -91,19 +109,20 @@ export const BackgroundUploadStatus = memo(function BackgroundUploadStatus({
             }}
             size="sm"
             variant="ghost"
-            aria-label={`Cancel upload to ${uploads.destination.name}`}
+            aria-label={t`Cancel upload to ${destinationName}`}
             // Pressing Cancel can disable it; focus stays for the handoff above.
             disabled={!uploads.cancellable}
             focusableWhenDisabled
             onClick={() => cancelBackgroundUpload(session)}
           >
-            Cancel
+            {t`Cancel`}
           </Button>
         </div>
       )}
       {uploads.notices.map((notice) => {
         const dismiss = () => dismissBackgroundUploadNotice(session, notice.id);
         const { link } = notice.destination;
+        const name = notice.destination.name;
         return (
           <ToastNotice
             key={notice.id}
@@ -113,7 +132,7 @@ export const BackgroundUploadStatus = memo(function BackgroundUploadStatus({
           >
             {notice.retry && (
               <Button type="button" onClick={notice.retry}>
-                Retry failed send recovery
+                {t`Retry failed send recovery`}
               </Button>
             )}
             {onOpenLink && link && link !== here && (
@@ -124,7 +143,7 @@ export const BackgroundUploadStatus = memo(function BackgroundUploadStatus({
                   if (onOpenLink(link) && !notice.retry) dismiss();
                 }}
               >
-                {`Open ${notice.destination.name}`}
+                {t`Open ${name}`}
               </Button>
             )}
           </ToastNotice>

@@ -1,4 +1,6 @@
 import { useDndMonitor, useDraggable, useDroppable } from "@dnd-kit/core";
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import {
   useCallback,
   useEffect,
@@ -38,6 +40,7 @@ import { communityAddress } from "./names";
 import type { Membership } from "./service";
 import styles from "./Communities.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
+import { i18n } from "../localization/service";
 
 /** The bundled moderation plugin's Membership card, addressed by contribution key. */
 export const MEMBERSHIP_SECTION = "buzz.moderation/membership";
@@ -62,12 +65,12 @@ export function markAllRead(
   channelIds?: ReadonlySet<string>,
 ) {
   return unread.markAllChannelsRead(channelIds).then(
-    () => notify("Marked all as read.", "success"),
+    () => notify(i18n._(msg`Marked all as read.`), "success"),
     () =>
       notify(
         channelIds
-          ? "Couldn’t mark these as read."
-          : "Couldn’t mark everything as read.",
+          ? i18n._(msg`Couldn’t mark these as read.`)
+          : i18n._(msg`Couldn’t mark everything as read.`),
         "error",
       ),
   );
@@ -117,6 +120,7 @@ export function CommunityPickerItem({
   /** Asks the picker to confirm and run a leave; the picker owns the dialog. */
   onLeave: (membership: Membership) => void;
 }) {
+  const { t } = useLingui();
   // A keyboard open anchors to the picker item; a pointer open leaves the anchor
   // to Base UI's cursor point.
   const [menu, setMenu] = useState<{
@@ -196,8 +200,8 @@ export function CommunityPickerItem({
   };
   const copy = () =>
     writeClipboardText(origin).then(
-      () => notify("Community URL copied.", "success"),
-      () => notify("Couldn’t copy the community URL.", "error"),
+      () => notify(t`Community URL copied.`, "success"),
+      () => notify(t`Couldn’t copy the community URL.`, "error"),
     );
   return (
     <ContextMenuRoot
@@ -235,7 +239,7 @@ export function CommunityPickerItem({
           }}
           label={name}
           title={name === address ? address : `${name} — ${address}`}
-          aria-label={`Switch to ${name}${unread ? unreadLabel(unread) : ""}`}
+          aria-label={t`Switch to ${name}${unread ? unreadLabel(unread) : ""}`}
           aria-current={selected ? "true" : undefined}
           selected={selected}
           trailing={unread && <UnreadBadge unread={unread} />}
@@ -255,7 +259,7 @@ export function CommunityPickerItem({
         />
       </ContextMenuTrigger>
       <MenuPopup
-        aria-label={`Actions for ${name}`}
+        aria-label={t`Actions for ${name}`}
         size="compact"
         anchor={menu?.anchor}
         side={menu?.anchor ? "right" : "bottom"}
@@ -284,8 +288,8 @@ export function CommunityPickerItem({
           // session its unread came from.
           unavailable={
             selected
-              ? `Waiting for ${name} to connect.`
-              : `Open ${name} to mark it as read.`
+              ? t`Waiting for ${name} to connect.`
+              : t`Open ${name} to mark it as read.`
           }
           notify={notify}
         />
@@ -296,13 +300,13 @@ export function CommunityPickerItem({
               <MenuIcon>
                 <ArrowUpIcon size={14} />
               </MenuIcon>
-              Move up
+              {t`Move up`}
             </MenuItem>
             <MenuItem disabled={!move.down} onClick={() => move.down?.()}>
               <MenuIcon>
                 <ArrowDownIcon size={14} />
               </MenuIcon>
-              Move down
+              {t`Move down`}
             </MenuItem>
           </>
         )}
@@ -311,7 +315,7 @@ export function CommunityPickerItem({
           <MenuIcon>
             <LinkIcon size={14} />
           </MenuIcon>
-          Copy community URL
+          {t`Copy community URL`}
         </MenuItem>
         {selected && manager && scope && onOpenTarget && (
           <MenuItem
@@ -327,7 +331,7 @@ export function CommunityPickerItem({
             <MenuIcon>
               <TicketIcon size={14} />
             </MenuIcon>
-            Invite to community
+            {t`Invite to community`}
           </MenuItem>
         )}
         <MenuSeparator />
@@ -341,7 +345,7 @@ export function CommunityPickerItem({
           <MenuIcon>
             <SignOutIcon size={14} />
           </MenuIcon>
-          {leaving ? "Leaving…" : "Leave community"}
+          {leaving ? t`Leaving…` : t`Leave community`}
         </MenuItem>
       </MenuPopup>
     </ContextMenuRoot>
@@ -351,9 +355,11 @@ export function CommunityPickerItem({
 /** The row's spoken badge; empty when nothing is unread. */
 const unreadLabel = ({ unread, attention }: CommunityUnread) =>
   attention > 0
-    ? `, ${attention} ${attention === 1 ? "item needs" : "items need"} you`
+    ? attention === 1
+      ? i18n._(msg`, {attention} item needs you`.id, { attention })
+      : i18n._(msg`, {attention} items need you`.id, { attention })
     : unread
-      ? ", unread"
+      ? i18n._(msg`, unread`)
       : "";
 
 /** Items that need you as a count, otherwise a dot for any unread. The row's
@@ -385,6 +391,7 @@ export function MarkAllReadItem({
   channelIds?: ReadonlySet<string>;
   notify: ReturnType<typeof useToastNotification>;
 }) {
+  const { t } = useLingui();
   const noteId = useId();
   const subscribe = useCallback(
     (listener: () => void) =>
@@ -399,7 +406,7 @@ export function MarkAllReadItem({
   const reason = !unread
     ? unavailable
     : capability !== "frontier-sync"
-      ? "Read state can’t sync on this connection."
+      ? t`Read state can’t sync on this connection.`
       : undefined;
   return (
     <>
@@ -414,7 +421,7 @@ export function MarkAllReadItem({
         <MenuIcon>
           <ChecksIcon size={14} />
         </MenuIcon>
-        Mark all as read
+        {t`Mark all as read`}
       </MenuItem>
       {reason && <MenuNote id={noteId}>{reason}</MenuNote>}
     </>

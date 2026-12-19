@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useState } from "react";
 import {
   CHANNEL_DURATIONS,
@@ -10,46 +11,53 @@ import { useDefaultLifetime, writeDefaultLifetime } from "./default-lifetime";
 /** The lifetime New chat starts Solo chats with, saved as soon as it
  * changes. The same choices as a chat's own lifetime setting. */
 export function DefaultLifetimeSettings({ scope }: { scope: string }) {
+  const { t } = useLingui();
   const ttlSeconds = useDefaultLifetime(scope);
-  const [error, setError] = useState("");
+  const [saveFailed, setSaveFailed] = useState(false);
+  const duration =
+    ttlSeconds === undefined ? "" : channelDurationLabel(ttlSeconds);
   return (
     <SettingsGroup>
       <Select
         variant="preference"
-        label="New Solo chats"
-        description="Chats you start with New chat in this community begin with this lifetime. You can change it in a chat’s settings."
+        label={t`New Solo chats`}
+        description={t`Chats you start with New chat in this community begin with this lifetime. You can change it in a chat’s settings.`}
         value={ttlSeconds === undefined ? "ongoing" : String(ttlSeconds)}
         valueLabel={
-          ttlSeconds === undefined
-            ? "Ongoing"
-            : `Temporary, ${channelDurationLabel(ttlSeconds)}`
+          ttlSeconds === undefined ? t`Ongoing` : t`Temporary, ${duration}`
         }
-        error={error || undefined}
+        error={
+          saveFailed
+            ? t`Couldn’t save this on this device. Try again.`
+            : undefined
+        }
         groups={[
           {
             label: "",
             options: [
               {
                 value: "ongoing",
-                label: "Ongoing",
-                description: "No automatic archive.",
+                label: t`Ongoing`,
+                description: t`No automatic archive.`,
               },
-              ...CHANNEL_DURATIONS.map((seconds) => ({
-                value: String(seconds),
-                label: `Temporary, ${channelDurationLabel(seconds)}`,
-                description: `Archives after ${channelDurationLabel(seconds)} without activity.`,
-              })),
+              ...CHANNEL_DURATIONS.map((seconds) => {
+                const optionDuration = channelDurationLabel(seconds);
+                return {
+                  value: String(seconds),
+                  label: t`Temporary, ${optionDuration}`,
+                  description: t`Archives after ${optionDuration} without activity.`,
+                };
+              }),
             ],
           },
         ]}
         onValueChange={(value) => {
-          setError(
-            writeDefaultLifetime(
+          // One synchronous device write; the refusal message translates at render.
+          setSaveFailed(
+            !writeDefaultLifetime(
               scope,
               value === "ongoing" ? undefined : Number(value),
-            )
-              ? ""
-              : "Couldn’t save this on this device. Try again.",
+            ),
           );
         }}
       />

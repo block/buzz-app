@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useChannelIdentityNames } from "../identity-names/react";
 import {
   createContext,
@@ -618,7 +619,8 @@ export function MessageMarkdown({
 
 /** Metadata, not prose: selection copy omits it like the byline's clock. */
 export function EditedMarker() {
-  return <span className={`${styles.edited} select-none`}> (edited)</span>;
+  const { t } = useLingui();
+  return <span className={`${styles.edited} select-none`}>{t` (edited)`}</span>;
 }
 
 const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
@@ -1299,6 +1301,7 @@ function MessageSpoiler({
   children: ReactNode;
   interactive: boolean;
 }) {
+  const { t } = useLingui();
   const [revealed, setRevealed] = useState(false);
   return (
     // `data-spoiler` is the mark the composer parses; selection copy reads it.
@@ -1307,7 +1310,7 @@ function MessageSpoiler({
         <button
           type="button"
           className={styles.spoilerMask}
-          aria-label={revealed ? "Hide spoiler" : "Reveal spoiler"}
+          aria-label={revealed ? t`Hide spoiler` : t`Reveal spoiler`}
           aria-expanded={revealed}
           onClick={(event) => {
             event.stopPropagation();

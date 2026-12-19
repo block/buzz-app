@@ -60,6 +60,7 @@ function fixture({ enabled = true } = {}) {
     return (
       <SearchChoices
         query="sound"
+        label="Search Buzz"
         onQueryChange={() => {}}
         input={createRef()}
         groups={groups}
@@ -243,6 +244,7 @@ it.each(["Enter", "shortcut", "title"])(
       return (
         <SearchChoices
           query="Example"
+          label="Search Buzz"
           onQueryChange={() => {}}
           input={createRef()}
           groups={[]}
@@ -345,6 +347,7 @@ it.each(["buzz.moderation", "buzz.relay-staff"])(
       return (
         <SearchChoices
           query="Restricted"
+          label="Search Buzz"
           onQueryChange={() => {}}
           input={createRef()}
           groups={[]}
@@ -370,6 +373,7 @@ it("ignores portaled control clicks while retaining row navigation", () => {
   render(
     <SearchChoices
       query="Color"
+      label="Search Buzz"
       onQueryChange={() => {}}
       input={createRef()}
       groups={[]}
@@ -453,6 +457,7 @@ function sections({
     return (
       <SearchChoices
         query={query}
+        label="Search Buzz"
         onQueryChange={() => {}}
         input={createRef()}
         groups={[]}
@@ -701,6 +706,7 @@ function namedRows({ developmentPaused = false } = {}) {
     return (
       <SearchChoices
         query={query}
+        label="Search Buzz"
         onQueryChange={() => {}}
         input={createRef()}
         groups={[]}

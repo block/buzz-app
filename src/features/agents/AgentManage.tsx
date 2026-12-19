@@ -1,5 +1,8 @@
 // Owner actions on an agent that every surface showing it offers: the
 // Agents Build view and the profile panel.
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { useRef, useState, type ReactNode } from "react";
 import { TrashIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -23,15 +26,22 @@ export const inSeveral = (agents: Agents, agent: Agent) =>
     .some((membership) => membership.key !== agent.key && !membership.deleting);
 
 /** One field list for every surface explaining shared settings. */
-export const sharedAgentSettings =
-  "Name, type and settings, including instructions, model and workspace, are shared across communities.";
+export const sharedAgentSettings = msg`Name, type and settings, including instructions, model and workspace, are shared across communities.`;
+
+const sameAgentChange = {
+  many: msg`A change to them applies in every community. Their pictures and what they pay attention to are their own in each. Memory is kept per community, so anything they saved here before comes back, and so do their conversations here.`,
+  one: msg`A change to them applies in every community. Its picture and what it pays attention to are its own in each. Memory is kept per community, so anything it saved here before comes back, and so do its conversations here.`,
+} as const;
 
 /** What adding the same agent to another community shares and what it keeps
  * there, as every place that adds one says it. */
-export const sameAgent = (many = false) =>
+export const sameAgent = (
+  t: (message: MessageDescriptor) => string,
+  many = false,
+) =>
   many
-    ? `${sharedAgentSettings} A change to them applies in every community. Their pictures and what they pay attention to are their own in each. Memory is kept per community, so anything they saved here before comes back, and so do their conversations here.`
-    : `${sharedAgentSettings} A change to them applies in every community. Its picture and what it pays attention to are its own in each. Memory is kept per community, so anything it saved here before comes back, and so do its conversations here.`;
+    ? `${t(sharedAgentSettings)} ${t(sameAgentChange.many)}`
+    : `${t(sharedAgentSettings)} ${t(sameAgentChange.one)}`;
 
 /** Delete, after a confirmation that says what it does. One that cannot
  * finish keeps the dialog open with what is left; the agent stays listed.
@@ -47,6 +57,7 @@ export function AgentDelete({
   onRemoved(): void;
   trigger?: (open: () => void) => ReactNode;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
@@ -78,7 +89,9 @@ export function AgentDelete({
       const unchecked = removal?.unchecked.length ?? 0;
       if (unchecked)
         notify(
-          `${agent.name} was removed from all channels except ${unchecked} you can no longer open.`,
+          // The English plural forms stay identical so the rendered sentence
+          // matches upstream; the Russian forms carry the numeral agreement.
+          t`${agent.name} was removed from all channels except ${plural(unchecked, { one: "# you can no longer open", other: "# you can no longer open" })}.`,
           "info",
         );
     } catch (reason) {
@@ -125,7 +138,7 @@ export function AgentDelete({
           variant="ghost"
           onClick={() => setConfirming(true)}
         >
-          <TrashIcon size={14} aria-hidden="true" /> Delete agent
+          <TrashIcon size={14} aria-hidden="true" /> {t`Delete agent`}
         </Button>
       )}
       <Dialog
@@ -136,13 +149,13 @@ export function AgentDelete({
           setConfirming(open);
           if (!open) setError("");
         }}
-        title={`Delete ${agent.name}?`}
+        title={t`Delete ${agent.name}?`}
         description={
           agent.place === "hosted"
-            ? `Permanently deletes ${agent.name} and removes it from all channels. This can't be undone.`
+            ? t`Permanently deletes ${agent.name} and removes it from all channels. This can’t be undone.`
             : several
-              ? `Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device. This can't be undone.`
-              : `Stops ${agent.name}, removes it from all channels, and deletes it from this device. This can't be undone.`
+              ? t`Stops ${agent.name}, removes it from every community below and all their channels, and deletes it from this device. This can’t be undone.`
+              : t`Stops ${agent.name}, removes it from all channels, and deletes it from this device. This can’t be undone.`
         }
         preventClose={busy}
         actions={
@@ -155,7 +168,7 @@ export function AgentDelete({
               }}
               disabled={busy}
             >
-              Cancel
+              {t`Cancel`}
             </Button>
             <Button
               variant="destructive"
@@ -163,7 +176,7 @@ export function AgentDelete({
               disabled={dropping}
               onClick={() => void remove()}
             >
-              Delete
+              {t`Delete`}
             </Button>
           </>
         }
@@ -172,7 +185,7 @@ export function AgentDelete({
           <div className="flex flex-col gap-3">
             {several && (
               <ul
-                aria-label="Its communities"
+                aria-label={t`Its communities`}
                 className="m-0 flex list-none flex-col gap-1 p-0"
               >
                 {memberships.map((membership) => (
@@ -183,18 +196,21 @@ export function AgentDelete({
                     <span className="truncate">
                       {hostOf(membership.origin)}
                       {!membership.connected && (
-                        <span className="text-secondary"> · Not connected</span>
+                        <span className="text-secondary">
+                          {" · "}
+                          {t`Not connected`}
+                        </span>
                       )}
                     </span>
                     {unreachable.includes(membership) && (
                       <Button
                         size="compact"
                         variant="outline"
-                        aria-label={`Forget it in ${hostOf(membership.origin)}`}
+                        aria-label={t`Forget it in ${hostOf(membership.origin)}`}
                         disabled={busy}
                         onClick={() => void forget(membership.key)}
                       >
-                        Forget
+                        {t`Forget`}
                       </Button>
                     )}
                   </li>
@@ -209,8 +225,7 @@ export function AgentDelete({
             {agent.strandedError && (
               <>
                 <p className="m-0 text-body-sm text-secondary">
-                  Remove from Buzz anyway removes it from this community and
-                  this app without deleting it remotely.
+                  {t`Remove from Buzz anyway removes it from this community and this app without deleting it remotely.`}
                 </p>
                 <div>
                   <Button
@@ -220,15 +235,14 @@ export function AgentDelete({
                     disabled={removing}
                     onClick={() => void removeFromBuzz()}
                   >
-                    Remove from Buzz anyway
+                    {t`Remove from Buzz anyway`}
                   </Button>
                 </div>
               </>
             )}
             {unreachable.length > 0 && (
               <p className="m-0 text-body-sm text-secondary">
-                Forget removes it from this device without updating that
-                community, so it may still appear in channels there.
+                {t`Forget removes it from this device without updating that community, so it may still appear in channels there.`}
               </p>
             )}
             {forgot &&
@@ -236,7 +250,7 @@ export function AgentDelete({
               // A Delete marks every membership; a Remove only its own.
               memberships.every((membership) => membership.deleting) && (
                 <p className="m-0 text-body-sm text-secondary">
-                  Try deleting again to finish.
+                  {t`Try deleting again to finish.`}
                 </p>
               )}
             {!several && unreachable[0] && (
@@ -248,7 +262,7 @@ export function AgentDelete({
                   disabled={busy}
                   onClick={() => void forget(unreachable[0]?.key ?? "")}
                 >
-                  Forget it
+                  {t`Forget it`}
                 </Button>
               </div>
             )}
@@ -273,10 +287,12 @@ export function AgentRemoveHere({
   onRemoved(): void;
   trigger: (open: () => void) => ReactNode;
 }) {
+  const { t } = useLingui();
   const cancel = useRef<HTMLButtonElement>(null);
   const [confirming, setConfirming] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
+  const agentName = agent.name;
   const place = agent.relay.replace(/^wss:\/\//, "");
   const leave = async () => {
     setRemoving(true);
@@ -298,8 +314,8 @@ export function AgentRemoveHere({
         open={confirming}
         initialFocus={cancel}
         onOpenChange={setConfirming}
-        title={`Remove ${agent.name} from ${place}?`}
-        description="It stops here, leaves this community's channels and is archived here. It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't."
+        title={t`Remove ${agentName} from ${place}?`}
+        description={t`It stops here, leaves this community's channels and is archived here. It stays in your other communities with the same name, type and settings. Add it here again and its memory and conversations here come back, but what it paid attention to here doesn't.`}
         preventClose={removing}
         actions={
           <>
@@ -308,14 +324,14 @@ export function AgentRemoveHere({
               onClick={() => setConfirming(false)}
               disabled={removing}
             >
-              Cancel
+              {t`Cancel`}
             </Button>
             <Button
               variant="destructive"
               loading={removing}
               onClick={() => void leave()}
             >
-              Remove
+              {t`Remove`}
             </Button>
           </>
         }
@@ -339,6 +355,7 @@ export function AgentArchiveRetry({
   agents: Pick<Agents, "unarchive">;
   agent: Agent;
 }) {
+  const { t } = useLingui();
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState("");
   if (!agent.archiveUnchecked && !result) return null;
@@ -348,17 +365,18 @@ export function AgentArchiveRetry({
     try {
       setResult((await agents.unarchive(agent.key)) ?? "");
     } catch (reason) {
-      setResult(`Couldn't check whether it's archived: ${message(reason)}`);
+      const reasonMessage = message(reason);
+      setResult(t`Couldn't check whether it's archived: ${reasonMessage}`);
     } finally {
       setChecking(false);
     }
   };
   return (
     <PreferenceRow
-      title="Archive state"
+      title={t`Archive state`}
       subtitle={
         result ||
-        "Not checked since import, so it may be hidden from member lists and mentions."
+        t`Not checked since import, so it may be hidden from member lists and mentions.`
       }
       trailing={
         agent.archiveUnchecked ? (
@@ -367,7 +385,7 @@ export function AgentArchiveRetry({
             loading={checking}
             onClick={() => void retry()}
           >
-            Retry
+            {t`Retry`}
           </Button>
         ) : undefined
       }

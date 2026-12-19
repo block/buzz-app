@@ -18,6 +18,7 @@ import {
   createBackupStatus,
 } from "../features/identity/backup";
 import { BACKUP_FAILURES } from "../features/identity/backup-failure";
+import { i18n } from "../features/localization/service";
 import { backupOfferedFor } from "../features/identity/builderlab-account";
 import type { Identity } from "../features/identity/service";
 import type {
@@ -817,7 +818,7 @@ it.each([
     const openBuilderlab = vi.fn();
     await renderBackup(at(1, progress), openBuilderlab).settled();
     await showKeyDetails();
-    const message = BACKUP_FAILURES[kind].message.replace(/\.$/, "");
+    const message = i18n._(BACKUP_FAILURES[kind].message).replace(/\.$/, "");
     const sentence = screen.getByText(
       (_, el) => el?.tagName === "P" && el.textContent === message,
     );
@@ -975,7 +976,7 @@ it("names Builderlab as plain text where Settings can't open it", async () => {
     at(1, { status: "waiting", reason: "not_linked" }),
   ).settled();
   await showKeyDetails();
-  const message = BACKUP_FAILURES.not_linked.message.replace(/\.$/, "");
+  const message = i18n._(BACKUP_FAILURES.not_linked.message).replace(/\.$/, "");
   const sentence = screen.getByText(
     (_, el) => el?.tagName === "P" && el.textContent === message,
   );
@@ -1321,7 +1322,7 @@ it.each([
     (kind) =>
       [
         { status: "failed", kind },
-        BACKUP_FAILURES[kind].message.replace(/\.$/, ""),
+        i18n._(BACKUP_FAILURES[kind].message).replace(/\.$/, ""),
       ] as const,
   ),
 ] as const)("offers no Retry backup for %o", async (progress, copy) => {

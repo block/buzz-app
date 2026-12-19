@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import {
   dmNamedParticipants,
@@ -16,16 +18,18 @@ export function dmLabel(
     fallback: string,
     candidates?: readonly string[],
   ) => string,
-  missing = "Notes to self",
+  missing = i18n._(msg`Notes to self`),
 ) {
   if (!participants) return missing;
-  if (!participants.length) return "Notes to self";
+  if (!participants.length) return i18n._(msg`Notes to self`);
   // Sort every name before bounding, so the shown three match other surfaces.
   const names = sortParticipantNames(
     dmNamedParticipants(participants, profiles).map((key) =>
       resolve(
         key,
-        profiles.get(key)?.name ?? formatPublicKey(key) ?? "Unknown person",
+        profiles.get(key)?.name ??
+          formatPublicKey(key) ??
+          i18n._(msg`Unknown person`),
         participants,
       ),
     ),

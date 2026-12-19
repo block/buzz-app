@@ -7,9 +7,9 @@ import {
 } from "./thread-follows";
 
 afterEach(() => localStorage.clear());
-const alice = "https://one.example:" + "a".repeat(64);
-const bob = "https://one.example:" + "b".repeat(64);
-const elsewhere = "https://two.example:" + "a".repeat(64);
+const alice = `https://one.example:${"a".repeat(64)}`;
+const bob = `https://one.example:${"b".repeat(64)}`;
+const elsewhere = `https://two.example:${"a".repeat(64)}`;
 
 it("keeps each community and viewer's choices apart across reloads", () => {
   browserThreadFollows(alice).write(new Map([["c:r", true]]));

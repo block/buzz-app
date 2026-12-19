@@ -123,7 +123,7 @@ it.each([true, false])(
       subtype: "success",
       is_error: false,
       result: present
-        ? "```json\n" + JSON.stringify(output) + "\n```"
+        ? `\`\`\`json\n${JSON.stringify(output)}\n\`\`\``
         : JSON.stringify(output),
       ...(present ? { structured_output: output } : {}),
     });

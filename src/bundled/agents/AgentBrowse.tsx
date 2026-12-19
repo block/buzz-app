@@ -1,6 +1,7 @@
 // Browse: the agents this community's members have shared, each importable
 // as a new agent, and searchable by name, sharer, model and instructions. The
 // catalog is read a page at a time, and to its end while searching.
+import { useLingui } from "@lingui/react/macro";
 import {
   type ReactNode,
   useEffect,
@@ -99,9 +100,10 @@ export function AgentBrowse({
   relay,
   ...selection
 }: Selection & Search & { relay: RelayData }) {
+  const { t } = useLingui();
   const connection = useRelayConnection(relay);
   if (connection.status !== "ready")
-    return <p>Connect to a community to browse shared agents.</p>;
+    return <p>{t`Connect to a community to browse shared agents.`}</p>;
   // A new session (another community) starts over from the first page.
   return (
     <SharedAgentList
@@ -124,6 +126,7 @@ function SharedAgentList({
     session: RelaySession;
     community: string | undefined;
   }) {
+  const { t } = useLingui();
   const catalog = sharedCatalog(session);
   const { events, loading, failed, complete } = useSharedCatalog(catalog);
   const searching = !!query.trim();
@@ -183,13 +186,15 @@ function SharedAgentList({
   const problem = failed
     ? events.length
       ? "Some shared agents didn’t load."
-      : "Couldn’t load shared agents."
+      : t`Couldn’t load shared agents.`
     : searching && sharers.failed
       ? "Couldn’t check who shared these agents."
       : undefined;
   return (
     <div className="flex flex-col gap-section-gap">
-      {loading && !events.length && <p role="status">Loading shared agents…</p>}
+      {loading && !events.length && (
+        <p role="status">{t`Loading shared agents…`}</p>
+      )}
       {searching && (
         <p role="status" className="sr-only">
           {answered || problem
@@ -205,12 +210,12 @@ function SharedAgentList({
               failed ? setAttempt((value) => value + 1) : sharers.retry()
             }
           >
-            Try again
+            {t`Try again`}
           </Button>
         </div>
       )}
       {!searching && !loading && !failed && !agents.length && (
-        <p>No shared agents found in this community yet.</p>
+        <p>{t`No shared agents found in this community yet.`}</p>
       )}
       {noMatch && (
         <EmptyState
@@ -247,7 +252,7 @@ function SharedAgentList({
       </div>
       {!searching && !complete && !failed && events.length > 0 && (
         <Button disabled={loading} onClick={() => read(() => catalog.more())}>
-          Load more
+          {t`Load more`}
         </Button>
       )}
     </div>
@@ -258,7 +263,9 @@ export function SharedAgentPanel({
   selection,
   ...importing
 }: Importing & { selection: SharedAgentSelection }) {
+  const { t } = useLingui();
   const { agent, session, community } = selection;
+  const agentName = agent.name;
   const pack = agentAvatars.find((item) => item.url === agent.picture);
   const picture = useAvatarPreview(
     pack ? "" : (agent.picture ?? ""),
@@ -270,7 +277,7 @@ export function SharedAgentPanel({
     <div className={pageStyles.detailsScroll}>
       <section
         className={`${hero.hero} ${hero.panelHero}`}
-        aria-label={`${agent.name} identity`}
+        aria-label={t`${agentName} identity`}
       >
         <ProfileBackdrop src={backdrop} />
         <span className={pageStyles.identityPortrait}>
@@ -289,10 +296,10 @@ export function SharedAgentPanel({
         </div>
       </section>
       <section>
-        <InlineHeader title="About" />
+        <InlineHeader title={t`About`} />
         <SettingsGroup>
           <PreferenceRow
-            title="Shared by"
+            title={t`Shared by`}
             trailing={
               <Sharer
                 pubkey={agent.owner}
@@ -302,11 +309,11 @@ export function SharedAgentPanel({
             }
           />
           <PreferenceRow
-            title="Model"
+            title={t`Model`}
             trailing={
               <span className={styles.fact}>
                 <ModelIcon model={agent.model} />
-                {agent.model || "Not given"}
+                {agent.model || t`Not given`}
               </span>
             }
           />
@@ -318,6 +325,7 @@ export function SharedAgentPanel({
 }
 
 function SharedAgentDetails({ agent }: { agent: SharedAgent }) {
+  const { t } = useLingui();
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const long =
@@ -325,14 +333,14 @@ function SharedAgentDetails({ agent }: { agent: SharedAgent }) {
     agent.instructions.split("\n").length > 5;
   return (
     <div className={styles.details}>
-      <InlineHeader title="Instructions" />
+      <InlineHeader title={t`Instructions`} />
       <section
         id={id}
         className={styles.instructions}
         data-collapsed={long && !expanded ? "" : undefined}
-        aria-label="Instructions"
+        aria-label={t`Instructions`}
       >
-        {agent.instructions || "No instructions included."}
+        {agent.instructions || t`No instructions included.`}
       </section>
       {long && (
         <div className={styles.instructionsAction}>
@@ -342,7 +350,7 @@ function SharedAgentDetails({ agent }: { agent: SharedAgent }) {
             aria-controls={id}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? "See less" : "See more"}
+            {expanded ? t`See less` : t`See more`}
           </Button>
         </div>
       )}
@@ -396,6 +404,7 @@ function ImportShared({
   variant,
   ...props
 }: Importing & { shared: SharedAgent; variant: "glass" | "subtle" }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   return (
@@ -407,7 +416,7 @@ function ImportShared({
         shape="control"
         onClick={() => setOpen(true)}
       >
-        Import
+        {t`Import`}
       </Button>
       {open && (
         <SharedImportDialog
@@ -438,6 +447,7 @@ export function SharedAgentCardContent({
   /** Who shared it, when known. */
   sharer?: string | undefined;
 }) {
+  const { t } = useLingui();
   return (
     <>
       <AgentCardBackdrop agent={agent} community={community} />
@@ -457,7 +467,7 @@ export function SharedAgentCardContent({
           <span className={cardStyles.detail}>
             <ModelIcon model={agent.model} />
             <span className={cardStyles.detailText}>
-              {agent.model || "Shared agent"}
+              {agent.model || t`Shared agent`}
             </span>
           </span>
         )}
@@ -557,6 +567,7 @@ export function SharedImportDialog({
   onClose(): void;
   finalFocus: React.RefObject<HTMLButtonElement | null>;
 }) {
+  const { t } = useLingui();
   const { snapshot, types: known } = useAgents(agents);
   const body = useRef<HTMLDivElement>(null);
   const [initial] = useState(() => {
@@ -595,6 +606,7 @@ export function SharedImportDialog({
           known.find((type) => type.key === agent.type),
         ),
       );
+  const existingName = existing?.name;
   const [error, setError] = useState("");
   // What block/buzz refuses, such as hidden characters in what is shown here.
   let refused = "";
@@ -636,10 +648,10 @@ export function SharedImportDialog({
       title={shared.name}
       description={
         existing
-          ? "You already have this agent."
+          ? t`You already have this agent.`
           : edited
-            ? "Edited. Changes only affect your copy."
-            : "Import it as is, or edit anything below first. Changes only affect your copy."
+            ? t`Edited. Changes only affect your copy.`
+            : t`Import it as is, or edit anything below first. Changes only affect your copy.`
       }
       footerGap="compact"
       finalFocus={finalFocus}
@@ -650,7 +662,7 @@ export function SharedImportDialog({
       leadingActions={
         edited && (
           <Button variant="ghost" disabled={pending} onClick={undo}>
-            Undo changes
+            {t`Undo changes`}
           </Button>
         )
       }
@@ -658,7 +670,7 @@ export function SharedImportDialog({
         <>
           {!(existing && onOpen) && (
             <Button disabled={pending} onClick={onClose}>
-              Cancel
+              {t`Cancel`}
             </Button>
           )}
           <Button
@@ -667,7 +679,7 @@ export function SharedImportDialog({
             loading={pending}
             onClick={() => void run()}
           >
-            {existing ? "Import a copy" : "Import"}
+            {existing ? t`Import a copy` : t`Import`}
           </Button>
           {existing && onOpen && (
             <Button
@@ -675,7 +687,7 @@ export function SharedImportDialog({
               disabled={pending}
               onClick={() => onOpen(existing)}
             >
-              Open {existing.name}
+              {t`Open ${existingName}`}
             </Button>
           )}
         </>
@@ -700,13 +712,13 @@ export function SharedImportDialog({
         ) : (
           <SettingsGroup>
             <PreferenceRow
-              title="Harness"
+              title={t`Harness`}
               trailing={
                 <Select
-                  label="Harness"
+                  label={t`Harness`}
                   variant="compact"
                   align="end"
-                  placeholder="Choose"
+                  placeholder={t`Choose`}
                   value={type}
                   disabled={pending}
                   groups={[
@@ -724,7 +736,7 @@ export function SharedImportDialog({
             />
             {Model && (
               <PreferenceRow
-                title="Model"
+                title={t`Model`}
                 trailing={
                   <Model
                     key={type}

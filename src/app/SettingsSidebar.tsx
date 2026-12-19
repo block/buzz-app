@@ -8,6 +8,7 @@ import type { Communities } from "../features/communities/service";
 import type { SettingsCards } from "../features/settings/service";
 import { RecommendationCount } from "./RecommendationCount";
 import { settingsSections, type SettingsSection } from "./settings-sections";
+import { useLingui } from "@lingui/react/macro";
 
 export function SettingsSidebar({
   cards,
@@ -31,19 +32,24 @@ export function SettingsSidebar({
   const selectedCommunity = client.memberships.find(
     (membership) => membership.id === client.selected,
   );
+  const { i18n } = useLingui();
+  const lang = i18n.locale;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: The shared i18n object is stable; its locale identifies the translation.
   const { groups, defaultSection } = useMemo(
-    () => settingsSections(contributed, selectedCommunity),
-    [contributed, selectedCommunity],
+    () => settingsSections(contributed, selectedCommunity, i18n),
+    [contributed, selectedCommunity, i18n, lang],
   );
   const current = selected ?? defaultSection;
   const section = ({
     id,
     label,
+    lang: sectionLang,
     icon: Icon = ChatCircleIcon,
   }: SettingsSection) => (
     <NavigationItem
       key={id}
       label={label}
+      lang={sectionLang}
       icon={<Icon aria-hidden="true" size={18} />}
       selected={current === id}
       {...(id === "plugins" && recommendations > 0
@@ -65,7 +71,7 @@ export function SettingsSidebar({
         </NavigationSection>
       )}
       {groups.map((group) => (
-        <NavigationSection key={group.id} label={group.label}>
+        <NavigationSection key={group.id} label={group.label} lang={group.lang}>
           {group.sections.map(section)}
         </NavigationSection>
       ))}

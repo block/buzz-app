@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import type { Agents } from "../../features/agents/service";
@@ -46,9 +48,9 @@ type Props = {
 };
 
 const actions = {
-  chat: { label: "New chat", icon: ChatCircleIcon },
-  channel: { label: "New channel", icon: HashIcon },
-  dm: { label: "New DM", icon: UserCircleIcon },
+  chat: { label: msg`New chat`, icon: ChatCircleIcon },
+  channel: { label: msg`New channel`, icon: HashIcon },
+  dm: { label: msg`New DM`, icon: UserCircleIcon },
 } as const;
 type Action = keyof typeof actions;
 
@@ -75,6 +77,7 @@ function ReadyNewMenu({
   onOpenChange,
   commands,
 }: Props & { session: RelaySession; available: boolean }) {
+  const { t } = useLingui();
   const preferences = useSidebarPreferences(session.sidebarPreferences);
   const scope = splitPartition(session.scope);
   const [channelGroup, setChannelGroup] = useState<string>();
@@ -123,7 +126,7 @@ function ReadyNewMenu({
       ...(["chat", "channel", "dm"] as const).map((kind) =>
         commands.registerHost({
           id: `new.${kind}`,
-          title: actions[kind].label,
+          title: t(actions[kind].label),
           forPlugins: true,
           when: () => !latest.current.disabled(kind),
           run: () => latest.current.run(kind, false),
@@ -140,15 +143,15 @@ function ReadyNewMenu({
     return () => {
       for (const remove of removes) remove();
     };
-  }, [commands]);
+  }, [commands, t]);
   const controls = (
     <MenuTrigger
       render={
         <IconButton
           ref={caret}
           disabled={!available}
-          aria-label="New options"
-          title="New options"
+          aria-label={t`New options`}
+          title={t`New options`}
           shape="round"
           size="md"
           icon={<PlusIcon strokeWidth={2.5} size={18} />}
@@ -188,7 +191,7 @@ function ReadyNewMenu({
                 <MenuIcon>
                   <Icon size={16} />
                 </MenuIcon>
-                {label}
+                {t(label)}
               </MenuItem>
             );
           })}
@@ -200,7 +203,7 @@ function ReadyNewMenu({
             <MenuIcon>
               <Cube3dSphereIcon size={16} />
             </MenuIcon>
-            New workspace
+            {t`New workspace`}
           </MenuItem>
         </MenuPopup>
       </MenuRoot>

@@ -1,6 +1,7 @@
 import { Button } from "../../shared/design-system/ui/Button";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { InfoIcon } from "../../shared/design-system/icons";
+import { useLingui } from "@lingui/react/macro";
 import {
   PopoverRoot,
   PopoverTrigger,
@@ -22,17 +23,19 @@ export function WorkflowByline({
   canOpenLink?: ((url: string) => boolean) | undefined;
   onOpenLink(url: string): boolean;
 }) {
+  const { t } = useLingui();
   const target = profileTarget(ownerId);
   return (
     <span className={styles.workflowAttribution}>
-      <strong className={styles.author}>Workflow</strong>
+      <strong className={styles.author}>{t`Workflow`}</strong>
       <span className={styles.workflowOwner}>
-        <span aria-hidden="true">· </span>owned by{" "}
+        <span aria-hidden="true">· </span>
+        {t`owned by`}{" "}
         {target && canOpenLink?.(target) ? (
           <Button
             variant="link"
             size="inline"
-            aria-label={`View workflow owner ${ownerName} profile`}
+            aria-label={t`View workflow owner ${ownerName} profile`}
             onClick={() => onOpenLink(target)}
           >
             {ownerName}
@@ -48,7 +51,7 @@ export function WorkflowByline({
             <IconButton
               size="xs"
               variant="ghost"
-              aria-label="Workflow message details"
+              aria-label={t`Workflow message details`}
               icon={<InfoIcon />}
             />
           }

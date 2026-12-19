@@ -432,14 +432,14 @@ it("identifies each hosted thread and stops only the selected work", async () =>
   await user.click(screen.getByRole("button", { name: "Running 2 tools" }));
   const rows = screen.getAllByRole("button", { name: "Open thread for Agent" });
   for (const [index, task] of tasks.entries()) {
-    expect(rows[index]).toHaveTextContent("Thread · " + task.title);
-    expect(rows[index]).toHaveTextContent("Reading " + task.file);
+    expect(rows[index]).toHaveTextContent(`Thread · ${task.title}`);
+    expect(rows[index]).toHaveTextContent(`Reading ${task.file}`);
     expect(rows[index]).not.toHaveTextContent(
       index === 0 ? "Second task" : "First task",
     );
     await user.click(
       screen.getByRole("button", {
-        name: "Stop Agent in Thread · " + task.title,
+        name: `Stop Agent in Thread · ${task.title}`,
       }),
     );
     expect(interrupt).toHaveBeenNthCalledWith(

@@ -5,6 +5,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useLingui } from "@lingui/react/macro";
 import { MediaReviewFrame } from "./MediaReviewFrame";
 import { ImageReviewStage } from "./ImageReviewStage";
 import { safeMessageUrl } from "../relay/message-content";
@@ -64,15 +65,16 @@ export function ImageViewerFrame({
   name?: string | undefined;
   onClose(): void;
 }) {
+  const { t } = useLingui();
   const frame = useRef<HTMLElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const [failed, setFailed] = useState<string>();
-  const title = name?.trim() || "Image";
+  const title = name?.trim() || t`Image`;
   const attachment: Attachment = { url, name: title, kind: "image" };
   return (
     <MediaReviewFrame
       title={title}
-      label="Image viewer"
+      label={t`Image viewer`}
       isVideo={false}
       video={video}
       frame={frame}

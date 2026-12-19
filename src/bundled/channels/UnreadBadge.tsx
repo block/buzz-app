@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { Button } from "../../shared/design-system/ui/Button";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
 import {
@@ -147,8 +148,6 @@ export function useUnreadState(
   return { snapshot, count, manual, unread, ordinary, muted };
 }
 
-const needsYouLabel = (count: number) => `${count} unread`;
-
 export function UnreadBadge({
   session,
   channelId,
@@ -173,6 +172,7 @@ export function UnreadBadge({
   /** Draw the dot for any unread: a Solo tile has no text to bold. */
   unreadDot?: boolean;
 }) {
+  const { t } = useLingui();
   const {
     snapshot,
     count,
@@ -190,14 +190,21 @@ export function UnreadBadge({
       : quietUnread;
   if (!unread && !needs.waiting && label === undefined) return null;
   const unreadLabel = manual
-    ? `Marked unread${snapshot.manual === "local-only" ? " on this device only" : ""}`
-    : `${count} observed unread messages${snapshot.freshness === "stale" ? "; may be out of date" : ""}. Not an exact total.`;
+    ? snapshot.manual === "local-only"
+      ? t`Marked unread on this device only`
+      : t`Marked unread`
+    : snapshot.freshness === "stale"
+      ? t`${count} observed unread messages; may be out of date. Not an exact total.`
+      : t`${count} observed unread messages. Not an exact total.`;
   // One spoken status per row. Needing you already says the row is unread, so
-  // it replaces the observed count; a manual mark still adds its note.
+  // it replaces the observed count; a manual mark still adds its note. One
+  // message per variant: the needs-you note and its manual note stay whole.
   const status = needs.waiting
     ? manual
-      ? `${needsYouLabel(needs.count)}. ${unreadLabel}`
-      : needsYouLabel(needs.count)
+      ? snapshot.manual === "local-only"
+        ? t`${needs.count} unread. Marked unread on this device only`
+        : t`${needs.count} unread. Marked unread`
+      : t`${needs.count} unread`
     : unreadLabel;
   const dot = labelUnread === "ordinary" && !preserveUnread;
   return (
@@ -249,6 +256,7 @@ export function UnreadCount({
   channelId: string;
   dm?: boolean;
 }) {
+  const { t } = useLingui();
   const needs = useNeedsYou(session, channelId);
   if (!needs.waiting)
     return <UnreadBadge session={session} channelId={channelId} dm={dm} />;
@@ -256,7 +264,7 @@ export function UnreadCount({
     <span data-channel-needs-you="">
       <CountBadge
         count={needs.count}
-        label={needsYouLabel(needs.count)}
+        label={t`${needs.count} unread`}
         placement="corner"
       />
     </span>
@@ -270,6 +278,7 @@ export function UnreadOptions({
   session: RelaySession;
   channelId?: string | undefined;
 }) {
+  const { t } = useLingui();
   const sync = useSyncExternalStore(
     session.unread.subscribeSync,
     session.unread.sync,
@@ -280,10 +289,12 @@ export function UnreadOptions({
     setError(undefined);
     void operation.catch((cause) =>
       setError(
-        cause instanceof Error ? cause.message : "Read-state operation failed",
+        cause instanceof Error ? cause.message : t`Read-state operation failed`,
       ),
     );
   };
+  const syncCapability = sync.capability;
+  const syncStatus = sync.status;
   return (
     <>
       {channelId && (
@@ -293,7 +304,7 @@ export function UnreadOptions({
             run(session.unread.markUnreadLocal({ kind: "channel", channelId }))
           }
         >
-          Mark as unread
+          {t`Mark as unread`}
         </Button>
       )}
       {channelId && sync.capability === "frontier-sync" && (
@@ -311,31 +322,27 @@ export function UnreadOptions({
                   last.id,
                 ),
               );
-            else setError("Load a verified message before marking through it.");
+            else
+              setError(t`Load a verified message before marking through it.`);
           }}
         >
-          Mark as read through loaded messages
+          {t`Mark as read through loaded messages`}
         </Button>
       )}
       {error && <p role="alert">{error}</p>}
       <details>
-        <summary>Unread status</summary>
+        <summary>{t`Unread status`}</summary>
         <p>
-          Observed messages only—not exact totals. Marking a whole channel
-          unread syncs to your other devices when this relay supports it;
-          otherwise it stays on this device. Older read hints can expire; this
-          is not an everlasting read receipt log.
+          {t`Observed messages only—not exact totals. Marking a whole channel unread syncs to your other devices when this relay supports it; otherwise it stays on this device. Older read hints can expire; this is not an everlasting read receipt log.`}
         </p>
-        <p>
-          Read sync: {sync.capability} · {sync.status}
-        </p>
+        <p>{t`Read sync: ${syncCapability} · ${syncStatus}`}</p>
         {sync.error && <p role="alert">{sync.error}</p>}
         <Button type="button" onClick={() => run(session.unread.refresh())}>
-          Refresh unread observations
+          {t`Refresh unread observations`}
         </Button>
         {sync.capability === "frontier-sync" && (
           <Button type="button" onClick={() => run(session.unread.retrySync())}>
-            Retry read sync
+            {t`Retry read sync`}
           </Button>
         )}
       </details>

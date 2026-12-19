@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import { reactionRows } from "./reaction-rows";
 import {
   useCallback,
@@ -77,6 +79,7 @@ export function InboxPreview({
   navigator,
   close,
 }: PagePreviewProps & { relay: RelayData; navigator: Navigation }) {
+  const { t } = useLingui();
   const connection = useRelayConnection(relay);
   const { viewer, scope } = connection;
   if (connection.status === "ready" && viewer && scope?.endsWith(`:${viewer}`))
@@ -96,16 +99,16 @@ export function InboxPreview({
     <Card navigator={navigator} close={close}>
       <p className={`text-body text-subtle ${styles.notice}`} role="status">
         {connection.status === "connecting"
-          ? "Connecting to your activity…"
+          ? t`Connecting to your activity…`
           : connection.denied
             ? // Its notice, on every page, offers what fixes it.
               communityRefusalTitle(connection.refusal)
-            : (connection.error ?? "Choose a community to see your activity.")}
+            : (connection.error ?? t`Choose a community to see your activity.`)}
       </p>
       {connection.status === "error" && !connection.denied && (
         <div className={styles.notice}>
           <Button size="sm" onClick={relay.tryAgain}>
-            Retry connection
+            {t`Retry connection`}
           </Button>
         </div>
       )}
@@ -123,6 +126,7 @@ function InboxPreviewCard({
   scope: NavigationScope;
   navigator: Navigation;
 }) {
+  const { t } = useLingui();
   const list = useChannelRoster(session.channels, { asOf: true });
   const muted = useActivityMutes(session);
   // This page shows activity from every conversation: hear it at once.
@@ -306,7 +310,7 @@ function InboxPreviewCard({
     try {
       await readRow(session, item);
     } catch {
-      notify("Couldn't mark as read", "error");
+      notify(t`Couldn’t mark as read`, "error");
     } finally {
       setReading((current) => {
         const next = new Set(current);
@@ -363,16 +367,16 @@ function InboxPreviewCard({
     else if (item.thread && !item.unfollowed) threads++;
   }
   const kinds = [
-    mentions && `${mentions} ${mentions === 1 ? "mention" : "mentions"}`,
-    threads && `${threads} ${threads === 1 ? "thread" : "threads"}`,
-    dms && `${dms} ${dms === 1 ? "DM" : "DMs"}`,
+    mentions && plural(mentions, { one: "# mention", other: "# mentions" }),
+    threads && plural(threads, { one: "# thread", other: "# threads" }),
+    dms && plural(dms, { one: "# DM", other: "# DMs" }),
   ].filter(Boolean);
   const summary = loading
-    ? "Checking recent activity…"
+    ? t`Checking recent activity…`
     : unread.length
-      ? [`${unread.length} unread`, ...kinds].join(" · ")
+      ? [t`${unread.length} unread`, ...kinds].join(" · ")
       : checked && !failure && !retrying
-        ? "Nothing unread"
+        ? t`Nothing unread`
         : undefined;
   const open = (row: (typeof rows)[number]) => {
     const item =
@@ -419,7 +423,11 @@ function InboxPreviewCard({
       }
     >
       {rows.length ? (
-        <ul ref={listRef} className={styles.list} aria-label="Recent activity">
+        <ul
+          ref={listRef}
+          className={styles.list}
+          aria-label={t`Recent activity`}
+        >
           {rows.map((row) => {
             const item = row.item;
             const identity =
@@ -431,6 +439,8 @@ function InboxPreviewCard({
                     name,
                   )
                 : undefined;
+            const sender = identity?.sender ?? "";
+            const context = identity?.context ?? "";
             return (
               <li
                 key={item.id}
@@ -464,8 +474,8 @@ function InboxPreviewCard({
                             size="sm"
                             variant="ghost"
                             loading={reading.has(item.id)}
-                            aria-label={`Mark as read ${identity.sender} in ${identity.context}`}
-                            title="Mark as read"
+                            aria-label={t`Mark as read ${sender} in ${context}`}
+                            title={t`Mark as read`}
                             onClick={() => void markRead(row.item)}
                             icon={
                               <EnvelopeOpenIcon size={16} aria-hidden="true" />
@@ -498,8 +508,8 @@ function InboxPreviewCard({
               frame="none"
               level={4}
               icon={<ChecksIcon />}
-              title="You're all caught up"
-              description="No unread mentions, direct messages, or thread replies."
+              title={t`You're all caught up`}
+              description={t`No unread mentions, direct messages, or thread replies.`}
               action={
                 recent.length || reactions.items.length ? (
                   <Button
@@ -507,7 +517,7 @@ function InboxPreviewCard({
                     variant="ghost"
                     onClick={() => setUnreadOnly(false)}
                   >
-                    Show recent activity
+                    {t`Show recent activity`}
                   </Button>
                 ) : undefined
               }
@@ -517,8 +527,8 @@ function InboxPreviewCard({
               frame="none"
               level={4}
               icon={<ChecksIcon />}
-              title="No recent activity"
-              description="Mentions, direct messages, thread replies, and reactions to your messages appear here."
+              title={t`No recent activity`}
+              description={t`Mentions, direct messages, thread replies, and reactions to your messages appear here.`}
             />
           )}
         </div>
@@ -546,12 +556,13 @@ function Card({
   status?: ReactNode;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const switchId = useId();
   return (
     <div className={styles.card}>
       <header className={styles.header}>
         <div className={styles.headerCopy}>
-          <h2 className={`text-label ${styles.title}`}>Activity</h2>
+          <h2 className={`text-label ${styles.title}`}>{t`Activity`}</h2>
           <p
             className={`text-caption text-subtle ${styles.summary}`}
             role="status"
@@ -564,7 +575,7 @@ function Card({
           <Switch
             ref={unreadOnlyRef}
             id={switchId}
-            aria-label="Unread only"
+            aria-label={t`Unread only`}
             checked={!!unreadOnly}
             onCheckedChange={onUnreadOnlyChange}
             disabled={!onUnreadOnlyChange}
@@ -573,14 +584,14 @@ function Card({
             htmlFor={switchId}
             className={`text-caption ${onUnreadOnlyChange ? "text-subtle" : "text-disabled"}`}
           >
-            Unread only
+            {t`Unread only`}
           </label>
         </div>
       </header>
       <div className={styles.body}>{children}</div>
       <footer className={styles.footer}>
         <NavigationItem
-          label="Open Activity"
+          label={t`Open Activity`}
           trailing={<ArrowRightIcon size="1rem" aria-hidden="true" />}
           onClick={() => {
             close();

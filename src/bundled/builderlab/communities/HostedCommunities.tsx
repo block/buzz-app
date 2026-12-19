@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import { ManagementRow } from "../ManagementRow";
 import { ManagementHeader } from "../BuilderlabSettings";
 import type { OverviewObserver } from "../overview";
@@ -71,9 +73,9 @@ import { writeClipboardText } from "../../../shared/clipboard";
 import { CommunityAddressField, useCommunityAddress } from "./CommunityAddress";
 
 const sectionClassName = "mt-section-gap";
-const refreshFailure =
-  "The change was saved, but the list could not be refreshed.";
-const npub = (hex?: string | null) => (hex ? npubEncode(hex) : "Unavailable");
+const refreshFailure = msg`The change was saved, but the list could not be refreshed.`;
+const npub = (hex: string | null | undefined, unavailable: string) =>
+  hex ? npubEncode(hex) : unavailable;
 const message = (reason: unknown) =>
   reason instanceof Error ? reason.message : String(reason);
 type Confirm = {
@@ -122,6 +124,8 @@ export function HostedCommunities({
   /** The host new communities are created under; see `CommunityAddressField`. */
   hostSuffix?: string | undefined;
 }) {
+  const { t } = useLingui();
+  const unavailable = t`Unavailable`;
   const activeRef = useRef(active);
   activeRef.current = active;
   const [auth, setAuth] = useState<Account | null>();
@@ -188,8 +192,8 @@ export function HostedCommunities({
       setLoaded(false);
     }
     if (!current.error?.setup_needed)
-      check(current, "Could not load the connected Buzz identity.");
-    if (!list.error?.setup_needed) check(list, "Could not load communities.");
+      check(current, t`Could not load the connected Buzz identity.`);
+    if (!list.error?.setup_needed) check(list, t`Could not load communities.`);
     setIdentityLoadFailed(false);
     setRepairCapable(current.capabilities?.can_repair_identity === true);
     const nextIdentity = current.identity ?? null;
@@ -201,7 +205,7 @@ export function HostedCommunities({
     setQuotaState(nextQuota);
     setLoaded(true);
     return { identity: nextIdentity };
-  }, [api]);
+  }, [api, t]);
 
   const localRead = useRef(0);
   const loadLocal = useCallback(() => {
@@ -271,13 +275,15 @@ export function HostedCommunities({
   /** Refreshes after a confirmed write; a failed read must not present the write as failed. */
   const settle = () => {
     const at = generation.current;
-    return load().catch(
-      (reason) =>
+    return load().catch((reason) => {
+      const detail = message(reason);
+      return (
         at === generation.current &&
         setError(
-          `${refreshFailure} ${message(reason)} Use Refresh to try again.`,
-        ),
-    );
+          t`The change was saved, but the list could not be refreshed. ${detail} Use Refresh to try again.`,
+        )
+      );
+    });
   };
   /** Retries a failed account check; the surrounding page keeps the shared session. */
   const retryAuth = () =>
@@ -293,8 +299,8 @@ export function HostedCommunities({
     <IconButton
       variant="ghost"
       size="sm"
-      aria-label="Refresh"
-      title="Refresh"
+      aria-label={t`Refresh`}
+      title={t`Refresh`}
       icon={<ArrowsClockwiseIcon aria-hidden="true" />}
       loading={action === "refresh"}
       disabled={busy}
@@ -320,7 +326,7 @@ export function HostedCommunities({
         (snapshot) => {
           if (snapshot && at === generation.current)
             setError((current) =>
-              !loaded || current.startsWith(refreshFailure) ? "" : current,
+              !loaded || current.startsWith(t(refreshFailure)) ? "" : current,
             );
         },
         (reason) => {
@@ -355,7 +361,7 @@ export function HostedCommunities({
           <>
             {" "}
             <span className="mt-1 block text-caption text-subtle">
-              Reference code for support:{" "}
+              {t`Reference code for support:`}{" "}
               <span className="select-all text-mono">
                 {shownError.reference}
               </span>
@@ -375,12 +381,14 @@ export function HostedCommunities({
   const deleteOnWeb = `${api.origin()}/buzz`;
   const connected = Boolean(auth) && ready && !identityLoadFailed;
   const connectedMark = connected ? (
-    <Tooltip content="This Builderlab account is connected to this device’s Buzz identity.">
+    <Tooltip
+      content={t`This Builderlab account is connected to this device’s Buzz identity.`}
+    >
       <span
         // biome-ignore lint/a11y/noNoninteractiveTabindex: keyboard users need the connection description too.
         tabIndex={0}
         role="img"
-        aria-label="Buzz identity connected"
+        aria-label={t`Buzz identity connected`}
         className="flex size-8 shrink-0 items-center justify-center rounded-full bg-affordance-success"
       >
         <CheckIcon size={16} aria-hidden="true" color="var(--icon-success)" />
@@ -411,7 +419,7 @@ export function HostedCommunities({
     try {
       reply = check(
         await api.call("bind"),
-        "Could not connect the Buzz identity.",
+        t`Could not connect the Buzz identity.`,
       );
     } catch (reason) {
       if (at === generation.current && reason instanceof ApiFailure) {
@@ -476,12 +484,12 @@ export function HostedCommunities({
             kind: "filled",
             items: shown.map((community, index) => ({
               key: community.id ?? String(index),
-              label: community.name ?? "Untitled",
+              label: community.name ?? t`Untitled`,
             })),
           }
         : { kind: "empty" },
     );
-  }, [onOverview, auth, error, unsupported, loaded, communities, bound]);
+  }, [onOverview, auth, error, unsupported, loaded, communities, bound, t]);
   const mutate = async (
     kind: "archive" | "unarchive",
     community: Community,
@@ -505,13 +513,13 @@ export function HostedCommunities({
 
   const identityControls = auth ? (
     <>
-      {!sharedSignIn && <InlineHeader title="Account" />}
+      {!sharedSignIn && <InlineHeader title={t`Account`} />}
       <SettingsGroup layout="form">
         {!sharedSignIn && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="m-0 text-label">
-                {auth.name || auth.email || "Builderlab account"}
+                {auth.name || auth.email || t`Builderlab account`}
               </p>
               {auth.name && auth.email && (
                 <p className="m-0 text-body-sm text-muted">{auth.email}</p>
@@ -528,7 +536,7 @@ export function HostedCommunities({
                 })
               }
             >
-              <SignOutIcon aria-hidden="true" /> Sign out
+              <SignOutIcon aria-hidden="true" /> {t`Sign out`}
             </Button>
           </div>
         )}
@@ -536,13 +544,13 @@ export function HostedCommunities({
           identityLoadFailed ? null : taken ? (
             <section
               role="alert"
-              aria-label="Identity linked to another account"
+              aria-label={t`Identity linked to another account`}
               className="space-y-3"
             >
               <InlineHeader
                 icon={<WarningCircleIcon size={16} aria-hidden="true" />}
-                title="This identity is linked to a different email"
-                subtitle={`The Buzz identity on this device is already linked to another Builderlab account, so it can’t be linked to ${auth.email || "this one"}. To keep using it, sign in with the email you used before. Nothing on this device has changed.`}
+                title={t`This identity is linked to a different email`}
+                subtitle={t`The Buzz identity on this device is already linked to another Builderlab account, so it can’t be linked to ${auth.email || "this one"}. To keep using it, sign in with the email you used before. Nothing on this device has changed.`}
               />
               {switchAccount && (
                 <Button
@@ -551,14 +559,14 @@ export function HostedCommunities({
                   disabled={busy}
                   onClick={switchAccount}
                 >
-                  Sign in with a different email
+                  {t`Sign in with a different email`}
                 </Button>
               )}
               <p className="m-0 text-caption text-subtle">
-                If that doesn’t work, contact support.
+                {t`If that doesn’t work, contact support.`}
                 {taken.reference && (
                   <span className="mt-1 block">
-                    Reference code for support:{" "}
+                    {t`Reference code for support:`}{" "}
                     <span className="select-all text-mono">
                       {taken.reference}
                     </span>
@@ -569,8 +577,8 @@ export function HostedCommunities({
           ) : (
             <div className="space-y-3">
               <InlineHeader
-                title="Link this account to your Buzz identity"
-                subtitle="This Builderlab account isn’t linked to a Buzz identity yet. Connect this device’s key to create and own communities under it — Buzz signs a one-time challenge locally. Connecting shares the signed proof and your public identity."
+                title={t`Link this account to your Buzz identity`}
+                subtitle={t`This Builderlab account isn’t linked to a Buzz identity yet. Connect this device’s key to create and own communities under it — Buzz signs a one-time challenge locally. Connecting shares the signed proof and your public identity.`}
               />
               <Button
                 variant="primary"
@@ -578,42 +586,41 @@ export function HostedCommunities({
                 disabled={busy}
                 onClick={() => void run("bind", bind)}
               >
-                Connect Buzz identity
+                {t`Connect Buzz identity`}
               </Button>
             </div>
           )
         ) : local === undefined && bound ? (
           <p role="status" className="space-y-3">
-            Checking this device’s Buzz identity…
+            {t`Checking this device’s Buzz identity…`}
           </p>
         ) : local === null && bound ? (
           <div className="space-y-3">
             <p role="alert" className="error m-0">
-              Could not read this device’s Buzz identity, so community actions
-              are paused.
+              {t`Could not read this device’s Buzz identity, so community actions are paused.`}
             </p>
             <div className="mt-3">
-              <Button onClick={loadLocal}>Try again</Button>
+              <Button onClick={loadLocal}>{t`Try again`}</Button>
             </div>
           </div>
         ) : mismatch ? (
-          <section className="space-y-3" aria-label="Identity mismatch">
+          <section className="space-y-3" aria-label={t`Identity mismatch`}>
             <InlineHeader
               icon={<WarningCircleIcon size={16} aria-hidden="true" />}
-              title="This account is connected to a different Buzz identity"
+              title={t`This account is connected to a different Buzz identity`}
             />
             <p className="text-body-sm text-muted">
-              Your Builderlab account is linked to another Buzz key. Creating
-              communities and copying addresses are paused until the identities
-              match. To keep this device’s identity, sign in with the email you
-              used it with. To keep the account’s key, sign in to Buzz on this
-              device with that key instead of switching.
+              {t`Your Builderlab account is linked to another Buzz key. Creating communities and copying addresses are paused until the identities match. To keep this device’s identity, sign in with the email you used it with. To keep the account’s key, sign in to Buzz on this device with that key instead of switching.`}
             </p>
             <dl className="text-body-sm">
-              <dt className="text-muted">Account uses</dt>
-              <dd className="m-0 break-all font-mono">{npub(bound)}</dd>
-              <dt className="mt-2 text-muted">This device</dt>
-              <dd className="m-0 break-all font-mono">{npub(local)}</dd>
+              <dt className="text-muted">{t`Account uses`}</dt>
+              <dd className="m-0 break-all font-mono">
+                {npub(bound, unavailable)}
+              </dd>
+              <dt className="mt-2 text-muted">{t`This device`}</dt>
+              <dd className="m-0 break-all font-mono">
+                {npub(local, unavailable)}
+              </dd>
             </dl>
             <div className="flex flex-wrap gap-2">
               {switchAccount && (
@@ -622,7 +629,7 @@ export function HostedCommunities({
                   disabled={busy}
                   onClick={switchAccount}
                 >
-                  Sign in with a different email
+                  {t`Sign in with a different email`}
                 </Button>
               )}
               <Button
@@ -631,12 +638,12 @@ export function HostedCommunities({
                 disabled={busy || !local || switchUnavailable}
                 onClick={() =>
                   setConfirm({
-                    title: `Switch to this device’s identity${where}?`,
+                    title: t`Switch to this device’s identity${where}?`,
                     description: canUnpair
-                      ? "Unpair the account’s current key and connect this device’s identity. To return to your old key, unpair the replacement first. After the waiting period, re-pair the old key and approve its local agents. Hosted agents are kept. If connecting this device fails, the account will remain unpaired."
-                      : "The key your account uses now will be permanently unlinked. It can never be linked to a Builderlab account again. If this device’s key was unlinked before, Builderlab refuses it too, and your account is left with no key.",
+                      ? t`Unpair the account’s current key and connect this device’s identity. To return to your old key, unpair the replacement first. After the waiting period, re-pair the old key and approve its local agents. Hosted agents are kept. If connecting this device fails, the account will remain unpaired.`
+                      : t`The key your account uses now will be permanently unlinked. It can never be linked to a Builderlab account again. If this device’s key was unlinked before, Builderlab refuses it too, and your account is left with no key.`,
                     caution: canUnpair ? "guarded" : "permanent",
-                    action: "Switch identity",
+                    action: t`Switch identity`,
                     run: async () => {
                       if (!bound)
                         throw new Error(
@@ -646,7 +653,7 @@ export function HostedCommunities({
                         await api.call(canUnpair ? "unbind" : "legacy-unbind", {
                           expected_pubkey_hex: bound,
                         }),
-                        "Could not release the previously connected Buzz identity.",
+                        t`Could not release the previously connected Buzz identity.`,
                       );
                       // Unbound is a valid resting state; Connect recovers it.
                       setIdentity(null);
@@ -658,7 +665,7 @@ export function HostedCommunities({
                   })
                 }
               >
-                Switch to this device’s identity
+                {t`Switch to this device’s identity`}
               </Button>
               {switchUnavailable && (
                 <p className="text-body-sm">
@@ -672,9 +679,9 @@ export function HostedCommunities({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="m-0 flex min-w-0 flex-wrap items-center gap-2 text-body-sm">
               <CheckCircleIcon size={16} aria-hidden="true" />
-              Buzz identity connected{" "}
+              {t`Buzz identity connected`}{" "}
               <span className="break-all font-mono text-muted">
-                {npub(bound)}
+                {npub(bound, unavailable)}
               </span>
             </p>
           </div>
@@ -682,6 +689,8 @@ export function HostedCommunities({
       </SettingsGroup>
     </>
   ) : null;
+  const quotaUsed = quotaState?.used ?? "";
+  const quotaLimit = quotaState?.limit ?? "";
 
   return (
     <section
@@ -699,14 +708,14 @@ export function HostedCommunities({
       <ManagementHeader
         navigation={navigation}
         id="hosted-communities-title"
-        title="Communities"
+        title={t`Communities`}
         subtitle={server}
         align="end"
         actions={
           <Button
             ref={createTrigger}
             variant="prominent"
-            aria-label="Create community"
+            aria-label={t`Create community`}
             disabled={
               !auth || !ready || busy || quotaState?.canCreate === false
             }
@@ -714,7 +723,7 @@ export function HostedCommunities({
               if (activeRef.current()) setCreateOpen(true);
             }}
           >
-            Create
+            {t`Create`}
           </Button>
         }
       />
@@ -725,15 +734,15 @@ export function HostedCommunities({
             ? []
             : [
                 {
-                  label: "Buzz identity",
+                  label: t`Buzz identity`,
                   value:
                     auth === undefined || (auth && local === undefined)
                       ? "…"
                       : error || mismatch || identityLoadFailed
-                        ? "Needs attention"
+                        ? t`Needs attention`
                         : ready
-                          ? "Connected"
-                          : "Not connected",
+                          ? t`Connected`
+                          : t`Not connected`,
                 },
               ]),
         ]}
@@ -771,7 +780,7 @@ export function HostedCommunities({
               aria-hidden="true"
               className="motion-safe:animate-spin"
             />
-            Checking sign-in…
+            {t`Checking sign-in…`}
           </p>
         ) : !auth ? (
           sharedSignIn ? (
@@ -781,14 +790,14 @@ export function HostedCommunities({
                 disabled={busy}
                 onClick={() => void retryAuth()}
               >
-                Try again
+                {t`Try again`}
               </Button>
             </div>
           ) : (
             <EmptyState
               icon={<GlobeIcon />}
-              title="Sign in to manage hosted communities"
-              description="Sign in through your browser to manage Builderlab hosting. The rest of Buzz works without a Builderlab account."
+              title={t`Sign in to manage hosted communities`}
+              description={t`Sign in through your browser to manage Builderlab hosting. The rest of Buzz works without a Builderlab account.`}
               action={
                 <>
                   <Button
@@ -804,12 +813,12 @@ export function HostedCommunities({
                       })
                     }
                   >
-                    <ArrowSquareOutIcon size={18} aria-hidden="true" /> Sign in
-                    with Builderlab
+                    <ArrowSquareOutIcon size={18} aria-hidden="true" />{" "}
+                    {t`Sign in with Builderlab`}
                   </Button>
                   {action === "login" && (
                     <Button onClick={() => loginAbort.current?.abort()}>
-                      Cancel
+                      {t`Cancel`}
                     </Button>
                   )}
                 </>
@@ -822,7 +831,7 @@ export function HostedCommunities({
               <div className="flex flex-col gap-3">
                 <Tabs<"active" | "archived">
                   variant="capsule"
-                  label="Community status"
+                  label={t`Community status`}
                   trailingAction={
                     <div className="flex w-full min-w-0 items-center gap-2 self-end sm:w-auto">
                       {refreshAction}
@@ -830,8 +839,8 @@ export function HostedCommunities({
                       <div className="min-w-0 flex-1 sm:w-60">
                         <SearchField
                           variant="capsule"
-                          label="Search communities"
-                          placeholder="Search"
+                          label={t`Search communities`}
+                          placeholder={t`Search`}
                           value={listQuery}
                           onValueChange={(value) => {
                             if (active()) setListQuery(value);
@@ -841,14 +850,18 @@ export function HostedCommunities({
                     </div>
                   }
                   items={[
-                    { value: "active", label: "Active" },
-                    { value: "archived", label: "Archived" },
+                    { value: "active", label: t`Active` },
+                    { value: "archived", label: t`Archived` },
                   ]}
                   value={listTab}
                   onValueChange={(value) => {
                     if (active()) setListTab(value);
                   }}
                   renderPanel={(panel) => {
+                    const listLabel =
+                      panel === "active"
+                        ? t`Active communities`
+                        : t`Archived communities`;
                     const rows = communities.filter(
                       (community) =>
                         Boolean(community.archived_at) ===
@@ -867,21 +880,21 @@ export function HostedCommunities({
                         {rows.length === 0 && (
                           <p className="py-12 text-center text-body-sm text-secondary">
                             {needle
-                              ? "No communities match your search."
+                              ? t`No communities match your search.`
                               : panel === "archived"
-                                ? "No archived communities."
-                                : "No active communities."}
+                                ? t`No archived communities.`
+                                : t`No active communities.`}
                           </p>
                         )}
                         <ul
                           className="m-0 list-none p-0"
-                          aria-label={`${panel === "active" ? "Active" : "Archived"} communities`}
+                          aria-label={listLabel}
                         >
                           {rows.map((community, index) => {
                             const name =
                               community.name ??
                               community.slug ??
-                              "Hosted community";
+                              t`Hosted community`;
                             const url = relayUrl(community);
                             const archived = Boolean(community.archived_at);
                             return (
@@ -896,134 +909,128 @@ export function HostedCommunities({
                                   icon={<GlobeIcon size={20} />}
                                   title={name}
                                   detail={url ?? undefined}
-                                  status={archived ? "Archived" : undefined}
+                                  status={archived ? t`Archived` : undefined}
                                   actions={
-                                    <>
-                                      <MenuRoot>
-                                        <MenuTrigger
-                                          render={
-                                            <IconButton
-                                              ref={(button) => {
-                                                if (!url) return;
-                                                if (button)
-                                                  rowActions.current.set(
-                                                    url,
-                                                    button,
-                                                  );
-                                                else
-                                                  rowActions.current.delete(
-                                                    url,
-                                                  );
-                                              }}
-                                              variant="bare"
-                                              size="sm"
-                                              shape="row-end"
-                                              aria-label={`More actions for ${name}`}
-                                              icon={<DotsThreeIcon size={18} />}
-                                            />
-                                          }
-                                        />
-                                        <MenuPopup
-                                          align="end"
-                                          aria-label={`More actions for ${name}`}
-                                        >
-                                          {!archived && url && ready && (
+                                    <MenuRoot>
+                                      <MenuTrigger
+                                        render={
+                                          <IconButton
+                                            ref={(button) => {
+                                              if (!url) return;
+                                              if (button)
+                                                rowActions.current.set(
+                                                  url,
+                                                  button,
+                                                );
+                                              else
+                                                rowActions.current.delete(url);
+                                            }}
+                                            variant="bare"
+                                            size="sm"
+                                            shape="row-end"
+                                            aria-label={t`More actions for ${name}`}
+                                            icon={<DotsThreeIcon size={18} />}
+                                          />
+                                        }
+                                      />
+                                      <MenuPopup
+                                        align="end"
+                                        aria-label={t`More actions for ${name}`}
+                                      >
+                                        {!archived && url && ready && (
+                                          <MenuItem
+                                            disabled={busy}
+                                            onClick={() => void copy(url)}
+                                          >
+                                            {t`Copy address`}
+                                          </MenuItem>
+                                        )}
+                                        {archived ? (
+                                          <>
                                             <MenuItem
-                                              disabled={busy}
-                                              onClick={() => void copy(url)}
+                                              disabled={busy || !community.id}
+                                              onClick={() =>
+                                                setConfirm({
+                                                  title: t`Unarchive ${name}${where}?`,
+                                                  description: t`This address will become connectable again. Connections closed during archival will not reconnect automatically.`,
+                                                  action: t`Unarchive`,
+                                                  run: () =>
+                                                    mutate(
+                                                      "unarchive",
+                                                      community,
+                                                      t`Could not unarchive the community.`,
+                                                    ),
+                                                })
+                                              }
                                             >
-                                              Copy address
+                                              <MenuIcon>
+                                                <BoxArrowUpIcon
+                                                  size={16}
+                                                  aria-hidden="true"
+                                                />
+                                              </MenuIcon>{" "}
+                                              {t`Unarchive`}
                                             </MenuItem>
-                                          )}
-                                          {archived ? (
-                                            <>
-                                              <MenuItem
-                                                disabled={busy || !community.id}
-                                                onClick={() =>
-                                                  setConfirm({
-                                                    title: `Unarchive ${name}${where}?`,
-                                                    description:
-                                                      "This address will become connectable again. Connections closed during archival will not reconnect automatically.",
-                                                    action: "Unarchive",
-                                                    run: () =>
-                                                      mutate(
-                                                        "unarchive",
-                                                        community,
-                                                        "Could not unarchive the community.",
-                                                      ),
-                                                  })
-                                                }
-                                              >
-                                                <MenuIcon>
-                                                  <BoxArrowUpIcon
-                                                    size={16}
-                                                    aria-hidden="true"
-                                                  />
-                                                </MenuIcon>{" "}
-                                                Unarchive
-                                              </MenuItem>
-                                              <MenuLinkItem
-                                                href={deleteOnWeb}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                closeOnClick
-                                              >
-                                                <MenuIcon>
-                                                  <ArrowSquareOutIcon
-                                                    size={16}
-                                                    aria-hidden="true"
-                                                  />
-                                                </MenuIcon>{" "}
-                                                Delete on the web
-                                              </MenuLinkItem>
-                                            </>
-                                          ) : (
-                                            <>
-                                              <MenuItem
-                                                disabled={busy || !community.id}
-                                                onClick={() =>
-                                                  setTransfer(community)
-                                                }
-                                              >
-                                                <MenuIcon>
-                                                  <ArrowsLeftRightIcon
-                                                    size={16}
-                                                    aria-hidden="true"
-                                                  />
-                                                </MenuIcon>{" "}
-                                                Transfer ownership
-                                              </MenuItem>
-                                              <MenuItem
-                                                disabled={busy || !community.id}
-                                                onClick={() =>
-                                                  setConfirm({
-                                                    title: `Archive ${name}${where}?`,
-                                                    description:
-                                                      "New and existing connections stop and the address stays reserved. Archiving can’t be undone from here without unarchiving, and the community keeps counting toward your quota — it isn’t deleted.",
-                                                    action: "Archive",
-                                                    caution: "guarded",
-                                                    run: () =>
-                                                      mutate(
-                                                        "archive",
-                                                        community,
-                                                        "Could not archive the community.",
-                                                      ),
-                                                  })
-                                                }
-                                              >
-                                                <MenuIcon>
-                                                  <ArchiveIcon
-                                                    size={16}
-                                                    aria-hidden="true"
-                                                  />
-                                                </MenuIcon>{" "}
-                                                Archive
-                                              </MenuItem>
-                                            </>
-                                          )}
-                                        </MenuPopup>
-                                      </MenuRoot>
-                                    </>
+                                            <MenuLinkItem
+                                              href={deleteOnWeb}
+                                              target="_blank"
+                                              rel="noopener noreferrer"
+                                              closeOnClick
+                                            >
+                                              <MenuIcon>
+                                                <ArrowSquareOutIcon
+                                                  size={16}
+                                                  aria-hidden="true"
+                                                />
+                                              </MenuIcon>{" "}
+                                              {t`Delete on the web`}
+                                            </MenuLinkItem>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <MenuItem
+                                              disabled={busy || !community.id}
+                                              onClick={() =>
+                                                setTransfer(community)
+                                              }
+                                            >
+                                              <MenuIcon>
+                                                <ArrowsLeftRightIcon
+                                                  size={16}
+                                                  aria-hidden="true"
+                                                />
+                                              </MenuIcon>{" "}
+                                              {t`Transfer ownership`}
+                                            </MenuItem>
+                                            <MenuItem
+                                              disabled={busy || !community.id}
+                                              onClick={() =>
+                                                setConfirm({
+                                                  title: t`Archive ${name}${where}?`,
+                                                  description: t`New and existing connections stop and the address stays reserved. Archiving can’t be undone from here without unarchiving, and the community keeps counting toward your quota — it isn’t deleted.`,
+                                                  action: t`Archive`,
+                                                  caution: "guarded",
+                                                  run: () =>
+                                                    mutate(
+                                                      "archive",
+                                                      community,
+                                                      t`Could not archive the community.`,
+                                                    ),
+                                                })
+                                              }
+                                            >
+                                              <MenuIcon>
+                                                <ArchiveIcon
+                                                  size={16}
+                                                  aria-hidden="true"
+                                                />
+                                              </MenuIcon>{" "}
+                                              {t`Archive`}
+                                            </MenuItem>
+                                          </>
+                                        )}
+                                      </MenuPopup>
+                                    </MenuRoot>
                                   }
                                 />
                               </li>
@@ -1050,19 +1057,17 @@ export function HostedCommunities({
                 }
                 initialFocus={false}
                 finalFocus={false}
-                aria-label="Community address"
+                aria-label={t`Community address`}
               >
                 {shown?.copied && (
                   <p role="status" className="m-0 text-body-sm text-muted">
-                    Address copied. To join, open the community picker and
-                    choose Join a community.
+                    {t`Address copied. To join, open the community picker and choose Join a community.`}
                   </p>
                 )}
                 {shown && !shown.copied && (
                   <div role="alert" className="text-body-sm">
                     <p className="m-0">
-                      Couldn’t copy the address. Copy it manually, then open the
-                      community picker and choose Join a community:
+                      {t`Couldn’t copy the address. Copy it manually, then open the community picker and choose Join a community:`}
                     </p>
                     <p className="m-0 select-all break-all font-mono">
                       {shown.url}
@@ -1072,7 +1077,7 @@ export function HostedCommunities({
                         disabled={busy || !ready}
                         onClick={() => void copy(shown.url)}
                       >
-                        Try copying again
+                        {t`Try copying again`}
                       </Button>
                     </div>
                   </div>
@@ -1087,7 +1092,7 @@ export function HostedCommunities({
               }}
               quotaLabel={
                 quotaState
-                  ? `${quotaState.used} of ${quotaState.limit} communities used`
+                  ? t`${quotaUsed} of ${quotaLimit} communities used`
                   : null
               }
               failure={failure}
@@ -1108,7 +1113,7 @@ export function HostedCommunities({
                   const at = generation.current;
                   const reply = check(
                     await api.call("create", { name }),
-                    "Could not create the community.",
+                    t`Could not create the community.`,
                     quotaState?.limit,
                   );
                   // Join or hand off the address before refreshing, so a failed
@@ -1148,7 +1153,7 @@ export function HostedCommunities({
                 disabled={busy}
                 onClick={() => setConfirm(null)}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 ref={proceed}
@@ -1170,7 +1175,7 @@ export function HostedCommunities({
       )}
       {transfer && (
         <TransferDialog
-          name={`${transfer.name ?? transfer.slug ?? "this community"}${where}`}
+          name={`${transfer.name ?? transfer.slug ?? t`this community`}${where}`}
           busy={busy}
           failure={failure}
           close={() => setTransfer(null)}
@@ -1183,10 +1188,10 @@ export function HostedCommunities({
               if (reply.error?.code === "limit_reached")
                 throw new ApiFailure(
                   "limit_reached",
-                  "The recipient has reached their community limit.",
+                  t`The recipient has reached their community limit.`,
                   reply.correlation_id,
                 );
-              check(reply, "Could not transfer ownership.");
+              check(reply, t`Could not transfer ownership.`);
               // The community is no longer owned; drop it before refreshing.
               setCommunities((list) =>
                 list.filter((item) => item.id !== transfer.id),
@@ -1227,6 +1232,7 @@ function CreateCommunity({
   creating: boolean;
   onCreate(name: string): Promise<boolean>;
 }) {
+  const { t } = useLingui();
   const formId = useId();
   const addressInput = useRef<HTMLInputElement>(null);
   const deferredFocus = useRef<Element | null>(null);
@@ -1247,10 +1253,10 @@ function CreateCommunity({
       Boolean(
         check(
           await api.call("availability", { name }),
-          "Could not check that address.",
+          t`Could not check that address.`,
         ).available,
       ),
-    [api],
+    [api, t],
   );
   const address = useCommunityAddress(availability, enabled);
   return (
@@ -1270,11 +1276,11 @@ function CreateCommunity({
         return input ?? false;
       }}
       preventClose={creating}
-      title="Create community"
+      title={t`Create community`}
       description={
         server
           ? `Choose your community’s address on ${server}.`
-          : "Choose your community’s address."
+          : t`Choose your community’s address.`
       }
       leadingActions={
         quotaLabel && (
@@ -1291,17 +1297,17 @@ function CreateCommunity({
               close();
             }}
           >
-            Cancel
+            {t`Cancel`}
           </Button>
           <Button
             type="submit"
             form={formId}
             variant="prominent"
-            aria-label="Create community"
+            aria-label={t`Create community`}
             loading={creating}
             disabled={!address.ready || busy}
           >
-            Create
+            {t`Create`}
           </Button>
         </>
       }
@@ -1346,6 +1352,7 @@ function TransferDialog({
   close(): void;
   onTransfer(npub: string): void;
 }) {
+  const { t } = useLingui();
   const recipientInput = useRef<HTMLInputElement>(null);
   const [recipient, setRecipient] = useState("");
   const valid = /^npub1[02-9ac-hj-np-z]{58}$/.test(recipient);
@@ -1355,12 +1362,12 @@ function TransferDialog({
       onOpenChange={(open) => !open && close()}
       preventClose={busy}
       initialFocus={recipientInput}
-      title="Transfer ownership"
-      description={`Transfer ${name} to another person. You become a regular member. The recipient needs a connected Buzz identity first, and this can’t be undone.`}
+      title={t`Transfer ownership`}
+      description={t`Transfer ${name} to another person. You become a regular member. The recipient needs a connected Buzz identity first, and this can’t be undone.`}
       actions={
         <>
           <Button disabled={busy} onClick={close}>
-            Cancel
+            {t`Cancel`}
           </Button>
           <Button
             variant="destructive"
@@ -1368,17 +1375,17 @@ function TransferDialog({
             disabled={!valid}
             onClick={() => onTransfer(recipient)}
           >
-            Transfer ownership
+            {t`Transfer ownership`}
           </Button>
         </>
       }
     >
       <Field
-        label="Recipient npub"
+        label={t`Recipient npub`}
         invalid={Boolean(recipient) && !valid}
         error={
           recipient && !valid
-            ? "Enter a valid npub that starts with npub1."
+            ? t`Enter a valid npub that starts with npub1.`
             : undefined
         }
       >

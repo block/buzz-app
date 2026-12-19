@@ -1,5 +1,6 @@
 // FOUNDATION: Read-only UI context predicates for keyboard and modal plugins.
 import { Service, type Context } from "@deepseek-ai/cordis";
+import { CONVERSATION_LIST_LABEL } from "../../bundled/channels/conversation-rows";
 import {
   activeModal,
   hasOpenMenu,
@@ -7,6 +8,7 @@ import {
   observeOverlays,
 } from "../../shared/design-system/overlayLayer";
 import { pluginCallerLive } from "../../plugins/status";
+import { i18n } from "../localization/service";
 
 export type ActivePane = "main" | "side" | "sidebar" | "other";
 
@@ -30,15 +32,19 @@ declare module "@deepseek-ai/cordis" {
 
 const SIDE_PANE = "[data-panel-workspace]";
 const MAIN_PANE = "[data-main-workspace], [data-solo-focus-pane]";
-const SIDEBAR_PANE =
-  '#shell-navigation, nav[aria-label="Subscribed channels"], .shell-sidebar-default';
+
+// The sidebar landmark's label is translated, so the selector resolves the
+// same descriptor at call time (see conversation-rows).
+function sidebarPane() {
+  return `#shell-navigation, nav[aria-label="${i18n._(CONVERSATION_LIST_LABEL)}"], .shell-sidebar-default`;
+}
 
 function readActivePane(document: Document | undefined): ActivePane {
   const active = document?.activeElement;
   if (!active || active === document?.body) return "other";
   if (active.closest(SIDE_PANE)) return "side";
   if (active.closest(MAIN_PANE)) return "main";
-  if (active.closest(SIDEBAR_PANE)) return "sidebar";
+  if (active.closest(sidebarPane())) return "sidebar";
   return "other";
 }
 

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -39,7 +40,7 @@ export function ChannelHeaderMenu({
   startChat,
   afterDetails,
   size = "toolbar",
-  label = "Channel actions",
+  label,
   children,
 }: {
   channel: ChannelSummary | undefined;
@@ -58,6 +59,8 @@ export function ChannelHeaderMenu({
   /** Opens the same menu on right-click of these, instead of a `…` button. */
   children?: ReactNode;
 }) {
+  const { t } = useLingui();
+  const menuLabel = label ?? t`Channel actions`;
   const [open, setOpen] = useState(false);
   const finalFocus = useRef<(() => HTMLElement | false) | undefined>(undefined);
   const handoff = useChannelNavigation();
@@ -94,7 +97,7 @@ export function ChannelHeaderMenu({
       {finishConversion && (
         <MenuItem onClick={finishConversion}>
           <MenuIcon>{null}</MenuIcon>
-          Finish conversion
+          {t`Finish conversion`}
         </MenuItem>
       )}
       <MenuItem
@@ -112,7 +115,7 @@ export function ChannelHeaderMenu({
         <MenuIcon>
           <InfoIcon size={16} />
         </MenuIcon>
-        View channel details
+        {t`View channel details`}
       </MenuItem>
       {afterDetails?.(surface.close)}
       {menuPanels?.map((panel) => (
@@ -124,7 +127,9 @@ export function ChannelHeaderMenu({
         </MenuItem>
       ))}
       {channel && <ChannelHeaderActions channel={channel} surface={surface} />}
-      {readAction.state?.pending && <MenuNote role="status">Saving…</MenuNote>}
+      {readAction.state?.pending && (
+        <MenuNote role="status">{t`Saving…`}</MenuNote>
+      )}
       {readAction.state?.error && (
         <MenuNote role="alert">{readAction.state.error}</MenuNote>
       )}
@@ -157,8 +162,8 @@ export function ChannelHeaderMenu({
               hint="familiar"
               ref={trigger}
               size={size}
-              aria-label={label}
-              title={label}
+              aria-label={menuLabel}
+              title={menuLabel}
               data-highlight-expanded="false"
               icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
             />

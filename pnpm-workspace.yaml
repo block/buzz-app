@@ -1,3 +1,4 @@
+nodeLinker: hoisted
 patchedDependencies:
   '@base-ui/react@1.9.0': patches/@base-ui__react@1.9.0.patch
   '@deepseek-ai/cordis@4.0.2': patches/@deepseek-ai__cordis@4.0.2.patch

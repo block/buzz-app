@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
+import { useLingui } from "@lingui/react/macro";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerTool,
@@ -34,6 +35,7 @@ export const ComposerTools = memo(function ComposerTools({
   /** The tools this instance draws: the tool row's, or those placed beside Send. */
   placement?: "send" | undefined;
 }) {
+  const { t } = useLingui();
   const tools = useSyncExternalStore(
     registry.subscribe,
     registry.snapshot,
@@ -53,7 +55,7 @@ export const ComposerTools = memo(function ComposerTools({
   const render = (tool: Contribution<ComposerTool>) => (
     <ContributionBoundary
       key={contributionKey(tool)}
-      fallback={<span role="status">{tool.title} unavailable</span>}
+      fallback={<span role="status">{t`${tool.title} unavailable`}</span>}
     >
       <OwnedTool tool={tool} registry={registry} {...props} />
     </ContributionBoundary>
@@ -83,7 +85,14 @@ const OwnedTool = memo(function OwnedTool({
   tool: Contribution<ComposerTool>;
   registry: ContributionReader<ComposerTool>;
 }) {
+  const { t } = useLingui();
   const current = useRef(props);
+  // The capture effect's cleanup cancels an active recording, so a locale
+  // change must not re-run it. The fallback resolves at call time through
+  // this ref; the bound translator reads the live catalog when called.
+  const cantEditMessage = useRef(
+    () => t`The message can't be edited right now`,
+  );
   useLayoutEffect(() => {
     current.current = props;
   });
@@ -153,7 +162,7 @@ const OwnedTool = memo(function OwnedTool({
       insertResource: (resource) =>
         active()
           ? current.current.insertResource(resource)
-          : "The message can't be edited right now",
+          : cantEditMessage.current(),
       focus: () => {
         if (active()) current.current.focus();
       },

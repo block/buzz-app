@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { TrashIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
@@ -20,10 +21,11 @@ export function WorkflowWebhookFields({
   urlError: string | undefined;
   headersError: string | undefined;
 }) {
+  const { t } = useLingui();
   const headers = step.headers ?? [];
   return (
     <>
-      <Field label="Webhook URL" error={urlError}>
+      <Field label={t`Webhook URL`} error={urlError}>
         <Input
           value={step.url ?? ""}
           disabled={disabled}
@@ -32,7 +34,7 @@ export function WorkflowWebhookFields({
         />
       </Field>
       <Select
-        label="HTTP method"
+        label={t`HTTP method`}
         variant="field"
         value={step.method ?? ""}
         disabled={disabled}
@@ -40,7 +42,7 @@ export function WorkflowWebhookFields({
           {
             label: "",
             options: [
-              { value: "", label: "Relay default" },
+              { value: "", label: t`Relay default` },
               ...[
                 "GET",
                 "POST",
@@ -56,50 +58,51 @@ export function WorkflowWebhookFields({
         onValueChange={(method) => update({ method })}
       />
       <p className="text-body-sm text-subtle">
-        The relay checks permission and destination safety. Webhook steps
-        require a channel owner or admin. Configuration, including headers, is
-        visible to channel members. Do not put secrets here.
+        {t`The relay checks permission and destination safety. Webhook steps require a channel owner or admin. Configuration, including headers, is visible to channel members. Do not put secrets here.`}
       </p>
       <div className="workflow-options">
-        <span className="text-label-sm">Headers</span>
-        {headers.map((header, index) => (
-          <div className="workflow-header-row" key={header.id}>
-            <Field label={`Header ${index + 1} name`}>
-              <Input
+        <span className="text-label-sm">{t`Headers`}</span>
+        {headers.map((header, index) => {
+          const ordinal = index + 1;
+          return (
+            <div className="workflow-header-row" key={header.id}>
+              <Field label={t`Header ${ordinal} name`}>
+                <Input
+                  disabled={disabled}
+                  value={header.name}
+                  onValueChange={(name) =>
+                    update({
+                      headers: headers.map((item, i) =>
+                        i === index ? { ...item, name } : item,
+                      ),
+                    })
+                  }
+                />
+              </Field>
+              <Field label={t`Header ${ordinal} value`}>
+                <Input
+                  disabled={disabled}
+                  value={header.value}
+                  onValueChange={(value) =>
+                    update({
+                      headers: headers.map((item, i) =>
+                        i === index ? { ...item, value } : item,
+                      ),
+                    })
+                  }
+                />
+              </Field>
+              <IconButton
+                aria-label={t`Remove header ${ordinal}`}
+                icon={<TrashIcon size={16} aria-hidden="true" />}
                 disabled={disabled}
-                value={header.name}
-                onValueChange={(name) =>
-                  update({
-                    headers: headers.map((item, i) =>
-                      i === index ? { ...item, name } : item,
-                    ),
-                  })
+                onClick={() =>
+                  update({ headers: headers.filter((_, i) => i !== index) })
                 }
               />
-            </Field>
-            <Field label={`Header ${index + 1} value`}>
-              <Input
-                disabled={disabled}
-                value={header.value}
-                onValueChange={(value) =>
-                  update({
-                    headers: headers.map((item, i) =>
-                      i === index ? { ...item, value } : item,
-                    ),
-                  })
-                }
-              />
-            </Field>
-            <IconButton
-              aria-label={`Remove header ${index + 1}`}
-              icon={<TrashIcon size={16} aria-hidden="true" />}
-              disabled={disabled}
-              onClick={() =>
-                update({ headers: headers.filter((_, i) => i !== index) })
-              }
-            />
-          </div>
-        ))}
+            </div>
+          );
+        })}
         {headersError && (
           <p className="text-danger" role="alert">
             {headersError}
@@ -117,10 +120,10 @@ export function WorkflowWebhookFields({
             })
           }
         >
-          Add header
+          {t`Add header`}
         </Button>
       </div>
-      <Field label="Request body (optional)">
+      <Field label={t`Request body (optional)`}>
         <Textarea
           variant="code"
           rows={4}

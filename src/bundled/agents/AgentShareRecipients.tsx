@@ -1,6 +1,7 @@
 import { viewerMember } from "../../features/relay/membership";
 // Who Share sends an agent to: people by direct message, or a channel the
 // viewer belongs to, found with one search as Share access does.
+import { useLingui } from "@lingui/react/macro";
 import { useSyncExternalStore, type Ref } from "react";
 import { usePeople } from "../../features/direct-messages/usePeople";
 import {
@@ -69,6 +70,7 @@ export function AgentShareRecipients({
   onQueryChange(query: string): void;
   onChange(targets: ShareTarget[]): void;
 }) {
+  const { t } = useLingui();
   const directory = usePeople(session, query);
   const list = useSyncExternalStore(
     session.channels.subscribeList,
@@ -159,8 +161,8 @@ export function AgentShareRecipients({
     <>
       <SearchField
         inputRef={inputRef}
-        label="Search people and channels"
-        placeholder="Send to people or a channel"
+        label={t`Search people and channels`}
+        placeholder={t`Send to people or a channel`}
         value={query}
         disabled={disabled}
         onValueChange={onQueryChange}
@@ -169,24 +171,24 @@ export function AgentShareRecipients({
       <div className={`${styles.results} buzz-thin-scrollbar`}>
         {/* Its rows stay put as picks change, so it names no count; Send does. */}
         {group("Chosen", first)}
-        {group("People", people)}
-        {group("Channels", channels)}
+        {group(t`People`, people)}
+        {group(t`Channels`, channels)}
         {directory.loading && !people.length ? (
           <p
             role="status"
             className={`${styles.note} text-body-sm text-subtle`}
           >
-            {needle ? "Searching…" : "Loading people…"}
+            {needle ? t`Searching…` : t`Loading people…`}
           </p>
         ) : (
           !people.length &&
           !channels.length && (
             <p className={`${styles.note} text-body-sm text-subtle`}>
               {directory.tooShort
-                ? `Type at least ${SEARCH_MIN_CHARS} characters to search people.`
+                ? t`Type at least ${SEARCH_MIN_CHARS} characters to search people.`
                 : needle
-                  ? "No people or channels match your search."
-                  : "No one else to send to yet."}
+                  ? t`No people or channels match your search.`
+                  : t`No one else to send to yet.`}
             </p>
           )
         )}

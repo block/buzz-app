@@ -1,3 +1,5 @@
+import { i18n } from "../../features/localization/service";
+import { msg } from "@lingui/core/macro";
 import { Service, type Context } from "@deepseek-ai/cordis";
 import { isValidElement } from "react";
 import {
@@ -497,15 +499,18 @@ export class SoloNavigationService extends Service implements SoloNavigation {
           (label, title) => {
             const key = `solo-region-title:${label}`;
             const scope = connection.scope;
-            if (!scope) return title ?? "Plugin chats";
+            if (!scope) return title ?? i18n._(msg`Plugin chats`);
             const cacheKey = `${scope}/${label}`;
             if (title && this.titles.get(cacheKey) !== title) {
               this.titles.set(cacheKey, title);
               writeView(scope, key, title);
             }
             const saved =
-              this.titles.get(cacheKey) ?? readView(scope, key, "Plugin chats");
-            return typeof saved === "string" ? saved : "Plugin chats";
+              this.titles.get(cacheKey) ??
+              readView(scope, key, i18n._(msg`Plugin chats`));
+            return typeof saved === "string"
+              ? saved
+              : i18n._(msg`Plugin chats`);
           },
           (label) => pluginForRegionLabel(label)?.enabled === false,
         );
@@ -858,5 +863,7 @@ export function prepareSoloMove(session: RelaySession, channelId: string) {
     .regions.find((region) =>
       region.channels.some((channel) => channel.id === channelId),
     );
-  return region ? `This chat is managed by ${region.title}.` : undefined;
+  if (!region) return undefined;
+  const title = region.title;
+  return i18n._(msg`This chat is managed by ${title}.`);
 }

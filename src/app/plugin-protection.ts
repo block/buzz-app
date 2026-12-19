@@ -1,14 +1,18 @@
+import { msg } from "@lingui/core/macro";
 import { useEffect, useState } from "react";
 import type { PluginManager } from "../plugins/manager";
+import { i18n } from "../features/localization/service";
 
 /** The sentence a plugin's delete confirmation adds when it still protects
  * agents, or "" when it protects none. */
 export function protectionNotice(names: readonly string[]) {
   if (!names.length) return "";
-  const last = names[names.length - 1];
+  const last = names[names.length - 1] ?? "";
   const list =
     names.length === 1 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
-  return ` It protects ${list}. Deleting it removes their protection, so they run without security checks.`;
+  return i18n._(
+    msg` It protects ${list}. Deleting it removes their protection, so they run without security checks.`,
+  );
 }
 
 /** What plugin `id` protects while its delete confirmation is open, or
@@ -28,10 +32,11 @@ export function useProtectionNotice(
         if (current) setNotice(protectionNotice(names));
       },
       (reason) => {
-        if (current)
-          setNotice(
-            ` Buzz couldn’t check which agents it protects: ${reason instanceof Error ? reason.message : String(reason)}`,
-          );
+        if (!current) return;
+        const cause = reason instanceof Error ? reason.message : String(reason);
+        setNotice(
+          i18n._(msg` Buzz couldn’t check which agents it protects: ${cause}`),
+        );
       },
     );
     return () => {

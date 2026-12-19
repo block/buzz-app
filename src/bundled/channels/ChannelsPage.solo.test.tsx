@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { i18n } from "../../features/localization/service";
 import { afterEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "../../features/relay/session";
 import { ChatNotStarted } from "../../features/relay/channel-writes";
@@ -924,6 +925,7 @@ it("keeps refused-start restoration visibly retryable when window ownership fail
   });
   f.mountWithToasts();
   const user = userEvent.setup();
+  const originalLocale = i18n.locale;
   try {
     await user.type(
       await screen.findByRole("textbox", { name: "Message your agents" }),
@@ -946,29 +948,61 @@ it("keeps refused-start restoration visibly retryable when window ownership fail
     const retry = () =>
       screen.findByRole("button", { name: "Retry restoring message" });
     const firstRetry = await retry();
+    // The offered action keeps its event-time label; a second failure offers a
+    // fresh action in the locale current at that failure.
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    // The visible toast keeps its captured EN label; nothing new is offered.
+    expect(firstRetry).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "Повторить восстановление сообщения",
+      }),
+    ).toBeNull();
     fireEvent.click(firstRetry);
     // The toast consumes its action before invoking it; a second failure must
     // offer a new action retaining the same refused prompt.
     await waitFor(() => expect(firstRetry).not.toBeInTheDocument());
-    const offeredAgain = await retry();
+    await screen.findByRole("button", {
+      name: "Повторить восстановление сообщения",
+    });
+    // The visible toast keeps its captured label; restore the locale before
+    // the composer assertions query English accessible names.
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+    const retryAgain = await screen.findByRole("button", {
+      name: "Повторить восстановление сообщения",
+    });
     Object.defineProperty(navigator, "locks", {
       configurable: true,
       value: available,
     });
-    fireEvent.click(offeredAgain);
+    fireEvent.click(retryAgain);
     await waitFor(() =>
       expect(
         screen.getByRole("textbox", { name: "Message your agents" }),
       ).toHaveTextContent("Keep this message"),
     );
-    await waitFor(() =>
+    // One barrier: the EN absence cannot synchronize the dismissal of the
+    // RU-labeled action the test last clicked.
+    await waitFor(() => {
       expect(
         screen.queryByRole("button", { name: "Retry restoring message" }),
-      ).toBeNull(),
-    );
+      ).toBeNull();
+      expect(
+        screen.queryByRole("button", {
+          name: "Повторить восстановление сообщения",
+        }),
+      ).toBeNull();
+    });
     expect(f.send).toHaveBeenCalledOnce();
     expect(f.session.channelWrites.start).toHaveBeenCalledOnce();
   } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
     if (descriptor) Object.defineProperty(navigator, "locks", descriptor);
     else Reflect.deleteProperty(navigator, "locks");
   }

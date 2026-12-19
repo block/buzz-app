@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import type { Conversation } from "../../features/conversation/service";
 import { prepareSoloMove } from "../../features/channel-navigation/solo-navigation";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
@@ -106,6 +107,7 @@ export function SoloToolbar({
   onMove,
   membershipInHeader = false,
 }: SoloToolbarProps & { membershipInHeader?: boolean }) {
+  const { t } = useLingui();
   const menus = useSyncExternalStore(
     chatMenus?.subscribe ?? noSubscription,
     () => chatMenus?.snapshot(),
@@ -116,6 +118,7 @@ export function SoloToolbar({
       region.reason !== "disabled" &&
       region.channels.some((item) => item.id === channel.id),
   );
+  const regionTitle = region?.title;
   const actionsTrigger = useRef<HTMLButtonElement>(null);
   // Each dialog returns focus to the control that opened it.
   const [settingsOpen, setSettingsOpen] = useState<{
@@ -138,18 +141,18 @@ export function SoloToolbar({
           shape="capsule"
           onClick={() => soloNavigationFor(session)?.reveal(channel.id)}
         >
-          In {region.title}
+          {t`In ${regionTitle}`}
         </Button>
       )}
       {channel.archived ? (
-        <span>Archived</span>
+        <span>{t`Archived`}</span>
       ) : (
         <>
           {!membershipInHeader && (
             <ChannelMembersButton
               session={session}
               channelId={channel.id}
-              label="Share access"
+              label={t`Share access`}
               owner={owner}
               navigator={navigator}
               signal={signal}
@@ -167,20 +170,20 @@ export function SoloToolbar({
                 hint="familiar"
                 ref={actionsTrigger}
                 size="toolbar"
-                aria-label="Chat actions"
-                title="Chat actions"
+                aria-label={t`Chat actions`}
+                title={t`Chat actions`}
                 icon={<DotsThreeIcon size="1rem" aria-hidden="true" />}
               />
             }
           />
-          <MenuPopup aria-label="Chat actions" align="end">
+          <MenuPopup aria-label={t`Chat actions`} align="end">
             {onOpen && (
               <>
                 <MenuItem onClick={onOpen}>
                   <MenuIcon>
                     <ArrowSquareOutIcon size={14} />
                   </MenuIcon>
-                  Open in main view
+                  {t`Open in main view`}
                 </MenuItem>
                 <MenuSeparator />
               </>
@@ -254,7 +257,7 @@ export function SoloToolbar({
       )}
       {readError && (
         <ToastNotice
-          title="Read state couldn’t be saved"
+          title={t`Read state couldn’t be saved`}
           description={readError}
           onDismiss={() => setReadError(undefined)}
         />
@@ -280,6 +283,7 @@ export function SoloToolbar({
  * the store keeps a move record for it, pending or failed, and until its
  * failure is dismissed. */
 export function useSoloMoveRecovery(session: RelaySession) {
+  const { t } = useLingui();
   const preferences = session.sidebarPreferences;
   const placement = useSyncExternalStore(
     preferences.subscribe,
@@ -318,7 +322,7 @@ export function useSoloMoveRecovery(session: RelaySession) {
       tracked.has(channelId) && (
         <ToastNotice
           key={`${id}:${error}`}
-          title="Chat wasn’t moved"
+          title={t`Chat wasn’t moved`}
           description={error}
           onDismiss={() => {
             preferences.dismissMoveError(channelId);
@@ -333,7 +337,7 @@ export function useSoloMoveRecovery(session: RelaySession) {
               track(channelId, preferences.retryMove(channelId))
             }
           >
-            Retry move
+            {t`Retry move`}
           </Button>
         </ToastNotice>
       ),

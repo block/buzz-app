@@ -1,4 +1,7 @@
+import { useLingui } from "@lingui/react/macro";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { readView, writeView } from "../../shared/view-state";
 
@@ -21,8 +24,10 @@ export function rememberPrivacyConfirmation(scope: string) {
 
 export function privacyConsequence(visibility: Visibility) {
   return visibility === "private"
-    ? "Only channel members will have access."
-    : "Everyone in this community will be able to view this channel’s full history.";
+    ? i18n._(msg`Only channel members will have access.`)
+    : i18n._(
+        msg`Everyone in this community will be able to view this channel’s full history.`,
+      );
 }
 
 export function ChannelPrivacyConfirmation({
@@ -36,6 +41,7 @@ export function ChannelPrivacyConfirmation({
   checked: boolean;
   onCheckedChange(checked: boolean): void;
 }) {
+  const { t } = useLingui();
   return (
     <div style={{ display: "grid", gap: "var(--space-4)" }}>
       <BaseDialog.Description>
@@ -43,7 +49,7 @@ export function ChannelPrivacyConfirmation({
       </BaseDialog.Description>
       {!hidePreference && (
         <Checkbox
-          label="Don’t show me this again"
+          label={t`Don’t show me this again`}
           checked={checked}
           onCheckedChange={onCheckedChange}
         />

@@ -1,4 +1,5 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { useLingui } from "@lingui/react/macro";
 import { useConversationPresentation } from "./ConversationPresentation";
 import {
   useContext,
@@ -188,6 +189,7 @@ export function MessageLink({
   source?: Readonly<{ url: string; occurrence: number }> | undefined;
 }) {
   const active = useConversationPresentation();
+  const { t } = useLingui();
   const renderers = useSyncExternalStore(
     registry?.subscribe ?? subscribe,
     registry?.snapshot ?? snapshot,
@@ -303,7 +305,7 @@ export function MessageLink({
   // A raw destination has no name to show.
   const shown =
     withheldChannel && label === undefined
-      ? "Private channel"
+      ? t`Private channel`
       : (current ?? children);
   // A raw message destination names its author once read; a draft never reads.
   const byline = useLinkedMessageByline(
@@ -317,7 +319,7 @@ export function MessageLink({
     current ??
     label ??
     (withheldChannel
-      ? "Private channel"
+      ? t`Private channel`
       : (byline ?? (chatName || undefined) ?? channelName));
   const [menuOpen, setMenuOpen] = useState(false);
   const [menuAnchor, setMenuAnchor] = useState<HTMLAnchorElement>();
@@ -401,10 +403,10 @@ export function MessageLink({
     setNotice(undefined);
     try {
       await writeClipboardText(url);
-      setNotice({ text: "Link copied", error: false });
+      setNotice({ text: t`Link copied`, error: false });
     } catch {
       setNotice({
-        text: "Couldn’t copy the link. Try again from the link menu.",
+        text: t`Couldn’t copy the link. Try again from the link menu.`,
         error: true,
       });
     } finally {
@@ -445,7 +447,7 @@ export function MessageLink({
         setNotice(undefined);
         void invoke("plugin:opener|open_url", { url }).catch(() => {
           setNotice({
-            text: "Couldn’t open the link in your browser.",
+            text: t`Couldn’t open the link in your browser.`,
             error: true,
           });
         });
@@ -545,12 +547,12 @@ export function MessageLink({
         ? undefined
         : preview
           ? {
-              label: "Message preview",
+              label: t`Message preview`,
               body,
             }
           : named
             ? {
-                label: "Channel preview",
+                label: t`Channel preview`,
                 body: <ChannelLinkPreview channel={named} />,
               }
             : offered
@@ -577,9 +579,9 @@ export function MessageLink({
     const root =
       card ??
       (active && interactive && session && referenced
-        ? { label: "Channel preview", body: null }
+        ? { label: t`Channel preview`, body: null }
         : active && interactive && host && entry
-          ? { label: "Link preview", body: null }
+          ? { label: t`Link preview`, body: null }
           : undefined);
     // A card with its own controls is not itself the link's destination.
     const controls = !!card && "controls" in card;
@@ -687,7 +689,7 @@ export function MessageLink({
                   <MenuIcon>
                     <ThreadIcon size={16} />
                   </MenuIcon>
-                  Open link
+                  {t`Open link`}
                 </MenuItem>
               ) : (
                 <MenuLinkItem
@@ -699,14 +701,14 @@ export function MessageLink({
                   <MenuIcon>
                     <BrowserIcon size={16} />
                   </MenuIcon>
-                  Open in browser
+                  {t`Open in browser`}
                 </MenuLinkItem>
               )}
               <MenuItem disabled={copying} onClick={() => void copy()}>
                 <MenuIcon>
                   <CopyIcon size={16} />
                 </MenuIcon>
-                Copy link
+                {t`Copy link`}
               </MenuItem>
               {external && web && panels && (
                 <LinkPanelMenuItem

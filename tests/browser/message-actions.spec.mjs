@@ -530,7 +530,7 @@ test("message actions reveal, copy, restore focus and reply across responsive la
   // menu does not change under the journey.
   await row.getByText(event.content, { exact: true }).click();
   await expect
-    .poll(async () => (await readJournal(page))?.state.frontiers["alpha"] ?? 0)
+    .poll(async () => (await readJournal(page))?.state.frontiers.alpha ?? 0)
     .toBeGreaterThanOrEqual(event.created_at);
   // Let that read publish before the journey holds the clock: a held clock
   // would sign it at a time the relay rejects.

@@ -1,8 +1,10 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { WarningCircleIcon } from "../../shared/design-system/icons";
 
 export function activityOutcomeLabel(state: string) {
-  if (state === "error") return "Couldn’t finish";
-  if (state === "stopped") return "Stopped";
+  if (state === "error") return i18n._(msg`Couldn’t finish`);
+  if (state === "stopped") return i18n._(msg`Stopped`);
   return undefined;
 }
 
@@ -10,9 +12,11 @@ export function activityOutcomeReason(state: string, reason?: string) {
   if (state === "error")
     return (
       reason ||
-      "This request ended before it could finish. Try again in a new thread, or choose a different model."
+      i18n._(
+        msg`This request ended before it could finish. Try again in a new thread, or choose a different model.`,
+      )
     );
-  return "This request was stopped.";
+  return i18n._(msg`This request was stopped.`);
 }
 
 /** Confirmed failure and cancellation share geometry, with distinct meaning. */

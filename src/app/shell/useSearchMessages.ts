@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { plainText } from "../../features/markdown/plain-text";
 import { workflowOwner } from "../../features/relay/workflow-attribution";
 import {
@@ -55,6 +57,7 @@ export type SearchMessage = Readonly<{
   /** Kind 40002: self-declared agent output, as message rows read it. */
   agentEnvelope?: true;
   createdAt: number;
+  /** Original relay text, never localized: presentation translates at render. */
   preview: string;
   /** The searchable text, whitespace kept, for snippets and previews. */
   text: string;
@@ -72,7 +75,9 @@ export const SEARCH_KINDS = [9, 40002, 40008];
 export function eventText(event: { kind: number; content: string }) {
   if (event.kind !== 40002) return event.content;
   const body = objectBody(event.content);
-  return typeof body?.content === "string" ? body.content : "Agent message";
+  return typeof body?.content === "string"
+    ? body.content
+    : i18n._(msg`Agent message`);
 }
 
 type IndexedEvent = {
@@ -132,14 +137,15 @@ export function eventMentions(event: IndexedEvent): PreviewMentions {
 type Result = {
   owner: object;
   messages: readonly SearchMessage[];
-  error?: string;
+  /** Semantic failure state; the view translates in the current locale. */
+  error?: { reason: string; scoped: boolean };
   ambiguousAuthor?: boolean;
   /** The one author a typed `from:` name resolved to. */
   namedAuthor?: string;
   /** The resolved filter and the page that follows, while one may exist. */
   next?: { filter: ReadFilter; page: number };
   loadingMore?: boolean;
-  moreError?: string;
+  moreError?: { reason: string };
 };
 
 /** Returns the single non-empty channel tag on a searchable message kind. */
@@ -650,7 +656,13 @@ export function useSearchMessages(
             replace({
               owner,
               messages: [],
-              error: `Message search couldn’t finish${error instanceof Error && error.message ? `: ${error.message.slice(0, 240)}` : "."}${scopedChannelId ? " Try again." : " Pages and conversations are still available."}`,
+              error: {
+                reason:
+                  error instanceof Error && error.message
+                    ? error.message.slice(0, 240)
+                    : "",
+                scoped: !!scopedChannelId,
+              },
             });
         });
     });
@@ -700,7 +712,12 @@ export function useSearchMessages(
         const { loadingMore: _, ...rest } = previous;
         replace({
           ...rest,
-          moreError: `More messages couldn’t load${error instanceof Error && error.message ? `: ${error.message.slice(0, 240)}` : "."}`,
+          moreError: {
+            reason:
+              error instanceof Error && error.message
+                ? error.message.slice(0, 240)
+                : "",
+          },
         });
       });
   }, [owner, replace, session, channelId, newestFirst]);

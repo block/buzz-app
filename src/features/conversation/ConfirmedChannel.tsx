@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { MessageLoading } from "../messages/MessageLoading";
 import { useSheetReady } from "../messages/sheet-reveal";
@@ -14,7 +16,7 @@ import type { RelaySession } from "../relay/session";
 type ChannelView = "thread" | "conversation";
 type Session = Pick<RelaySession, "recovery" | "live" | "channels" | "viewer">;
 
-const DID_NOT_LOAD = "This conversation didn’t load.";
+const DID_NOT_LOAD = msg`This conversation didn’t load.`;
 
 /** `channel`, when a view can be mounted on it.
  *
@@ -108,6 +110,7 @@ function Unavailable({
   channelId: string;
   channel: ChannelSummary | undefined;
 }) {
+  const { t } = useLingui();
   const list = useSyncExternalStore(
     session.channels.subscribeList,
     session.channels.list,
@@ -124,23 +127,23 @@ function Unavailable({
   );
   const reason = () => {
     if (channel && !channel.cached) {
-      if (channel.archived) return "This conversation is archived.";
+      if (channel.archived) return t`This conversation is archived.`;
       if (channel.readOnly)
-        return "You have read-only access to this conversation.";
-      return "This conversation is no longer available.";
+        return t`You have read-only access to this conversation.`;
+      return t`This conversation is no longer available.`;
     }
     if (!channel && session.channels.revoked?.(channelId))
-      return "This conversation is no longer available.";
+      return t`This conversation is no longer available.`;
     if (session.channels.cachedOnly)
       return channel
-        ? "This conversation will appear once Buzz reconnects."
-        : "This conversation may appear once Buzz reconnects.";
-    if (list.status === "unavailable") return DID_NOT_LOAD;
+        ? t`This conversation will appear once Buzz reconnects.`
+        : t`This conversation may appear once Buzz reconnects.`;
+    if (list.status === "unavailable") return t(DID_NOT_LOAD);
     if (!channel && list.rosterAsOf !== undefined)
-      return "This conversation is no longer available.";
+      return t`This conversation is no longer available.`;
     if (list.status === "error" || roster === "error" || roster === "deferred")
-      return retrying ? undefined : DID_NOT_LOAD;
-    return roster === "verified" ? DID_NOT_LOAD : undefined;
+      return retrying ? undefined : t(DID_NOT_LOAD);
+    return roster === "verified" ? t(DID_NOT_LOAD) : undefined;
   };
   const text = reason();
   const { shown } = useRecovery(session.recovery);
@@ -154,7 +157,9 @@ function Unavailable({
   ) : (
     <>
       <MessageLoading
-        label={view === "thread" ? "Loading thread…" : "Loading conversation…"}
+        label={
+          view === "thread" ? t`Loading thread…` : t`Loading conversation…`
+        }
         placeholders={view !== "thread"}
       />
       {retrying && <ComposerRecoveryNotice recovery={session.recovery} />}

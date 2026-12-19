@@ -556,7 +556,7 @@ it.each([
   "copies only rendered bindings through first and legacy re-forward: %s",
   async (_name, body, visible) => {
     const hidden = keypair();
-    const content = "Hello @Visible\n\n" + body;
+    const content = `Hello @Visible\n\n${body}`;
     const labels = [
       { id: recipient.pubkey, names: ["Visible"] },
       { id: hidden.pubkey, names: ["Secret"] },

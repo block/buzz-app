@@ -1,3 +1,7 @@
+import { useLingui } from "@lingui/react/macro";
+import type { MessageDescriptor } from "@lingui/core";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../features/localization/service";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import styles from "./DeveloperSettings.module.css";
@@ -10,17 +14,20 @@ import {
 } from "../features/developer/client-metrics";
 
 const METRICS_POLL_MS = 2000;
-const ms = (value: number | undefined) =>
-  value === undefined ? "–" : `${Math.round(value)} ms`;
+const ms = (value: number | undefined) => {
+  if (value === undefined) return "–";
+  const rounded = Math.round(value);
+  return i18n._(msg`${rounded} ms`.id, { rounded });
+};
 type Summary = ReturnType<typeof clientMetrics.summary>;
 type Loads = Summary["opens"]["bySource"][OpenSource];
 type Phase = Summary["phases"][number];
 
-const SOURCES: readonly [OpenSource, string][] = [
-  ["memory", "Memory"],
-  ["disk", "Disk"],
-  ["disk-late", "Disk, late"],
-  ["network", "Server"],
+const SOURCES: readonly [OpenSource, MessageDescriptor][] = [
+  ["memory", msg`Memory`],
+  ["disk", msg`Disk`],
+  ["disk-late", msg`Disk, late`],
+  ["network", msg`Server`],
 ];
 // Emphasis: the wait is what caching and relay work change; render is context.
 const WAIT = "bg-affordance-accent-prominent";
@@ -45,9 +52,13 @@ function LoadRow({
   loads: Loads;
   scale: number;
 }) {
+  const { t } = useLingui();
   const wait = loads.waitP50 ?? 0;
   const render = loads.renderP50 ?? 0;
   const width = (value: number) => `${(value / scale) * 100}%`;
+  const waitMs = ms(wait);
+  const renderMs = ms(render);
+  const p90Ms = ms(loads.p90);
   return (
     <li className={styles.loadRow}>
       <span className="text-body-sm">
@@ -56,7 +67,7 @@ function LoadRow({
       <span className="text-body-sm tabular-nums">{ms(loads.p50)}</span>
       <span
         className={styles.loadBar}
-        title={`Wait ${ms(wait)}, render ${ms(render)}`}
+        title={t`Wait ${waitMs}, render ${renderMs}`}
       >
         {loads.n > 0 && wait > 0 && (
           <span className={WAIT} style={{ width: width(wait) }} />
@@ -67,8 +78,8 @@ function LoadRow({
       </span>
       <span className={`${styles.loadDetail} text-metadata tabular-nums`}>
         {loads.n
-          ? `wait ${ms(wait)} · render ${ms(render)} · p90 ${ms(loads.p90)}`
-          : "No opens yet"}
+          ? t`wait ${waitMs} · render ${renderMs} · p90 ${p90Ms}`
+          : t`No opens yet`}
       </span>
     </li>
   );
@@ -83,14 +94,8 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-const phaseName = (phase: Phase, index: number) =>
-  phase.kind === "open"
-    ? "App open"
-    : index
-      ? `Reconnect ${index}`
-      : "Latest reconnect";
-
 export function ClientMetricsPanel() {
+  const { t } = useLingui();
   const [summary, setSummary] = useState(clientMetrics.summary);
   useEffect(() => {
     const timer = setInterval(
@@ -126,11 +131,24 @@ export function ClientMetricsPanel() {
     ),
   );
   const [first, ...reconnects] = phases;
+  const firstRoutes = first?.routes;
+  const skipped = opens.skipped;
+  const longTasks = mainThread.longTasks;
+  const longTaskTotal = ms(mainThread.longTaskMs);
   const cpu = (stage: string) => mainThread.cpu[stage];
   const cpuLine = (label: string, stage: string) => {
     const entry = cpu(stage);
-    return entry ? `${label}: ${ms(entry.ms)} for ${entry.count} events` : "";
+    if (!entry) return "";
+    const duration = ms(entry.ms);
+    const count = entry.count;
+    return t`${label}: ${duration} for ${count} events`;
   };
+  const phaseName = (phase: Phase, index: number) =>
+    phase.kind === "open"
+      ? t`App open`
+      : index
+        ? t`Reconnect ${index}`
+        : t`Latest reconnect`;
 
   return (
     <section
@@ -140,12 +158,12 @@ export function ClientMetricsPanel() {
       <div className={styles.metricsHeader}>
         <InlineHeader
           id="client-performance-title"
-          title="Client performance"
-          subtitle="This window, since launch. Data stays on this device."
+          title={t`Client performance`}
+          subtitle={t`This window, since launch. Data stays on this device.`}
           actions={
             <div className={styles.actions}>
               <Button type="button" size="sm" onClick={download}>
-                Export JSON
+                {t`Export JSON`}
               </Button>
               <Button
                 type="button"
@@ -155,17 +173,17 @@ export function ClientMetricsPanel() {
                   setSummary(clientMetrics.summary());
                 }}
               >
-                Reset
+                {t`Reset`}
               </Button>
             </div>
           }
         />
         <SettingsGroup layout="form">
           <dl className={styles.metrics}>
-            <Stat label="Channel opens" value={String(opens.n)} />
-            <Stat label="Median load" value={ms(opens.p50)} />
+            <Stat label={t`Channel opens`} value={String(opens.n)} />
+            <Stat label={t`Median load`} value={ms(opens.p50)} />
             <Stat
-              label="From cache"
+              label={t`From cache`}
               value={
                 opens.cacheHitRate === undefined
                   ? "–"
@@ -173,9 +191,9 @@ export function ClientMetricsPanel() {
               }
             />
           </dl>
-          {opens.skipped > 0 && (
+          {skipped > 0 && (
             <p className="m-0 text-body-sm text-muted">
-              {opens.skipped} opens not timed: no visible messages to paint.
+              {t`${skipped} opens not timed: no visible messages to paint.`}
             </p>
           )}
         </SettingsGroup>
@@ -184,23 +202,24 @@ export function ClientMetricsPanel() {
       <section aria-labelledby="metrics-loads">
         <InlineHeader
           id="metrics-loads"
-          title="Channel load"
-          subtitle="Median load time by source. Wait and render medians may not add up to the total."
+          title={t`Channel load`}
+          subtitle={t`Median load time by source. Wait and render medians may not add up to the total.`}
         />
         <SettingsGroup layout="form">
           <p className="m-0 flex flex-wrap gap-x-4 text-metadata">
             <span className="flex items-center gap-1.5">
-              <Swatch className={WAIT} /> Wait: disk read or server request
+              <Swatch className={WAIT} /> {t`Wait: disk read or server request`}
             </span>
             <span className="flex items-center gap-1.5">
-              <Swatch className={RENDER} /> Render: rows in memory to on screen
+              <Swatch className={RENDER} />{" "}
+              {t`Render: rows in memory to on screen`}
             </span>
           </p>
           <ul className="m-0 list-none space-y-6 p-0">
             {rows.map(([source, label]) => (
               <LoadRow
                 key={source}
-                label={label}
+                label={t(label)}
                 loads={opens.bySource[source]}
                 scale={scale}
               />
@@ -212,29 +231,29 @@ export function ClientMetricsPanel() {
       <section aria-labelledby="metrics-live">
         <InlineHeader
           id="metrics-live"
-          title="Live subscriptions"
-          subtitle="A subscription is live after stored events arrive (EOSE), and settled when live or failed."
+          title={t`Live subscriptions`}
+          subtitle={t`A subscription is live after stored events arrive (EOSE), and settled when live or failed.`}
         />
         <SettingsGroup layout="form">
           {!first && (
             <p className="m-0 text-body-sm text-muted">
-              No connection measurements yet.
+              {t`No connection measurements yet.`}
             </p>
           )}
           {first && (
             <dl className={styles.metrics}>
-              <Stat label="Connected" value={ms(first.authMs)} />
+              <Stat label={t`Connected`} value={ms(first.authMs)} />
               <Stat
                 label={
-                  first.routes ? `All ${first.routes} settled` : "All settled"
+                  firstRoutes ? t`All ${firstRoutes} settled` : t`All settled`
                 }
                 value={ms(first.coverageMs)}
               />
               <Stat
-                label="Each, median / slowest"
+                label={t`Each, median / slowest`}
                 value={`${ms(first.routeMs.p50)} / ${ms(first.routeMs.max)}`}
               />
-              <Stat label="Failed" value={String(first.routeErrors)} />
+              <Stat label={t`Failed`} value={String(first.routeErrors)} />
             </dl>
           )}
           {reconnects.length > 0 && (
@@ -242,29 +261,31 @@ export function ClientMetricsPanel() {
               className={styles.history}
               // biome-ignore lint/a11y/noNoninteractiveTabindex: Scroll owner supports keyboard panning of connection history.
               tabIndex={0}
-              aria-label="Connection history"
+              aria-label={t`Connection history`}
             >
               <table className="text-body-sm tabular-nums">
                 <thead>
                   <tr>
-                    <th scope="col">Connection</th>
-                    <th scope="col">Connected</th>
-                    <th scope="col">Settled</th>
-                    <th scope="col">Failed</th>
+                    <th scope="col">{t`Connection`}</th>
+                    <th scope="col">{t`Connected`}</th>
+                    <th scope="col">{t`Settled`}</th>
+                    <th scope="col">{t`Failed`}</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {phases.map((phase, index) => (
-                    // biome-ignore lint/suspicious/noArrayIndexKey: phases are append-only
-                    <tr key={index}>
-                      <th scope="row">{phaseName(phase, index)}</th>
-                      <td>{ms(phase.authMs)}</td>
-                      <td>
-                        {phase.routes} in {ms(phase.coverageMs)}
-                      </td>
-                      <td>{phase.routeErrors}</td>
-                    </tr>
-                  ))}
+                  {phases.map((phase, index) => {
+                    const routes = phase.routes;
+                    const coverage = ms(phase.coverageMs);
+                    return (
+                      // biome-ignore lint/suspicious/noArrayIndexKey: phases are append-only
+                      <tr key={index}>
+                        <th scope="row">{phaseName(phase, index)}</th>
+                        <td>{ms(phase.authMs)}</td>
+                        <td>{t`${routes} in ${coverage}`}</td>
+                        <td>{phase.routeErrors}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </section>
@@ -276,35 +297,38 @@ export function ClientMetricsPanel() {
         items={[
           {
             value: "details",
-            title: "Main thread and reads",
+            title: t`Main thread and reads`,
             content: (
               <ul className="m-0 list-none space-y-1 p-0 text-body-sm tabular-nums">
                 <li>
-                  Main thread blocked 50 ms or more: {mainThread.longTasks}{" "}
-                  times, {ms(mainThread.longTaskMs)} in total
+                  {t`Main thread blocked 50 ms or more: ${longTasks} times, ${longTaskTotal} in total`}
                 </li>
                 {[
-                  cpuLine("Checking signatures of relay reads", "verify.read"),
+                  cpuLine(t`Checking signatures of relay reads`, "verify.read"),
                   cpuLine(
-                    "Checking signatures of disk restores",
+                    t`Checking signatures of disk restores`,
                     "verify.restore",
                   ),
-                  cpuLine("Building timelines from events", "fold"),
+                  cpuLine(t`Building timelines from events`, "fold"),
                 ]
                   .filter(Boolean)
                   .map((line) => (
                     <li key={line}>{line}</li>
                   ))}
-                {phases.map((phase, index) => (
-                  <li
-                    // biome-ignore lint/suspicious/noArrayIndexKey: append-only phases
-                    key={`reads-${index}`}
-                  >
-                    Reads during {phaseName(phase, index).toLowerCase()}:{" "}
-                    {phase.queries} ({phase.background} background),{" "}
-                    {Math.round(phase.bytes / 1024)} KB
-                  </li>
-                ))}
+                {phases.map((phase, index) => {
+                  const phaseLabel = phaseName(phase, index).toLowerCase();
+                  const queries = phase.queries;
+                  const background = phase.background;
+                  const kb = Math.round(phase.bytes / 1024);
+                  return (
+                    <li
+                      // biome-ignore lint/suspicious/noArrayIndexKey: append-only phases
+                      key={`reads-${index}`}
+                    >
+                      {t`Reads during ${phaseLabel}: ${queries} (${background} background), ${kb} KB`}
+                    </li>
+                  );
+                })}
               </ul>
             ),
           },

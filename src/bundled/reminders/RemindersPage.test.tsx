@@ -132,7 +132,7 @@ it("lists done and dismissed items newest first under Completed", async () => {
   ).toBeVisible();
   expect(
     within(overdue).getByText(
-      `Due at ${new Date((now - 60) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`,
+      `Due Today at ${new Date((now - 60) * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`,
       { selector: "time" },
     ),
   ).toBeVisible();

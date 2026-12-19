@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import {
   type ReactNode,
   useCallback,
@@ -46,6 +49,7 @@ function Launcher({
   toggle,
   relay,
 }: ChannelLauncherProps & { relay: RelayData }) {
+  const { t } = useLingui();
   const connection = useRelayConnection(relay);
   const current = connection.scope === context.scope;
   const solo = useListedChannel(
@@ -64,8 +68,8 @@ function Launcher({
     <IconButton
       size="toolbar"
       icon={<PinIcon size={16} aria-hidden="true" />}
-      aria-label="Pinned messages"
-      title="Pinned messages"
+      aria-label={t`Pinned messages`}
+      title={t`Pinned messages`}
       aria-expanded={pressed}
       onClick={(event) => {
         event.currentTarget.focus();
@@ -77,6 +81,7 @@ function Launcher({
 
 /** A pin's body at one height, as a forward collapses, until opened. */
 function PinBody({ children }: { children: ReactNode }) {
+  const { t } = useLingui();
   const [expanded, setExpanded] = useState(false);
   const [overflows, setOverflows] = useState(false);
   const contentId = useId();
@@ -116,7 +121,7 @@ function PinBody({ children }: { children: ReactNode }) {
           aria-controls={contentId}
           onClick={() => setExpanded(!expanded)}
         >
-          {expanded ? "Show less" : "Show full message"}
+          {expanded ? t`Show less` : "Show full message"}
         </Button>
       </span>
     </>
@@ -136,6 +141,7 @@ function PinnedList({
   open(row: ChannelMessage): void;
   openLink(url: string): boolean;
 }) {
+  const { t } = useLingui();
   const [attempt, setAttempt] = useState(0);
   const pins = usePinnedMessages(session, channelId);
   const pinned = usePinnedRows(session, channelId, pins.ids, attempt);
@@ -166,8 +172,8 @@ function PinnedList({
     return (
       <EmptyState
         icon={<PinIcon />}
-        title="Couldn’t load pinned messages"
-        action={<Button onClick={retry}>Try again</Button>}
+        title={t`Couldn’t load pinned messages`}
+        action={<Button onClick={retry}>{t`Try again`}</Button>}
       />
     );
   if (
@@ -176,16 +182,16 @@ function PinnedList({
   )
     return (
       <p role="status" className={styles.status}>
-        Loading pinned messages…
+        {t`Loading pinned messages…`}
       </p>
     );
   if (!pinned.rows.length)
     return (
       <EmptyState
         icon={<PinIcon />}
-        title="No pinned messages"
+        title={t`No pinned messages`}
         {...(pinnable && {
-          description: "Pin a message from its More menu to keep it here.",
+          description: t`Pin a message from its More menu to keep it here.`,
         })}
       />
     );
@@ -197,7 +203,7 @@ function PinnedList({
           {error}
         </p>
       )}
-      <ul className={styles.list} aria-label="Pinned messages">
+      <ul className={styles.list} aria-label={t`Pinned messages`}>
         {pinned.rows.map((row) => {
           const profile = profiles.get(row.authorId);
           const name = resolveName(
@@ -346,7 +352,7 @@ export function registerPins(ctx: Context) {
     inline: false,
     tabIcon: () => <PinIcon size="1rem" />,
     channelMenu: {
-      label: "View pinned messages",
+      label: i18n._(msg`View pinned messages`),
       eligible: (channel, session) =>
         channel.channelType !== "solo" &&
         !channel.cached &&

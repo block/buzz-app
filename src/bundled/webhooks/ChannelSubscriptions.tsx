@@ -1,3 +1,5 @@
+import { msg, plural } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import {
   useEffect,
   useMemo,
@@ -9,6 +11,7 @@ import type {
   ChannelLauncherProps,
   PanelProps,
 } from "../../features/panels/service";
+import { i18n } from "../../features/localization/service";
 import { useRelayConnection } from "../../features/relay/react";
 import type { RelayData } from "../../features/relay/service";
 import type { RelaySession } from "../../features/relay/session";
@@ -42,8 +45,9 @@ type Services = { relay: RelayData; host: GatewayHost };
 const subscribable = new Set(["stream", "forum"]);
 const DEFAULT_FILTER = "true";
 const ADD = "+";
-const NO_MEMBER_CHANGES =
-  "This connection can't change channel members, so subscriptions can't be changed here.";
+const NO_MEMBER_CHANGES = i18n._(
+  msg`This connection can't change channel members, so subscriptions can't be changed here.`,
+);
 const unsubscribed = () => () => {};
 const noList = () => undefined;
 const LOADING: ReturnType<SyncView["snapshot"]> = {
@@ -82,6 +86,7 @@ function ChannelSubscriptions({
   session: Session;
   channelId: string;
 }) {
+  const { t } = useLingui();
   const {
     status,
     error: syncError,
@@ -99,6 +104,7 @@ function ChannelSubscriptions({
   const [error, setError] = useState("");
   const formRef = useRef<HTMLElement>(null);
   const subscribed = new Set(subscriptions.map((entry) => entry.agent));
+  const subscriptionCount = subscriptions.length;
   const archives = session.archives;
   const archiveState = useSyncExternalStore(
     archives?.subscribe ?? unsubscribed,
@@ -147,10 +153,10 @@ function ChannelSubscriptions({
   const readOnly = !members.available
     ? NO_MEMBER_CHANGES
     : roles.status === "ready"
-      ? "Only a channel manager can change this channel's subscriptions."
+      ? t`Only a channel manager can change this channel's subscriptions.`
       : roles.status === "error"
-        ? "Couldn't check your role in this channel."
-        : "Checking your role in this channel…";
+        ? t`Couldn't check your role in this channel.`
+        : t`Checking your role in this channel…`;
 
   useEffect(() => {
     if (adding) void archives?.refresh();
@@ -200,7 +206,7 @@ function ChannelSubscriptions({
           reason instanceof Error ? reason.message : String(reason);
         if (added && reason instanceof SubscriptionUnconfirmed)
           throw new Error(
-            `${message} The integration stays in the channel's members in case the subscription went through; check this channel's subscriptions before removing it.`,
+            t`${message} The integration stays in the channel's members in case the subscription went through; check this channel's subscriptions before removing it.`,
           );
         // Another manager may have subscribed the same agent meanwhile; its
         // membership then belongs to their subscription.
@@ -216,7 +222,7 @@ function ChannelSubscriptions({
             target,
           ).catch(() => {
             throw new Error(
-              `${message} Removing the integration from the channel also failed; remove it from the channel's members.`,
+              t`${message} Removing the integration from the channel also failed; remove it from the channel's members.`,
             );
           });
         throw reason;
@@ -257,26 +263,29 @@ function ChannelSubscriptions({
   if (status === "unsupported")
     return (
       <p role="status" className={styles.help}>
-        This community can't list channel subscriptions.
+        {t`This community can't list channel subscriptions.`}
       </p>
     );
   if (status === "restricted")
     return (
       <p role="status" className={styles.help}>
-        You can't read this channel's subscriptions.
+        {t`You can't read this channel's subscriptions.`}
       </p>
     );
   return (
     <div className={styles.split}>
-      <nav aria-label="Subscriptions" className={styles.list}>
+      <nav aria-label={t`Subscriptions`} className={styles.list}>
         <h3 className={styles.listTitle}>
           {status === "loading"
-            ? "Subscriptions"
-            : `${subscriptions.length} ${subscriptions.length === 1 ? "subscription" : "subscriptions"}`}
+            ? t`Subscriptions`
+            : plural(subscriptionCount, {
+                one: "# subscription",
+                other: "# subscriptions",
+              })}
         </h3>
         {status === "loading" ? (
           <p role="status" className={styles.empty}>
-            Loading subscriptions…
+            {t`Loading subscriptions…`}
           </p>
         ) : (
           <ul>
@@ -304,7 +313,7 @@ function ChannelSubscriptions({
                       />{" "}
                       ·{" "}
                       {summarizePagerDutyFilter(subscription.filter) ??
-                        "custom expression"}
+                        t`custom expression`}
                     </span>
                   </button>
                 </li>
@@ -320,7 +329,7 @@ function ChannelSubscriptions({
                   disabled={!!busy}
                   onClick={startAdding}
                 >
-                  + Add subscription
+                  {t`+ Add subscription`}
                 </button>
               </li>
             )}
@@ -335,7 +344,7 @@ function ChannelSubscriptions({
 
       <section
         ref={formRef}
-        aria-label={adding ? "Add subscription" : "Subscription detail"}
+        aria-label={adding ? t`Add subscription` : t`Subscription detail`}
         className={styles.form}
       >
         {adding && !canManage ? (
@@ -345,29 +354,29 @@ function ChannelSubscriptions({
         ) : adding ? (
           <>
             <header className={styles.paneHeader}>
-              <h3 className={styles.paneTitle}>Add subscription</h3>
+              <h3 className={styles.paneTitle}>{t`Add subscription`}</h3>
             </header>
             {archiveError ? (
               <>
                 <p role="alert" className={styles.error}>
-                  Couldn't load archived integrations.
+                  {t`Couldn't load archived integrations.`}
                 </p>
                 <Button
                   variant="subtle"
                   onClick={() => void archives.refresh()}
                 >
-                  Retry
+                  {t`Retry`}
                 </Button>
               </>
             ) : !integrations || archivePending || !inventory ? (
               <p role="status" className={styles.help}>
-                {lookupError || "Loading integrations…"}
+                {lookupError || t`Loading integrations…`}
               </p>
             ) : available.length ? (
               <Select
-                label="Integration"
+                label={t`Integration`}
                 variant="field"
-                description="Adds its source agent to this channel. Its owner's add policy applies."
+                description={t`Adds its source agent to this channel. Its owner's add policy applies.`}
                 value={chosen}
                 disabled={!!busy}
                 groups={choices(
@@ -380,7 +389,7 @@ function ChannelSubscriptions({
               />
             ) : (
               <p className={styles.help}>
-                No other integrations are available to subscribe to.
+                {t`No other integrations are available to subscribe to.`}
               </p>
             )}
           </>
@@ -393,7 +402,8 @@ function ChannelSubscriptions({
                 owner={describe(current.agent)?.owner}
                 identity={identity}
               />{" "}
-              · source agent <IdentityName identity={sourceOf(current.agent)} />
+              · {t`source agent`}{" "}
+              <IdentityName identity={sourceOf(current.agent)} />
             </p>
           </header>
         )}
@@ -418,7 +428,7 @@ function ChannelSubscriptions({
                   disabled={!!busy || !chosen || !dirty || !filter.trim()}
                   onClick={() => void save()}
                 >
-                  {adding ? "Subscribe" : "Save filter"}
+                  {adding ? t`Subscribe` : t`Save filter`}
                 </Button>
                 {current && (
                   <>
@@ -427,7 +437,7 @@ function ChannelSubscriptions({
                       disabled={!!busy || !dirty}
                       onClick={revert}
                     >
-                      Revert
+                      {t`Revert`}
                     </Button>
                     <Button
                       variant="destructive"
@@ -435,7 +445,7 @@ function ChannelSubscriptions({
                       disabled={!!busy}
                       onClick={() => void remove(current.agent)}
                     >
-                      Unsubscribe
+                      {t`Unsubscribe`}
                     </Button>
                   </>
                 )}
@@ -463,17 +473,21 @@ function useSession(relay: RelayData, scope: string | undefined) {
 }
 
 function Panel({ channelContext, relay, host }: PanelProps & Services) {
+  const { t } = useLingui();
   const connection = useSession(relay, channelContext?.scope);
   const gateway = useGateway(host, connection?.origin);
+  const target = channelContext?.channelName
+    ? `#${channelContext.channelName}`
+    : t`this channel`;
   return (
-    <section className={styles.panel} aria-label="Webhook subscriptions">
+    <section className={styles.panel} aria-label={t`Webhook subscriptions`}>
       <Header
         title="Webhooks"
-        subtitle={`Integrations that post into ${channelContext?.channelName ? `#${channelContext.channelName}` : "this channel"}.`}
+        subtitle={t`Integrations that post into ${target}.`}
       />
       {gateway === false ? (
         <p role="status" className={styles.help}>
-          This community doesn't have a webhook gateway.
+          {t`This community doesn't have a webhook gateway.`}
         </p>
       ) : connection && channelContext ? (
         gateway ? (
@@ -484,12 +498,12 @@ function Panel({ channelContext, relay, host }: PanelProps & Services) {
           />
         ) : (
           <p role="status" className={styles.help}>
-            Checking for a webhook gateway…
+            {t`Checking for a webhook gateway…`}
           </p>
         )
       ) : (
         <p role="status" className={styles.help}>
-          Connect to this channel to manage its webhooks.
+          {t`Connect to this channel to manage its webhooks.`}
         </p>
       )}
     </section>

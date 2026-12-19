@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { MentionCompletion, QuietMentionCompletion } from "./MentionCompletion";
 import { mentionQuery, quietMentionQuery } from "./mention-query";
 import type { PluginModule } from "../../plugins/api";
@@ -10,7 +12,7 @@ export const inject = ["conversation"];
 export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerCompletion({
     id: "typeahead",
-    title: "Mention",
+    title: i18n._(msg`Mention`),
     order: -10,
     endKeys: MENTION_END_KEYS,
     style: "mention",
@@ -20,7 +22,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.conversation.registerCompletion({
     id: "quiet",
-    title: "Name without notifying",
+    title: i18n._(msg`Name without notifying`),
     order: -10,
     endKeys: MENTION_END_KEYS,
     style: "mention",
@@ -45,7 +47,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.conversation.registerTool({
     id: "picker",
-    title: "Mentions",
+    title: i18n._(msg`Mentions`),
     order: -10,
     component: ({
       session,

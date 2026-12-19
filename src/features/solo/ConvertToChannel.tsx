@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import {
   useCallback,
@@ -33,6 +36,7 @@ import {
   soloRetainedAccessWarning,
 } from "./labels";
 import { applySharedChannelDetails } from "./share";
+import { i18n } from "../localization/service";
 import {
   generalAccessOptions,
   generalAccessPolicy,
@@ -73,6 +77,10 @@ function matchesConversion(base: ChannelDetails, receipt: ChatConversion) {
   );
 }
 
+const soloWorkspacesUnreadable = msg`Solo workspaces could not be read. Try again.`;
+const staleConversionSettings = msg`Channel settings changed. Reload details before continuing.`;
+const conversionRunning = msg`Conversion is already in progress in another view.`;
+
 /** Clear the Solo label, keeping the chat's workspace, then hand off navigation. */
 export function ConvertToChannel({
   session,
@@ -89,6 +97,7 @@ export function ConvertToChannel({
   onConverted?: (() => void) | undefined;
   finalFocus?: ComponentProps<typeof Dialog>["finalFocus"];
 }) {
+  const { t } = useLingui();
   const details = session.channelDetails;
   const receipt = useChatConversions(session).get(id);
   const converted = !!receipt?.converted;
@@ -101,7 +110,7 @@ export function ConvertToChannel({
   const completed = useRef(false);
   const [base, setBase] = useState<ChannelDetails>();
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | MessageDescriptor>("");
   const [access, setAccess] = useState<GeneralAccess>();
   // Unset until edited, so the chat's current title stays the default.
   const [name, setName] = useState<string>();
@@ -218,8 +227,11 @@ export function ConvertToChannel({
         const next = await details.load(id, active);
         if (!active.aborted) acceptDetails(next);
       } else {
-        if (chatConversion(session, id)?.running)
-          throw new Error("Conversion is already in progress in another view.");
+        if (chatConversion(session, id)?.running) {
+          // The owned message translates at render; a locale switch re-renders it.
+          setError(conversionRunning);
+          return;
+        }
         if (
           action !== "finish" &&
           (!base ||
@@ -249,9 +261,8 @@ export function ConvertToChannel({
               setBase(fresh);
               if (!details.snapshot(id))
                 updateChatConversion(session, id, undefined);
-              throw new Error(
-                "Channel settings changed. Reload details before continuing.",
-              );
+              if (!active.aborted) setError(staleConversionSettings);
+              return;
             }
           } else if (base)
             await applySharedChannelDetails(
@@ -265,9 +276,22 @@ export function ConvertToChannel({
           updateChatConversion(session, id, exact);
         }
         active.throwIfAborted();
+        // Conversion refreshes the project filing; a refused read is an owned
+        // diagnostic, with the raw external filing error kept verbatim behind it.
+        const projects = session.sidebarPreferences;
+        if (projects.snapshot().status !== "unsupported") {
+          await projects.refresh();
+          active.throwIfAborted();
+          const filing = projects.snapshot();
+          if (filing.status !== "ready") {
+            if (!active.aborted)
+              setError(filing.error ?? soloWorkspacesUnreadable);
+            return;
+          }
+        }
         updateChatConversion(session, id, undefined);
         if (!active.aborted) {
-          notify("Converted to channel.", "success");
+          notify(t`Converted to channel.`, "success");
           completed.current = true;
           setOpen(false);
         }
@@ -302,16 +326,16 @@ export function ConvertToChannel({
         if (completed.current && !signal?.aborted) onConverted?.();
       }}
       initialFocus={cancel}
-      title="Convert to channel"
+      title={t`Convert to channel`}
       size="compact"
       footerGap="compact"
       description={
         base?.visibility === "private" && selectedAccess !== "private"
-          ? SOLO_ACCESS_DISCLOSURE
+          ? i18n._(SOLO_ACCESS_DISCLOSURE)
           : (base &&
               selectedAccess === "private" &&
               soloRetainedAccessWarning(base)) ||
-            "Change this chat to a channel. It keeps its workspace, history, Canvas, members and lifetime."
+            t`Change this chat to a channel. It keeps its workspace, history, Canvas, members and lifetime.`
       }
       onOpenChange={(open) => {
         if (!open) setOpen(false);
@@ -321,7 +345,7 @@ export function ConvertToChannel({
       actions={
         <>
           <Button ref={cancel} onClick={() => setOpen(false)} disabled={busy}>
-            {converted ? "Close" : "Cancel"}
+            {converted ? t`Close` : t`Cancel`}
           </Button>
           {canFinish ? (
             <Button
@@ -329,14 +353,14 @@ export function ConvertToChannel({
               disabled={busy || !!receipt?.running || !!signal?.aborted}
               onClick={() => void run("finish")}
             >
-              Finish conversion
+              {t`Finish conversion`}
             </Button>
           ) : attempt?.status === "unconfirmed" && matchingAttempt ? (
             <Button
               disabled={busy || !!receipt?.running || !!signal?.aborted}
               onClick={() => void run("check")}
             >
-              Check status
+              {t`Check status`}
             </Button>
           ) : (
             <Button
@@ -352,7 +376,7 @@ export function ConvertToChannel({
                 !!signal?.aborted
               }
             >
-              Convert to channel
+              {t`Convert to channel`}
             </Button>
           )}
         </>
@@ -377,10 +401,19 @@ export function ConvertToChannel({
           onChange={setName}
         />
         <Select
-          label="General access"
+          label={t`General access`}
           variant="field"
           value={selectedAccess}
-          groups={[{ label: "", options: Object.values(generalAccessOptions) }]}
+          groups={[
+            {
+              label: "",
+              options: Object.values(generalAccessOptions).map((option) => ({
+                ...option,
+                label: i18n._(option.label),
+                description: i18n._(option.description),
+              })),
+            },
+          ]}
           disabled={locked}
           onValueChange={(value) => {
             const option = Object.values(generalAccessOptions).find(
@@ -392,28 +425,30 @@ export function ConvertToChannel({
       </form>
       {converted && (
         <p role="status">
-          Channel converted. Finish to return to the conversation.
+          {t`Channel converted. Finish to return to the conversation.`}
         </p>
       )}
-      {!base && !error && <p role="status">Loading chat details…</p>}
+      {!base && !error && <p role="status">{t`Loading chat details…`}</p>}
       {base && !base.canEdit && !canFinish && (
-        <p role="status">You don’t have permission to convert this chat.</p>
+        <p role="status">{t`You don’t have permission to convert this chat.`}</p>
       )}
       {base?.canEdit && !eligible && !matchingAttempt && !canFinish && (
-        <p role="status">Only a Solo chat can be converted.</p>
+        <p role="status">{t`Only a Solo chat can be converted.`}</p>
       )}
       {attempt && !matchingAttempt && !converted && (
         <p role="status">
-          Finish the existing channel details change before converting.
+          {t`Finish the existing channel details change before converting.`}
         </p>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">{typeof error === "string" ? error : t(error)}</p>
+      )}
       {error && !converted && (
         <Button
           disabled={busy || !!signal?.aborted}
           onClick={() => void run("reload")}
         >
-          Reload chat details
+          {t`Reload chat details`}
         </Button>
       )}
     </Dialog>

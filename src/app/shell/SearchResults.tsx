@@ -1,3 +1,6 @@
+import { msg, plural } from "@lingui/core/macro";
+import { I18nProvider } from "@lingui/react";
+import { Trans, useLingui } from "@lingui/react/macro";
 import { workflowLabel } from "../../features/relay/workflow-attribution";
 import {
   useIdentityNames,
@@ -195,6 +198,7 @@ function conversationName(
   channel: ChannelSummary,
   profiles: ReadonlyMap<string, Profile>,
   resolveName: ReturnType<typeof useIdentityNames>,
+  self: string,
 ) {
   if (channel.channelType !== "dm" || !channel.participants)
     return channel.name;
@@ -207,7 +211,7 @@ function conversationName(
           channel.participants,
         ),
       ),
-    ).join(", ") || "Notes to self"
+    ).join(", ") || self
   );
 }
 
@@ -217,6 +221,19 @@ const confirmedMutes = (
   snapshot: ReturnType<RelaySession["sidebarPreferences"]["snapshot"]>,
 ) => (snapshot.cached ? noMutes : (snapshot.data?.muted ?? noMutes));
 
+/** Date preset display labels, keyed by their English logic names. */
+const DATE_PRESET_LABELS = {
+  Today: msg`Today`,
+  Yesterday: msg`Yesterday`,
+  "This week": msg`This week`,
+  "Last week": msg`Last week`,
+  "This month": msg`This month`,
+  "This year": msg`This year`,
+  "Past 7 days": msg`Past 7 days`,
+  "Past 30 days": msg`Past 30 days`,
+  "Past 3 months": msg`Past 3 months`,
+  "Past 12 months": msg`Past 12 months`,
+} as const;
 /** The most rows the People and Agents groups each show. */
 const PERSON_ROWS = 6;
 const AUTHOR_ROWS = 12;
@@ -288,23 +305,39 @@ function useSearchAnnouncement(
   people: boolean,
   messages: boolean,
 ) {
-  const [announcement, setAnnouncement] = useState("");
+  const { t } = useLingui();
+  // Semantic pending state only; the phrase is translated at render, so a
+  // locale change recomputes it without re-reading the relay. Once pending,
+  // the announced combination is kept until the sources clear again.
+  const [sources, setSources] = useState("");
   useEffect(() => {
-    const sources = [
+    const key = [
       channels && "channels",
       people && "people",
       messages && "messages",
-    ].filter(Boolean);
-    setAnnouncement((previous) => {
-      if (!sources.length) return "";
-      const names =
-        sources.length === 3
-          ? `${sources.slice(0, 2).join(", ")}, and ${sources[2]}`
-          : sources.join(" and ");
-      return previous || `Searching ${names}…`;
-    });
+    ]
+      .filter(Boolean)
+      .join("+");
+    setSources((previous) => (key ? previous || key : ""));
   }, [channels, people, messages]);
-  return announcement;
+  switch (sources) {
+    case "channels+people+messages":
+      return t`Searching channels, people, and messages…`;
+    case "channels+people":
+      return t`Searching channels and people…`;
+    case "channels+messages":
+      return t`Searching channels and messages…`;
+    case "people+messages":
+      return t`Searching people and messages…`;
+    case "channels":
+      return t`Searching channels…`;
+    case "people":
+      return t`Searching people…`;
+    case "messages":
+      return t`Searching messages…`;
+    default:
+      return "";
+  }
 }
 
 export function SearchResults({
@@ -372,6 +405,8 @@ export function SearchResults({
    * and open-channel lookups wait for the connection instead of failing. */
   offline?: ReactNode;
 } & SearchInputProps) {
+  const { t, i18n } = useLingui();
+  const agentsLabel = t`Agents`;
   const resolveName = useIdentityNames(session.names);
   const list = useChannelList(session.channels);
   const profiles = useSyncExternalStore(
@@ -552,7 +587,7 @@ export function SearchResults({
               : `during:${date}`;
     return {
       key: `date:${label}`,
-      label,
+      label: t(DATE_PRESET_LABELS[label]),
       detail: operand.slice(operand.indexOf(":") + 1),
       icon: CalendarIcon,
       run: () => completeDate(operand),
@@ -564,10 +599,10 @@ export function SearchResults({
       new Map(
         channels.map((channel) => [
           channel.id,
-          conversationName(channel, profiles, resolveName),
+          conversationName(channel, profiles, resolveName, t`Notes to self`),
         ]),
       ),
-    [channels, profiles, resolveName],
+    [channels, profiles, resolveName, t],
   );
   // A group DM's name lists one name per person, often a handle, so it is
   // also found by its people's other names: each typed word starts a word of
@@ -705,7 +740,7 @@ export function SearchResults({
           .map((channel) => ({
             key: `in:${channel.id}`,
             label: channel.name,
-            detail: channel.archived ? "Archived channel" : "Channel",
+            detail: channel.archived ? t`Archived channel` : t`Channel`,
             icon: ChatCircleIcon,
             run: () =>
               selectChip(
@@ -768,7 +803,7 @@ export function SearchResults({
     !!effectiveChannelId &&
     session.searchSort &&
     !!parsed.text;
-  const order = search.newestFirst ? "Most recent" : "Most relevant";
+  const order = search.newestFirst ? t`Most recent` : t`Most relevant`;
   // The search whose results the person has started moving through: a
   // rerank that lands after that is dropped. Moving through one
   // conversation's hits doesn't hold the next search's.
@@ -1799,9 +1834,10 @@ export function SearchResults({
   // A chat found by its agent, not its name, says which agent it has.
   const soloDetail = (channel: ChannelSummary) => {
     const agent = newChatAmong(channel.members);
+    const agentLabel = agent?.label ?? "";
     return agent && !matchingAll.includes(channel)
-      ? `Chat with ${agent.label}`
-      : "Chat";
+      ? t`Chat with ${agentLabel}`
+      : t`Chat`;
   };
   // A DM's or chat's own newest unread message, as the Inbox shows it.
   const inbox = useSyncExternalStore(
@@ -1858,7 +1894,7 @@ export function SearchResults({
     archivedDm(channel) ? `Archived · ${preview}` : preview;
   const unreadBadge = (channel: ChannelSummary | undefined) =>
     channel && unreadDm(channel)
-      ? { trailing: <Badge size="xs">Unread</Badge> }
+      ? { trailing: <Badge size="xs">{t`Unread`}</Badge> }
       : {};
   // A conversation with someone says when it was last active, or its newest
   // message while unread; only a group conversation names who wrote it.
@@ -1873,8 +1909,8 @@ export function SearchResults({
       );
     if (archivedDm(channel)) return "Archived";
     return channel.lastActivityAt
-      ? `Last message ${relativeTimestamp(channel.lastActivityAt)}`
-      : "Direct message";
+      ? t`Last message ${relativeTimestamp(channel.lastActivityAt)}`
+      : t`Direct message`;
   };
   // A DM shows who it is with, as its sidebar row does: the avatar of its one
   // other member (squircle for an agent), or the people icon when it has more,
@@ -1918,19 +1954,19 @@ export function SearchResults({
       ...(matches ? { matches } : {}),
       detail: channel.archived
         ? channel.channelType === "solo"
-          ? "Archived chat"
-          : "Archived channel"
+          ? t`Archived chat`
+          : t`Archived channel`
         : channel.readOnly && !channel.cached && channel.viewerRole !== "guest"
           ? channel.channelType === "solo"
             ? channel.joinRole === "guest"
-              ? "View-only chat"
-              : "Public chat · not joined"
-            : "Public channel · not joined"
+              ? t`View-only chat`
+              : t`Public chat · not joined`
+            : t`Public channel · not joined`
           : channel.channelType === "dm"
             ? lastMessage(channel)
             : channel.channelType === "solo"
               ? soloDetail(channel)
-              : "Conversation",
+              : t`Conversation`,
       ...dmFace(channel),
       kind:
         channel.channelType === "dm"
@@ -1962,7 +1998,7 @@ export function SearchResults({
           ...destination,
           detail: [
             destination.detail,
-            `${count} ${count === 1 ? "member" : "members"}`,
+            plural(count, { one: "# member", other: "# members" }),
           ]
             .filter(Boolean)
             .join(" · "),
@@ -2019,8 +2055,8 @@ export function SearchResults({
       setPersonOpen({
         name,
         error: agentUnavailable(session, pubkey)
-          ? "This identity is archived or being deleted in this community."
-          : "This agent is not ready to message in this community.",
+          ? t`This identity is archived or being deleted in this community.`
+          : t`This agent is not ready to message in this community.`,
       });
       return;
     }
@@ -2044,7 +2080,7 @@ export function SearchResults({
           error:
             reason instanceof Error
               ? reason.message
-              : "Could not open the conversation. Try again.",
+              : t`Could not open the conversation. Try again.`,
         });
     } finally {
       if (personAttempt.current?.controller === controller)
@@ -2066,10 +2102,10 @@ export function SearchResults({
     const newSession = !!openAgentSession && sessionAgents.has(person.pubkey);
     const dm = liveDms.get(person.pubkey);
     const status = newSession
-      ? "New chat"
+      ? t`New chat`
       : dm
         ? lastMessage(dm)
-        : "Start a direct message";
+        : t`Start a direct message`;
     return {
       key,
       label: person.label,
@@ -2299,12 +2335,12 @@ export function SearchResults({
     return {
       ...destination,
       detailIcon: ThreadIcon,
-      detailIconLabel: "Thread reply",
+      detailIconLabel: t`Thread reply`,
       detail: markArchived(
         channel,
         thread.preview.trim()
           ? `${name}: ${thread.preview}`
-          : `${name} replied in a thread`,
+          : t`${name} replied in a thread`,
       ),
       run: choose(destination.key, () =>
         openConversation(channel.id, thread.rootId, thread.rootId),
@@ -2338,11 +2374,11 @@ export function SearchResults({
       );
     const tag =
       channel.channelType === "dm"
-        ? "DM"
+        ? t`DM`
         : mention
-          ? "Mentioned"
+          ? t`Mentioned`
           : reason?.thread
-            ? "Thread"
+            ? t`Thread`
             : undefined;
     return {
       ...row,
@@ -2352,17 +2388,17 @@ export function SearchResults({
       ...(shown && { detail: shown }),
       ...(thread && {
         detailIcon: ThreadIcon,
-        detailIconLabel: "Thread reply",
+        detailIconLabel: t`Thread reply`,
         detail: thread.preview.trim()
           ? `${authorName(thread, channel)}: ${thread.preview}`
-          : `${authorName(thread, channel)} replied in a thread`,
+          : t`${authorName(thread, channel)} replied in a thread`,
       }),
       ...(mention && {
         detailIcon: AtIcon,
-        detailIconLabel: "Mention",
+        detailIconLabel: t`Mention`,
         detail: mention.preview.trim()
           ? `${authorName(mention, channel)}: ${mention.preview}`
-          : `${authorName(mention, channel)} mentioned you`,
+          : t`${authorName(mention, channel)} mentioned you`,
       }),
       ...(tag && { trailing: <Badge size="xs">{tag}</Badge> }),
     };
@@ -2379,7 +2415,7 @@ export function SearchResults({
     );
   const whereOf = (channelId: string) => {
     const channel = session.channels.get?.(channelId);
-    const name = names.get(channelId) ?? channel?.name ?? "Conversation";
+    const name = names.get(channelId) ?? channel?.name ?? t`Conversation`;
     return channel?.channelType === "stream" || channel?.channelType === "forum"
       ? `#${name}`
       : name;
@@ -2460,7 +2496,7 @@ export function SearchResults({
     const shown = snippet(text, terms);
     return {
       key: message.id,
-      label: shown.text || "Attachment",
+      label: shown.text || t`Attachment`,
       ...(shown.matches.length ? { matches: shown.matches } : {}),
       labelContent: shown.text ? (
         <PreviewText
@@ -2483,7 +2519,7 @@ export function SearchResults({
         mentioned: message.mentioned,
         threadRootId: message.threadRootId,
       },
-      detail: `${names.get(message.channelId) ?? channel?.name ?? "Conversation"} · ${message.workflowOwnerId ? workflowLabel(name) : name} · ${formatItemTimestamp(message.createdAt)}`,
+      detail: `${names.get(message.channelId) ?? channel?.name ?? t`Conversation`} · ${message.workflowOwnerId ? workflowLabel(name) : name} · ${formatItemTimestamp(message.createdAt)}`,
       detailIcon: channel && channelIcon(channel),
       detailIconLabel: channel && channelIconLabel(channel),
       icon: ChatCircleIcon,
@@ -2507,8 +2543,8 @@ export function SearchResults({
         {
           key: "more-messages",
           label: search.loadingMore
-            ? "Loading more messages…"
-            : "Show more messages",
+            ? t`Loading more messages…`
+            : t`Show more messages`,
           icon: ChatCircleIcon,
           run: () => {
             cancelPersonOpen();
@@ -2522,11 +2558,11 @@ export function SearchResults({
       ? (text: string): SearchDestination => ({
           key: "ask",
           label: askAgent.name,
-          detail: `Search Buzz to answer: ${text}`,
+          detail: t`Search Buzz to answer: ${text}`,
           icon: RobotIcon,
           trailing: (
             <span className="search-peek-start text-body-sm text-subtle">
-              Start chat{" "}
+              {t`Start chat`}{" "}
               <span aria-hidden="true">
                 <kbd>↵</kbd>
               </span>
@@ -2600,7 +2636,7 @@ export function SearchResults({
   };
   const guideGroup: SearchGroup = {
     label: "Filters",
-    why: "Type one, or press ↵ to add it",
+    why: t`Type one, or press ↵ to add it`,
     destinations: filters.map(filterRow),
   };
   const filterGroup: SearchGroup | undefined = typedFilter && {
@@ -2625,7 +2661,7 @@ export function SearchResults({
         variant="outline-subtle"
         size="xs"
         tabIndex={-1}
-        aria-label={`Remove Ask ${askAgent?.name ?? "your agent"}`}
+        aria-label={t`Remove Ask ${askAgent?.name ?? "your agent"}`}
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => {
           setChipQuery(chips, askText);
@@ -2638,11 +2674,11 @@ export function SearchResults({
           className="search-peek-filter-icon"
           data-operator="ask"
         />
-        Ask {askAgent?.name ?? "your agent"}
+        {t`Ask ${askAgent?.name ?? "your agent"}`}
         <XIcon size={12} aria-hidden="true" />
       </Button>
       <span className="text-body-sm text-subtle">
-        {askAgent?.name ?? "Your agent"} searches Buzz for you in a new chat
+        {t`${askAgent?.name ?? "Your agent"} searches Buzz for you in a new chat`}
       </span>
     </div>
   ) : undefined;
@@ -2669,13 +2705,13 @@ export function SearchResults({
     list.status === "loading"
       ? undefined
       : operatorChannelAmbiguous
-        ? `More than one conversation is named “${operatorChannel}”. Search in that conversation instead.`
-        : `No conversation named “${operatorChannel}”.`;
+        ? t`More than one conversation is named “${operatorChannel}”. Search in that conversation instead.`
+        : t`No conversation named “${operatorChannel}”.`;
   const messageEmpty =
     offline || operatorLookupPending || search.loading
       ? undefined
       : operatorLookupError || search.error
-        ? "Message search is unavailable."
+        ? t`Message search is unavailable.`
         : operatorChannelProblem
           ? operatorChannelProblem
           : query.trim()
@@ -2688,15 +2724,15 @@ export function SearchResults({
                   // example uses straight quotes, the only ones search parses.
                   `Type at least ${PREFIX_SEARCH_MIN_CHARS} characters${/\s/.test(parsed.text.trim()) ? " in the last word" : ""} to search messages, or put a short word in quotes: "${parsed.text.trim().split(/\s+/).at(-1)?.replaceAll('"', "")}".`
                 : search.onlyExclusions
-                  ? "Add a word or “phrase” to search for alongside -exclusions."
+                  ? t`Add a word or “phrase” to search for alongside -exclusions.`
                   : search.needsText
                     ? authorKind === "agents"
                       ? "Type words to search messages from agents."
                       : "Type words to search messages from people."
-                    : "No matching messages in accessible conversations."
+                    : t`No matching messages in accessible conversations.`
             : scopedChannelId
-              ? "Type to search messages in this conversation."
-              : "Type to search messages in this community.";
+              ? t`Type to search messages in this conversation.`
+              : t`Type to search messages in this community.`;
   // A retry removes its own focused button. Return focus to the combobox,
   // which owns keyboard navigation, before the retry starts.
   const retryFromInput = (retry: () => unknown) => () => {
@@ -2775,7 +2811,7 @@ export function SearchResults({
               ...(matches ? { matches } : {}),
               icon: presentation?.icon ?? GearIcon,
               ...(presentation?.image ? { image: presentation.image } : {}),
-              action: `Open ${row.label}`,
+              action: t`Open ${row.label}`,
               run: () => {
                 if (answer.current())
                   return choose(row.key, () =>
@@ -2877,14 +2913,14 @@ export function SearchResults({
       icon: HashIcon,
       destinations: channelResults.map(channelDestination),
       best: Math.min(...channelResults.map(channelRank)),
-      headingStatus: slowChannels ? "Searching…" : undefined,
+      headingStatus: slowChannels ? t`Searching…` : undefined,
     },
     {
       label: "People",
       tone: "person" as const,
       icon: UserIcon,
       destinations: personResults,
-      headingStatus: slowPeople ? "Searching…" : undefined,
+      headingStatus: slowPeople ? t`Searching…` : undefined,
       best: Math.min(...personResults.map(({ score }) => score)),
       nameTier: peopleTier,
     },
@@ -2897,7 +2933,7 @@ export function SearchResults({
       destinations: byMatch(pages, (page) => rankOf(page.label, page.key)).map(
         (page) => ({
           ...page,
-          action: `Open ${page.label}`,
+          action: t`Open ${page.label}`,
           run: choose(page.key, page.run),
         }),
       ),
@@ -2953,16 +2989,16 @@ export function SearchResults({
           !!top && (top.key === picked || top.key === pickedPerson);
         const why =
           named || reason === MatchRank.exact
-            ? "Exact name"
+            ? t`Exact name`
             : lead
-              ? "Your agent"
+              ? t`Your agent`
               : remembered
-                ? "You picked this before"
+                ? t`You picked this before`
                 : reason === MatchRank.prefix
-                  ? "Name starts with it"
+                  ? t`Name starts with it`
                   : reason === MatchRank.wordStart
-                    ? "Words in the name"
-                    : "Part of a name";
+                    ? t`Words in the name`
+                    : t`Part of a name`;
         // People mostly open search to go to a channel, so a word of its
         // name starting with the text ranks it like a name that starts with
         // it: no count of message hits moves Messages above it.
@@ -3020,8 +3056,8 @@ export function SearchResults({
     rank: messageLead === 0 ? -Infinity : Infinity,
     why: hits
       ? words >= 3
-        ? "Reads like a topic"
-        : `${messageCount ?? hits} mention it`
+        ? t`Reads like a topic`
+        : t`${messageCount ?? hits} mention it`
       : undefined,
     reranked: rerank.reranked,
     count: messageCount,
@@ -3032,7 +3068,7 @@ export function SearchResults({
     empty: hits
       ? undefined
       : slowMessages
-        ? "Still searching messages…"
+        ? t`Still searching messages…`
         : directMessageResults.length ||
             chatResults.length ||
             channelResults.length ||
@@ -3065,55 +3101,59 @@ export function SearchResults({
     pickerPrompt || showAmbiguousPicker
       ? [
           {
-            label: "People",
+            label: t`People`,
             destinations: authorChoices.filter((choice) => !choice.isAgent),
             empty: authorChoices.length
               ? undefined
               : !authorAnswer
-                ? "Searching people…"
+                ? t`Searching people…`
                 : authorAnswer.savedOnly
-                  ? "Connect to this community to search people."
+                  ? t`Connect to this community to search people.`
                   : authorAnswer.lookupFailed
-                    ? "People search is unavailable. Try a longer name."
+                    ? t`People search is unavailable. Try a longer name.`
                     : authorNeedle && !searchable(authorNeedle)
-                      ? `Type at least ${SEARCH_MIN_CHARS} characters to search people.`
+                      ? t`Type at least ${SEARCH_MIN_CHARS} characters to search people.`
                       : authorNeedle
-                        ? "No matching people. Try a different name."
-                        : "Type a name to search people.",
+                        ? t`No matching people. Try a different name.`
+                        : t`Type a name to search people.`,
           },
           {
-            label: "Agents",
+            label: agentsLabel,
             destinations: authorChoices.filter((choice) => choice.isAgent),
           },
         ]
       : showDateChoices || showChannelPicker
         ? [
             showDateChoices
-              ? { label: "Dates", destinations: dateChoices }
+              ? { label: t`Dates`, destinations: dateChoices }
               : {
-                  label: "Channels",
+                  label: t`Channels`,
                   destinations: channelChoices,
-                  empty: "No matching channels.",
+                  empty: t`No matching channels.`,
                 },
           ]
         : asking
           ? [
               {
-                label: `New chat with ${askAgent?.name ?? "your agent"}`,
+                label: t`New chat with ${askAgent?.name ?? "your agent"}`,
                 icon: RobotIcon,
                 tone: "agent",
                 multiline: true,
                 destinations: question && askRow ? [askRow(question)] : [],
                 empty: !askRow
-                  ? "No agent is set up to ask yet. Add one in Agents."
-                  : `Type a question for ${askAgent?.name ?? "your agent"}.`,
+                  ? t`No agent is set up to ask yet. Add one in Agents.`
+                  : t`Type a question for ${askAgent?.name ?? "your agent"}.`,
                 notice: (
-                  <p className="search-peek-note text-body-sm text-subtle">
-                    <InfoIcon size={14} aria-hidden="true" />
-                    <span>
-                      Remove <code>ask:</code> to search messages yourself.
-                    </span>
-                  </p>
+                  <I18nProvider i18n={i18n}>
+                    <p className="search-peek-note text-body-sm text-subtle">
+                      <InfoIcon size={14} aria-hidden="true" />
+                      <span>
+                        <Trans>
+                          Remove <code>ask:</code> to search messages yourself.
+                        </Trans>
+                      </span>
+                    </p>
+                  </I18nProvider>
                 ),
               },
             ]
@@ -3126,11 +3166,11 @@ export function SearchResults({
                   why: sortable
                     ? order
                     : hasOperator
-                      ? "Filters apply to messages"
+                      ? t`Filters apply to messages`
                       : undefined,
                   reranked: rerank.reranked,
                   destinations: messageRows,
-                  headingStatus: slowMessages ? "Searching…" : undefined,
+                  headingStatus: slowMessages ? t`Searching…` : undefined,
                   empty: messageEmpty,
                 },
               ]
@@ -3159,7 +3199,7 @@ export function SearchResults({
                                   .join(" "),
                                 icon: ClockIcon,
                                 kind: "page",
-                                action: "Search again",
+                                action: t`Search again`,
                                 run: () =>
                                   setChipQuery(
                                     restored.chips,
@@ -3170,8 +3210,8 @@ export function SearchResults({
                           ],
                           empty:
                             list.status === "loading"
-                              ? "Loading recent conversations…"
-                              : "No recent activity yet.",
+                              ? t`Loading recent conversations…`
+                              : t`No recent activity yet.`,
                         },
                       ]
                     : []),
@@ -3214,7 +3254,7 @@ export function SearchResults({
                   ...(offerAsk && askRow
                     ? [
                         {
-                          label: `Ask ${askAgent?.name ?? "your agent"}`,
+                          label: t`Ask ${askAgent?.name ?? "your agent"}`,
                           icon: RobotIcon,
                           tone: "agent" as const,
                           destinations: [askRow(parsed.text)],
@@ -3280,7 +3320,7 @@ export function SearchResults({
         displayQuery={displayQuery}
         onDisplayQueryChange={updateDisplayQuery}
         input={input}
-        label={scopedChannelId ? "Search this conversation" : "Search Buzz"}
+        label={scopedChannelId ? t`Search this conversation` : t`Search Buzz`}
         onBack={guideOpen ? () => setGuideQuery(undefined) : undefined}
         fieldAction={
           <>
@@ -3292,8 +3332,8 @@ export function SearchResults({
                       {...props}
                       variant="ghost"
                       // The heading's order is visual only; name it here.
-                      aria-label={`Sort messages: ${order}`}
-                      title="Sort messages"
+                      aria-label={t`Sort messages: ${order}`}
+                      title={t`Sort messages`}
                       icon={<ArrowsDownUpIcon size={16} aria-hidden="true" />}
                     />
                   )}
@@ -3301,7 +3341,7 @@ export function SearchResults({
                 <MenuPopup
                   align="end"
                   size="compact"
-                  aria-label="Sort messages"
+                  aria-label={t`Sort messages`}
                   finalFocus={input}
                 >
                   <MenuRadioGroup
@@ -3311,10 +3351,10 @@ export function SearchResults({
                     }
                   >
                     <MenuRadioItem value="relevance" closeOnClick>
-                      Most relevant
+                      {t`Most relevant`}
                     </MenuRadioItem>
                     <MenuRadioItem value="newest" closeOnClick>
-                      Most recent
+                      {t`Most recent`}
                     </MenuRadioItem>
                   </MenuRadioGroup>
                 </MenuPopup>
@@ -3324,11 +3364,11 @@ export function SearchResults({
               <IconButton
                 variant={guideOpen ? "subtle" : "ghost"}
                 size="sm"
-                aria-label="Filters"
+                aria-label={t`Filters`}
                 aria-pressed={guideOpen}
                 aria-keyshortcuts="?"
                 data-search-filters=""
-                title="Filters (type ?)"
+                title={t`Filters (type ?)`}
                 // The field keeps focus, so typing goes on from the guide.
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => {
@@ -3347,7 +3387,7 @@ export function SearchResults({
                 label:
                   names.get(scopedChannelId) ??
                   session.channels.get?.(scopedChannelId)?.name ??
-                  "Conversation",
+                  t`Conversation`,
                 onRemove: () => onScopeChange(),
               }
             : undefined
@@ -3451,7 +3491,7 @@ export function SearchResults({
         {dateOperator === "on" && !guideOpen && (
           <Calendar
             mode="single"
-            aria-label="Choose a day"
+            aria-label={t`Choose a day`}
             onSelect={(day) => {
               if (day) completeDate(`on:${localDate(day)}`);
               input.current?.focus();
@@ -3466,10 +3506,10 @@ export function SearchResults({
         >
           {list.status === "loading" &&
             query.trim() &&
-            !list.channels.length && <p>Loading joined conversations…</p>}
+            !list.channels.length && <p>{t`Loading joined conversations…`}</p>}
           {list.status === "error" && (
             <div>
-              <p>Couldn’t load all joined conversations.</p>
+              <p>{t`Couldn’t load all joined conversations.`}</p>
               <Button
                 size="sm"
                 variant="ghost"
@@ -3479,17 +3519,19 @@ export function SearchResults({
                     : session.channels.ensureList(),
                 )}
               >
-                Retry conversations
+                {t`Retry conversations`}
               </Button>
             </div>
           )}
           {list.coverage === "partial" && (
-            <p>Conversation names include only loaded joined conversations.</p>
+            <p>
+              {t`Conversation names include only loaded joined conversations.`}
+            </p>
           )}
           {query.trim() &&
             !scopedChannelId &&
             (publicChannels.partial || operatorPublicChannels.partial) && (
-              <p>Only the newest open channels were searched.</p>
+              <p>{t`Only the newest open channels were searched.`}</p>
             )}
           {!scopedChannelId && publicChannels.error && (
             <div>
@@ -3499,7 +3541,7 @@ export function SearchResults({
                 variant="ghost"
                 onClick={retryFromInput(publicChannels.retry)}
               >
-                Retry channels
+                {t`Retry channels`}
               </Button>
             </div>
           )}
@@ -3511,38 +3553,51 @@ export function SearchResults({
                 variant="ghost"
                 onClick={retryFromInput(operatorPublicChannels.retry)}
               >
-                Retry channels
+                {t`Retry channels`}
               </Button>
             </div>
           )}
           {personOpen && (
             <p role={personOpen.error ? "alert" : undefined}>
               {personOpen.error ??
-                `Opening your conversation with ${personOpen.name}…`}
+                t`Opening your conversation with ${personOpen.name}…`}
             </p>
           )}
           {peopleActive && personDirectory.error && (
             <div>
-              <p>Couldn’t search community people.</p>
+              <p>{t`Couldn’t search community people.`}</p>
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={retryFromInput(personDirectory.retry)}
               >
-                Retry people
+                {t`Retry people`}
               </Button>
             </div>
           )}
-          {search.moreError && <p>{search.moreError}</p>}
+          {search.moreError && (
+            <p>
+              {search.moreError.reason
+                ? t`More messages couldn’t load: ${search.moreError.reason}`
+                : t`More messages couldn’t load.`}
+            </p>
+          )}
           {search.error && (
             <div>
-              <p>{search.error}</p>
+              <p>
+                {search.error.reason
+                  ? t`Message search couldn’t finish: ${search.error.reason}`
+                  : t`Message search couldn’t finish.`}{" "}
+                {search.error.scoped
+                  ? t`Try again.`
+                  : t`Pages and conversations are still available.`}
+              </p>
               <Button
                 size="sm"
                 variant="ghost"
                 onClick={retryFromInput(search.retry)}
               >
-                Retry messages
+                {t`Retry messages`}
               </Button>
             </div>
           )}

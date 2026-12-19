@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../features/localization/service";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
@@ -17,7 +19,7 @@ import {
 } from "../features/credential-pairing/service";
 
 const date = (seconds: number) =>
-  new Date(seconds * 1000).toLocaleDateString(undefined, {
+  new Date(seconds * 1000).toLocaleDateString(i18n.locale, {
     year: "numeric",
     month: "short",
     day: "numeric",
@@ -95,6 +97,7 @@ export function SecuritySettings({
   /** Available only when the host has a native identity. */
   viewer?: string | undefined;
 }) {
+  const { t } = useLingui();
   const [tools, setTools] = useState<PairedTool[] | null>(null);
   const [error, setError] = useState("");
   const [confirming, setConfirming] = useState<PairedTool | null>(null);
@@ -167,21 +170,21 @@ export function SecuritySettings({
     <section aria-labelledby="security-settings-title">
       <Header
         id="security-settings-title"
-        title="Security"
-        subtitle="Tools paired on this device, and applications you authorize to act as you."
+        title={t`Security`}
+        subtitle={t`Tools paired on this device, and applications you authorize to act as you.`}
       />
       <InlineHeader
         ref={heading}
         tabIndex={-1}
         id="paired-tools-title"
-        title="Paired command-line tools"
+        title={t`Paired command-line tools`}
       />
       {alert(error)}
       {tools?.length === 0 ? (
         <EmptyState
           icon={<LockIcon />}
-          title="No paired tools"
-          description="Run buzz auth desktop pair in a terminal to let a command-line tool use Buzz as you."
+          title={t`No paired tools`}
+          description={t`Run buzz auth desktop pair in a terminal to let a command-line tool use Buzz as you.`}
         />
       ) : (
         tools && (
@@ -190,7 +193,7 @@ export function SecuritySettings({
               <PreferenceRow
                 key={tool.id}
                 title={tool.client}
-                subtitle={`${tool.relay} · Paired ${date(tool.created)} · Last used ${date(tool.lastUsed)} · Expires ${date(tool.expires)} unless used`}
+                subtitle={t`${tool.relay} · Paired ${date(tool.created)} · Last used ${date(tool.lastUsed)} · Expires ${date(tool.expires)} unless used`}
                 trailing={
                   <Button
                     ref={(button) => {
@@ -203,7 +206,7 @@ export function SecuritySettings({
                       setConfirming(tool);
                     }}
                   >
-                    Revoke
+                    {t`Revoke`}
                   </Button>
                 }
               />

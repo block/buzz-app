@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -15,6 +16,7 @@ import type { Identity } from "./service";
  * it settles, so Let's find your account can list old Buzz's identity first.
  */
 export function useLegacyIdentityOffer(identity: Identity, open: boolean) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(identity.subscribe, identity.snapshot);
   const missing = state.status === "missing";
   // Old Buzz's data folder is here, and the offer has not been dismissed.
@@ -43,8 +45,8 @@ export function useLegacyIdentityOffer(identity: Identity, open: boolean) {
   const dismiss = () => setOffered(false);
   const offer = (
     <AlertDialog
-      title="Continue with your Buzz identity?"
-      description="Old Buzz was used on this device. Continue with the identity it saved instead of setting up a new one. Your computer may ask you to allow access."
+      title={t`Continue with your Buzz identity?`}
+      description={t`Old Buzz was used on this device. Continue with the identity it saved instead of setting up a new one. Your computer may ask you to allow access.`}
       onClose={dismiss}
       pending={state.busy}
       initialFocus={proceed}
@@ -53,7 +55,7 @@ export function useLegacyIdentityOffer(identity: Identity, open: boolean) {
       actions={
         <>
           <Button type="button" disabled={state.busy} onClick={dismiss}>
-            Not now
+            {t`Not now`}
           </Button>
           <Button
             ref={proceed}
@@ -65,7 +67,7 @@ export function useLegacyIdentityOffer(identity: Identity, open: boolean) {
               void identity.importLegacy();
             }}
           >
-            Continue
+            {t`Continue`}
           </Button>
         </>
       }

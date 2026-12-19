@@ -1,3 +1,6 @@
+import type { MessageDescriptor } from "@lingui/core";
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import {
   useCallback,
   useEffect,
@@ -19,17 +22,17 @@ import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import styles from "./Settings.module.css";
 
-const STATE: Record<SecretStatus, string> = {
-  saved: "Saved",
-  missing: "Not set",
-  unreadable: "Can’t be read",
+const STATE: Record<SecretStatus, MessageDescriptor> = {
+  saved: msg`Saved`,
+  missing: msg`Not set`,
+  unreadable: msg`Can’t be read`,
 };
 /** A slot's last status read and, separately, its last action's failure, so
  * a later read never hides an uncertain outcome. */
 type Row = Readonly<{
   state?: SecretStatus;
-  error?: string;
-  action?: string | undefined;
+  error?: string | MessageDescriptor;
+  action?: string | MessageDescriptor | undefined;
 }>;
 /** One shown identity and plugin revision's status reads; `current` ends
  * with it. Slots are read one at a time, and a slot is taken off `dirty` as
@@ -46,7 +49,7 @@ type Pass = {
 function failure(reason: unknown) {
   return typeof reason === "string"
     ? reason
-    : "Saved plugin credentials are unavailable";
+    : msg`Saved plugin credentials are unavailable`;
 }
 
 /** A plugin's declared credentials: whether each is saved, and Set, Replace,
@@ -77,8 +80,12 @@ export function PluginCredentials({
   const [rows, setRows] = useState<Readonly<Record<string, Row>>>({});
   const [working, setWorking] = useState<string>();
   const [confirmReset, setConfirmReset] = useState(false);
-  const [resetError, setResetError] = useState<string>();
-  const [unobserved, setUnobserved] = useState<string>();
+  const [resetError, setResetError] = useState<string | MessageDescriptor>();
+  const [unobserved, setUnobserved] = useState<string | MessageDescriptor>();
+  const { t } = useLingui();
+  /** Native text shows as it is; our own fallbacks read through the catalog. */
+  const shown = (value: string | MessageDescriptor) =>
+    typeof value === "string" ? value : t(value);
   const pass = useRef<Pass>(undefined);
   const slotIds = slots.map((slot) => slot.id).join("\n");
   useSyncExternalStore(entries.subscribe, entries.version);
@@ -238,7 +245,7 @@ export function PluginCredentials({
       className={styles.pluginAsideSection}
       aria-labelledby="plugin-credentials-title"
     >
-      <h3 id="plugin-credentials-title">Credentials</h3>
+      <h3 id="plugin-credentials-title">{t`Credentials`}</h3>
       <SettingsGroup>
         {slots.map((slot) => {
           const row = rows[slot.id];
@@ -257,13 +264,14 @@ export function PluginCredentials({
               <PreferenceRow
                 title={slot.label}
                 subtitle={[
-                  row?.action ?? opened,
-                  row?.error ??
-                    (row?.state
-                      ? STATE[row.state]
+                  row?.action === undefined ? opened : shown(row.action),
+                  row?.error === undefined
+                    ? row?.state
+                      ? t(STATE[row.state])
                       : viewer
-                        ? "Checking…"
-                        : "Set up your identity first"),
+                        ? t`Checking…`
+                        : t`Set up your identity first`
+                    : shown(row.error),
                 ]
                   .filter(Boolean)
                   .join(" · ")}
@@ -275,7 +283,7 @@ export function PluginCredentials({
                           size="sm"
                           disabled={!!working}
                           loading={working === `clear:${slot.id}`}
-                          aria-label={`Clear ${slot.label}`}
+                          aria-label={t`Clear ${slot.label}`}
                           onClick={() =>
                             void act(
                               pass.current,
@@ -285,13 +293,17 @@ export function PluginCredentials({
                             )
                           }
                         >
-                          Clear
+                          {t`Clear`}
                         </Button>
                       )}
                       <CredentialEntryButton
                         size="sm"
                         disabled={!!working || !viewer}
-                        aria-label={`${row.state === "saved" ? "Replace" : "Set"} ${slot.label}`}
+                        aria-label={
+                          row.state === "saved"
+                            ? t`Replace ${slot.label}`
+                            : t`Set ${slot.label}`
+                        }
                         // Settles at once, so it stays usable while its form
                         // is open: pressing it again only brings that form
                         // forward.
@@ -310,7 +322,7 @@ export function PluginCredentials({
                             });
                         }}
                       >
-                        {row.state === "saved" ? "Replace" : "Set"}
+                        {row.state === "saved" ? t`Replace` : t`Set`}
                       </CredentialEntryButton>
                     </div>
                   ) : row?.error && !row.state ? (
@@ -322,7 +334,7 @@ export function PluginCredentials({
                         if (run) read(run, [slot.id]);
                       }}
                     >
-                      Try again
+                      {t`Try again`}
                     </Button>
                   ) : null
                 }
@@ -334,7 +346,8 @@ export function PluginCredentials({
       {unobserved && (
         <div className="flex flex-col items-start gap-2">
           <p role="alert" className="m-0 text-body-sm text-secondary">
-            Changes from credential forms won’t show here: {unobserved}
+            {t`Changes from credential forms won’t show here:`}{" "}
+            {shown(unobserved)}
           </p>
           <Button
             size="sm"
@@ -343,7 +356,7 @@ export function PluginCredentials({
               if (run) observe(run);
             }}
           >
-            Try again
+            {t`Try again`}
           </Button>
         </div>
       )}
@@ -351,7 +364,7 @@ export function PluginCredentials({
         <div className="flex flex-col items-start gap-2">
           {resetError && (
             <p role="alert" className="m-0 text-body-sm text-secondary">
-              {resetError}
+              {shown(resetError)}
             </p>
           )}
           <Button
@@ -360,14 +373,14 @@ export function PluginCredentials({
             disabled={!!working}
             onClick={() => setConfirmReset(true)}
           >
-            Reset saved credentials
+            {t`Reset saved credentials`}
           </Button>
         </div>
       )}
       {viewer && confirmReset && (
         <AlertDialog
-          title="Reset saved credentials?"
-          description="Deletes this identity’s saved plugin credentials across its profiles in this plugin home. Other identities keep theirs."
+          title={t`Reset saved credentials?`}
+          description={t`Deletes this identity’s saved plugin credentials across its profiles in this plugin home. Other identities keep theirs.`}
           pending={working === "reset"}
           onClose={() => setConfirmReset(false)}
           actions={
@@ -376,7 +389,7 @@ export function PluginCredentials({
                 disabled={working === "reset"}
                 onClick={() => setConfirmReset(false)}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 variant="destructive"
@@ -390,7 +403,7 @@ export function PluginCredentials({
                   });
                 }}
               >
-                Reset
+                {t`Reset`}
               </Button>
             </>
           }

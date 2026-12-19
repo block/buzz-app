@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   Children,
   cloneElement,
@@ -276,6 +277,7 @@ export function CodeActions({
   children?: ReactNode;
   className?: string | undefined;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const { copied, copy, status } = useCopyFeedback();
   const [copying, setCopying] = useState(false);
@@ -284,15 +286,15 @@ export function CodeActions({
       {children}
       <IconButton
         hint="familiar"
-        aria-label="Copy code block"
-        title="Copy code block"
+        aria-label={t`Copy code block`}
+        title={t`Copy code block`}
         disabled={copying}
         focusableWhenDisabled
         icon={copied ? <CheckIcon /> : <CopyIcon />}
         onClick={() => {
           setCopying(true);
           void copy(() => writeClipboardText(code)).then((result) => {
-            if (result === "failed") notify("Failed to copy code", "error");
+            if (result === "failed") notify(t`Failed to copy code`, "error");
             setCopying(false);
           });
         }}

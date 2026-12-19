@@ -300,7 +300,7 @@ for (const prefix of [0, 65535]) {
     const done = h.run(input(h));
     await h.spawned;
     if (prefix) h.output("a".repeat(prefix));
-    const burst = "b".repeat(prefix ? 0 : 65535) + "🚀z";
+    const burst = `${"b".repeat(prefix ? 0 : 65535)}🚀z`;
     h.output(burst);
     h.exit(0);
     await done;
@@ -319,7 +319,7 @@ it("retains whole emoji when refused output trims the oldest characters", async 
   });
   const done = h.run(input(h));
   await h.spawned;
-  h.output("a🚀" + "b".repeat(65535));
+  h.output(`a🚀${"b".repeat(65535)}`);
   h.emit.mockImplementation(() => {});
   h.exit(0);
   await done;

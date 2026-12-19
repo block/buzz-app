@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   CaretDownIcon,
   StopIcon,
@@ -35,12 +36,15 @@ function Content({
   close(): void;
   sessions: TerminalSessions;
 }) {
+  const { t } = useLingui();
   const version = useSyncExternalStore(
     sessions.subscribe,
     sessions.snapshot,
     sessions.snapshot,
   );
   const entry = sessions.get(context);
+  const threadIdShort = entry?.context.threadId?.slice(0, 8);
+  const statusFallback = sessions.available ? t`ended` : t`desktop only`;
   const host = useRef<HTMLDivElement>(null);
   const hide = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState<string>();
@@ -102,12 +106,11 @@ function Content({
                   className="text-mono-sm text-secondary font-mono"
                   title={entry.context.threadId}
                 >
-                  Thread {entry.context.threadId.slice(0, 8)}
+                  {t`Thread ${threadIdShort}`}
                 </span>
               )}
               <span className="text-body-sm text-secondary">
-                {entry?.status ??
-                  (sessions.available ? "ended" : "desktop only")}
+                {entry?.status ?? statusFallback}
               </span>
             </div>
           </PanelHeaderLabel>
@@ -120,8 +123,8 @@ function Content({
                   size="toolbar"
                   disabled={busy}
                   onClick={() => void end(true)}
-                  aria-label="Restart"
-                  title="Restart terminal"
+                  aria-label={t`Restart`}
+                  title={t`Restart terminal`}
                   icon={<ArrowsClockwiseIcon size={16} aria-hidden="true" />}
                 />
               ) : (
@@ -130,7 +133,7 @@ function Content({
                   disabled={busy}
                   onClick={() => void end(true)}
                 >
-                  Start session
+                  {t`Start session`}
                 </Button>
               ))}
             {entry && (
@@ -144,8 +147,8 @@ function Content({
                     hide.current?.focus();
                   void end(false);
                 }}
-                aria-label="End session"
-                title="End session"
+                aria-label={t`End session`}
+                title={t`End session`}
                 icon={<StopIcon size={16} aria-hidden="true" />}
               />
             )}
@@ -154,8 +157,8 @@ function Content({
               size="toolbar"
               ref={hide}
               onClick={close}
-              aria-label="Hide terminal"
-              title="Hide terminal (Cmd/Ctrl+J)"
+              aria-label={t`Hide terminal`}
+              title={t`Hide terminal (Cmd/Ctrl+J)`}
               icon={<CaretDownIcon size={16} aria-hidden="true" />}
             />
           </>
@@ -163,8 +166,7 @@ function Content({
       />
       {!sessions.available ? (
         <p className={`${styles.notice} text-body`}>
-          Open Buzz Desktop to use your local shell. The browser cannot start a
-          terminal on your computer.
+          {t`Open Buzz Desktop to use your local shell. The browser cannot start a terminal on your computer.`}
         </p>
       ) : (
         <>
@@ -178,13 +180,12 @@ function Content({
           )}
           {entry?.status === "starting" && (
             <p className={`${styles.notice} text-body`} role="status">
-              Starting your login shell…
+              {t`Starting your login shell…`}
             </p>
           )}
           {!entry && (
             <p className={`${styles.notice} text-body`}>
-              Session ended. Start a new shell to use this channel’s current
-              context.
+              {t`Session ended. Start a new shell to use this channel’s current context.`}
             </p>
           )}
           {/* Escape belongs to the shell while its input has focus. */}

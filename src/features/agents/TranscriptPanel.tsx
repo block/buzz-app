@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   type ReactNode,
   useCallback,
@@ -387,6 +388,7 @@ export function TranscriptPanel<T extends Transcript>({
   /** Opens a turn's conversation from its label. */
   openConversation?: AgentViewProps["openConversation"];
 }) {
+  const { t } = useLingui();
   const { shown, loading, refresh } = useLiveTranscript({
     read,
     readLatest,
@@ -411,12 +413,12 @@ export function TranscriptPanel<T extends Transcript>({
     <div className={activityStyles.transcript} data-transcript>
       <div className={activityStyles.transcriptHeader} data-transcript-header>
         <InlineHeader
-          title="Transcript"
+          title={t`Transcript`}
           actions={
             <IconButton
               hint="familiar"
-              aria-label="Refresh transcript"
-              title="Refresh transcript"
+              aria-label={t`Refresh transcript`}
+              title={t`Refresh transcript`}
               onClick={refresh}
               icon={<ArrowsClockwiseIcon size="1rem" aria-hidden="true" />}
             />
@@ -425,7 +427,7 @@ export function TranscriptPanel<T extends Transcript>({
       </div>
       <LoadingRegion
         pending={loading}
-        label={transcript === undefined ? reading : "Refreshing transcript…"}
+        label={transcript === undefined ? reading : t`Refreshing transcript…`}
         statusVisibility={
           transcript === undefined ? "visible" : "screen-reader"
         }

@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import * as React from "react";
 
 import { summarizeWaveform, VOICE_NOTE_WAVEFORM_INTERVAL_MS } from "./audio";
@@ -71,7 +73,9 @@ export function useVoiceNoteRecorder() {
     if (sessionRef.current) return;
     setError(null);
     if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
-      setError("Voice recording is not available in this environment.");
+      setError(
+        i18n._(msg`Voice recording is not available in this environment.`),
+      );
       return;
     }
 
@@ -128,7 +132,7 @@ export function useVoiceNoteRecorder() {
           session.chunks.reduce((sum, chunk) => sum + chunk.size, 0) >
           32 * 1024 * 1024
         ) {
-          setError("Voice note exceeded the recording limit.");
+          setError(i18n._(msg`Voice note exceeded the recording limit.`));
           cancel();
         }
       });

@@ -1,3 +1,7 @@
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
 import { useState, useSyncExternalStore } from "react";
 import { TelescopeIcon } from "../../shared/design-system/icons/index";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -20,10 +24,10 @@ import {
 import type { Focus } from "./state";
 import styles from "./Focus.module.css";
 
-const focusDurations: readonly (readonly [Duration, string])[] = [
-  ...focusLengths,
-  ["custom", "Custom"],
-];
+const focusDurations: readonly (readonly [
+  Duration,
+  string | MessageDescriptor,
+])[] = [...focusLengths, ["custom", msg`Custom`]];
 type Duration = FocusLength | "custom";
 /** Start Focus for a preset; the shortcut and the dialog share it. */
 export function startFocus(focus: Focus, length: FocusLength) {
@@ -37,27 +41,29 @@ export function useFocus(focus: Focus) {
 /** "3:30 PM" today, otherwise "Tue 3:30 PM". */
 export function focusUntilLabel(until: number, now = new Date()) {
   const date = new Date(until * 1000);
-  const time = date.toLocaleTimeString([], {
+  const time = date.toLocaleTimeString(i18n.locale, {
     hour: "numeric",
     minute: "2-digit",
   });
   return date.toDateString() === now.toDateString()
     ? time
-    : `${date.toLocaleDateString([], { weekday: "short" })} ${time}`;
+    : `${date.toLocaleDateString(i18n.locale, { weekday: "short" })} ${time}`;
 }
 
 /** Sidebar banner while Focus is on: until when, and End. */
 export function FocusBanner({ focus }: { focus: Focus }) {
+  const { t } = useLingui();
   const { until } = useFocus(focus);
   if (until === undefined) return null;
+  const untilLabel = focusUntilLabel(until);
   return (
     <div className={styles.banner}>
       <span className={`${styles.label} text-label-sm`}>
         <TelescopeIcon size={16} aria-hidden="true" />
-        Focusing until {focusUntilLabel(until)}
+        {t`Focusing until ${untilLabel}`}
       </span>
       <Button size="sm" variant="ghost" onClick={focus.end}>
-        End
+        {t`End`}
       </Button>
     </div>
   );
@@ -75,6 +81,7 @@ export function FocusDialog({
   focus: Focus;
   preferences: Preferences;
 }) {
+  const { t } = useLingui();
   const state = useFocus(focus);
   // Each opening starts from the default in Settings.
   const [duration, setDuration] = useState<Duration>(
@@ -88,6 +95,7 @@ export function FocusDialog({
   const [error, setError] = useState("");
   const close = () => onOpenChange(false);
   const on = state.until !== undefined;
+  const untilLabel = on ? focusUntilLabel(state.until as number) : "";
   const start = () => {
     try {
       if (duration === "custom")
@@ -100,17 +108,19 @@ export function FocusDialog({
   };
   const durationLabel =
     focusDurations.find(([value]) => value === duration)?.[1] ?? "";
+  const durationText =
+    typeof durationLabel === "string" ? durationLabel : t(durationLabel);
   return (
     <Dialog
       size="compact"
       open={open}
       onOpenChange={onOpenChange}
       title="Focus"
-      closeLabel="Close Focus"
+      closeLabel={t`Close Focus`}
       description={
         on
-          ? `Focusing until ${focusUntilLabel(state.until as number)}`
-          : "Only Solo chats show and alert you until Focus ends."
+          ? t`Focusing until ${untilLabel}`
+          : t`Only Solo chats show and alert you until Focus ends.`
       }
       actions={
         on ? (
@@ -121,11 +131,11 @@ export function FocusDialog({
               close();
             }}
           >
-            End focus
+            {t`End focus`}
           </Button>
         ) : (
           <Button variant="prominent" onClick={start}>
-            Start focus
+            {t`Start focus`}
           </Button>
         )
       }
@@ -133,13 +143,13 @@ export function FocusDialog({
       {!on && (
         <div className={styles.fields}>
           <div className={styles.section}>
-            <span className="text-label-sm text-subtle">Duration</span>
+            <span className="text-label-sm text-subtle">{t`Duration`}</span>
             <MenuRoot>
               <MenuTrigger
-                aria-label={`Duration: ${durationLabel}`}
+                aria-label={t`Duration: ${durationText}`}
                 render={<FieldButton />}
               >
-                {durationLabel}
+                {durationText}
               </MenuTrigger>
               <MenuPopup align="end">
                 <MenuRadioGroup
@@ -148,11 +158,11 @@ export function FocusDialog({
                     setDuration(value as Duration);
                     setError("");
                   }}
-                  aria-label="Duration"
+                  aria-label={t`Duration`}
                 >
                   {focusDurations.map(([value, label]) => (
                     <MenuRadioItem key={value} value={value} closeOnClick>
-                      {label}
+                      {typeof label === "string" ? label : t(label)}
                     </MenuRadioItem>
                   ))}
                 </MenuRadioGroup>
@@ -161,7 +171,7 @@ export function FocusDialog({
           </div>
           {duration === "custom" && (
             <StatusExpiration
-              label="Focus end"
+              label={t`Focus end`}
               value={custom}
               disabled={false}
               onChange={(next) => {

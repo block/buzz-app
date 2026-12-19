@@ -1,6 +1,8 @@
+import { msg } from "@lingui/core/macro";
 import { useCallback, useSyncExternalStore } from "react";
 import type { ChannelDetailsDraft } from "../relay/channel-details-protocol";
 import type { RelaySession } from "../relay/session";
+import { i18n } from "../localization/service";
 
 /** In-process orchestration. Channel details own the signed write and its recovery. */
 export type ChatConversion = {
@@ -49,6 +51,6 @@ export function useChatConversions(session: RelaySession) {
 }
 export function conversionLabel(session: RelaySession, id: string) {
   return chatConversion(session, id)
-    ? "Finish conversion"
-    : "Convert to channel";
+    ? i18n._(msg`Finish conversion`)
+    : i18n._(msg`Convert to channel`);
 }

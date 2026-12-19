@@ -2,6 +2,9 @@ import styles from "./DeveloperSettings.module.css";
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
+import type { MessageDescriptor } from "@lingui/core";
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { Button } from "../shared/design-system/ui/Button";
 import { writeClipboardText } from "../shared/clipboard";
 import { CopyLabel, useCopyFeedback } from "../shared/CopyFeedback";
@@ -207,12 +210,15 @@ function UnreadSourceSection({
   );
 }
 
-const IMPORT_SCENARIOS: readonly { value: ImportScenario; label: string }[] = [
-  { value: "off", label: "Real data" },
-  { value: "none", label: "Nothing to import" },
-  { value: "both", label: "Other communities and old Buzz" },
-  { value: "communities", label: "Other communities only" },
-  { value: "old", label: "Buzz (Legacy) only" },
+const IMPORT_SCENARIOS: readonly {
+  value: ImportScenario;
+  label: MessageDescriptor;
+}[] = [
+  { value: "off", label: msg`Real data` },
+  { value: "none", label: msg`Nothing to import` },
+  { value: "both", label: msg`Other communities and old Buzz` },
+  { value: "communities", label: msg`Other communities only` },
+  { value: "old", label: msg`Buzz (Legacy) only` },
 ];
 
 type BrokerStats = {
@@ -241,6 +247,7 @@ export function DeveloperSettings({
 }: {
   shadowReports?: ShadowReportRegistry | undefined;
 } = {}) {
+  const { t } = useLingui();
   const level = useSyncExternalStore(subscribeLogLevel, logLevel);
   const scenario = useSyncExternalStore(
     subscribeImportScenario,
@@ -258,13 +265,13 @@ export function DeveloperSettings({
       .catch(() => {
         if (alive)
           setSettingsError(
-            "Runtime settings require the local development server.",
+            t`Runtime settings require the local development server.`,
           );
       });
     return () => {
       alive = false;
     };
-  }, []);
+  }, [t]);
   async function saveLevel(value: string) {
     if (!isLogLevel(value)) return;
     setSaving(true);
@@ -272,7 +279,7 @@ export function DeveloperSettings({
     try {
       await developerSettings(value);
     } catch {
-      setSettingsError("Log level wasn’t saved. Try again.");
+      setSettingsError(t`Log level wasn’t saved. Try again.`);
     } finally {
       setSaving(false);
     }
@@ -299,31 +306,30 @@ export function DeveloperSettings({
     <section aria-labelledby="developer-settings-title">
       <Header
         id="developer-settings-title"
-        title="Developer"
-        subtitle="Activity and diagnostics for this session."
+        title={t`Developer`}
+        subtitle={t`Activity and diagnostics for this session.`}
       />
       <div className="grid grid-cols-1 gap-section-gap">
         {brokerAvailable && (
           <section aria-labelledby="broker-activity-title">
             <InlineHeader
               id="broker-activity-title"
-              title="Broker activity"
-              subtitle="Running totals from the local relay broker. Updates every 5 seconds."
+              title={t`Broker activity`}
+              subtitle={t`Running totals from the local relay broker. Updates every 5 seconds.`}
             />
             <SettingsGroup layout="form">
               {stats ? (
                 <Metrics
                   items={[
-                    ["Queries", stats.queries],
-                    ["Errors", stats.errors],
-                    ["Media", stats.media],
-                    ["Connections", stats.connects],
+                    [t`Queries`, stats.queries],
+                    [t`Errors`, stats.errors],
+                    [t`Media`, stats.media],
+                    [t`Connections`, stats.connects],
                   ]}
                 />
               ) : (
                 <p role="status" className="m-0 text-body-sm text-muted">
-                  Broker stats aren’t available. Start the development relay
-                  broker on this origin to view them.
+                  {t`Broker stats aren’t available. Start the development relay broker on this origin to view them.`}
                 </p>
               )}
             </SettingsGroup>
@@ -331,14 +337,14 @@ export function DeveloperSettings({
         )}
         {clientMetrics.enabled && <ClientMetricsPanel />}
         <div className="space-y-2">
-          <InlineHeader title="Runtime settings" />
+          <InlineHeader title={t`Runtime settings`} />
           <SettingsGroup layout="form">
             <PreferenceRow
-              title="Log level"
-              subtitle="Saved for this worktree, including browser relay diagnostics."
+              title={t`Log level`}
+              subtitle={t`Saved for this worktree, including browser relay diagnostics.`}
               trailing={
                 <Select
-                  label="Log level"
+                  label={t`Log level`}
                   variant="compact"
                   value={level}
                   disabled={!settingsReady || saving}
@@ -356,9 +362,7 @@ export function DeveloperSettings({
               }
             />
             <p className="m-0 text-body-sm text-subtle">
-              Info shows lifecycle messages; Debug shows every broker HTTP
-              request and relay WebSocket frame; Trace adds safe protocol
-              metadata. Message bodies and credentials are never included.
+              {t`Info shows lifecycle messages; Debug shows every broker HTTP request and relay WebSocket frame; Trace adds safe protocol metadata. Message bodies and credentials are never included.`}
             </p>
             {settingsError && (
               <p role="alert" className="m-0 text-body-sm text-muted">
@@ -370,15 +374,15 @@ export function DeveloperSettings({
         <UnreadSourceSection shadowReports={shadowReports} />
         <div className="space-y-2">
           <InlineHeader
-            title="Agent import"
-            subtitle="Simulated findings leave agents unchanged. Real data uses actual imports, even when shown as a new community."
+            title={t`Agent import`}
+            subtitle={t`Simulated findings leave agents unchanged. Real data uses actual imports, even when shown as a new community.`}
           />
           <SettingsGroup layout="form">
             <PreferenceRow
-              title="What Import finds"
+              title={t`What Import finds`}
               trailing={
                 <Select
-                  label="What Import finds"
+                  label={t`What Import finds`}
                   variant="compact"
                   value={scenario.scenario}
                   onValueChange={(value) => {
@@ -387,13 +391,21 @@ export function DeveloperSettings({
                     );
                     if (next) setImportScenario({ scenario: next.value });
                   }}
-                  groups={[{ label: "", options: [...IMPORT_SCENARIOS] }]}
+                  groups={[
+                    {
+                      label: "",
+                      options: IMPORT_SCENARIOS.map((item) => ({
+                        value: item.value,
+                        label: t(item.label),
+                      })),
+                    },
+                  ]}
                 />
               }
             />
             <SwitchPreferenceRow
-              label="Show as a new community"
-              description="The Agents page shows no agents or teams here, as a first visit would."
+              label={t`Show as a new community`}
+              description={t`The Agents page shows no agents or teams here, as a first visit would.`}
               checked={scenario.empty}
               onCheckedChange={(empty) => setImportScenario({ empty })}
             />

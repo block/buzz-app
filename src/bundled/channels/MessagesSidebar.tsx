@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { teamSidebarSlotsReady, teamSidebarSource } from "./TeamSidebarSource";
 import { soloSidebarSource } from "./SoloSidebarSource";
 import { SidebarSectionSlotView } from "../../features/channel-navigation/SidebarSectionSources";
@@ -123,6 +124,7 @@ function ScopedSidebar({
   scope: string;
   connection: ReturnType<typeof useRelayConnection>;
 }) {
+  const { t } = useLingui();
   const attemptView = useMemo(
     () => destinationAttempt(props.navigator),
     [props.navigator],
@@ -384,10 +386,10 @@ function ScopedSidebar({
                 <div className={styles.connectionStatus}>
                   <p>
                     {connection.status === "connecting" || connection.retrying
-                      ? "Connecting…"
+                      ? t`Connecting…`
                       : connection.status === "error"
-                        ? "Couldn’t load channels."
-                        : "Choose a community to see channels."}
+                        ? t`Couldn’t load channels.`
+                        : t`Choose a community to see channels.`}
                   </p>
                   {(connection.status === "connecting" ||
                     connection.retrying) && (
@@ -411,7 +413,9 @@ function ScopedSidebar({
                         memberships={props.memberships}
                         asksAgain
                       />
-                      <Button onClick={props.relay.tryAgain}>Try again</Button>
+                      <Button onClick={props.relay.tryAgain}>
+                        {t`Try again`}
+                      </Button>
                     </>
                   )}
                 </div>
@@ -449,6 +453,7 @@ function LiveSignIn({
   memberships: readonly Membership[] | undefined;
   tryAgain: () => void;
 }) {
+  const { t } = useLingui();
   const readError = () => {
     const snap = session.live.snapshot();
     return snap.status === "error" ? snap : null;
@@ -470,7 +475,7 @@ function LiveSignIn({
         memberships={memberships}
         asksAgain={asksAgain}
       />
-      {asksAgain && <Button onClick={tryAgain}>Try again</Button>}
+      {asksAgain && <Button onClick={tryAgain}>{t`Try again`}</Button>}
     </>
   );
 }

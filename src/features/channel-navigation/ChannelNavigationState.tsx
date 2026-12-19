@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   ChannelLifecycleDialog,
   lifecycleFocusFallback,
@@ -234,6 +235,7 @@ export function ChannelNavigationProvider({
   relay: RelayData;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const connection = useRelayConnection(relay);
   const scope = connection.scope ?? "disconnected";
   const mute = useOptimisticMute(connection.session.sidebarPreferences.setMute);
@@ -484,36 +486,43 @@ export function ChannelNavigationProvider({
       {children}
       {[...mute.intents.values()]
         .filter((intent) => !intent.pending)
-        .map((intent) => (
-          <ToastNotice
-            key={intent.channelId}
-            title={`Couldn’t ${intent.muted ? "mute" : "unmute"} ${intent.name}`}
-            description={intent.error ?? "Please try again."}
-            tone="warning"
-          >
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                mute.change(intent.channelId, intent.name, intent.muted);
-                muteRecovery.current?.closeMenu();
-                muteRecovery.current?.focus(intent.channelId);
-              }}
+        .map((intent) => {
+          const channel = intent.name;
+          return (
+            <ToastNotice
+              key={intent.channelId}
+              title={
+                intent.muted
+                  ? t`Couldn’t mute ${channel}`
+                  : t`Couldn’t unmute ${channel}`
+              }
+              description={intent.error ?? t`Please try again.`}
+              tone="warning"
             >
-              Retry
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={() => {
-                mute.dismiss(intent.channelId);
-                muteRecovery.current?.focus(intent.channelId);
-              }}
-            >
-              Dismiss
-            </Button>
-          </ToastNotice>
-        ))}
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  mute.change(intent.channelId, intent.name, intent.muted);
+                  muteRecovery.current?.closeMenu();
+                  muteRecovery.current?.focus(intent.channelId);
+                }}
+              >
+                {t`Retry`}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => {
+                  mute.dismiss(intent.channelId);
+                  muteRecovery.current?.focus(intent.channelId);
+                }}
+              >
+                {t`Dismiss`}
+              </Button>
+            </ToastNotice>
+          );
+        })}
       {state.session === connection.session &&
         state.lifecycleDialog &&
         !state.lifecycleDialog.origin?.aborted && (

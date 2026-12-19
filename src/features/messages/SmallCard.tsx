@@ -1,5 +1,6 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
+import { useLingui } from "@lingui/react/macro";
 import { XIcon } from "../../shared/design-system/icons";
 import { Badge, type BadgeTone } from "../../shared/design-system/ui/Badge";
 import { ContentCard } from "../../shared/design-system/ui/ContentCard";
@@ -85,6 +86,7 @@ export function SmallCard({
   loading,
   dismiss,
 }: SmallCardProps) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const frame = useRef<HTMLSpanElement>(null);
   const actionBox = useRef<HTMLSpanElement>(null);
@@ -167,8 +169,8 @@ export function SmallCard({
             shape="round"
             variant="glyph"
             type="button"
-            aria-label={`Remove preview of ${hostOf(url)}`}
-            title="Remove preview"
+            aria-label={t`Remove preview of ${hostOf(url)}`}
+            title={t`Remove preview`}
             icon={<XIcon size={16} />}
             onClick={() => {
               // The host refuses an overlapping removal, so the button stays
@@ -176,8 +178,8 @@ export function SmallCard({
               dismiss().catch((error: unknown) =>
                 notify(
                   error instanceof Error && error.message
-                    ? `Couldn’t remove the preview. ${error.message}`
-                    : "Couldn’t remove the preview.",
+                    ? t`Couldn’t remove the preview. ${error.message}`
+                    : t`Couldn’t remove the preview.`,
                   "error",
                 ),
               );

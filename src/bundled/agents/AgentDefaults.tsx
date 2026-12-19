@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   Agents,
@@ -24,6 +25,7 @@ export function AgentDefaults({
   navigation?: PageNavigation | undefined;
   onProvider?: ((provider?: string) => void) | undefined;
 }) {
+  const { t } = useLingui();
   const types = useSyncExternalStore(
     agents.subscribe,
     agents.types,
@@ -41,20 +43,21 @@ export function AgentDefaults({
   }, [types]);
   return (
     <div className="mt-section-gap">
-      <InlineHeader title="Harness defaults" />
+      <InlineHeader title={t`Harness defaults`} />
       <SettingsGroup>
         {types.map((type) => {
           if (!type.provider) return null;
+          const title = type.title;
           const fallback = (
             <PreferenceRow
-              title={type.title}
+              title={title}
               trailing={
                 <Button
                   size="sm"
                   disabled
-                  aria-label={`${type.title}, unavailable`}
+                  aria-label={t`${title}, unavailable`}
                 >
-                  Unavailable
+                  {t`Unavailable`}
                 </Button>
               }
             />
@@ -89,6 +92,7 @@ function ProviderDefaults({
   navigation?: PageNavigation | undefined;
   onProvider?: ((provider?: string) => void) | undefined;
 }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(
     provider.subscribe,
     provider.snapshot,
@@ -114,10 +118,14 @@ function ProviderDefaults({
   if (!checking && settledReadiness !== state.readiness) {
     setSettledReadiness(state.readiness);
   }
+  const title = type.title;
+  const readiness = state.readiness;
   const label =
-    state.readiness === "attention"
-      ? (state.attentionLabel ?? `Set up ${type.title}`)
+    readiness === "attention"
+      ? (state.attentionLabel ?? t`Set up ${title}`)
       : type.title;
+  // The readiness enum is an identity word: tests and selectors query it raw
+  // in the aria-label, so it stays EN here (identity keys stay EN).
   const Icon = type.icon;
   const DefaultControl = provider.DefaultControl;
   const select = () => {
@@ -160,7 +168,7 @@ function ProviderDefaults({
               }}
               className="flex flex-wrap items-center gap-2"
             >
-              <span className="text-body-sm text-subtle">Default model</span>
+              <span className="text-body-sm text-subtle">{t`Default model`}</span>
               <DefaultControl
                 onConfigure={() => {
                   setOpen(true);
@@ -173,7 +181,7 @@ function ProviderDefaults({
                 focusTarget.current = node;
               }}
               size="sm"
-              aria-label={`${label}, ${state.readiness}`}
+              aria-label={`${label}, ${readiness}`}
               aria-describedby={description["aria-describedby"]}
               aria-busy={checking || undefined}
               disabled={checking}
@@ -187,10 +195,10 @@ function ProviderDefaults({
                 />
               )}
               {checking
-                ? "Checking…"
+                ? t`Checking…`
                 : state.readiness === "attention"
                   ? label
-                  : "Edit configuration"}
+                  : t`Edit configuration`}
             </Button>
           );
         }}

@@ -13,6 +13,11 @@
 // (`turn-errors.ts`): it says only how they are recovered (`turnRecovery`).
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { type ComponentType, type ReactNode, useEffect, useState } from "react";
+import { I18nProvider } from "@lingui/react";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
+import { Trans, useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
 import { ClaudeSettings, type ClaudeConnection } from "./ClaudeSettings";
 import { ApiKeyForm } from "../../features/settings/ApiKeyForm";
 import inlineStyles from "../../shared/InlineReference.module.css";
@@ -36,6 +41,24 @@ export const CONNECT =
 export const KEY_ONCE = `${CONNECT} Create a key at console.anthropic.com and paste it below.`;
 const REJECTED_KEY =
   "Anthropic rejected the Claude API key. It may have been revoked or run out of credit. Paste a working key in Settings → Claude.";
+
+/** The class's own words, translated at render time by the components that
+ * display them; Claude's raw output (anything unrecognized) stays untouched. */
+const ownAuthMessages: Record<string, MessageDescriptor> = {
+  [KEY_ONCE]: msg`Claude requires an API key to connect to your account. Create one at console.anthropic.com and paste it below. You only have to set this up once, and Buzz keeps it securely on this computer.`,
+  [NO_KEY]: msg`Claude needs an Anthropic API key. Add one in Settings → Agent setup → Harness defaults → Claude → Edit configuration.`,
+  "Saved the Anthropic API key.": msg`Saved the Anthropic API key.`,
+  "Claude runs only in the desktop app": msg`Claude runs only in the desktop app`,
+  "Claude reviews need the desktop app": msg`Claude reviews need the desktop app`,
+  "Claude's review folder is unreadable": msg`Claude's review folder is unreadable`,
+};
+const ownAuthText = (
+  t: (message: MessageDescriptor) => string,
+  text: string,
+): string => {
+  const message = ownAuthMessages[text];
+  return message ? t(message) : text;
+};
 
 /** Runs one process as a setup step, its output shown; throws unless it
  * succeeds. */
@@ -490,11 +513,14 @@ export function SignIn({
   /** Keep the form owner alive while its navigated presentation is hidden. */
   render?: ((form: ReactNode) => ReactNode) | undefined;
 }) {
+  const { t } = useLingui();
   return (
     <div className="grid gap-3">
       {/* Settings puts the introduction in its shared page header. */}
       {variant !== "dialog" && (
-        <p className="m-0 text-body-sm text-secondary">{KEY_ONCE}</p>
+        <p className="m-0 text-body-sm text-secondary">
+          {ownAuthText(t, KEY_ONCE)}
+        </p>
       )}
       <KeyForm
         setup={setup}
@@ -521,12 +547,13 @@ export function SignedIn({
   onSaved?: (() => void) | undefined;
   onSavingChange?: ((saving: boolean) => void) | undefined;
 }) {
+  const { t } = useLingui();
   // Claude runs as the person set it up; there is no key to replace here.
   if (setup.auth.usesOwnSetup) return null;
   return (
     <div className="grid gap-2">
       <p className="m-0 text-body-sm text-subtle">
-        Claude runs with your Anthropic API key.
+        {t`Claude runs with your Anthropic API key.`}
       </p>
       <KeyForm
         setup={setup}
@@ -545,23 +572,25 @@ export function Missing({
 }: {
   openSettings?: (() => void) | undefined;
 }) {
+  const { t } = useLingui();
   return (
     <p className="m-0 text-body-sm text-secondary">
-      Claude is missing an API key.{" "}
       {openSettings ? (
-        <>
-          Head to{" "}
-          <button
-            type="button"
-            className={inlineStyles.link}
-            onClick={openSettings}
-          >
-            Settings
-          </button>{" "}
-          to add one.
-        </>
+        <I18nProvider i18n={i18n}>
+          <Trans>
+            Claude is missing an API key. Head to{" "}
+            <button
+              type="button"
+              className={inlineStyles.link}
+              onClick={openSettings}
+            >
+              {t`Settings`}
+            </button>{" "}
+            to add one.
+          </Trans>
+        </I18nProvider>
       ) : (
-        "Add one in Settings → Claude."
+        t`Add one in Settings → Claude.`
       )}
     </p>
   );
@@ -586,6 +615,7 @@ function KeyForm({
   onSavingChange?: ((saving: boolean) => void) | undefined;
   render?: ((form: ReactNode) => ReactNode) | undefined;
 }) {
+  const { t } = useLingui();
   const [key, setKey] = useState("");
   const [saving, setSaving] = useState<AbortController>();
   // Kept until the form closes.
@@ -614,10 +644,10 @@ function KeyForm({
   };
   const form = (
     <ApiKeyForm
-      label={replace ? "Replace API key" : "Anthropic API key"}
+      label={replace ? t`Replace API key` : t`Anthropic API key`}
       description={
         replace
-          ? "Create a key at console.anthropic.com. Buzz keeps it securely on this computer and gives it only to Claude, so commands your Claude agents run can read it."
+          ? t`Create a key at console.anthropic.com. Buzz keeps it securely on this computer and gives it only to Claude, so commands your Claude agents run can read it.`
           : "Your key will be stored securely on this computer."
       }
       value={key}
@@ -631,11 +661,12 @@ function KeyForm({
         saved && (
           <p
             role={saved.ok ? "status" : "alert"}
+            lang={Object.hasOwn(ownAuthMessages, saved.text) ? undefined : "en"}
             className={
               saved.ok ? "m-0 text-body-sm text-subtle" : "buzz-field-error m-0"
             }
           >
-            {saved.text}
+            {ownAuthText(t, saved.text)}
           </p>
         )
       }

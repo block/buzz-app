@@ -209,7 +209,7 @@ function setup(
       const exited = new Promise<number | null>((resolve) => {
         exit = resolve;
       });
-      spawnOptions?.onStdout?.(JSON.stringify({ bytes: bytes.length }) + "\n");
+      spawnOptions?.onStdout?.(`${JSON.stringify({ bytes: bytes.length })}\n`);
       return {
         exited,
         kill: async () => {
@@ -223,12 +223,12 @@ function setup(
           const data = bytes.subarray(offset, offset + 65536);
           const next = offset + data.length;
           spawnOptions?.onStdout?.(
-            JSON.stringify({
+            `${JSON.stringify({
               id,
               data: data.toString("base64"),
               offset: next,
               done: next === bytes.length,
-            }) + "\n",
+            })}\n`,
           );
         },
       };

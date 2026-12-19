@@ -1,5 +1,6 @@
 // An agent as a card: its portrait large, its name, and one line about it.
 // Pack avatars play their animation; any other picture shows still.
+import { useLingui } from "@lingui/react/macro";
 import type { ComponentProps, ReactNode } from "react";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { StarFilledIcon } from "../../shared/design-system/icons";
@@ -186,6 +187,7 @@ export function TeamCard({
   name: string;
   members: readonly (Portrayed & { community?: string | undefined })[];
 }) {
+  const { t } = useLingui();
   return (
     <SurfaceButton {...props} type="button" className={styles.card}>
       <span className={styles.crew} aria-hidden="true">
@@ -199,7 +201,7 @@ export function TeamCard({
       <span className={`${styles.name} text-label`}>{name}</span>
       <span className={styles.detail}>
         <span className={styles.detailText}>
-          {members.map((member) => member.name).join(", ") || "No members"}
+          {members.map((member) => member.name).join(", ") || t`No members`}
         </span>
       </span>
     </SurfaceButton>

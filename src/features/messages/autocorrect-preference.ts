@@ -1,4 +1,6 @@
+import { msg } from "@lingui/core/macro";
 import { useSyncExternalStore } from "react";
+import { i18n } from "../localization/service";
 import type { DeviceSetting } from "../../shared/device-settings";
 
 const preferenceKey = "buzz-message-autocorrect.v1";
@@ -50,15 +52,17 @@ export function setMessageAutocorrectPreference(enabled: boolean): void {
 /** The composer's spelling-correction opt-in as a device setting. */
 export const autocorrectSetting = {
   key: "conversations.autocorrect",
-  description: "Lets macOS correct misspelled words in messages.",
+  description: i18n._(msg`Lets macOS correct misspelled words in messages.`),
   schema: { type: "boolean" },
-  applies: "Only in the message box on a Mac.",
+  applies: i18n._(msg`Only in the message box on a Mac.`),
   read: () => ({
     value: messageAutocorrectPreference(),
     unsaved:
       unsavedPreference === undefined
         ? null
-        : "This choice is active, but could not be saved on this device.",
+        : i18n._(
+            msg`This choice is active, but could not be saved on this device.`,
+          ),
   }),
   write: (value) => setMessageAutocorrectPreference(value as boolean),
   subscribe,

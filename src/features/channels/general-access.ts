@@ -1,20 +1,22 @@
+import { msg } from "@lingui/core/macro";
 import type { ChannelDetailsDraft } from "../relay/channel-details-protocol";
 
+/** Access choices; label/description are descriptors, compiled at the Select site. */
 export const generalAccessOptions = {
   private: {
     value: "private",
-    label: "Private",
-    description: "Only people you add can access.",
+    label: msg`Private`,
+    description: msg`Only people you add can access.`,
   },
   "view-only": {
     value: "view-only",
-    label: "View only",
-    description: "Anyone in the community can read.",
+    label: msg`View only`,
+    description: msg`Anyone in the community can read.`,
   },
   public: {
     value: "public",
-    label: "Public",
-    description: "Anyone in the community can participate.",
+    label: msg`Public`,
+    description: msg`Anyone in the community can participate.`,
   },
 } as const;
 

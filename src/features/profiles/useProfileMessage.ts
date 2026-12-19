@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { agentUnavailable } from "../agents/choices";
 import { messagePersonLink } from "../direct-messages/message-person";
@@ -22,6 +23,7 @@ export function useProfileMessage({
   /** Receives your DM's link, or a New message draft's before the first send. */
   onOpened(link: string): void;
 }) {
+  const { t } = useLingui();
   const attempt = useRef<AbortController | null>(null);
   const [opening, setOpening] = useState(false);
   const [error, setError] = useState("");
@@ -69,7 +71,7 @@ export function useProfileMessage({
         setError(
           reason instanceof Error
             ? reason.message
-            : "Could not open the conversation. Try again.",
+            : t`Could not open the conversation. Try again.`,
         );
     } finally {
       if (attempt.current === controller) attempt.current = null;

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   type ComponentProps,
   type RefObject,
@@ -130,8 +131,10 @@ export function DiffViewer({
   /** Scroll the first selected line into view once the diff renders. */
   scrollToSelected?: boolean;
 }) {
+  const { t } = useLingui();
   if (!files) return <RawDiff content={content} />;
-  if (!files.length) return <p className="text-body-sm">No diff content</p>;
+  if (!files.length)
+    return <p className="text-body-sm">{t`No diff content`}</p>;
   if (files.some((file) => file.isBinary || !file.hunks.length))
     return <RawDiff content={content} />;
   return (
@@ -279,6 +282,7 @@ function PierreFile({
   selectedLines?: SelectedLineRange | undefined;
   scrollToSelected: boolean;
 }) {
+  const { t } = useLingui();
   // A long diff draws only the files near view; the rest hold their place
   // until the first render completes so WebKit never clamps scrollTop on a
   // transient 0-px collapse between placeholder unmount and hydration.
@@ -343,7 +347,7 @@ function PierreFile({
           "aria-label",
           (viewType === "split" &&
             (index === 0 ? splitLabels?.old : splitLabels?.new)) ||
-            `${file.name} ${viewType === "split" ? (index === 0 ? "old code" : "new code") : "code"}`,
+            `${file.name} ${viewType === "split" ? (index === 0 ? t`old code` : t`new code`) : t`code`}`,
         );
       }
       if (
@@ -358,7 +362,7 @@ function PierreFile({
       }
       scrollSelected(node.shadowRoot);
     },
-    [file.lang, file.name, viewType, splitLabels, scrollSelected],
+    [file.lang, file.name, viewType, splitLabels, scrollSelected, t],
   );
   return (
     <section

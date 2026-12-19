@@ -2,6 +2,7 @@
 // Native code reads and sends the keys; the app only learns whether one is
 // saved.
 import { invoke, isTauri } from "@tauri-apps/api/core";
+import { msg } from "@lingui/core/macro";
 import { onCommunityTypeSafeKeyCleared } from "../../features/decisions/keys";
 import {
   communityKey,
@@ -9,6 +10,7 @@ import {
   type DecisionProviderStatus,
   type DecisionReply,
 } from "../../features/decisions/service";
+import { i18n } from "../../features/localization/service";
 
 /** Still being read, saved, not saved, unreadable (the store refused or
  * failed the read), or saved but refused by TypeSafe. */
@@ -195,21 +197,24 @@ export class TypeSafeKeys {
   }
   private async save(community: string, value: string) {
     const native = this.native;
-    if (!native) throw new Error("TypeSafe runs only in the desktop app");
+    if (!native)
+      throw new Error(i18n._(msg`TypeSafe runs only in the desktop app`));
     const key = this.keyOf(community);
     await this.change(key, () => native.setKey(community, value));
     this.set(key, "saved");
   }
   private async clear(community: string) {
     const native = this.native;
-    if (!native) throw new Error("TypeSafe runs only in the desktop app");
+    if (!native)
+      throw new Error(i18n._(msg`TypeSafe runs only in the desktop app`));
     const key = this.keyOf(community);
     await this.change(key, () => native.clearKey(community));
     this.set(key, "missing");
   }
   private keyOf(community: string) {
     const key = communityKey(community);
-    if (key === undefined) throw new Error("That is not a community");
+    if (key === undefined)
+      throw new Error(i18n._(msg`That is not a community`));
     return key;
   }
   private generation(key: string) {

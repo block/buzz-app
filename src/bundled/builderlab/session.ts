@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import {
   capabilitiesFrom,
   createPermissions,
@@ -144,7 +146,9 @@ export async function federatedAccount(
   });
 }
 
-const ACCOUNT_FAILED = "Could not load your Builderlab account. Try again.";
+const ACCOUNT_FAILED = msg`Could not load your Builderlab account. Try again.`;
+/** Thrown when a call's credential is no longer the current sign-in's. */
+const SESSION_CHANGED = msg`Builderlab session changed.`;
 
 /** A Builderlab call refused with HTTP 401. Native rechecks the session on a
  * 401 and ends it, which shows sign-in, only when the issuer says it ended;
@@ -273,12 +277,16 @@ export function createNativeSession(
             : current.status === "reauthentication-required"
               ? {
                   status: "signed-out",
-                  error: "Your Builderlab sign-in ended. Sign in again.",
+                  error: i18n._(
+                    msg`Your Builderlab sign-in ended. Sign in again.`,
+                  ),
                 }
               : current.failure && current.status !== "unconfigured"
                 ? {
                     status: "signed-out",
-                    error: "Builderlab sign-in did not finish. Try again.",
+                    error: i18n._(
+                      msg`Builderlab sign-in did not finish. Try again.`,
+                    ),
                   }
                 : { status: "signed-out" },
       );
@@ -287,7 +295,10 @@ export function createNativeSession(
       return signedIn(credential, state.checkingPermissions === true);
     replace(undefined);
     if (failed === current.revision)
-      return publish({ status: "signed-out", error: ACCOUNT_FAILED });
+      return publish({
+        status: "signed-out",
+        error: i18n._(ACCOUNT_FAILED),
+      });
     failed = undefined;
     if (loading !== current.revision) void load(current.revision);
     publish({ status: "pending", checking: true });
@@ -329,7 +340,7 @@ export function createNativeSession(
     },
     credential() {
       if (disposed || !credential)
-        throw new Error("Sign in to Builderlab first.");
+        throw new Error(i18n._(msg`Sign in to Builderlab first.`));
       return credential;
     },
     async freshCredential(signal) {
@@ -337,13 +348,13 @@ export function createNativeSession(
       session.snapshot();
       if (permissions) await settledOrAborted(permissions, signal);
       if (session.credential() !== owner)
-        throw new DOMException("Builderlab session changed.", "AbortError");
+        throw new DOMException(i18n._(SESSION_CHANGED), "AbortError");
       return owner;
     },
     async request(owner, input) {
       const authority = identity.snapshot().authority;
       if (disposed || owner !== credential || !authority)
-        throw new DOMException("Builderlab session changed.", "AbortError");
+        throw new DOMException(i18n._(SESSION_CHANGED), "AbortError");
       // The service fences the call to the revision it starts under.
       return identity.request({
         ...input,
@@ -356,7 +367,7 @@ export function createNativeSession(
     },
     async ensureSignedIn(signal) {
       signal.throwIfAborted();
-      if (disposed) throw new Error("Builderlab session is closed.");
+      if (disposed) throw new Error(i18n._(msg`Builderlab session is closed.`));
       if (credential) return;
       await new Promise<void>((resolve, reject) => {
         const cleanup = () => {
@@ -375,8 +386,8 @@ export function createNativeSession(
             reject(
               new Error(
                 disposed
-                  ? "Builderlab session is closed."
-                  : (state.error ?? "Sign-in canceled."),
+                  ? i18n._(msg`Builderlab session is closed.`)
+                  : (state.error ?? i18n._(msg`Sign-in canceled.`)),
               ),
             );
         };
@@ -408,7 +419,7 @@ export function createNativeSession(
           error:
             error instanceof Error
               ? error.message
-              : "Sign-in failed. Try again.",
+              : i18n._(msg`Sign-in failed. Try again.`),
         });
         notify();
       }

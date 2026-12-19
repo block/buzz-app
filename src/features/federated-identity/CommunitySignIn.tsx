@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
 import {
   useReducer,
   useRef,
@@ -9,42 +11,65 @@ import type { FederatedIdentity, SessionSnapshot } from "./service";
 import type { Membership } from "../communities/service";
 import { communityDestination } from "../communities/destination";
 import { serverName, useSignInCommunities } from "./community-servers";
+import { i18n } from "../localization/service";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
 import type { CommunityRefusal } from "../relay/http-admission";
 import { RecoveryAnnouncement, useRecovery } from "../relay/RecoveryNotice";
 import type { RelayRecovery } from "../relay/recovery";
 
-/** Native's rejection when the browser step outlasts its wait (`oauth_callback::TIMED_OUT`). */
+/** Native's rejection when the browser step outlasts its wait (`oauth_callback::TIMED_OUT`).
+ * The wire value: the first-run flow compares rejections against it. */
 export const SIGN_IN_TIMED_OUT = "Sign-in timed out. Try again.";
 
+/** The timed-out rejection's host copy, resolved when a rejection is shown. */
+const SIGN_IN_TIMED_OUT_MESSAGE = msg`Sign-in timed out. Try again.`;
+
+/** Whether `error` is the timed-out rejection's copy, in any language. */
+export const isSignInTimedOut = (error: string) =>
+  error === SIGN_IN_TIMED_OUT || error === i18n._(SIGN_IN_TIMED_OUT_MESSAGE);
+
 export function recoveryMessage(code: string) {
-  if (code === "sign-in-timed-out") return SIGN_IN_TIMED_OUT;
+  if (code === "sign-in-timed-out") return i18n._(SIGN_IN_TIMED_OUT_MESSAGE);
   if (code === "storage-busy")
-    return "Secure storage is busy. Close another Buzz instance and try again.";
+    return i18n._(
+      msg`Secure storage is busy. Close another Buzz instance and try again.`,
+    );
   // A record native can't decode, or (on Linux) duplicate keyring items: no
   // sign-in can compare and replace it. Sign out of Buzz deletes a damaged
   // record without reading it, but not duplicates, so it isn't offered here.
   if (code === "storage-corrupt")
-    return "Buzz can’t read its saved sign-in for this server, and signing in again may not replace it. If this keeps happening, contact support.";
+    return i18n._(
+      msg`Buzz can’t read its saved sign-in for this server, and signing in again may not replace it. If this keeps happening, contact support.`,
+    );
   if (code.startsWith("storage-"))
-    return "Sign-in could not access secure storage. Check your system’s credential permissions and try again.";
+    return i18n._(
+      msg`Sign-in could not access secure storage. Check your system’s credential permissions and try again.`,
+    );
   if (code === "sign-in-canceled")
-    return "Sign-in was canceled. Sign in when you’re ready.";
+    return i18n._(msg`Sign-in was canceled. Sign in when you’re ready.`);
   if (code === "sign-in-link-unavailable")
-    return "Couldn’t copy the sign-in link. Try again.";
+    return i18n._(msg`Couldn’t copy the sign-in link. Try again.`);
   if (code === "reauthentication-required")
-    return "Your sign-in has expired. Sign in again to continue.";
+    return i18n._(msg`Your sign-in has expired. Sign in again to continue.`);
   // Device-bound sign-in: the key on this computer, not the network.
   if (code === "device-key-temporarily-unavailable")
-    return "Buzz can’t use this computer’s secure key right now. Try again in a moment.";
+    return i18n._(
+      msg`Buzz can’t use this computer’s secure key right now. Try again in a moment.`,
+    );
   if (code === "device-key-unavailable")
-    return "This computer’s secure key for your sign-in is missing or can’t be used. Sign in again.";
+    return i18n._(
+      msg`This computer’s secure key for your sign-in is missing or can’t be used. Sign in again.`,
+    );
   if (code === "credential-mode-changed")
-    return "Your saved sign-in doesn’t match how this server now signs you in. Sign in again.";
+    return i18n._(
+      msg`Your saved sign-in doesn’t match how this server now signs you in. Sign in again.`,
+    );
   if (code === "dpop-refused")
-    return "The server didn’t accept this computer’s sign-in. Sign in again.";
-  return "Sign-in did not finish. Try again.";
+    return i18n._(
+      msg`The server didn’t accept this computer’s sign-in. Sign in again.`,
+    );
+  return i18n._(msg`Sign-in did not finish. Try again.`);
 }
 
 /** Why a saved sign-in could not be checked, when only this device can
@@ -54,7 +79,9 @@ export function recoveryMessage(code: string) {
 function savedSignInTrouble(state: SessionSnapshot | undefined) {
   if (state?.status !== "unavailable" || state.cleanup) return undefined;
   if (state.failure === "clock-unavailable")
-    return "Buzz can’t read this computer’s clock. Check its date and time settings.";
+    return i18n._(
+      msg`Buzz can’t read this computer’s clock. Check its date and time settings.`,
+    );
   if (
     state.failure === "storage-busy" ||
     state.failure === "storage-unavailable" ||
@@ -258,6 +285,7 @@ function Explanation({
   memberships: readonly Membership[];
   asksAgain: boolean;
 }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(
     identity.subscribe,
     identity.snapshot,
@@ -285,8 +313,8 @@ function Explanation({
       return (
         <p role="alert" className="text-body-sm text-danger">
           {mismatch
-            ? "This account is linked to a different Buzz identity. Keep this key until you have reviewed the identity link."
-            : "Your account does not have access to this community. Contact its administrator."}
+            ? t`This account is linked to a different Buzz identity. Keep this key until you have reviewed the identity link.`
+            : t`Your account does not have access to this community. Contact its administrator.`}
         </p>
       );
     return (
@@ -320,17 +348,18 @@ function Explanation({
   if (ISSUER_REFUSALS.has(refusal))
     return (
       <p role="alert" className="text-body-sm text-danger">
-        Buzz couldn’t confirm your organization sign-in for this community.{" "}
-        {asksAgain ? "Try again." : "Restart Buzz to try again."} If it keeps
-        happening, contact your administrator.
+        {asksAgain
+          ? t`Buzz couldn’t confirm your organization sign-in for this community. Try again. If it keeps happening, contact your administrator.`
+          : t`Buzz couldn’t confirm your organization sign-in for this community. Restart Buzz to try again. If it keeps happening, contact your administrator.`}
       </p>
     );
   // What remains is a sign-in the community requires.
   if (!state.authority) return null;
+  const server = serverName(state.authority);
   return (
     <>
       <p className="text-body-sm">
-        This community requires {serverName(state.authority)} sign-in.
+        {t`This community requires ${server} sign-in.`}
       </p>
       <SignInButton identity={identity} state={state} retry={retry} />
     </>
@@ -348,6 +377,7 @@ function SignInButton({
   state: SessionSnapshot;
   retry: () => void;
 }) {
+  const { t } = useLingui();
   const [failure, setFailure] = useState("");
   if (!state.authority) return null;
   const server = serverName(state.authority);
@@ -370,8 +400,8 @@ function SignInButton({
         }}
       >
         {state.status === "signing-in"
-          ? "Cancel sign-in"
-          : `Sign in with ${server}`}
+          ? t`Cancel sign-in`
+          : t`Sign in with ${server}`}
       </Button>
       {(failure || state.failure) && (
         <p role="alert" className="text-body-sm text-danger">
@@ -408,9 +438,13 @@ function SwitchAffects({
   const names = new Intl.ListFormat(undefined, { type: "conjunction" }).format(
     others,
   );
+  const othersCount = others.length;
   return (
     <p className="text-body-sm">
-      {`${names} also ${others.length === 1 ? "uses" : "use"} this account. Switching may change your access there.`}
+      {plural(othersCount, {
+        one: `${names} also uses this account. Switching may change your access there.`,
+        other: `${names} also use this account. Switching may change your access there.`,
+      })}
     </p>
   );
 }
@@ -430,21 +464,23 @@ function SwitchAccount({
   affects: ReactNode;
   onSwitch: (authority: Authority) => void;
 }) {
+  const { t } = useLingui();
   const [dismissed, setDismissed] = useState(false);
   if (dismissed) return null;
   const server = serverName(authority);
-  const account = state.email ?? "your organization account";
+  const account = state.email ?? t`your organization account`;
+  const linkHost = new URL(authority.identityOrigin).host;
   return (
     <>
       <p role="alert" className="text-body-sm text-danger">
         {mismatch
-          ? `Your ${server} account (signed in as ${account}) is linked to a different Buzz identity. Keep this key until you have reviewed the link at ${new URL(authority.identityOrigin).host}, or switch to another ${server} account.`
-          : `This community didn’t accept your ${server} account (signed in as ${account}).`}
+          ? t`Your ${server} account (signed in as ${account}) is linked to a different Buzz identity. Keep this key until you have reviewed the link at ${linkHost}, or switch to another ${server} account.`
+          : t`This community didn’t accept your ${server} account (signed in as ${account}).`}
       </p>
       {affects}
-      <Button onClick={() => onSwitch(authority)}>Switch account</Button>
+      <Button onClick={() => onSwitch(authority)}>{t`Switch account`}</Button>
       {/* Closes the prompt; the session and the refusal stay as they are. */}
-      <Button onClick={() => setDismissed(true)}>Not now</Button>
+      <Button onClick={() => setDismissed(true)}>{t`Not now`}</Button>
     </>
   );
 }
@@ -518,19 +554,21 @@ function SwitchProgress({
   onChange: (next: Switching | null) => void;
   retry: () => void;
 }) {
+  const { t } = useLingui();
   const server = serverName(authority);
   if (failed) {
     // Canceling is not a failure: the account is signed out, so offer Sign in.
     const canceled = failure === "sign-in-canceled";
+    const recovery = recoveryMessage(failure);
     return (
       <>
         {canceled ? (
           <p role="status" className="text-body-sm">
-            {recoveryMessage(failure)}
+            {recovery}
           </p>
         ) : (
           <p role="alert" className="text-body-sm text-danger">
-            {`Couldn’t switch your ${server} account. ${recoveryMessage(failure)}`}
+            {t`Couldn’t switch your ${server} account. ${recovery}`}
           </p>
         )}
         <Button
@@ -538,7 +576,7 @@ function SwitchProgress({
             onChange(runSwitch(identity, authority, step, onChange, retry))
           }
         >
-          {canceled ? "Sign in" : "Try again"}
+          {canceled ? t`Sign in` : t`Try again`}
         </Button>
       </>
     );
@@ -546,7 +584,7 @@ function SwitchProgress({
   return (
     <>
       <p role="status" className="text-body-sm">
-        {`Switching your ${server} account…`}
+        {t`Switching your ${server} account…`}
       </p>
       {state.status === "signing-in" && (
         <Button
@@ -561,7 +599,7 @@ function SwitchProgress({
             )
           }
         >
-          Cancel sign-in
+          {t`Cancel sign-in`}
         </Button>
       )}
     </>
@@ -615,11 +653,11 @@ function useSavedSignInCheck(
     },
   };
 }
-const NO_ACCESS = "You don’t have access to this community";
-const SIGN_IN = "Sign in to open this community";
+const NO_ACCESS_MSG = msg`You don’t have access to this community`;
+const SIGN_IN_MSG = msg`Sign in to open this community`;
 /** What a page that the refusal left empty says; its notice says what fixes it. */
 export const communityRefusalTitle = (refusal?: CommunityRefusal) =>
-  refusal === "sign-in" ? SIGN_IN : NO_ACCESS;
+  refusal === "sign-in" ? i18n._(SIGN_IN_MSG) : i18n._(NO_ACCESS_MSG);
 
 /** The one report of a community's refusal, in the toast stack on every page.
  * The relay's reason and this device's sign-in for the community decide what
@@ -642,6 +680,7 @@ export function CommunityRefusalNotice({
    * refusal. Without it, each notice that appears is one. */
   attempt?: unknown;
 }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(
     identity?.subscribe ?? noSubscription,
     () => identity?.snapshot(),
@@ -658,17 +697,17 @@ export function CommunityRefusalNotice({
     retry,
   );
   const authority = state?.authority;
-  const checkAgain = <Button onClick={retry}>Check again</Button>;
+  const checkAgain = <Button onClick={retry}>{t`Check again`}</Button>;
   if (!identity || !state || !authority)
     return refusal === "sign-in" ? (
       <ToastNotice
-        title="This community needs a sign-in Buzz doesn’t support yet"
-        description="Ask the community’s admin which Buzz version or server to use."
+        title={t`This community needs a sign-in Buzz doesn’t support yet`}
+        description={t`Ask the community’s admin which Buzz version or server to use.`}
       />
     ) : (
       <ToastNotice
-        title={NO_ACCESS}
-        description="Ask the community’s admin to add you."
+        title={i18n._(NO_ACCESS_MSG)}
+        description={t`Ask the community’s admin to add you.`}
       >
         {checkAgain}
       </ToastNotice>
@@ -680,8 +719,8 @@ export function CommunityRefusalNotice({
   if (refusal === "access" && !signedIn && !switching)
     return (
       <ToastNotice
-        title={NO_ACCESS}
-        description="Ask the community’s admin to add you."
+        title={i18n._(NO_ACCESS_MSG)}
+        description={t`Ask the community’s admin to add you.`}
       >
         {checkAgain}
       </ToastNotice>
@@ -718,25 +757,26 @@ export function CommunityRefusalNotice({
         }}
       >
         {refusal !== "sign-in"
-          ? "Switch account"
+          ? t`Switch account`
           : check.waiting
-            ? "Checking your sign-in…"
-            : "Sign in again"}
+            ? t`Checking your sign-in…`
+            : t`Sign in again`}
       </Button>
       {refusal === "access" && checkAgain}
     </>
   );
+  const accountLabel = state.email ?? t`your ${server} account`;
   return refusal === "sign-in" ? (
     <ToastNotice
-      title={SIGN_IN}
-      description={`This community needs your ${server} sign-in.`}
+      title={i18n._(SIGN_IN_MSG)}
+      description={t`This community needs your ${server} sign-in.`}
     >
       {action}
     </ToastNotice>
   ) : (
     <ToastNotice
-      title={NO_ACCESS}
-      description={`This community didn’t accept ${state.email ?? `your ${server} account`}.`}
+      title={i18n._(NO_ACCESS_MSG)}
+      description={t`This community didn’t accept ${accountLabel}.`}
     >
       {action}
     </ToastNotice>

@@ -1,9 +1,12 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import {
   useRef,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from "react";
+import { i18n } from "../localization/service";
 import { createPortal } from "react-dom";
 import {
   PanelHeader,
@@ -40,6 +43,10 @@ export function MediaReviewFrame({
   restoreFocus,
   close,
 }: MediaReviewFrameProps) {
+  const { t } = useLingui();
+  // The selector must match the rendered (localized) aria-labels.
+  const mediaCommentsLabel = t`Media comments`;
+  const playbackSpeedLabel = t`Playback speed`;
   const backdrop = useRef<HTMLDivElement>(null);
   const { dismiss } = useReviewEntrance(
     frame,
@@ -76,7 +83,16 @@ export function MediaReviewFrame({
         role="dialog"
         tabIndex={-1}
         aria-modal="true"
-        onKeyDown={(event) => mediaKeyDown(event, isVideo, video, navigate)}
+        onKeyDown={(event) =>
+          mediaKeyDown(
+            event,
+            isVideo,
+            video,
+            navigate,
+            mediaCommentsLabel,
+            playbackSpeedLabel,
+          )
+        }
         aria-label={label}
       >
         <div
@@ -93,7 +109,7 @@ export function MediaReviewFrame({
                 <IconButton
                   size="compact"
                   type="button"
-                  aria-label="Close fullscreen viewer"
+                  aria-label={t`Close fullscreen viewer`}
                   data-review-dismiss=""
                   onClick={(event) => dismiss(event.detail > 0)}
                   icon={<XIcon size={20} aria-hidden="true" />}
@@ -140,6 +156,8 @@ function mediaKeyDown(
   isVideo: boolean,
   video: RefObject<HTMLVideoElement | null>,
   navigate?: (direction: -1 | 1) => void,
+  commentsLabel = i18n._(msg`Media comments`),
+  speedLabel = i18n._(msg`Playback speed`),
 ) {
   if (
     event.currentTarget.hasAttribute("data-review-closing") ||
@@ -159,7 +177,7 @@ function mediaKeyDown(
     !(target instanceof Element) ||
     !event.currentTarget.contains(target) ||
     target.closest(
-      'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [aria-label="Media comments"], [aria-label="Playback speed"]',
+      `input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="menu"], [role="listbox"], [aria-label="${commentsLabel}"], [aria-label="${speedLabel}"]`,
     )
   )
     return;

@@ -1,3 +1,5 @@
+import { I18nProvider } from "@lingui/react";
+import { Trans, useLingui } from "@lingui/react/macro";
 import {
   useEffect,
   useLayoutEffect,
@@ -88,6 +90,7 @@ export function DecisionsSettings({
   onSection?: ((section: string) => void) | undefined;
   memberships?: readonly Membership[] | undefined;
 }) {
+  const { t, i18n } = useLingui();
   const providers = useSyncExternalStore(
     decisions.subscribe,
     decisions.providers,
@@ -159,12 +162,12 @@ export function DecisionsSettings({
   /** What a community's row says under its name, if anything. */
   const note = (row: CommunityState) => {
     if (row.shown === DECISIONS_OFF)
-      return "Decisions are off in this community";
+      return t`Decisions are off in this community`;
     if (row.offered[row.answering] === false)
-      return `${label(row.answering)} isn’t offered in this community`;
-    if (row.status === "checking") return "Checking…";
+      return t`${label(row.answering)} isn’t offered in this community`;
+    if (row.status === "checking") return t`Checking…`;
     if (row.status === "needs-setup")
-      return `Set up ${label(row.answering)} to use decisions here`;
+      return t`Set up ${label(row.answering)} to use decisions here`;
     return undefined;
   };
   const settingsOf = (
@@ -178,14 +181,21 @@ export function DecisionsSettings({
         entry={provider}
         registry={{ snapshot: decisions.providers }}
         fallback={
-          <p role="alert" className="m-0 py-4 text-body-sm text-secondary">
-            {provider.label} settings are unavailable. You can turn its plugin
-            off in{" "}
-            <SettingsSectionLink section="plugins" open={onSection}>
-              Manage plugins
-            </SettingsSectionLink>
-            .
-          </p>
+          <I18nProvider i18n={i18n}>
+            <p role="alert" className="m-0 py-4 text-body-sm text-secondary">
+              <Trans>
+                {/* The label is raw plugin data. A non-string value is
+                    rendered as a literal React node; a raw string would pass
+                    through the rich renderer's tag parse. */}
+                {provider.label} settings are unavailable. You can turn its
+                plugin off in{" "}
+                <SettingsSectionLink section="plugins" open={onSection}>
+                  {t`Manage plugins`}
+                </SettingsSectionLink>
+                .
+              </Trans>
+            </p>
+          </I18nProvider>
         }
       >
         {(entry, owned) => {
@@ -253,13 +263,20 @@ export function DecisionsSettings({
         }
       />
       {providers.length === 0 && (
-        <p role="status" className="mt-4 text-body-sm text-secondary">
-          No decision provider is turned on. Turn one on in{" "}
-          <SettingsSectionLink section="plugins" open={onSection}>
-            Manage plugins
-          </SettingsSectionLink>
-          .
-        </p>
+        // The host uses the reactive i18n without an app-wide provider; only
+        // the Trans subtrees need Lingui's React context, so provide the
+        // existing host instance just here.
+        <I18nProvider i18n={i18n}>
+          <p role="status" className="mt-4 text-body-sm text-secondary">
+            <Trans>
+              No decision provider is turned on. Turn one on in{" "}
+              <SettingsSectionLink section="plugins" open={onSection}>
+                {t`Manage plugins`}
+              </SettingsSectionLink>
+              .
+            </Trans>
+          </p>
+        </I18nProvider>
       )}
       {communities.length === 0 ? (
         <div
@@ -276,10 +293,10 @@ export function DecisionsSettings({
                   subtitle={
                     <span role="status">
                       {status === "ready" || status === "unconfirmed"
-                        ? "Ready"
+                        ? t`Ready`
                         : status === "checking"
-                          ? "Checking…"
-                          : "Not set up"}
+                          ? t`Checking…`
+                          : t`Not set up`}
                     </span>
                   }
                 />
@@ -294,8 +311,8 @@ export function DecisionsSettings({
           className="mt-section-gap flex w-full flex-col gap-4"
         >
           <InlineHeader
-            title="Communities"
-            subtitle="Choose which provider answers each community’s decisions, or turn them off."
+            title={t`Communities`}
+            subtitle={t`Choose which provider answers each community’s decisions, or turn them off.`}
           />
           {communities.map(({ membership, name, url }, index) => {
             const row = state.communities[index];
@@ -321,7 +338,7 @@ export function DecisionsSettings({
                   subtitle={subtitle && <span role="status">{subtitle}</span>}
                   trailing={({ "aria-describedby": describedBy }) => (
                     <Select
-                      label={`Decision provider for ${name}`}
+                      label={t`Decision provider for ${name}`}
                       variant="compact"
                       describedBy={describedBy}
                       leading={current && providerMark(current.key, 20)}
@@ -331,7 +348,7 @@ export function DecisionsSettings({
                       value={
                         row?.answering || (row?.chosenOff ? DECISIONS_OFF : "")
                       }
-                      placeholder="Off"
+                      placeholder={t`Off`}
                       disabled={!active()}
                       onValueChange={(key) => choose(key, url)}
                       groups={[
@@ -339,7 +356,7 @@ export function DecisionsSettings({
                           ? []
                           : [
                               {
-                                label: "Providers",
+                                label: t`Providers`,
                                 options: providers.map((provider) => {
                                   const offered =
                                     row?.offered[provider.key] ?? false;
@@ -351,7 +368,7 @@ export function DecisionsSettings({
                                       !offered && provider.key !== row?.shown,
                                     description: offered
                                       ? undefined
-                                      : "Not offered in this community",
+                                      : t`Not offered in this community`,
                                   };
                                 }),
                               },
@@ -362,7 +379,7 @@ export function DecisionsSettings({
                           options: [
                             {
                               value: DECISIONS_OFF,
-                              label: "Off",
+                              label: t`Off`,
                             },
                           ],
                         },
@@ -382,11 +399,11 @@ export function DecisionsSettings({
       )}
       {active() && unsaved?.row && unsaved.url && (
         <ToastNotice
-          title="Decisions choice wasn’t saved"
+          title={t`Decisions choice wasn’t saved`}
           description={
             unsaved.row.chosen === DECISIONS_OFF
-              ? `Decisions are off in ${unsaved.name} until Buzz restarts.`
-              : `${unsaved.name} keeps this choice until Buzz restarts.`
+              ? t`Decisions are off in ${unsaved.name} until Buzz restarts.`
+              : t`${unsaved.name} keeps this choice until Buzz restarts.`
           }
         >
           <Button
@@ -398,7 +415,7 @@ export function DecisionsSettings({
               choose(unsaved.row.chosen, unsaved.url)
             }
           >
-            Retry saving decisions choice
+            {t`Retry saving decisions choice`}
           </Button>
         </ToastNotice>
       )}

@@ -6,6 +6,8 @@ import type {
 } from "../../features/relay/reminders";
 import { messagePreview } from "../../features/notifications/content";
 import { relativeTimestamp } from "../../shared/relative-timestamp";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 
 export const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -289,7 +291,7 @@ export const isDisplayable = (at: number) =>
   !Number.isNaN(new Date(at * 1000).getTime());
 
 export const formatDue = (at: number) =>
-  new Date(at * 1000).toLocaleString([], {
+  new Date(at * 1000).toLocaleString(i18n.locale, {
     dateStyle: "medium",
     timeStyle: "short",
   });
@@ -301,11 +303,12 @@ export const navigableTarget = (reminder: Reminder) =>
     : undefined;
 
 const timeOf = (date: Date) =>
-  date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  date.toLocaleTimeString(i18n.locale, { hour: "numeric", minute: "2-digit" });
 
 /** Slack-style due copy: relative when overdue, otherwise the day and time. */
 export function dueLabel(at: number, now: number) {
-  if (at <= now) return `Overdue · ${relativeTimestamp(at, now)}`;
+  if (at <= now)
+    return `${i18n._(msg`Overdue`)} · ${relativeTimestamp(at, now)}`;
   return dueDateLabel(at, now);
 }
 
@@ -320,21 +323,21 @@ export function dueDateLabel(at: number, now: number) {
   );
   const day =
     days === 0
-      ? "Today"
+      ? i18n._(msg`Today`)
       : days === 1
-        ? "Tomorrow"
+        ? i18n._(msg`Tomorrow`)
         : days === -1
-          ? "Yesterday"
+          ? i18n._(msg`Yesterday`)
           : days > 1 && days < 7
-            ? due.toLocaleDateString([], { weekday: "long" })
-            : due.toLocaleDateString([], {
+            ? due.toLocaleDateString(i18n.locale, { weekday: "long" })
+            : due.toLocaleDateString(i18n.locale, {
                 month: "short",
                 day: "numeric",
                 ...(due.getFullYear() !== today.getFullYear()
                   ? { year: "numeric" }
                   : {}),
               });
-  return `${day} at ${timeOf(due)}`;
+  return `${day} ${i18n._(msg`at`)} ${timeOf(due)}`;
 }
 
 /** Where a snooze preset lands: its time, with a short weekday unless today. */
@@ -342,5 +345,5 @@ export function presetHint(at: number, now: number) {
   const due = new Date(at * 1000);
   return due.toDateString() === new Date(now * 1000).toDateString()
     ? timeOf(due)
-    : `${due.toLocaleDateString([], { weekday: "short" })} ${timeOf(due)}`;
+    : `${due.toLocaleDateString(i18n.locale, { weekday: "short" })} ${timeOf(due)}`;
 }

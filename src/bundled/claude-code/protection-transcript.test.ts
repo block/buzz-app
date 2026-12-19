@@ -44,8 +44,7 @@ it("replays an immutable transcript snapshot in bounded pieces", async () => {
   const root = await mkdtemp(join(tmpdir(), "buzz-transcript-test-"));
   const path = join(root, "history.jsonl");
   const lifetime = new AbortController();
-  const piece =
-      JSON.stringify({ role: "user", content: "😀".repeat(16384) }) + "\n",
+  const piece = `${JSON.stringify({ role: "user", content: "😀".repeat(16384) })}\n`,
     expected = createHash("sha256");
   try {
     const file = await open(path, "w");

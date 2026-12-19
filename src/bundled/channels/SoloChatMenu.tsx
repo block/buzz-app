@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import type { ReactNode } from "react";
 import { conversionLabel } from "../../features/solo/conversion";
@@ -60,6 +61,7 @@ export function SoloChatMenuItems({
   onReadResult?(error?: string): void;
   includeChannelControls?: boolean;
 }) {
+  const { t } = useLingui();
   const handoff = useChannelNavigation();
   const regions = useSoloNavigation(session);
   // Archived chats keep only what still applies, including Unarchive.
@@ -80,7 +82,7 @@ export function SoloChatMenuItems({
                   onReadResult?.(
                     error instanceof Error
                       ? error.message
-                      : "Read state couldn’t be saved. Try again.",
+                      : t`Read state couldn’t be saved. Try again.`,
                   ),
               )
             }
@@ -91,7 +93,7 @@ export function SoloChatMenuItems({
           <MenuIcon>
             <PencilSimpleIcon size={14} />
           </MenuIcon>
-          Rename
+          {t`Rename`}
         </MenuItem>
       )}
       <MenuItem
@@ -104,7 +106,7 @@ export function SoloChatMenuItems({
         <MenuIcon>
           <GearIcon size={14} />
         </MenuIcon>
-        Chat settings
+        {t`Chat settings`}
       </MenuItem>
       {active &&
         !regions.managed.has(channel.id) &&
@@ -130,7 +132,7 @@ export function SoloChatMenuItems({
           <MenuIcon>
             <ShareIcon size={14} />
           </MenuIcon>
-          Share access
+          {t`Share access`}
         </MenuItem>
       )}
       {includeChannelControls && (

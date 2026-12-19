@@ -1,3 +1,6 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import {
   ChatCircleIcon,
@@ -11,9 +14,9 @@ import { readView, writeView } from "../../shared/view-state";
 import { ContributionBoundary } from "../../features/conversation/ContributionBoundary";
 
 const labels = {
-  chat: "New chat",
-  channel: "New channel",
-  dm: "New DM",
+  chat: i18n._(msg`New chat`),
+  channel: i18n._(msg`New channel`),
+  dm: i18n._(msg`New DM`),
 } as const;
 
 export type WorkspaceNewAction = keyof typeof labels;
@@ -62,6 +65,7 @@ export function WorkspaceNewMenu({
   /** A built-in action, or a contributed item's key. */
   choose: (action: string, trigger: HTMLButtonElement) => void;
 }) {
+  const { t } = useLingui();
   // `lastKey` holds every pick, from this build or any other; builds without
   // contributed items read an item's key there as New chat. Picks made while
   // items are listed also go under `key`, so a pick saved before any item
@@ -146,7 +150,7 @@ export function WorkspaceNewMenu({
       variant="ghost"
       size="sm"
       icon
-      menuLabel={`New options in ${name}`}
+      menuLabel={t`New options in ${name}`}
       menu={items}
     />
   );

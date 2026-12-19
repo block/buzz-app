@@ -1,3 +1,4 @@
+import { plural } from "@lingui/core/macro";
 import type { RelayData } from "../relay/service";
 import { useChannelRoster, useRelayConnection } from "../relay/react";
 import { CountBadge } from "../../shared/design-system/ui/CountBadge";
@@ -23,7 +24,7 @@ export function DraftsSentBadge({ relay }: { relay: RelayData }) {
     <span className={styles.badge}>
       <CountBadge
         count={count}
-        label={`${count} draft${count === 1 ? "" : "s"}`}
+        label={plural(count, { one: "# draft", other: "# drafts" })}
       />
     </span>
   ) : null;

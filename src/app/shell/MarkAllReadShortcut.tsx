@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { channelHasUnread } from "../../bundled/channels/useSidebarFilters";
 import { inTerminal } from "../../bundled/channels/conversation-rows";
@@ -26,6 +27,7 @@ export function MarkAllReadShortcut({
   communities: Communities;
   shortcuts: SearchServices["shortcuts"];
 }) {
+  const { t } = useLingui();
   const client = useSyncExternalStore(
     communities.subscribe,
     communities.snapshot,
@@ -56,7 +58,7 @@ export function MarkAllReadShortcut({
     if (!session || !name) return;
     return shortcuts.registerHost({
       id: "mark-all-read",
-      title: "Mark all as read",
+      title: t`Mark all as read`,
       binding: { key: "Escape", shift: true },
       order: 76,
       allowInEditable: true,
@@ -69,20 +71,21 @@ export function MarkAllReadShortcut({
           .channels.some(({ id }) => channelHasUnread(session.unread, id)),
       run: () => setAsking({ unread: session.unread, name }),
     });
-  }, [shortcuts, session, name]);
+  }, [shortcuts, session, name, t]);
   if (!asking) return null;
   const close = () => setAsking(undefined);
+  const askingName = asking.name;
   return (
     <AlertDialog
-      title="Mark everything as read?"
-      description={`Every conversation in ${asking.name} will show as read. You can still mark a conversation unread afterward.`}
+      title={t`Mark everything as read?`}
+      description={t`Every conversation in ${askingName} will show as read. You can still mark a conversation unread afterward.`}
       pending={pending}
       initialFocus={proceed}
       onClose={close}
       actions={
         <>
           <Button disabled={pending} onClick={close}>
-            Cancel
+            {t`Cancel`}
           </Button>
           <Button
             ref={proceed}
@@ -96,7 +99,7 @@ export function MarkAllReadShortcut({
               });
             }}
           >
-            Mark all as read
+            {t`Mark all as read`}
           </Button>
         </>
       }

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import {
   cloneElement,
@@ -183,6 +184,7 @@ export function MessageActionBar(props: Props) {
 }
 
 function ActiveMessageActionBar(props: Props) {
+  const { t } = useLingui();
   const ready = useMessageActionBarReady(props.rowRef);
   return ready ? (
     <MessageActionBarControls {...props} />
@@ -192,7 +194,7 @@ function ActiveMessageActionBar(props: Props) {
       <div
         className={styles.messageActions}
         role="group"
-        aria-label="Message actions"
+        aria-label={t`Message actions`}
       />
     </div>
   );
@@ -223,6 +225,7 @@ function MessageActionBarControls({
     release: () => void;
   };
 }) {
+  const { t, i18n } = useLingui();
   const active = useConversationPresentation();
   const [open, setOpen] = useState(false);
   const [selection, setSelection] =
@@ -298,7 +301,7 @@ function MessageActionBarControls({
     setNotice(undefined);
     const refused = () =>
       setNotice({
-        text: "Couldn’t copy. Try again from the message menu.",
+        text: t`Couldn’t copy. Try again from the message menu.`,
         error: true,
       });
     if (label)
@@ -308,7 +311,7 @@ function MessageActionBarControls({
           : writeClipboardRichText(text(), html, {
               fallbackToPlainText: true,
             }));
-        setNotice({ text: `${label} copied`, error: false });
+        setNotice({ text: t`${label} copied`, error: false });
       } catch {
         refused();
       }
@@ -355,17 +358,19 @@ function MessageActionBarControls({
           {selection && (
             <>
               <MenuItem
+                lang={i18n.locale}
                 disabled={copying}
                 onClick={() =>
-                  void copy(() => selection.text, "Text", selection.html)
+                  void copy(() => selection.text, t`Text`, selection.html)
                 }
               >
                 <MenuIcon>
                   <CopyIcon />
                 </MenuIcon>
-                Copy highlight
+                {t`Copy highlight`}
               </MenuItem>
               <MenuItem
+                lang={i18n.locale}
                 onClick={() => {
                   setHandingOffFocus(true);
                   afterClose.current = () => {
@@ -374,7 +379,7 @@ function MessageActionBarControls({
                       if (target?.isConnected)
                         target.focus({ preventScroll: true });
                       setNotice({
-                        text: "Couldn’t quote. Select the text and try again.",
+                        text: t`Couldn’t quote. Select the text and try again.`,
                         error: true,
                       });
                     }
@@ -384,17 +389,18 @@ function MessageActionBarControls({
                 <MenuIcon>
                   <QuotesIcon />
                 </MenuIcon>
-                Quote highlight
+                {t`Quote highlight`}
               </MenuItem>
               {contextLink && (
                 <MenuItem
+                  lang={i18n.locale}
                   disabled={copying}
-                  onClick={() => void copy(() => contextLink, "Link URL")}
+                  onClick={() => void copy(() => contextLink, t`Link URL`)}
                 >
                   <MenuIcon>
                     <LinkIcon />
                   </MenuIcon>
-                  Copy link URL
+                  {t`Copy link URL`}
                 </MenuItem>
               )}
             </>
@@ -404,6 +410,7 @@ function MessageActionBarControls({
         <MenuSection>
           {children && onReply && (
             <MenuItem
+              lang={i18n.locale}
               disabled={replyDisabled}
               onClick={() => {
                 setHandingOffFocus(true);
@@ -413,13 +420,14 @@ function MessageActionBarControls({
               <MenuIcon>
                 <ThreadIcon />
               </MenuIcon>
-              Reply
+              {t`Reply`}
             </MenuItem>
           )}
           {onForward && (
             <MenuItem
+              lang={i18n.locale}
               disabled={!link}
-              title={!link ? "Message link unavailable" : undefined}
+              title={!link ? t`Message link unavailable` : undefined}
               onClick={() => {
                 setHandingOffFocus(true);
                 // Forward returns focus to what is focused when it opens. So
@@ -437,21 +445,22 @@ function MessageActionBarControls({
               <MenuIcon>
                 <ForwardIcon />
               </MenuIcon>
-              Forward message
+              {t`Forward message`}
             </MenuItem>
           )}
           {onSendToChannel && (
             <MenuItem
+              lang={i18n.locale}
               onClick={() => {
                 try {
                   onSendToChannel();
-                  setNotice({ text: "Sending to channel", error: false });
+                  setNotice({ text: t`Sending to channel`, error: false });
                 } catch (error) {
                   setNotice({
                     text:
                       error instanceof Error
                         ? error.message
-                        : "Couldn’t send to channel",
+                        : t`Couldn’t send to channel`,
                     error: true,
                   });
                 }
@@ -460,29 +469,31 @@ function MessageActionBarControls({
               <MenuIcon>
                 <HashArrowInIcon />
               </MenuIcon>
-              Send to channel
+              {t`Send to channel`}
             </MenuItem>
           )}
           {menuItems?.share}
           <MenuItem
+            lang={i18n.locale}
             disabled={copying}
-            onClick={() => void copy(copyText, "Message", copyHtml?.())}
+            onClick={() => void copy(copyText, t`Message`, copyHtml?.())}
           >
             <MenuIcon>
               <CopyIcon />
             </MenuIcon>
-            Copy message
+            {t`Copy message`}
           </MenuItem>
           <MenuItem
+            lang={i18n.locale}
             disabled={!link || copying}
             onClick={() => {
-              if (link) void copy(() => link, "Link");
+              if (link) void copy(() => link, t`Link`);
             }}
           >
             <MenuIcon>
               <LinkIcon />
             </MenuIcon>
-            {contextLink ? "Copy message link" : "Copy link"}
+            {contextLink ? t`Copy message link` : t`Copy link`}
           </MenuItem>
         </MenuSection>
         <MenuSection>{menuItems?.edit}</MenuSection>
@@ -652,16 +663,19 @@ function MessageActionBarControls({
             ref={barRef}
             popover={floating ? "manual" : undefined}
             role="group"
-            aria-label="Message actions"
+            aria-label={t`Message actions`}
           >
             {quickControls}
             {toolbarItems}
             {onReply && (
               <IconButton
+                lang={i18n.locale}
                 hint={replyDisabled ? "helpful" : "familiar"}
-                aria-label="Reply"
+                aria-label={t`Reply`}
                 title={
-                  replyDisabled ? "Reply unavailable for this message" : "Reply"
+                  replyDisabled
+                    ? t`Reply unavailable for this message`
+                    : t`Reply`
                 }
                 size="sm"
                 disabled={replyDisabled}
@@ -673,9 +687,10 @@ function MessageActionBarControls({
               />
             )}
             <IconButton
+              lang={i18n.locale}
               hint="familiar"
-              aria-label="Copy link"
-              title="Copy link"
+              aria-label={t`Copy link`}
+              title={t`Copy link`}
               size="sm"
               disabled={!link || copying}
               // Disabling it natively mid-copy would drop keyboard focus to
@@ -734,10 +749,11 @@ function MessageActionBarControls({
                 }}
                 render={
                   <IconButton
+                    lang={i18n.locale}
                     hint="familiar"
                     ref={trigger}
-                    aria-label="More message actions"
-                    title="More message actions"
+                    aria-label={t`More message actions`}
+                    title={t`More message actions`}
                     size="sm"
                     icon={<DotsThreeIcon />}
                   />
@@ -751,6 +767,7 @@ function MessageActionBarControls({
       {notice && (
         <ToastNotice
           title={notice.text}
+          lang={i18n.locale}
           tone={notice.error ? "error" : "success"}
           timeout={notice.error ? 0 : 4000}
           onDismiss={() => setNotice(undefined)}

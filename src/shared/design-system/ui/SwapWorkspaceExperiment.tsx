@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { createPortal } from "react-dom";
 import { Separator } from "@base-ui/react/separator";
 import { useEffect, useRef, useState } from "react";
@@ -40,6 +41,7 @@ const opposite = (id: PanelId): PanelId => (id === "One" ? "Two" : "One");
 
 /** Two live panels, two orientations, independent remembered proportions. POC only. */
 export function SwapWorkspaceExperiment() {
+  const { t } = useLingui();
   const [combined, setCombined] = useState(false);
   const combinedRef = useRef(false);
   const paintedCombined = useRef(false);
@@ -161,7 +163,7 @@ export function SwapWorkspaceExperiment() {
     if (stage.current) delete stage.current.dataset.resizing;
     if (active.handle.hasPointerCapture(active.pointerId))
       active.handle.releasePointerCapture(active.pointerId);
-    setAnnouncement(cancel ? "Resize cancelled." : "Panel sizes updated.");
+    setAnnouncement(cancel ? t`Resize cancelled.` : t`Panel sizes updated.`);
   }
   function beginResize(event: ReactPointerEvent<HTMLDivElement>) {
     if (
@@ -246,14 +248,18 @@ export function SwapWorkspaceExperiment() {
     );
     if (active.handle.hasPointerCapture(active.pointerId))
       active.handle.releasePointerCapture(active.pointerId);
+    const panel = active.id;
+    const orderText = order.current.join(" then ");
+    const layout =
+      axis.current === "horizontal" ? t`side by side` : t`top to bottom`;
     setAnnouncement(
       split
-        ? `${active.id} separated ${split}.`
+        ? t`${panel} separated ${split}.`
         : combine
-          ? "Panels combined as tabs."
+          ? t`Panels combined as tabs.`
           : cancel
-            ? "Move cancelled."
-            : `${order.current.join(" then ")}, ${axis.current === "horizontal" ? "side by side" : "top to bottom"}.`,
+            ? t`Move cancelled.`
+            : t`${orderText}, ${layout}.`,
     );
   }
 
@@ -531,15 +537,7 @@ export function SwapWorkspaceExperiment() {
     <div className="swap-workspace-experiment">
       <div className="swap-workspace-intro">
         <p id="swap-instructions" className="text-body text-secondary">
-          Drag empty header space to rearrange. Drag the title onto the other
-          panel’s header to combine as tabs. A translucent title pill follows
-          your pointer; the purple line marks insertion. Both panes stay put
-          until release. Move toward the top or bottom to stack vertically; from
-          a vertical pair, move toward either side to return sideways. Only the
-          edge you approach shows a small cue; orientation and size change only
-          on release. Escape cancels. Arrow keys on a header choose its
-          position; drag the divider to resize. Each orientation remembers its
-          sizes.
+          {t`Drag empty header space to rearrange. Drag the title onto the other panel’s header to combine as tabs. A translucent title pill follows your pointer; the purple line marks insertion. Both panes stay put until release. Move toward the top or bottom to stack vertically; from a vertical pair, move toward either side to return sideways. Only the edge you approach shows a small cue; orientation and size change only on release. Escape cancels. Arrow keys on a header choose its position; drag the divider to resize. Each orientation remembers its sizes.`}
         </p>
         <Button
           size="compact"
@@ -551,7 +549,7 @@ export function SwapWorkspaceExperiment() {
             arrange(["One", "Two"], "horizontal");
           }}
         >
-          Reset
+          {t`Reset`}
         </Button>
       </div>
       <div className="swap-workspace-backdrop">
@@ -567,7 +565,7 @@ export function SwapWorkspaceExperiment() {
                 else panels.current.delete(id);
               }}
             >
-              <Panel id={`swap-panel-${id}`} aria-label={`Panel ${id}`}>
+              <Panel id={`swap-panel-${id}`} aria-label={t`Panel ${id}`}>
                 <div
                   hidden={combined}
                   className="swap-workspace-handle"
@@ -593,7 +591,7 @@ export function SwapWorkspaceExperiment() {
                         event.preventDefault();
                         combinePanels(id);
                         arrange(order.current);
-                        setAnnouncement("Panels combined as tabs.");
+                        setAnnouncement(t`Panels combined as tabs.`);
                         return;
                       }
                       if (
@@ -616,16 +614,15 @@ export function SwapWorkspaceExperiment() {
                         first ? [id, opposite(id)] : [opposite(id), id],
                         horizontal ? "horizontal" : "vertical",
                       );
-                      setAnnouncement(
-                        `${id} moved ${event.key.slice(5).toLowerCase()}.`,
-                      );
+                      const direction = event.key.slice(5).toLowerCase();
+                      setAnnouncement(t`${id} moved ${direction}.`);
                     }}
                   >
                     <Tabs
                       variant="workspace"
                       value={id}
                       items={[{ value: id, label: id }]}
-                      label={`Panel ${id} title`}
+                      label={t`Panel ${id} title`}
                       onValueChange={() => {}}
                     />
                   </div>
@@ -641,7 +638,7 @@ export function SwapWorkspaceExperiment() {
               orientation === "horizontal" ? "vertical" : "horizontal"
             }
             tabIndex={0}
-            aria-label="Resize panels"
+            aria-label={t`Resize panels`}
             aria-controls="swap-panel-One swap-panel-Two"
             aria-valuemin={0}
             aria-valuemax={100}
@@ -719,7 +716,7 @@ export function SwapWorkspaceExperiment() {
                   setSelected(value);
                   if (value !== selected) setArrived(undefined);
                 }}
-                label="Combined panels"
+                label={t`Combined panels`}
                 items={tabOrder.map((id) => ({ value: id, label: id }))}
               />
             </div>
@@ -751,9 +748,7 @@ export function SwapWorkspaceExperiment() {
         {announcement}
       </p>
       <p className="text-body-sm text-tertiary">
-        Two-panel experiment. Widths and heights are remembered separately until
-        you reset or leave this page. Drag a combined tab to an edge to separate
-        it. No saved layout.
+        {t`Two-panel experiment. Widths and heights are remembered separately until you reset or leave this page. Drag a combined tab to an edge to separate it. No saved layout.`}
       </p>
     </div>
   );

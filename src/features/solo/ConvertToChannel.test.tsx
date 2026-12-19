@@ -16,6 +16,7 @@ import { createChannelDetails } from "../relay/channel-details";
 import { createRelaySession } from "../relay/session";
 import { PublishRejected } from "../relay/outbox";
 import { SOLO_LABEL } from "./labels";
+import { i18n } from "../localization/service";
 import { chatConversion, conversionLabel } from "./conversion";
 import { ConvertToChannel, canConvertToChannel } from "./ConvertToChannel";
 
@@ -85,8 +86,19 @@ function setup(
   });
   const owner = createRelaySession(null);
   dispose.push(details.dispose, owner.dispose);
-  const projects = (assignments: Record<string, string>) => ({
-    status: "ready" as const,
+  const projects = (
+    assignments: Record<string, string>,
+  ): {
+    status: "ready" | "error";
+    data?: {
+      sections: { id: string; name: string; order: number }[];
+      assignments: Record<string, string>;
+      starred: string[];
+      muted: string[];
+    };
+    error?: string;
+  } => ({
+    status: "ready",
     data: {
       sections: [{ id: "g", name: "Project", order: 0 }],
       assignments,
@@ -298,6 +310,36 @@ it.each(policies.flatMap((from) => policies.map((to) => ({ from, to }))))(
   },
 );
 
+it("re-renders the retained-guest access warning in place on a locale switch", async () => {
+  const originalLocale = i18n.locale;
+  try {
+    act(() => {
+      i18n.activate("en-US");
+    });
+    const h = setup(true, "public", "guest");
+    await ready();
+    expect(accessControl()).toHaveTextContent("View only");
+    await selectAccess("Private");
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toHaveAccessibleDescription(
+      "People who joined while it was View only are members and keep reading until you remove them in People.",
+    );
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(dialog).toHaveAccessibleDescription(
+      "Присоединившиеся, пока чат был в режиме „Только просмотр“, остаются участниками и продолжают читать, пока вы не удалите их из чата в разделе „Люди“.",
+    );
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.unfile).not.toHaveBeenCalled();
+    expect(h.close).not.toHaveBeenCalled();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+  }
+});
+
 it("preselects Public when the open chat has the default Member admission", async () => {
   setup(true, "public", undefined);
   await ready();
@@ -326,6 +368,27 @@ it("retires superseded View-only recovery after Finish rejects changed admission
   );
   expect(h.unfile).not.toHaveBeenCalled();
   expect(chatConversion(h.session, id)).toBeUndefined();
+  const originalLocale = i18n.locale;
+  const readsAtBarrier = h.read.mock.calls.length;
+  const publishesAtBarrier = h.publish.mock.calls.length;
+  try {
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Настройки канала изменились. Загрузите сведения о канале заново, прежде чем продолжить.",
+    );
+    expect(h.read.mock.calls.length).toBe(readsAtBarrier);
+    expect(h.publish.mock.calls.length).toBe(publishesAtBarrier);
+    expect(h.unfile).not.toHaveBeenCalled();
+    expect(h.close).not.toHaveBeenCalled();
+    expect(chatConversion(h.session, id)).toBeUndefined();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+  }
   fireEvent.click(screen.getByRole("button", { name: "Reload chat details" }));
   await screen.findByText("Only a Solo chat can be converted.");
   expect(
@@ -652,3 +715,59 @@ it("serializes metadata recovery across two mounted forms", async () => {
   }
   await waitFor(() => expect(h.convertedCallback).toHaveBeenCalledOnce());
 });
+
+it.each([
+  [
+    "the owned fallback",
+    undefined,
+    "Solo workspaces could not be read. Try again.",
+    "Не удалось загрузить рабочие области Solo. Повторите попытку.",
+  ],
+  [
+    "a nonempty raw external error",
+    "Relay refused the preferences read.",
+    "Relay refused the preferences read.",
+    "Relay refused the preferences read.",
+  ],
+] as const)(
+  "project filing refusal after conversion shows %s once across locales",
+  async (_label, filingError, enText, ruText) => {
+    const originalLocale = i18n.locale;
+    const h = setup();
+    try {
+      h.session.sidebarPreferences = {
+        ...h.session.sidebarPreferences,
+        snapshot: () => ({
+          status: "error",
+          ...(filingError === undefined ? {} : { error: filingError }),
+        }),
+      };
+      act(() => {
+        i18n.activate("en-US");
+      });
+      await ready();
+      fireEvent.click(confirm());
+      const main = await screen.findByText(enText);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(h.projectsRefresh).toHaveBeenCalledOnce();
+      expect(h.unfile).not.toHaveBeenCalled();
+      expect(h.close).not.toHaveBeenCalled();
+      expect(h.convertedCallback).not.toHaveBeenCalled();
+      const publishesAtBarrier = h.publish.mock.calls.length;
+      act(() => {
+        i18n.activate("ru-RU");
+      });
+      expect(main).toHaveTextContent(ruText);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(h.projectsRefresh).toHaveBeenCalledOnce();
+      expect(h.publish.mock.calls.length).toBe(publishesAtBarrier);
+      expect(h.unfile).not.toHaveBeenCalled();
+      expect(h.close).not.toHaveBeenCalled();
+      expect(h.convertedCallback).not.toHaveBeenCalled();
+    } finally {
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
+  },
+);

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import type { Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { motion, useReducedMotion } from "motion/react";
@@ -55,6 +56,7 @@ export function PluginReadme({
   previewRem?: number;
   details?: ReactNode;
 }) {
+  const { t } = useLingui();
   const id = useId();
   const content = useRef<HTMLDivElement>(null);
   // Null means no disclosure action yet: apply measurements without animation.
@@ -139,7 +141,7 @@ export function PluginReadme({
             aria-controls={id}
             onClick={() => setExpanded(!expanded)}
           >
-            {expanded ? "View less" : "View more"}
+            {expanded ? t`View less` : t`View more`}
           </Button>
         </div>
       )}

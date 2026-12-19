@@ -1,3 +1,6 @@
+import { msg, plural } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../localization/service";
 import { useProfileGeneration } from "../relay/react";
 import { workflowLabel } from "../relay/workflow-attribution";
 import {
@@ -33,10 +36,13 @@ import { namedChannel, useChannelReference } from "./channel-reference";
 /** Why a message link's preview can't be shown. Surfaces that report a failed
  * message link use these words too. */
 export const previewFailures = {
-  withheld:
-    "Private channel. You aren’t a member, it no longer exists, or the link is from another community.",
-  "not-found": "This message isn’t available. It may have been deleted.",
-  unavailable: "Couldn’t load this preview.",
+  withheld: i18n._(
+    msg`Private channel. You aren’t a member, it no longer exists, or the link is from another community.`,
+  ),
+  "not-found": i18n._(
+    msg`This message isn’t available. It may have been deleted.`,
+  ),
+  unavailable: i18n._(msg`Couldn’t load this preview.`),
 } as const;
 type FoundChannel = Extract<ChannelReference, { state: "found" }>;
 const noop = () => () => {};
@@ -60,6 +66,7 @@ export function BuzzLinkPreview({
   requested?: boolean;
   children?: (body: ReactNode, loading: boolean) => ReactNode;
 }) {
+  const { t, i18n } = useLingui();
   const body = usePreviewBody(
     enabled ? session : undefined,
     channelId,
@@ -86,8 +93,13 @@ export function BuzzLinkPreview({
     <>
       {children(body, loading)}
       {loading && (
-        <span role="status" aria-live="polite" className="sr-only select-none">
-          {feedback === "announce" && "Loading message preview"}
+        <span
+          role="status"
+          aria-live="polite"
+          lang={i18n.locale}
+          className="sr-only select-none"
+        >
+          {feedback === "announce" && t`Loading message preview`}
         </span>
       )}
     </>
@@ -180,6 +192,7 @@ function PreviewContent({
   message: ChannelMessage;
   destination: FoundChannel | undefined;
 }) {
+  const { t } = useLingui();
   const resolveName = useChannelIdentityNames(session, message.channelId);
   const identityName = useIdentityNames(session.names);
   const profiles = useSyncExternalStore(
@@ -221,8 +234,8 @@ function PreviewContent({
               channel.participants,
             ),
           ),
-        ).join(", ") || "Notes to self"
-      : (channel?.name ?? "Channel unavailable");
+        ).join(", ") || t`Notes to self`
+      : (channel?.name ?? t`Channel unavailable`);
   const ChannelIcon =
     channel?.hidden || channel?.channelType === "dm"
       ? LockIcon
@@ -264,7 +277,7 @@ function PreviewContent({
       </span>
       <span className={styles.message}>
         {messagePreviewText(message.content) ||
-          (message.attachments.length ? "Attachment" : "Empty message")}
+          (message.attachments.length ? t`Attachment` : t`Empty message`)}
       </span>
     </>
   );
@@ -279,12 +292,15 @@ function PreviewFailure({
   reason: keyof typeof previewFailures;
   channel?: FoundChannel | undefined;
 }) {
+  const { t } = useLingui();
   return (
     <>
       {channel && <ChannelByline channel={channel} />}
       <span role="status">{previewFailures[reason]}</span>
       {/* A withheld destination's card explains why; it opens nothing. */}
-      {reason !== "withheld" && <span className={styles.hint}>Open link</span>}
+      {reason !== "withheld" && (
+        <span className={styles.hint}>{t`Open link`}</span>
+      )}
     </>
   );
 }
@@ -304,13 +320,15 @@ export function ChannelLinkPreview({ channel }: { channel: FoundChannel }) {
 }
 
 function ChannelByline({ channel }: { channel: FoundChannel }) {
+  const { t } = useLingui();
   const Icon = channelIcon(channel.private ? { private: true } : undefined);
+  const memberCount = channel.members;
   const details = [
-    channel.private ? "Private channel" : "Public channel",
-    channel.archived ? "Archived" : "",
-    channel.joined ? "Joined" : "Not joined",
-    channel.members
-      ? `${channel.members} ${channel.members === 1 ? "member" : "members"}`
+    channel.private ? t`Private channel` : t`Public channel`,
+    channel.archived ? t`Archived` : "",
+    channel.joined ? t`Joined` : t`Not joined`,
+    memberCount
+      ? `${plural(memberCount, { one: "# member", other: "# members" })}`
       : "",
   ].filter(Boolean);
   return (

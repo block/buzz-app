@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { type ComponentProps, lazy, Suspense } from "react";
 import type { DiffViewer as DiffViewerComponent } from "./DiffViewer";
 import styles from "./Diffs.module.css";
@@ -8,6 +9,7 @@ const DiffViewerAsync = lazy(() =>
 
 /** Readable fallback rendered immediately while the highlighted diff viewer loads or cannot parse. */
 export function RawDiff({ content }: { content: string }) {
+  const { t } = useLingui();
   return (
     // biome-ignore lint/a11y/useSemanticElements: Preserve keyboard-scrollable literal diff fallback.
     <pre
@@ -15,7 +17,7 @@ export function RawDiff({ content }: { content: string }) {
       // biome-ignore lint/a11y/noNoninteractiveTabindex: The raw scrollport needs keyboard panning.
       tabIndex={0}
       role="region"
-      aria-label="Raw diff"
+      aria-label={t`Raw diff`}
     >
       {content}
     </pre>

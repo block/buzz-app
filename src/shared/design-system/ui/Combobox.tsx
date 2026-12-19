@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { Combobox as BaseCombobox } from "@base-ui/react/combobox";
 import { useId, type ComponentProps, type ReactNode } from "react";
 import { CaretDownIcon, CircleNotchIcon, CheckIcon } from "../icons";
@@ -126,11 +127,12 @@ function Trigger({
 }
 
 function Search() {
+  const { t } = useLingui();
   return (
     <div className="p-2">
       <BaseCombobox.Input
-        aria-label="Search"
-        placeholder="Search"
+        aria-label={t`Search`}
+        placeholder={t`Search`}
         data-buzz-ui=""
         className="buzz-input"
         autoCorrect="off"

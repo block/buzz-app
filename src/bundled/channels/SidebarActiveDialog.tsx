@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useId, useState, type RefObject } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -25,6 +26,7 @@ export function SidebarActiveDialog({
   close: () => void;
   finalFocus: RefObject<HTMLButtonElement | null>;
 }) {
+  const { t } = useLingui();
   const formId = useId();
   const [draft, setDraft] = useState(String(seconds / 86400));
   const [pending, setPending] = useState(false);
@@ -34,7 +36,7 @@ export function SidebarActiveDialog({
   const submit = async () => {
     if (pending) return;
     if (!valid) {
-      setError(`Enter a whole number of days from 1 to ${MAX_DAYS}.`);
+      setError(t`Enter a whole number of days from 1 to ${MAX_DAYS}.`);
       return;
     }
     setPending(true);
@@ -52,7 +54,7 @@ export function SidebarActiveDialog({
     <Dialog
       size="compact"
       open
-      title="Active in the last"
+      title={t`Active in the last`}
       footerGap="compact"
       onOpenChange={(open) => !open && close()}
       preventClose={pending}
@@ -60,7 +62,7 @@ export function SidebarActiveDialog({
       actions={
         <>
           <Button disabled={pending} onClick={close}>
-            Cancel
+            {t`Cancel`}
           </Button>
           <Button
             type="submit"
@@ -68,7 +70,7 @@ export function SidebarActiveDialog({
             variant="prominent"
             loading={pending}
           >
-            Apply
+            {t`Apply`}
           </Button>
         </>
       }
@@ -81,7 +83,7 @@ export function SidebarActiveDialog({
           void submit();
         }}
       >
-        <Field label="Days" error={error || undefined}>
+        <Field label={t`Days`} error={error || undefined}>
           <Input
             type="number"
             inputMode="numeric"
@@ -100,7 +102,7 @@ export function SidebarActiveDialog({
         </Field>
         {pending && (
           <p role="status" className="sr-only">
-            Saving filter and waiting for confirmation…
+            {t`Saving filter and waiting for confirmation…`}
           </p>
         )}
       </form>

@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
 import { installedPluginsTarget } from "../features/marketplace/installed-plugins";
 import {
   createContext,
@@ -66,6 +68,11 @@ import { PluginUpdateBatchReview } from "./PluginUpdateBatchReview";
 import { pluginAccessIncreases } from "./PluginAccessReview";
 import { PluginMenu } from "./PluginMenu";
 
+const CHECK_RUNNING = msg`Checking for updates. Try again when the check finishes.`;
+const CANDIDATE_CHANGED = msg`The update candidate changed after it was checked. Check for updates again before reviewing it.`;
+const REVIEW_OPENED = msg`Another plugin review opened. Close it before confirming this update.`;
+const INSTALLED_CHANGED = msg`The installed plugin changed after this update was checked.`;
+
 /** An update the top bar offers, under its installed plugin's name. */
 type AvailableUpdate = {
   update: PluginUpdate;
@@ -113,6 +120,7 @@ export function PluginUpdates({
   navigation: Pick<AppServices["navigation"], "open">;
   children: ReactNode;
 }) {
+  const { t, i18n } = useLingui();
   const [store, setStore] = useState<Updates>();
   const [action, setAction] = useState<PluginUpdate>();
   const [actionQueueId, setActionQueueId] = useState<string>();
@@ -393,14 +401,13 @@ export function PluginUpdates({
             reviewLeaseRevision.current === installRequests.reviewRevision()
               ? store?.capability.getSnapshot().status === "checking"
                 ? {
-                    message:
-                      "Checking for updates. Try again when the check finishes.",
+                    message: i18n._(CHECK_RUNNING),
                     transient: true as const,
                   }
                 : store?.isCurrentToken(reviewToken)
                   ? undefined
-                  : "The update candidate changed after it was checked. Check for updates again before reviewing it."
-              : "Another plugin review opened. Close it before confirming this update.",
+                  : i18n._(CANDIDATE_CHANGED)
+              : i18n._(REVIEW_OPENED),
           confirmed: () => store?.beginOperation(review.queueId, reviewToken),
           settled: (
             outcome: "installed" | "updated" | "cancelled" | "unavailable",
@@ -419,8 +426,8 @@ export function PluginUpdates({
         endReview(
           review,
           reviewLeaseRevision.current === installRequests.reviewRevision()
-            ? "The installed plugin changed after this update was checked."
-            : "Another plugin review opened. Close it before confirming this update.",
+            ? i18n._(INSTALLED_CHANGED)
+            : i18n._(REVIEW_OPENED),
         );
       setAction(undefined);
       setActionQueueId(undefined);
@@ -433,6 +440,7 @@ export function PluginUpdates({
     store,
     endReview,
     installRequests,
+    i18n._,
   ]);
   useEffect(() => {
     if (
@@ -464,6 +472,22 @@ export function PluginUpdates({
           (change) => !seenAutomatic.has(automaticKey(change)),
         )
       : [];
+  const automaticActions = new Set(automatic.map((item) => item.action));
+  const automaticVerb =
+    automaticActions.size > 1
+      ? t`installed or updated`
+      : automatic[0]?.action === "updated"
+        ? t`updated`
+        : t`installed`;
+  const automaticTitle =
+    managed?.status === "ready" && automatic.length > 0
+      ? automatic.length === 1 && automatic[0]
+        ? t`${managed.source} ${automaticVerb} ${automatic[0].name}`
+        : t`${managed.source} ${automaticVerb} ${plural(automatic.length, {
+            one: "# plugin",
+            other: "# plugins",
+          })}`
+      : "";
   const [recovering, setRecovering] = useState<readonly string[]>([]);
   const [checking, setChecking] = useState<readonly string[]>([]);
   const checkAgain = async (id: string) => {
@@ -622,24 +646,25 @@ export function PluginUpdates({
       {managed?.status === "ready" && automatic.length > 0 && (
         <ToastNotice
           key={automatic.map(automaticKey).join(" ")}
-          title={automaticTitle(managed.source, automatic)}
+          title={automaticTitle}
           description={
             automatic.length > 1
               ? automatic.map((change) => change.name).join(", ")
               : automatic[0]?.action === "installed"
-                ? "It’s on now. You can turn it off or remove it in Manage plugins."
-                : `It now runs the version ${managed.source} recommends.`
+                ? t`It’s on now. You can turn it off or remove it in Manage plugins.`
+                : t`It now runs the version ${managed.source} recommends.`
           }
           tone="info"
           timeout={8000}
+          lang={i18n.locale}
           onDismiss={() =>
             setSeenAutomatic(
               (seen) => new Set([...seen, ...automatic.map(automaticKey)]),
             )
           }
-          closeLabel="Dismiss automatic plugin changes"
+          closeLabel={t`Dismiss automatic plugin changes`}
           navigation={{
-            label: "Manage plugins",
+            label: t`Manage plugins`,
             open: () => void navigation.open(installedPluginsTarget),
           }}
         />
@@ -688,10 +713,11 @@ export function PluginUpdates({
         .filter((plugin) => recovering.includes(plugin.manifest.id))
         .map((recovery) => {
           const activation = state.activation[recovery.manifest.id];
+          const name = recovery.manifest.name;
           return activation?.status === "failed" ? (
             <ToastNotice
               key={recovery.manifest.id}
-              title={`${recovery.manifest.name} cannot start`}
+              title={t`${name} cannot start`}
               description={`${activation.error}${recovery.rollbackBlockedReason ? ` ${recovery.rollbackBlockedReason}` : ""}`}
               tone="error"
             >
@@ -708,13 +734,13 @@ export function PluginUpdates({
                 }
                 onClick={() => plugins.retryPlugin(recovery.manifest.id)}
               >
-                Retry activation
+                {t`Retry activation`}
               </Button>
               <PluginMenu
                 plugin={recovery}
                 plugins={plugins}
                 busy={state.busy}
-                label="Plugin recovery actions"
+                label={t`Plugin recovery actions`}
               />
             </ToastNotice>
           ) : null;
@@ -784,15 +810,6 @@ const sameAdmissions = (a: Admissions, b: Admissions) =>
 const automaticKey = (change: ManagedChange) =>
   `${change.id}:${change.revision}`;
 
-function automaticTitle(source: string, changes: readonly ManagedChange[]) {
-  const [change] = changes;
-  if (changes.length === 1 && change)
-    return `${source} ${change.action} ${change.name}`;
-  const actions = new Set(changes.map((item) => item.action));
-  const verb = actions.size > 1 ? "installed or updated" : change?.action;
-  return `${source} ${verb} ${changes.length} plugins`;
-}
-
 export function PluginUpdatesMenu({
   onManage,
   recommendations,
@@ -802,6 +819,7 @@ export function PluginUpdatesMenu({
   recommendations: number;
   returnFocus?: () => HTMLElement | null;
 }) {
+  const { t } = useLingui();
   const context = useContext(Context);
   // A failed check is reported on its plugin's row in Manage plugins.
   const updates = (context?.updates ?? empty).filter(
@@ -816,7 +834,7 @@ export function PluginUpdatesMenu({
       <MenuIcon>
         <SquaresFourIcon aria-hidden="true" size={16} />
       </MenuIcon>
-      Plugins
+      {t`Plugins`}
       {count > 0 && (
         <MenuTrailing>
           <RecommendationCount count={count} />
@@ -835,11 +853,11 @@ export function PluginUpdatesMenu({
             disabled={context?.busy}
             onClick={() => context?.open(update, returnFocus)}
           >
-            Update {update.candidate?.manifest.name ?? update.id}
+            {t`Update ${update.candidate?.manifest.name ?? update.id}`}
           </MenuItem>
         ))}
         <MenuSeparator />
-        <MenuItem onClick={onManage}>Manage plugins</MenuItem>
+        <MenuItem onClick={onManage}>{t`Manage plugins`}</MenuItem>
       </MenuSubmenuPopup>
     </MenuSubmenu>
   );
@@ -1010,6 +1028,7 @@ export function PluginUpdateFailure({
   /** Where focus goes when Check again clears the status. */
   returnFocus?: () => HTMLElement | null | undefined;
 }) {
+  const { t } = useLingui();
   const context = useContext(Context);
   // Nothing else reports a failed Check again, so its failure is announced.
   // Once the row clears, a later background failure returns unannounced.
@@ -1023,7 +1042,7 @@ export function PluginUpdateFailure({
     return (
       <LoadingRegion
         pending
-        label="Checking for updates…"
+        label={t`Checking for updates…`}
         statusVisibility="screen-reader"
       >
         {null}
@@ -1038,7 +1057,8 @@ export function PluginUpdateFailure({
           className="m-0 text-body-sm error"
           role={asked ? "alert" : undefined}
         >
-          Couldn’t check for updates.{cause ? ` ${cause}` : ""}
+          {t`Couldn’t check for updates.`}
+          {cause ? ` ${cause}` : ""}
         </p>
         <Button
           size="sm"
@@ -1049,12 +1069,12 @@ export function PluginUpdateFailure({
             void context.checkAgain(pluginId);
           }}
         >
-          Check again
+          {t`Check again`}
         </Button>
       </div>
       {update.error !== cause && (
         <details>
-          <summary className="text-body-sm">Details</summary>
+          <summary className="text-body-sm">{t`Details`}</summary>
           <p className="m-0 text-body-sm text-subtle">{update.error}</p>
         </details>
       )}
@@ -1064,18 +1084,19 @@ export function PluginUpdateFailure({
 
 const noticeChoices: readonly {
   value: UpdateNoticeInterval;
-  label: string;
+  label: ReturnType<typeof msg>;
 }[] = [
-  { value: "1h", label: "Every hour" },
-  { value: "2h", label: "Every 2 hours" },
-  { value: "4h", label: "Every 4 hours" },
-  { value: "1d", label: "Once a day" },
+  { value: "1h", label: msg`Every hour` },
+  { value: "2h", label: msg`Every 2 hours` },
+  { value: "4h", label: msg`Every 4 hours` },
+  { value: "1d", label: msg`Once a day` },
 ];
 
 /** How often automatic plugin update notices may appear on this device. */
 export function PluginUpdateNoticeMenu() {
+  const { t } = useLingui();
   const interval = useUpdateNoticeInterval();
-  const label = "Top bar update notices";
+  const label = t`Top bar update notices`;
   return (
     <MenuRoot>
       <MenuTrigger
@@ -1096,7 +1117,7 @@ export function PluginUpdateNoticeMenu() {
           <MenuGroupLabel>{label}</MenuGroupLabel>
           {noticeChoices.map(({ value, label }) => (
             <MenuRadioItem key={value} value={value} closeOnClick>
-              {label}
+              {t(label)}
             </MenuRadioItem>
           ))}
         </MenuRadioGroup>

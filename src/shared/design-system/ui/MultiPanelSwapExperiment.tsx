@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { Separator } from "@base-ui/react/separator";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { PointerEvent as Pointer } from "react";
@@ -38,6 +39,16 @@ type Drag = {
 
 /** Nested split experiment. Four visible panes is policy, not a four-slot model. */
 export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
+  const { t } = useLingui();
+  function paneLabel(tabNames: string) {
+    return t`Pane ${tabNames}`;
+  }
+  function paneTabsLabel(groupId: string) {
+    return t`Pane ${groupId} tabs`;
+  }
+  function dividerLabel(position: number) {
+    return t`Resize divider ${position}`;
+  }
   const [layout, setLayout] = useState(() => initialLayout(count));
   const state = useRef(layout);
   const root = useRef<HTMLDivElement>(null);
@@ -114,7 +125,7 @@ export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
     hideSignals();
     if (active.handle.hasPointerCapture(active.pointer))
       active.handle.releasePointerCapture(active.pointer);
-    announce(cancel ? "Move cancelled" : "Layout updated");
+    announce(cancel ? t`Move cancelled` : t`Layout updated`);
   }
   function endResize(cancel: boolean) {
     const active = resizing.current;
@@ -377,10 +388,10 @@ export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
   return (
     <section
       className="multi-swap-experiment"
-      aria-label={`${count} panels playground`}
+      aria-label={t`${count} panels playground`}
     >
       <div className="multi-swap-intro">
-        <h2 className="text-heading">{count} panels</h2>
+        <h2 className="text-heading">{t`${count} panels`}</h2>
         <Button
           size="compact"
           onClick={() => {
@@ -394,14 +405,11 @@ export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
             );
           }}
         >
-          Reset {count} panels
+          {t`Reset ${count} panels`}
         </Button>
       </div>
       <p className="text-body text-secondary">
-        Drag header space across equal-size panes to swap live. Drop near a
-        pane’s edge to split that area, leaving other areas intact. Sizes change
-        only on release. Drag a title into another header to combine; drag a
-        grouped tab to a pane edge to separate. Up to four visible panes.
+        {t`Drag header space across equal-size panes to swap live. Drop near a pane’s edge to split that area, leaving other areas intact. Sizes change only on release. Drag a title into another header to combine; drag a grouped tab to a pane edge to separate. Up to four visible panes.`}
       </p>
       <div className="multi-swap-backdrop">
         <div className="multi-swap-stage" ref={root}>
@@ -415,7 +423,7 @@ export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
                 else elements.current.delete(group.id);
               }}
             >
-              <Panel aria-label={`Pane ${group.tabs.join(", ")}`}>
+              <Panel aria-label={paneLabel(group.tabs.join(", "))}>
                 <div
                   className="multi-swap-header"
                   onPointerDown={(e) => begin(group, e)}
@@ -434,7 +442,7 @@ export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
                     variant="workspace"
                     value={group.selected}
                     items={group.tabs.map((t) => ({ value: t, label: t }))}
-                    label={`Pane ${group.id} tabs`}
+                    label={paneTabsLabel(group.id)}
                     onValueChange={(value) =>
                       update({
                         ...state.current,
@@ -457,7 +465,7 @@ export function MultiPanelSwapExperiment({ count }: { count: 3 | 4 }) {
                 split.axis === "horizontal" ? "vertical" : "horizontal"
               }
               tabIndex={0}
-              aria-label={`Resize divider ${index + 1}`}
+              aria-label={dividerLabel(index + 1)}
               aria-valuemin={Math.round(split.minRatio * 100)}
               aria-valuemax={Math.round(split.maxRatio * 100)}
               aria-valuenow={Math.round(split.ratio * 100)}

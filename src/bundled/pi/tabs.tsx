@@ -3,6 +3,9 @@ import { sessionScope } from "../../features/agent-harness/session-scope";
 // Pi's New agent choices and agent settings. Providers, their keys and their
 // models are Pi's own: listed from it, and keys and sign-ins saved with its
 // login.
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import {
   useEffect,
   useId,
@@ -99,7 +102,7 @@ const providerIcon = (id: string | undefined) => {
 const CONVERSATION_LIMIT = 30;
 const label = ({ channelId, name, root, community }: Place) =>
   community
-    ? "Community session"
+    ? i18n._(msg`Community session`)
     : `${name || channelId.slice(0, 8)} · ${root ? `thread ${root.slice(0, 8)}` : "channel"}`;
 type Read<T> = (
   | { status: "loading"; value?: T }
@@ -260,12 +263,13 @@ export function createTabs({
     const named = (key: string | undefined) =>
       providers?.providers.find((item) => item.id === key)?.name ?? key;
     const modelDefault = defaultModel(value, providers?.defaults);
+    const { t } = useLingui();
     const missing = modelless(value, providers?.defaults);
     const unknown = unknownProvider(value, providers);
     return (
       <>
         <Select
-          label="Provider"
+          label={t`Provider`}
           variant={rows ? "preference" : "field"}
           value={value.provider}
           leading={providerIcon(id)}
@@ -280,11 +284,10 @@ export function createTabs({
                   error: `${unknown} isn't one of Pi's built-in providers, and no Pi package Buzz loaded adds it. Choose another.`,
                 }
               : listing.status === "loading" && !providers
-                ? { description: "Loading Pi's providers…" }
+                ? { description: t`Loading Pi's providers…` }
                 : !id
                   ? {
-                      description:
-                        "Pi's settings name no provider. Choose one.",
+                      description: t`Pi's settings name no provider. Choose one.`,
                     }
                   : rows && provider && !provider.configured
                     ? { description: `Set up ${provider.name} in Settings.` }
@@ -297,7 +300,7 @@ export function createTabs({
                   value: "",
                   label: fallback
                     ? `From Pi settings (${named(fallback)})`
-                    : "From Pi settings",
+                    : t`From Pi settings`,
                 },
                 ...(providers?.providers ?? []).map((item) => ({
                   value: item.id,
@@ -325,7 +328,7 @@ export function createTabs({
           loading={models.status === "loading"}
           value={value.model}
           defaultModel={modelDefault}
-          defaultLabel={modelDefault || "Pi default"}
+          defaultLabel={modelDefault || t`Pi default`}
           {...(models.status === "error"
             ? { description: `Could not list models: ${models.error}` }
             : missing && id && !unknown
@@ -600,6 +603,7 @@ export function createTabs({
     provider,
     onSaved,
   }: Readonly<{ provider: Provider; onSaved(): void }>) {
+    const { t } = useLingui();
     const [key, setKey] = useState("");
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
@@ -640,7 +644,7 @@ export function createTabs({
     return (
       <>
         <Field
-          label="API key"
+          label={t`API key`}
           description="Saved in ~/.pi/agent/auth.json, for every Pi agent and the pi command."
         >
           <Input
@@ -703,6 +707,7 @@ export function createTabs({
     onChange(choice: Choice): void;
     onClose(): void;
   }>) {
+    const { t } = useLingui();
     const [draft, setDraft] = useState<Choice>({
       provider: value.provider,
       model: value.model,
@@ -713,7 +718,7 @@ export function createTabs({
         onOpenChange={(open) => {
           if (!open) onClose();
         }}
-        title="Provider and model"
+        title={t`Provider and model`}
         description="Pi's own settings are the default. Keys and sign-ins are saved in Pi, for every Pi agent and the pi command."
         actions={
           <>
@@ -751,6 +756,7 @@ export function createTabs({
     disabled,
     modelAppearance,
   }: AgentCreateProps<Config>) {
+    const { t } = useLingui();
     const current = readConfig(config);
     const [listing, reload] = useRead(
       () => setup.providers(),
@@ -783,10 +789,10 @@ export function createTabs({
       : fallback
         ? `Pi default (${provider} · ${named(fallback)})`
         : !providers
-          ? "Pi default"
+          ? t`Pi default`
           : id
-            ? "Choose a model"
-            : "Choose a provider";
+            ? t`Choose a model`
+            : t`Choose a provider`;
     const mark = providerIcon(id);
     const error =
       listing.status === "error"
@@ -864,6 +870,7 @@ export function createTabs({
     place: Place;
     working: boolean;
   }) {
+    const { t } = useLingui();
     return (
       <TranscriptPanel
         agent={agent}
@@ -883,7 +890,7 @@ export function createTabs({
         readKey={`${agent.key}\u0000${place.key}\u0000${place.conversation}`}
         working={working}
         reading="Reading the Pi conversation…"
-        failed="Could not read the Pi conversation"
+        failed={t`Could not read the Pi conversation`}
         missing={null}
         notes={(transcript) =>
           transcript.more && (
@@ -973,6 +980,7 @@ export function createTabs({
     places: readonly Place[];
     working: readonly number[];
   }) {
+    const { t } = useLingui();
     useClockFormat();
     const { session: here } = useOpenedSession(
       places,
@@ -999,7 +1007,7 @@ export function createTabs({
           />
         )}
         <section className={activityStyles.section}>
-          <InlineHeader title="Recent conversations" />
+          <InlineHeader title={t`Recent conversations`} />
           {recent.length ? (
             <SettingsGroup layout="form">
               <ul className={activityStyles.list}>
@@ -1049,7 +1057,7 @@ export function createTabs({
         {open && (
           <PanelSubview
             title={label(open)}
-            backLabel="Back to profile"
+            backLabel={t`Back to profile`}
             onBack={back}
           >
             <TranscriptView
@@ -1070,6 +1078,7 @@ export function createTabs({
     settingsHost,
     settingsSection,
   }: AgentViewProps<Config>) {
+    const { t } = useLingui();
     const form = useId();
     const saved = readConfig(agent.config);
     const [draft, setDraft] = useState(saved);
@@ -1180,7 +1189,7 @@ export function createTabs({
                 reload={reload}
               />
               <Select
-                label="Thinking"
+                label={t`Thinking`}
                 variant="preference"
                 value={draft.effort}
                 {...(!draft.effort ? { valueLabel: resting } : {})}
@@ -1204,7 +1213,7 @@ export function createTabs({
           <>
             <ProviderSetup choice={draft} listing={listing} reload={reload} />
             <Field
-              label="Workspace"
+              label={t`Workspace`}
               description="The folder Pi works in. Use ~/ for your home folder."
             >
               <Input
@@ -1213,10 +1222,24 @@ export function createTabs({
               />
             </Field>
             <Select
-              label="Conversations"
+              label={t`Conversations`}
               variant="preference"
               value={draft.scope}
-              groups={SCOPES}
+              groups={[
+                {
+                  label: "",
+                  // biome-ignore lint/style/noNonNullAssertion: SCOPES is a non-empty const scope list.
+                  options: SCOPES[0]!.options.map((option) => ({
+                    ...option,
+                    label:
+                      option.label === "One conversation per thread"
+                        ? t`One conversation per thread`
+                        : option.label === "One conversation per community"
+                          ? t`One conversation per community`
+                          : t`One conversation per channel`,
+                  })),
+                },
+              ]}
               onValueChange={(value) =>
                 setDraft({
                   ...draft,

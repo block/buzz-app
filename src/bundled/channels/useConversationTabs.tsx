@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useCallback,
   useEffect,
@@ -299,6 +300,7 @@ export function useConversationTabs({
     keep?: string,
   ): void;
 }) {
+  const { t } = useLingui();
   const currentId = current?.id;
   const viewer = queries.viewer;
   const { entries, setEntries } = tabState;
@@ -611,7 +613,7 @@ export function useConversationTabs({
         `[role="tab"][data-tab-value="${CSS.escape(id)}"]`,
       )
       ?.focus({ preventScroll: true });
-    setAnnouncement(`Moved to the ${pane} pane.`);
+    setAnnouncement(t`Moved to the ${pane} pane.`);
   };
   const selectedTab = selectedTabId(tabState.selected, rootTabIds);
   // A tab-placed channel launcher keeps one retained tab per channel.
@@ -792,10 +794,13 @@ export function useConversationTabs({
       position = target === "side" ? 0 : mainTabs.length;
     } else if (position < 0 || position >= order.length) return;
     placeTab(tab.id, target, position);
+    const paneName = target === "main" ? "main" : "side";
+    const positionNumber = position + 1;
+    const orderTotal = order.length;
     setAnnouncement(
       crossing
-        ? `Moved to the ${target === "main" ? "main" : "side"} pane.`
-        : `Moved to position ${position + 1} of ${order.length}.`,
+        ? t`Moved to the ${paneName} pane.`
+        : t`Moved to position ${positionNumber} of ${orderTotal}.`,
     );
   };
   const drag = useTabDrag({
@@ -840,7 +845,8 @@ export function useConversationTabs({
       const order = pane === "main" ? mainTabs : sideTabs;
       if (order[index]?.id === id) return;
       placeTab(id, pane, index);
-      setAnnouncement(`Moved to position ${index + 1} in the ${pane} pane.`);
+      const indexNumber = index + 1;
+      setAnnouncement(t`Moved to position ${indexNumber} in the ${pane} pane.`);
     },
   });
   const openConversationThread = (
@@ -994,7 +1000,7 @@ export function useConversationTabs({
       .window(tab.channelId)
       .rows.find((row) => row.id === rootId);
     const text = threadTabLabelText(root?.content ?? "");
-    return text || (name ? `Thread · ${name}` : "Thread");
+    return text || (name ? t`Thread · ${name}` : t`Thread`);
   }
   // The current conversation's own threads are already in its channel. A
   // thread's channel opens at its root with the thread closed: nothing is
@@ -1026,12 +1032,14 @@ export function useConversationTabs({
   const resolveName = useIdentityNames(queries.names);
   function parentOf(tab: Tab, target: ChannelSummary) {
     const open = openInChannel(tab, target);
+    const dmName =
+      target.channelType === "dm"
+        ? dmLabel(target.participants, profiles, resolveName, target.name)
+        : "";
     return (
       open && {
         label:
-          target.channelType === "dm"
-            ? `DM · ${dmLabel(target.participants, profiles, resolveName, target.name)}`
-            : `#${target.name}`,
+          target.channelType === "dm" ? t`DM · ${dmName}` : `#${target.name}`,
         open,
       }
     );
@@ -1063,12 +1071,14 @@ export function useConversationTabs({
         ? () => closeConversationTab(tab.id, true)
         : undefined;
     const actions = [
-      ...(moveInline ? [{ label: "Move inline", run: moveInline }] : []),
+      ...(moveInline ? [{ label: t`Move inline`, run: moveInline }] : []),
       ...(openChannel
         ? [
             {
               label:
-                target?.channelType === "dm" ? "Open in DM" : "Open in channel",
+                target?.channelType === "dm"
+                  ? t`Open in DM`
+                  : t`Open in channel`,
               run: openChannel,
             },
           ]
@@ -1079,7 +1089,7 @@ export function useConversationTabs({
       label:
         tab.kind === "thread"
           ? threadLabel(tab, target?.name)
-          : (target?.name ?? "Unavailable conversation"),
+          : (target?.name ?? t`Unavailable conversation`),
       icon:
         tab.kind === "thread" ? (
           <ThreadIcon size="1rem" />
@@ -1097,8 +1107,8 @@ export function useConversationTabs({
           <IconButton
             hint="familiar"
             size="toolbar"
-            aria-label="Move inline"
-            title="Move inline"
+            aria-label={t`Move inline`}
+            title={t`Move inline`}
             icon={<SidebarBottomIcon size="1rem" aria-hidden="true" />}
             onClick={moveInline}
           />

@@ -229,7 +229,7 @@ it("uses normalized Markdown offsets and suppresses bindings across stale seams"
   ).toBe(false);
 });
 it("does not freeze bindings when Markdown falls back to plain text", () => {
-  const content = "> ".repeat(20000) + "@Mic";
+  const content = `${"> ".repeat(20000)}@Mic`;
   expect(renderedProfileMentionParts({ ...row, content }, profiles)).toEqual([
     { text: content },
   ]);

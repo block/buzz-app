@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useSoloNavigation } from "../channel-navigation/solo-navigation-react";
 import { prepareSoloMove } from "../channel-navigation/solo-navigation";
 import { useEffect, useState } from "react";
@@ -32,6 +33,7 @@ export function WorkspaceControl({
   channelId?: string | undefined;
   disabled?: boolean;
 }) {
+  const { t } = useLingui();
   const regions = useSoloNavigation(session);
   // A region's chat is filed by its region, when the region offers that.
   const filed = useRegionWorkspace(session, channelId);
@@ -77,7 +79,7 @@ export function WorkspaceControl({
       )
       .finally(() => setBusy(false));
   };
-  const name = project ? `Workspace: ${project.name}` : "Add workspace";
+  const name = project ? t`Workspace: ${project.name}` : t`Add workspace`;
   if (channelId && regions.managed.has(channelId) && !filed) return null;
   return (
     <span className={styles.control}>
@@ -118,10 +120,10 @@ export function WorkspaceControl({
             </Button>
           )}
         />
-        <MenuPopup side="top" align="end" aria-label="Choose workspace">
+        <MenuPopup side="top" align="end" aria-label={t`Choose workspace`}>
           <MenuRadioGroup value={projectId} onValueChange={choose}>
             <MenuRadioItem value="" closeOnClick>
-              No workspace
+              {t`No workspace`}
             </MenuRadioItem>
             {orderedWorkspaces(snapshot.data).map((item) => (
               <MenuRadioItem key={item.id} value={item.id} closeOnClick>
@@ -131,7 +133,7 @@ export function WorkspaceControl({
           </MenuRadioGroup>
           {snapshot.status === "error" && (
             <MenuItem onClick={() => void session.sidebarPreferences.refresh()}>
-              Retry workspaces
+              {t`Retry workspaces`}
             </MenuItem>
           )}
         </MenuPopup>

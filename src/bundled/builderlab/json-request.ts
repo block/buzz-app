@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import type { HostResponse } from "../../features/host/service";
 import type { BuilderlabSession, Credential } from "./session";
 
@@ -12,7 +14,7 @@ export function unexpected(status: number): {
   if (status >= 400 && status < 500 && status !== 408 && status !== 429)
     return { kind: "rejected", status };
   throw Object.assign(
-    new Error(`Builderlab request failed (HTTP ${status}).`),
+    new Error(i18n._(msg`Builderlab request failed (HTTP ${status}).`)),
     { status },
   );
 }
@@ -27,7 +29,10 @@ function check(
     session.snapshot().status !== "signed-in" ||
     session.credential() !== credential
   )
-    throw new DOMException("Builderlab session changed.", "AbortError");
+    throw new DOMException(
+      i18n._(msg`Builderlab session changed.`),
+      "AbortError",
+    );
 }
 
 /** Posts under the current credential, or refuses when it is not `as`, and parses the body on every status:
@@ -44,7 +49,10 @@ export async function postJson(
   signal.throwIfAborted();
   const credential = session.credential();
   if (as !== undefined && as !== credential)
-    throw new DOMException("Builderlab session changed.", "AbortError");
+    throw new DOMException(
+      i18n._(msg`Builderlab session changed.`),
+      "AbortError",
+    );
   let response: HostResponse;
   try {
     response = await session.request(credential, {

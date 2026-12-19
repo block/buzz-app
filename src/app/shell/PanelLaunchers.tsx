@@ -2,6 +2,8 @@ import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { Component, useState, type ReactNode } from "react";
 import { SidebarIcon } from "../../shared/design-system/icons/index";
 import type { RegisteredPanel } from "../../features/panels/service";
+import { msg } from "@lingui/core/macro";
+import { i18n, useLingui } from "../../features/localization/service";
 
 export function PanelLaunchers({
   panels,
@@ -14,6 +16,10 @@ export function PanelLaunchers({
   selected: RegisteredPanel | undefined;
   launch(panel: RegisteredPanel, trigger: HTMLButtonElement): void;
 }) {
+  // Locale subscription: re-render on a language change so the boundary's
+  // translated fallback is re-evaluated in the current locale (a bare
+  // i18n._ does not subscribe by itself).
+  useLingui();
   return panels
     .filter((panel) => panel.launcher || panel.toolbar)
     .map((panel) =>
@@ -69,7 +75,10 @@ class ToolbarBoundary extends Component<
   render() {
     return this.state.failed ? (
       <span role="status" className="text-caption text-secondary">
-        {this.props.title} controls unavailable
+        {i18n._({
+          ...msg`{title} controls unavailable`,
+          values: { title: this.props.title },
+        })}
       </span>
     ) : (
       this.props.children

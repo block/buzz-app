@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import {
   projectMarkdownAttachments,
   scanMarkdown,
@@ -90,7 +92,9 @@ export function validateMessageEdit(
       JSON.stringify([after.urls, after.names])
   )
     throw new Error(
-      "Keep attachment links unchanged. Only message text can be edited here.",
+      i18n._(
+        msg`Keep attachment links unchanged. Only message text can be edited here.`,
+      ),
     );
   return content;
 }

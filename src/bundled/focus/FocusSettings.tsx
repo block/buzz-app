@@ -1,3 +1,5 @@
+import type { MessageDescriptor } from "@lingui/core";
+import { useLingui } from "@lingui/react/macro";
 import { useSyncExternalStore } from "react";
 import { Header } from "../../shared/design-system/ui/Header";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
@@ -20,9 +22,10 @@ function Choice<T extends string>({
   title: string;
   subtitle: string;
   value: T;
-  options: readonly (readonly [T, string])[];
+  options: readonly (readonly [T, MessageDescriptor])[];
   onChange(value: T): void;
 }) {
+  const { t } = useLingui();
   return (
     <PreferenceRow
       title={title}
@@ -35,7 +38,10 @@ function Choice<T extends string>({
           groups={[
             {
               label: "",
-              options: options.map(([value, label]) => ({ value, label })),
+              options: options.map(([value, label]) => ({
+                value,
+                label: t(label),
+              })),
             },
           ]}
           onValueChange={(next) => onChange(next as T)}
@@ -53,6 +59,7 @@ export function FocusSettings({
   preferences: Preferences;
   active(): boolean;
 }) {
+  const { t } = useLingui();
   const current = useSyncExternalStore(
     preferences.subscribe,
     preferences.snapshot,
@@ -62,12 +69,12 @@ export function FocusSettings({
     if (active()) preferences.set(change);
   };
   return (
-    <section aria-label="Focus settings">
+    <section aria-label={t`Focus settings`}>
       <Header title="Focus" />
       <SettingsGroup>
         <Choice<FocusLength>
-          title="Default length"
-          subtitle="Used by the Focus shortcut, ⌥F by default, and selected when you open Focus from the profile menu."
+          title={t`Default length`}
+          subtitle={t`Used by the Focus shortcut, ⌥F by default, and selected when you open Focus from the profile menu.`}
           value={current.length}
           options={focusLengths}
           onChange={(length) => set({ length })}

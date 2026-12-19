@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { UnreadCapability } from "../../features/relay/unread";
 import {
@@ -24,6 +25,7 @@ export function ChannelReadMenuItem({
   /** Menus without a pending state close at once and report failures elsewhere. */
   closeOnClick?: boolean;
 }) {
+  const { t } = useLingui();
   const target = useMemo(
     () => ({ kind: "channel" as const, channelId }),
     [channelId],
@@ -40,7 +42,7 @@ export function ChannelReadMenuItem({
     <MenuItem
       closeOnClick={closeOnClick}
       disabled={pending}
-      title={hasUnread ? undefined : "Mark as unread"}
+      title={hasUnread ? undefined : t`Mark as unread`}
       onClick={() =>
         void run(() =>
           hasUnread
@@ -56,7 +58,7 @@ export function ChannelReadMenuItem({
           <EnvelopeIcon size={14} />
         )}
       </MenuIcon>
-      {hasUnread ? "Mark as read" : "Mark as unread"}
+      {hasUnread ? t`Mark as read` : t`Mark as unread`}
     </MenuItem>
   );
 }

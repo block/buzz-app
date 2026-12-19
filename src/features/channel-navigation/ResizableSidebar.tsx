@@ -7,6 +7,7 @@ import {
 } from "../../shared/view-state";
 import { ResizeHandle } from "../panels/ResizeHandle";
 import styles from "./ResizableSidebar.module.css";
+import { useLingui } from "@lingui/react/macro";
 
 /** Pixel bounds coupled to `.shell-sidebar` in globals.css. */
 export const SIDEBAR_DEFAULT_WIDTH = 260;
@@ -71,6 +72,7 @@ export function ResizableSidebar({
   className?: string;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   // A workspace change reads that workspace's width without remounting the
   // sidebar contents (which would detach focus and in-flight interactions).
   const [view, setView] = useState(() => ({
@@ -110,7 +112,7 @@ export function ResizableSidebar({
         min={SIDEBAR_MIN_WIDTH}
         max={SIDEBAR_MAX_WIDTH}
         reset={() => resize(SIDEBAR_DEFAULT_WIDTH)}
-        label="Resize sidebar"
+        label={t`Resize sidebar`}
         className={styles.handle}
       />
     </>

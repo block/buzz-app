@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useEffect,
   useEffectEvent,
@@ -111,6 +112,7 @@ export function BrowserHostView({
   sessions: BrowserSessions;
   pollInterval?: number;
 }) {
+  const { t } = useLingui();
   const storage = builderlab?.storage ?? requestedStorage;
   const viewport = useRef<HTMLDivElement>(null);
   const session = useRef<string | undefined>(undefined);
@@ -450,30 +452,30 @@ export function BrowserHostView({
     errorBar.current?.focus();
   }, [error, page]);
   return (
-    <section className={styles.browser} aria-label="Browser">
+    <section className={styles.browser} aria-label={t`Browser`}>
       <div
         className={styles.toolbar}
         role="toolbar"
-        aria-label="Browser controls"
+        aria-label={t`Browser controls`}
       >
         <IconButton
           size="toolbar"
           variant="quiet"
-          aria-label="Back"
+          aria-label={t`Back`}
           onClick={() => action("back")}
           icon={<CaretLeftIcon size={16} />}
         />
         <IconButton
           size="toolbar"
           variant="quiet"
-          aria-label="Forward"
+          aria-label={t`Forward`}
           onClick={() => action("forward")}
           icon={<CaretRightIcon size={16} />}
         />
         <IconButton
           size="toolbar"
           variant="quiet"
-          aria-label="Reload"
+          aria-label={t`Reload`}
           onClick={() => action("reload")}
           icon={
             status.loading ? (
@@ -485,7 +487,7 @@ export function BrowserHostView({
         />
         <form onSubmit={navigate}>
           <Input
-            aria-label="Address"
+            aria-label={t`Address`}
             value={draft}
             onFocus={() => {
               editing.current = true;
@@ -524,8 +526,8 @@ export function BrowserHostView({
           <div role="alert" className="page-status">
             <EmptyState
               icon={<LockIcon />}
-              title="You can’t open this app"
-              description="The link may be wrong, or the app may have been removed. Ask whoever shared it."
+              title={t`You can’t open this app`}
+              description={t`The link may be wrong, or the app may have been removed. Ask whoever shared it.`}
               action={
                 <Button
                   key="retry"
@@ -534,7 +536,7 @@ export function BrowserHostView({
                   loading={retrying}
                   onClick={() => retryAttach.current?.()}
                 >
-                  Try again
+                  {t`Try again`}
                 </Button>
               }
             />
@@ -543,11 +545,11 @@ export function BrowserHostView({
           <div role="alert" className="page-status">
             <EmptyState
               icon={<CloudOffIcon />}
-              title="Buzz couldn’t load this app"
+              title={t`Buzz couldn’t load this app`}
               description={
                 openFailed
-                  ? "Couldn’t open it in your browser. Try again in a moment."
-                  : "Something went wrong reaching Builderlab. Try again, or open the app in your browser."
+                  ? t`Couldn’t open it in your browser. Try again in a moment.`
+                  : t`Something went wrong reaching Builderlab. Try again, or open the app in your browser.`
               }
               action={
                 <>
@@ -558,7 +560,7 @@ export function BrowserHostView({
                     loading={retrying}
                     onClick={() => retryAttach.current?.()}
                   >
-                    Try again
+                    {t`Try again`}
                   </Button>
                   <Button
                     key="open"
@@ -570,7 +572,7 @@ export function BrowserHostView({
                         .catch(() => setOpenFailed(true));
                     }}
                   >
-                    Open in browser
+                    {t`Open in browser`}
                   </Button>
                 </>
               }

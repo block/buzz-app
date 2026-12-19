@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { useState } from "react";
 import { TrashIcon } from "../../shared/design-system/icons";
 import { Field } from "../../shared/design-system/ui/Field";
@@ -20,15 +23,15 @@ import {
 } from "./workflowConditionExpression";
 import type { TriggerConfig } from "./workflowFormTypes";
 
-const LABELS: Record<ConditionOperator, string> = {
-  contains: "Contains",
-  not_contains: "Does not contain",
-  starts_with: "Starts with",
-  ends_with: "Ends with",
-  equals: "Equals",
-  not_equals: "Does not equal",
-  is_not_empty: "Is not empty",
-  is_empty: "Is empty",
+const LABELS: Record<ConditionOperator, MessageDescriptor> = {
+  contains: msg`Contains`,
+  not_contains: msg`Does not contain`,
+  starts_with: msg`Starts with`,
+  ends_with: msg`Ends with`,
+  equals: msg`Equals`,
+  not_equals: msg`Does not equal`,
+  is_not_empty: msg`Is not empty`,
+  is_empty: msg`Is empty`,
 };
 
 /** Incomplete Basic rows stay local; only an explicit edit may replace an expression. */
@@ -41,6 +44,7 @@ export function WorkflowConditions({
   disabled: boolean;
   onChange: (patch: Partial<TriggerConfig>) => void;
 }) {
+  const { t } = useLingui();
   const expression = trigger.filter ?? "";
   const parsed = parseConditionExpressions(expression, trigger.on);
   const [mode, setMode] = useState<"basic" | "advanced">(() =>
@@ -59,11 +63,11 @@ export function WorkflowConditions({
     <div className="workflow-options">
       <Tabs
         variant="panel"
-        label="Condition mode"
+        label={t`Condition mode`}
         value={mode}
         items={[
-          { value: "basic", label: "Basic" },
-          { value: "advanced", label: "Advanced" },
+          { value: "basic", label: t`Basic` },
+          { value: "advanced", label: t`Advanced` },
         ]}
         onValueChange={(next) => {
           if (next === "advanced" && rows.some(conditionRowError)) {
@@ -77,13 +81,13 @@ export function WorkflowConditions({
       />
       {modeError && rows.some(conditionRowError) && (
         <p role="alert" className="text-danger">
-          Complete or remove the invalid condition before switching to Advanced.
+          {t`Complete or remove the invalid condition before switching to Advanced.`}
         </p>
       )}
       {mode === "advanced" ? (
         <Field
-          label="Trigger condition (optional)"
-          description="An evalexpr expression; leave empty to match every event of this type."
+          label={t`Trigger condition (optional)`}
+          description={t`An evalexpr expression; leave empty to match every event of this type.`}
         >
           <Textarea
             variant="code"
@@ -102,70 +106,74 @@ export function WorkflowConditions({
         <>
           <p className="text-body-sm text-subtle">
             {rows.length
-              ? "All conditions must match."
-              : "Runs for every matching event. Add a condition to narrow it down."}
+              ? t`All conditions must match.`
+              : t`Runs for every matching event. Add a condition to narrow it down.`}
           </p>
-          {rows.map((row, index) => (
-            <div className="workflow-condition" key={row.field}>
-              <div className="workflow-condition-heading">
-                <span className="text-label-sm">
-                  {fields.find((field) => field.value === row.field)?.label}
-                </span>
-                <IconButton
-                  aria-label={`Remove ${fields.find((field) => field.value === row.field)?.label} condition`}
-                  icon={<TrashIcon size={16} aria-hidden="true" />}
-                  disabled={disabled}
-                  onClick={() => update(rows.filter((_, i) => i !== index))}
-                />
-              </div>
-              <Select
-                label={`${fields.find((field) => field.value === row.field)?.label} comparison`}
-                variant="field"
-                disabled={disabled}
-                value={row.operator}
-                groups={[
-                  {
-                    label: "",
-                    options: conditionOperatorsForField(row.field).map(
-                      (value) => ({ value, label: LABELS[value] }),
-                    ),
-                  },
-                ]}
-                onValueChange={(operator) =>
-                  update(
-                    rows.map((item, i) =>
-                      i === index
-                        ? { ...item, operator: operator as ConditionOperator }
-                        : item,
-                    ),
-                  )
-                }
-              />
-              {conditionOperatorNeedsValue(row.operator) && (
-                <Field
-                  label="Value"
-                  error={conditionRowError(row) ?? undefined}
-                >
-                  <Input
-                    value={row.value}
+          {rows.map((row, index) => {
+            const rowLabel =
+              fields.find((field) => field.value === row.field)?.label ?? "";
+            return (
+              <div className="workflow-condition" key={row.field}>
+                <div className="workflow-condition-heading">
+                  <span className="text-label-sm">
+                    {fields.find((field) => field.value === row.field)?.label}
+                  </span>
+                  <IconButton
+                    aria-label={t`Remove ${rowLabel} condition`}
+                    icon={<TrashIcon size={16} aria-hidden="true" />}
                     disabled={disabled}
-                    onValueChange={(value) =>
-                      update(
-                        rows.map((item, i) =>
-                          i === index ? { ...item, value } : item,
-                        ),
-                      )
-                    }
+                    onClick={() => update(rows.filter((_, i) => i !== index))}
                   />
-                </Field>
-              )}
-            </div>
-          ))}
+                </div>
+                <Select
+                  label={t`${rowLabel} comparison`}
+                  variant="field"
+                  disabled={disabled}
+                  value={row.operator}
+                  groups={[
+                    {
+                      label: "",
+                      options: conditionOperatorsForField(row.field).map(
+                        (value) => ({ value, label: t(LABELS[value]) }),
+                      ),
+                    },
+                  ]}
+                  onValueChange={(operator) =>
+                    update(
+                      rows.map((item, i) =>
+                        i === index
+                          ? { ...item, operator: operator as ConditionOperator }
+                          : item,
+                      ),
+                    )
+                  }
+                />
+                {conditionOperatorNeedsValue(row.operator) && (
+                  <Field
+                    label={t`Value`}
+                    error={conditionRowError(row) ?? undefined}
+                  >
+                    <Input
+                      value={row.value}
+                      disabled={disabled}
+                      onValueChange={(value) =>
+                        update(
+                          rows.map((item, i) =>
+                            i === index ? { ...item, value } : item,
+                          ),
+                        )
+                      }
+                    />
+                  </Field>
+                )}
+              </div>
+            );
+          })}
           {fields.some(
             (field) => !rows.some((row) => row.field === field.value),
           ) && (
             <Select
-              label="Add condition"
+              label={t`Add condition`}
               variant="field"
               disabled={disabled}
               value=""
@@ -194,9 +202,9 @@ export function WorkflowConditions({
       )}
       {replace && (
         <ConfirmAction
-          title="Replace with basic filters?"
-          description="This expression cannot be represented by Basic conditions. Replacing it clears the expression; cancel to keep it unchanged."
-          action="Replace with basic filters"
+          title={t`Replace with basic filters?`}
+          description={t`This expression cannot be represented by Basic conditions. Replacing it clears the expression; cancel to keep it unchanged.`}
+          action={t`Replace with basic filters`}
           onCancel={() => setReplace(false)}
           onConfirm={() => {
             update([]);

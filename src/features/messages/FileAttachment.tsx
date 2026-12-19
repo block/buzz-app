@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import type { FileCardAction, FileCardProps } from "../conversation/contracts";
 import { ContributionBoundary } from "../conversation/ContributionBoundary";
 import { useCopyFeedback } from "../../shared/CopyFeedback";
@@ -46,6 +48,7 @@ import {
 } from "./native-download";
 import { useNativeDownload, type DownloadState } from "./use-native-download";
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { i18n } from "../localization/service";
 
 /** A native file card. `checking` has not heard yet whether a saved copy
  * exists, and `choosing` is a click waiting to hear. `ready` has a copy to
@@ -89,9 +92,10 @@ function mimeLabel(mime: string | undefined): string | undefined {
   if (!mime) return undefined;
   const [type, subtype] = mime.split("/");
   if (!type || !subtype) return undefined;
-  if (subtype === "pdf") return "PDF file";
+  if (subtype === "pdf") return i18n._(msg`PDF file`);
   if (!/^[a-z0-9]+$/i.test(subtype)) return undefined;
-  return `${subtype.toUpperCase()} file`;
+  const word = subtype.toUpperCase();
+  return i18n._(msg`${word} file`.id, { word });
 }
 
 export function FileAttachment({
@@ -102,7 +106,8 @@ export function FileAttachment({
   typeLabel,
   action: extra,
 }: Omit<FileCardProps, "source"> & { source: string | undefined }) {
-  const displayName = attachment.name ?? mimeLabel(attachment.mime) ?? "File";
+  const { t } = useLingui();
+  const displayName = attachment.name ?? mimeLabel(attachment.mime) ?? t`File`;
   const nativeSource = source ? isNativeMediaSource(source) : false;
   const proxySource = source ? isProxySource(source) || nativeSource : false;
   const externalSource = !!source && safeOpenUrl(source) && !proxySource;
@@ -120,8 +125,11 @@ export function FileAttachment({
       download?: () => Promise<void>,
     ) => {
       const action = {
-        "aria-label": `${state === "failed" ? "Retry download" : "Download"} ${displayName}`,
-        title: `Download ${displayName}`,
+        "aria-label":
+          state === "failed"
+            ? t`Retry download ${displayName}`
+            : t`Download ${displayName}`,
+        title: t`Download ${displayName}`,
         icon:
           state === "failed" ? (
             <ArrowsClockwiseIcon aria-hidden="true" />
@@ -137,7 +145,7 @@ export function FileAttachment({
               app's engine does not report that style to the copy walk. */}
           <div className={styles.filePreviewMain} data-copy-skip>
             <NavigationItem
-              aria-label={`Preview ${displayName}`}
+              aria-label={t`Preview ${displayName}`}
               icon={
                 <span className={fileIconStyles.slot}>
                   <FileTypeIcon name={attachment.name} mime={attachment.mime} />
@@ -153,14 +161,14 @@ export function FileAttachment({
                   </span>
                   <span className={styles.fileAttachmentMeta}>
                     {state === "pending" ? (
-                      "Downloading…"
+                      t`Downloading…`
                     ) : state === "saved" ? (
-                      "Saved to Downloads"
+                      t`Saved to Downloads`
                     ) : state === "failed" ? (
-                      "Couldn’t download · Retry"
+                      t`Couldn’t download · Retry`
                     ) : (
                       <>
-                        {typeLabel ?? mimeLabel(attachment.mime) ?? "File"}
+                        {typeLabel ?? mimeLabel(attachment.mime) ?? t`File`}
                         {attachment.size !== undefined &&
                           ` · ${formatFileSize(attachment.size)}`}
                       </>
@@ -222,26 +230,26 @@ export function FileAttachment({
         {/* A copied selection leaves this out: it would run into the name. */}
         <span className={styles.fileAttachmentMeta} data-copy-skip>
           {state === "pending"
-            ? "Downloading…"
+            ? t`Downloading…`
             : state === "ready"
               ? attachment.size
-                ? `${formatFileSize(attachment.size)} · Downloaded`
-                : "Downloaded"
+                ? t`${formatFileSize(attachment.size)} · Downloaded`
+                : t`Downloaded`
               : state === "moved"
-                ? "Moved or changed · Download again"
+                ? t`Moved or changed · Download again`
                 : state === "openFailed"
-                  ? "Couldn’t open · Try again"
+                  ? t`Couldn’t open · Try again`
                   : state === "failed"
-                    ? "Couldn’t download · Retry"
+                    ? t`Couldn’t download · Retry`
                     : state === "choosing"
-                      ? "Checking…"
+                      ? t`Checking…`
                       : source
                         ? attachment.size
                           ? formatFileSize(attachment.size)
                           : proxySource
-                            ? "Download file"
-                            : "Open file"
-                        : "File unavailable"}
+                            ? t`Download file`
+                            : t`Open file`
+                        : t`File unavailable`}
         </span>
       </span>
       {state === "pending" || state === "choosing" ? (
@@ -273,7 +281,7 @@ export function FileAttachment({
         href={source}
         target="_blank"
         rel="noreferrer"
-        aria-label={`Open ${displayName}`}
+        aria-label={t`Open ${displayName}`}
         title={displayName}
         // A copied selection labels the link with this, not its text, which
         // runs the name into the size.
@@ -302,7 +310,7 @@ export function FileAttachment({
       className={styles.fileAttachment}
       href={source}
       download={attachment.name ?? ""}
-      aria-label={`Download ${displayName}`}
+      aria-label={t`Download ${displayName}`}
       title={displayName}
     >
       {content()}
@@ -315,6 +323,7 @@ export function FileAttachment({
 function ExtraAction({ action }: { action: FileCardAction }) {
   const { copied, pending, copy, status } = useCopyFeedback();
   const notify = useToastNotification();
+  const { t } = useLingui();
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -333,7 +342,7 @@ function ExtraAction({ action }: { action: FileCardAction }) {
         void copy(() => writeActionText(text, request, current)).then(
           (result) => {
             if (result === "failed" && current())
-              notify("Couldn’t copy. Try again.", "error");
+              notify(t`Couldn’t copy. Try again.`, "error");
           },
         );
       }
@@ -392,14 +401,15 @@ function NativeDownloadAction({
   displayName: string;
   children(state: DownloadState, download: () => Promise<void>): ReactNode;
 }) {
+  const { t } = useLingui();
   const { state, download } = useNativeDownload(source, name);
   const announcement =
     state === "pending"
-      ? `Downloading ${displayName}`
+      ? t`Downloading ${displayName}`
       : state === "saved"
-        ? `Saved ${displayName} to Downloads`
+        ? t`Saved ${displayName} to Downloads`
         : state === "failed"
-          ? `Couldn’t download ${displayName}. Try again.`
+          ? t`Couldn’t download ${displayName}. Try again.`
           : "";
   return (
     <>
@@ -432,6 +442,7 @@ function NativeFileDownload({
   displayName: string;
   children(state: FileCardState): ReactNode;
 }) {
+  const { t } = useLingui();
   const [state, setState] = useState<FileCardState>("checking");
   // Only this card's own actions are announced, never a status found on mount.
   const [notice, setNotice] = useState("");
@@ -481,29 +492,29 @@ function NativeFileDownload({
   };
   const save = async () => {
     setState("pending");
-    setNotice(`Downloading ${displayName}`);
+    setNotice(t`Downloading ${displayName}`);
     try {
       await downloadNativeMedia(source, name);
       setState("ready");
-      setNotice(`Saved ${displayName} to Downloads`);
+      setNotice(t`Saved ${displayName} to Downloads`);
     } catch {
       // A failed Download again leaves the earlier copy, and its menu.
       setState((await hasSavedCopy(source, name)) ? "failedAgain" : "failed");
-      setNotice(`Couldn’t download ${displayName}. Try again.`);
+      setNotice(t`Couldn’t download ${displayName}. Try again.`);
     }
   };
   const show = async (reveal: boolean) => {
     try {
       if ((await openSavedDownload(source, name, reveal)) === "moved") {
         setState("moved");
-        setNotice(`${displayName} was moved or changed. Download it again.`);
+        setNotice(t`${displayName} was moved or changed. Download it again.`);
       } else {
         setState("ready");
         setNotice("");
       }
     } catch {
       setState("openFailed");
-      setNotice(`Couldn’t open ${displayName}. Try again.`);
+      setNotice(t`Couldn’t open ${displayName}. Try again.`);
     }
   };
   const download = () => run(save);
@@ -513,7 +524,7 @@ function NativeFileDownload({
   const choose = () =>
     run(async () => {
       setState("choosing");
-      setNotice(`Checking for a saved copy of ${displayName}`);
+      setNotice(t`Checking for a saved copy of ${displayName}`);
       await ((await hasSavedCopy(source, name)) ? show(false) : save());
     });
   const saved = state === "ready" || state === "openFailed";
@@ -533,7 +544,13 @@ function NativeFileDownload({
             ref={trigger}
             type="button"
             className={styles.fileAttachment}
-            aria-label={`${retry ? "Retry download" : saved ? "Open" : "Download"} ${displayName}`}
+            aria-label={
+              retry
+                ? t`Retry download ${displayName}`
+                : saved
+                  ? t`Open ${displayName}`
+                  : t`Download ${displayName}`
+            }
             aria-disabled={working}
             aria-busy={working}
             title={displayName}
@@ -575,21 +592,21 @@ function NativeFileDownload({
           <MenuIcon>
             <ArrowUpRightIcon size={16} />
           </MenuIcon>
-          Open
+          {t`Open`}
         </MenuItem>
         <MenuItem onClick={() => void open(true)}>
           <MenuIcon>
             <FolderOpenIcon size={16} />
           </MenuIcon>
           {isApplePlatform(navigator.platform)
-            ? "Show in Finder"
-            : "Show in folder"}
+            ? t`Show in Finder`
+            : t`Show in folder`}
         </MenuItem>
         <MenuItem onClick={() => void download()}>
           <MenuIcon>
             <DownloadIcon size={16} />
           </MenuIcon>
-          Download again
+          {t`Download again`}
         </MenuItem>
       </MenuPopup>
     </ContextMenuRoot>
@@ -603,6 +620,7 @@ function UnavailableFileAttachment({
   displayName: string;
   attachment: Attachment;
 }) {
+  const { t } = useLingui();
   return (
     <span className={styles.fileAttachment} role="status" title={displayName}>
       <span className={fileIconStyles.slot}>
@@ -611,7 +629,7 @@ function UnavailableFileAttachment({
       <span className={styles.fileAttachmentBody}>
         <span className={styles.fileAttachmentName}>{displayName}</span>
         <span className={styles.fileAttachmentMeta} data-copy-skip>
-          File unavailable
+          {t`File unavailable`}
         </span>
       </span>
     </span>

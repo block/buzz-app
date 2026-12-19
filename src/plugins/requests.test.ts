@@ -711,8 +711,8 @@ describe("owner-held boundaries", () => {
   });
 
   it.each([
-    "https://relay.example.com/git/" + "f".repeat(64) + "/plugins",
-    "https://relay.example.com/git/" + "F".repeat(64) + "/plugins.git",
+    `https://relay.example.com/git/${"f".repeat(64)}/plugins`,
+    `https://relay.example.com/git/${"F".repeat(64)}/plugins.git`,
   ])("never read a Buzz-hosted repository as the owner: %s", async (url) => {
     const { agent, checkGit } = harness();
     const message =

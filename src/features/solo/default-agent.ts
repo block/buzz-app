@@ -1,3 +1,4 @@
+import { msg } from "@lingui/core/macro";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { useAgentChoices } from "../agents/use-choices";
 import type { MentionRecipient } from "../messages/mention-draft";
@@ -8,6 +9,7 @@ import {
   subscribeView,
   writeView,
 } from "../../shared/view-state";
+import { i18n } from "../localization/service";
 
 // Cached on this device for the account and community (the view scope). A
 // choice made in Agents is also saved to the account, which every install
@@ -36,6 +38,7 @@ const advance = (account: Account) => {
 };
 // The account's saved choice once read: undefined only when a successful read
 // found no record. Read failures are tracked separately.
+const READ_FAILURE = msg`Your Bestie couldn't be read from your account.`;
 const saved = new WeakMap<Account, string | undefined>();
 const readErrors = new WeakMap<Account, string>();
 const readValues = new WeakMap<Account, string | undefined>();
@@ -173,8 +176,7 @@ export async function chooseDefaultAgent(
         adopted.delete(account);
         readErrors.set(
           account,
-          readFailures.get(account) ??
-            "Your Bestie couldn't be read from your account.",
+          readFailures.get(account) ?? i18n._(READ_FAILURE),
         );
         saved.set(account, saved.get(account));
         notifySaved();
@@ -183,7 +185,7 @@ export async function chooseDefaultAgent(
       }
     }
     throw new Error(
-      "Your bestie couldn't be saved to your account. Try again.",
+      i18n._(msg`Your bestie couldn't be saved to your account. Try again.`),
     );
   }
   failedChoices.delete(account);
@@ -210,15 +212,16 @@ export async function clearDefaultAgent(session: RelaySession, scope: string) {
         adopted.delete(account);
         readErrors.set(
           account,
-          readFailures.get(account) ??
-            "Your Bestie couldn't be read from your account.",
+          readFailures.get(account) ?? i18n._(READ_FAILURE),
         );
         saved.set(account, saved.get(account));
         notifySaved();
       }
     }
     throw new Error(
-      "Removing your Bestie couldn't be saved to your account. Try again.",
+      i18n._(
+        msg`Removing your Bestie couldn't be saved to your account. Try again.`,
+      ),
     );
   }
   if (revision(account) === attempt) remember(account, undefined);
@@ -370,9 +373,7 @@ function adopt(account: Account, scope: string) {
       (cause) => {
         adopted.delete(account);
         const error =
-          cause instanceof Error
-            ? cause.message
-            : "Your Bestie couldn't be read from your account.";
+          cause instanceof Error ? cause.message : i18n._(READ_FAILURE);
         readFailures.set(account, error);
         if (started !== revision(account)) {
           if (failedChoices.delete(account)) {

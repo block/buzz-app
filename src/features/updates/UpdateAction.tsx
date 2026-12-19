@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useSyncExternalStore } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { DownloadIcon } from "../../shared/design-system/icons";
@@ -5,6 +6,7 @@ import type { Updates } from "./updates";
 
 /** Top-bar restart action, shown while a downloaded update is ready or installing. */
 export function UpdateAction({ updates }: { updates: Updates }) {
+  const { t } = useLingui();
   const status = useSyncExternalStore(
     updates.subscribe,
     updates.snapshot,
@@ -13,19 +15,19 @@ export function UpdateAction({ updates }: { updates: Updates }) {
   const { state } = status;
   if (state !== "ready" && state !== "installing") return null;
   const action = status.isOlder
-    ? `Install older version ${status.version}`
-    : `Update to ${status.version}`;
+    ? t`Install older version ${status.version}`
+    : t`Update to ${status.version}`;
   // While busy, name the step so a newer release found on click is explained.
   const busy =
     state === "installing"
       ? {
-          checking: "Checking for updates",
-          downloading: `Downloading ${status.version}`,
-          installing: "Updating Buzz",
-          restarting: "Buzz will restart when it's idle",
+          checking: t`Checking for updates`,
+          downloading: t`Downloading ${status.version}`,
+          installing: t`Updating Buzz`,
+          restarting: t`Buzz will restart when it's idle`,
         }[status.step]
       : null;
-  const label = busy ?? `${action}. Buzz will restart.`;
+  const label = busy ?? t`${action}. Buzz will restart.`;
   // The spinner hides the label, so it shows only for the install itself.
   const preparing = state === "installing" && status.step !== "installing";
   return (

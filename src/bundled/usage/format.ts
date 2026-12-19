@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import type { Total } from "./stats";
 
 const compact = new Intl.NumberFormat("en-US", {
@@ -21,8 +23,8 @@ export function count(value: number, noun?: string) {
 /** A cost total as text: `Unavailable` when unknown, marked when partial. */
 export const costText = (total: Total) =>
   total.value === undefined
-    ? "Unavailable"
-    : `${cost(total.value)}${total.partial ? " · partial" : ""}`;
+    ? i18n._(msg`Unavailable`)
+    : `${cost(total.value)}${total.partial ? i18n._(msg` · partial`) : ""}`;
 /** A total's known value in `format`; `Unavailable` when none was known. */
 export const amount = (total: Total, format: (value: number) => string) =>
-  total.value === undefined ? "Unavailable" : format(total.value);
+  total.value === undefined ? i18n._(msg`Unavailable`) : format(total.value);

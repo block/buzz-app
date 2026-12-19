@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RelaySession } from "../relay/session";
@@ -35,6 +36,7 @@ export function ReactionTool({
   reacted?: (emoji: string) => boolean;
   showDelivery?: boolean;
 }) {
+  const { t } = useLingui();
   const tools = useSyncExternalStore(
     registry.subscribe,
     registry.snapshot,
@@ -46,7 +48,7 @@ export function ReactionTool({
     <span className="contents" data-reaction-tool="">
       <ContributionBoundary
         key={contributionKey(tool)}
-        fallback={<span role="status">Reactions unavailable</span>}
+        fallback={<span role="status">{t`Reactions unavailable`}</span>}
       >
         <OwnedReactionTool
           key={messageViewKey(props.session, props.scope, props.messageId)}
@@ -80,6 +82,7 @@ function OwnedReactionTool({
   reacted?: (emoji: string) => boolean;
   showDelivery?: boolean;
 }) {
+  const { t } = useLingui();
   const [error, setError] = useState<string>();
   const alive = useRef(false);
   const unavailable = useRef(disabled);
@@ -116,7 +119,7 @@ function OwnedReactionTool({
             setError(
               reason instanceof Error
                 ? reason.message
-                : "Could not add reaction. Try again.",
+                : t`Could not add reaction. Try again.`,
             );
             return false;
           }
@@ -178,6 +181,7 @@ export function ReactionDelivery({
   session: RelaySession;
   messageId: string;
 }) {
+  const { t } = useLingui();
   const outbox = session.outbox;
   const selectOperation = () => {
     if (!outbox?.snapshot) return undefined;
@@ -218,8 +222,8 @@ export function ReactionDelivery({
     <>
       <span role="status">
         {operation.delivery === "failed"
-          ? "Couldn’t update reaction."
-          : "Reaction delivery not confirmed."}{" "}
+          ? t`Couldn’t update reaction.`
+          : t`Reaction delivery not confirmed.`}{" "}
         <Button
           size="sm"
           variant="ghost"
@@ -227,7 +231,7 @@ export function ReactionDelivery({
           disabled={retrying}
           onClick={() => retry(operation)}
         >
-          Retry reaction
+          {t`Retry reaction`}
         </Button>
       </span>
       {error && <span role="alert">{error}</span>}

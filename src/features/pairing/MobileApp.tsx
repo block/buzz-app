@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   type ComponentProps,
   useEffect,
@@ -47,6 +48,7 @@ export function MobileSettings({
   phone?: BuilderlabPhone | undefined;
   stores?: readonly Store[];
 }) {
+  const { t } = useLingui();
   const session = useSyncExternalStore(
     federatedIdentity?.subscribe ?? noSubscription,
     () => federatedIdentity?.snapshot(),
@@ -120,10 +122,10 @@ export function MobileSettings({
   // Pairing starts a session as it mounts, so it waits for the answer; the
   // card's heading holds its place meanwhile.
   return (
-    <LoadingRegion pending label="Checking your Builderlab account…">
+    <LoadingRegion pending label={t`Checking your Builderlab account…`}>
       <section aria-labelledby="mobile-app-title" className="min-w-0">
         <h2 id="mobile-app-title" className="mt-0 mb-2 text-label">
-          Mobile app
+          {t`Mobile app`}
         </h2>
       </section>
     </LoadingRegion>
@@ -142,13 +144,16 @@ function GetTheApp({
   email: string | null;
   stores: readonly Store[];
 }) {
+  const { t } = useLingui();
+  const storeNote = stores.length ? "" : ` ${t`from its app store`}`;
+  const asEmail = email ? ` ${t`as ${email}`}` : "";
   return (
     <section aria-labelledby="mobile-app-title" className="min-w-0">
       <h2 id="mobile-app-title" className="mt-0 mb-2 text-label">
-        Get Buzz on your phone
+        {t`Get Buzz on your phone`}
       </h2>
       <p className="mt-0 mb-6 text-body-sm text-muted">
-        {`Install Buzz on your phone${stores.length ? "" : " from its app store"}, then sign in with Builderlab${email ? ` as ${email}` : ""}.`}
+        {t`Install Buzz on your phone${storeNote}, then sign in with Builderlab${asEmail}.`}
       </p>
       {stores.length > 0 && (
         <ul className="m-0 flex list-none flex-wrap gap-6 p-0">
@@ -166,6 +171,8 @@ function GetTheApp({
  * while it renders. Without the native renderer (the browser host) only the
  * link shows. */
 function StoreCode({ store }: { store: Store }) {
+  const { t } = useLingui();
+  const storeName = store.name;
   const variant = useQrVariant();
   const key = `${variant}:${store.url}`;
   const [drawn, setDrawn] = useState<{ key: string; svg?: string }>();
@@ -185,7 +192,7 @@ function StoreCode({ store }: { store: Store }) {
       {code?.svg ? (
         <QrCode
           svg={code.svg}
-          alt={`Scan with your phone to get Buzz from ${store.name}`}
+          alt={t`Scan with your phone to get Buzz from ${storeName}`}
         />
       ) : (
         !code && (
@@ -201,7 +208,7 @@ function StoreCode({ store }: { store: Store }) {
         target="_blank"
         rel="noreferrer"
       >
-        {`Get it on ${store.name}`}
+        {t`Get it on ${storeName}`}
       </a>
     </li>
   );

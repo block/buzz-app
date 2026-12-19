@@ -5,7 +5,6 @@ import { cleanup, render as mount, screen } from "@testing-library/react";
 afterEach(() => {
   cleanup();
 });
-import { renderToStaticMarkup } from "react-dom/server";
 import type { RelaySession } from "../../features/relay/session";
 import { LiveStatus } from "./LiveStatus";
 
@@ -59,9 +58,9 @@ function render(
       recovery={recoveryIn(recovery)}
     />
   );
-  if (diagnostics) return renderToStaticMarkup(component);
   cleanup();
-  mount(component);
+  const { container } = mount(component);
+  if (diagnostics) return container.textContent ?? "";
   return screen.queryByRole("status")?.textContent ?? "";
 }
 it.each<Partial<Snapshot>>([

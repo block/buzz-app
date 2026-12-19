@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { toolTitle } from "../../buzz-mcp/tool-titles";
 import type {
   AgentSessionAssociation,
@@ -283,7 +285,7 @@ export function createLocalAgentActivity() {
         )
           return retry();
       }
-      throw new Error("This request can't be retried");
+      throw new Error(i18n._(msg`This request can't be retried`));
     },
   };
   return {
@@ -775,7 +777,7 @@ export function createLocalAgentActivity() {
             result.stopped ? "stopped" : result.ok ? "done" : "error",
             result.ok
               ? undefined
-              : result.error || "Could not finish this request",
+              : result.error || i18n._(msg`Could not finish this request`),
             undefined,
             result.errorCode,
           );
@@ -905,20 +907,21 @@ export function localActivity(
 export function localWorkLabel(
   row: Pick<LocalWork, "state" | "error" | "step" | "notice">,
 ) {
-  if (row.state === "superseded") return "Continued on a later message";
-  if (row.state === "stopped") return "Stopped";
+  if (row.state === "superseded")
+    return i18n._(msg`Continued on a later message`);
+  if (row.state === "stopped") return i18n._(msg`Stopped`);
   return row.state === "waiting"
-    ? "Received · waiting to start"
+    ? i18n._(msg`Received · waiting to start`)
     : row.state === "working"
       ? row.step
         ? stepText(row.step)
-        : "Starting"
+        : i18n._(msg`Starting`)
       : row.state === "error"
         ? // A failure keeps how its turn ran, such as without its gateway.
-          [row.error || "Could not finish this request", row.notice]
+          [row.error || i18n._(msg`Could not finish this request`), row.notice]
             .filter(Boolean)
             .join(" · ")
-        : "Finished";
+        : i18n._(msg`Finished`);
 }
 
 /** Fallback phrases for steps without a target. No model rewrites harness text. */

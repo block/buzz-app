@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import type { PluginModule } from "../../plugins/api";
 import type { RelaySession } from "../../features/relay/session";
 import {
@@ -29,7 +31,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.conversation.registerAccessory({
     id: "activity",
-    title: "Agent Activity",
+    title: i18n._(msg`Agent Activity`),
     component: (props) => <ActivityAccessory {...props} agents={ctx.agents} />,
     placement: "response",
   });
@@ -41,7 +43,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.conversation.registerAccessory({
     id: "typing-presentation",
-    title: "Agent typing presentation",
+    title: i18n._(msg`Agent typing presentation`),
     component: ActivityTypingReplacement,
   });
 };

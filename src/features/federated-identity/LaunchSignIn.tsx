@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useCallback,
   useEffect,
@@ -173,6 +174,7 @@ export function LaunchSignIn({
  * LaunchSignIn takes over the window when it ends.
  */
 export function SignInEnding({ identity }: { identity: FederatedIdentity }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(
     identity.subscribe,
     identity.snapshot,
@@ -191,7 +193,7 @@ export function SignInEnding({ identity }: { identity: FederatedIdentity }) {
     !state.expiresAt
   )
     return null;
-  const name = state.authority.organization ?? "organization";
+  const name = state.authority.organization ?? t`organization`;
   const ends = new Date(state.expiresAt).toLocaleString(undefined, {
     weekday: "short",
     hour: "numeric",
@@ -200,18 +202,18 @@ export function SignInEnding({ identity }: { identity: FederatedIdentity }) {
   return (
     <ToastNotice
       tone="warning"
-      title={`Your ${name} sign-in ends ${ends}`}
+      title={t`Your ${name} sign-in ends ${ends}`}
       description={
         renewing
-          ? "Finish signing in in your browser."
+          ? t`Finish signing in in your browser.`
           : failure
             ? recoveryMessage(failure)
-            : "Sign in again to keep Buzz open."
+            : t`Sign in again to keep Buzz open.`
       }
     >
       {renewing ? (
         <Button size="sm" onClick={() => void identity.cancelSignIn()}>
-          Cancel
+          {t`Cancel`}
         </Button>
       ) : (
         <Button
@@ -232,7 +234,7 @@ export function SignInEnding({ identity }: { identity: FederatedIdentity }) {
               .finally(() => setRenewing(false));
           }}
         >
-          Sign in again
+          {t`Sign in again`}
         </Button>
       )}
     </ToastNotice>
@@ -284,6 +286,7 @@ function SignInScreen({
   starting: boolean;
   dismiss(): void;
 }) {
+  const { t } = useLingui();
   const [failure, setFailure] = useState("");
   const [copied, setCopied] = useState(false);
   // At launch the window is inert under the launch mark, where autofocus
@@ -291,10 +294,11 @@ function SignInScreen({
   const primary = useRef<HTMLButtonElement>(null);
   useEffect(() => subscribeLaunch(() => primary.current?.focus()), []);
   const organization = state.authority?.organization ?? null;
-  const name = organization ?? "your organization";
+  const name = organization ?? t`your organization`;
   const communities = organization
-    ? `${organization}’s communities`
-    : "your organization’s communities";
+    ? t`${organization}’s communities`
+    : t`your organization’s communities`;
+  const account = organization ? t`${organization} account` : t`account`;
   const signingIn = starting || state.status === "signing-in";
   const checking = !signingIn && state.status === "restoring";
   const unreachable = state.status === "unavailable";
@@ -321,25 +325,25 @@ function SignInScreen({
   }
   const title =
     signingIn || checking
-      ? `Signing you in to ${name}`
+      ? t`Signing you in to ${name}`
       : stored
-        ? "Couldn’t open your saved sign-in"
+        ? t`Couldn’t open your saved sign-in`
         : unreachable
-          ? `Couldn’t reach ${name} sign-in`
+          ? t`Couldn’t reach ${name} sign-in`
           : ended
-            ? `Sign in to ${name} again`
-            : `Sign in to ${name}`;
+            ? t`Sign in to ${name} again`
+            : t`Sign in to ${name}`;
   const description = checking
-    ? "Checking your sign-in…"
+    ? t`Checking your sign-in…`
     : signingIn
-      ? "Finish signing in in your browser. Buzz opens as soon as you’re done."
+      ? t`Finish signing in in your browser. Buzz opens as soon as you’re done.`
       : stored
         ? recoveryMessage(state.failure ?? "")
         : unreachable
-          ? "Check your connection, then try again."
+          ? t`Check your connection, then try again.`
           : ended
-            ? `Your sign-in has ended. Sign in again to keep using ${communities}.`
-            : `Buzz uses your ${organization ? `${organization} ` : ""}account to open ${communities}.`;
+            ? t`Your sign-in has ended. Sign in again to keep using ${communities}.`
+            : t`Buzz uses your ${account} to open ${communities}.`;
   return (
     <OnboardingScreen
       labelledBy="launch-sign-in-title"
@@ -365,7 +369,7 @@ function SignInScreen({
       {signingIn ? (
         <>
           <p role="status" className="sr-only">
-            Waiting for you to finish signing in.
+            {t`Waiting for you to finish signing in.`}
           </p>
           <Button
             ref={primary}
@@ -380,7 +384,7 @@ function SignInScreen({
               })
             }
           >
-            Open the sign-in page again
+            {t`Open the sign-in page again`}
           </Button>
           <Button
             size="lg"
@@ -405,7 +409,7 @@ function SignInScreen({
             variant="ghost"
             onClick={() => run(() => identity.cancelSignIn())}
           >
-            Cancel
+            {t`Cancel`}
           </Button>
         </>
       ) : (
@@ -421,14 +425,14 @@ function SignInScreen({
             onClick={() => run(() => identity.signIn())}
           >
             {unreachable || checking
-              ? "Try again"
+              ? t`Try again`
               : organization
-                ? `Sign in with ${organization}`
-                : "Sign in"}
+                ? t`Sign in with ${organization}`
+                : t`Sign in`}
           </Button>
           {!checking && (
             <Button size="lg" variant="ghost" onClick={dismiss}>
-              Not now
+              {t`Not now`}
             </Button>
           )}
         </>

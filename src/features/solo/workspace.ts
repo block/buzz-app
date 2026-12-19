@@ -1,3 +1,4 @@
+import { msg } from "@lingui/core/macro";
 import { templateAgentChoices } from "../agents/choices";
 import type { KitEntry, Lineup, Template } from "../channel-templates/model";
 import {
@@ -9,6 +10,7 @@ import {
 import { splitPartition } from "../relay/partition";
 import { readView, writeView } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
+import { i18n } from "../localization/service";
 
 export type Workspace = {
   folders: string[];
@@ -39,7 +41,9 @@ export function validateWorkspace(value: Workspace): Workspace {
     [...value].every((char) => char.charCodeAt(0) >= 32 && char !== "`");
   if (folders.length > 20 || folders.some((folder) => !path(folder)))
     throw new Error(
-      "Use up to 20 workspace folders, without control characters or backticks.",
+      i18n._(
+        msg`Use up to 20 workspace folders, without control characters or backticks.`,
+      ),
     );
   const worktree = value.worktree && {
     location: value.worktree.location.trim(),
@@ -54,7 +58,9 @@ export function validateWorkspace(value: Workspace): Workspace {
       !path(worktree.baseBranch))
   )
     throw new Error(
-      "Choose a workspace folder, worktree location, and base branch.",
+      i18n._(
+        msg`Choose a workspace folder, worktree location, and base branch.`,
+      ),
     );
   return { folders, ...(worktree ? { worktree } : {}), canvas: value.canvas };
 }
@@ -84,7 +90,7 @@ function instructions(value: Workspace) {
 export function workspaceCanvas(input: Workspace): string {
   const value = validateWorkspace(input);
   if (new TextEncoder().encode(value.canvas).length > LIVE_CANVAS_BYTES)
-    throw new Error(`Keep Canvas below ${LIVE_CANVAS_LIMIT}.`);
+    throw new Error(i18n._(msg`Keep Canvas below ${LIVE_CANVAS_LIMIT}.`));
   if (!value.folders.length) return value.canvas;
   const metadata = JSON.stringify({
     folders: value.folders,
@@ -101,7 +107,9 @@ export function workspaceCanvas(input: Workspace): string {
   ].join("\n");
   if (new TextEncoder().encode(canvas).length > LIVE_CANVAS_BYTES)
     throw new Error(
-      `Keep Canvas and workspace instructions below ${LIVE_CANVAS_LIMIT}.`,
+      i18n._(
+        msg`Keep Canvas and workspace instructions below ${LIVE_CANVAS_LIMIT}.`,
+      ),
     );
   return canvas;
 }
@@ -118,7 +126,9 @@ export function readWorkspace(content: string): Workspace {
     canvas.replace(worktreeRule, earlierWorktreeRule) !== content
   )
     throw new Error(
-      "Workspace instructions were edited in Canvas. Use the raw Canvas editor to preserve those changes.",
+      i18n._(
+        msg`Workspace instructions were edited in Canvas. Use the raw Canvas editor to preserve those changes.`,
+      ),
     );
   return value;
 }
@@ -212,14 +222,18 @@ function parseWorkspace(content: string): Workspace {
   const blockEnd = content.indexOf(`\n${end}\n\n`, lineEnd);
   if (lineEnd < 0 || blockEnd < 0)
     throw new Error(
-      "Workspace metadata is incomplete. Edit the raw Canvas before changing workspace settings.",
+      i18n._(
+        msg`Workspace metadata is incomplete. Edit the raw Canvas before changing workspace settings.`,
+      ),
     );
   let raw: unknown;
   try {
     raw = JSON.parse(content.slice(prefix.length, lineEnd));
   } catch {
     throw new Error(
-      "Workspace metadata is invalid. Edit the raw Canvas before changing workspace settings.",
+      i18n._(
+        msg`Workspace metadata is invalid. Edit the raw Canvas before changing workspace settings.`,
+      ),
     );
   }
   if (
@@ -229,7 +243,7 @@ function parseWorkspace(content: string): Workspace {
     !Array.isArray(raw.folders) ||
     raw.folders.some((v) => typeof v !== "string")
   )
-    throw new Error("Invalid workspace folders.");
+    throw new Error(i18n._(msg`Invalid workspace folders.`));
   const worktree = "worktree" in raw ? raw.worktree : undefined;
   if (
     worktree !== undefined &&
@@ -240,7 +254,7 @@ function parseWorkspace(content: string): Workspace {
       !("baseBranch" in worktree) ||
       typeof worktree.baseBranch !== "string")
   )
-    throw new Error("Invalid worktree settings.");
+    throw new Error(i18n._(msg`Invalid worktree settings.`));
   return validateWorkspace({
     folders: raw.folders,
     ...(worktree
@@ -279,7 +293,9 @@ export function projectTemplate(
 ): Template {
   const community = splitPartition(scope)?.communityOrigin;
   if (!community)
-    throw new Error("Workspace defaults require a connected community.");
+    throw new Error(
+      i18n._(msg`Workspace defaults require a connected community.`),
+    );
   const template: Template = {
     ...lineup,
     type: "template",
@@ -295,7 +311,7 @@ export function projectTemplate(
     community,
   );
   if (record.value.type !== "template")
-    throw new Error("Expected workspace defaults");
+    throw new Error(i18n._(msg`Expected workspace defaults`));
   // Keep the exact parsed shape used on reread, including field order.
   return record.value;
 }
@@ -320,7 +336,9 @@ export function projectDefault(
     : undefined;
   if (requireDefault && defaultId && fallback?.type !== "template")
     throw new Error(
-      "This workspace’s default template is unavailable. Choose new workspace defaults before starting a chat.",
+      i18n._(
+        msg`This workspace’s default template is unavailable. Choose new workspace defaults before starting a chat.`,
+      ),
     );
   return fallback?.type === "template" ? fallback : undefined;
 }
@@ -339,7 +357,7 @@ export function parseChatSetup(raw: unknown): ChatSetup {
         !raw.projectId ||
         raw.projectId.length > 256))
   )
-    throw new Error("Invalid saved chat workspace.");
+    throw new Error(i18n._(msg`Invalid saved chat workspace.`));
   const lineup = parseLineup({ ...raw, teamIds: [] });
   return {
     ...("projectId" in raw && typeof raw.projectId === "string"
@@ -372,14 +390,18 @@ export async function loadWorkspaceDefaults(
     !preferences.data?.sections.some((project) => project.id === projectId)
   )
     throw new Error(
-      "This workspace is unavailable. Refresh workspaces before starting a chat.",
+      i18n._(
+        msg`This workspace is unavailable. Refresh workspaces before starting a chat.`,
+      ),
     );
   await session.channelKit.refresh();
   const kit = session.channelKit.snapshot();
   if (kit.status !== "ready")
     throw new Error(
       kit.error ??
-        "Workspace defaults couldn’t load. Retry before starting the chat.",
+        i18n._(
+          msg`Workspace defaults couldn’t load. Retry before starting the chat.`,
+        ),
     );
   const template = projectDefault(
     kit.entries,

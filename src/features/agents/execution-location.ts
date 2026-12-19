@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import type { Agent, RegisteredAgentType } from "./service";
 
 export type AgentExecutionLocation = "remote" | "local";
@@ -9,8 +11,8 @@ export function remoteExecutionDetail(
 ) {
   if (execution !== "remote") return undefined;
   return runtime === "block.builderlab/builderlab"
-    ? "Runs remotely on Builderlab"
-    : "Runs on a remote machine";
+    ? i18n._(msg`Runs remotely on Builderlab`)
+    : i18n._(msg`Runs on a remote machine`);
 }
 
 /** Active fallback when current work has no step details. */
@@ -20,15 +22,16 @@ export function remoteWorkDetail(
 ) {
   if (execution !== "remote") return undefined;
   return runtime === "block.builderlab/builderlab"
-    ? "Running remotely on Builderlab…"
-    : "Running on a remote machine…";
+    ? i18n._(msg`Running remotely on Builderlab…`)
+    : i18n._(msg`Running on a remote machine…`);
 }
 
 /** Execution location is independent of presence, model and ownership. */
 export const executionCopy = {
   remote: {
-    description:
-      "Keeps working while this computer is off, and you can chat from your phone. It can’t open files on this computer.",
+    description: i18n._(
+      msg`Keeps working while this computer is off, and you can chat from your phone. It can’t open files on this computer.`,
+    ),
   },
 } as const;
 

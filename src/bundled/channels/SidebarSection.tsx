@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import {
   SidebarViewMenuItems,
   type SidebarViewFilter,
@@ -180,6 +182,7 @@ export function SidebarSection({
     | undefined;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const id = useId();
   const cancelRemove = useRef<HTMLButtonElement>(null);
   const actionsTrigger = useRef<HTMLButtonElement>(null);
@@ -275,7 +278,7 @@ export function SidebarSection({
               <IconButton
                 {...props}
                 size="compact"
-                aria-label={`More actions for ${title}`}
+                aria-label={t`More actions for ${title}`}
                 icon={<DotsThreeIcon strokeWidth={2.5} size={15} />}
               />
             )}
@@ -283,14 +286,14 @@ export function SidebarSection({
           <MenuPopup
             side={workspace ? "right" : "bottom"}
             align={workspace ? "start" : "end"}
-            aria-label={`More actions for ${title}`}
+            aria-label={t`More actions for ${title}`}
             finalFocus={() => !closedWithPointerToggle.current}
           >
             <SectionMenuContents />
           </MenuPopup>
         </MenuRoot>
       ),
-    [inSubnav, menuOpen, showMenu, title, workspace],
+    [inSubnav, menuOpen, showMenu, title, workspace, t],
   );
   const headingActions = (
     <>
@@ -336,7 +339,7 @@ export function SidebarSection({
                 <MenuIcon>
                   <PlusIcon size={14} />
                 </MenuIcon>
-                Create workspace
+                {t`Create workspace`}
               </MenuItem>
             )}
             {!hideMoreActions && move && (
@@ -351,7 +354,7 @@ export function SidebarSection({
                   <MenuIcon>
                     <ArrowUpIcon size={14} />
                   </MenuIcon>
-                  Move up
+                  {t`Move up`}
                 </MenuItem>
                 <MenuItem
                   disabled={!move.down}
@@ -363,7 +366,7 @@ export function SidebarSection({
                   <MenuIcon>
                     <ArrowDownIcon size={14} />
                   </MenuIcon>
-                  Move down
+                  {t`Move down`}
                 </MenuItem>
               </>
             )}
@@ -384,7 +387,7 @@ export function SidebarSection({
                   <MenuIcon>
                     <TrashIcon size={14} />
                   </MenuIcon>
-                  Remove workspace
+                  {t`Remove workspace`}
                 </MenuItem>
               </>
             )}
@@ -398,8 +401,8 @@ export function SidebarSection({
         <IconButton
           hint="familiar"
           size="compact"
-          aria-label="New message"
-          title="New message"
+          aria-label={t`New message`}
+          title={t`New message`}
           onClick={newMessage}
           icon={<PlusIcon strokeWidth={2.5} size={15} />}
         />
@@ -437,8 +440,12 @@ export function SidebarSection({
               ? actionsTrigger.current
               : (removalFocus?.() ?? false)
           }
-          title={`Remove ${title}?`}
-          description={`${channelCount === undefined ? "Assigned conversations" : `${channelCount} ${channelCount === 1 ? "conversation" : "conversations"}`} will return to their default sections.`}
+          title={t`Remove ${title}?`}
+          description={
+            channelCount === undefined
+              ? t`Assigned conversations will return to their default sections.`
+              : t`${plural(channelCount, { one: "# conversation", other: "# conversations" })} will return to their default sections.`
+          }
           actions={
             <>
               <Button
@@ -447,7 +454,7 @@ export function SidebarSection({
                 disabled={removing}
                 onClick={() => setRemoveOpen(false)}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 type="button"
@@ -455,7 +462,7 @@ export function SidebarSection({
                 loading={removing}
                 onClick={() => void remove()}
               >
-                Remove workspace
+                {t`Remove workspace`}
               </Button>
             </>
           }
@@ -463,7 +470,7 @@ export function SidebarSection({
           {removeError && <p role="alert">{removeError}</p>}
           {removing && (
             <p role="status" className="sr-only">
-              Removing section and waiting for confirmation…
+              {t`Removing section and waiting for confirmation…`}
             </p>
           )}
         </Dialog>
@@ -471,11 +478,11 @@ export function SidebarSection({
       {createChannel && (
         <IconButton
           size="compact"
-          aria-label="Create channel"
+          aria-label={t`Create channel`}
           title={
             createChannel.available
-              ? "Create channel"
-              : "Channel creation unavailable"
+              ? t`Create channel`
+              : t`Channel creation unavailable`
           }
           disabled={!createChannel.available}
           onClick={(event) => createChannel.open(event.currentTarget)}
@@ -668,6 +675,7 @@ function SectionNameEditor({
   save(name: string, openedWith: string): Promise<unknown>;
   stop(focus: boolean): void;
 }) {
+  const { t } = useLingui();
   const form = useRef<HTMLFormElement>(null);
   // The title this edit started from: a rename from another device while it
   // is open must not count as a change here, nor be overwritten unawares.
@@ -711,7 +719,7 @@ function SectionNameEditor({
     <form
       ref={form}
       className={styles.sectionNameEditor}
-      aria-label={`Rename ${title}`}
+      aria-label={t`Rename ${title}`}
       onSubmit={(event) => {
         event.preventDefault();
         void finish(true);
@@ -725,7 +733,7 @@ function SectionNameEditor({
       }}
     >
       <Field
-        label="Workspace name"
+        label={t`Workspace name`}
         labelVisibility="hidden"
         error={error || undefined}
       >

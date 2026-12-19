@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   createContext,
   useCallback,
@@ -323,19 +324,20 @@ function SectionUnavailable({
   inventory?: boolean;
   title?: string | undefined;
 }) {
+  const { t } = useLingui();
   return (
     <>
       <p role="alert">
         {inventory
-          ? "Conversations couldn’t open."
-          : "This optional control is unavailable. Other settings and channel recovery remain available."}
+          ? t`Conversations couldn’t open.`
+          : t`This optional control is unavailable. Other settings and channel recovery remain available.`}
       </p>
       <Button
         size="sm"
-        aria-label={title ? `Retry ${title}` : undefined}
+        aria-label={title ? t`Retry ${title}` : undefined}
         onClick={retry}
       >
-        {inventory && !title ? "Retry sidebar" : "Retry"}
+        {inventory && !title ? t`Retry sidebar` : t`Retry`}
       </Button>
     </>
   );

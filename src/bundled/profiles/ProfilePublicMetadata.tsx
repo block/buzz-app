@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useLingui } from "@lingui/react/macro";
 import { CopyIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
@@ -15,13 +16,14 @@ export function ProfilePublicMetadata({
 }: {
   nip05: string | undefined;
 }) {
+  const { t } = useLingui();
   return nip05 ? (
     <ProfileCopyField
       key={`nip05:${nip05}`}
       label="NIP-05"
       value={nip05}
-      copyLabel={`Copy NIP-05: ${nip05}`}
-      hint="Copy NIP-05"
+      copyLabel={t`Copy NIP-05: ${nip05}`}
+      hint={t`Copy NIP-05`}
     />
   ) : null;
 }
@@ -44,6 +46,7 @@ export function ProfileCopyField({
   /** How the value is shown, when not as plain text. */
   children?: ReactNode;
 }) {
+  const { t, i18n } = useLingui();
   const { copied, failed, copy } = useCopyFeedback({ reportsRefusal: true });
   return (
     <SettingsGroup>
@@ -57,10 +60,11 @@ export function ProfileCopyField({
               variant="ghost"
               aria-label={copyLabel}
               title={hint}
+              lang={i18n.locale}
               onClick={() => void copy(() => writeClipboardText(value))}
             >
               <CopyLabel
-                label="Copy"
+                label={t`Copy`}
                 icon={<CopyIcon size={16} aria-hidden="true" />}
                 copied={copied}
                 failed={failed}

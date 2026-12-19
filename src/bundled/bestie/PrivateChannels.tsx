@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import { viewerMember } from "../../features/relay/membership";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { administerMember } from "../../features/channel-members/administration";
@@ -82,6 +84,7 @@ export function PrivateChannels({
   bestie: string;
   former?: string;
 }) {
+  const { t } = useLingui();
   const list = useChannelRoster(session.channels, {
     activity: true,
     rank: recentAt,
@@ -209,48 +212,55 @@ export function PrivateChannels({
     run(channels, false, (id) => removeMember(session, id, bestie));
   const name = former ?? "Bestie";
   const removable = joined.filter((channel) => !channel.cached);
+  const addableCount = addable.length;
   const adding = addable.some((channel) => busy.has(channel.id));
   // A failure stops showing once the channel is as the change wanted anyway.
   const inBestie = new Set(joined.map((channel) => channel.id));
   const problems = Object.entries(failed).filter(
     ([id, { join }]) => inBestie.has(id) !== join,
   );
+  const removingName = removing?.name;
+  const confirmingCount = confirming ? confirming.length : 0;
+  const confirmPrefix = former ? t`Remove ${name} from` : t`Add Bestie to`;
 
   return (
     <div ref={section} className="contents">
       <InlineHeader
         id={headingId}
-        title={`Private channels ${name} can read`}
+        title={t`Private channels ${name} can read`}
         subtitle={
           former
-            ? "Leaving it in a channel is fine: it reads along as a guest and can't post there."
-            : "Bestie already reads every public channel. In a channel you add it to, it reads along as a guest and can't post there."
+            ? t`Leaving it in a channel is fine: it reads along as a guest and can't post there.`
+            : t`Bestie already reads every public channel. In a channel you add it to, it reads along as a guest and can't post there.`
         }
       />
       <SettingsGroup>
-        {joined.map((channel) => (
-          <PreferenceRow
-            key={channel.id}
-            title={`#${channel.name}`}
-            trailing={
-              <Button
-                variant="outline"
-                loading={busy.has(channel.id)}
-                disabled={channel.cached}
-                aria-label={`Remove ${name} from #${channel.name}`}
-                onClick={() => setRemoving(channel)}
-              >
-                Remove
-              </Button>
-            }
-          />
-        ))}
+        {joined.map((channel) => {
+          const channelName = channel.name;
+          return (
+            <PreferenceRow
+              key={channel.id}
+              title={`#${channelName}`}
+              trailing={
+                <Button
+                  variant="outline"
+                  loading={busy.has(channel.id)}
+                  disabled={channel.cached}
+                  aria-label={t`Remove ${name} from #${channelName}`}
+                  onClick={() => setRemoving(channel)}
+                >
+                  {t`Remove`}
+                </Button>
+              }
+            />
+          );
+        })}
         {list.status === "error" ? (
           <PreferenceRow
-            title="Couldn't load your private channels"
+            title={t`Couldn't load your private channels`}
             subtitle={
               list.error ??
-              `${name} may be in channels that aren't shown here. Try again.`
+              t`${name} may be in channels that aren't shown here. Try again.`
             }
             trailing={(label) => (
               <Button
@@ -258,27 +268,27 @@ export function PrivateChannels({
                 aria-describedby={label["aria-labelledby"]}
                 onClick={retry}
               >
-                Retry
+                {t`Retry`}
               </Button>
             )}
           />
         ) : list.coverage === "partial" ? (
           <PreferenceRow
-            title="Only some of your private channels are loaded"
-            subtitle={`${name} may be in channels that aren't shown here.`}
+            title={t`Only some of your private channels are loaded`}
+            subtitle={t`${name} may be in channels that aren't shown here.`}
           />
         ) : list.status !== "ready" ? (
           !joined.length && (
-            <PreferenceRow title="Loading your private channels…" />
+            <PreferenceRow title={t`Loading your private channels…`} />
           )
         ) : (
           !joined.length &&
           (former ? (
-            <PreferenceRow title="Not in any of your private channels" />
+            <PreferenceRow title={t`Not in any of your private channels`} />
           ) : (
             <PreferenceRow
-              title="Not in any of your private channels yet"
-              subtitle="Add Bestie to the ones you want it to catch you up on."
+              title={t`Not in any of your private channels yet`}
+              subtitle={t`Add Bestie to the ones you want it to catch you up on.`}
             />
           ))
         )}
@@ -287,7 +297,7 @@ export function PrivateChannels({
         {former
           ? removable.length > 0 && (
               <PreferenceRow
-                title={`Remove ${name} from all of them`}
+                title={t`Remove ${name} from all of them`}
                 trailing={(label) => (
                   <Button
                     variant="outline"
@@ -295,7 +305,7 @@ export function PrivateChannels({
                     loading={removable.some((channel) => busy.has(channel.id))}
                     onClick={() => setConfirming(removable)}
                   >
-                    Remove from all
+                    {t`Remove from all`}
                   </Button>
                 )}
               />
@@ -303,8 +313,8 @@ export function PrivateChannels({
           : addable.length > 0 && (
               <>
                 <PreferenceRow
-                  title="Add to a channel"
-                  subtitle="Pick one of your private channels."
+                  title={t`Add to a channel`}
+                  subtitle={t`Pick one of your private channels.`}
                   trailing={(label) => (
                     <MenuRoot>
                       <MenuTrigger
@@ -313,7 +323,7 @@ export function PrivateChannels({
                             variant="outline"
                             aria-describedby={label["aria-labelledby"]}
                           >
-                            Choose…
+                            {t`Choose…`}
                           </Button>
                         }
                       />
@@ -332,11 +342,11 @@ export function PrivateChannels({
                   )}
                 />
                 <PreferenceRow
-                  title="Add to all my private channels"
+                  title={t`Add to all my private channels`}
                   subtitle={
                     complete
-                      ? `${addable.length} ${addable.length === 1 ? "channel" : "channels"} without Bestie. Each channel's members see that you added it.`
-                      : "Available once all your private channels have loaded."
+                      ? t`${addableCount} ${plural(addableCount, { one: "channel", other: "channels" })} without Bestie. Each channel's members see that you added it.`
+                      : t`Available once all your private channels have loaded.`
                   }
                   trailing={(label) => (
                     <Button
@@ -346,7 +356,7 @@ export function PrivateChannels({
                       disabled={!complete}
                       onClick={() => setConfirming(addable)}
                     >
-                      Add to all
+                      {t`Add to all`}
                     </Button>
                   )}
                 />
@@ -364,8 +374,8 @@ export function PrivateChannels({
       )}
       {removing && (
         <AlertDialog
-          title={`Remove ${name} from #${removing.name}?`}
-          description={`${name} stops reading this channel. Its members see that you removed it.`}
+          title={t`Remove ${name} from #${removingName}?`}
+          description={t`${name} stops reading this channel. Its members see that you removed it.`}
           initialFocus={cancelRemove}
           onClose={() => setRemoving(undefined)}
           actions={
@@ -375,7 +385,7 @@ export function PrivateChannels({
                 ref={cancelRemove}
                 onClick={() => setRemoving(undefined)}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 variant="destructive"
@@ -384,7 +394,7 @@ export function PrivateChannels({
                   void remove([removing]);
                 }}
               >
-                {`Remove ${name}`}
+                {t`Remove ${name}`}
               </Button>
             </>
           }
@@ -392,17 +402,19 @@ export function PrivateChannels({
       )}
       {confirming && (
         <AlertDialog
-          title={`${former ? `Remove ${name} from` : "Add Bestie to"} ${confirming.length} private ${confirming.length === 1 ? "channel" : "channels"}?`}
+          title={t`${confirmPrefix} ${confirmingCount} private ${plural(confirmingCount, { one: "channel", other: "channels" })}?`}
           description={
             former
-              ? `Members of each channel will see that you removed ${name}.`
-              : "Members of each channel will see that you added Bestie."
+              ? t`Members of each channel will see that you removed ${name}.`
+              : t`Members of each channel will see that you added Bestie.`
           }
           initialFocus={former ? undefined : proceed}
           onClose={() => setConfirming(undefined)}
           actions={
             <>
-              <Button onClick={() => setConfirming(undefined)}>Cancel</Button>
+              <Button
+                onClick={() => setConfirming(undefined)}
+              >{t`Cancel`}</Button>
               <Button
                 ref={proceed}
                 variant={former ? "destructive" : "prominent"}
@@ -411,7 +423,7 @@ export function PrivateChannels({
                   void (former ? remove : add)(confirming);
                 }}
               >
-                {former ? "Remove from all" : "Add to all"}
+                {former ? t`Remove from all` : t`Add to all`}
               </Button>
             </>
           }

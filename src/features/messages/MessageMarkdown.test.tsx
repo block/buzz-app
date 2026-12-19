@@ -1382,12 +1382,12 @@ describe("Markdown profile mentions", () => {
   it("preserves authored punctuation markers without creating extra profile controls", () => {
     const literal = "\uFFFC0\uE0010\uFFFC";
     const encoded = "&#65532;1&#57345;0&#65532;";
-    const html = render(literal + " " + encoded + " then @Mic");
+    const html = render(`${literal} ${encoded} then @Mic`);
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).toContain(
       "\uFFFC0\uE0010\uFFFC \uFFFC1\uE0010\uFFFC then <button",
     );
-    expect(render(literal + " " + encoded)).not.toContain("<button");
+    expect(render(`${literal} ${encoded}`)).not.toContain("<button");
   });
 
   it("cannot fabricate profile controls with literal, entity-encoded or legacy markers", () => {

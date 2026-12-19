@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { decodeBase64 } from "../../shared/base64";
 import { FfmpegInstall } from "../../features/messages/FfmpegInstall";
 import { UploadError } from "../../features/relay/attachments";
@@ -273,6 +274,7 @@ export function AgentAvatarPicker({
    * now, so the avatar and the agent can't land in different communities. */
   avatarRef: Ref<AvatarPrepare>;
 }) {
+  const { t } = useLingui();
   const surfaceCorners = useMediaCorners();
   const filmCorners = useMediaCorners();
   const selection = effectiveAvatar(draft, sources);
@@ -657,7 +659,7 @@ export function AgentAvatarPicker({
           if (!selection.attempt && !selection.render)
             throw new Error(`Choose an avatar in ${selection.entry.title}.`);
           if (!destination)
-            throw new Error("Select a community to use this avatar.");
+            throw new Error(t`Select a community to use this avatar.`);
           const file = await sourceFile(selection, request.signal);
           beforeUpload?.();
           return await uploadAvatar(file, destination, request.signal);
@@ -711,7 +713,7 @@ export function AgentAvatarPicker({
               : undefined;
         if (!paint) return selection.kind === "emoji" ? "" : selection.picture;
         if (!destination)
-          throw new Error("Select a community to use an emoji avatar.");
+          throw new Error(t`Select a community to use an emoji avatar.`);
         const file = await paint();
         request.signal.throwIfAborted();
         beforeUpload?.();
@@ -756,7 +758,7 @@ export function AgentAvatarPicker({
       setError(
         reason instanceof UploadError && reason.code === "ffmpeg"
           ? { file, retry: () => void upload(file) }
-          : reasonText(reason, "Image upload failed. Try again."),
+          : reasonText(reason, t`Image upload failed. Try again.`),
       );
     } finally {
       if (!request.signal.aborted) {
@@ -777,7 +779,7 @@ export function AgentAvatarPicker({
   };
   const chooseImage = () => {
     if (!community) {
-      setError("Select a community to upload an image.");
+      setError(t`Select a community to upload an image.`);
       return;
     }
     input.current?.click();
@@ -893,7 +895,7 @@ export function AgentAvatarPicker({
         )}
         <div ref={tabList} className="flex items-center justify-end">
           <Tabs
-            label="Avatar type"
+            label={t`Avatar type`}
             variant="segmented-icons"
             value={
               selection.kind !== "source"
@@ -905,7 +907,7 @@ export function AgentAvatarPicker({
             items={[
               {
                 value: "gloopie",
-                label: "Gloopies",
+                label: t`Gloopies`,
                 disabled: locked,
                 icon: (
                   <Avatar
@@ -919,13 +921,13 @@ export function AgentAvatarPicker({
               },
               {
                 value: "emoji",
-                label: "Emoji",
+                label: t`Emoji`,
                 icon: <SmileyIcon />,
                 disabled: locked,
               },
               {
                 value: "image",
-                label: "Upload image",
+                label: t`Upload image`,
                 icon: <ImageIcon />,
                 disabled: locked,
               },
@@ -985,7 +987,7 @@ export function AgentAvatarPicker({
           ref={input}
           type="file"
           accept="image/*"
-          aria-label="Upload an image"
+          aria-label={t`Upload an image`}
           hidden
           onChange={(event) => {
             const file = event.target.files?.[0];
@@ -1000,7 +1002,7 @@ export function AgentAvatarPicker({
                 <div className={styles.avatarUploading}>
                   <Avatar
                     src={uploading.url}
-                    alt="Uploading avatar"
+                    alt={t`Uploading avatar`}
                     fallback={name}
                     size="fill"
                     shape="squircle"
@@ -1010,13 +1012,13 @@ export function AgentAvatarPicker({
                       variant="glass"
                       shape="round"
                       size="large"
-                      aria-label="Cancel upload"
+                      aria-label={t`Cancel upload`}
                       icon={
                         <span className={styles.uploadControl}>
                           <svg
                             viewBox="0 0 24 24"
                             role="progressbar"
-                            aria-label="Uploading image"
+                            aria-label={t`Uploading image`}
                             aria-valuemin={0}
                             aria-valuemax={100}
                             aria-valuenow={
@@ -1071,8 +1073,8 @@ export function AgentAvatarPicker({
                     render={
                       <SurfaceButton
                         className={styles.emojiAvatarButton}
-                        aria-label="Choose emoji"
-                        aria-description="Drag or use the arrow keys to move the emoji"
+                        aria-label={t`Choose emoji`}
+                        aria-description={t`Drag or use the arrow keys to move the emoji`}
                         disabled={locked}
                         {...emojiPan.handlers}
                       />
@@ -1091,7 +1093,7 @@ export function AgentAvatarPicker({
                     </span>
                   </PopoverTrigger>
                   <PopoverPopup
-                    aria-label="Choose emoji"
+                    aria-label={t`Choose emoji`}
                     onKeyDownCapture={(event) => {
                       // Emoji Mart consumes Escape in its shadow-root search.
                       // Close this popup before the key reaches the widget.
@@ -1128,7 +1130,7 @@ export function AgentAvatarPicker({
               ) : (
                 <Avatar
                   src={shown ?? preview}
-                  alt="Selected avatar"
+                  alt={t`Selected avatar`}
                   fallback={name}
                   size="fill"
                   shape="squircle"
@@ -1204,7 +1206,7 @@ export function AgentAvatarPicker({
               <fieldset
                 className={styles.avatarDock}
                 {...dockEvents}
-                aria-label="Avatar background"
+                aria-label={t`Avatar background`}
                 disabled={locked}
               >
                 {backgrounds.map((swatch) => (
@@ -1224,7 +1226,7 @@ export function AgentAvatarPicker({
                           }
                         />
                       }
-                      aria-label={`Use ${swatch} background`}
+                      aria-label={t`Use ${swatch} background`}
                       aria-pressed={color === swatch}
                       style={
                         swatch === "transparent"
@@ -1247,7 +1249,7 @@ export function AgentAvatarPicker({
               <fieldset
                 className={styles.avatarDock}
                 {...dockEvents}
-                aria-label="Agent avatars"
+                aria-label={t`Agent avatars`}
                 disabled={locked}
               >
                 {slots.map(({ id, avatar }, index) => (
@@ -1306,7 +1308,7 @@ export function AgentAvatarPicker({
         </div>
         {busy && (
           <p role="status" className="sr-only">
-            Uploading image…
+            {t`Uploading image…`}
           </p>
         )}
         {typeof error !== "string" ? (
@@ -1338,8 +1340,8 @@ export function AgentAvatarPicker({
           }}
         >
           {mode === "source"
-            ? "Select a community to use this avatar."
-            : "Select a community to use an emoji avatar."}
+            ? t`Select a community to use this avatar.`
+            : t`Select a community to use an emoji avatar.`}
         </p>
       )}
     </>

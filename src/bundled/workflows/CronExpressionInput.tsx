@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useId, useRef, useState } from "react";
 import { Input } from "../../shared/design-system/ui/Input";
 import {
@@ -26,6 +27,7 @@ export function CronExpressionInput({
   onChange: (value: string) => void;
   value: string;
 }) {
+  const { t } = useLingui();
   const id = useId();
   const [fields, setFields] = useState<CronFields>(() =>
     cronFieldsFromExpression(value),
@@ -64,7 +66,7 @@ export function CronExpressionInput({
 
   return (
     <fieldset className="workflow-cron">
-      <legend className="buzz-field-label">Cron expression</legend>
+      <legend className="buzz-field-label">{t`Cron expression`}</legend>
       <div className="workflow-cron-fields">
         {CRON_FIELD_DEFINITIONS.map((definition, index) => {
           const fieldId = `${id}-${definition.label.toLowerCase()}`;
@@ -158,7 +160,7 @@ export function CronExpressionInput({
         }
       >
         {firstError ??
-          "UTC · Paste all 5 fields, or use wildcards, lists, ranges, and steps."}
+          t`UTC · Paste all 5 fields, or use wildcards, lists, ranges, and steps.`}
       </p>
     </fieldset>
   );

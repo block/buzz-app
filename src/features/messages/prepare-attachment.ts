@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { encodeWebp } from "./encode-webp";
 import { cleanEncodedJpeg } from "./jpeg-metadata";
 import { UploadError } from "../relay/attachments";
@@ -38,7 +40,7 @@ export async function animatedImage(file: Blob): Promise<boolean> {
 
 const oversized = (size: { width: number; height: number } | undefined) => {
   if (!size?.width || !size.height)
-    throw new Error("Image container is malformed.");
+    throw new Error(i18n._(msg`Image container is malformed.`));
   return size.width * size.height > IMAGE_MAX_PIXELS;
 };
 
@@ -100,7 +102,7 @@ export async function prepareAttachment(
     try {
       signal.throwIfAborted();
       if (!image.width || !image.height)
-        throw new Error("Image container is malformed.");
+        throw new Error(i18n._(msg`Image container is malformed.`));
       // Photos over the relay's pixel limit (48 MP phone cameras) are scaled
       // down to fit rather than refused.
       const { width, height } = fitPixels(image.width, image.height);
@@ -110,7 +112,9 @@ export async function prepareAttachment(
       try {
         const context = canvas.getContext("2d");
         if (!context)
-          throw new Error("Image preparation is unavailable in this browser.");
+          throw new Error(
+            i18n._(msg`Image preparation is unavailable in this browser.`),
+          );
         context.imageSmoothingQuality = "high";
         context.drawImage(image, 0, 0, width, height);
         // Old Buzz writes lossless WebP; WebKit has no canvas WebP encoder.
@@ -126,7 +130,9 @@ export async function prepareAttachment(
                   (value) =>
                     value
                       ? resolve(value)
-                      : reject(new Error("Image preparation failed.")),
+                      : reject(
+                          new Error(i18n._(msg`Image preparation failed.`)),
+                        ),
                   target,
                   0.95,
                 ),
@@ -139,7 +145,10 @@ export async function prepareAttachment(
         else if (blob.type === "image/jpeg")
           output = cleanEncodedJpeg(new Uint8Array(await blob.arrayBuffer()));
         else if (blob.type === target) output = blob;
-        else throw new Error("This browser cannot prepare this image format.");
+        else
+          throw new Error(
+            i18n._(msg`This browser cannot prepare this image format.`),
+          );
       } finally {
         canvas.width = 0;
         canvas.height = 0;

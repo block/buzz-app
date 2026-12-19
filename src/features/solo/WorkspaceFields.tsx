@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { useId, useRef, useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -16,6 +19,8 @@ import {
 } from "../../shared/design-system/icons";
 import type { Workspace } from "./workspace";
 import styles from "./WorkspaceSettings.module.css";
+
+const alreadyAdded = msg`Already added.`;
 
 const MAX_FOLDERS = 20;
 const folderName = (path: string) =>
@@ -38,8 +43,9 @@ export function WorkspaceFields({
   instructionScope?: "chat" | "workspace";
   onChange(value: Workspace): void;
 }) {
+  const { t } = useLingui();
   const [picking, setPicking] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | MessageDescriptor>("");
   const [typed, setTyped] = useState("");
   const folderErrorId = useId();
   const current = useRef({ value, onChange, disabled });
@@ -79,7 +85,7 @@ export function WorkspaceFields({
     const next = path.trim();
     if (!next) return false;
     if (existing.includes(next)) {
-      setError("Already added.");
+      setError(alreadyAdded);
       return false;
     }
     if (existing.length >= MAX_FOLDERS) return false;
@@ -92,7 +98,7 @@ export function WorkspaceFields({
     setError("");
     try {
       const path = await invoke<string | null>("workspace_pick_folder", {
-        title: "Add a folder",
+        title: t`Add a folder`,
       });
       if (alive.current && path) attach(path);
     } catch (reason) {
@@ -110,7 +116,7 @@ export function WorkspaceFields({
     setError("");
     try {
       const path = await invoke<string | null>("workspace_pick_folder", {
-        title: "Choose a worktree location",
+        title: t`Choose a worktree location`,
         start: current.current.value.worktree?.location,
       });
       const latest = current.current.value;
@@ -137,14 +143,15 @@ export function WorkspaceFields({
   };
   const full = folders.length >= MAX_FOLDERS;
   const worktree = value.worktree;
+  const worktreeLocation = worktree?.location;
   const folderError =
     error ||
     (worktree && !folders.length
-      ? "Add at least one folder to use a new worktree."
+      ? t`Add at least one folder to use a new worktree.`
       : undefined);
   return (
     <div className={styles.sections}>
-      <Field label="Instructions" optional>
+      <Field label={t`Instructions`} optional>
         <Textarea
           disabled={disabled}
           rows={instructionRows}
@@ -152,45 +159,50 @@ export function WorkspaceFields({
           onChange={(event) =>
             onChange({ ...value, canvas: event.target.value })
           }
-          placeholder={`Instructions and context for agents working in this ${instructionScope}.`}
+          placeholder={t`Instructions and context for agents working in this ${instructionScope}.`}
         />
       </Field>
       <div className={styles.fields}>
         <Field
-          label="Folders"
+          label={t`Folders`}
           optional={!worktree}
           nativeLabel={false}
-          description={full ? "Up to 20 folders." : undefined}
+          description={full ? t`Up to 20 folders.` : undefined}
           error={
             folderError ? (
-              <span id={folderErrorId}>{folderError}</span>
+              <span id={folderErrorId}>
+                {typeof folderError === "string" ? folderError : t(folderError)}
+              </span>
             ) : undefined
           }
         >
           {folders.length > 0 && (
             <div className={styles.folderList}>
               <SettingsGroup layout="cards">
-                {folders.map((folder, index) => (
-                  <PreferenceRow
-                    key={folder}
-                    icon={<FolderSimpleIcon size={18} />}
-                    title={folderName(folder)}
-                    subtitle={folder}
-                    trailing={
-                      <IconButton
-                        ref={(node) => {
-                          removes.current[index] = node;
-                        }}
-                        disabled={disabled}
-                        variant="ghost"
-                        size="sm"
-                        aria-label={`Remove ${folderName(folder)}`}
-                        icon={<XIcon size={16} />}
-                        onClick={() => remove(index)}
-                      />
-                    }
-                  />
-                ))}
+                {folders.map((folder, index) => {
+                  const removeLabel = folderName(folder);
+                  return (
+                    <PreferenceRow
+                      key={folder}
+                      icon={<FolderSimpleIcon size={18} />}
+                      title={folderName(folder)}
+                      subtitle={folder}
+                      trailing={
+                        <IconButton
+                          ref={(node) => {
+                            removes.current[index] = node;
+                          }}
+                          disabled={disabled}
+                          variant="ghost"
+                          size="sm"
+                          aria-label={t`Remove ${removeLabel}`}
+                          icon={<XIcon size={16} />}
+                          onClick={() => remove(index)}
+                        />
+                      }
+                    />
+                  );
+                })}
               </SettingsGroup>
             </div>
           )}
@@ -206,17 +218,17 @@ export function WorkspaceFields({
                 onClick={() => void browse()}
               >
                 <FolderPlusIcon size={16} aria-hidden="true" />
-                Add folder…
+                {t`Add folder…`}
               </Button>
             </div>
           ) : (
             <div className={styles.repositoryInput}>
               <Input
                 ref={pathInput}
-                aria-label="Folder path"
+                aria-label={t`Folder path`}
                 value={typed}
                 disabled={disabled || full}
-                placeholder="~/Development/my-project"
+                placeholder={t`~/Development/my-project`}
                 onChange={(event) => setTyped(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key !== "Enter") return;
@@ -232,14 +244,14 @@ export function WorkspaceFields({
                   if (attach(typed)) setTyped("");
                 }}
               >
-                Add
+                {t`Add`}
               </Button>
             </div>
           )}
         </Field>
         <Switch
           disabled={disabled}
-          label="Work in a new worktree"
+          label={t`Work in a new worktree`}
           checked={!!worktree}
           onCheckedChange={(checked) =>
             onChange({
@@ -253,12 +265,12 @@ export function WorkspaceFields({
         {worktree && (
           <div className={styles.worktree}>
             {isTauri() ? (
-              <Field label="Worktree location" nativeLabel={false}>
+              <Field label={t`Worktree location`} nativeLabel={false}>
                 <FieldButton
                   ref={location}
                   dropdown={false}
                   title={worktree.location}
-                  aria-label={`Worktree location: ${worktree.location}`}
+                  aria-label={t`Worktree location: ${worktreeLocation}`}
                   disabled={disabled || picking}
                   onClick={() => void pickLocation()}
                 >
@@ -266,7 +278,7 @@ export function WorkspaceFields({
                 </FieldButton>
               </Field>
             ) : (
-              <Field label="Worktree location">
+              <Field label={t`Worktree location`}>
                 <Input
                   disabled={disabled}
                   value={worktree.location}
@@ -279,7 +291,7 @@ export function WorkspaceFields({
                 />
               </Field>
             )}
-            <Field label="Base branch">
+            <Field label={t`Base branch`}>
               <Input
                 disabled={disabled}
                 value={worktree.baseBranch}

@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import type { SidebarContextProps } from "../../features/sidebar/contracts";
 import { useSyncExternalStore } from "react";
 import { MessagesSidebar } from "./MessagesSidebar";
@@ -148,7 +150,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const archive: ArchiveShortcut = {};
   ctx.shortcuts.register({
     id: "archive-chat",
-    title: "Archive chat",
+    title: i18n._(msg`Archive chat`),
     // Apple Mail's Archive. Elsewhere Ctrl is Mod, and Ctrl+Shift+A opens Inbox unread.
     binding: isApplePlatform(globalThis.navigator?.platform ?? "")
       ? { key: "a", mod: true, ctrl: true }
@@ -162,18 +164,30 @@ export const apply: PluginModule["apply"] = (ctx) => {
   // keep Option+Arrow, and stepping is unavailable (the key is left alone)
   // while the sidebar renders no rows.
   const stepping = [
-    ["previous-conversation", "Previous conversation", "ArrowUp", false, 30],
-    ["next-conversation", "Next conversation", "ArrowDown", false, 31],
+    [
+      "previous-conversation",
+      i18n._(msg`Previous conversation`),
+      "ArrowUp",
+      false,
+      30,
+    ],
+    [
+      "next-conversation",
+      i18n._(msg`Next conversation`),
+      "ArrowDown",
+      false,
+      31,
+    ],
     [
       "previous-unread-conversation",
-      "Previous unread conversation",
+      i18n._(msg`Previous unread conversation`),
       "ArrowUp",
       true,
       32,
     ],
     [
       "next-unread-conversation",
-      "Next unread conversation",
+      i18n._(msg`Next unread conversation`),
       "ArrowDown",
       true,
       33,
@@ -196,7 +210,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const read: ReadShortcut = {};
   ctx.shortcuts.register({
     id: "mark-read",
-    title: "Mark conversation as read",
+    title: i18n._(msg`Mark conversation as read`),
     binding: { key: "Escape" },
     order: 40,
     allowInEditable: true,

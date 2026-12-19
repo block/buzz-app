@@ -1,4 +1,6 @@
+import { msg } from "@lingui/core/macro";
 import { useSyncExternalStore } from "react";
+import { i18n } from "../localization/service";
 import type { DeviceSetting } from "../../shared/device-settings";
 
 const preferenceKey = "buzz-remember-mentioned-agents.v1";
@@ -36,8 +38,9 @@ export function setRememberAgentsPreference(enabled: boolean): string | null {
     localStorage.setItem(preferenceKey, enabled ? "on" : "off");
     unsavedPreference = undefined;
   } catch {
-    error =
-      "This choice is active, but could not be saved on this device. Try again.";
+    error = i18n._(
+      msg`This choice is active, but could not be saved on this device. Try again.`,
+    );
   }
   window.dispatchEvent(new Event(changedEvent));
   return error;
@@ -46,15 +49,18 @@ export function setRememberAgentsPreference(enabled: boolean): string | null {
 /** Remembering mentioned agents as a device setting. */
 export const rememberAgentsSetting = {
   key: "agents.remember_mentioned",
-  description:
-    "Keep the same agents selected for your next message in this channel or thread.",
+  description: i18n._(
+    msg`Keep the same agents selected for your next message in this channel or thread.`,
+  ),
   schema: { type: "boolean" },
   read: () => ({
     value: rememberAgentsPreference(),
     unsaved:
       unsavedPreference === undefined
         ? null
-        : "This choice is active, but could not be saved on this device.",
+        : i18n._(
+            msg`This choice is active, but could not be saved on this device.`,
+          ),
   }),
   write: (value) => {
     setRememberAgentsPreference(value as boolean);

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   Suspense,
@@ -73,18 +74,19 @@ export function NavigationHistoryControls({
   navigation: Navigation;
   forwardRef: Ref<HTMLButtonElement>;
 }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(navigation.subscribe, navigation.snapshot);
   return (
     <nav
       className="flex shrink-0 items-center gap-0"
-      aria-label="Navigation history"
+      aria-label={t`Navigation history`}
     >
       <IconButton
         hint="familiar"
         type="button"
         variant="ghost"
-        aria-label="Go back"
-        title="Go back"
+        aria-label={t`Go back`}
+        title={t`Go back`}
         disabled={!state.canGoBack}
         onClick={navigation.back}
         icon={<ArrowLeftIcon size={16} aria-hidden="true" />}
@@ -94,8 +96,8 @@ export function NavigationHistoryControls({
         type="button"
         variant="ghost"
         ref={forwardRef}
-        aria-label="Go forward"
-        title="Go forward"
+        aria-label={t`Go forward`}
+        title={t`Go forward`}
         disabled={!state.canGoForward}
         onClick={navigation.forward}
         icon={<ArrowRightIcon size={16} aria-hidden="true" />}
@@ -125,15 +127,16 @@ function ControlContent({
   entry: RegisteredNavigationToolbarControl;
   close(): void;
 }) {
+  const { t } = useLingui();
   return (
     <ContributionBoundary
       fallback={
-        <p role="status">This plugin could not open its toolbar panel.</p>
+        <p role="status">{t`This plugin could not open its toolbar panel.`}</p>
       }
     >
       <Suspense
         fallback={
-          <LoadingRegion pending label="Loading plugin panel">
+          <LoadingRegion pending label={t`Loading plugin panel`}>
             {null}
           </LoadingRegion>
         }
@@ -174,7 +177,6 @@ function InlineControl({
   );
 }
 
-const overflowLabel = "More plugin controls";
 const toolbarOrder = new Intl.Collator("en", { numeric: true });
 
 function OverflowControls({
@@ -184,6 +186,8 @@ function OverflowControls({
   entries: readonly RegisteredNavigationToolbarControl[];
   freezeSlots: FreezeSlots;
 }) {
+  const { t } = useLingui();
+  const overflowLabel = t`More plugin controls`;
   const trigger = useRef<HTMLButtonElement>(null);
   const [selected, setSelected] =
     useState<RegisteredNavigationToolbarControl>();
@@ -255,6 +259,7 @@ export function PluginNavigationControls({
   ref?: Ref<HTMLDivElement> | undefined;
   room: ReturnType<typeof createToolbarRoom>;
 }) {
+  const { t } = useLingui();
   const snapshot = useSyncExternalStore(controls.subscribe, controls.snapshot);
   const entries = useMemo(
     () =>
@@ -296,7 +301,7 @@ export function PluginNavigationControls({
     <div
       ref={ref}
       role="group"
-      aria-label="Plugin controls"
+      aria-label={t`Plugin controls`}
       className="shell-plugin-navigation flex min-w-0 shrink-0 items-center"
     >
       {entries.slice(0, inline).map((entry) => (

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import type { ChatIcon } from "../../features/conversation/service";
 import type { Navigation } from "../../features/navigation/controller";
 import { UserStatusDisplay } from "../../features/user-status/StatusDisplay";
@@ -223,13 +224,15 @@ function ChannelSidebarItemCore({
   ordinary: boolean;
   muted: boolean;
 }) {
+  const { t } = useLingui();
+  const participantCount = channel.participants?.length;
   const dm =
     channel.channelType === "dm"
       ? dmIdentity(channel.participants ?? [])
       : undefined;
   const peer = dm && "face" in dm ? dm.face : undefined;
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
-  const menuLabel = `Actions for ${channel.name}`;
+  const menuLabel = t`Actions for ${channel.name}`;
   const channelActions = sidebarHome(channel) === "channels";
   const rowActionKind =
     menuEnabled &&
@@ -354,7 +357,7 @@ function ChannelSidebarItemCore({
                 className={styles.dmCount}
                 data-dm-identity=""
                 data-dm-participant-count=""
-                title={`${dm.count} other participants`}
+                title={t`${participantCount} other participants`}
                 aria-hidden="true"
               >
                 {dm.count}
@@ -483,10 +486,10 @@ function ChannelSidebarItemCore({
       held={held}
       presenceDescription={
         dm && "count" in dm
-          ? `${dm.count} other participants`
+          ? t`${participantCount} other participants`
           : presence === "unknown"
             ? undefined
-            : `Presence: ${presence}`
+            : t`Presence: ${presence}`
       }
       onPrepare={(id) => session.channels.prepare?.(id)}
       onSelect={onSelect}
@@ -588,7 +591,9 @@ function ContributedChannelRow({
 
 /** Quiet lifetime metadata; the working badge takes the trailing slot while agents work. */
 function TemporaryMarker({ ttlSeconds }: { ttlSeconds: number }) {
-  const label = `Temporary channel. Cleans up after ${channelDurationLabel(ttlSeconds)} without activity.`;
+  const { t } = useLingui();
+  const duration = channelDurationLabel(ttlSeconds);
+  const label = t`Temporary channel. Cleans up after ${duration} without activity.`;
   return (
     <span
       className={styles.temporaryMarker}

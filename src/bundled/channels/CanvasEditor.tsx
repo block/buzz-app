@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useCallback,
   useEffect,
@@ -67,6 +68,7 @@ export function CanvasEditor({
   /** Plugin code-block renderers for the View tab. */
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
 }) {
+  const { t } = useLingui();
   // A stable callback keeps the retained View from re-rendering its Markdown.
   const linkOpener = useRef(openLink);
   linkOpener.current = openLink;
@@ -200,7 +202,7 @@ export function CanvasEditor({
           if (discard) retire(stored);
         } else if ((event?.id ?? null) !== base)
           setError(
-            "Canvas changed since this draft began. Your draft is kept. Copy any edits you want to keep before reloading the saved Canvas.",
+            t`Canvas changed since this draft began. Your draft is kept. Copy any edits you want to keep before reloading the saved Canvas.`,
           );
       } catch (reason) {
         if (generation === operation.current) {
@@ -213,7 +215,7 @@ export function CanvasEditor({
         if (generation === operation.current) setBusy(false);
       }
     },
-    [canvas, channelId, saved, loaded, scope, key, base, retire],
+    [canvas, channelId, saved, loaded, scope, key, base, retire, t],
   );
   useEffect(() => {
     if (!loaded) void load();
@@ -328,8 +330,8 @@ export function CanvasEditor({
     <Button
       variant="prominent"
       size="sm"
-      aria-label="Save Canvas"
-      title="Save Canvas"
+      aria-label={t`Save Canvas`}
+      title={t`Save Canvas`}
       loading={busy}
       onClick={(event) =>
         void save(
@@ -340,7 +342,7 @@ export function CanvasEditor({
         )
       }
     >
-      Save
+      {t`Save`}
     </Button>
   );
   const recoverAction = (error || recovering) && (
@@ -352,7 +354,7 @@ export function CanvasEditor({
         else setConfirmReload(true);
       }}
     >
-      {loaded ? "Reload saved Canvas" : "Retry loading"}
+      {loaded ? t`Reload saved Canvas` : t`Retry loading`}
     </Button>
   );
   const controls = (
@@ -412,7 +414,7 @@ export function CanvasEditor({
         className={`${styles.stack} ${panelStyles.views}`}
         data-source-editing={(tab === "edit" && sourceEditing) || undefined}
       >
-        {readOnly && <p role="status">Canvas is read-only.</p>}
+        {readOnly && <p role="status">{t`Canvas is read-only.`}</p>}
         {controls}
         <span aria-live="polite" className="sr-only">
           {saveStatus}
@@ -451,7 +453,7 @@ export function CanvasEditor({
                   ref={editor}
                   data-tab-focus
                   readOnly={readOnly || busy}
-                  aria-label="Canvas Markdown"
+                  aria-label={t`Canvas Markdown`}
                   variant="code"
                   rows={4}
                   value={draft}
@@ -621,11 +623,11 @@ export function CanvasEditor({
           formattedEditor.current?.focusEnd();
           return false;
         }}
-        title="Reload saved Canvas?"
+        title={t`Reload saved Canvas?`}
         actions={
           <>
             <Button ref={cancelReload} onClick={() => setConfirmReload(false)}>
-              Cancel
+              {t`Cancel`}
             </Button>
             <Button
               variant="destructive"
@@ -634,12 +636,12 @@ export function CanvasEditor({
                 recover(true);
               }}
             >
-              Discard and reload
+              {t`Discard and reload`}
             </Button>
           </>
         }
       >
-        Discard your draft and reload the saved Canvas?
+        {t`Discard your draft and reload the saved Canvas?`}
       </Dialog>
     </>
   );
@@ -647,7 +649,7 @@ export function CanvasEditor({
     <section
       className={panelStyles.panel}
       data-inline={inline || undefined}
-      aria-label="Channel Canvas"
+      aria-label={t`Channel Canvas`}
       aria-busy={busy}
       onKeyDown={(event) => {
         if (event.key === "Escape" && busy) event.stopPropagation();

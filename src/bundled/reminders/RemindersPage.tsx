@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import {
   useCallback,
   useEffect,
@@ -113,9 +116,12 @@ export function RemindersPage({
   navigator: Navigation;
   clock: Clock;
 }) {
+  const { t } = useLingui();
   const { connection, reminders, state } = useReminders(relay);
   const now = useSyncExternalStore(clock.subscribe, clock.read, clock.read);
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<
+    "update" | "open-message" | "open-conversation"
+  >();
   // The store whose Retry read is pending; a replaced store's never counts.
   const [retrying, setRetrying] = useState<Reminders>();
   const page = useRef<HTMLDivElement>(null);
@@ -133,7 +139,7 @@ export function RemindersPage({
   const counts = savedCounts(state.reminders);
   const run = (action: Promise<unknown>) => {
     setError(undefined);
-    action.catch(() => setError("The item could not be updated. Try again."));
+    action.catch(() => setError("update"));
   };
   const open = (reminder: Reminder, conversation = false) => {
     const target = reminder.target;
@@ -149,16 +155,12 @@ export function RemindersPage({
       })
       .then((result) => {
         if (result.status === "failed")
-          setError(
-            conversation
-              ? "This conversation could not be opened."
-              : "This message could not be opened.",
-          );
+          setError(conversation ? "open-conversation" : "open-message");
       });
   };
   const status = !reminders
     ? connection.status === "error"
-      ? (connection.error ?? "Could not connect.")
+      ? (connection.error ?? t`Could not connect.`)
       : "Connect to a community to see what you've saved."
     : state.status === "loading" && !state.hydrated
       ? "Loading saved items…"
@@ -200,7 +202,11 @@ export function RemindersPage({
           />
           {error && (
             <p role="alert" className={styles.notice}>
-              {error}
+              {error === "update"
+                ? "The item could not be updated. Try again."
+                : error === "open-conversation"
+                  ? t`This conversation could not be opened.`
+                  : t`This message could not be opened.`}
             </p>
           )}
           {reminders && showRetry && (
@@ -293,6 +299,7 @@ function ReminderSections({
   open: ((reminder: Reminder, conversation?: boolean) => void) | undefined;
   run(action: Promise<unknown>): void;
 }) {
+  const { t } = useLingui();
   const reducedMotion = useReducedMotion();
   const [pointerMotion, setPointerMotion] = useState(false);
   const animate = pointerMotion && !reducedMotion;
@@ -461,13 +468,13 @@ function ReminderSections({
     const sender = author
       ? name(
           author,
-          profile?.name ?? formatPublicKey(author) ?? "Unknown sender",
+          profile?.name ?? formatPublicKey(author) ?? t`Unknown sender`,
           channel?.members,
         )
-      : "Reminder";
+      : t`Reminder`;
     const context =
       channel?.channelType === "dm"
-        ? "Direct message"
+        ? t`Direct message`
         : channel?.name
           ? channelText(channel)
           : undefined;
@@ -493,7 +500,7 @@ function ReminderSections({
             <Avatar
               size="fill"
               alt=""
-              fallback="Reminder"
+              fallback={t`Reminder`}
               fallbackContent={<AlarmIcon size={18} />}
               shape="squircle"
             />
@@ -643,7 +650,9 @@ function emptyCopy(
       description: `Items you file under ${label.name} show here.`,
     };
   return {
-    title: counts.completed ? "You're all caught up" : "Nothing saved yet",
+    title: counts.completed
+      ? i18n._(msg`You're all caught up`)
+      : "Nothing saved yet",
     description:
       "Save a message with the bookmark that appears when you hover it, or from its menu.",
   };
@@ -698,11 +707,24 @@ function ReminderRow({
     | undefined;
   run(action: Promise<unknown>): void;
 }) {
+  const { t } = useLingui();
   const id = useId();
   const more = useRef<HTMLButtonElement>(null);
   const deleted = useRef<(() => HTMLElement | undefined) | undefined>(
     undefined,
   );
+  const presetLabel = (label: string) =>
+    label === "In 30 minutes"
+      ? t`In 30 minutes`
+      : label === "In 1 hour"
+        ? t`In 1 hour`
+        : label === "In 3 hours"
+          ? t`In 3 hours`
+          : label === "Tomorrow at 9am"
+            ? t`Tomorrow at 9am`
+            : label === "Next Monday at 9am"
+              ? t`Next Monday at 9am`
+              : label;
   const [busy, setBusy] = useState(false);
   const present = useIsPresent();
   const update = (action: () => Promise<unknown>) => {
@@ -737,10 +759,7 @@ function ReminderRow({
         data-overdue={overdue || undefined}
         dateTime={new Date(reminder.notBefore * 1000).toISOString()}
       >
-        {`Due ${dueDateLabel(reminder.notBefore, now)
-          .replace(/^Today /, "")
-          .replace(/^Tomorrow/, "tomorrow")
-          .replace(/^Yesterday/, "yesterday")}`}
+        {t`Due ${dueDateLabel(reminder.notBefore, now)}`}
       </time>
     ) : null;
   // A label this build doesn't offer, such as a retired default or one a
@@ -753,7 +772,7 @@ function ReminderRow({
       disabled={busy}
       onClick={() => update(() => reminders.snooze(reminder.id, preset.at()))}
     >
-      {preset.label}
+      {presetLabel(preset.label)}
       <MenuTrailing>{presetHint(preset.at(), now)}</MenuTrailing>
     </MenuItem>
   ));
@@ -887,7 +906,7 @@ function ReminderRow({
               data-row-toggle=""
               size="md"
               disabled={busy}
-              aria-label={`Mark done: ${sender}`}
+              aria-label={t`Mark done: ${sender}`}
               title="Mark done"
               icon={<CircleCheckBigIcon stroke="1.5" />}
               onClick={() => update(() => reminders.complete(reminder.id))}
@@ -991,8 +1010,8 @@ function ReminderRow({
                   data-row-more=""
                   hint="familiar"
                   disabled={busy}
-                  aria-label={`More actions: ${sender}`}
-                  title="More actions"
+                  aria-label={t`More actions: ${sender}`}
+                  title={t`More actions`}
                   icon={<DotsThreeIcon size={16} />}
                 />
               }
@@ -1013,7 +1032,7 @@ function ReminderRow({
                   <MenuIcon>
                     <ArrowSquareOutIcon size={16} />
                   </MenuIcon>
-                  Open message
+                  {t`Open message`}
                 </MenuItem>
               )}
               {openConversation && (
@@ -1021,7 +1040,7 @@ function ReminderRow({
                   <MenuIcon>
                     <ChatCircleIcon size={16} />
                   </MenuIcon>
-                  Open conversation
+                  {t`Open conversation`}
                 </MenuItem>
               )}
               {(open ?? openConversation) && <MenuSeparator />}
@@ -1068,12 +1087,12 @@ function ReminderRow({
 }
 
 const closedLabel = (reminder: Reminder) =>
-  reminder.status === "done" ? "Done" : "Dismissed";
+  reminder.status === "done" ? i18n._(msg`Done`) : "Dismissed";
 
 /** The due-time button's action: set, change or bring back a reminder. */
 const reminderAction = (reminder: Reminder) =>
   reminder.status !== "pending"
-    ? "Remind me again"
+    ? i18n._(msg`Remind me again`)
     : reminder.notBefore === undefined
-      ? "Set reminder"
-      : "Snooze";
+      ? i18n._(msg`Set reminder`)
+      : i18n._(msg`Snooze`);

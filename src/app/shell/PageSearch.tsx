@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
 import { useSearchSettings } from "./SearchSettings";
 import { usePagePresentation } from "./BestieNavigation";
 import { isBestiePage, useBestieConversation } from "./bestie-context";
@@ -108,6 +110,7 @@ export function PageSearch({
   onSelect: (key: string, options?: { section?: string }) => void;
   services?: SearchServices | undefined;
 }) {
+  const { t } = useLingui();
   const pagePresentation = usePagePresentation();
   // The index fills while search is closed, from what the app receives.
   const deviceIndex = useDeviceIndex(services?.communities?.relay);
@@ -218,7 +221,7 @@ export function PageSearch({
   useEffect(() => {
     const removeShortcut = services?.shortcuts.registerHost({
       id: SEARCH_ID,
-      title: "Search Buzz",
+      title: t`Search Buzz`,
       binding: SEARCH_BINDINGS,
       order: HOST_SHORTCUT_ORDER.search,
       allowInEditable: true,
@@ -226,7 +229,7 @@ export function PageSearch({
     });
     const removeCommand = services?.commands?.registerHost({
       id: "search.global",
-      title: "Search Buzz",
+      title: t`Search Buzz`,
       forPlugins: true,
       run: begin,
     });
@@ -234,7 +237,7 @@ export function PageSearch({
       removeShortcut?.();
       removeCommand?.();
     };
-  }, [services, begin]);
+  }, [services, begin, t]);
   useEffect(() => {
     // Search's own dialog, but no other: closed, under the shared modal gate
     // (a dialog animating closed still counts); open, only while Search is
@@ -247,7 +250,7 @@ export function PageSearch({
     };
     const removeShortcut = services?.shortcuts.registerHost({
       id: CONVERSATION_SEARCH_ID,
-      title: "Search this conversation",
+      title: t`Search this conversation`,
       binding: CONVERSATION_SEARCH_BINDING,
       order: HOST_SHORTCUT_ORDER.search + 1,
       allowInEditable: true,
@@ -258,7 +261,7 @@ export function PageSearch({
     });
     const removeCommand = services?.commands?.registerHost({
       id: "search.conversation",
-      title: "Search this conversation",
+      title: t`Search this conversation`,
       forPlugins: true,
       allowInModal: true,
       when: canSearchConversation,
@@ -268,7 +271,7 @@ export function PageSearch({
       removeShortcut?.();
       removeCommand?.();
     };
-  }, [services, currentChannelId, beginScoped]);
+  }, [services, currentChannelId, beginScoped, t]);
   // The search field matches these itself: Base UI dialogs stop Up and Down
   // before they reach the window dispatcher. Registering them lists them in
   // Settings and saves rebinds; as local rows they never reserve or run.
@@ -278,10 +281,10 @@ export function PageSearch({
       [
         [
           PREVIOUS_RESULT_ID,
-          "Previous search result",
+          t`Previous search result`,
           DEFAULT_SEARCH_STEPS.previous,
         ],
-        [NEXT_RESULT_ID, "Next search result", DEFAULT_SEARCH_STEPS.next],
+        [NEXT_RESULT_ID, t`Next search result`, DEFAULT_SEARCH_STEPS.next],
       ] as const
     ).map(([id, title, binding], index) =>
       services.shortcuts.registerHost(
@@ -298,7 +301,7 @@ export function PageSearch({
     return () => {
       for (const dispose of remove) dispose();
     };
-  }, [services]);
+  }, [services, t]);
   // The hint follows the person's rebind, derived from the same binding object.
   const { overrides } = useSyncExternalStore(
     services?.shortcutBindings.subscribe ?? noSubscribe,
@@ -312,6 +315,7 @@ export function PageSearch({
   const conversationBinding =
     overrides[CONVERSATION_SEARCH_ID] ?? CONVERSATION_SEARCH_BINDING;
   const apple = isApplePlatform(navigator.platform);
+  const bindingText = formatBinding(binding, apple).text;
   // Every search surface reads pages from here, so rank and underline them
   // here too: the disconnected and personal-space views show this list as is.
   const needle = query.trim().toLowerCase();
@@ -325,6 +329,7 @@ export function PageSearch({
       {
         key: "settings",
         ...shellPresentation.settings,
+        label: i18n._(shellPresentation.settings.label),
         open: () => onSelect("settings"),
       },
     ];
@@ -367,8 +372,8 @@ export function PageSearch({
         variant="inverted"
         size="sm"
         shape="capsule"
-        aria-label="Search Buzz"
-        title={`Search Buzz (${formatBinding(binding, apple).text})`}
+        aria-label={t`Search Buzz`}
+        title={t`Search Buzz (${bindingText})`}
         onClick={() => {
           trigger.current?.focus();
           begin();
@@ -376,7 +381,7 @@ export function PageSearch({
       >
         <span className="shell-search-content">
           <MagnifyingGlassIcon size={16} aria-hidden="true" />
-          <span className="shell-search-label">Search</span>
+          <span className="shell-search-label">{t`Search`}</span>
           <span className="shell-search-shortcut">
             <KeyCombo binding={binding} apple={apple} />
           </span>
@@ -389,7 +394,7 @@ export function PageSearch({
           escaped.current = true;
           return false;
         }}
-        title={scopedChannelId ? "Search this conversation" : "Search Buzz"}
+        title={scopedChannelId ? t`Search this conversation` : t`Search Buzz`}
         footerGap="none"
         motion="default"
         dismissOnOutsideClick
@@ -471,7 +476,10 @@ export function PageSearch({
               query={query}
               onQueryChange={setQuery}
               input={input}
-              groups={[{ label: "Pages", destinations }]}
+              label={
+                scopedChannelId ? t`Search this conversation` : t`Search Buzz`
+              }
+              groups={[{ label: t`Pages`, destinations }]}
             />
           ))}
       </Dialog>
@@ -522,6 +530,7 @@ function CommunitySearch({
   openSection: (section: string) => void;
   deviceIndex?: DeviceIndex | undefined;
 } & SearchInputProps) {
+  const { t } = useLingui();
   const inlineSettings = useSearchSettings({
     query: scopedChannelId ? "" : query,
     appearance: services.appearance,
@@ -553,11 +562,13 @@ function CommunitySearch({
     !enabled || !client.selected || connection.status === "ready"
       ? undefined
       : saved
-        ? `Only saved conversations are searched ${connecting ? "until this community connects" : "while this community is disconnected"}.`
+        ? connecting
+          ? t`Only saved conversations are searched until this community connects.`
+          : t`Only saved conversations are searched while this community is disconnected.`
         : !connecting
-          ? "Message search is unavailable while this community is disconnected."
+          ? t`Message search is unavailable while this community is disconnected.`
           : query.trim() && !scopedChannelId
-            ? "Connecting to this community…"
+            ? t`Connecting to this community…`
             : undefined;
   const offline = notice && (
     <div className="px-3 text-body-sm text-subtle" aria-live="polite">
@@ -573,7 +584,7 @@ function CommunitySearch({
             services.communities.relay.tryAgain();
           }}
         >
-          Retry connection
+          {t`Retry connection`}
         </Button>
       )}
     </div>
@@ -590,12 +601,12 @@ function CommunitySearch({
         query={query}
         onQueryChange={onQueryChange}
         input={input}
-        label={scopedChannelId ? "Search this conversation" : "Search Buzz"}
+        label={scopedChannelId ? t`Search this conversation` : t`Search Buzz`}
         scope={
           scopedChannelId
             ? {
                 id: scopedChannelId,
-                label: "This conversation",
+                label: t`This conversation`,
                 onRemove: () => onScopeChange(),
               }
             : undefined
@@ -604,17 +615,17 @@ function CommunitySearch({
           scopedChannelId
             ? [
                 {
-                  label: "Most relevant",
+                  label: t`Most relevant`,
                   destinations: [],
-                  empty: "Connect to this community to search messages.",
+                  empty: t`Connect to this community to search messages.`,
                 },
               ]
             : query.trim()
               ? [
                   {
-                    label: "Pages",
+                    label: t`Pages`,
                     destinations: pages,
-                    empty: "No matching pages.",
+                    empty: t`No matching pages.`,
                   },
                 ]
               : [
@@ -622,10 +633,10 @@ function CommunitySearch({
                     label: "Recents",
                     destinations: [],
                     empty: !enabled
-                      ? "Enable Messages to see conversations."
+                      ? t`Enable Messages to see conversations.`
                       : !client.selected
-                        ? "Choose a community to see recent conversations."
-                        : "Connecting to this community…",
+                        ? t`Choose a community to see recent conversations.`
+                        : t`Connecting to this community…`,
                   },
                 ]
         }
@@ -670,7 +681,7 @@ function CommunitySearch({
   const views =
     !scopedChannelId && !saved && connection.session.channels.readDirectory
       ? {
-          resultsLabel: "Search results",
+          resultsLabel: t`Search results`,
           place,
         }
       : undefined;
@@ -766,8 +777,8 @@ function CommunitySearch({
           close();
           if (!kept) ask();
           else
-            notify("New chat already has an unsent draft", "info", {
-              label: "Replace it",
+            notify(t`New chat already has an unsent draft`, "info", {
+              label: t`Replace it`,
               // The notice outlives search: after a community or session
               // switch it does nothing rather than overwrite the old draft.
               onClick: () => {

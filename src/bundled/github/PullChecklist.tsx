@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   CaretDownIcon,
@@ -27,7 +30,6 @@ import type { GitHubCli } from "./gh";
 import { readable } from "./object";
 import {
   changePull,
-  mergeLabels,
   type MergeMethod,
   type PullAction,
   type PullChecklist as Checklist,
@@ -73,10 +75,14 @@ function Row({
   );
 }
 
-const names = (people: readonly string[]) =>
-  people.length > 3
-    ? `${people.slice(0, 2).join(", ")} and ${people.length - 2} more`
-    : people.join(", ");
+const names = (people: readonly string[]) => {
+  if (people.length > 3) {
+    const first = people.slice(0, 2).join(", ");
+    const more = people.length - 2;
+    return i18n._(msg`${first} and ${more} more`.id, { first, more });
+  }
+  return people.join(", ");
+};
 
 function ChecksRow({
   checks,
@@ -87,6 +93,7 @@ function ChecksRow({
   url: string;
   action?: ReactNode;
 }) {
+  const { t } = useLingui();
   const count = (category: string) =>
     checks.checks?.filter((check) => check.category === category).length ?? 0;
   const failing =
@@ -95,6 +102,8 @@ function ChecksRow({
     ) ?? [];
   const passed = count("successful");
   const running = count("pending");
+  const skipped = count("skipped");
+  const failed = failing.length;
   const tone: Tone =
     checks.state === "success"
       ? "success"
@@ -104,21 +113,24 @@ function ChecksRow({
           ? "pending"
           : "neutral";
   const parts = [
-    running && `${running} running`,
-    passed && `${passed} passed`,
-    count("skipped") && `${count("skipped")} skipped`,
+    running && plural(running, { one: "# running", other: "# running" }),
+    passed && plural(passed, { one: "# passed", other: "# passed" }),
+    skipped && plural(skipped, { one: "# skipped", other: "# skipped" }),
   ].filter(Boolean);
+  const skippedNote = skipped
+    ? t` · ${plural(skipped, { one: "# skipped", other: "# skipped" })}`
+    : "";
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   return (
     <Row
       tone={tone}
-      label="Checks"
+      label={t`Checks`}
       action={action}
       details={
         expanded && failing.length > 0 ? (
           <div id={detailsId} className={styles.checklistDetails}>
-            <ul aria-label="Failed checks">
+            <ul aria-label={t`Failed checks`}>
               {failing.map((check) => (
                 <li key={check.key}>
                   {check.url ? (
@@ -143,16 +155,16 @@ function ChecksRow({
               target="_blank"
               rel="noreferrer"
             >
-              View all checks
+              {t`View all checks`}
             </a>
           </div>
         ) : undefined
       }
     >
       {checks.state === "unavailable" && !failing.length ? (
-        "Couldn’t read every check"
+        t`Couldn’t read every check`
       ) : !checks.checks?.length ? (
-        "No checks"
+        t`No checks`
       ) : failing.length ? (
         <Button
           variant="plain"
@@ -161,7 +173,10 @@ function ChecksRow({
           aria-controls={expanded ? detailsId : undefined}
           onClick={() => setExpanded(!expanded)}
         >
-          {[`${failing.length} failed`, ...parts].join(" · ")}
+          {[
+            plural(failed, { one: "# failed", other: "# failed" }),
+            ...parts,
+          ].join(" · ")}
           {expanded ? (
             <CaretDownIcon size={14} />
           ) : (
@@ -169,7 +184,7 @@ function ChecksRow({
           )}
         </Button>
       ) : !running && passed ? (
-        `All ${passed} passed${count("skipped") ? ` · ${count("skipped")} skipped` : ""}`
+        t`All ${plural(passed, { one: "# passed", other: "# passed" })}${skippedNote}`
       ) : (
         parts.join(" · ")
       )}
@@ -178,67 +193,104 @@ function ChecksRow({
 }
 
 function ReviewRow({ review }: { review: Checklist["review"] }) {
+  const { t } = useLingui();
+  const requested = names(review.changes);
+  const approved = names(review.approved);
+  const waiting = names(review.waiting);
   if (review.decision === "CHANGES_REQUESTED")
     return (
-      <Row tone="failure" label="Review">
-        Changes requested by {names(review.changes)}
+      <Row tone="failure" label={t`Review`}>
+        {t`Changes requested by ${requested}`}
       </Row>
     );
   // GitHub's decision comes first: an approval can still leave a required
   // review (a code owner, or a second approver) outstanding.
   if (review.decision === "REVIEW_REQUIRED")
     return (
-      <Row tone="pending" label="Review">
-        Required
-        {!!review.approved.length && ` · approved by ${names(review.approved)}`}
-        {!!review.waiting.length && ` · waiting on ${names(review.waiting)}`}
+      <Row tone="pending" label={t`Review`}>
+        {t`Required`}
+        {!!review.approved.length && t` · approved by ${approved}`}
+        {!!review.waiting.length && t` · waiting on ${waiting}`}
       </Row>
     );
   if (review.decision === "APPROVED" || review.approved.length)
     return (
-      <Row tone="success" label="Review">
-        Approved by {names(review.approved)}
+      <Row tone="success" label={t`Review`}>
+        {t`Approved by ${approved}`}
       </Row>
     );
   return (
-    <Row tone="neutral" label="Review">
-      {review.waiting.length
-        ? `Waiting on ${names(review.waiting)}`
-        : "Not required"}
+    <Row tone="neutral" label={t`Review`}>
+      {review.waiting.length ? t`Waiting on ${waiting}` : t`Not required`}
     </Row>
   );
 }
 
 function MergeRow({ pull, action }: { pull: Checklist; action?: ReactNode }) {
+  const { t } = useLingui();
   const base = <span className={styles.branchLabel}>{pull.base}</span>;
   const [tone, text]: [Tone, ReactNode] = (() => {
-    if (pull.queued) return ["pending", <>Queued for merge into {base}</>];
+    if (pull.queued)
+      return [
+        "pending",
+        <>
+          {t`Queued for merge into `}
+          {base}
+        </>,
+      ];
     switch (pull.merge) {
       case "CLEAN":
       case "HAS_HOOKS":
-        return ["success", <>Ready to merge into {base}</>];
+        return [
+          "success",
+          <>
+            {t`Ready to merge into `}
+            {base}
+          </>,
+        ];
       case "UNSTABLE":
-        return ["success", <>Can merge into {base}; optional checks failed</>];
+        return [
+          "success",
+          <>
+            {t`Can merge into `}
+            {base}
+            {t`; optional checks failed`}
+          </>,
+        ];
       case "BLOCKED":
         return [
           "pending",
           <>
-            Blocked by {base}’s rules
-            {pull.canBypass && !pull.queueRequired && " · you can bypass them"}
+            {t`Blocked by `}
+            {base}
+            {t`’s rules`}
+            {pull.canBypass && !pull.queueRequired && t` · you can bypass them`}
           </>,
         ];
       case "BEHIND":
-        return ["pending", <>Behind {base}</>];
+        return [
+          "pending",
+          <>
+            {t`Behind `}
+            {base}
+          </>,
+        ];
       case "DIRTY":
-        return ["failure", <>Conflicts with {base}</>];
+        return [
+          "failure",
+          <>
+            {t`Conflicts with `}
+            {base}
+          </>,
+        ];
       case "DRAFT":
-        return ["neutral", "Draft, so it can’t merge yet"];
+        return ["neutral", t`Draft, so it can’t merge yet`];
       default:
-        return ["neutral", "GitHub is still checking"];
+        return ["neutral", t`GitHub is still checking`];
     }
   })();
   return (
-    <Row tone={tone} label="Merge" action={action}>
+    <Row tone={tone} label={t`Merge`} action={action}>
       {text}
     </Row>
   );
@@ -289,6 +341,14 @@ function Actions({
   gh: GitHubCli;
   refresh(): Promise<void>;
 }) {
+  const { t } = useLingui();
+  // Model values stay SQUASH/MERGE/REBASE; only their presentation is localized.
+  const methodLabel = (method: MergeMethod) =>
+    method === "SQUASH"
+      ? t`Squash and merge`
+      : method === "MERGE"
+        ? t`Create a merge commit`
+        : t`Rebase and merge`;
   const [busy, setBusy] = useState<PullAction["type"]>();
   const [error, setError] = useState<string>();
   // What the merge was confirmed against. A refresh that brings a newer push,
@@ -344,6 +404,9 @@ function Actions({
     asked.queue === pull.queueRequired
       ? asked
       : undefined;
+  const setBy = pull.autoMerge?.by;
+  const base = pull.base;
+  const mergeLabel = confirming ? methodLabel(confirming.method) : "";
   // Forgotten during render, so changing back does not reopen it.
   if (asked && !confirming) setConfirming(undefined);
   const canAutoMerge =
@@ -360,7 +423,7 @@ function Actions({
     ...(merge.now
       ? others.map((method) => (
           <MenuItem key={method} onClick={() => confirm(method)}>
-            {mergeLabels[method]}
+            {methodLabel(method)}
           </MenuItem>
         ))
       : []),
@@ -373,7 +436,7 @@ function Actions({
               void run({ type: "auto-merge", method: pull.method })
             }
           >
-            Merge automatically when ready
+            {t`Merge automatically when ready`}
           </MenuItem>,
         ]
       : []),
@@ -381,7 +444,7 @@ function Actions({
       ? [
           ...(merge.now || canAutoMerge ? [<MenuSeparator key="split" />] : []),
           <MenuItem key="draft" onClick={() => void run({ type: "draft" })}>
-            Convert to draft
+            {t`Convert to draft`}
           </MenuItem>,
         ]
       : []),
@@ -397,19 +460,19 @@ function Actions({
             disabled={!!busy}
             onClick={() => void run({ type: "ready" })}
           >
-            Ready for review
+            {t`Ready for review`}
           </Button>
         )}
         {pull.queued ? (
-          <span className={styles.pullActionNote}>Queued for merge</span>
+          <span className={styles.pullActionNote}>{t`Queued for merge`}</span>
         ) : pull.autoMerge ? (
           <>
             <span className={styles.pullActionNote}>
               {/* GitHub enqueues a queue branch's pull request, not merges it. */}
               {pull.queueRequired
-                ? "Joins the merge queue when ready"
-                : "Merges automatically when ready"}
-              {pull.autoMerge.by && ` · set by ${pull.autoMerge.by}`}
+                ? t`Joins the merge queue when ready`
+                : t`Merges automatically when ready`}
+              {pull.autoMerge.by && t` · set by ${setBy}`}
             </span>
             {pull.canDisableAutoMerge && (
               <Button
@@ -418,7 +481,7 @@ function Actions({
                 disabled={!!busy}
                 onClick={() => void run({ type: "cancel-auto-merge" })}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
             )}
           </>
@@ -429,7 +492,7 @@ function Actions({
             disabled={!!busy}
             onClick={() => confirm(pull.method)}
           >
-            {pull.queueRequired ? "Queue for merge" : mergeLabels[pull.method]}
+            {pull.queueRequired ? t`Queue for merge` : methodLabel(pull.method)}
           </Button>
         ) : (
           canAutoMerge && (
@@ -442,7 +505,7 @@ function Actions({
                 void run({ type: "auto-merge", method: pull.method })
               }
             >
-              Merge when ready
+              {t`Merge when ready`}
             </Button>
           )
         )}
@@ -453,7 +516,7 @@ function Actions({
             disabled={!!busy}
             onClick={() => void run({ type: "update-branch" })}
           >
-            Update branch
+            {t`Update branch`}
           </Button>
         )}
         {!!menu.length && (
@@ -461,7 +524,7 @@ function Actions({
             <MenuTrigger
               render={
                 <IconButton
-                  aria-label="More pull request actions"
+                  aria-label={t`More pull request actions`}
                   size="sm"
                   icon={<DotsThreeIcon />}
                   disabled={!!busy}
@@ -479,13 +542,17 @@ function Actions({
       )}
       {confirming && (
         <AlertDialog
-          title={`${confirming.queue ? "Queue for merge" : mergeLabels[confirming.method]} #${number}?`}
+          title={
+            confirming.queue
+              ? t`Queue for merge #${number}?`
+              : t`${mergeLabel} #${number}?`
+          }
           description={
             confirming.queue
-              ? `${title}, into ${pull.base} at the commit shown here. GitHub will merge it through the queue once the required checks pass.`
+              ? t`${title}, into ${base} at the commit shown here. GitHub will merge it through the queue once the required checks pass.`
               : confirming.bypass
-                ? `${title}. This bypasses ${pull.base}’s branch rules, which haven’t all passed.`
-                : `${title}, into ${pull.base} at the commit shown here.`
+                ? t`${title}. This bypasses ${base}’s branch rules, which haven’t all passed.`
+                : t`${title}, into ${base} at the commit shown here.`
           }
           pending={busy === "merge" || busy === "enqueue"}
           onClose={() => {
@@ -501,7 +568,7 @@ function Actions({
                   setError(undefined);
                 }}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 variant={confirming.bypass ? "attention" : "prominent"}
@@ -515,7 +582,7 @@ function Actions({
                   )
                 }
               >
-                {confirming.queue ? "Queue for merge" : "Merge"}
+                {confirming.queue ? t`Queue for merge` : t`Merge`}
               </Button>
             </>
           }
@@ -548,30 +615,35 @@ export function PullChecklist({
   refresh(): Promise<void>;
   resolveAction?: ((action: "failures" | "conflicts") => ReactNode) | undefined;
 }) {
+  const { t } = useLingui();
+  const mergedBy = details.mergedBy;
+  const mergedAt = details.mergedAt
+    ? ` ${relativeTimestamp(Date.parse(details.mergedAt) / 1000)}`
+    : "";
+  const unresolved = checklist.unresolved;
   if (checklist.state === "merged" || checklist.state === "closed")
     return (
-      <ul className={styles.checklist} aria-label="Pull request state">
+      <ul className={styles.checklist} aria-label={t`Pull request state`}>
         {checklist.state === "merged" ? (
           <li className={styles.checklistRow} data-tone="merged">
             <GitMergeIcon size={16} aria-hidden="true" />
             <span className={styles.checklistValue}>
-              Merged into{" "}
+              {t`Merged into`}{" "}
               <span className={styles.branchLabel}>{checklist.base}</span>
-              {details.mergedBy && ` by ${details.mergedBy}`}
-              {details.mergedAt &&
-                ` ${relativeTimestamp(Date.parse(details.mergedAt) / 1000)}`}
+              {mergedBy && t` by ${mergedBy}`}
+              {mergedAt}
             </span>
           </li>
         ) : (
-          <Row tone="neutral" label="Closed">
-            Without merging
+          <Row tone="neutral" label={t`Closed`}>
+            {t`Without merging`}
           </Row>
         )}
       </ul>
     );
   return (
     <>
-      <ul className={styles.checklist} aria-label="Pull request checklist">
+      <ul className={styles.checklist} aria-label={t`Pull request checklist`}>
         <ChecksRow
           checks={checklist.checks}
           url={url}
@@ -591,7 +663,7 @@ export function PullChecklist({
               ? "pending"
               : "success"
           }
-          label="Threads"
+          label={t`Threads`}
         >
           {checklist.unresolved || checklist.moreThreads ? (
             <a
@@ -601,11 +673,17 @@ export function PullChecklist({
               rel="noreferrer"
             >
               {checklist.moreThreads
-                ? `${checklist.unresolved} unresolved in the latest 100`
-                : `${checklist.unresolved} unresolved`}
+                ? plural(unresolved, {
+                    one: "# unresolved in the latest 100",
+                    other: "# unresolved in the latest 100",
+                  })
+                : plural(unresolved, {
+                    one: "# unresolved",
+                    other: "# unresolved",
+                  })}
             </a>
           ) : (
-            "None unresolved"
+            t`None unresolved`
           )}
         </Row>
         <MergeRow
@@ -639,13 +717,14 @@ export function PublicChecklist({
   sha: string | undefined;
   checks: CheckSummary | undefined;
 }) {
+  const { t } = useLingui();
   return (
-    <ul className={styles.checklist} aria-label="Pull request checklist">
+    <ul className={styles.checklist} aria-label={t`Pull request checklist`}>
       {checks ? (
         <ChecksRow checks={checks} url={url} />
       ) : (
-        <Row tone="neutral" label="Checks">
-          {sha ? "Loading…" : "Unavailable"}
+        <Row tone="neutral" label={t`Checks`}>
+          {sha ? t`Loading…` : t`Unavailable`}
         </Row>
       )}
     </ul>

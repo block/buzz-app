@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { useId, useState } from "react";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Radio, RadioGroup } from "../../shared/design-system/ui/RadioGroup";
@@ -15,15 +18,22 @@ import {
   scheduleWeekdaysFromCronField,
 } from "./workflowSchedule";
 
-const WEEKDAYS = [
-  ["1", "Sunday", "S"],
-  ["2", "Monday", "M"],
-  ["3", "Tuesday", "T"],
-  ["4", "Wednesday", "W"],
-  ["5", "Thursday", "T"],
-  ["6", "Friday", "F"],
-  ["7", "Saturday", "S"],
-] as const;
+const WEEKDAYS: readonly [string, MessageDescriptor][] = [
+  ["1", msg`Sunday`],
+  ["2", msg`Monday`],
+  ["3", msg`Tuesday`],
+  ["4", msg`Wednesday`],
+  ["5", msg`Thursday`],
+  ["6", msg`Friday`],
+  ["7", msg`Saturday`],
+];
+
+/** ISO weekday (1=Sunday); January 7, 2024 was a Sunday. */
+function weekdayShort(locale: string, value: number) {
+  return new Intl.DateTimeFormat(locale, { weekday: "short" }).format(
+    new Date(2024, 0, 6 + value),
+  );
+}
 
 const MONTH_DAY_GROUPS = [
   {
@@ -38,16 +48,16 @@ const MONTH_DAY_GROUPS = [
 /** The relay's scheduler ticks once a minute, so it refuses shorter intervals. */
 const MINIMUM_INTERVAL_SECONDS = 60;
 
-function monthlyDayWarning(monthDay: string): string | null {
+function monthlyDayWarning(monthDay: string): MessageDescriptor | null {
   return Number(monthDay) > 28
-    ? "This schedule won’t run in some months."
+    ? msg`This schedule won’t run in some months.`
     : null;
 }
 
-function intervalWarning(interval: string): string | null {
+function intervalWarning(interval: string): MessageDescriptor | null {
   const seconds = parseDurationSeconds(interval);
   return seconds !== null && seconds < MINIMUM_INTERVAL_SECONDS
-    ? "The relay requires intervals of at least 60 seconds."
+    ? msg`The relay requires intervals of at least 60 seconds.`
     : null;
 }
 
@@ -77,6 +87,7 @@ export function WorkflowScheduleFields({
   onUpdate: (trigger: TriggerConfig) => void;
   trigger: TriggerConfig;
 }) {
+  const { t, i18n } = useLingui();
   const id = useId();
   // A custom expression that happens to read as a preset stays on the custom
   // pane while it is being edited, instead of snapping back to that preset.
@@ -110,7 +121,7 @@ export function WorkflowScheduleFields({
 
   return (
     <div className="workflow-schedule">
-      <Field label="Repeats">
+      <Field label={t`Repeats`}>
         <RadioGroup
           value={schedule.frequency}
           disabled={disabled}
@@ -136,7 +147,7 @@ export function WorkflowScheduleFields({
                   variant="card"
                   value={frequency}
                   disabled={disabled}
-                  label={SCHEDULE_FREQUENCY_LABELS[frequency]}
+                  label={t(SCHEDULE_FREQUENCY_LABELS[frequency])}
                 />
               </div>
             ))}
@@ -146,9 +157,9 @@ export function WorkflowScheduleFields({
 
       {schedule.frequency === "weekly" && (
         <fieldset className="workflow-pills">
-          <legend className="buzz-field-label">Repeat on</legend>
+          <legend className="buzz-field-label">{t`Repeat on`}</legend>
           <div className="workflow-pill-grid" data-columns="7">
-            {WEEKDAYS.map(([value, label, shortLabel]) => {
+            {WEEKDAYS.map(([value, label]) => {
               const inputId = `${id}-weekday-${value}`;
               return (
                 <div key={value} className="workflow-pill" data-shape="round">
@@ -156,7 +167,7 @@ export function WorkflowScheduleFields({
                     type="checkbox"
                     className="sr-only workflow-pill-input"
                     id={inputId}
-                    aria-label={label}
+                    aria-label={t(label)}
                     value={value}
                     checked={selectedWeekdays.has(value)}
                     disabled={disabled}
@@ -177,7 +188,7 @@ export function WorkflowScheduleFields({
                     }}
                   />
                   <label htmlFor={inputId} className="workflow-pill-label">
-                    {shortLabel}
+                    {weekdayShort(i18n.locale, Number(value))}
                   </label>
                 </div>
               );
@@ -190,7 +201,7 @@ export function WorkflowScheduleFields({
         <div className="workflow-field">
           <Select
             variant="field"
-            label="Day of month"
+            label={t`Day of month`}
             value={schedule.monthDay}
             groups={MONTH_DAY_GROUPS}
             disabled={disabled}
@@ -198,7 +209,7 @@ export function WorkflowScheduleFields({
           />
           {monthWarning && (
             <p role="status" className="text-body-sm text-warning">
-              {monthWarning}
+              {t(monthWarning)}
             </p>
           )}
         </div>
@@ -206,7 +217,7 @@ export function WorkflowScheduleFields({
 
       {usesTime && (
         <label htmlFor={`${id}-time`} className="workflow-field">
-          Run time (UTC)
+          {t`Run time (UTC)`}
           <Input
             id={`${id}-time`}
             type="time"
@@ -227,7 +238,7 @@ export function WorkflowScheduleFields({
 
       {schedule.frequency === "custom_interval" && (
         <div className="workflow-field">
-          <label htmlFor={`${id}-interval`}>Existing interval</label>
+          <label htmlFor={`${id}-interval`}>{t`Existing interval`}</label>
           <Input
             id={`${id}-interval`}
             aria-describedby={`${id}-interval-help`}
@@ -243,12 +254,11 @@ export function WorkflowScheduleFields({
             id={`${id}-interval-help`}
             className="text-body-sm text-secondary"
           >
-            Keep this legacy interval or choose a repeat option above. All
-            schedules use UTC.
+            {t`Keep this legacy interval or choose a repeat option above. All schedules use UTC.`}
           </span>
           {legacyIntervalWarning && (
             <p role="status" className="text-body-sm text-warning">
-              {legacyIntervalWarning}
+              {t(legacyIntervalWarning)}
             </p>
           )}
         </div>

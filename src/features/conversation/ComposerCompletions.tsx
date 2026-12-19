@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { withHumanMentionSelection } from "../messages/mention-draft";
 import {
   readComposerSnapshot,
@@ -246,6 +247,7 @@ export function ComposerCompletions({
     key?: string,
   ): boolean | "typed";
 }) {
+  const { t } = useLingui();
   const providers = useSyncExternalStore(
     registry.subscribe,
     registry.snapshot,
@@ -318,6 +320,7 @@ export function ComposerCompletions({
     if (!open) display.set("");
   }, [open, display]);
   if (!open || !match || !observation) return null;
+  const providerTitle = match.provider.title;
   return (
     <ContributionBoundary
       key={JSON.stringify([
@@ -329,9 +332,7 @@ export function ComposerCompletions({
         ]),
       ])}
       fallback={
-        <span role="status">
-          {match.provider.title} suggestions unavailable
-        </span>
+        <span role="status">{t`${providerTitle} suggestions unavailable`}</span>
       }
     >
       <OwnedCompletion
@@ -401,7 +402,9 @@ function OwnedCompletion({
     key?: string,
   ): boolean | "typed";
 }) {
+  const { t } = useLingui();
   const id = useId();
+  const providerTitle = provider.title;
   const style = completionStyle(provider.style);
   const compact = style === "emoji";
   const channel = style === "channel";
@@ -767,7 +770,7 @@ function OwnedCompletion({
           <section
             ref={popup}
             className={styles.popup}
-            aria-label={`${provider.title} suggestions`}
+            aria-label={t`${providerTitle} suggestions`}
             data-compact={compact || undefined}
             data-mention={named || undefined}
             data-channel={channel || undefined}
@@ -775,7 +778,7 @@ function OwnedCompletion({
             <div
               id={id}
               role="listbox"
-              aria-label={`${provider.title} suggestions`}
+              aria-label={t`${providerTitle} suggestions`}
               ref={list}
               className={styles.list}
             >
@@ -864,7 +867,7 @@ function OwnedCompletion({
                             </span>
                           )}
                           {item.agent && (
-                            <span className="sr-only"> Agent</span>
+                            <span className="sr-only"> {t`Agent`}</span>
                           )}
                         </span>
                       ) : (
@@ -879,13 +882,13 @@ function OwnedCompletion({
                   )}
                   {channel && item && i === selectedIndex && (
                     <span aria-hidden="true" className={styles.acceptKey}>
-                      Enter
+                      {t`Enter`}
                     </span>
                   )}
                   {!item &&
                     (source.provider === provider
-                      ? "Retry suggestions"
-                      : `Retry ${source.provider.title} suggestions`)}
+                      ? t`Retry suggestions`
+                      : t`Retry ${source.provider.title} suggestions`)}
                 </div>,
               ])}
             </div>

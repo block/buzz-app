@@ -1,3 +1,5 @@
+import { i18n } from "../../features/localization/service";
+import { msg } from "@lingui/core/macro";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { useChannelIdentityNames } from "../../features/identity-names/react";
 import type { RelaySession } from "../../features/relay/session";
@@ -11,11 +13,28 @@ const noAgents: readonly string[] = [];
 
 // Exact block/buzz composer typing copy (TypingIndicatorRow formatTypingLabel).
 export function formatTypingLabel(names: readonly string[]) {
-  if (names.length === 1) return `${names[0]} is typing...`;
-  if (names.length === 2) return `${names[0]} and ${names[1]} are typing...`;
+  const first = names[0] ?? "";
+  if (names.length === 1)
+    return i18n._(msg`${first} is typing...`.id, { first });
+  const second = names[1] ?? "";
+  if (names.length === 2)
+    return i18n._(msg`${first} and ${second} are typing...`.id, {
+      first,
+      second,
+    });
+  const third = names[2] ?? "";
   if (names.length === 3)
-    return `${names[0]}, ${names[1]}, and ${names[2]} are typing...`;
-  return `${names[0]}, ${names[1]}, and ${names.length - 2} others are typing...`;
+    return i18n._(msg`${first}, ${second}, and ${third} are typing...`.id, {
+      first,
+      second,
+      third,
+    });
+  const others = names.length - 2;
+  return i18n._(
+    msg`${first}, ${second}, and {others, plural, one {# other is typing...} other {# others are typing...}}`
+      .id,
+    { first, second, others },
+  );
 }
 
 /**

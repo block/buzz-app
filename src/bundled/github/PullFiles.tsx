@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   type RefObject,
   useEffect,
@@ -299,6 +300,7 @@ export function PullFiles({
   /** Linked line range within the target file, if present in the URL hash. */
   targetLines?: DiffLines | undefined;
 }) {
+  const { t } = useLingui();
   const { repository, base, head, merged } = pull;
   const [result, setResult] = useState<string | Error>();
   const [retryable, setRetryable] = useState(false);
@@ -432,7 +434,7 @@ export function PullFiles({
   return (
     <LoadingRegion
       pending={result === undefined || waitingForViews}
-      label="Loading changes from GitHub…"
+      label={t`Loading changes from GitHub…`}
       feedback={
         result instanceof Error ? (
           <div role="alert">
@@ -443,7 +445,7 @@ export function PullFiles({
               target="_blank"
               rel="noreferrer"
             >
-              Open on GitHub <ArrowSquareOutIcon size={14} />
+              {t`Open on GitHub`} <ArrowSquareOutIcon size={14} />
             </a>
             {retry && retryable && (
               <Button
@@ -531,7 +533,7 @@ export function PullFiles({
             </div>
           </>
         ) : (
-          <p className={styles.files}>No file changes.</p>
+          <p className={styles.files}>{t`No file changes.`}</p>
         ))}
     </LoadingRegion>
   );

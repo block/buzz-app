@@ -3,13 +3,17 @@
  * (`desktop/src/shared/lib/datetime.ts`) so both apps read the same.
  *
  * The ladder follows the Block writing standard for relative dates, with one
- * deliberate deviation noted on `formatDayGroupLabel`. Formats use the default
- * locale and time zone, checked again after yielding, so a running app follows
- * OS changes without resolving the defaults for every row in one render batch.
- * Clock times follow the hour cycle and seconds chosen in Appearance settings.
+ * deliberate deviation noted on `formatDayGroupLabel`. Dates follow the app's
+ * current locale and the system time zone, checked again after yielding, so a
+ * running app follows language changes without re-resolving for every row in
+ * one render batch.
+ * Clock times follow the hour cycle and seconds chosen in Appearance settings;
+ * System keeps the device's own hour cycle, whatever the app's date locale is.
  */
 
 import { clockHourCycle, clockPreference } from "./clock-preference";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../features/localization/service";
 
 let defaultsChecked = false;
 let formats:
@@ -39,7 +43,9 @@ function dateFormats() {
     formats.seconds === seconds
   )
     return formats;
-  const { locale, timeZone } = new Intl.DateTimeFormat().resolvedOptions();
+  const locale = i18n.locale;
+  const { timeZone, hourCycle: deviceHourCycle } =
+    new Intl.DateTimeFormat().resolvedOptions();
   if (
     formats?.locale !== locale ||
     formats.timeZone !== timeZone ||
@@ -47,8 +53,13 @@ function dateFormats() {
     formats.seconds !== seconds
   ) {
     const format = (options: Intl.DateTimeFormatOptions) =>
-      new Intl.DateTimeFormat(undefined, options);
-    const clock = hourCycle ? { hourCycle } : {};
+      new Intl.DateTimeFormat(locale, options);
+    // The System clock setting promises the device's own format. The browser
+    // host has no native hour-cycle reading, so the device locale's resolved
+    // cycle stands in for it; the translated app locale supplies date words,
+    // never the clock's 12-/24-hour choice. An explicit h12/h23 choice or the
+    // desktop's native reading already arrives as `hourCycle`.
+    const clock = { hourCycle: hourCycle ?? deviceHourCycle };
     formats = {
       locale,
       timeZone,
@@ -152,8 +163,8 @@ export function formatDayGroupLabel(
   const now = new Date(nowSeconds * 1_000);
   const dayDiff = calendarDaysBetween(now, date);
   const f = dateFormats();
-  if (dayDiff === 0) return "Today";
-  if (dayDiff === 1) return "Yesterday";
+  if (dayDiff === 0) return i18n._(msg`Today`);
+  if (dayDiff === 1) return i18n._(msg`Yesterday`);
   // Bounded below too: a future timestamp (clock skew) must not get a weekday
   // that reads as the recent past.
   if (dayDiff > 1 && dayDiff < WEEKDAY_BAND_DAYS) return f.weekday.format(date);
@@ -194,13 +205,13 @@ export function formatItemTimestamp(
   if (dayDiff === 0) return time;
   const dayLabel =
     dayDiff === 1
-      ? "Yesterday"
+      ? i18n._(msg`Yesterday`)
       : dayDiff > 1 && dayDiff < WEEKDAY_BAND_DAYS
         ? f.weekday.format(date)
         : date.getFullYear() === now.getFullYear()
           ? f.shortWeekdayMonthDay.format(date)
           : f.shortMonthDayYear.format(date);
-  return withTime ? `${dayLabel} at ${time}` : dayLabel;
+  return withTime ? `${dayLabel} ${i18n._(msg`at`)} ${time}` : dayLabel;
 }
 
 /** The complete date and time, such as a timestamp's hover text:

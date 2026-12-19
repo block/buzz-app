@@ -81,6 +81,14 @@ const labeled = new WeakMap<
 >();
 const keySets = new WeakMap<readonly unknown[], ReadonlySet<string>>();
 const keyMaps = new WeakMap<readonly object[], ReadonlyMap<string, object>>();
+/** Only a known name or confirmed absence settles Space. */
+function unsettledMemberNames(
+  members: readonly string[] | undefined,
+  profiles: ReturnType<ComposerSession["profiles"]["snapshot"]>,
+  unnamed: ReadonlySet<string> | undefined,
+) {
+  return members?.some((key) => !profiles.has(key) && !unnamed?.has(key));
+}
 const byKey = <T extends { recipient: { pubkey: string } }>(
   choices: readonly T[],
 ) => {
@@ -292,8 +300,15 @@ export function useMentionChoices(
   open = true,
   /** Toolbar audience at opening; toggles must not reorder installed rows. */
   addressed?: ReadonlySet<string>,
-  /** False for choosers that pick agents only, like the Solo agent menu. */
-  offerPeople = true,
+  {
+    offerPeople = true,
+    namesLoading,
+  }: {
+    /** False for choosers that pick agents only, like the Solo agent menu. */
+    offerPeople?: boolean;
+    /** Inline demand, read against the same channel snapshot as the choices. */
+    namesLoading?: (channel: ChannelSummary | undefined) => boolean;
+  } = {},
 ) {
   const draft = useContext(DraftMentionRoster);
   const roster = draft?.recipients;
@@ -371,11 +386,13 @@ export function useMentionChoices(
     () => ({ status: listStatus, error: listError }),
     [listStatus, listError],
   );
+  const offerDirectoryPeople =
+    offerPeople && allowsOutsideMentions(channel, roster, invite);
   const directory = useMentionDirectory(
     session,
     channel,
     query,
-    open && offerPeople && allowsOutsideMentions(channel, roster, invite),
+    open && offerDirectoryPeople,
     lifetime,
   );
   const archives = useMentionArchives(session, open);
@@ -385,6 +402,8 @@ export function useMentionChoices(
     session: ComposerSession;
     key: string;
     rows: MentionChoice[];
+    /** Solo members may gain matching names later, without changing membership. */
+    members: readonly string[] | undefined;
     /** Directory people behind installed outside rows, kept while later pages load. */
     people: readonly Person[];
   }>();
@@ -638,10 +657,17 @@ export function useMentionChoices(
   // other communities once no longer held, then directory people, which wait
   // with them so that local rows stay above (README section 6). Ranked only
   // when read: a full set of installed rows never needs outside choices.
+  const soloInline =
+    namesLoading !== undefined && channel?.channelType === "solo";
+  const outsidePending =
+    open &&
+    soloInline &&
+    offerDirectoryPeople &&
+    (pending || agentsPending || namesLoading(channel));
   let outsideRows: readonly MentionChoice[] | undefined;
   const outside = () =>
     (outsideRows ??=
-      open && !held
+      open && !held && !outsidePending
         ? [
             ...rank(matches.filter((c) => c.elsewhere)),
             ...rank(matches.filter((c) => !local.has(c.recipient.pubkey))),
@@ -652,9 +678,12 @@ export function useMentionChoices(
   const missingNames =
     open &&
     (membersPending ||
-      channel?.members?.some(
-        (key) => !profiles.has(key) && !unnamed?.has(key),
-      ));
+      unsettledMemberNames(channel?.members, profiles, unnamed));
+  const members = same
+    ? installed.members
+    : soloInline
+      ? channel.members
+      : undefined;
   if (open && !rows && !membersPending) {
     const ranked = rank(matches.filter((c) => local.has(c.recipient.pubkey)));
     if (
@@ -668,7 +697,7 @@ export function useMentionChoices(
         agents.status !== "error")
     ) {
       rows = ranked;
-      install({ session, key, rows, people: none });
+      install({ session, key, rows, members, people: none });
     }
   }
   if (rows && rows.length < MENTION_ROWS) {
@@ -678,7 +707,13 @@ export function useMentionChoices(
     const shown = new Set(rows.map((row) => row.recipient.pubkey));
     const added = (
       invite
-        ? rank(matches.filter((c) => c.agent || !local.has(c.recipient.pubkey)))
+        ? rank(
+            matches.filter((c) =>
+              local.has(c.recipient.pubkey)
+                ? c.agent || members?.includes(c.recipient.pubkey)
+                : !soloInline || (!held && !outsidePending),
+            ),
+          )
         : [
             ...rank(
               matches.filter(
@@ -698,6 +733,7 @@ export function useMentionChoices(
         session,
         key,
         rows,
+        members,
         people: [
           ...carried,
           ...read.filter(
@@ -756,6 +792,7 @@ export function useMentionChoices(
       pending,
       missingNames,
       agentsPending,
+      outsidePending,
       archives,
       spaceId: spaceMention(candidates, local, query, evidence),
       canSelect: (pubkey: string, space = false) => {
@@ -791,6 +828,7 @@ export function useMentionChoices(
     roster,
     pending,
     agentsPending,
+    outsidePending,
     query,
     current,
     complete,

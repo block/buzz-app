@@ -324,7 +324,7 @@ import {
   type Unfinished,
 } from "./store";
 import { isHuddleRoom } from "../huddle/lifecycle";
-import { flatChannel, soloChat } from "./solo-chat";
+import { dmChannel, flatChannel, soloChat } from "./solo-chat";
 import {
   addWritten,
   agentSender,
@@ -2014,6 +2014,8 @@ export class AgentsService extends Service implements Agents {
         ),
       flatChannel: (agent, channel) =>
         flatChannel(this.relay(agent.key), agent, channel),
+      dmChannel: (agent, channel) =>
+        dmChannel(this.relay(agent.key), agent, channel),
       remembered: (key, slug, body) => this.coreMemory.wrote(key, slug, body),
       attentionFired: (key, object, wake) => {
         void attentionWakes(this.storage, key).activity(object, {

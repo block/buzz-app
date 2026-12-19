@@ -5,6 +5,13 @@ import { useReading } from "./use-reading";
 import type { RelayEvent } from "../relay/events";
 import type { ReadStateSigning } from "../relay/read-state-host";
 import { readJournal, type ReadJournal } from "../relay/read-state-storage";
+import {
+  applied,
+  conversationRow,
+  memoryStorage,
+  scriptedRelay,
+  totals,
+} from "../relay/activity-relay-fixture";
 import { createRelaySession } from "../relay/session";
 import { keypair, message, metadata, roster } from "../relay/testing";
 import {
@@ -21,6 +28,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
 });
 
 /** A real unread session with one channel, and a focused 500px list. */
@@ -29,7 +37,11 @@ async function setup(
     post: (content: string, at: number, tags?: string[][]) => RelayEvent,
     viewer: string,
   ) => RelayEvent[],
+  { dm = false, activity = false } = {},
 ) {
+  // A relay that serves `/buzz/v1`, in a build that takes unread from it.
+  if (activity) vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "on");
+  const scripted = scriptedRelay();
   const viewer = keypair(),
     relay = keypair(),
     alice = keypair();
@@ -41,6 +53,7 @@ async function setup(
       relayAuthor: relay.pubkey,
       query: async () => [],
       media: () => undefined,
+      ...(activity && { activityApi: scripted.host }),
       readState: {
         decode: async (events: readonly RelayEvent[]) =>
           decodeReadState(events, viewer.secret),
@@ -55,6 +68,18 @@ async function setup(
     },
     {
       readStateFloor: () => 0,
+      ...(activity && {
+        activityMode: "on" as const,
+        activityStorage: memoryStorage(
+          {
+            v: 1,
+            marker: "100.5",
+            rows: [conversationRow("room", { unread: true })],
+            totals: totals({ channel: 1 }),
+          },
+          { v: 1, carried: true, mutesMoved: true },
+        ),
+      }),
       readStateStorage: {
         capture: async () => structuredClone(journal),
         async update(change) {
@@ -73,7 +98,7 @@ async function setup(
   );
   receive([
     roster(relay, "room", [viewer.pubkey], 10),
-    metadata(relay, "room", "Room", 10),
+    metadata(relay, "room", "Room", 10, dm ? [["t", "dm"]] : []),
     ...events,
   ]);
   const { session } = owner;
@@ -114,7 +139,7 @@ async function setup(
       );
       list.dispatchEvent(new Event("scroll"));
     },
-    read: (latest: RelayEvent, rootId?: string) =>
+    read: (latest: RelayEvent, rootId?: string, catchUp?: RelayEvent) =>
       renderHook(useReading, {
         initialProps: {
           session,
@@ -123,6 +148,7 @@ async function setup(
           scroller: { current: list },
           settled: { current: true },
           latestMessageId: latest.id,
+          catchUpMessageId: catchUp?.id,
         },
       }),
     async dwell() {
@@ -131,6 +157,10 @@ async function setup(
     },
     unread: (event: RelayEvent) =>
       session.unread.attention("room", event.id).unread,
+    viewing: (event: RelayEvent) =>
+      session.unread.attention("room", event.id).viewing,
+    session,
+    relay: scripted,
     events,
   };
 }
@@ -152,33 +182,89 @@ it("a latest message too tall to fit is read from its start, once it fills most 
   await h.dwell();
   expect(h.unread(tall)).toBe(false);
   expect(h.unread(before)).toBe(false);
+  // Still viewed once read, and while a scroll waits for its frame: an alert
+  // for it follows the view.
+  expect(h.viewing(tall)).toBe(true);
+  h.show([
+    [before, -460, 400],
+    [tall, -60, 1000],
+  ]);
+  expect(h.viewing(tall)).toBe(true);
 });
 
-it("a tall newest reply nested above another reads alone, leaving the one below unread", async () => {
+it("pausing further down a tall message the relay already has as read sends nothing more", async () => {
+  const h = await setup((post) => [post("tall", 12)], { activity: true });
+  const [tall] = h.events as [RelayEvent];
+  for (let i = 0; i < 3; i++) h.relay.write(applied(1));
+  h.show([[tall, 40, 2000]]);
+  h.read(tall);
+  await h.dwell();
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  h.show([[tall, -300, 2000]]);
+  await h.dwell();
+  h.show([[tall, -700, 2000]]);
+  await h.dwell();
+  expect(h.relay.writes()).toHaveLength(1);
+});
+
+it("a tall reply also sent to the channel is read past the channel's newest post", async () => {
   const h = await setup((post, viewer) => {
     const root = post("root", 11);
-    const reply = (content: string, at: number, parent = root) =>
-      post(content, at, [
-        ["e", root.id, "", "root"],
-        ["e", parent.id, "", "reply"],
+    return [
+      root,
+      post("tall", 12, [
+        ["e", root.id, "", "reply"],
+        ["broadcast", "1"],
         ["p", viewer],
-      ]);
-    const first = reply("first", 12);
-    return [root, first, reply("below", 13), reply("tall", 14, first)];
+      ]),
+    ];
   });
-  const [root, first, below, tall] = h.events as [
-    RelayEvent,
-    RelayEvent,
-    RelayEvent,
-    RelayEvent,
-  ];
+  const [root, tall] = h.events as [RelayEvent, RelayEvent];
   h.show([
-    [first, -60, 100],
+    [root, -60, 100],
     [tall, 40, 1000],
-    [below, 1040, 100],
   ]);
-  h.read(tall, root.id);
+  h.read(tall, undefined, root);
   await h.dwell();
   expect(h.unread(tall)).toBe(false);
-  expect(h.unread(below)).toBe(true);
+  expect(h.unread(root)).toBe(false);
 });
+
+it.each([
+  { place: "a channel", dm: false },
+  // A DM reads everything through a message, so it waits for the end.
+  { place: "a DM", dm: true },
+])(
+  "in $place's thread, a tall newest reply nested above another leaves the one below unread",
+  async ({ dm }) => {
+    const h = await setup(
+      (post, viewer) => {
+        const root = post("root", 11);
+        const reply = (content: string, at: number, parent = root) =>
+          post(content, at, [
+            ["e", root.id, "", "root"],
+            ["e", parent.id, "", "reply"],
+            ["p", viewer],
+          ]);
+        const first = reply("first", 12);
+        return [root, first, reply("below", 13), reply("tall", 14, first)];
+      },
+      { dm },
+    );
+    const [root, first, below, tall] = h.events as [
+      RelayEvent,
+      RelayEvent,
+      RelayEvent,
+      RelayEvent,
+    ];
+    h.show([
+      [first, -60, 100],
+      [tall, 40, 1000],
+      [below, 1040, 100],
+    ]);
+    h.read(tall, root.id);
+    await h.dwell();
+    expect(h.unread(tall)).toBe(dm);
+    expect(h.unread(below)).toBe(true);
+  },
+);

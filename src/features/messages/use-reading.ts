@@ -118,10 +118,13 @@ export function useReading({
     let visited = false;
     // Whether the visit's last completed measurement showed any row.
     let showing = false;
+    // The tall message this visit read, or is still saving as read.
+    let tallRead: { id: string; saving: boolean } | undefined;
     function depart() {
       if (visited) session.unread.leave(visit);
       visit = {};
       visited = showing = false;
+      tallRead = undefined;
     }
     // A thread shown in its pane is presented for the whole visit, whatever
     // its rows measure: a thread marked unread then stays so until departure.
@@ -269,27 +272,22 @@ export function useReading({
         yield* item.querySelectorAll<HTMLElement>("[data-message-id]");
       }
     }
-    /** The rows read where they are, and the latest message once the reader has
-     * caught up to it: the list's end shows its end, or it ends the list, is
-     * too tall to fit and fills most of the view. */
+    /** The rows in full view, and apart from them the latest message's row
+     * when it is too tall to fit and fills most of the view. */
     function measure() {
       const viewport = element.getBoundingClientRect();
       const covers = covering.current();
       const latest = latestId();
       const ids: string[] = [];
-      let caughtUp = bottomId();
+      let tall: HTMLElement | undefined;
       for (const row of candidates(viewport)) {
         const id = row.dataset.messageId;
         if (!id) continue;
-        if (id === latest && fills(row, viewport, covers)) {
-          // A thread nests replies under their parents, so older ones can
-          // follow the latest unseen. It is then read alone.
-          if (endsList(row)) caughtUp = id;
-          else ids.push(id);
-        } else if (shown(row, viewport, covers)) ids.push(id);
-        if (ids.length >= 128) break;
+        if (id === latest && fills(row, viewport, covers)) tall = row;
+        else if (ids.length < 127 && shown(row, viewport, covers)) ids.push(id);
       }
-      return { ids, caughtUp };
+      const tallId = tall?.dataset.messageId;
+      return { ids, tall, inView: tallId ? [...ids, tallId] : ids };
     }
     function fills(
       row: HTMLElement,
@@ -324,6 +322,37 @@ export function useReading({
             return false;
       return true;
     }
+    /** How a dwell reads the tall row, if it still has to. At the list's end it
+     * catches up like the bottom does. A thread nests replies under their
+     * parents, so older ones can follow the row unseen: it is then read alone,
+     * which a DM cannot do, since any read there covers earlier messages. */
+    function readTall(row: HTMLElement) {
+      const id = row.dataset.messageId;
+      if (!id) return;
+      // Pausing again further down it reads nothing new, unless it or its
+      // conversation was marked unread since.
+      if (
+        tallRead?.id === id &&
+        (tallRead.saving ||
+          (!session.unread.attention(channelId, id).unread &&
+            session.unread.snapshot(
+              rootId
+                ? { kind: "thread", channelId, rootId }
+                : { kind: "channel", channelId },
+            ).manual === "none"))
+      )
+        return;
+      const through = endsList(row) ? catchUpId() : undefined;
+      // An "Also send to channel" reply is past where its channel catches up.
+      if (through === id) return { id, through };
+      const dm = session.channels
+        .list()
+        .channels.some(
+          (channel) => channel.id === channelId && channel.channelType === "dm",
+        );
+      if (!dm) return { id, through, alone: id };
+      return through ? { id, through } : undefined;
+    }
     // Viewing evidence. A measured view answers for the rows it measured.
     // While a measurement waits for its frame, the last measurement is stale,
     // so any row of this list is checked only when a consumer asks: a frame
@@ -335,7 +364,12 @@ export function useReading({
       const row = [
         ...element.querySelectorAll<HTMLElement>("[data-message-id]"),
       ].find((row) => row.dataset.messageId === id);
-      return !!row && shown(row, element.getBoundingClientRect());
+      if (!row) return false;
+      const viewport = element.getBoundingClientRect();
+      return (
+        shown(row, viewport) ||
+        (id === latestId() && fills(row, viewport, covering.current()))
+      );
     };
     function bottomId() {
       const latest = latestId();
@@ -416,8 +450,9 @@ export function useReading({
         lease?.dispose();
         return;
       }
-      const { ids, caughtUp: latest } = measure();
-      if (!ids.length && !latest) {
+      const { ids, tall, inView } = measure();
+      const bottom = bottomId();
+      if (!inView.length && !bottom) {
         // A completed measurement that shows no row, unlike a handoff's.
         const empty = lease ?? (showing ? acquire() : undefined);
         try {
@@ -431,8 +466,8 @@ export function useReading({
       handle = lease ?? acquire();
       if (!handle) return;
       try {
-        handle.view(ids, viewing);
-        showing = !!ids.length;
+        handle.view(inView, viewing);
+        showing = !!inView.length;
       } catch {
         cancel();
         return;
@@ -447,9 +482,16 @@ export function useReading({
         const visible = new Set(now.ids);
         // A row appearing only at the end of the interval has not had a dwell.
         const remained = ids.filter((id) => visible.has(id));
-        const caughtUp = latest && latest === now.caughtUp && !restoring?.();
+        const atBottom = !!bottom && bottom === bottomId() && !restoring?.();
+        const filling =
+          !atBottom &&
+          tall &&
+          tall.dataset.messageId === now.tall?.dataset.messageId &&
+          !restoring?.()
+            ? readTall(tall)
+            : undefined;
         if (
-          (remained.length || caughtUp) &&
+          (remained.length || atBottom || filling) &&
           session.unread.sync().capability === "frontier-sync" &&
           handle
         ) {
@@ -464,17 +506,29 @@ export function useReading({
           observed.view([], () => false);
           try {
             handle = session.unread.reading(channelId, rootId, visit);
-            handle.view([...visible], viewing);
-            showing = !!visible.size;
+            handle.view(now.inView, viewing);
+            showing = !!now.inView.length;
           } catch {
             handle = undefined;
           }
-          const through = caughtUp ? catchUpId() : undefined;
+          const through = atBottom ? catchUpId() : filling?.through;
+          const alone = filling?.alone;
+          const saving = filling && { id: filling.id, saving: true };
+          if (saving) tallRead = saving;
           void (async () => {
-            if (through) await observed.catchUp(through, rootId);
-            await observed.observe(remained);
+            let read = true;
+            if (through)
+              read = (await observed.catchUp(through, rootId)) !== false;
+            const seen = await observed.observe(
+              alone ? [...remained, alone] : remained,
+            );
+            if (alone && !seen?.includes(alone)) read = false;
+            if (saving && read) saving.saving = false;
+            else if (saving && tallRead === saving) tallRead = undefined;
           })()
-            .catch(() => {})
+            .catch(() => {
+              if (saving && tallRead === saving) tallRead = undefined;
+            })
             .finally(() => {
               if (observing.delete(observed)) observed.dispose();
             });

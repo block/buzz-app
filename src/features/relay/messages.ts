@@ -393,6 +393,9 @@ export function createMessages(
     row: ChannelMessage,
     authorName: string,
     note: string,
+    // Only a send resolves the note's custom emoji: the community catalog may
+    // still be loading, and the preview and copy checks must not wait on it.
+    resolveEmoji = false,
   ) => {
     const original = find(row.id);
     if (
@@ -478,6 +481,10 @@ export function createMessages(
       throw new Error(
         "This message contains an attachment that can’t be forwarded. Copy its link instead.",
       );
+    // The note's own custom emoji come first: a reader keeps the first tag
+    // for a shortcode, and the quote reads its emoji from the snapshot.
+    const noteEmoji = resolveEmoji ? emojiTags(note) : [];
+    const noteCodes = new Set(noteEmoji.map(([, code]) => code ?? ""));
     const event = {
       kind: 9,
       content: forwardBody(snapshot, note),
@@ -486,11 +493,10 @@ export function createMessages(
         forwardTag(snapshot),
         ...mentionTags(channelId, withDmAgents(channelId, [])),
         ...mediaTags,
-        ...(snapshot.emoji ?? []).map(({ shortcode, url }) => [
-          "emoji",
-          shortcode,
-          url,
-        ]),
+        ...noteEmoji,
+        ...(snapshot.emoji ?? [])
+          .filter(({ shortcode }) => !noteCodes.has(shortcode.toLowerCase()))
+          .map(({ shortcode, url }) => ["emoji", shortcode, url]),
         ...signedMessageTokenTags(),
       ],
     };
@@ -690,7 +696,7 @@ export function createMessages(
         picks?: MentionPicks;
       },
     ) {
-      const event = prepareForward(channelId, row, authorName, note);
+      const event = prepareForward(channelId, row, authorName, note, true);
       if (options) {
         const root = options.rootId;
         const parent = options.parentId ?? root;
@@ -734,7 +740,6 @@ export function createMessages(
           ...referenceTags(options.references ?? []),
           ...pickTags(channelId, options.mentions ?? [], options.picks ?? {}),
           ...(mediaTarget ? [[MEDIA_TARGET_TAG, mediaTarget]] : []),
-          ...emojiTags(note),
           ...caption.tags,
         ];
         if (byteSize(event) + 160 > OUTBOX_INPUT_MAX_BYTES)

@@ -4,6 +4,8 @@
 // authenticating gets the same recognition, and says only how its
 // credentials are recovered (`ClaudeTurnRecovery`). Security reviews'
 // failures are not turns' and stay with `ClaudeAuth.explain`.
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { withProviderWords } from "../../features/agents/failure-words";
 
 /** What Claude's error says went wrong with its credentials, if anything. */
@@ -70,8 +72,10 @@ function explained(
     return {
       text:
         recovery.mode === "interactive"
-          ? `Claude Code is signed out. Head to ${link} to sign in.`
-          : `Claude is missing an API key. Head to ${link} to add one.`,
+          ? i18n._(msg`Claude Code is signed out. Head to ${link} to sign in.`)
+          : i18n._(
+              msg`Claude is missing an API key. Head to ${link} to add one.`,
+            ),
       said: false,
     };
   const kind = classifyClaudeTurnError(raw);
@@ -80,27 +84,41 @@ function explained(
   let text: string;
   if (recovery.mode === "interactive")
     text = expired
-      ? `Claude Code's sign-in on this computer expired. Head to ${link} to sign in again.`
+      ? i18n._(
+          msg`Claude Code's sign-in on this computer expired. Head to ${link} to sign in again.`,
+        )
       : kind === "auth-rejected"
-        ? `Claude Code could not authenticate. Head to ${link} to sign in again.`
-        : `Claude Code is signed out. Head to ${link} to sign in.`;
+        ? i18n._(
+            msg`Claude Code could not authenticate. Head to ${link} to sign in again.`,
+          )
+        : i18n._(msg`Claude Code is signed out. Head to ${link} to sign in.`);
   // An expired session is never the key's, so no key is offered for it; the
   // link is to review the setup, not a promise of signing in there.
   else if (expired)
-    text = `Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working; Buzz offers to resume requests you sent once it does. Open ${link} to review your Claude setup.`;
+    text = i18n._(
+      msg`Claude's connection on this computer expired. Use the Claude CLI to make sure your connection is working; Buzz offers to resume requests you sent once it does. Open ${link} to review your Claude setup.`,
+    );
   // Claude's words don't say which credential failed, except an expired
   // token, which is never the key's. Beside the person's own setup, a saved
   // key is still what protected launches use.
   else if (recovery.mode === "own-setup")
     text =
       recovery.savedKey && kind !== "oauth-token-expired"
-        ? `Claude could not authenticate. Protected agents use the API key in ${link}: replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Buzz offers to resume requests you sent once it works again.`
-        : "Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI; Buzz offers to resume requests you sent once it works again.";
+        ? i18n._(
+            msg`Claude could not authenticate. Protected agents use the API key in ${link}: replace it there if it was revoked or ran out of credit. Other agents use your own Claude setup: fix it with the Claude CLI. Buzz offers to resume requests you sent once it works again.`,
+          )
+        : i18n._(
+            msg`Claude could not authenticate with your own Claude setup. Fix it with the Claude CLI; Buzz offers to resume requests you sent once it works again.`,
+          );
   else
     text =
       kind === "auth-rejected"
-        ? `Anthropic rejected Claude's API key. It may have been revoked or run out of credit. Head to ${link} to replace it.`
-        : `Claude could not authenticate. Open ${link} to check its API key, or use the Claude CLI to set up your own connection. Buzz offers to resume requests you sent once it works again.`;
+        ? i18n._(
+            msg`Anthropic rejected Claude's API key. It may have been revoked or run out of credit. Head to ${link} to replace it.`,
+          )
+        : i18n._(
+            msg`Claude could not authenticate. Open ${link} to check its API key, or use the Claude CLI to set up your own connection. Buzz offers to resume requests you sent once it works again.`,
+          );
   return { text, said: true };
 }
 

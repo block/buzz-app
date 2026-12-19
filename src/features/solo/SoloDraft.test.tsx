@@ -51,6 +51,7 @@ import { createOutbox } from "../relay/outbox";
 import { keypair, signed } from "../relay/testing";
 import { ownedSoloAgents } from "../relay/solo-admins";
 import { SOLO_LABEL } from "./labels";
+import { i18n } from "../localization/service";
 import { attachmentDraft } from "../messages/attachment-draft";
 import type {
   ComposerToolProps,
@@ -907,42 +908,60 @@ it("a newer draft the composer couldn't save still keeps a refused prompt out of
     storage.mockRestore();
   }
 });
-it("a prompt given back whose settings can't be saved says so instead of retrying with defaults", async () => {
-  const test = setup(),
-    onStarted = vi.fn(),
-    onFailed = vi.fn(),
-    user = userEvent.setup();
-  const refuse = refusedStart(test);
-  writeView("test", "solo:new-draft", taggedDraft("Audit the flow"));
-  writeView("test", "solo:settings", { name: "Audit", ttlSeconds: 604800 });
-  const view = () => (
-    <SoloDraft
-      session={test.session}
-      scope="test"
-      onStarted={onStarted}
-      onFailed={onFailed}
-    />
-  );
-  const first = render(view());
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
-  first.unmount();
-  render(view());
-  const storage = failingViewWrites(["solo:settings", "solo:new-project"]);
-  try {
-    await refuse();
-    await waitFor(() =>
-      expect(onFailed).toHaveBeenCalledWith(
-        expect.any(String),
-        `Couldn't start "Audit": Channel creation rejected. Your message is back in New chat, but its settings and workspace could not be saved on this device.`,
-      ),
+it.each([
+  [
+    "en-US",
+    'Couldn\'t start "Audit": Channel creation rejected. Your message is back in New chat, but its settings and workspace could not be saved on this device.',
+  ],
+  [
+    "ru-RU",
+    "Не удалось запустить «Audit»: Channel creation rejected. Ваше сообщение возвращено в «Новый чат», но на этом устройстве не удалось сохранить следующее: настройки и рабочая область.",
+  ],
+])(
+  "a prompt given back whose settings can't be saved says so instead of retrying with defaults (%s)",
+  async (locale, expected) => {
+    const test = setup(),
+      onStarted = vi.fn(),
+      onFailed = vi.fn(),
+      user = userEvent.setup();
+    const refuse = refusedStart(test);
+    writeView("test", "solo:new-draft", taggedDraft("Audit the flow"));
+    writeView("test", "solo:settings", { name: "Audit", ttlSeconds: 604800 });
+    const view = () => (
+      <SoloDraft
+        session={test.session}
+        scope="test"
+        onStarted={onStarted}
+        onFailed={onFailed}
+      />
     );
-    expect(screen.getByRole("textbox")).toHaveTextContent("Audit the flow");
-    expect(readView("test", "solo:settings", null)).toBeNull();
-  } finally {
-    storage.mockRestore();
-  }
-});
+    const first = render(view());
+    await user.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+    first.unmount();
+    render(view());
+    const storage = failingViewWrites(["solo:settings", "solo:new-project"]);
+    const originalLocale = i18n.locale;
+    try {
+      if (locale !== "en-US") {
+        act(() => {
+          i18n.activate(locale);
+        });
+      }
+      await refuse();
+      await waitFor(() =>
+        expect(onFailed).toHaveBeenCalledWith(expect.any(String), expected),
+      );
+      expect(screen.getByRole("textbox")).toHaveTextContent("Audit the flow");
+      expect(readView("test", "solo:settings", null)).toBeNull();
+    } finally {
+      storage.mockRestore();
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
+  },
+);
 it("a refused start leaves New chat alone while its settings are being edited", async () => {
   const test = await projectSetup(),
     onStarted = vi.fn(),
@@ -1556,6 +1575,27 @@ it("cannot send on an unsupported community", async () => {
   await user.type(screen.getByRole("textbox"), "Draft");
   expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
   expect(test.channelWrites.create).not.toHaveBeenCalled();
+  const status = screen.getByText(
+    "Solo preferences or channel creation are unavailable. Your draft is saved.",
+  );
+  expect(status).toHaveRole("status");
+  const originalLocale = i18n.locale;
+  try {
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(
+      screen.getByText(
+        "Настройки Solo или создание каналов недоступны. Ваш черновик сохранён.",
+      ),
+    ).toBe(status);
+    expect(screen.getByRole("textbox")).toHaveTextContent("Draft");
+    expect(test.channelWrites.create).not.toHaveBeenCalled();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+  }
 });
 
 it("doesn't offer the agent picked in the toolbar after @., since the send notifies it", async () => {
@@ -2580,55 +2620,82 @@ it.each([
   },
 );
 
-it("allows changing an unavailable assistant before any remote creation", async () => {
-  const f = setup();
-  const user = userEvent.setup();
-  const started = vi.fn();
-  const choices = f.session.agentChoices.snapshot();
-  vi.spyOn(f.session.agentChoices, "snapshot").mockReturnValue({
-    ...choices,
-    selectable: choices.selectable.filter(
-      (agent) => agent.pubkey === "a".repeat(64),
-    ),
-  });
-  writeView(
-    "unavailable-agent",
-    "solo:new-draft",
-    taggedDraft("Keep my draft", "b".repeat(64), "Outside agent"),
-  );
-  render(
-    <SoloDraft
-      session={f.session}
-      scope="unavailable-agent"
-      onStarted={started}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await screen.findByText(
-    "Only your available agents can be mentioned in Solo chats. Remove the unavailable recipient and retry.",
-  );
-  expect(f.channelWrites.create).not.toHaveBeenCalled();
-  cleanup();
-  writeView(
-    "unavailable-agent",
-    "solo:new-draft",
-    taggedDraft("Keep my draft"),
-  );
-  render(
-    <SoloDraft
-      session={f.session}
-      scope="unavailable-agent"
-      onStarted={started}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: "Send message" }));
-  await waitFor(() => expect(started).toHaveBeenCalledOnce());
-  expect(f.messages.send).toHaveBeenCalledWith(
-    expect.any(String),
-    "@Member agent Keep my draft",
-    ["a".repeat(64)],
-  );
-});
+it.each([
+  {
+    locale: "en-US",
+    send: "Send message",
+    alert:
+      "Only your available agents can be mentioned in Solo chats. Remove the unavailable recipient and retry.",
+  },
+  {
+    locale: "ru-RU",
+    send: "Отправить сообщение",
+    alert:
+      "В чатах Solo можно упоминать только доступных вам агентов. Уберите недоступного получателя и повторите попытку.",
+  },
+])(
+  "allows changing an unavailable assistant before any remote creation: $locale",
+  async ({ locale, send, alert }) => {
+    const f = setup();
+    const user = userEvent.setup();
+    const started = vi.fn();
+    const choices = f.session.agentChoices.snapshot();
+    vi.spyOn(f.session.agentChoices, "snapshot").mockReturnValue({
+      ...choices,
+      selectable: choices.selectable.filter(
+        (agent) => agent.pubkey === "a".repeat(64),
+      ),
+    });
+    writeView(
+      "unavailable-agent",
+      "solo:new-draft",
+      taggedDraft("Keep my draft", "b".repeat(64), "Outside agent"),
+    );
+    const originalLocale = i18n.locale;
+    try {
+      act(() => {
+        i18n.activate(locale);
+      });
+      render(
+        <SoloDraft
+          session={f.session}
+          scope="unavailable-agent"
+          onStarted={started}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: send }));
+      await screen.findByText(alert);
+      expect(f.channelWrites.create).not.toHaveBeenCalled();
+      cleanup();
+      act(() => {
+        i18n.activate("en-US");
+      });
+      writeView(
+        "unavailable-agent",
+        "solo:new-draft",
+        taggedDraft("Keep my draft"),
+      );
+      render(
+        <SoloDraft
+          session={f.session}
+          scope="unavailable-agent"
+          onStarted={started}
+        />,
+      );
+      await user.click(screen.getByRole("button", { name: "Send message" }));
+      await waitFor(() => expect(started).toHaveBeenCalledOnce());
+      expect(f.messages.send).toHaveBeenCalledWith(
+        expect.any(String),
+        "@Member agent Keep my draft",
+        ["a".repeat(64)],
+      );
+    } finally {
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
+  },
+);
 
 it.each([{ fields: { name: 7 } }, { fields: { name: "x".repeat(121) } }])(
   "rejects malformed persisted naming before start side effects: $fields",
@@ -2665,6 +2732,35 @@ it.each([{ fields: { name: 7 } }, { fields: { name: "x".repeat(121) } }])(
     );
     await user.click(screen.getByRole("button", { name: "Send message" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/name/i);
+    const ruText =
+      fields.name === 7
+        ? "Не удалось проверить имя чата."
+        : "Enter a channel name of 1–120 characters without a leading #.";
+    const originalLocale = i18n.locale;
+    try {
+      act(() => {
+        i18n.activate("ru-RU");
+      });
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getByRole("alert")).toHaveTextContent(ruText);
+      for (const operation of [
+        readCanvas,
+        saveCanvas,
+        refreshAgents,
+        h.channelWrites.create,
+        h.channelWrites.delivered,
+        h.channelWrites.refresh,
+        h.channelWrites.addAgents,
+        h.messages.send,
+        started,
+      ]) {
+        expect(operation).not.toHaveBeenCalled();
+      }
+    } finally {
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
     // The workspace's defaults load when it is picked; that is a read, not a
     // start.
     for (const operation of [
@@ -2682,6 +2778,276 @@ it.each([{ fields: { name: 7 } }, { fields: { name: "x".repeat(121) } }])(
     }
   },
 );
+
+it("refuses an unavailable inherited agent with one translated alert", async () => {
+  const f = await projectSetup();
+  const [work] = f.entries;
+  if (!work) throw new Error("missing work defaults");
+  const mentioned = "a".repeat(64);
+  const inherited = "e".repeat(64);
+  // The workspace template inherits the managed agent; the draft mentions the
+  // member agent explicitly, so the send carries both.
+  const viewer = f.session.viewer;
+  if (!viewer) throw new Error("missing viewer");
+  // projectSetup infers empty agent lists on the kit entries; assert the
+  // widened value shape once, then keep the real kit entry.
+  f.entries[0] = {
+    ...work,
+    record: {
+      ...work.record,
+      value: {
+        ...work.record.value,
+        agents: [inherited],
+      } as typeof work.record.value,
+    },
+  };
+  expect(mentioned).not.toBe(inherited);
+  // Real inventory read: the mentioned member agent and the inherited one.
+  // The reader stands in for the relay inventory read, so counting its calls
+  // observes roster rechecks at the boundary instead of at internals.
+  const readInventory = vi.fn(async () => ({
+    definitions: [],
+    identities: [
+      { pubkey: mentioned, name: "Member agent" },
+      { pubkey: inherited, name: "Managed agent" },
+    ],
+  }));
+  const library = createAgentLibrary(readInventory);
+  // Real lazy archive evidence with one stable typed snapshot: the real
+  // projection caches on its identity, so it is replaced only on the true
+  // archive transition, never on a read or an unchanged refresh.
+  const archiveListeners = new Set<() => void>();
+  let archiveSnapshot = Object.freeze({
+    status: "ready" as const,
+    archived: Object.freeze([] as readonly string[]),
+  });
+  const archive = {
+    snapshot: () => archiveSnapshot,
+    subscribe(listener: () => void) {
+      archiveListeners.add(listener);
+      return () => {
+        archiveListeners.delete(listener);
+      };
+    },
+    state: (key: string) =>
+      archiveSnapshot.archived.includes(key)
+        ? ("archived" as const)
+        : ("not-archived" as const),
+    ensure: () => Promise.resolve(),
+    refresh: async () => {
+      for (const listener of archiveListeners) listener();
+    },
+  };
+  const controller = new AbortController();
+  const realChoices = createAgentChoices({
+    scope: viewer,
+    library: library.queries,
+    archives: archive,
+    signal: controller.signal,
+  });
+  const session = {
+    ...f.session,
+    agentChoices: realChoices,
+  } as unknown as RelaySession;
+  // The real preload answers from a complete roster that includes the
+  // inherited agent; the shared fixture's list carries no coverage, so the
+  // test supplies the roster facts the send path reads. The derived roster
+  // is memoized on the fixture snapshot so store consumers keep identity.
+  let derivedRoster: ReturnType<typeof f.session.channels.list> | undefined;
+  Object.assign(session, {
+    channels: {
+      ...session.channels,
+      list: () => {
+        if (!derivedRoster) {
+          const roster = f.session.channels.list();
+          // A complete ready list carries no `coverage` property at all.
+          derivedRoster = {
+            ...roster,
+            status: "ready",
+            channels: roster.channels.map((channel) => ({
+              ...channel,
+              members: [...(channel.members ?? []), mentioned, inherited],
+            })),
+          };
+        }
+        return derivedRoster;
+      },
+    },
+  });
+  const started = vi.fn();
+  const scope = "unavailable-inherited-agent";
+  writeView(
+    scope,
+    "solo:project:work:new-draft",
+    taggedDraft("Keep going", mentioned, "Member agent"),
+  );
+  const originalLocale = i18n.locale;
+  const mounted = render(
+    <SoloDraft
+      session={session}
+      scope={scope}
+      projectId="work"
+      onStarted={started}
+    />,
+  );
+  try {
+    // Barrier: the mounted preload's inventory read COMPLETED and the real
+    // projection settled on it; the resolved setup is established by the
+    // refusal below, which only names the inherited agent it carries.
+    await waitFor(() => {
+      const settled = session.agentChoices.snapshot();
+      expect(settled.templates).toMatchObject({
+        status: "ready",
+        complete: true,
+      });
+      // The real projection caches on stable input identity: repeated reads
+      // are the same observed object until a true transition.
+      expect(session.agentChoices.snapshot()).toBe(settled);
+    });
+    const settledSnapshot = session.agentChoices.snapshot();
+    expect(session.agentChoices.snapshot()).toBe(settledSnapshot);
+    // Archive the inherited agent after the completed preload, under act;
+    // the real projection then keeps the mentioned agent and drops the one.
+    await act(async () => {
+      archiveSnapshot = Object.freeze({
+        status: "ready" as const,
+        archived: Object.freeze([inherited]),
+      });
+      await archive.refresh();
+    });
+    const projected = session.agentChoices.snapshot();
+    expect(projected).not.toBe(settledSnapshot);
+    expect(session.agentChoices.snapshot()).toBe(projected);
+    const projectedKeys = projected.selectable.map((agent) => agent.pubkey);
+    expect(projectedKeys).toContain(mentioned);
+    expect(projectedKeys).not.toContain(inherited);
+    // Baseline just before Send; legitimate background reads stay allowed, so
+    // the send side is counted from here, at the inventory read boundary.
+    const sendReadBase = readInventory.mock.calls.length;
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Send message" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Solo chats can only use your available agents. Check mentions and workspace defaults.",
+    );
+    // The refusal re-read the roster at the boundary: the guard's recheck of
+    // the archived agent completes before the alert, so at least one read
+    // landed over the baseline.
+    expect(readInventory.mock.calls.length).toBeGreaterThanOrEqual(
+      sendReadBase + 1,
+    );
+    const alert = screen.getByRole("alert");
+    // Let the refused start's re-preload of the workspace defaults finish, so
+    // the re-render check below is not racing it.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const readsAfterSend = readInventory.mock.calls.length;
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toBe(alert);
+    expect(alert).toHaveTextContent(
+      "В чатах Solo можно использовать только доступных вам агентов. Проверьте упоминания и настройки рабочей области по умолчанию.",
+    );
+    // Re-rendering the alert in Russian retranslates; it does not recheck.
+    expect(readInventory.mock.calls.length).toBe(readsAfterSend);
+    for (const operation of [
+      f.channelWrites.start,
+      f.channelWrites.create,
+      f.channelWrites.delivered,
+      f.channelWrites.refresh,
+      f.channelWrites.addAgents,
+      f.messages.send,
+      f.assign,
+      f.saveCanvas,
+      started,
+    ]) {
+      expect(operation).not.toHaveBeenCalled();
+    }
+    expect(readView(scope, "solo:project:work:new-draft", null)).toEqual(
+      taggedDraft("Keep going", mentioned, "Member agent"),
+    );
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+    // Unmount before retiring services, so no live subscriber is disposed.
+    mounted.unmount();
+    library.dispose();
+    controller.abort();
+  }
+});
+
+it("reports a failed draft-settings save with one translated alert, open", async () => {
+  const f = setup();
+  const user = userEvent.setup();
+  const settingsKey = `buzz-view.v1:${JSON.stringify([
+    "test",
+    "solo:settings",
+  ])}`;
+  const setItem = Storage.prototype.setItem;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, name, value) {
+      if (name === settingsKey) throw new Error("Storage unavailable");
+      setItem.call(this, name, value);
+    });
+  try {
+    render(<SoloDraft session={f.session} scope="test" onStarted={vi.fn()} />);
+    await user.click(screen.getByRole("button", { name: "Chat settings" }));
+    const name = screen.getByRole("textbox", { name: /^Chat name/ });
+    await waitFor(() => expect(name).toBeEnabled());
+    await user.type(name, "Retry save");
+    const saveButton = screen.getByRole("button", { name: "Save changes" });
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    await user.click(saveButton);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Settings couldn’t be saved on this device. Try again.",
+    );
+    // The dialog stays open and dirty; no save has been retried.
+    expect(
+      screen.getByRole("button", { name: "Save changes" }),
+    ).toBeInTheDocument();
+    expect(name).toHaveValue("Retry save");
+    const attempts = () =>
+      storage.mock.calls.filter(([key]) => key === settingsKey).length;
+    const before = attempts();
+    const originalLocale = i18n.locale;
+    try {
+      act(() => {
+        i18n.activate("ru-RU");
+      });
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Не удалось сохранить настройки на этом устройстве. Повторите попытку.",
+      );
+      expect(
+        screen.getByRole("button", { name: "Сохранить изменения" }),
+      ).toBeInTheDocument();
+      expect(name).toHaveValue("Retry save");
+      expect(attempts()).toBe(before);
+    } finally {
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
+    // The user's own retry succeeds once storage works again.
+    storage.mockRestore();
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull(),
+    );
+    expect(readView("test", "solo:settings", null)).toEqual({
+      canvas: "",
+      name: "Retry save",
+    });
+  } finally {
+    storage.mockRestore();
+  }
+});
 
 it("opens Chat settings over a malformed persisted name and saves a repaired one", async () => {
   const h = setup(),

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { viewerMember } from "../relay/membership";
 import {
   useCallback,
@@ -222,6 +223,7 @@ function Candidate({
   channelId: string;
   message?: ChannelMessage;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const dismissalKey = `agent-connection-dismissed:${JSON.stringify([channelId, peer])}`;
   const dismissed = useSyncExternalStore(
@@ -301,13 +303,13 @@ function Candidate({
       scope={session.scope}
       onDismiss={() => {
         if (!writeView(session.scope, dismissalKey, true))
-          notify("Could not save dismissal. Try again.", "error");
+          notify(t`Could not save dismissal. Try again.`, "error");
       }}
       onStart={() => setPhase("pending")}
       onFinish={(success, error) => {
         if (error)
           notify(error, "error", {
-            label: "Dismiss",
+            label: t`Dismiss`,
             onClick() {},
             timeout: Infinity,
           });
@@ -352,6 +354,7 @@ export function AgentConnectionForm({
   preview?: boolean;
   onSendAgain?: (() => Promise<void>) | undefined;
 }) {
+  const { t } = useLingui();
   const { types: installedTypes } = useAgents(agents);
   const types = installedTypes.filter(
     (type) => !type.CreateModel || type.createModelReportsReadiness,
@@ -387,7 +390,7 @@ export function AgentConnectionForm({
   const connect = async () => {
     if (!type || !draft || pending || !configurationReady) return;
     if (preview) {
-      setError("Preview only. No agent was imported.");
+      setError(t`Preview only. No agent was imported.`);
       return;
     }
     setPending(true);
@@ -425,8 +428,12 @@ export function AgentConnectionForm({
       setPending(false);
     }
   };
+  const candidateName = candidate.name;
   return (
-    <section aria-label="Agent connection setup" data-agent-connection-setup="">
+    <section
+      aria-label={t`Agent connection setup`}
+      data-agent-connection-setup=""
+    >
       <div className={messages.message}>
         <div className={messages.messageBody}>
           <div className="w-full max-w-xl">
@@ -447,7 +454,7 @@ export function AgentConnectionForm({
                       size="sm"
                       variant="ghost"
                       disabled={pending}
-                      aria-label={`Dismiss connection setup for ${candidate.name}`}
+                      aria-label={t`Dismiss connection setup for ${candidateName}`}
                       icon={<XIcon size={18} aria-hidden="true" />}
                       onClick={onDismiss}
                     />
@@ -456,32 +463,32 @@ export function AgentConnectionForm({
                 <div className="flex flex-col gap-1">
                   <h3 className="m-0 text-label">
                     {done
-                      ? `${candidate.name} connected`
-                      : `Connect ${candidate.name}`}
+                      ? t`${candidateName} connected`
+                      : t`Connect ${candidateName}`}
                   </h3>
                   <p className="m-0 text-body-sm text-subtle">
                     {preview
-                      ? "Choose a harness to import this agent."
+                      ? t`Choose a harness to import this agent.`
                       : done
                         ? onSendAgain
-                          ? `Send “Please respond to my message above.” to ${candidate.name} in your original message’s thread.`
-                          : "Send a message to continue your conversation."
+                          ? t`Send “Please respond to my message above.” to ${candidateName} in your original message’s thread.`
+                          : t`Send a message to continue your conversation.`
                         : type
-                          ? "Review the settings to import this agent and continue your conversation."
-                          : "Choose a harness to continue."}
+                          ? t`Review the settings to import this agent and continue your conversation.`
+                          : t`Choose a harness to continue.`}
                     {!done &&
-                      " Stop this agent in old Buzz before connecting, so only one app replies."}
+                      t` Stop this agent in old Buzz before connecting, so only one app replies.`}
                   </p>
                 </div>
                 {!done && (
                   <>
                     <div className="flex max-w-full flex-col items-start gap-3">
                       <Select
-                        label="Harness"
+                        label={t`Harness`}
                         variant="compact"
                         appearance="inverted"
                         size="sm"
-                        placeholder="Choose harness"
+                        placeholder={t`Choose harness`}
                         value={type?.key ?? ""}
                         disabled={pending}
                         onValueChange={(key) => {
@@ -533,7 +540,7 @@ export function AgentConnectionForm({
                         }
                         onClick={() => void connect()}
                       >
-                        {pending ? "Connecting…" : "Connect"}
+                        {pending ? t`Connecting…` : t`Connect`}
                       </Button>
                     </div>
                   </>
@@ -547,10 +554,10 @@ export function AgentConnectionForm({
                       onClick={() => void sendAgain()}
                     >
                       {sentAgain
-                        ? "Follow-up queued"
+                        ? t`Follow-up queued`
                         : pending
-                          ? "Sending…"
-                          : `Ask ${candidate.name} to respond`}
+                          ? t`Sending…`
+                          : t`Ask ${candidateName} to respond`}
                     </Button>
                   </div>
                 )}

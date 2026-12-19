@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   Children,
   createContext,
@@ -41,6 +42,7 @@ export function ActivityDisclosure({
   interactive?: boolean;
   expandedSummary?: ReactNode;
 }) {
+  const { t } = useLingui();
   return (
     <div
       ref={container}
@@ -91,7 +93,7 @@ export function ActivityDisclosure({
                 icon
               )}
               <span className={styles.audiencePreviewText}>
-                {expanded ? "Collapse" : summary}
+                {expanded ? t`Collapse` : summary}
               </span>
             </button>
           </div>

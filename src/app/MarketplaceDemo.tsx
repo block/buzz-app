@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { listingImageUrl } from "../features/marketplace/media-url";
 import {
   ArrowsOutIcon,
@@ -30,6 +31,7 @@ export function MarketplaceMediaCarousel({
   listing: PluginMedia;
   bundled?: boolean;
 }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const [index, setIndex] = useState(0);
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
@@ -54,7 +56,7 @@ export function MarketplaceMediaCarousel({
     setIndex((current) => ((current % count) + offset + count) % count);
   return (
     <section
-      aria-label={`${listing.name} media`}
+      aria-label={t`${listing.name} media`}
       onKeyDown={(event) => {
         // Portalled media still bubbles Escape through the plugin dialog.
         if (!open || event.key !== "Escape" || event.defaultPrevented) return;
@@ -87,7 +89,7 @@ export function MarketplaceMediaCarousel({
           <IconButton
             size="compact"
             variant="ghost"
-            aria-label="Previous media"
+            aria-label={t`Previous media`}
             icon={<CaretLeftIcon size={16} />}
             onClick={() => move(-1)}
           />
@@ -97,7 +99,7 @@ export function MarketplaceMediaCarousel({
           <IconButton
             size="compact"
             variant="ghost"
-            aria-label="Next media"
+            aria-label={t`Next media`}
             icon={<CaretRightIcon size={16} />}
             onClick={() => move(1)}
           />

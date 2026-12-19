@@ -1,6 +1,7 @@
 // Settings → Agent setup → Base instructions: the owner's choice for each
 // section of the base prompt they can configure, and every section's text
 // to read. Choices apply to all the owner's agents on this device.
+import { useLingui } from "@lingui/react/macro";
 import {
   memo,
   useEffect,
@@ -185,6 +186,7 @@ export function BaseInstructions({
    * chats they manage. */
   replacedBy?: ((section: string) => readonly string[]) | undefined;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const savedTrigger = useRef<HTMLButtonElement | null>(null);
   const [start] = useState(() => committedOwnerSections(store));
@@ -689,7 +691,7 @@ export function BaseInstructions({
               }}
             >
               {showAll
-                ? "Show less"
+                ? t`Show less`
                 : `Show all (${SECTIONS.length + unused.length})`}
             </Button>
           </div>

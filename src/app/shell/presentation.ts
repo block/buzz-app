@@ -13,12 +13,14 @@ import {
   WebhooksLogoIcon,
 } from "../../shared/design-system/icons/index";
 import type { RegisteredPage } from "../../features/pages/service";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 
 // Shell-owned presentation keeps plugin content independent of navigation chrome.
 // Add page identities here; unknown plugins inherit a consistent layout default.
 export const shellPresentation = {
-  settings: { label: "Settings", icon: GearIcon, tone: "lavender" },
-  channels: { label: "Messages", icon: ChatsCircleIcon, tone: "lime" },
+  settings: { label: msg`Settings`, icon: GearIcon, tone: "lavender" },
+  channels: { label: msg`Messages`, icon: ChatsCircleIcon, tone: "lime" },
 } as const;
 
 // Navigation order is host policy, never plugin activation timing. Match full
@@ -182,7 +184,11 @@ type PagePresentation = Readonly<{
   image?: string;
 }>;
 export function pagePresentation(page: RegisteredPage): PagePresentation {
-  if (page.key === "buzz.channels/channels") return shellPresentation.channels;
+  if (page.key === "buzz.channels/channels")
+    return {
+      ...shellPresentation.channels,
+      label: i18n._(shellPresentation.channels.label),
+    };
   const tone = page.layout === "workspace" ? "lime" : "sky";
   const bundledIcon = bundledIcons.get(page.key);
   if (bundledIcon) return { label: page.title, icon: bundledIcon, tone };

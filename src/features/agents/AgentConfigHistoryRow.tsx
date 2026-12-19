@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import styles from "./AgentConfigHistory.module.css";
 import {
@@ -45,6 +47,7 @@ export function ConfigHistoryRow({
   history: ConfigHistory;
   presentation?: HistoryPresentation | undefined;
 }) {
+  const { t } = useLingui();
   const [localSelection, select] = useState<HistorySelection>();
   const selected = presentation ? presentation.selected : localSelection;
   const setSelected = presentation?.select ?? select;
@@ -88,11 +91,17 @@ export function ConfigHistoryRow({
   );
   const summary = tracks.some(
     (track) => !track || (!track.next && !track.failed),
-  )
-    ? "Loading versions…"
-    : tracks.some((track) => track?.failed)
-      ? "Version count unavailable"
-      : `${count.toLocaleString()}${tracks.some((track) => !track?.done) ? "+" : ""} ${count === 1 ? "version" : "versions"}`;
+  ) ? (
+    t`Loading versions…`
+  ) : tracks.some((track) => track?.failed) ? (
+    t`Version count unavailable`
+  ) : (
+    <>
+      {count.toLocaleString()}
+      {tracks.some((track) => !track?.done) ? "+" : ""}{" "}
+      {plural(count, { one: "version", other: "versions" })}
+    </>
+  );
   const revisions = history.sides
     .flatMap((track) => {
       const loaded = counts[track.side];
@@ -120,7 +129,7 @@ export function ConfigHistoryRow({
           value: "Previous versions",
           title: (
             <span className="flex items-center justify-between gap-3 text-body-sm text-left">
-              <span>Previous versions</span>
+              <span>{t`Previous versions`}</span>
               <span className="text-secondary">{summary}</span>
             </span>
           ),

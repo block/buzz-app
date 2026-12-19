@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import type { Agent } from "../../features/agents/service";
 import {
@@ -50,7 +52,9 @@ export function useAgentOrder(
     setError(
       saved
         ? ""
-        : "The agent order couldn't be saved on this device. Try again.",
+        : i18n._(
+            msg`The agent order couldn't be saved on this device. Try again.`,
+          ),
     );
     return saved;
   };

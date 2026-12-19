@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import { interestPaused } from "../../features/agents/attention";
 import * as React from "react";
 import type { Context } from "../../plugins/author";
@@ -73,6 +75,7 @@ export function createWatchComponents({
     /** Shows its status without controls, as for a hosted agent's. */
     readOnly?: boolean;
   }) {
+    const { t } = useLingui();
     const row = React.useRef<HTMLLIElement>(null);
     const popup = React.useRef<HTMLDivElement>(null);
     React.useLayoutEffect(
@@ -149,16 +152,16 @@ export function createWatchComponents({
       switch (watch.type) {
         case "event":
           return {
-            type: "Messages",
+            type: t`Messages`,
             icon: ChatCircleIcon,
             target:
               watch.channels === "all"
-                ? "All joined channels"
+                ? t`All joined channels`
                 : watch.channels.map(name).join(", "),
           };
         case "timer":
           return {
-            type: "Schedule",
+            type: t`Schedule`,
             icon: ClockIcon,
             target: description.title,
           };
@@ -175,7 +178,7 @@ export function createWatchComponents({
                   .join(" ")
               : label.text;
           return {
-            type: command ? "Command" : (shown?.type ?? "Function"),
+            type: command ? t`Command` : (shown?.type ?? t`Function`),
             icon: command ? TerminalWindowIcon : (shown?.icon ?? CodeIcon),
             target: shown?.target || commandTitle,
           };
@@ -191,7 +194,25 @@ export function createWatchComponents({
           watch.kinds?.length !== 1 ||
           watch.kinds[0] !== 9,
       );
-    const destination = "Independent turn";
+    const destination = t`Independent turn`;
+    const labelTitle = label.text;
+    const agentName = agent.name;
+    const deliversName = watch.channel ? name(watch.channel) : "";
+    const channelCount = watch.type === "event" ? watch.channels.length : 0;
+    const eventScope =
+      watch.type === "event"
+        ? watch.channels === "all"
+          ? t`all joined channels`
+          : watch.channels.map(name).join(", ")
+        : "";
+    const detailScope =
+      watch.type === "event"
+        ? watch.classifier
+          ? t`Filtered messages`
+          : t`All messages`
+        : watch.type === "timer"
+          ? description.title
+          : target;
     return (
       <li
         ref={row}
@@ -206,7 +227,7 @@ export function createWatchComponents({
           <button
             className="attention-heading"
             type="button"
-            aria-label={`Details for ${rowName}`}
+            aria-label={t`Details for ${rowName}`}
             aria-expanded={open}
             aria-controls={detailsId}
             onClick={() => setOpen(!open)}
@@ -231,7 +252,7 @@ export function createWatchComponents({
                         style={{
                           paddingInlineStart: "var(--space-2)",
                         }}
-                        aria-label={`Source details for ${label.text}`}
+                        aria-label={t`Source details for ${labelTitle}`}
                       >
                         <span className="attention-pill-icon">
                           {h(watch.type === "event" ? HashIcon : TypeIcon, {
@@ -242,10 +263,13 @@ export function createWatchComponents({
                         <span className="attention-reference-label">
                           {watch.type === "event"
                             ? watch.channels === "all"
-                              ? "All channels"
+                              ? t`All channels`
                               : watch.channels.length === 1
                                 ? name(watch.channels[0] ?? "")
-                                : `${watch.channels.length} channels`
+                                : plural(channelCount, {
+                                    one: "# channel",
+                                    other: "# channels",
+                                  })
                             : (shown?.target ?? type)}
                         </span>
                       </Button>
@@ -253,7 +277,7 @@ export function createWatchComponents({
                   />
                   <PopoverPopup
                     align="end"
-                    aria-label={`Source details for ${label.text}`}
+                    aria-label={t`Source details for ${labelTitle}`}
                     finalFocus={() =>
                       row.current?.isConnected
                         ? true
@@ -264,10 +288,10 @@ export function createWatchComponents({
                       {watch.type === "event" ? (
                         <dl className="attention-expanded-meta attention-channel-table text-body-sm">
                           <div>
-                            <dt className="text-subtle">Watches</dt>
+                            <dt className="text-subtle">{t`Watches`}</dt>
                             <dd>
                               {watch.channels === "all"
-                                ? "All joined channels"
+                                ? t`All joined channels`
                                 : watch.channels.map((channel) => (
                                     <div
                                       key={channel}
@@ -283,11 +307,13 @@ export function createWatchComponents({
                             </dd>
                           </div>
                           <div>
-                            <dt className="text-subtle">Delivers to</dt>
+                            <dt className="text-subtle">{t`Delivers to`}</dt>
                             <dd>
                               {watch.channel
-                                ? `${name(watch.channel)}${watch.root ? " thread" : ""}`
-                                : "Independent turn"}
+                                ? watch.root
+                                  ? t`${deliversName} thread`
+                                  : deliversName
+                                : destination}
                             </dd>
                           </div>
                         </dl>
@@ -311,7 +337,7 @@ export function createWatchComponents({
                           size="inline"
                           nativeButton={false}
                           role="link"
-                          aria-label={`Open ${target}`}
+                          aria-label={t`Open ${target}`}
                           render={(props) => (
                             <a
                               {...props}
@@ -344,7 +370,7 @@ export function createWatchComponents({
                 compact={true}
               />
             ) : (
-              <span className="text-caption text-subtle">Independent turn</span>
+              <span className="text-caption text-subtle">{destination}</span>
             )}
           </div>
           <div className="attention-status">
@@ -359,7 +385,11 @@ export function createWatchComponents({
                       variant="subtle"
                       size="xs"
                       style={{ paddingInlineStart: "var(--space-2)" }}
-                      aria-label={`Watch status for ${rowName}${uncertain ? ", delivery uncertain" : ""}`}
+                      aria-label={
+                        uncertain
+                          ? t`Watch status for ${rowName}, delivery uncertain`
+                          : t`Watch status for ${rowName}`
+                      }
                     >
                       <span className="attention-pill-icon">
                         <CircleIcon
@@ -383,7 +413,7 @@ export function createWatchComponents({
                           }
                         />
                       </span>
-                      <span>{state}</span>
+                      <span>{state === "Active" ? t`Active` : t`Paused`}</span>
                     </Button>
                   }
                 />
@@ -391,7 +421,7 @@ export function createWatchComponents({
                   size="compact"
                   align="end"
                   ref={popup}
-                  aria-label={`Watch status for ${rowName}`}
+                  aria-label={t`Watch status for ${rowName}`}
                   finalFocus={() =>
                     row.current?.isConnected
                       ? true
@@ -399,7 +429,7 @@ export function createWatchComponents({
                   }
                 >
                   <MenuGroup>
-                    <MenuGroupLabel>Trigger</MenuGroupLabel>
+                    <MenuGroupLabel>{t`Trigger`}</MenuGroupLabel>
                     <MenuItem
                       disabled={
                         action.pending ||
@@ -410,7 +440,7 @@ export function createWatchComponents({
                         void action.run(async () => {
                           const expected = agent.attention[slug];
                           if (!expected)
-                            throw new Error("This watch no longer exists.");
+                            throw new Error(t`This watch no longer exists.`);
                           return agents.save(agent.key, {
                             watchEnabled: {
                               [slug]: { enabled: !watch.enabled, expected },
@@ -419,13 +449,13 @@ export function createWatchComponents({
                         })
                       }
                     >
-                      {watch.enabled ? "Pause" : "Resume"}
+                      {watch.enabled ? t`Pause` : t`Resume`}
                     </MenuItem>
                     <MenuSeparator />
                     <MenuItem
                       tone="danger"
                       disabled={action.pending}
-                      aria-label={`Delete ${rowName}`}
+                      aria-label={t`Delete ${rowName}`}
                       onClick={() => {
                         // Pause/Resume share this action; a refused Pause's
                         // error must not open inside the dialog.
@@ -433,16 +463,15 @@ export function createWatchComponents({
                         setConfirming(agent.attention[slug]);
                       }}
                     >
-                      {"Delete"}
+                      {t`Delete`}
                     </MenuItem>
                     {interestPaused(agent.attention, watch.interest_id) && (
                       <MenuNote>
-                        This interest is paused. Resume it to run enabled
-                        watches.
+                        {t`This interest is paused. Resume it to run enabled watches.`}
                       </MenuNote>
                     )}
                     {watch.type === "timer" && !watch.enabled && (
-                      <MenuNote>{`Ask ${agent.name} to set this timer’s next run.`}</MenuNote>
+                      <MenuNote>{t`Ask ${agentName} to set this timer’s next run.`}</MenuNote>
                     )}
                   </MenuGroup>
                 </MenuPopup>
@@ -450,7 +479,7 @@ export function createWatchComponents({
             )}
             {uncertain && (
               <span className="text-caption text-subtle">
-                Delivery uncertain
+                {t`Delivery uncertain`}
               </span>
             )}
           </div>
@@ -461,14 +490,16 @@ export function createWatchComponents({
             // own dialog is a few pixels away, so name the kind instead.
             title={
               ownName
-                ? `Delete ${label.text}?`
+                ? t`Delete ${labelTitle}?`
                 : watch.type === "timer"
-                  ? "Delete this timer?"
-                  : "Delete this watch?"
+                  ? t`Delete this timer?`
+                  : t`Delete this watch?`
             }
-            description={`This deletes the ${
-              watch.type === "timer" ? `“${description.title}” timer` : "watch"
-            }. The agent will stop watching for this trigger. This cannot be undone.`}
+            description={
+              watch.type === "timer"
+                ? t`This deletes the “${description.title}” timer. The agent will stop watching for this trigger. This cannot be undone.`
+                : t`This deletes the watch. The agent will stop watching for this trigger. This cannot be undone.`
+            }
             pending={action.pending}
             initialFocus={cancel}
             finalFocus={() =>
@@ -484,14 +515,14 @@ export function createWatchComponents({
                   disabled={action.pending}
                   onClick={() => setConfirming(undefined)}
                 >
-                  Cancel
+                  {t`Cancel`}
                 </Button>
                 <Button
                   variant="destructive"
                   loading={action.pending}
                   onClick={() => void remove(confirming)}
                 >
-                  Delete
+                  {t`Delete`}
                 </Button>
               </>
             }
@@ -505,23 +536,23 @@ export function createWatchComponents({
             <details className="attention-watch-details">
               <summary
                 className="attention-disclosure text-body-sm text-subtle"
-                aria-label={`Watch details for ${rowName}`}
+                aria-label={t`Watch details for ${rowName}`}
               >
                 <span className="attention-disclosure-icon">
                   <GearIcon size={16} aria-hidden={true} />
                 </span>
-                <span className="whitespace-nowrap">{"Watch details"}</span>
-                <span className="attention-detail-preview">{`${type} · ${watch.type === "event" ? (watch.classifier ? "Filtered messages" : "All messages") : watch.type === "timer" ? description.title : target}`}</span>
+                <span className="whitespace-nowrap">{t`Watch details`}</span>
+                <span className="attention-detail-preview">{t`${type} · ${detailScope}`}</span>
                 <CaretRightIcon size={16} aria-hidden={true} />
               </summary>
               <div className="attention-configuration">
                 <dl className="attention-expanded-meta text-body-sm">
                   <div>
-                    <dt className="text-subtle">{"Source"}</dt>
+                    <dt className="text-subtle">{t`Source`}</dt>
                     <dd>{type}</dd>
                   </div>
                   <div>
-                    <dt className="text-subtle">{"Runs in"}</dt>
+                    <dt className="text-subtle">{t`Runs in`}</dt>
                     <dd>
                       {watch.channel ? (
                         <Destination
@@ -539,7 +570,7 @@ export function createWatchComponents({
                   </div>
                   {history?.lastWokeAt && (
                     <div>
-                      <dt className="text-subtle">{"Last woke"}</dt>
+                      <dt className="text-subtle">{t`Last woke`}</dt>
                       <dd>{relativeTimestamp(history.lastWokeAt)}</dd>
                     </div>
                   )}
@@ -547,7 +578,7 @@ export function createWatchComponents({
                 {watch.type === "source" &&
                 watch.provider === "attention/command"
                   ? section(
-                      "Command",
+                      t`Command`,
                       <pre className="text-caption text-standard">
                         <code>
                           {Array.isArray(watch.config.command)
@@ -557,11 +588,13 @@ export function createWatchComponents({
                       </pre>,
                     )
                   : section(
-                      "Trigger",
+                      t`Trigger`,
                       watch.type === "source"
                         ? label.text
                         : watch.type === "event"
-                          ? `New messages in ${watch.channels === "all" ? "all joined channels" : watch.channels.map(name).join(", ")}${watch.classifier ? ", filtered for relevance" : ""}.`
+                          ? watch.classifier
+                            ? t`New messages in ${eventScope}, filtered for relevance.`
+                            : t`New messages in ${eventScope}.`
                           : `${description.title}. ${watch.prompt}`,
                     )}
                 {!shown?.details && label.url && (
@@ -570,20 +603,20 @@ export function createWatchComponents({
                     target="_blank"
                     rel="noreferrer"
                     className="text-body-sm"
-                  >{`Open ${label.text}`}</a>
+                  >{t`Open ${labelTitle}`}</a>
                 )}
                 {watch.type === "event" &&
                   (technicalFilters ||
                     watch.classifier ||
                     watch.is_reply !== undefined) &&
                   section(
-                    "Filters",
+                    t`Filters`,
                     <div className="text-body-sm">
                       {watch.is_reply !== undefined && (
                         <p>
                           {watch.is_reply
-                            ? "Replies only"
-                            : "Top-level messages only"}
+                            ? t`Replies only`
+                            : t`Top-level messages only`}
                         </p>
                       )}
                       {Object.entries(watch.classifier?.questions ?? {}).map(
@@ -598,7 +631,7 @@ export function createWatchComponents({
                               "attention-disclosure text-body-sm text-subtle"
                             }
                           >
-                            {"Technical filters"}
+                            {t`Technical filters`}
                             <CaretRightIcon size={16} aria-hidden={true} />
                           </summary>
                           <pre className="text-caption text-standard">

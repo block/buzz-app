@@ -1,6 +1,8 @@
+import { useLingui } from "@lingui/react/macro";
 import styles from "./IdentitySetup.module.css";
 
 export function SetupProgress({ label }: { label: string }) {
+  const { t } = useLingui();
   return (
     <div className={styles.progress}>
       <span className={styles.loadingBee} aria-hidden="true" />
@@ -9,7 +11,7 @@ export function SetupProgress({ label }: { label: string }) {
         tabIndex={-1}
         className="text-heading text-standard"
       >
-        Getting ready
+        {t`Getting ready`}
       </h1>
       <span role="status" className="sr-only">
         {label}

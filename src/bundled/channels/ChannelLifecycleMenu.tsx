@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import type { ReactNode } from "react";
 import {
   ArchiveIcon,
@@ -33,6 +34,7 @@ export function ChannelLifecycleMenu({
   noun?: LifecycleNoun;
   render?(items: ReactNode): ReactNode;
 }) {
+  const { t } = useLingui();
   const state = useLifecycleOffer(session, channel);
   if (!session.channelLifecycle.available)
     return render(
@@ -42,7 +44,7 @@ export function ChannelLifecycleMenu({
           <MenuIcon>
             <WarningCircleIcon size={14} />
           </MenuIcon>
-          Channel actions unavailable on this connection
+          {t`Channel actions unavailable on this connection`}
         </MenuItem>
       </>,
     );
@@ -65,7 +67,7 @@ export function ChannelLifecycleMenu({
           <MenuIcon>
             <EyeSlashIcon size={14} />
           </MenuIcon>
-          Hide conversation
+          {t`Hide conversation`}
         </MenuItem>
       ) : (
         <>
@@ -74,7 +76,7 @@ export function ChannelLifecycleMenu({
               <MenuIcon>
                 <SignOutIcon size={14} />
               </MenuIcon>
-              Leave {noun}
+              {t`Leave ${noun}`}
             </MenuItem>
           )}
           {(state.canArchive || state.canUnarchive) && (
@@ -87,7 +89,7 @@ export function ChannelLifecycleMenu({
               <MenuIcon>
                 <ArchiveIcon size={14} />
               </MenuIcon>
-              {state.canUnarchive ? `Unarchive ${noun}` : `Archive ${noun}`}
+              {state.canUnarchive ? t`Unarchive ${noun}` : t`Archive ${noun}`}
             </MenuItem>
           )}
           {state.canDelete && (
@@ -99,7 +101,7 @@ export function ChannelLifecycleMenu({
               <MenuIcon>
                 <TrashIcon size={14} />
               </MenuIcon>
-              Delete {noun}
+              {t`Delete ${noun}`}
             </MenuItem>
           )}
         </>

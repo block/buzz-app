@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   formatFullTimestamp,
@@ -68,7 +69,7 @@ export function AgentConfigHistory({
   settings,
   onRevert,
   revertProblem,
-  title = "History",
+  title,
   onHistoryChange,
   selected,
   onSelect,
@@ -93,6 +94,8 @@ export function AgentConfigHistory({
   /** Reports loaded counts without a separate history read. */
   onHistoryChange?: (history: History) => void;
 }) {
+  const { t } = useLingui();
+  const sectionName = title ?? t`History`;
   const [history, setHistory] = useState<History>(
     () => recalledHistory(read, expected, head, version) ?? emptyHistory,
   );
@@ -149,14 +152,16 @@ export function AgentConfigHistory({
     try {
       template = revertTemplate(expected, head, target, settings);
     } catch (error) {
-      return fail(`Not reverted: ${message(error)}`);
+      const problemText = message(error);
+      return fail(t`Not reverted: ${problemText}`);
     }
     setReverting(target.id);
     try {
       const delivery = await onRevert(template);
-      if (delivery.status === "refused")
-        fail(`Not reverted: ${delivery.message}`);
-      else if (delivery.status === "uncertain")
+      if (delivery.status === "refused") {
+        const refusalText = delivery.message;
+        fail(t`Not reverted: ${refusalText}`);
+      } else if (delivery.status === "uncertain")
         fail(unconfirmed(delivery.message));
       else setOpen(undefined);
     } catch (error) {
@@ -169,7 +174,7 @@ export function AgentConfigHistory({
   const gapAction = (gap: Gap) =>
     gap === "unloaded" || gap === "failed" ? (
       <Button size="inline" variant="subtle" loading={loading} onClick={more}>
-        {gap === "failed" ? "Retry" : "Load older"}
+        {gap === "failed" ? t`Retry` : t`Load older`}
       </Button>
     ) : null;
 
@@ -178,26 +183,25 @@ export function AgentConfigHistory({
     if (problem)
       return (
         <p className="text-body-sm">
-          This revision isn't valid config ({problem}), so changes can't be
-          shown.
+          {t`This revision isn't valid config (${problem}), so changes can't be shown.`}
         </p>
       );
     if (before && revisionProblem(expected, before, settings))
       return (
         <p className="text-body-sm">
-          The previous revision isn't valid config, so changes can't be shown.
+          {t`The previous revision isn't valid config, so changes can't be shown.`}
         </p>
       );
     if (!before && artifactOp(event) !== "create")
       return (
         <p className="text-body-sm">
-          The previous revision isn't loaded, so changes can't be shown.
+          {t`The previous revision isn't loaded, so changes can't be shown.`}
         </p>
       );
     if (expected.type === "buzz.agent.settings") {
       const fields = settingsDiff(before?.content ?? "", event.content);
       return fields.length ? (
-        <ul className={styles.diff} aria-label="Changes">
+        <ul className={styles.diff} aria-label={t`Changes`}>
           {fields.map(({ field, before, after }) => (
             <li key={field}>
               {field}: {JSON.stringify(before) ?? "—"} →{" "}
@@ -206,7 +210,7 @@ export function AgentConfigHistory({
           ))}
         </ul>
       ) : (
-        <p className="text-body-sm">No setting changes.</p>
+        <p className="text-body-sm">{t`No setting changes.`}</p>
       );
     }
     return (
@@ -214,7 +218,7 @@ export function AgentConfigHistory({
       <pre
         className={styles.diff}
         role="region"
-        aria-label="Changes"
+        aria-label={t`Changes`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: The scroll owner must support keyboard panning.
         tabIndex={0}
       >
@@ -261,12 +265,12 @@ export function AgentConfigHistory({
     !revertProblem &&
     !revisionProblem(expected, event, settings);
   return (
-    <section className="contents" aria-label={title}>
+    <section className="contents" aria-label={sectionName}>
       {!history.revisions.length &&
         !history.failed &&
         !loading &&
         history.next > 0 && (
-          <p className="text-body-sm">{title}: No revisions returned.</p>
+          <p className="text-body-sm">{t`${sectionName}: No revisions returned.`}</p>
         )}
       {!history.revisions.length && history.failed && (
         <div className={styles.gap}>
@@ -274,16 +278,17 @@ export function AgentConfigHistory({
           {gapAction("failed")}
         </div>
       )}
-      {all.map((segment) =>
-        segment.gap ? (
+      {all.map((segment) => {
+        const gapText = segment.gap ? GAP_TEXT[segment.gap] : "";
+        return segment.gap ? (
           <div className={styles.gap} key={segment.revisions[0]?.id}>
             <span className={`text-caption ${styles.label}`}>
-              {title}: {GAP_TEXT[segment.gap]}
+              {t`${sectionName}: ${gapText}`}
             </span>
             {gapAction(segment.gap)}
           </div>
-        ) : null,
-      )}
+        ) : null;
+      })}
       <Dialog
         open={!!open}
         onOpenChange={(next) => {
@@ -291,10 +296,10 @@ export function AgentConfigHistory({
         }}
         title={
           <span className="flex flex-wrap items-center gap-2">
-            <span>{title} version</span>{" "}
+            <span>{t`${sectionName} version`}</span>{" "}
             {current && (
               <span className={`${styles.currentBadge} text-label-sm`}>
-                Current
+                {t`Current`}
               </span>
             )}
           </span>
@@ -316,8 +321,8 @@ export function AgentConfigHistory({
               onClick={() => void revert(event)}
             >
               {artifactOp(head) === "delete"
-                ? "Restore this"
-                : "Revert to this"}
+                ? t`Restore this`
+                : t`Revert to this`}
             </Button>
           )
         }
@@ -327,7 +332,7 @@ export function AgentConfigHistory({
           {event ? (
             deleted ? (
               <p className="m-0 text-body-sm">
-                This version removed this configuration.
+                {t`This version removed this configuration.`}
               </p>
             ) : (
               changes(event, segment?.revisions[index + 1])
@@ -335,8 +340,8 @@ export function AgentConfigHistory({
           ) : (
             <p className="m-0 text-body-sm">
               {loading
-                ? "Loading version…"
-                : "This version isn't in the loaded history."}
+                ? t`Loading version…`
+                : t`This version isn't in the loaded history.`}
             </p>
           )}
           {!event &&
@@ -373,6 +378,7 @@ export function AgentConfigVersionRow({
   label?: string;
   onSelect(): void;
 }) {
+  const { t } = useLingui();
   useClockFormat();
   const operation = artifactOp(event);
   const invalid =
@@ -399,22 +405,22 @@ export function AgentConfigVersionRow({
         <span className="flex w-full min-w-0 items-center justify-between gap-3 text-body text-left">
           <span className="flex min-w-0 items-center gap-2">
             <span className="truncate">
-              {label ?? "Version"}
-              {operation === "delete" ? " · Deleted" : ""}
-              {operation === "restore" ? " · Restored" : ""}
-              {operation === "move" ? " · Moved" : ""}
+              {label ?? t`Version`}
+              {operation === "delete" ? t` · Deleted` : ""}
+              {operation === "restore" ? t` · Restored` : ""}
+              {operation === "move" ? t` · Moved` : ""}
               {event.id === head?.id && (
                 <>
                   {" "}
-                  <span className="sr-only">· Current</span>
+                  <span className="sr-only">{t`· Current`}</span>
                 </>
               )}
-              {invalid && !incompatible && " · Not valid"}
+              {invalid && !incompatible && t` · Not valid`}
             </span>
             {event.id === head?.id && (
               <span
                 className={styles.current}
-                title="Current version"
+                title={t`Current version`}
                 aria-hidden="true"
               />
             )}

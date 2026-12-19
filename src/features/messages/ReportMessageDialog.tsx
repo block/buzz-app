@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import {
   createContext,
   useContext,
@@ -19,14 +22,14 @@ import type { ReportType } from "../relay/messages";
 import type { RelayData } from "../relay/service";
 
 /** Same order and copy as Buzz desktop; `other` reads as the fallback. */
-const CATEGORIES: readonly (readonly [ReportType, string])[] = [
-  ["spam", "Spam"],
-  ["profanity", "Profanity or hate speech"],
-  ["nudity", "Nudity or sexual content"],
-  ["impersonation", "Impersonation"],
-  ["malware", "Malware or scam"],
-  ["illegal", "Illegal content"],
-  ["other", "Other"],
+const CATEGORIES: readonly (readonly [ReportType, MessageDescriptor])[] = [
+  ["spam", msg`Spam`],
+  ["profanity", msg`Profanity or hate speech`],
+  ["nudity", msg`Nudity or sexual content`],
+  ["impersonation", msg`Impersonation`],
+  ["malware", msg`Malware or scam`],
+  ["illegal", msg`Illegal content`],
+  ["other", msg`Other`],
 ];
 
 type ReportRequest = Readonly<{
@@ -50,6 +53,7 @@ export function ReportMessageProvider({
   relay?: Pick<RelayData, "snapshot" | "subscribe"> | undefined;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const [request, setRequest] = useState<ReportRequest>();
   useEffect(() => {
@@ -73,7 +77,7 @@ export function ReportMessageProvider({
               current === request ? undefined : current,
             );
             if (submitted)
-              notify("Report submitted to community moderators", "success");
+              notify(t`Report submitted to community moderators`, "success");
           }}
         />
       )}
@@ -90,6 +94,7 @@ function ReportMessageDialog({
   close(submitted: boolean): void;
   finalFocus: RefObject<HTMLElement | null>;
 }) {
+  const { t } = useLingui();
   const formId = useId();
   const reason = useRef<HTMLButtonElement>(null);
   const [category, setCategory] = useState<ReportType | null>(null);
@@ -104,7 +109,7 @@ function ReportMessageDialog({
       await report(category, note);
       close(true);
     } catch {
-      setError("Failed to submit report. Try again.");
+      setError(t`Failed to submit report. Try again.`);
       setPending(false);
     }
   };
@@ -125,14 +130,14 @@ function ReportMessageDialog({
       title={
         <span className="flex items-center gap-2">
           <FlagIcon size={16} aria-hidden="true" />
-          Report message
+          {t`Report message`}
         </span>
       }
-      description="Reports go to this community's moderators for review. The author is not notified of who reported them."
+      description={t`Reports go to this community's moderators for review. The author is not notified of who reported them.`}
       actions={
         <>
           <Button disabled={pending} onClick={() => close(false)}>
-            Cancel
+            {t`Cancel`}
           </Button>
           <Button
             variant="prominent"
@@ -141,7 +146,7 @@ function ReportMessageDialog({
             disabled={!category}
             loading={pending}
           >
-            Submit report
+            {t`Submit report`}
           </Button>
         </>
       }
@@ -155,7 +160,7 @@ function ReportMessageDialog({
           void submit();
         }}
       >
-        <Field label="Reason" error={error || undefined}>
+        <Field label={t`Reason`} error={error || undefined}>
           <RadioGroup<ReportType | null>
             name="report-reason"
             value={category}
@@ -167,15 +172,15 @@ function ReportMessageDialog({
                 ref={index === 0 ? reason : undefined}
                 key={value}
                 value={value}
-                label={label}
+                label={t(label)}
               />
             ))}
           </RadioGroup>
         </Field>
-        <Field label="Additional context (optional)">
+        <Field label={t`Additional context (optional)`}>
           <Textarea
             rows={3}
-            placeholder="Add anything that helps moderators..."
+            placeholder={t`Add anything that helps moderators...`}
             value={note}
             disabled={pending}
             onChange={(event) => setNote(event.target.value)}

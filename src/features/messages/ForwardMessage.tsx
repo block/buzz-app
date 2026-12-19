@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { MAX_QUIET, QUIET_LIMIT, quietRefusal } from "./quiet-mentions";
 import { isPrivateForwardSource } from "./is-private-forward-source";
 import { snapshotAttachments } from "../relay/forwarded-message";
@@ -187,6 +188,7 @@ export function ForwardMessageProvider({
   renderDialog?: boolean;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const active = useConversationPresentation();
   // Hosted conversations nest beneath the dialog's owner. Delegate to it so
   // one provider holds the source, the pending guard and the retry notice.
@@ -351,7 +353,7 @@ export function ForwardMessageProvider({
         )}
         {blocked && !delegate && (
           <ToastNotice
-            title="Retry the pending forward before forwarding another message."
+            title={t`Retry the pending forward before forwarding another message.`}
             tone="info"
             timeout={pending ? 0 : 4000}
             onDismiss={() => setBlocked(false)}
@@ -363,7 +365,7 @@ export function ForwardMessageProvider({
                   open(pending.source.channelId, pending.source.forward);
                 }}
               >
-                Review pending forward
+                {t`Review pending forward`}
               </Button>
             )}
           </ToastNotice>
@@ -396,6 +398,7 @@ function ForwardMessageDialog({
   finalFocus: React.RefObject<HTMLElement | null>;
   lock(value: boolean): void;
 }) {
+  const { t } = useLingui();
   const [people, setPeople] = useState<Recipient[]>(
     () => recovered?.people ?? [],
   );
@@ -558,7 +561,7 @@ function ForwardMessageDialog({
     const link =
       buzzOpenUrl(buzz, splitPartition(scope)?.communityOrigin) ?? buzz;
     if ((await linkCopy.copy(() => writeClipboardText(link))) === "failed")
-      setError("Couldn’t copy the link. Try again.");
+      setError(t`Couldn’t copy the link. Try again.`);
   };
 
   const locked = pending || !!recovered;
@@ -633,7 +636,7 @@ function ForwardMessageDialog({
               )
           )
             throw new Error(
-              "You can no longer post in this channel. Choose another destination.",
+              t`You can no longer post in this channel. Choose another destination.`,
             );
           for (const person of people)
             if (
@@ -645,7 +648,7 @@ function ForwardMessageDialog({
                   .identities.some((choice) => choice.pubkey === person.pubkey))
             )
               throw new Error(
-                "This agent is no longer available for direct messages. Choose another person.",
+                t`This agent is no longer available for direct messages. Choose another person.`,
               );
         };
         validateRecipient();
@@ -664,11 +667,11 @@ function ForwardMessageDialog({
         );
         if (saved && !isPendingSource(saved, source))
           throw new Error(
-            "Retry the pending forward before forwarding another message.",
+            t`Retry the pending forward before forwarding another message.`,
           );
         validateRecipient();
         if (!forwardRow)
-          throw new Error("Couldn’t load this message. Try again.");
+          throw new Error(t`Couldn’t load this message. Try again.`);
         sent = saved ?? {
           id: session.messages.forward(
             channelId,
@@ -727,10 +730,10 @@ function ForwardMessageDialog({
         : sent.people.map((person) => person.name).join(", ");
       // You stay where you forwarded from; the notice opens what you sent.
       setNotice({
-        text: `Message forwarded to ${to}`,
+        text: t`Message forwarded to ${to}`,
         error: false,
         navigation: {
-          label: `Open ${to}`,
+          label: t`Open ${to}`,
           open: () => {
             setNotice(undefined);
             void navigation.open({
@@ -750,7 +753,7 @@ function ForwardMessageDialog({
         const text =
           reason instanceof Error
             ? reason.message
-            : "Couldn’t forward the message. Try again.";
+            : t`Couldn’t forward the message. Try again.`;
         setError(text);
         setNotice({ text, error: true });
       }
@@ -765,8 +768,8 @@ function ForwardMessageDialog({
     <>
       <Dialog
         open={open}
-        title="Forward message"
-        description="Send a copy to people or a channel, with an optional note."
+        title={t`Forward message`}
+        description={t`Send a copy to people or a channel, with an optional note.`}
         footerGap="compact"
         preventClose={pending}
         dismissOnOutsideClick={false}
@@ -784,7 +787,7 @@ function ForwardMessageDialog({
         actions={
           <>
             <Button
-              aria-label="Copy as forward"
+              aria-label={t`Copy as forward`}
               aria-describedby={copyable ? pasteHintId : undefined}
               disabled={pending || !copyable}
               onClick={() => {
@@ -798,7 +801,7 @@ function ForwardMessageDialog({
                       setNotice(
                         result === "failed"
                           ? {
-                              text: "Couldn't copy. Try again, or use Forward.",
+                              text: t`Couldn't copy. Try again, or use Forward.`,
                               error: true,
                             }
                           : undefined,
@@ -806,19 +809,25 @@ function ForwardMessageDialog({
                   });
               }}
             >
-              <CopyLabel label="Copy as forward" copied={forwardCopy.copied} />
+              <CopyLabel
+                label={t`Copy as forward`}
+                copied={forwardCopy.copied}
+              />
             </Button>
             {forwardCopy.status}
             {forwardProblem && (
               <>
-                <Button aria-label="Copy link" onClick={() => void copyLink()}>
-                  <CopyLabel label="Copy link" copied={linkCopy.copied} />
+                <Button
+                  aria-label={t`Copy link`}
+                  onClick={() => void copyLink()}
+                >
+                  <CopyLabel label={t`Copy link`} copied={linkCopy.copied} />
                 </Button>
                 {linkCopy.status}
               </>
             )}
             <Button disabled={pending} onClick={close}>
-              Cancel
+              {t`Cancel`}
             </Button>
             <Button
               variant="prominent"
@@ -834,10 +843,10 @@ function ForwardMessageDialog({
               onClick={() => void submit()}
             >
               {recovered
-                ? "Retry forward"
+                ? t`Retry forward`
                 : destinationName
-                  ? `Forward to ${destinationName}`
-                  : "Forward"}
+                  ? t`Forward to ${destinationName}`
+                  : t`Forward`}
             </Button>
           </>
         }
@@ -872,7 +881,7 @@ function ForwardMessageDialog({
                   extensions={noteExtensions}
                   channelId={channel?.id ?? noteChannel}
                   channelName={destinationName || "recipients"}
-                  label="Note (optional)"
+                  label={t`Note (optional)`}
                   placeholder="Add a note (optional)"
                   focusRequest={noteFocus}
                   submission={{
@@ -931,19 +940,17 @@ function ForwardMessageDialog({
                 />
                 {!forwardProblem && snapshotAttachments(row).length > 0 && (
                   <span className="text-body-sm">
-                    {snapshotAttachments(row).length}{" "}
                     {snapshotAttachments(row).length === 1
-                      ? "attachment"
-                      : "attachments"}{" "}
-                    included
+                      ? t`1 attachment included`
+                      : t`${snapshotAttachments(row).length} attachments included`}
                   </span>
                 )}
               </ForwardedMessage>
             ) : (
               <p role="status" className="text-body-sm">
                 {sourceRead.unavailable
-                  ? "Couldn’t load this message. It may have been deleted, or you no longer have access."
-                  : "Loading message…"}
+                  ? t`Couldn’t load this message. It may have been deleted, or you no longer have access.`
+                  : t`Loading message…`}
               </p>
             ))}
           {forwardProblem && (
@@ -973,7 +980,7 @@ function ForwardMessageDialog({
               dialog under the pointer. */}
           {copyable && (
             <p id={pasteHintId} className="text-body-sm text-subtle">
-              Paste the copy in any message box to forward it.
+              {t`Paste the copy in any message box to forward it.`}
             </p>
           )}
         </div>

@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useLingui } from "@lingui/react/macro";
 import type { Agents } from "../agents/service";
 import type { PortableAgent } from "../agents/native";
 import type { MentionRecipient } from "./mention-draft";
@@ -27,6 +28,7 @@ export function useOldAgentMentions(
   agents: Agents | undefined,
   restoreFocus: () => void,
 ) {
+  const { t } = useLingui();
   const [pending, setPending] = useState<Pending>();
   const [type, setType] = useState<string>();
   const importing = useRef(false);
@@ -182,7 +184,7 @@ export function useOldAgentMentions(
         {types.length > 1 && !imported && (
           <div className="flex">
             <Select
-              label="Import as"
+              label={t`Import as`}
               value={chosen?.key ?? ""}
               disabled={!!pending?.busy}
               groups={[

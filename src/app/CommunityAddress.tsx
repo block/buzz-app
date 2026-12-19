@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { communityDestination } from "../features/communities/destination";
 import type {
@@ -50,6 +51,7 @@ function CopyAddress({
   community: Membership;
   icon: string | undefined;
 }) {
+  const { t } = useLingui();
   const [copied, setCopied] = useState(false);
   const [hint, setHint] = useState(false);
   const visible = useRef(false);
@@ -81,12 +83,12 @@ function CopyAddress({
         setCopied(true);
         if (!visible.current || pointerType.current === "touch") {
           toasted.current = copiedDuring === visit.current;
-          notify("Community URL copied.", "success");
+          notify(t`Community URL copied.`, "success");
         }
       }
     } catch {
       if (current === attempt.current)
-        notify("Couldn’t copy the community URL.", "error");
+        notify(t`Couldn’t copy the community URL.`, "error");
     }
   };
   return (
@@ -95,10 +97,10 @@ function CopyAddress({
         content={
           copied ? (
             <>
-              <CheckIcon size={12} aria-hidden="true" /> Copied
+              <CheckIcon size={12} aria-hidden="true" /> {t`Copied`}
             </>
           ) : (
-            "Copy"
+            t`Copy`
           )
         }
         follow="pointer"
@@ -113,7 +115,7 @@ function CopyAddress({
         disableHoverablePopup
       >
         <NavigationItem
-          aria-label={`Copy community URL, ${host}`}
+          aria-label={t`Copy community URL, ${host}`}
           label={host}
           icon={
             <Avatar
@@ -141,7 +143,7 @@ function CopyAddress({
         />
       </Tooltip>
       <span className="sr-only" role="status">
-        {copied ? "Community URL copied." : ""}
+        {copied ? t`Community URL copied.` : ""}
       </span>
     </>
   );

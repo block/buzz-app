@@ -3,6 +3,7 @@ import { createChannelDetails } from "../relay/channel-details";
 import { SOLO_LABEL } from "./labels";
 import { PublishRejected } from "../relay/outbox";
 import { readView, writeView } from "../../shared/view-state";
+import { i18n } from "../localization/service";
 import { createChannelKit } from "../channel-templates/capability";
 import { channelTemplates } from "../channel-templates/local";
 import { readyAgentChoices } from "../agents/test-fakes";
@@ -159,6 +160,59 @@ it("retains a conflicted draft and never silently reloads over it", async () => 
   expect(
     await screen.findByRole("textbox", { name: /^Instructions/ }),
   ).toHaveValue("My draft");
+});
+
+it("re-renders the draft-conflict alert on a locale change without refetching or resending", async () => {
+  const read = vi.fn(async () => ({ id: "revision-one", content: "Original" }));
+  const save = vi.fn();
+  const close = vi.fn();
+  const session = {
+    ...templateSession,
+    canvas: {
+      available: true,
+      read,
+      save,
+    },
+  } as unknown as RelaySession;
+  // A kept draft whose base no longer matches the loaded revision conflicts.
+  writeView("test", "solo:workspace-draft:chat:chat", {
+    canvas: "My draft",
+    base: "stale-revision",
+  });
+  const originalLocale = i18n.locale;
+  try {
+    act(() => i18n.activate("en-US"));
+    render(
+      <WorkspaceSettings
+        session={session}
+        scope="test"
+        target={{ kind: "chat", id: "chat", name: "Plan" }}
+        close={close}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Saved settings changed while this draft was open. Your draft is kept; copy it before reloading.",
+    );
+    expect(screen.getByRole("textbox", { name: /^Instructions/ })).toHaveValue(
+      "My draft",
+    );
+    // The alert is translated at render: a locale change switches it in place.
+    act(() => i18n.activate("ru-RU"));
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Сохранённые настройки изменились, пока этот черновик был открыт. Ваш черновик сохранён; скопируйте его перед перезагрузкой.",
+    );
+    // Labels follow the locale too: the field's accessible name is RU now.
+    // No refetch or resend: the draft is untouched and the read is not replayed.
+    expect(screen.getByRole("textbox", { name: /^Инструкции/ })).toHaveValue(
+      "My draft",
+    );
+    expect(read).toHaveBeenCalledOnce();
+    expect(save).not.toHaveBeenCalled();
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    act(() => i18n.activate(originalLocale));
+    cleanup();
+  }
 });
 
 it("saves section defaults as an existing relay template without writing section placement", async () => {
@@ -1700,3 +1754,394 @@ it("a saving dialog ignores Escape, Close and outside clicks", async () => {
   await waitFor(() => expect(h.close).toHaveBeenCalledOnce());
   expect(screen.queryByRole("alertdialog")).toBeNull();
 });
+
+it("translates the failed draft clear at render and keeps a concurrent lifetime error visible", async () => {
+  const originalLocale = i18n.locale;
+  const h = combined();
+  // A draft whose base no longer matches: the conflict shows the reload control.
+  writeView("test", draftKey(h.id), {
+    canvas: "Old draft",
+    base: "revision-zero",
+  });
+  h.mounted.unmount();
+  // A real lifetime details failure whose raw text the old string dedup would hide.
+  h.read.mockRejectedValueOnce(new Error("on this device"));
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Device capacity is full");
+    });
+  try {
+    act(() => {
+      i18n.activate("en-US");
+    });
+    render(h.view());
+    const user = userEvent.setup();
+    await user.click(
+      await screen.findByRole("button", { name: "Review saved settings" }),
+    );
+    await user.click(
+      screen.getByRole("button", {
+        name: "Discard draft and reload saved settings",
+      }),
+    );
+    const main = await screen.findByText(
+      "Saved settings loaded, but the old draft couldn’t be cleared on this device.",
+    );
+    expect(screen.getByText("on this device")).toBeVisible();
+    expect(setItem).toHaveBeenCalledOnce();
+    expect(h.canvas.save).not.toHaveBeenCalled();
+    expect(h.close).not.toHaveBeenCalled();
+    // The failed clear keeps the draft; the freshly loaded content is intact.
+    expect(readView("test", draftKey(h.id), null)).toMatchObject({
+      canvas: "Old draft",
+    });
+    expect(screen.getByRole("textbox", { name: /^Instructions/ })).toHaveValue(
+      "Original Canvas",
+    );
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(main).toHaveTextContent(
+      "Сохранённые настройки загружены, но старый черновик не удалось очистить на этом устройстве.",
+    );
+    expect(screen.getByText("on this device")).toBeVisible();
+    expect(setItem).toHaveBeenCalledOnce();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+    vi.restoreAllMocks();
+  }
+});
+
+it("translates the pre-publication draft refusal at render without sending anything", async () => {
+  const originalLocale = i18n.locale;
+  const h = combined();
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(() => {
+      throw new Error("Device capacity is full");
+    });
+  try {
+    act(() => {
+      i18n.activate("en-US");
+    });
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: /^Instructions/ }),
+      { target: { value: "Draft Canvas" } },
+    );
+    fireEvent.click(saveChanges());
+    const main = await screen.findByText(
+      "Your draft couldn’t be saved on this device. No new changes were sent.",
+    );
+    expect(setItem).toHaveBeenCalledOnce();
+    expect(h.read).toHaveBeenCalledOnce();
+    expect(h.canvas.save).not.toHaveBeenCalled();
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.sign).not.toHaveBeenCalled();
+    expect(h.close).not.toHaveBeenCalled();
+    expect(readView("test", draftKey(h.id), null)).toBeNull();
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(main).toHaveTextContent(
+      "Не удалось сохранить черновик на этом устройстве. Новые изменения не отправлены.",
+    );
+    expect(setItem).toHaveBeenCalledOnce();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+    vi.restoreAllMocks();
+  }
+});
+
+it("translates the project post-confirmation draft clear refusal at render", async () => {
+  const originalLocale = i18n.locale;
+  const save = vi.fn(async () => {});
+  const close = vi.fn();
+  const session = {
+    ...templateSession,
+    scope: "https://relay.example.test:viewer",
+    sidebarPreferences: {
+      refresh: async () => {},
+      snapshot: () => ({ status: "ready", data: { sections: [] } }),
+    },
+    channelKit: {
+      refresh: async () => {},
+      snapshot: () => ({ status: "ready", entries: [] }),
+      save,
+    },
+  } as unknown as RelaySession;
+  render(
+    <WorkspaceSettings
+      session={session}
+      scope="test"
+      target={{ kind: "project", id: "work", name: "Work" }}
+      close={close}
+    />,
+  );
+  // Only the clear write (serialized "null") is refused by this device.
+  const originalSetItem = Storage.prototype.setItem;
+  const setItem = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (value === "null") throw new Error("Device capacity is full");
+      return originalSetItem.call(this, key, value);
+    });
+  try {
+    act(() => {
+      i18n.activate("en-US");
+    });
+    fireEvent.change(
+      await screen.findByRole("textbox", { name: /^Instructions/ }),
+      { target: { value: "Work carefully" } },
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    const main = await screen.findByText(
+      "Workspace defaults are confirmed, but the saved draft couldn’t be cleared on this device.",
+    );
+    // The template save was confirmed once; only the subsequent local clear failed.
+    expect(save).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+    expect(
+      readView("test", "solo:workspace-draft:project:work", null),
+    ).toMatchObject({ canvas: expect.stringContaining("Work carefully") });
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(main).toHaveTextContent(
+      "Настройки рабочей области по умолчанию подтверждены, но сохранённый черновик не удалось удалить на этом устройстве.",
+    );
+    expect(save).toHaveBeenCalledOnce();
+    expect(setItem).toHaveBeenCalledTimes(2);
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+    vi.restoreAllMocks();
+  }
+});
+
+it("translates the partial-confirmation prefix at render with the raw lifetime refusal", async () => {
+  const originalLocale = i18n.locale;
+  const h = combined();
+  h.publish.mockRejectedValueOnce(new PublishRejected("Lifetime refused"));
+  try {
+    act(() => {
+      i18n.activate("en-US");
+    });
+    await editBoth();
+    fireEvent.click(saveChanges());
+    const main = await screen.findByText(
+      "Workspace and Canvas saved. Lifetime refused",
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(h.canvas.save).toHaveBeenCalledOnce();
+    expect(h.sign).toHaveBeenCalledOnce();
+    expect(h.publish).toHaveBeenCalledOnce();
+    expect(h.close).not.toHaveBeenCalled();
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(main).toHaveTextContent(
+      "Рабочая область и Canvas сохранены. Lifetime refused",
+    );
+    // The raw lifetime error stays deduped in every displayed locale.
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(h.canvas.save).toHaveBeenCalledOnce();
+    expect(h.publish).toHaveBeenCalledOnce();
+    expect(h.close).not.toHaveBeenCalled();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+    vi.restoreAllMocks();
+  }
+});
+
+it("keeps the confirmed Canvas rebase failure merged and translated on one alert", async () => {
+  const originalLocale = i18n.locale;
+  const h = combined();
+  const original = Storage.prototype.setItem;
+  let calls = 0;
+  const storage = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      calls++;
+      if (calls === 2) throw new Error("Device full");
+      original.call(this, key, value);
+    });
+  try {
+    act(() => {
+      i18n.activate("en-US");
+    });
+    await editBoth();
+    fireEvent.click(saveChanges());
+    const main = await screen.findByText(
+      "Workspace and Canvas saved. The confirmed Canvas revision couldn’t be saved on this device. Name and lifetime were not sent; keep this dialog open to retry.",
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(h.canvas.save).toHaveBeenCalledOnce();
+    expect(h.sign).not.toHaveBeenCalled();
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.close).not.toHaveBeenCalled();
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(main).toHaveTextContent(
+      "Рабочая область и Canvas сохранены. Подтверждённую ревизию Canvas не удалось сохранить на этом устройстве. Имя и срок жизни не отправлены; оставьте диалог открытым, чтобы повторить попытку.",
+    );
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(h.canvas.save).toHaveBeenCalledOnce();
+    expect(h.sign).not.toHaveBeenCalled();
+    expect(h.publish).not.toHaveBeenCalled();
+    expect(h.close).not.toHaveBeenCalled();
+  } finally {
+    storage.mockRestore();
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+  }
+});
+
+const lifetimeOnly = async () => {
+  await waitFor(() =>
+    expect(screen.getByRole("radio", { name: /^Ongoing/ })).not.toHaveAttribute(
+      "aria-disabled",
+      "true",
+    ),
+  );
+  fireEvent.click(screen.getByRole("radio", { name: /^Ongoing/ }));
+};
+
+it.each([
+  ["a confirmed Canvas and lifetime", editBoth, 1, true],
+  ["a lifetime-only change", lifetimeOnly, 0, false],
+] as const)(
+  "chat draft clear refusal after %s stays one translated alert",
+  async (_label, edit, canvasSaves, prefixed) => {
+    const originalLocale = i18n.locale;
+    const h = combined();
+    const original = Storage.prototype.setItem;
+    const storage = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (value === "null") throw new Error("Device full");
+        original.call(this, key, value);
+      });
+    const body =
+      "Changes are confirmed, but the saved draft couldn’t be cleared on this device. Retry to finish without resending confirmed changes.";
+    try {
+      act(() => {
+        i18n.activate("en-US");
+      });
+      await edit();
+      fireEvent.click(saveChanges());
+      const main = await screen.findByText(
+        prefixed ? `Workspace and Canvas saved. ${body}` : body,
+      );
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(h.canvas.save).toHaveBeenCalledTimes(canvasSaves);
+      expect(h.sign).toHaveBeenCalledOnce();
+      expect(h.publish).toHaveBeenCalledOnce();
+      expect(h.close).not.toHaveBeenCalled();
+      // One selective serialized-null clear attempt; the local draft stays put.
+      expect(
+        storage.mock.calls.filter(([, value]) => value === "null"),
+      ).toHaveLength(1);
+      const draft = readView("test", draftKey(h.id), null);
+      expect(draft).not.toBeNull();
+      const callsAtBarrier = storage.mock.calls.length;
+      act(() => {
+        i18n.activate("ru-RU");
+      });
+      const ruBody =
+        "Изменения подтверждены, но сохранённый черновик не удалось удалить на этом устройстве. Повторите попытку, чтобы завершить без повторной отправки подтверждённых изменений.";
+      expect(main).toHaveTextContent(
+        (prefixed ? "Рабочая область и Canvas сохранены. " : "") + ruBody,
+      );
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(h.canvas.save).toHaveBeenCalledTimes(canvasSaves);
+      expect(h.sign).toHaveBeenCalledOnce();
+      expect(h.publish).toHaveBeenCalledOnce();
+      expect(h.close).not.toHaveBeenCalled();
+      expect(storage.mock.calls.length).toBe(callsAtBarrier);
+      expect(readView("test", draftKey(h.id), null)).toEqual(draft);
+    } finally {
+      storage.mockRestore();
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
+  },
+);
+
+it.each([
+  [
+    "the owned fallback",
+    "unavailable",
+    undefined,
+    "Workspace defaults are unavailable.",
+    "Настройки рабочей области по умолчанию недоступны.",
+  ],
+  [
+    "a nonempty raw external error",
+    "error",
+    "Relay refused the defaults read",
+    "Relay refused the defaults read",
+    "Relay refused the defaults read",
+  ],
+] as const)(
+  "project defaults guard shows %s once, unchanged across locales",
+  async (_label, status, kitError, enText, ruText) => {
+    const originalLocale = i18n.locale;
+    const refresh = vi.fn(async () => {});
+    const close = vi.fn();
+    const session = {
+      ...templateSession,
+      scope: "https://relay.example.test:viewer",
+      channelKit: {
+        refresh,
+        snapshot: () => ({ status, error: kitError, entries: [] }),
+        save: vi.fn(async () => {}),
+      },
+    } as unknown as RelaySession;
+    try {
+      act(() => {
+        i18n.activate("en-US");
+      });
+      render(
+        <WorkspaceSettings
+          session={session}
+          scope="test"
+          target={{ kind: "project", id: "work", name: "Work" }}
+          close={close}
+        />,
+      );
+      const main = await screen.findByText(enText);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+      expect(
+        readView("test", "solo:workspace-draft:project:work", null),
+      ).toBeNull();
+      act(() => {
+        i18n.activate("ru-RU");
+      });
+      expect(main).toHaveTextContent(ruText);
+      expect(screen.getAllByRole("alert")).toHaveLength(1);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(close).not.toHaveBeenCalled();
+      expect(
+        readView("test", "solo:workspace-draft:project:work", null),
+      ).toBeNull();
+    } finally {
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
+  },
+);

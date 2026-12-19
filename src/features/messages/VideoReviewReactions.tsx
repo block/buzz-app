@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { useState, useSyncExternalStore, type RefObject } from "react";
 import type { RelaySession } from "../relay/session";
@@ -29,6 +30,7 @@ export function VideoReviewReactions({
   extensions?: ConversationExtensions | undefined;
   onSend?: (() => void) | undefined;
 }) {
+  const { t } = useLingui();
   const channels = useSyncExternalStore(
     session.channels.subscribeList,
     session.channels.list,
@@ -61,20 +63,20 @@ export function VideoReviewReactions({
       return true;
     } catch (reason) {
       setError(
-        reason instanceof Error ? reason.message : "Could not post reaction.",
+        reason instanceof Error ? reason.message : t`Could not post reaction.`,
       );
       return false;
     }
   };
   return (
     <div className={styles.reactions} data-review-chrome="">
-      <fieldset aria-label="React at current frame">
+      <fieldset aria-label={t`React at current frame`}>
         {["😂", "😍", "😮", "🙌", "👍", "👎"].map((emoji) => (
           <IconButton
             size="sm"
             key={emoji}
             disabled={disabled}
-            aria-label={`React ${emoji} at current frame`}
+            aria-label={t`React ${emoji} at current frame`}
             onClick={() => select(emoji)}
             icon={
               <span

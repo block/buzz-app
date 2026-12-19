@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useRef, useState } from "react";
 import { ArrowsOutIcon, CopyIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -9,6 +10,7 @@ import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 
 /** Opens a complex diagram at full size, with its source a click away. */
 export function MermaidExpand({ code }: { code: string }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const expand = useRef<HTMLButtonElement>(null);
   return (
@@ -16,17 +18,17 @@ export function MermaidExpand({ code }: { code: string }) {
       <IconButton
         hint="familiar"
         ref={expand}
-        aria-label="Expand diagram"
-        title="Expand diagram"
+        aria-label={t`Expand diagram`}
+        title={t`Expand diagram`}
         icon={<ArrowsOutIcon />}
         onClick={() => setOpen(true)}
       />
       <Dialog
         open={open}
         onOpenChange={setOpen}
-        title="Mermaid diagram"
+        title={t`Mermaid diagram`}
         size="expanded"
-        closeLabel="Close diagram"
+        closeLabel={t`Close diagram`}
         finalFocus={expand}
         leadingActions={<CopyCode code={code} />}
       >
@@ -39,6 +41,7 @@ export function MermaidExpand({ code }: { code: string }) {
 /** The dialog's Copy code button, which shows its own result. It mounts with
  * the dialog, so a refusal it is still showing does not outlast a close. */
 function CopyCode({ code }: { code: string }) {
+  const { t } = useLingui();
   const [copying, setCopying] = useState(false);
   const { copied, failed, copy, status } = useCopyFeedback({
     reportsRefusal: true,
@@ -46,7 +49,7 @@ function CopyCode({ code }: { code: string }) {
   return (
     <>
       <Button
-        aria-label="Copy code"
+        aria-label={t`Copy code`}
         disabled={copying}
         focusableWhenDisabled
         onClick={() => {
@@ -57,7 +60,7 @@ function CopyCode({ code }: { code: string }) {
         }}
       >
         <CopyLabel
-          label="Copy code"
+          label={t`Copy code`}
           icon={<CopyIcon size={16} aria-hidden="true" />}
           copied={copied}
           failed={failed}

@@ -1,7 +1,11 @@
+import { msg } from "@lingui/core/macro";
 import { useSyncExternalStore } from "react";
+import { i18n } from "../localization/service";
 
-const unsavedError =
-  "This choice is active, but could not be saved on this device. Try again.";
+const unsavedError = () =>
+  i18n._(
+    msg`This choice is active, but could not be saved on this device. Try again.`,
+  );
 
 /** A device-local boolean choice with an independent unsaved fallback.
  * Missing, unreadable or unknown values read as `fallback`. */
@@ -37,7 +41,8 @@ export function devicePreference(
   function usePreference() {
     return useSyncExternalStore(subscribe, read);
   }
-  const unsaved = () => (unsavedPreference === undefined ? null : unsavedError);
+  const unsaved = () =>
+    unsavedPreference === undefined ? null : unsavedError();
   /** The save failure for the active unsaved choice, until it is saved. */
   function useSaveError() {
     return useSyncExternalStore(subscribe, unsaved);
@@ -49,7 +54,7 @@ export function devicePreference(
       localStorage.setItem(preferenceKey, enabled ? "on" : "off");
       unsavedPreference = undefined;
     } catch {
-      error = unsavedError;
+      error = unsavedError();
     }
     window.dispatchEvent(new Event(changedEvent));
     return error;

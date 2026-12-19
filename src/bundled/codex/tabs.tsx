@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
+import { msg } from "@lingui/core/macro";
 import { sessionScope } from "../../features/agent-harness/session-scope";
 import type { AgentExecutionBinding } from "../../features/agents/execution";
 import {
@@ -105,7 +108,7 @@ import {
 
 const label = ({ channelId, name, root, community }: SavedConversation) =>
   community
-    ? "Community session"
+    ? i18n._(msg`Community session`)
     : `${name || channelId.slice(0, 8)} · ${root ? `thread ${root.slice(0, 8)}` : "channel"}`;
 
 type Catalog = {
@@ -125,6 +128,8 @@ type ProviderState = AgentProviderSnapshot &
     error: string;
     defaults: ProviderDefaults;
   }>;
+const RECOMMENDED = msg`Recommended`;
+const AUTOMATIC = msg`Automatic`;
 function voiceConfig(current: Config, voice: Config["voice"]): Config {
   const next = readConfig({ ...current, voice });
   return onRecommended(next) ? next : offRecommended(next);
@@ -577,9 +582,9 @@ const SCOPES = [
   {
     label: "",
     options: [
-      { value: "thread", label: "One session per thread" },
-      { value: "channel", label: "One session per channel" },
-      { value: "community", label: "One session per community" },
+      { value: "thread", label: i18n._(msg`One session per thread`) },
+      { value: "channel", label: i18n._(msg`One session per channel`) },
+      { value: "community", label: i18n._(msg`One session per community`) },
     ],
   },
 ];
@@ -609,11 +614,11 @@ const offers = (data: Catalog, { model, effort }: RecommendedCandidate) =>
 const providerDefaultLabel = (model: string, data?: Catalog) => {
   const selected = catalogModel(model, data);
   const name = selected?.displayName || selected?.model;
-  return name || model || "Recommended";
+  return name || model || i18n._(RECOMMENDED);
 };
 const codexDefaultEffortLabel = (effort: string, model?: Model) => {
   const resolved = effort || model?.defaultReasoningEffort;
-  return resolved ? effortName(resolved) : "Automatic";
+  return resolved ? effortName(resolved) : i18n._(AUTOMATIC);
 };
 const thinkingOptions = (
   effort: string,
@@ -673,12 +678,13 @@ function CodexSignIn({
   check(): void;
   disabled: boolean;
 }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const { running, output, notice } = useSyncExternalStore(
     login.subscribe,
     login.snapshot,
   );
-  const action = step === "install" ? "Install integration" : "Sign in";
+  const action = step === "install" ? t`Install integration` : t`Sign in`;
   // A step's process ends before the check that follows it, which may still
   // find the step needed; until it answers, neither button starts another.
   return (
@@ -698,8 +704,10 @@ function CodexSignIn({
       </Button>
       <Dialog
         open={open}
-        title={step === "install" ? "Codex integration" : "Sign in to Codex"}
-        description={step === "login" ? "Continue in your browser." : undefined}
+        title={step === "install" ? t`Codex integration` : t`Sign in to Codex`}
+        description={
+          step === "login" ? t`Continue in your browser.` : undefined
+        }
         onOpenChange={(next) => {
           setOpen(next);
           if (!next) void login.cancel();
@@ -713,7 +721,7 @@ function CodexSignIn({
           )}
           {step === "install" && (
             <p role="status" className="m-0">
-              {checking && !running ? "Checking Codex…" : NOT_INSTALLED}
+              {checking && !running ? t`Checking Codex…` : NOT_INSTALLED}
             </p>
           )}
           {/* One button per slot, so focus stays put as Install becomes
@@ -735,15 +743,13 @@ function CodexSignIn({
                 focusableWhenDisabled
                 onClick={() => void (running ? login.cancel() : check())}
               >
-                {running ? "Cancel" : "Check again"}
+                {running ? t`Cancel` : t`Check again`}
               </Button>
             )}
           </div>
           {step === "install" && (
             <p className="m-0 text-body-sm text-subtle">
-              Downloads Buzz's own copy of Codex (about 130 MB) and keeps it on
-              the latest release. Your own installation of Codex will be
-              unaffected, and uses the same sign-in and settings.
+              {t`Downloads Buzz's own copy of Codex (about 130 MB) and keeps it on the latest release. Your own installation of Codex will be unaffected, and uses the same sign-in and settings.`}
             </p>
           )}
           {output && (
@@ -751,11 +757,11 @@ function CodexSignIn({
               items={[
                 {
                   value: "details",
-                  title: "Setup details",
+                  title: t`Setup details`,
                   content: (
                     <pre
                       role="log"
-                      aria-label="Setup output"
+                      aria-label={t`Setup output`}
                       className="m-0 max-h-60 overflow-auto whitespace-pre-wrap break-all text-caption"
                     >
                       {output}
@@ -883,6 +889,7 @@ export function createTabs(
     onReadyChange,
     ...props
   }: AgentCreateProps<Config>) {
+    const { t } = useLingui();
     const {
       data,
       checking,
@@ -962,11 +969,11 @@ export function createTabs(
         <Button
           variant={props.modelAppearance ?? "ghost"}
           size="xs"
-          aria-label="Model settings"
+          aria-label={t`Model settings`}
           disabled={props.disabled || !openSettings}
           onClick={openSettings}
         >
-          {current.model || "Codex default"}
+          {current.model || t`Codex default`}
         </Button>
       );
     if (step)
@@ -1002,7 +1009,7 @@ export function createTabs(
           current.model &&
           !catalogModel(current.model, data) && (
             <p role="status" className="m-0 text-body-sm text-subtle">
-              This model isn’t available. Choose another model to continue.
+              {t`This model isn’t available. Choose another model to continue.`}
             </p>
           )}
       </div>
@@ -1015,6 +1022,7 @@ export function createTabs(
     onChange,
     disabled,
   }: AgentCreateProps<Config>) {
+    const { t } = useLingui();
     const current = readConfig(config);
     const { data, checking, bound } = useProvider(agent);
     const { effort } = current;
@@ -1055,15 +1063,15 @@ export function createTabs(
     return (
       <Select
         key={current.model || "inherited"}
-        label="Thinking"
+        label={t`Thinking`}
         valueLabel={
           routed
-            ? "Auto"
+            ? t`Auto`
             : current.effort
               ? undefined
               : codexDefaultEffortLabel(effective.effort, selected)
         }
-        valueSuffix={current.effort || routed ? undefined : " · Default"}
+        valueSuffix={current.effort || routed ? undefined : t` · Default`}
         variant="compact"
         value={current.effort}
         groups={[{ label: "", options: efforts }]}
@@ -1074,21 +1082,22 @@ export function createTabs(
   }
 
   function DefaultControl({ onConfigure }: { onConfigure(): void }) {
+    const { t } = useLingui();
     const state = useProvider();
     const [error, setError] = useState("");
     return (
       <>
         <ModelPicker
           includeDefault={false}
-          resetLabel="Use Codex recommended"
+          resetLabel={t`Use Codex recommended`}
           compact
           groupByFamily
-          label="Codex default model"
+          label={t`Codex default model`}
           loading={state.checking}
           models={choices(state.data).map((choice) => ({
             ...choice,
             efforts: [
-              { id: "", label: "Automatic" },
+              { id: "", label: t`Automatic` },
               ...(
                 catalogModel(choice.id, state.data)
                   ?.supportedReasoningEfforts ?? []
@@ -1102,7 +1111,7 @@ export function createTabs(
           effortLabel={
             state.defaults.effort
               ? effortName(state.defaults.effort)
-              : "Automatic"
+              : t`Automatic`
           }
           onEffortChange={(model, effort) => {
             provider.saveDefaults({ model, effort }).then(
@@ -1127,6 +1136,7 @@ export function createTabs(
   }
 
   function ProviderDialogBody({ onClose }: { onClose(): void }) {
+    const { t } = useLingui();
     const defaultsForm = useId();
     const state = useProvider();
     const { data, error, checking } = state;
@@ -1140,9 +1150,9 @@ export function createTabs(
     const [savingDefaults, setSavingDefaults] = useState(false);
     const action =
       error === NOT_INSTALLED
-        ? ({ step: "install", label: "Install integration" } as const)
+        ? ({ step: "install", label: t`Install integration` } as const)
         : error === SIGN_IN_ERROR
-          ? ({ step: "login", label: "Sign in" } as const)
+          ? ({ step: "login", label: t`Sign in` } as const)
           : undefined;
     useEffect(() => setDraft(state.defaults), [state.defaults]);
     const selected = catalogModel(draft.model, data);
@@ -1191,11 +1201,11 @@ export function createTabs(
           }}
         >
           <Select
-            label="Default thinking"
+            label={t`Default thinking`}
             valueLabel={
               draft.effort ? undefined : codexDefaultEffortLabel("", selected)
             }
-            valueSuffix={draft.effort ? undefined : " · Default"}
+            valueSuffix={draft.effort ? undefined : t` · Default`}
             variant="preference"
             value={draft.effort}
             groups={[{ label: "", options: efforts }]}
@@ -1228,15 +1238,13 @@ export function createTabs(
           ) : null}
           {action?.step === "install" && !installing.running && (
             <p className="m-0 text-body-sm text-subtle">
-              Downloads Buzz's own copy of Codex (about 130 MB) and keeps it on
-              the latest release. Your own installation of Codex will be
-              unaffected, and uses the same sign-in and settings.
+              {t`Downloads Buzz's own copy of Codex (about 130 MB) and keeps it on the latest release. Your own installation of Codex will be unaffected, and uses the same sign-in and settings.`}
             </p>
           )}
           {installing.output && (
             <div
               role="log"
-              aria-label="Setup output"
+              aria-label={t`Setup output`}
               className="m-0 max-h-60 overflow-auto whitespace-pre-wrap text-body-sm text-subtle"
             >
               {installing.output}
@@ -1249,7 +1257,7 @@ export function createTabs(
               installing.running ? void setup.cancel() : onClose()
             }
           >
-            Cancel
+            {t`Cancel`}
           </Button>
           {state.readiness === "ready" ? (
             <Button
@@ -1262,7 +1270,7 @@ export function createTabs(
               }
               focusableWhenDisabled
             >
-              Save defaults
+              {t`Save defaults`}
             </Button>
           ) : action && !installing.running && !checking ? (
             <Button
@@ -1303,6 +1311,7 @@ export function createTabs(
     conversation: SavedConversation;
     working: boolean;
   }) {
+    const { t } = useLingui();
     const focus = useContext(TranscriptFocus);
     const view = useRef<TranscriptViewState>({
       start: focus ? "full" : undefined,
@@ -1341,7 +1350,7 @@ export function createTabs(
         read={project(async (signal) => {
           if (await binding(agent.key))
             throw new Error(
-              "Transcripts are unavailable for remote Codex agents.",
+              t`Transcripts are unavailable for remote Codex agents.`,
             );
           const transcript = await readTranscript(
             spawn,
@@ -1369,12 +1378,11 @@ export function createTabs(
         }}
         readKey={conversation.key}
         working={working}
-        reading="Reading the Codex session…"
-        failed="Could not read the Codex session"
+        reading={t`Reading the Codex session…`}
+        failed={t`Could not read the Codex session`}
         missing={
           <p className="m-0 text-body-sm text-subtle">
-            Codex has no history for this conversation on this computer. Its
-            session may have been deleted.
+            {t`Codex has no history for this conversation on this computer. Its session may have been deleted.`}
           </p>
         }
         notes={(transcript) => (
@@ -1385,7 +1393,7 @@ export function createTabs(
             />
             {!transcript.partial && transcript.more && (
               <p className="m-0 text-body-sm text-subtle">
-                Showing the latest {TURN_LIMIT} turns.
+                {t`Showing the latest ${TURN_LIMIT} turns.`}
               </p>
             )}
           </>
@@ -1446,6 +1454,7 @@ export function createTabs(
     close?: AgentViewProps<Config>["close"];
     listed?: SavedConversation[];
   }) {
+    const { t } = useLingui();
     useClockFormat();
     const sessions = useSyncExternalStore(runtime.subscribe, () =>
       runtime.sessions(agent.key),
@@ -1525,7 +1534,7 @@ export function createTabs(
           />
         )}
         <section className={activityStyles.section}>
-          <InlineHeader title="Recent conversations" />
+          <InlineHeader title={t`Recent conversations`} />
           <SettingsGroup layout="form">
             {recent.length || unbound.length ? (
               <ul className={activityStyles.list}>
@@ -1540,6 +1549,7 @@ export function createTabs(
                 ))}
                 {recent.map((conversation) => {
                   const view = views.get(conversation.key);
+                  const viewLabel = label(conversation);
                   return (
                     <li key={conversation.key} className={activityStyles.entry}>
                       <div className={activityStyles.row}>
@@ -1552,8 +1562,8 @@ export function createTabs(
                           <p className="m-0 text-body-sm text-subtle">
                             {[
                               conversation.root
-                                ? `Thread ${conversation.root.slice(0, 8)}`
-                                : "Channel",
+                                ? t`Thread ${conversation.root.slice(0, 8)}`
+                                : t`Channel`,
                               view?.status,
                               conversation.at
                                 ? formatItemTimestamp(conversation.at / 1000, {
@@ -1569,10 +1579,10 @@ export function createTabs(
                           type="button"
                           variant="subtle"
                           size="sm"
-                          aria-label={`View transcript: ${label(conversation)}`}
+                          aria-label={t`View transcript: ${viewLabel}`}
                           onClick={() => show(conversation)}
                         >
-                          View transcript
+                          {t`View transcript`}
                         </Button>
                       </div>
                       {detail(view)}
@@ -1582,7 +1592,7 @@ export function createTabs(
               </ul>
             ) : (
               <p className="m-0 text-body-sm text-subtle">
-                No other conversations saved in this app yet.
+                {t`No other conversations saved in this app yet.`}
               </p>
             )}
           </SettingsGroup>
@@ -1590,7 +1600,7 @@ export function createTabs(
         {open && (
           <PanelSubview
             title={label(open)}
-            backLabel="Back to profile"
+            backLabel={t`Back to profile`}
             onBack={back}
           >
             <TranscriptView
@@ -1612,6 +1622,7 @@ export function createTabs(
     settingsHost,
     settingsSection,
   }: AgentViewProps<Config>) {
+    const { t } = useLingui();
     const form = useId();
     const saved = readConfig(agent.config);
     const [draft, setDraft] = useState(saved);
@@ -1733,7 +1744,7 @@ export function createTabs(
               focusableWhenDisabled
               onClick={check}
             >
-              Check again
+              {t`Check again`}
             </Button>
           </div>
         )}
@@ -1749,11 +1760,11 @@ export function createTabs(
           }
           defaultLabel={
             bound
-              ? "Codex default"
+              ? t`Codex default`
               : providerDefaultLabel(providerDefaults.model, data)
           }
           {...(bound && {
-            defaultDescription: "Follows the target computer's settings",
+            defaultDescription: t`Follows the target computer's settings`,
           })}
           loading={checking}
           disabled={saving}
@@ -1763,16 +1774,16 @@ export function createTabs(
           }
         />
         <Select
-          label="Thinking"
+          label={t`Thinking`}
           valueLabel={
             routeOf(draft.model)
-              ? "Auto"
+              ? t`Auto`
               : draft.effort
                 ? undefined
                 : codexDefaultEffortLabel(effective.effort, selected)
           }
           valueSuffix={
-            draft.effort || routeOf(draft.model) ? undefined : " · Default"
+            draft.effort || routeOf(draft.model) ? undefined : t` · Default`
           }
           variant="preference"
           value={draft.effort}
@@ -1781,7 +1792,7 @@ export function createTabs(
             Boolean(routeOf(draft.model)) || checking || saving || !selected
           }
           {...(routeOf(draft.model) && {
-            description: "Chosen for each conversation's turns",
+            description: t`Chosen for each conversation's turns`,
           })}
           onValueChange={(effort) =>
             setDraft(offRecommended({ ...draft, effort }))
@@ -1864,16 +1875,16 @@ export function createTabs(
         {settingsSection !== "identity" && (
           <>
             <Field
-              label="Workspace"
+              label={t`Workspace`}
               description={
                 bound
-                  ? "The adapter selects a workspace for each conversation session."
-                  : "Codex starts here with full access to your files and network. Buzz tools run inside the app. Inherited MCP tools are disabled."
+                  ? t`The adapter selects a workspace for each conversation session.`
+                  : t`Codex starts here with full access to your files and network. Buzz tools run inside the app. Inherited MCP tools are disabled.`
               }
             >
               <Input
                 value={
-                  bound ? "Selected when the session starts" : draft.workspace
+                  bound ? t`Selected when the session starts` : draft.workspace
                 }
                 readOnly={!!bound}
                 placeholder="~/.buzz"
@@ -1882,8 +1893,8 @@ export function createTabs(
               />
             </Field>
             <Select
-              label="Session scope"
-              description="Choose how your agent uses sessions to keep context."
+              label={t`Session scope`}
+              description={t`Choose how your agent uses sessions to keep context.`}
               variant="preference"
               value={draft.scope}
               groups={SCOPES}
@@ -1956,11 +1967,11 @@ export function createTabs(
               )}
             {!bound && (
               <SwitchPreferenceRow
-                label="Codex apps and plugins"
+                label={t`Codex apps and plugins`}
                 description={
                   agent.protection
-                    ? "Protected agents never use Codex apps or plugins."
-                    : "The agent may use apps and plugins that are installed in Codex."
+                    ? t`Protected agents never use Codex apps or plugins.`
+                    : t`The agent may use apps and plugins that are installed in Codex.`
                 }
                 checked={!!draft.apps && !agent.protection}
                 disabled={saving || !!agent.protection}

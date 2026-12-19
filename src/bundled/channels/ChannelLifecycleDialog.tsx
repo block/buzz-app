@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -26,54 +29,63 @@ export const lifecycleNoun = (
 export const lifecycleFocusFallback = (trigger: HTMLElement) =>
   trigger
     .closest("[data-panel-workspace]")
-    ?.querySelector<HTMLElement>(
-      'button[aria-label="Close Channel settings tab"]',
-    ) ??
+    ?.querySelector<HTMLElement>("button[data-tab-close]") ??
   trigger.closest("aside")?.querySelector<HTMLElement>("button") ??
   undefined;
 
 const details = {
   channel: {
-    archive:
-      "Archive this channel for everyone and remove it from the sidebar. Messages are kept. Find it in search to unarchive it later.",
-    unarchive:
-      "Unarchive this channel for everyone and return it to the sidebar. Members can send messages again.",
-    delete: "This deletes the channel for everyone. You can’t undo this.",
-    leave:
-      "Leave this channel and remove it from your sidebar. You may need an invitation to rejoin a private channel.",
+    archive: msg`Archive this channel for everyone and remove it from the sidebar. Messages are kept. Find it in search to unarchive it later.`,
+    unarchive: msg`Unarchive this channel for everyone and return it to the sidebar. Members can send messages again.`,
+    delete: msg`This deletes the channel for everyone. You can’t undo this.`,
+    leave: msg`Leave this channel and remove it from your sidebar. You may need an invitation to rejoin a private channel.`,
   },
   chat: {
-    archive:
-      "Archive this chat for everyone in it and remove it from the sidebar. Messages are kept. Find it in search to unarchive it later.",
-    unarchive:
-      "Unarchive this chat and return it to the sidebar. Messages can be sent again.",
-    delete: "This deletes the chat for everyone in it. You can’t undo this.",
-    leave:
-      "Leave this chat and remove it from your sidebar. You may need an invitation to rejoin.",
+    archive: msg`Archive this chat for everyone in it and remove it from the sidebar. Messages are kept. Find it in search to unarchive it later.`,
+    unarchive: msg`Unarchive this chat and return it to the sidebar. Messages can be sent again.`,
+    delete: msg`This deletes the chat for everyone in it. You can’t undo this.`,
+    leave: msg`Leave this chat and remove it from your sidebar. You may need an invitation to rejoin.`,
   },
 } as const;
 
 function copyFor(action: ChannelLifecycleAction, noun: LifecycleNoun) {
   if (action === "hide")
     return {
-      pending: "Hiding conversation…",
-      done: "Conversation hidden",
-      title: "Hide conversation",
-      detail:
-        "Hide this conversation from your sidebar only. Messages and membership are kept; other participants are not removed.",
+      pending: i18n._(msg`Hiding conversation…`),
+      done: i18n._(msg`Conversation hidden`),
+      title: i18n._(msg`Hide conversation`),
+      detail: i18n._(
+        msg`Hide this conversation from your sidebar only. Messages and membership are kept; other participants are not removed.`,
+      ),
     };
   const Noun = noun === "chat" ? "Chat" : "Channel";
   const verb = {
-    archive: ["Archive", "Archiving", "archived"],
-    unarchive: ["Unarchive", "Unarchiving", "unarchived"],
-    delete: ["Delete", "Deleting", "deleted"],
-    leave: ["Leave", "Leaving", "left"],
+    archive: {
+      pending: msg`Archiving ${noun}…`,
+      done: msg`${Noun} archived`,
+      title: msg`Archive ${noun}`,
+    },
+    unarchive: {
+      pending: msg`Unarchiving ${noun}…`,
+      done: msg`${Noun} unarchived`,
+      title: msg`Unarchive ${noun}`,
+    },
+    delete: {
+      pending: msg`Deleting ${noun}…`,
+      done: msg`${Noun} deleted`,
+      title: msg`Delete ${noun}`,
+    },
+    leave: {
+      pending: msg`Leaving ${noun}…`,
+      done: msg`${Noun} left`,
+      title: msg`Leave ${noun}`,
+    },
   }[action];
   return {
-    pending: `${verb[1]} ${noun}…`,
-    done: `${Noun} ${verb[2]}`,
-    title: `${verb[0]} ${noun}`,
-    detail: details[noun][action],
+    pending: i18n._(verb.pending.id, { noun, Noun }),
+    done: i18n._(verb.done.id, { noun, Noun }),
+    title: i18n._(verb.title.id, { noun, Noun }),
+    detail: i18n._(details[noun][action]),
   };
 }
 
@@ -131,6 +143,7 @@ export function ChannelLifecycleDialog({
   /** Unknown keeps the private-channel caveat when leaving. */
   visibility?: "public" | "private" | undefined;
 }) {
+  const { t } = useLingui();
   const callbacks = useRef({ completed, failed });
   useLayoutEffect(() => {
     callbacks.current = { completed, failed };
@@ -139,10 +152,13 @@ export function ChannelLifecycleDialog({
   const confirm = useRef<HTMLButtonElement>(null);
   const confirms = reversible.has(action);
   const copy = copyFor(action, noun);
+  const titleLabel = copy.title;
+  const doneLabel = copy.done;
   // The switch is hidden while archived, and Unarchive applies the flag again.
+  const starterWarning = t`It’s a starter channel, so new members will be added to it again once it’s unarchived. To stop that, turn off Starter channel for new members in Settings first.`;
   const description =
     action === "archive" && autoJoin
-      ? `${copy.detail} It’s a starter channel, so new members will be added to it again once it’s unarchived. To stop that, turn off Starter channel for new members in Settings first.`
+      ? `${copy.detail} ${starterWarning}`
       : action === "leave" && noun === "channel" && visibility === "public"
         ? "Leave this channel and remove it from your sidebar."
         : copy.detail;
@@ -203,10 +219,10 @@ export function ChannelLifecycleDialog({
       await lifecycle.run(action, channelId, controller.signal);
       if (!controller.signal.aborted) {
         notify(
-          `${copy.done}: ${channelName}`,
+          t`${doneLabel}: ${channelName}`,
           "success",
           immediate && action === "archive" && undo
-            ? { label: "Undo", onClick: undo, timeout: 3000 }
+            ? { label: t`Undo`, onClick: undo, timeout: 3000 }
             : undefined,
         );
         callbacks.current.completed();
@@ -227,7 +243,7 @@ export function ChannelLifecycleDialog({
         const message = error instanceof Error ? error.message : String(error);
         if (callbacks.current.failed)
           callbacks.current.failed(
-            `${copy.title} failed`,
+            t`${copy.title} failed`,
             message,
             error instanceof ChannelLifecycleUnconfirmed,
             error instanceof ChannelLifecycleStale,
@@ -245,7 +261,7 @@ export function ChannelLifecycleDialog({
     <>
       {((busy && slow) || error) && (
         <ToastNotice
-          title={busy ? copy.pending : `${copy.title} failed`}
+          title={busy ? copy.pending : t`${titleLabel} failed`}
           description={busy ? channelName : error}
           tone={busy ? "info" : "error"}
           {...(!busy && { onDismiss: close })}
@@ -263,8 +279,8 @@ export function ChannelLifecycleDialog({
         }}
         title={
           action === "delete"
-            ? `Delete ${channelName}?`
-            : `${copy.title}: ${channelName}`
+            ? t`Delete ${channelName}?`
+            : t`${titleLabel}: ${channelName}`
         }
         description={
           pausedUntil === undefined
@@ -278,7 +294,7 @@ export function ChannelLifecycleDialog({
         actions={
           <>
             <Button ref={cancel} type="button" onClick={close}>
-              Cancel
+              {t`Cancel`}
             </Button>
             <Button
               type="button"

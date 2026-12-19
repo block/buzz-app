@@ -1,5 +1,7 @@
 // The session of the conversation an agent's profile was opened from, set
 // apart above the agent's other conversations. Types list their own sessions.
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { formatItemTimestamp } from "../../shared/datetime";
 import { useClockFormat } from "../../shared/clock-preference";
@@ -21,6 +23,13 @@ type Saved = Readonly<
 >;
 
 type Place = Readonly<{ channelId: string; root?: string }>;
+
+// The place is a logic key; its display word is localized separately.
+const PLACE_WORDS = {
+  thread: msg`thread`,
+  channel: msg`channel`,
+  community: msg`community`,
+} as const;
 
 /** The session for `conversation`: its thread's, else its channel's, which is
  * the one session a channel-scoped agent or a DM keeps. This build's saved
@@ -221,6 +230,7 @@ export function ConversationName({
   title?: string;
   className?: string;
 }) {
+  const { t } = useLingui();
   const Icon =
     session.community || session.name === undefined
       ? undefined
@@ -233,7 +243,7 @@ export function ConversationName({
       {Icon && <Icon size={16} className="shrink-0" aria-hidden="true" />}
       <span className="truncate">
         {session.community
-          ? "Community session"
+          ? t`Community session`
           : session.name || session.channelId.slice(0, 8)}
       </span>
     </span>
@@ -264,6 +274,7 @@ export function OpenedConversation({
   detail?: ReactNode;
   onView(): void;
 }) {
+  const { t } = useLingui();
   useClockFormat();
   const id = useId();
   const place = session?.community
@@ -271,9 +282,14 @@ export function OpenedConversation({
     : (session ? session.root : conversation.rootId)
       ? "thread"
       : "channel";
+  const placeWord = t(PLACE_WORDS[place]);
+  const lastActive = session?.at
+    ? formatItemTimestamp(session.at / 1000, { withTime: true })
+    : undefined;
+  const transcriptName = session?.name || session?.channelId.slice(0, 8);
   return (
     <section aria-labelledby={id} className={styles.section}>
-      <InlineHeader id={id} title={`This ${place}`} />
+      <InlineHeader id={id} title={t`This ${placeWord}`} />
       <SettingsGroup layout="form">
         {/* The detail sits with its row, as in a type's own session lists. */}
         <div className="grid gap-2">
@@ -286,39 +302,35 @@ export function OpenedConversation({
                     className="text-label-sm"
                   />
                   <span className="block text-body-sm text-subtle">
-                    {[
-                      status,
-                      session.at &&
-                        `Last active ${formatItemTimestamp(session.at / 1000, { withTime: true })}`,
-                    ]
+                    {[status, lastActive && t`Last active ${lastActive}`]
                       .filter(Boolean)
-                      .join(" · ") || `${harness} session`}
+                      .join(" · ") || t`${harness} session`}
                   </span>
                 </span>
                 <Button
                   variant="subtle"
                   size="sm"
-                  aria-label={`View transcript: ${session.name || session.channelId.slice(0, 8)}`}
+                  aria-label={t`View transcript: ${transcriptName}`}
                   onClick={onView}
                 >
-                  View transcript
+                  {t`View transcript`}
                 </Button>
               </>
             ) : searching ? (
               <span role="status" className="text-body-sm text-subtle">
-                Looking for a {harness} session…
+                {t`Looking for a ${harness} session…`}
               </span>
             ) : error ? (
               <span role="alert" className="text-body-sm">
-                Could not look for a {harness} session: {error}
+                {t`Could not look for a ${harness} session: ${error}`}
               </span>
             ) : (
               <span className="grid gap-1">
                 <span className="text-label">
-                  No {harness} session here yet
+                  {t`No ${harness} session here yet`}
                 </span>
                 <span className="text-body-sm text-subtle">
-                  One starts when you mention the agent in this {place}.
+                  {t`One starts when you mention the agent in this ${placeWord}.`}
                 </span>
               </span>
             )}

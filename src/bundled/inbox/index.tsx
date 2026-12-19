@@ -1,4 +1,7 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { threadClaims } from "../../features/pages/message-link";
+import type { Page } from "../../features/pages/service";
 import type { PluginModule } from "../../plugins/api";
 import { InboxBadge } from "./InboxBadge";
 import { InboxPage } from "./InboxPage";
@@ -34,20 +37,23 @@ export const apply: PluginModule["apply"] = (ctx) => {
         void navigator.open(inboxRouteTarget(params));
       },
     });
-  open("open-unread", "Open unread in Activity", "a", 20, {
+  open("open-unread", i18n._(msg`Open unread in Activity`), "a", 20, {
     activity: "all",
     attention: "unread",
   });
-  open("open-threads", "Open threads in Activity", "t", 30, {
+  open("open-threads", i18n._(msg`Open threads in Activity`), "t", 30, {
     activity: "threads",
   });
-  open("open-mentions", "Open mentions in Activity", "m", 40, {
+  open("open-mentions", i18n._(msg`Open mentions in Activity`), "m", 40, {
     activity: "mentions",
   });
-  open("open-dms", "Open DMs in Activity", "k", 50, { activity: "dms" });
-  ctx.pages.register({
+  open("open-dms", i18n._(msg`Open DMs in Activity`), "k", 50, {
+    activity: "dms",
+  });
+  // The title resolves at registration, so PageSearch would otherwise match
+  // the startup language's name forever. Re-register on a language change.
+  const page: Omit<Page, "title"> = {
     id: "inbox",
-    title: "Activity",
     layout: "workspace",
     primary: true,
     route: { version: 1, validate: isInboxRoute },
@@ -64,5 +70,16 @@ export const apply: PluginModule["apply"] = (ctx) => {
     preview: ({ close }) => (
       <InboxPreview relay={relay} navigator={navigator} close={close} />
     ),
+  };
+  let remove: (() => void) | undefined;
+  const show = () => {
+    remove?.();
+    remove = ctx.pages.register({ ...page, title: i18n._(msg`Activity`) });
+  };
+  show();
+  const off = i18n.on("change", show);
+  ctx.effect(() => () => {
+    off();
+    remove?.();
   });
 };

@@ -1,3 +1,5 @@
+import { i18n } from "../../features/localization/service";
+import { msg } from "@lingui/core/macro";
 import {
   createContext,
   useCallback,
@@ -148,7 +150,7 @@ export function PanelWorkspace({
   actions,
   identity,
   main = false,
-  label = "Panel tabs",
+  label = i18n._(msg`Panel tabs`),
   focusOnMount = true,
   adoptSelection,
   tabMenu,

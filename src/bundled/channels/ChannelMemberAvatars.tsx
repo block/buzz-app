@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useProfileGeneration } from "../../features/relay/react";
 import {
   useCallback,
@@ -29,6 +30,7 @@ export function ChannelMemberAvatars({
   session: RelaySession;
   channelId: string;
 }) {
+  const { t } = useLingui();
   const profiles = useSyncExternalStore(
     session.profiles.subscribe,
     session.profiles.snapshot,
@@ -134,7 +136,7 @@ export function ChannelMemberAvatars({
         size="small"
         shape="circle"
         alt=""
-        fallback={solo ? "Agents" : "Members"}
+        fallback={solo ? t`Agents` : t`Members`}
         fallbackContent={<Icon size="1rem" aria-hidden="true" />}
       />
     );
@@ -153,7 +155,7 @@ export function ChannelMemberAvatars({
                 profiles.get(id)?.name ??
                   agents.get(id)?.name ??
                   formatPublicKey(id) ??
-                  "Member",
+                  t`Member`,
               ),
               src: avatarMedia(picture(id), session.media),
               shape: isAgent(id) ? "squircle" : "circle",

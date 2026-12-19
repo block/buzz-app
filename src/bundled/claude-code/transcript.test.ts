@@ -1402,7 +1402,7 @@ it("matches each accepted working poll to a full read of the same session bytes"
     await readTranscript(disk, ...args, undefined, poll);
   };
   const append = (...records: string[]) =>
-    appendFileSync(path, records.join("\n") + "\n");
+    appendFileSync(path, `${records.join("\n")}\n`);
   const latest = () => readLatestTurns(native, ...args, undefined, poll);
   const accept = async (shape: string, ...records: string[]) => {
     append(...records);

@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import {
   capabilitiesFrom,
   createPermissions,
@@ -65,7 +67,10 @@ export function createDevSession() {
   };
   const check = (expected: Credential) => {
     if (disposed || expected !== owner)
-      throw new DOMException("Builderlab session changed.", "AbortError");
+      throw new DOMException(
+        i18n._(msg`Builderlab session changed.`),
+        "AbortError",
+      );
   };
   async function project(next: State) {
     if (disposed) return;
@@ -111,7 +116,7 @@ export function createDevSession() {
         if (!response.ok) throw new Error("Capability check failed");
         const result = await response.json();
         if (result?.revision !== current.revision)
-          throw new Error("Builderlab session changed");
+          throw new Error(i18n._(msg`Builderlab session changed`));
         return result;
       },
       changed(capabilities) {

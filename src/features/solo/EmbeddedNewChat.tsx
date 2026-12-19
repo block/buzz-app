@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useCallback,
   useEffect,
@@ -38,6 +39,7 @@ function EmbeddedNewChatVisit({
   navigation: Navigation;
   extensions: ConversationExtensions;
 }) {
+  const { t } = useLingui();
   const connection = useSyncExternalStore(
     relay.subscribe,
     relay.snapshot,
@@ -113,7 +115,7 @@ function EmbeddedNewChatVisit({
   )
     return (
       <p role="status">
-        New chat is unavailable while this community is connecting.
+        {t`New chat is unavailable while this community is connecting.`}
       </p>
     );
   return (
@@ -161,7 +163,7 @@ function EmbeddedNewChatVisit({
             "error",
             retry
               ? {
-                  label: "Retry restoring message",
+                  label: t`Retry restoring message`,
                   onClick: () => void retry(),
                   timeout: Infinity,
                   onDismiss: abandon,

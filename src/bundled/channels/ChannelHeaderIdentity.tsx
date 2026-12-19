@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import type { ComponentProps } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
@@ -12,20 +15,20 @@ type AccessChannel = Pick<
 >;
 
 const soloReadOnlyAccess = Object.freeze({
-  title: "Chat access",
-  label: (name: string) => `Chat access for ${name}`,
+  title: i18n._(msg`Chat access`),
+  label: (name: string) => i18n._(msg`Chat access for ${name}`.id, { name }),
 });
 const soloAccess = Object.freeze({
-  title: "Share access",
-  label: (name: string) => `Share access to ${name}`,
+  title: i18n._(msg`Share access`),
+  label: (name: string) => i18n._(msg`Share access to ${name}`.id, { name }),
 });
 const readOnlyAccess = Object.freeze({
-  title: "Channel access",
-  label: (name: string) => `Channel access for ${name}`,
+  title: i18n._(msg`Channel access`),
+  label: (name: string) => i18n._(msg`Channel access for ${name}`.id, { name }),
 });
 const manageAccess = Object.freeze({
-  title: "Manage members",
-  label: (name: string) => `Manage members of ${name}`,
+  title: i18n._(msg`Manage members`),
+  label: (name: string) => i18n._(msg`Manage members of ${name}`.id, { name }),
 });
 
 /** What the viewer can do in a conversation's access dialog: its title, and
@@ -62,10 +65,12 @@ export function ChannelHeaderIdentity({
   /** From `memberAccess`, so the name matches the dialog it opens. */
   access: ReturnType<typeof memberAccess>;
 }) {
+  const { t } = useLingui();
+  const accessLabel = access.label(name);
   return (
     <SurfaceButton
       {...props}
-      aria-label={`${access.label(name)}${detail ? `, ${detail}` : ""}`}
+      aria-label={detail ? t`${accessLabel}, ${detail}` : accessLabel}
       title={detail ?? access.title}
       aria-haspopup="dialog"
       className={styles.identity}

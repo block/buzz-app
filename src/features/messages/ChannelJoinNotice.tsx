@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import {
   useEffect,
   useLayoutEffect,
@@ -9,6 +11,9 @@ import type { ChannelLifecycleCapability } from "../relay/channel-lifecycle";
 import { ChannelLifecycleUnconfirmed } from "../relay/channel-lifecycle";
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Messages.module.css";
+
+// The place prop is a logic key; its display word is localized separately.
+const PLACE_WORDS = { chat: msg`chat`, channel: msg`channel` } as const;
 
 /** Archived and read-only channels share the public preview's lower notice.
  * Public previews offer Join; the admission role determines whether joining enables composition.
@@ -44,6 +49,8 @@ export function ChannelJoinNotice({
   /** The host owns archive recovery and its confirmation. */
   children?: ReactNode;
 }) {
+  const { t } = useLingui();
+  const placeWord = t(PLACE_WORDS[place]);
   const notice = useRef<HTMLElement>(null);
   const [revealedChannel, setRevealedChannel] = useState<string>();
   const visible =
@@ -85,10 +92,10 @@ export function ChannelJoinNotice({
           channelId,
           error:
             reason instanceof ChannelLifecycleUnconfirmed
-              ? "Join may have taken effect, but it is not confirmed yet. Try again to check."
+              ? t`Join may have taken effect, but it is not confirmed yet. Try again to check.`
               : reason instanceof Error
                 ? reason.message
-                : `Couldn’t join this ${place}.`,
+                : t`Couldn’t join this ${placeWord}.`,
         });
       },
     );
@@ -100,12 +107,12 @@ export function ChannelJoinNotice({
       ref={notice}
       aria-label={
         archived
-          ? `Archived ${place}`
+          ? t`Archived ${placeWord}`
           : readOnly
-            ? `Read-only ${place}`
+            ? t`Read-only ${placeWord}`
             : place === "chat"
-              ? "Chat preview"
-              : "Channel preview"
+              ? t`Chat preview`
+              : t`Channel preview`
       }
       aria-hidden={!visible}
       inert={!visible}
@@ -120,14 +127,16 @@ export function ChannelJoinNotice({
           className={`max-w-md px-2 text-center text-body-sm text-subtle${archived && archivedMessage ? " my-2" : ""}`}
         >
           {archived
-            ? (archivedMessage ?? `This ${place} is archived`)
+            ? (archivedMessage ?? t`This ${placeWord} is archived`)
             : readOnly
               ? joinRole === "guest"
-                ? `This ${place} is read-only${canJoin ? ". Join to keep it in your sidebar and appear as a viewer." : ""}`
-                : "Read-only access"
+                ? canJoin
+                  ? t`This ${placeWord} is read-only. Join to keep it in your sidebar and appear as a viewer.`
+                  : t`This ${placeWord} is read-only`
+                : t`Read-only access`
               : canJoin
-                ? `Join ${place} to send messages`
-                : `You’re previewing this ${place}`}
+                ? t`Join ${placeWord} to send messages`
+                : t`You’re previewing this ${placeWord}`}
         </p>
         {canJoin && (
           <Button
@@ -136,7 +145,7 @@ export function ChannelJoinNotice({
             loading={pending}
             onClick={join}
           >
-            Join
+            {t`Join`}
           </Button>
         )}
         {archived && children}

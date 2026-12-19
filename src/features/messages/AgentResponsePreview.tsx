@@ -7,6 +7,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { useLingui } from "@lingui/react/macro";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { RobotIcon } from "../../shared/design-system/icons";
 import { profileTarget } from "../profiles/target";
@@ -66,6 +67,7 @@ export function AgentResponsePreview({
   canOpenProfile?: ((target: string) => boolean) | undefined;
   openProfile?: ((target: string) => boolean) | undefined;
 }) {
+  const { t } = useLingui();
   // Every group's avatar sits on its first row; a continuation keeps only
   // the label, which names the row while its byline is omitted.
   const offered = useContext(MessageGroupContext);
@@ -154,7 +156,7 @@ export function AgentResponsePreview({
                     data-focus-handoff-skip={onClick ? "" : undefined}
                     title={agent.name}
                     aria-label={
-                      onClick ? `View ${agent.name} profile` : undefined
+                      onClick ? t`View ${agent.name} profile` : undefined
                     }
                     onClick={onClick}
                   >

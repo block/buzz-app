@@ -1,3 +1,6 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
+
 type CheckCounts = Record<
   | "failing"
   | "cancelled"
@@ -49,7 +52,7 @@ const resultLabels: Record<string, string> = {
   skipped: "Skipped",
   neutral: "Neutral",
   queued: "Queued",
-  in_progress: "In progress",
+  in_progress: i18n._(msg`In progress`),
   waiting: "Waiting",
   pending: "Pending",
   requested: "Requested",

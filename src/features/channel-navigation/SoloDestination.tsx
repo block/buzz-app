@@ -1,3 +1,6 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
 import { useSoloRowActivation } from "./useSoloRowActivation";
 import { useSpringLoaded } from "../messages/spring-loaded-drag";
 import { SoloChatTitle } from "../solo/SoloChatTitle";
@@ -86,9 +89,12 @@ type ConversationState = Readonly<{
 const ConversationContext = createContext<ConversationState | undefined>(
   undefined,
 );
+const actionsForLabel = (name: string) =>
+  i18n._({ ...msg`Actions for {name}`, values: { name } });
 
 /** Stable component identity: a source update never remounts every destination. */
 export function RegionConversation(props: SoloConversationProps) {
+  const { t } = useLingui();
   const context = useContext(RegionDestinationContext);
   const handoff = useChannelNavigation();
   const instanceId = useId();
@@ -108,7 +114,9 @@ export function RegionConversation(props: SoloConversationProps) {
   );
   const visible = !!channel && !!context?.live.has(channel.id);
   const [dialog, setDialog] = useState<"rename" | "settings" | "share">();
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<
+    { kind: "owned-action-failed" } | { kind: "raw"; text: string }
+  >();
   const focusProps = useDestinationFocus(root, props.channelId, visible);
   const focusTarget = () =>
     root.current?.querySelector<HTMLElement>("[data-solo-destination-id]") ??
@@ -129,7 +137,9 @@ export function RegionConversation(props: SoloConversationProps) {
         channel={channel}
         onShare={() => active() && setDialog("share")}
         onSettings={() => active() && setDialog("settings")}
-        onReadResult={setError}
+        onReadResult={(result) =>
+          setError(result ? { kind: "raw", text: result } : undefined)
+        }
         onLifecycle={
           handoff
             ? (action) => {
@@ -187,10 +197,10 @@ export function RegionConversation(props: SoloConversationProps) {
                     if (!active()) return;
                     try {
                       void Promise.resolve(action.onSelect()).catch(() => {
-                        if (active()) setError("The action could not run.");
+                        if (active()) setError({ kind: "owned-action-failed" });
                       });
                     } catch {
-                      setError("The action could not run.");
+                      setError({ kind: "owned-action-failed" });
                     }
                   };
                 }}
@@ -291,7 +301,14 @@ export function RegionConversation(props: SoloConversationProps) {
         />
       )}
       {error && (
-        <ToastNotice title={error} onDismiss={() => setError(undefined)} />
+        <ToastNotice
+          title={
+            error.kind === "owned-action-failed"
+              ? t`The action could not run.`
+              : error.text
+          }
+          onDismiss={() => setError(undefined)}
+        />
       )}
     </div>
   );
@@ -384,7 +401,7 @@ function ConversationMenu({ children }: { children: ReactNode }) {
         {children}
       </ContextMenuTrigger>
       <MenuPopup
-        aria-label={`Actions for ${state.channel.name}`}
+        aria-label={actionsForLabel(state.channel.name)}
         anchor={anchor}
         ref={(element) => {
           if (element) popup.current = element;
@@ -417,13 +434,13 @@ function ConversationActions() {
             data-solo-row-action=""
             variant="bare"
             size="compact"
-            aria-label={`Actions for ${state.channel.name}`}
+            aria-label={actionsForLabel(state.channel.name)}
             icon={<DotsThreeIcon size={15} strokeWidth={2.5} />}
           />
         )}
       />
       <MenuPopup
-        aria-label={`Actions for ${state.channel.name}`}
+        aria-label={actionsForLabel(state.channel.name)}
         side="right"
         align="start"
         ref={(element) => {

@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import type { MessageDescriptor } from "@lingui/core";
 import type { Communities, Membership } from "./service";
 import {
   CommunityDepartureError,
@@ -8,6 +9,19 @@ import {
   removeCommunityFromDevice,
   removedFromDeviceText,
 } from "./departure";
+
+/** Compiles message sources as en-US, substituting placeholder values.
+ * The macro stores the readable source in `message` and a generated hash in
+ * `id`; the source is what an en-US lookup falls back to, so it is what this
+ * helper must render. */
+const en = (
+  message: MessageDescriptor,
+  values?: Record<string, unknown>,
+): string =>
+  Object.entries(values ?? {}).reduce(
+    (text, [key, value]) => text.split(`{${key}}`).join(String(value)),
+    message.message ?? message.id,
+  );
 
 const api = vi.hoisted(() => ({ requestLeave: vi.fn() }));
 vi.mock("./api", async (actual) => ({
@@ -169,21 +183,22 @@ it("distinguishes relay and post-settlement device failures", async () => {
 });
 
 it("uses outcome-specific success and cleanup-failure copy", () => {
-  expect(removedFromDeviceText("Acme", false)).toBe(
+  expect(removedFromDeviceText(en, "Acme", false)).toBe(
     "Acme was removed from this device. Your membership wasn’t changed. You can add it again later.",
   );
-  expect(removedFromDeviceText("Acme", true)).toBe(
+  expect(removedFromDeviceText(en, "Acme", true)).toBe(
     "Acme was removed from this device. Your membership wasn’t changed. You can add it again later. Some saved data couldn’t be cleared.",
   );
-  expect(leftCommunityText("Acme", "left", false)).toBe("Left Acme.");
-  expect(leftCommunityText("Acme", "already-absent", false)).toBe(
+  expect(leftCommunityText(en, "Acme", "left", false)).toBe("Left Acme.");
+  expect(leftCommunityText(en, "Acme", "already-absent", false)).toBe(
     "You were no longer a member of Acme, so it was removed from this device.",
   );
-  expect(leftCommunityText("Acme", "access-revoked", true)).toBe(
+  expect(leftCommunityText(en, "Acme", "access-revoked", true)).toBe(
     "You’re currently banned from Acme, so the leave was refused. It was removed from this device and can be added again by its URL if access is restored. Some saved data couldn’t be cleared.",
   );
   expect(
     leaveCleanupFailureText(
+      en,
       "Acme",
       new Error("Quota exceeded."),
       "already-absent",
@@ -193,6 +208,7 @@ it("uses outcome-specific success and cleanup-failure copy", () => {
   );
   expect(
     leaveCleanupFailureText(
+      en,
       "Acme",
       new Error("Storage locked."),
       "access-revoked",

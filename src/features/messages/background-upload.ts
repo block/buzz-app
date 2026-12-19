@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { UploadError, type UploadedAttachment } from "../relay/attachments";
 import type { ComposerSession } from "./composer-session";
@@ -12,8 +14,16 @@ import {
 
 const recoveryNotice = (recovery: boolean | "conflict", to: string) =>
   recovery === "conflict"
-    ? `Failed send to ${to} was kept because its draft changed. Clear that draft, then retry recovery before leaving this session.`
-    : `Could not restore the failed send to ${to}. Retry recovery before leaving this session.`;
+    ? i18n._(
+        msg`Failed send to ${to} was kept because its draft changed. Clear that draft, then retry recovery before leaving this session.`
+          .id,
+        { to },
+      )
+    : i18n._(
+        msg`Could not restore the failed send to ${to}. Retry recovery before leaving this session.`
+          .id,
+        { to },
+      );
 
 /** Where a send is going: its conversation's name and, unless only its own
  * entry point opens it (a huddle), a link that opens it. */
@@ -134,7 +144,7 @@ function reason(error: unknown, files: readonly DraftAttachment[]) {
     return unsupportedTypes(refused.map((item) => item.file.name));
   return error instanceof Error && error.message
     ? error.message
-    : "Unknown error";
+    : i18n._(msg`Unknown error`);
 }
 
 /** Takes admitted files after Send; files upload in order, then publish once.
@@ -175,10 +185,15 @@ export function sendInBackground(
       // Session aborts (access change, cache clear, close) restore like failures.
       if (!signal.aborted) {
         if (uploaded) preparationError = error;
+        const destinationName = destination.name;
         failure = {
           title: uploaded
-            ? `Message to ${destination.name} failed to send`
-            : `Upload to ${destination.name} failed`,
+            ? i18n._(msg`Message to ${destinationName} failed to send`.id, {
+                destinationName,
+              })
+            : i18n._(msg`Upload to ${destinationName} failed`.id, {
+                destinationName,
+              }),
           description: reason(error, store.snapshot()),
         };
       }

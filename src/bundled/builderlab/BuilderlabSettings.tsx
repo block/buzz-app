@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import {
   useLayoutEffect,
   useRef,
@@ -23,17 +25,17 @@ import styles from "./BuilderlabSettings.module.css";
 const sections = [
   {
     id: "agents",
-    title: "Remote agents",
+    title: msg`Remote agents`,
     icon: RobotIcon,
-    description: "Agents take on work for you in Buzz.",
-    action: "Set up an agent",
+    description: msg`Agents take on work for you in Buzz.`,
+    action: msg`Set up an agent`,
   },
   {
     id: "communities",
-    title: "Communities",
+    title: msg`Communities`,
     icon: GlobeIcon,
-    description: "Spaces where your team and agents talk.",
-    action: "Create a community",
+    description: msg`Spaces where your team and agents talk.`,
+    action: msg`Create a community`,
   },
   {
     id: "connections",
@@ -89,6 +91,7 @@ export function BuilderlabSettings({
   /** The sign-in server remote agents use, when it is not this account's. */
   agentServer?: string | undefined;
 }) {
+  const { t } = useLingui();
   const [selected, setSelected] = useState(initialSection);
   const triggers = useRef<Partial<Record<Section, HTMLElement | null>>>({});
   const back = useRef<HTMLButtonElement | null>(null);
@@ -112,8 +115,8 @@ export function BuilderlabSettings({
   const navigation = (
     <IconButton
       ref={back}
-      aria-label="Back to Builderlab"
-      title="Back to Builderlab"
+      aria-label={t`Back to Builderlab`}
+      title={t`Back to Builderlab`}
       hint="familiar"
       icon={<CaretLeftIcon />}
       onClick={() => {
@@ -146,7 +149,7 @@ export function BuilderlabSettings({
           id="builderlab-title"
           title={
             selected === "agents"
-              ? `Remote agents${agentCount === undefined ? "" : ` (${agentCount})`}${agentServer ? ` · ${agentServer}` : ""}`
+              ? t`Remote agents${agentCount === undefined ? "" : ` (${agentCount})`}${agentServer ? ` · ${agentServer}` : ""}`
               : selected === "connections"
                 ? "Connections"
                 : "Builderlab"
@@ -160,17 +163,20 @@ export function BuilderlabSettings({
         <div className={styles.grid}>
           {ordered.map(({ id, title, icon: Icon, description, action }) => {
             const state = summaries?.[id] ?? { kind: "empty" };
+            const titleText = typeof title === "string" ? title : t(title);
+            const moreCount =
+              state.kind === "filled" ? state.items.length - 3 : 0;
             return (
               <section
                 key={id}
                 className={styles.card}
-                aria-label={title}
+                aria-label={titleText}
                 data-state={state.kind}
               >
                 <div className={styles.top}>
                   <h3 className={`${styles.title} text-label-sm`}>
                     <Icon size={24} aria-hidden="true" />
-                    {title}
+                    {titleText}
                   </h3>
                   <span className={styles.action}>
                     <IconButton
@@ -179,7 +185,7 @@ export function BuilderlabSettings({
                       }}
                       variant="prominent"
                       shape="round"
-                      aria-label={`Open ${title}`}
+                      aria-label={t`Open ${titleText}`}
                       icon={<ArrowUpRightIcon size={16} aria-hidden="true" />}
                       onClick={() => open(id)}
                     />
@@ -190,15 +196,21 @@ export function BuilderlabSettings({
                     <div className={styles.prompt}>
                       <p className="m-0 text-body-sm text-subtle">
                         {state.kind === "unavailable"
-                          ? "Not available for this account"
-                          : description}
+                          ? t`Not available for this account`
+                          : typeof description === "string"
+                            ? description
+                            : t(description)}
                       </p>
                       <Button
                         variant="link"
                         size="text"
                         onClick={() => open(id)}
                       >
-                        {state.kind === "unavailable" ? "Learn more" : action}{" "}
+                        {state.kind === "unavailable"
+                          ? t`Learn more`
+                          : typeof action === "string"
+                            ? action
+                            : t(action)}{" "}
                         <ArrowRightIcon aria-hidden="true" />
                       </Button>
                     </div>
@@ -217,7 +229,7 @@ export function BuilderlabSettings({
                       </ul>
                       {state.items.length > 3 && (
                         <p className="m-0 text-caption text-subtle">
-                          +{state.items.length - 3} more
+                          {t`+${moreCount} more`}
                         </p>
                       )}
                     </>
@@ -226,7 +238,7 @@ export function BuilderlabSettings({
                       {state.kind === "pending" ? "…" : "—"}
                       {state.kind === "failed" && (
                         <span className="ml-1 text-caption text-subtle">
-                          Couldn’t load
+                          {t`Couldn’t load`}
                         </span>
                       )}
                     </p>

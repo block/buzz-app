@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import { motion, useReducedMotion } from "motion/react";
 import { useState } from "react";
 import { AvatarCropFrame } from "../../features/profiles/AvatarCrop";
@@ -10,16 +12,16 @@ import { EmojiSwap } from "./EmojiSwap";
 
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 const endings = [
-  "So… what are we getting into?",
-  "Got a weird idea? I’m listening.",
-  "Big plans? Tiny question? Hit me.",
-  "What’s our first side quest?",
-  "I’m new here. What should I know?",
-  "Tell me your most ‘hear me out’ idea.",
-  "Your next rabbit hole has a plus-one.",
-  "You bring the half-baked idea. We’ll figure out the rest.",
-  "Go on, I’m all ears. Metaphorically.",
-  "All right. What’s the plot?",
+  msg`So… what are we getting into?`,
+  msg`Got a weird idea? I’m listening.`,
+  msg`Big plans? Tiny question? Hit me.`,
+  msg`What’s our first side quest?`,
+  msg`I’m new here. What should I know?`,
+  msg`Tell me your most ‘hear me out’ idea.`,
+  msg`Your next rabbit hole has a plus-one.`,
+  msg`You bring the half-baked idea. We’ll figure out the rest.`,
+  msg`Go on, I’m all ears. Metaphorically.`,
+  msg`All right. What’s the plot?`,
 ] as const;
 
 export function RemoteAgentIntroduction({
@@ -33,9 +35,12 @@ export function RemoteAgentIntroduction({
   community?: string | undefined;
   builderlab: boolean;
 }) {
-  const [finish] = useState(
-    () => endings[Math.floor(Math.random() * endings.length)] ?? endings[0],
-  );
+  const { t } = useLingui();
+  const [finish] = useState(() => {
+    const ending =
+      endings[Math.floor(Math.random() * endings.length)] ?? endings[0];
+    return t(ending);
+  });
   // The picture is still the original upload; the crop is painted on save.
   // If it fails to load, the portrait's own fallback and retries take over.
   const [unframed, setUnframed] = useState(false);
@@ -45,17 +50,17 @@ export function RemoteAgentIntroduction({
     community,
     "small",
   );
-  const hello = `Hi, I’m ${name}.`;
+  const hello = t`Hi, I’m ${name}.`;
   const opening = builderlab
-    ? "Since I’m a remote agent hosted by "
-    : "I work on another computer";
+    ? t`Since I’m a remote agent hosted by `
+    : t`I work on another computer`;
   const provider = builderlab ? "Builderlab" : "";
-  const ready = builderlab ? ", I’m always ready for you." : ".";
+  const ready = builderlab ? t`, I’m always ready for you.` : ".";
   const online = builderlab
-    ? "You can chat with me from your phone, even when this computer is off. "
-    : "My availability and file access depend on that computer’s setup.";
+    ? t`You can chat with me from your phone, even when this computer is off. `
+    : t`My availability and file access depend on that computer’s setup.`;
   const files = builderlab
-    ? "I just won’t be able to open files on this computer."
+    ? t`I just won’t be able to open files on this computer.`
     : "";
   const openingStart = hello.length;
   const providerStart = openingStart + opening.length;
@@ -154,7 +159,7 @@ export function RemoteAgentIntroduction({
       <motion.div
         className={styles.remotePortrait}
         role="img"
-        aria-label={`${name}’s avatar`}
+        aria-label={t`${name}’s avatar`}
         initial={reducedMotion ? false : { opacity: 0, scale: 0.75 }}
         animate={{ opacity: 1, scale: 1 }}
         transition={{ duration: reducedMotion ? 0 : 0.28, ease: "easeOut" }}

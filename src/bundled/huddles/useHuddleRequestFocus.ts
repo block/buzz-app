@@ -1,4 +1,9 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useCallback, useLayoutEffect, useRef } from "react";
+
+/** The main window's search button label, resolved in the active locale. */
+const SEARCH_BUG_BUTTON = msg`Search Buzz`;
 
 /** Only transfer focus when it belonged to the request being replaced. */
 export function useHuddleRequestFocus(
@@ -20,7 +25,9 @@ export function useHuddleRequestFocus(
       // Cancel/failure removes the request. Search survives it in the main app;
       // the native companion closes and returns focus to its owning window.
       document
-        .querySelector<HTMLButtonElement>('[aria-label="Search Buzz"]')
+        .querySelector<HTMLButtonElement>(
+          `[aria-label="${i18n._(SEARCH_BUG_BUTTON)}"]`,
+        )
         ?.focus({ preventScroll: true });
       retry.current = document.activeElement;
     }

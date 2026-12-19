@@ -1,7 +1,10 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { Accordion } from "../../shared/design-system/ui/Accordion";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ToastNotice } from "../../shared/design-system/ui/Toast";
+import { i18n } from "../localization/service";
 import { messagePreview } from "../notifications/content";
 import type { RelayEvent } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
@@ -14,7 +17,12 @@ const names = (agents: readonly Agent[]) =>
     agents.map((agent) => agent.name),
   );
 const pickedUp = (agents: readonly Agent[]) =>
-  `${names(agents)} picked up where ${agents.length === 1 ? "it" : "they"} left off.`;
+  i18n._(
+    msg`${names(agents)} ${plural(agents.length, {
+      one: "picked up where it left off.",
+      other: "picked up where they left off.",
+    })}`,
+  );
 /** Why the interrupted agents stopped: Buzz closing or reloading, a change of
  * their harness, their harness being signed out, or more than one of those. */
 const stopped = (service: Agents, agents: readonly Agent[]) => {
@@ -24,21 +32,36 @@ const stopped = (service: Agents, agents: readonly Agent[]) => {
       !switched.includes(agent) && !!service.interruptedBySignIn?.(agent),
   );
   const closed = agents.length - switched.length - signedOut.length;
-  const one = agents.length === 1;
-  const was = one ? "was" : "were";
-  const its = one ? "its" : "their";
   if (switched.length === agents.length)
-    return `${names(agents)} ${was} stopped when ${its} harness changed.`;
+    return i18n._(
+      msg`${names(agents)} ${plural(agents.length, {
+        one: "was stopped when its harness changed.",
+        other: "were stopped when their harness changed.",
+      })}`,
+    );
   if (signedOut.length === agents.length)
-    return `${names(agents)} ${was} stopped when ${its} harness was signed out.`;
+    return i18n._(
+      msg`${names(agents)} ${plural(agents.length, {
+        one: "was stopped when its harness was signed out.",
+        other: "were stopped when their harness was signed out.",
+      })}`,
+    );
   if (!switched.length && !signedOut.length)
-    return `${names(agents)} ${was} working when Buzz closed or reloaded.`;
+    return i18n._(
+      msg`${names(agents)} ${plural(agents.length, {
+        one: "was working when Buzz closed or reloaded.",
+        other: "were working when Buzz closed or reloaded.",
+      })}`,
+    );
   const causes = [
-    ...(closed ? ["when Buzz closed or reloaded"] : []),
-    ...(switched.length ? ["when a harness changed"] : []),
-    ...(signedOut.length ? ["when a harness was signed out"] : []),
+    ...(closed ? [i18n._(msg`when Buzz closed or reloaded`)] : []),
+    ...(switched.length ? [i18n._(msg`when a harness changed`)] : []),
+    ...(signedOut.length ? [i18n._(msg`when a harness was signed out`)] : []),
   ];
-  return `${names(agents)} were stopped ${new Intl.ListFormat("en", { type: "disjunction" }).format(causes)}.`;
+  const causeList = new Intl.ListFormat(i18n.locale, {
+    type: "disjunction",
+  }).format(causes);
+  return i18n._(msg`${names(agents)} were stopped ${causeList}.`);
 };
 
 /** Asks the owner whether agents that were working when the app last closed
@@ -47,6 +70,7 @@ const stopped = (service: Agents, agents: readonly Agent[]) => {
  * resume such agents without asking. Then it says which resumed, and asks only about turns that still
  * need their answer. */
 export function InterruptedNotice({ agents }: { agents: Agents }) {
+  const { t } = useLingui();
   const snapshot = useAgentsSnapshot(agents);
   const interrupted = snapshot?.interrupted ?? [];
   const resumed = snapshot?.resumedAutomatically ?? [];
@@ -56,8 +80,8 @@ export function InterruptedNotice({ agents }: { agents: Agents }) {
         <ToastNotice
           title={
             resumed.length === 1
-              ? "Resumed interrupted agent"
-              : "Resumed interrupted agents"
+              ? t`Resumed interrupted agent`
+              : t`Resumed interrupted agents`
           }
           description={pickedUp(resumed)}
           tone="info"
@@ -69,8 +93,8 @@ export function InterruptedNotice({ agents }: { agents: Agents }) {
         <ToastNotice
           title={
             interrupted.length === 1
-              ? "Resume interrupted agent?"
-              : "Resume interrupted agents?"
+              ? t`Resume interrupted agent?`
+              : t`Resume interrupted agents?`
           }
           description={stopped(agents, interrupted)}
           details={
@@ -84,10 +108,10 @@ export function InterruptedNotice({ agents }: { agents: Agents }) {
             variant="prominent"
             onClick={agents.resumeInterrupted}
           >
-            Resume
+            {t`Resume`}
           </Button>
           <Button type="button" size="sm" onClick={agents.dismissInterrupted}>
-            Don’t resume
+            {t`Don’t resume`}
           </Button>
         </ToastNotice>
       )}
@@ -104,6 +128,7 @@ function InterruptedDetails({
   agents: Agents;
   interrupted: readonly Agent[];
 }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const groups = interrupted.map((agent) => {
     const turns = agents.interruptedTurns(agent);
@@ -169,10 +194,13 @@ function InterruptedDetails({
       items={[
         {
           value: "details",
-          title: `${count} ${count === 1 ? "mention" : "mentions"}`,
+          title: t`${count} ${plural(count, {
+            one: "mention",
+            other: "mentions",
+          })}`,
           content: (
             <section
-              aria-label="Interrupted conversations"
+              aria-label={t`Interrupted conversations`}
               // biome-ignore lint/a11y/noNoninteractiveTabindex: Scroll owner supports keyboard access to the overflowing list.
               tabIndex={0}
               className={`grid max-h-48 gap-3 overflow-y-auto ${styles.conversations}`}
@@ -222,7 +250,7 @@ function conversations(
     { key: string; channel: string; detail: string; count: number }
   >();
   for (const turn of turns) {
-    const channel = turn.channel?.name ?? "Unknown channel";
+    const channel = turn.channel?.name ?? i18n._(msg`Unknown channel`);
     const event =
       events === "failed"
         ? undefined
@@ -230,10 +258,10 @@ function conversations(
     if (!event) {
       const detail =
         events === undefined
-          ? "Checking…"
+          ? i18n._(msg`Checking…`)
           : events === "failed"
-            ? "Couldn’t load details"
-            : "Details unavailable";
+            ? i18n._(msg`Couldn’t load details`)
+            : i18n._(msg`Details unavailable`);
       rows.set(turn.id, { key: turn.id, channel, detail, count: 1 });
       continue;
     }
@@ -245,13 +273,15 @@ function conversations(
       rows.set(key, {
         key,
         channel,
-        detail: `${reply ? "Thread" : "In channel"} · “${messagePreview(event.content)}”`,
+        detail: `${
+          reply ? i18n._(msg`Thread`) : i18n._(msg`In channel`)
+        } · “${messagePreview(event.content)}”`,
         count: 1,
       });
   }
   return [...rows.values()].map(({ key, channel, detail, count }) => ({
     key,
     channel,
-    place: count > 1 ? `${detail} · ${count} mentions` : detail,
+    place: count > 1 ? `${detail} · ${i18n._(msg`${count} mentions`)}` : detail,
   }));
 }

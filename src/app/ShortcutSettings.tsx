@@ -4,6 +4,10 @@ import { PencilSimpleIcon, XIcon } from "../shared/design-system/icons";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import { Header, InlineHeader } from "../shared/design-system/ui/Header";
+import type { MessageDescriptor } from "@lingui/core";
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../features/localization/service";
 import {
   Fragment,
   useCallback,
@@ -45,6 +49,8 @@ type Row = Readonly<{
   key: string;
   title: string;
   owner: string;
+  /** Construction provenance: host-built row vs third-party plugin row. */
+  origin: "host" | "plugin";
   /** Owner-defined presentation order within the Settings category. */
   order: number;
   /** Native close/quit defaults are reserved, not user-rebindable. */
@@ -71,29 +77,32 @@ type Notice = Readonly<{
 }>;
 
 /** The message editor's own keys, shown read-only: it handles them before any shortcut. */
-const editorRows = (sendWithModEnter: boolean): readonly Row[] =>
+const editorRows = (
+  sendWithModEnter: boolean,
+  t: (message: MessageDescriptor) => string,
+): readonly Row[] =>
   [
     ...composerFormats.map((format) => ({
       title: format.label,
       bindings: formatBindings(format),
     })),
-    { title: "Add or edit link", bindings: linkBindings },
-    { title: "Undo", bindings: [{ key: "z", mod: true }] },
+    { title: t(msg`Add or edit link`), bindings: linkBindings },
+    { title: t(msg`Undo`), bindings: [{ key: "z", mod: true }] },
     {
-      title: "Redo",
+      title: t(msg`Redo`),
       bindings: [
         { key: "z", mod: true, shift: true },
         { key: "y", mod: true },
       ],
     },
     {
-      title: "Send message",
+      title: t(msg`Send message`),
       bindings: sendWithModEnter
         ? [{ key: "Enter", mod: true }]
         : [{ key: "Enter" }, { key: "Enter", mod: true }],
     },
     {
-      title: "New line",
+      title: t(msg`New line`),
       bindings: sendWithModEnter
         ? [{ key: "Enter" }, { key: "Enter", shift: true }]
         : [{ key: "Enter", shift: true }],
@@ -102,6 +111,7 @@ const editorRows = (sendWithModEnter: boolean): readonly Row[] =>
     key: `editor:${title}`,
     title,
     owner: "Message formatting",
+    origin: "host",
     order,
     readOnly: true,
     local: false,
@@ -109,7 +119,50 @@ const editorRows = (sendWithModEnter: boolean): readonly Row[] =>
     override: undefined,
     effective: bindings,
   }));
-const EDITOR_FORMAT_CHORDS = editorRows(false).flatMap((row) => row.effective);
+// Only the chords are read from this; message ids stand in for the unused titles.
+const EDITOR_FORMAT_CHORDS = editorRows(false, (message) => message.id).flatMap(
+  (row) => row.effective,
+);
+/** Display labels for titles and owners registered by other owners; functional ids and plugin names stay as-is. */
+const SHORTCUT_LABELS = {
+  "Focus message box": msg`Focus message box`,
+  "Focus main pane": msg`Focus main pane`,
+  "Focus side pane": msg`Focus side pane`,
+  "Focus next pane": msg`Focus next pane`,
+  "Set a status": msg`Set a status`,
+  "Open Settings": msg`Open Settings`,
+  "Reload Buzz": msg`Reload Buzz`,
+  "Close tab": msg`Close tab`,
+  "Edit selected message": msg`Edit selected message`,
+  "React to selected message": msg`React to selected message`,
+  "Reply in thread to selected message": msg`Reply in thread to selected message`,
+  "Mark unread from selected message": msg`Mark unread from selected message`,
+  "Delete selected message": msg`Delete selected message`,
+  "React to latest message": msg`React to latest message`,
+  Home: msg`Home`,
+  "Show keyboard shortcuts": msg`Show keyboard shortcuts`,
+  "Go back": msg`Go back`,
+  "Go forward": msg`Go forward`,
+  "Message formatting": msg`Message formatting`,
+  Bold: msg`Bold`,
+  Italic: msg`Italic`,
+  Strikethrough: msg`Strikethrough`,
+  Spoiler: msg`Spoiler`,
+  Code: msg`Code`,
+  "Code block": msg`Code block`,
+  "Bullet list": msg`Bullet list`,
+  "Ordered list": msg`Ordered list`,
+  Quote: msg`Quote`,
+  "Increase interface size": msg`Increase interface size`,
+  "Decrease interface size": msg`Decrease interface size`,
+  "Reset interface size": msg`Reset interface size`,
+  "Show next tab": msg`Show next tab`,
+  "Show previous tab": msg`Show previous tab`,
+} as const;
+const shortLabel = (label: string): string =>
+  Object.hasOwn(SHORTCUT_LABELS, label)
+    ? i18n._(SHORTCUT_LABELS[label as keyof typeof SHORTCUT_LABELS])
+    : label;
 
 /** Chords the message editor handles locally before the window dispatcher: undo/redo and line/document jumps. */
 const EDITOR_CHORDS: readonly KeyBinding[] = [
@@ -197,6 +250,7 @@ function useShortcutGroups({
   desktop?: boolean;
   apple?: boolean;
 }) {
+  const { t } = useLingui();
   const subscribeHost = useCallback(
     (listener: () => void) => shortcuts.hostSubscribe(listener),
     [shortcuts],
@@ -222,6 +276,7 @@ function useShortcutGroups({
     shortcut: NormalizedShortcut,
     owner: string,
     readOnly = false,
+    origin: "host" | "plugin" = "plugin",
     local = false,
     /** Native chords that keep working beside an override. */
     fixed: readonly KeyBinding[] = [],
@@ -231,6 +286,7 @@ function useShortcutGroups({
       key,
       title: shortcut.title,
       owner,
+      origin,
       order: shortcut.order,
       readOnly,
       local,
@@ -255,6 +311,7 @@ function useShortcutGroups({
             shortcut.binding.some((binding) =>
               includes(apple ? MAC_DESKTOP_CHORDS : DESKTOP_CHORDS, binding),
             ),
+          "host",
           shortcut.local,
           desktop && apple
             ? shortcut.binding.filter((binding) =>
@@ -273,7 +330,9 @@ function useShortcutGroups({
           sortKey: pluginId,
           rows: contributed
             .filter((shortcut) => shortcut.pluginId === pluginId)
-            .map((shortcut) => row(shortcut.key, shortcut, label)),
+            .map((shortcut) =>
+              row(shortcut.key, shortcut, label, false, "plugin"),
+            ),
         };
       })
       .sort(
@@ -292,11 +351,10 @@ function useShortcutGroups({
     ...groups,
     {
       id: "editor",
-      label: "Message formatting",
+      label: t`Message formatting`,
       sortKey: "editor",
-      description:
-        "Built into the message editor. These work while you type and can't be changed.",
-      rows: editorRows(sendWithModEnter),
+      description: t`Built into the message editor. These work while you type and can't be changed.`,
+      rows: editorRows(sendWithModEnter, t),
     },
   ];
   return { overrides, error, rows, shownGroups };
@@ -310,11 +368,12 @@ function ShortcutChords({
   chords: readonly KeyBinding[];
   apple: boolean;
 }) {
+  const { t } = useLingui();
   return (
     <span className="inline-flex flex-wrap items-center gap-1 text-body-sm text-subtle">
       {shownChords(chords).map((binding, index) => (
         <Fragment key={formatBinding(binding, apple).text}>
-          {index > 0 && <span>or</span>}
+          {index > 0 && <span>{t`or`}</span>}
           <KeyCombo binding={binding} apple={apple} />
         </Fragment>
       ))}
@@ -342,6 +401,7 @@ export function ShortcutSettings({
   /** Packaged desktop build, where close/quit chords belong to the shell. */
   desktop?: boolean;
 }) {
+  const { t } = useLingui();
   const { overrides, error, rows, shownGroups } = useShortcutGroups({
     shortcuts,
     bindings,
@@ -389,10 +449,10 @@ export function ShortcutSettings({
     const refuse = (message: string) =>
       setNotice({ key: target.key, tone: "error", message });
     if (binding.key === "Dead" || binding.key === "Unidentified")
-      return refuse("That key can’t be used for a shortcut. Try another.");
+      return refuse(t`That key can’t be used for a shortcut. Try another.`);
     if (otherPrimary)
       return refuse(
-        "The Windows/Command key isn’t used for shortcuts on this device. Try Control or Alt.",
+        t`The Windows/Command key isn’t used for shortcuts on this device. Try Control or Alt.`,
       );
     // Control alone stays text editing on Apple outside field-local rows.
     if (!binding.mod && !(binding.ctrl && target.local) && !binding.alt)
@@ -421,7 +481,7 @@ export function ShortcutSettings({
       !binding.ctrl;
     if (includes(CLIPBOARD_CHORDS, binding) || applePlainPaste)
       return refuse(
-        `${chord} is reserved for copy, cut, paste and select all. Try another.`,
+        t`${chord} is reserved for copy, cut, paste and select all. Try another.`,
       );
     if (
       desktop &&
@@ -435,7 +495,7 @@ export function ShortcutSettings({
     );
     if (conflict)
       return refuse(
-        `${chord} is already used by ${conflict.title} (${conflict.owner}).`,
+        t`${chord} is already used by ${conflict.origin === "host" ? shortLabel(conflict.title) : conflict.title} (${conflict.origin === "host" ? shortLabel(conflict.owner) : conflict.owner}).`,
       );
     const isDefault =
       target.defaults.length === 1 &&
@@ -451,26 +511,26 @@ export function ShortcutSettings({
         ? {
             key: target.key,
             tone: "warning",
-            message: `Saved. The message editor handles ${chord} itself while you are typing, so it wins there.`,
+            message: t`Saved. The message editor handles ${chord} itself while you are typing, so it wins there.`,
           }
         : null,
     );
   };
 
   return (
-    <section aria-labelledby="shortcut-settings-title">
-      <Header id="shortcut-settings-title" title="Shortcuts" />
+    <section aria-labelledby="shortcut-settings-title" lang={i18n.locale}>
+      <Header id="shortcut-settings-title" title={t`Shortcuts`} />
       <div className="grid gap-5">
         <MessageKeyPreference
-          title="Sending messages"
-          label={`Require ${sendChord} to send`}
-          description={`Enter adds a new line. ${sendChord} sends your message.`}
+          title={t`Sending messages`}
+          label={t`Require ${sendChord} to send`}
+          description={t`Enter adds a new line. ${sendChord} sends your message.`}
           preference={sendKeyPreference}
         />
         <MessageKeyPreference
-          title="Editing messages"
-          label="Edit last message with Up Arrow"
-          description="When the composer is empty, Up Arrow edits your most recent editable message instead of selecting messages."
+          title={t`Editing messages`}
+          label={t`Edit last message with Up Arrow`}
+          description={t`When the composer is empty, Up Arrow edits your most recent editable message instead of selecting messages.`}
           preference={editKeyPreference}
         />
         {rows.length ? (
@@ -478,7 +538,13 @@ export function ShortcutSettings({
             {shownGroups.map((group) => (
               <section key={group.id}>
                 <InlineHeader
-                  title={group.label}
+                  title={
+                    group.id.startsWith("plugin:") ? (
+                      <span lang="en">{group.label}</span>
+                    ) : (
+                      group.label
+                    )
+                  }
                   subtitle={group.description}
                 />
                 <SettingsGroup>
@@ -507,7 +573,7 @@ export function ShortcutSettings({
           </div>
         ) : (
           <p className="m-0 px-control-inset text-body-sm text-subtle">
-            No shortcuts are available yet.
+            {t`No shortcuts are available yet.`}
           </p>
         )}
         <div className="flex flex-wrap items-center gap-3">
@@ -520,15 +586,17 @@ export function ShortcutSettings({
               bindings.reset();
             }}
           >
-            Reset all shortcuts
+            {t`Reset all shortcuts`}
           </Button>
         </div>
         {error && (
           <div role="alert" className="grid gap-3 text-body-sm text-standard">
-            <p className="m-0">{error}</p>
+            <p className="m-0" lang="en">
+              {error}
+            </p>
             <div>
               <Button type="button" onClick={bindings.retry}>
-                Retry saving shortcuts
+                {t`Retry saving shortcuts`}
               </Button>
             </div>
           </div>
@@ -549,6 +617,7 @@ function MessageKeyPreference({
   description: string;
   preference: typeof sendKeyPreference;
 }) {
+  const { t } = useLingui();
   const checked = preference.usePreference();
   const [error, setError] = useState<string | null>(null);
   const change = (enabled: boolean) => setError(preference.set(enabled));
@@ -565,10 +634,12 @@ function MessageKeyPreference({
       </SettingsGroup>
       {error && (
         <div role="alert" className="grid gap-3 text-body-sm text-standard">
-          <p className="m-0">{error}</p>
+          <p className="m-0" lang="en">
+            {error}
+          </p>
           <div>
             <Button type="button" onClick={() => change(checked)}>
-              Retry saving
+              {t`Retry saving`}
             </Button>
           </div>
         </div>
@@ -602,6 +673,7 @@ function ShortcutRow({
   onCapture: (chord: CapturedChord) => void;
   onReset: () => void;
 }) {
+  const { t } = useLingui();
   const titleId = useId();
   const noticeId = useId();
   const change = useRef<HTMLButtonElement>(null);
@@ -623,8 +695,12 @@ function ShortcutRow({
     <article aria-labelledby={titleId}>
       <PreferenceRow
         title={
-          <h4 id={titleId} className="m-0 text-label-sm">
-            {row.title}
+          <h4
+            id={titleId}
+            className="m-0 text-label-sm"
+            lang={row.origin === "host" ? undefined : "en"}
+          >
+            {row.origin === "host" ? shortLabel(row.title) : row.title}
           </h4>
         }
         subtitle={
@@ -632,14 +708,18 @@ function ShortcutRow({
             row.override ||
             sharedWith.length > 0 ? (
             <>
-              {row.readOnly && <span className="block">Reserved by Buzz</span>}
-              {row.override && <span className="block">Modified</span>}
+              {row.readOnly && (
+                <span className="block">{t`Reserved by Buzz`}</span>
+              )}
+              {row.override && <span className="block">{t`Modified`}</span>}
               {sharedWith.length > 0 && (
                 <span className="block text-subtle">
-                  Also used by{" "}
-                  {sharedWith
-                    .map((other) => `${other.title} (${other.owner})`)
-                    .join(", ")}
+                  {t`Also used by ${sharedWith
+                    .map(
+                      (other) =>
+                        `${other.origin === "host" ? shortLabel(other.title) : other.title} (${other.origin === "host" ? shortLabel(other.owner) : other.owner})`,
+                    )
+                    .join(", ")}`}
                 </span>
               )}
             </>
@@ -650,7 +730,7 @@ function ShortcutRow({
             {listening ? (
               <KeyCaptureControl
                 apple={apple}
-                label={`New shortcut for ${row.title}`}
+                label={t`New shortcut for ${row.origin === "host" ? shortLabel(row.title) : row.title}`}
                 describedBy={notice ? noticeId : undefined}
                 onCapture={onCapture}
                 onCancel={onCancel}
@@ -668,14 +748,14 @@ function ShortcutRow({
                     <PencilSimpleIcon size={16} aria-hidden="true" />
                   )
                 }
-                title={listening ? "Cancel" : "Change shortcut"}
+                title={listening ? t`Cancel` : t`Change shortcut`}
                 ref={change}
                 type="button"
                 size="sm"
                 aria-label={
                   listening
-                    ? `Cancel changing ${row.title}`
-                    : `Change shortcut for ${row.title}`
+                    ? t`Cancel changing ${row.origin === "host" ? shortLabel(row.title) : row.title}`
+                    : t`Change shortcut for ${row.origin === "host" ? shortLabel(row.title) : row.title}`
                 }
                 // Keep focus on the listening control so a click here cancels once.
                 onMouseDown={(event) => event.preventDefault()}
@@ -686,13 +766,13 @@ function ShortcutRow({
               <Button
                 type="button"
                 size="sm"
-                aria-label={`Reset shortcut for ${row.title}`}
+                aria-label={t`Reset shortcut for ${row.origin === "host" ? shortLabel(row.title) : row.title}`}
                 onClick={() => {
                   resetting.current = true;
                   onReset();
                 }}
               >
-                Reset
+                {t`Reset`}
               </Button>
             )}
           </>

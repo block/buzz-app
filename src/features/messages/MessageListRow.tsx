@@ -1,4 +1,5 @@
 import type { ComponentProps, ReactNode } from "react";
+import { useLingui } from "@lingui/react/macro";
 import {
   bool,
   node,
@@ -36,6 +37,7 @@ export function MessageListRow({
   ComponentProps<typeof NavigationItem>,
   "icon" | "label" | "trailing"
 >) {
+  const { t } = useLingui();
   return (
     <NavigationItem
       {...props}
@@ -83,7 +85,7 @@ export function MessageListRow({
           <span
             className={styles.unreadSlot}
             role="img"
-            aria-label="Unread"
+            aria-label={t`Unread`}
             data-inbox-unread=""
           >
             <span className={styles.unreadDot} />

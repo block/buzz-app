@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useNamePreference } from "../../features/profiles/name-preference";
 import {
   useMentionDirectory,
@@ -725,11 +727,15 @@ export function useMentionChoices(
       const now = live.get(row.recipient.pubkey);
       const reason = now
         ? row.member && !now.member
-          ? "Channel membership changed. Reopen to review adding this recipient."
+          ? i18n._(
+              msg`Channel membership changed. Reopen to review adding this recipient.`,
+            )
           : undefined
         : archivedMention(session, row.recipient.pubkey)
-          ? "Archived"
-          : "No longer available. Change your search to refresh choices.";
+          ? i18n._(msg`Archived`)
+          : i18n._(
+              msg`No longer available. Change your search to refresh choices.`,
+            );
       // Keep the claim mark the row was ranked with: withTeams reads the
       // same keys rankMentions did, or a team jumps an attested agent.
       const fresh = now ?? row;

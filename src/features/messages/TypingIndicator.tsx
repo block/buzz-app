@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import { useChannelActivitySubscription } from "../agents/use-channel-agent-activity";
 import {
   channelTyping,
@@ -392,6 +394,7 @@ export const TypingIndicator = memo(function TypingIndicator({
     | ((target: string, origin?: MessageLinkOrigin) => boolean)
     | undefined;
 }) {
+  const { t } = useLingui();
   const view = useComposerScope();
   const named = useNamedLatestMessage(
     session,
@@ -557,17 +560,19 @@ export const TypingIndicator = memo(function TypingIndicator({
     // The channel alone is the conversation already shown.
     if (!roots.some(Boolean)) return undefined;
     const labels = roots.slice(0, 2).map((root) => {
-      if (root === null) return "Channel conversation";
+      if (root === null) return t`Channel conversation`;
       const text = rows
         .find((row) => row.id === root)
         ?.content.replace(/\s+/g, " ")
         .trim()
         .slice(0, 60);
-      return `Thread · ${text || root.slice(0, 8)}`;
+      const scopeText = text || root.slice(0, 8);
+      return t`Thread · ${scopeText}`;
     });
+    const extraCount = roots.length - 2;
     return [
       ...labels,
-      ...(roots.length > 2 ? [`+${roots.length - 2} more`] : []),
+      ...(roots.length > 2 ? [t`+${extraCount} more`] : []),
     ].join(" / ");
   };
   // Unknown or multiple scopes open channel activity, never an inferred transcript.
@@ -640,48 +645,56 @@ export const TypingIndicator = memo(function TypingIndicator({
     const remoteDetail = session.viewer
       ? remoteWorkDetail(agent?.execution, agent?.runtime)
       : undefined;
+    const openName = name(pubkey);
+    const scopeKind = conversationRoot ? t`thread` : t`conversation`;
     const status = work
       ? localWorkLabel(work)
       : detail.detailAvailability === "available"
         ? detail.label
         : detail.detailAvailability === "no-current-step"
-          ? (remoteDetail ?? "No current step details received.")
-          : "Only typing updates are reaching this app.";
+          ? (remoteDetail ?? t`No current step details received.`)
+          : t`Only typing updates are reaching this app.`;
     const scope = scopeLabel(pubkey, workRoot);
     // The row is the way into an agent's transcript for this work.
     if (request)
       return (
         <AgentActivityRow
-          name={name(pubkey)}
+          name={openName}
           picture={avatarMedia(picture, session.media)}
           status={status}
           scope={scope}
-          openLabel={`View ${name(pubkey)} activity`}
+          openLabel={t`View ${openName} activity`}
           onOpen={() => navigate(...request)}
         />
       );
     return (
       <AgentActivityRow
-        name={name(pubkey)}
+        name={openName}
         picture={avatarMedia(picture, session.media)}
         status={status}
         scope={scope}
-        openLabel={`Open ${conversationRoot ? "thread" : "conversation"} for ${name(pubkey)}`}
+        openLabel={t`Open ${scopeKind} for ${openName}`}
         onOpen={openActivity ? () => navigate(conversation) : undefined}
       />
     );
   };
-  const workingText = activeAgents.length
-    ? `${activeAgents.map(name).join(", ")}${activeAgents.length === 1 ? " is working" : " are working"}`
+  const workingCount = activeAgents.length;
+  const workingNames = activeAgents.map(name).join(", ");
+  const workingText = workingCount
+    ? t`${workingNames} ${plural(workingCount, { one: "is working", other: "are working" })}`
     : "";
-  const typingText = humans.length
-    ? `${humans
-        .slice(0, 2)
-        .map(({ pubkey }) => name(pubkey))
-        .join(
-          ", ",
-        )}${humans.length > 2 ? ` and ${humans.length - 2} others` : ""}${humans.length === 1 ? " is typing" : " are typing"}`
+  const typingCount = humans.length;
+  const typingNames = humans
+    .slice(0, 2)
+    .map(({ pubkey }) => name(pubkey))
+    .join(", ");
+  const othersCount = typingCount - 2;
+  const others = typingCount > 2 ? t` and ${othersCount} others` : "";
+  const typingText = typingCount
+    ? `${typingNames}${others}${plural(typingCount, { one: " is typing", other: " are typing" })}`
     : "";
+  const firstAgentName = firstAgent ? name(firstAgent) : "";
+  const agentCount = agents.length;
   const uncovered =
     firstAgent && presentedRequests.size
       ? localActivity(
@@ -719,16 +732,21 @@ export const TypingIndicator = memo(function TypingIndicator({
     inline = false,
   ) => {
     const stopping = pending.has(control.key);
+    const stopName = name(pubkey);
+    const stopScope =
+      root && !threadRootId ? scopeLabel(pubkey, root) : undefined;
     return (
       <Button
         size="sm"
         variant="plain"
-        aria-label={`Stop ${name(pubkey)}${root && !threadRootId ? ` in ${scopeLabel(pubkey, root)}` : ""}`}
+        aria-label={
+          stopScope ? t`Stop ${stopName} in ${stopScope}` : t`Stop ${stopName}`
+        }
         loading={stopping}
-        onClick={() => void stop(control, name(pubkey))}
+        onClick={() => void stop(control, stopName)}
       >
         <OctagonIcon className={styles.stopIcon} aria-hidden="true" />
-        {stopping && !inline ? "Stopping…" : "Stop"}
+        {stopping && !inline ? t`Stopping…` : t`Stop`}
       </Button>
     );
   };
@@ -782,7 +800,7 @@ export const TypingIndicator = memo(function TypingIndicator({
         <span
           className="sr-only"
           role="status"
-          aria-label="Conversation activity"
+          aria-label={t`Conversation activity`}
           data-agent-working-status=""
         >
           {[workingText, typingText].filter(Boolean).join(". ")}
@@ -848,11 +866,11 @@ export const TypingIndicator = memo(function TypingIndicator({
                 key={`${channelId}:${threadRootId ?? ""}`}
                 label={
                   inline?.stopping && firstAgent
-                    ? `Activity: ${name(firstAgent)} stopping`
+                    ? t`Activity: ${firstAgentName} stopping`
                     : visibleStep ||
                       (agents.length === 1 && firstAgent
-                        ? `Activity: ${name(firstAgent)} working`
-                        : `Activity: ${agents.length} agents working`)
+                        ? t`Activity: ${firstAgentName} working`
+                        : t`Activity: ${agentCount} agents working`)
                 }
                 inline={inline}
                 content={
@@ -976,6 +994,7 @@ function AgentChooser({
     | undefined;
   children(navigate: NavigateActivity): ReactNode;
 }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   // The bubble's controls, including an inline Stop, hand focus on together.
@@ -1080,7 +1099,7 @@ function AgentChooser({
               aria-keyshortcuts={chooserShortcut ? "ArrowDown" : undefined}
               aria-description={
                 chooserShortcut
-                  ? "Press Down Arrow for working agents and conversation actions."
+                  ? t`Press Down Arrow for working agents and conversation actions.`
                   : undefined
               }
               onKeyDown={(event) => {
@@ -1128,11 +1147,11 @@ function AgentChooser({
         padding="list"
         side="top"
         align="start"
-        aria-label="Working now"
+        aria-label={t`Working now`}
       >
         <section
           className={activityStyles.activityList}
-          aria-label="Agents working now"
+          aria-label={t`Agents working now`}
         >
           <ChooserItems items={() => children(navigate)} />
         </section>

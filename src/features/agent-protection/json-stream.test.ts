@@ -33,8 +33,7 @@ it("encodes streamed strings and nested JSON exactly, without splitting Unicode"
     },
   };
   const value = { empty: [], nested: { text: source }, none: null };
-  const expected =
-    JSON.stringify({ ...value, nested: { text: text + "tail" } }) + "\n";
+  const expected = `${JSON.stringify({ ...value, nested: { text: `${text}tail` } })}\n`;
   let output = "",
     largest = 0;
   for await (const piece of jsonLines(value)) {

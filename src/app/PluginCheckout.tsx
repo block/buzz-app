@@ -1,4 +1,6 @@
+import { msg } from "@lingui/core/macro";
 import { useState } from "react";
+import { i18n } from "../features/localization/service";
 import { Button } from "../shared/design-system/ui/Button";
 import { Tooltip } from "../shared/design-system/ui/Tooltip";
 
@@ -54,10 +56,10 @@ export function checkoutDescription(
     <span className="grid min-w-0 gap-2">
       <span className="flex flex-wrap items-center gap-x-4 gap-y-1 text-caption text-metadata wrap-anywhere">
         <span>
-          Plugin ID <code className="text-secondary">{id}</code>
+          {i18n._(msg`Plugin ID`)} <code className="text-secondary">{id}</code>
         </span>
         <span>
-          Source{" "}
+          {i18n._(msg`Source`)}{" "}
           <CheckoutValue
             key={source}
             value={source}

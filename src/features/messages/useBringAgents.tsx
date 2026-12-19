@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { useContext, useRef, useState } from "react";
 import type { ComposerSession } from "./composer-session";
 import { canAddMembers } from "../channel-members/members";
@@ -41,6 +43,7 @@ export function useBringAgents(
   channelId: string,
   restoreFocus: () => void,
 ) {
+  const { t } = useLingui();
   const [pending, setPending] = useState<Pending>();
   const working = useRef(false);
   const safeAction = useRef<HTMLButtonElement>(null);
@@ -56,7 +59,7 @@ export function useBringAgents(
   const here =
     (pending &&
       communityHost(splitPartition(session.scope)?.communityOrigin ?? "")) ??
-    "this community";
+    t`this community`;
   async function bring() {
     if (!pending || !agents || working.current) return;
     working.current = true;
@@ -65,7 +68,9 @@ export function useBringAgents(
     const check = () => {
       request.signal.throwIfAborted();
       if (!request.current())
-        throw new Error("The draft changed. Close this dialog and send again.");
+        throw new Error(
+          t`The draft changed. Close this dialog and send again.`,
+        );
     };
     setPending({ ...request, busy: true });
     try {
@@ -91,7 +96,9 @@ export function useBringAgents(
           if (adding.includes(agent.pubkey))
             await agents.ensure(agent.pubkey).catch((reason: unknown) => {
               console.warn(`Agent ${agent.name} did not sign in`, reason);
-              throw new Error(`Couldn't reach ${agent.name} in ${here}. Retry`);
+              throw new Error(
+                t`Couldn't reach ${agent.name} in ${here}. Retry`,
+              );
             });
         check();
         // A DM takes them in one add.
@@ -135,6 +142,8 @@ export function useBringAgents(
     pending?.agents.filter((agent) =>
       pending.progress.joined.has(agent.pubkey),
     ) ?? [];
+  const agentNames = pending ? named(pending.agents) : "";
+  const broughtNames = named(brought);
   return {
     prepare(
       people: readonly Agent[],
@@ -170,11 +179,13 @@ export function useBringAgents(
         title={
           pending &&
           (pending.reviewed
-            ? `${named(pending.agents)} ${many ? "are" : "is"} in ${here}`
-            : `Bring ${named(pending.agents)} into ${here}?`)
+            ? many
+              ? t`${agentNames} are in ${here}`
+              : t`${agentNames} is in ${here}`
+            : t`Bring ${agentNames} into ${here}?`)
         }
         description={
-          pending && describe(pending.agents, canAdd, !!pending.reviewed, dm)
+          pending && describe(pending.agents, canAdd, !!pending.reviewed, dm, t)
         }
         preventClose={!!pending?.busy}
         // Bringing an agent changes who is in the channel, so Enter starts on
@@ -192,7 +203,7 @@ export function useBringAgents(
               disabled={pending?.busy}
               onClick={() => pending?.finish(null)}
             >
-              {pending?.reviewed ? "Don't send" : "Don't bring"}
+              {pending?.reviewed ? t`Don't send` : t`Don't bring`}
             </Button>
             <Button
               type="button"
@@ -206,10 +217,10 @@ export function useBringAgents(
               }
             >
               {pending?.reviewed
-                ? "Send"
+                ? t`Send`
                 : many
-                  ? "Bring them here"
-                  : "Bring it here"}
+                  ? t`Bring them here`
+                  : t`Bring it here`}
             </Button>
           </>
         }
@@ -219,9 +230,11 @@ export function useBringAgents(
         ) : null}
         {pending?.error ? (
           <p role="alert">
-            {pending.error} Your draft is kept.
+            {pending.error} {t`Your draft is kept.`}
             {brought.length
-              ? ` ${named(brought)} ${brought.length > 1 ? "are" : "is"} now in ${here}.`
+              ? brought.length > 1
+                ? ` ${t`${broughtNames} are now in ${here}.`}`
+                : ` ${t`${broughtNames} is now in ${here}.`}`
               : ""}
           </p>
         ) : null}
@@ -230,31 +243,59 @@ export function useBringAgents(
   };
 }
 
+type Translator = ReturnType<typeof useLingui>["t"];
+
+/** The `t` passed in is a parameter, so the macro cannot rewrite `t`…`
+ * templates here: descriptors stay real values and `t(descriptor)` reads
+ * them, as `sameAgent` does. */
 function describe(
   agents: readonly Agent[],
   canAdd: boolean,
   reviewed: boolean,
   dm: boolean,
+  t: Translator,
 ) {
   const many = agents.length > 1;
   if (reviewed)
-    return `${many ? "They are" : "It is"} now in this community. Send your message, or keep your draft.`;
+    return many
+      ? t(
+          msg`They are now in this community. Send your message, or keep your draft.`,
+        )
+      : t(
+          msg`It is now in this community. Send your message, or keep your draft.`,
+        );
   const other = [
     ...new Set(
       agents.map(
-        (agent) => communityHost(agent.relay) ?? "its other community",
+        (agent) => communityHost(agent.relay) ?? t(msg`its other community`),
       ),
     ),
   ].join(", ");
-  return `${
-    many
-      ? `They are in ${other}. Bringing them here adds the same agents. ${sameAgent(true)}`
-      : `${agents[0]?.name} is in ${other}. Bringing it here adds the same agent. ${sameAgent()}`
-  }${
-    !canAdd
-      ? ` You cannot add people to this channel, so ${many ? "they" : "it"} will not be added to it.`
+  const name = agents[0]?.name ?? "";
+  return (
+    (many
+      ? t(msg`They are in ${other}. Bringing them here adds the same agents.`)
+      : t(msg`${name} is in ${other}. Bringing it here adds the same agent.`)) +
+    " " +
+    sameAgent(t, many) +
+    (canAdd
+      ? ""
+      : many
+        ? " " +
+          t(
+            msg`You cannot add people to this channel, so they will not be added to it.`,
+          )
+        : " " +
+          t(
+            msg`You cannot add people to this channel, so it will not be added to it.`,
+          )) +
+    (!canAdd
+      ? ""
       : dm
-        ? ` ${many ? "They" : "It"} also ${many ? "join" : "joins"} this DM and can read its earlier messages.`
-        : ""
-  }`;
+        ? " " +
+          (many
+            ? t(msg`They also join this DM and can read its earlier messages.`)
+            : t(msg`It also joins this DM and can read its earlier messages.`))
+        : "")
+  );
 }

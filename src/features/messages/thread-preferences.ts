@@ -1,4 +1,6 @@
+import { msg } from "@lingui/core/macro";
 import { useSyncExternalStore } from "react";
+import { i18n } from "../localization/service";
 import type { DeviceSetting } from "../../shared/device-settings";
 
 /** inline opens threads, profiles and link panels as dialogs over the view
@@ -72,7 +74,9 @@ export const threadPlacementSetting = {
     unsaved:
       unsavedPreference === undefined
         ? null
-        : "This placement is active, but could not be saved on this device.",
+        : i18n._(
+            msg`This placement is active, but could not be saved on this device.`,
+          ),
   }),
   write: (value) => setThreadPlacementPreference(value as ThreadPlacement),
   subscribe,

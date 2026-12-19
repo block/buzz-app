@@ -1,11 +1,14 @@
-export const statusDurations = [
-  ["3600", "1 hour"],
-  ["28800", "8 hours"],
-  ["today", "Today"],
-  ["week", "This week"],
-  ["custom", "Custom"],
-  ["never", "Don’t clear"],
-] as const;
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
+
+export const statusDurations: readonly [string, MessageDescriptor][] = [
+  ["3600", msg`1 hour`],
+  ["28800", msg`8 hours`],
+  ["today", msg`Today`],
+  ["week", msg`This week`],
+  ["custom", msg`Custom`],
+  ["never", msg`Don’t clear`],
+];
 
 export function statusDeadline(duration: string, now: number) {
   const date = new Date(now * 1000);

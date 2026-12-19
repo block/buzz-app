@@ -672,7 +672,7 @@ it("offers native copy independently of browser clipboard support", async () => 
   native.mockRejectedValueOnce(new Error("clipboard denied"));
   fireEvent.click(button);
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Couldn't copy image",
+    "Couldn’t copy image",
   );
   expect(broker).not.toHaveBeenCalled();
 
@@ -721,11 +721,11 @@ it("shows copy success and failure messages and clears them on timers", async ()
   copy.mockRejectedValueOnce(new Error("denied"));
   fireEvent.click(button);
   await act(async () => {});
-  expect(screen.getByRole("alert")).toHaveTextContent("Couldn't copy image");
+  expect(screen.getByRole("alert")).toHaveTextContent("Couldn’t copy image");
   act(() => vi.advanceTimersByTime(5999));
-  expect(screen.getByText("Couldn't copy image")).toBeVisible();
+  expect(screen.getByText("Couldn’t copy image")).toBeVisible();
   act(() => vi.advanceTimersByTime(1));
-  expect(screen.queryByText("Couldn't copy image")).not.toBeInTheDocument();
+  expect(screen.queryByText("Couldn’t copy image")).not.toBeInTheDocument();
 });
 
 it("clears copy feedback when switching gallery images", async () => {
@@ -757,7 +757,7 @@ it("does not show copy feedback when a stale copy finishes after switching image
     await gate.promise;
   });
   expect(screen.queryByText("Image copied")).not.toBeInTheDocument();
-  expect(screen.queryByText("Couldn't copy image")).not.toBeInTheDocument();
+  expect(screen.queryByText("Couldn’t copy image")).not.toBeInTheDocument();
 });
 
 it.each([

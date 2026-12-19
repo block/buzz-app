@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useReducedMotion } from "motion/react";
 import {
   type ReactNode,
@@ -65,6 +66,7 @@ export function LinkedPluginOverview({
   | { source: UrlPluginSource; slug?: never }
   | { slug: string; source?: never }
 )) {
+  const { t } = useLingui();
   useLayoutEffect(() => {
     navigation?.complete({ status: "opened" });
   }, [navigation]);
@@ -193,7 +195,7 @@ export function LinkedPluginOverview({
         setReview({ source, listing });
       }}
     >
-      {manage ? "Manage" : installed ? "Update" : "Install"}
+      {manage ? t`Manage` : installed ? t`Update` : t`Install`}
     </Button>
   );
   if (review && catalog) {
@@ -205,7 +207,7 @@ export function LinkedPluginOverview({
         catalog={catalog}
         busy={plugins.snapshot().busy}
         source={review.source}
-        requester={published ? publisherCatalogName : "A link"}
+        requester={published ? publisherCatalogName : t`A link`}
         holdReview={holdReview}
         productDialog={container}
         visit
@@ -231,7 +233,7 @@ export function LinkedPluginOverview({
   return (
     <PluginProductDialog
       open
-      title="Plugin details"
+      title={t`Plugin details`}
       placement="inline"
       size="medium"
       chromeSpacing="padded"
@@ -258,7 +260,7 @@ export function LinkedPluginOverview({
         {loading ? (
           <LoadingRegion
             pending
-            label="Loading plugin details…"
+            label={t`Loading plugin details…`}
             statusVisibility="screen-reader"
           >
             <div className="grid gap-4" aria-hidden="true">
@@ -313,7 +315,7 @@ export function LinkedPluginOverview({
         ) : (
           <>
             <PluginDetailHeader
-              name={installed?.manifest.name ?? source?.id ?? slug ?? "Plugin"}
+              name={installed?.manifest.name ?? source?.id ?? slug ?? t`Plugin`}
             />
             {source && (
               <p className="m-0 break-all text-body-sm text-secondary">
@@ -323,21 +325,21 @@ export function LinkedPluginOverview({
             {data.unavailable && (
               <div className="flex flex-wrap items-center gap-2">
                 <p className="m-0 text-body-sm text-secondary" role="status">
-                  Couldn’t load the Marketplace catalog.
+                  {t`Couldn’t load the Marketplace catalog.`}
                 </p>
                 <Button variant="subtle" size="sm" onClick={data.retryCatalog}>
-                  Retry
+                  {t`Retry`}
                 </Button>
               </div>
             )}
             {!source && !data.unavailable && (
               <p role="status">
-                This listing is absent from the current catalog.
+                {t`This listing is absent from the current catalog.`}
               </p>
             )}
             {source && !plugins.imports && (
               <p role="status">
-                Plugin installation is available in the Buzz app.
+                {t`Plugin installation is available in the Buzz app.`}
               </p>
             )}
             {source && <div>{action}</div>}

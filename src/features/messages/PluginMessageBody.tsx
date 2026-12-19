@@ -1,4 +1,7 @@
 import { useMemo, type CSSProperties, type ReactNode } from "react";
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { MessagePreviewLink } from "../conversation/MessagePreviewLink";
 import type { Navigation } from "../navigation/controller";
 import { messagePreview } from "./message-preview";
@@ -8,6 +11,14 @@ import type { ConversationExtensions } from "../conversation/contracts";
 import { MessageMarkdown } from "./MessageMarkdown";
 import type { MessageRowProps } from "./MessageRow";
 import { useReferenceDirectory } from "./ReferenceText";
+
+/** The preview's fallback kinds, as host copy the plugin surface shows. */
+const previewKindLabels: Record<string, MessageDescriptor> = {
+  Diff: msg`Diff`,
+  Huddle: msg`Huddle`,
+  Message: msg`Message`,
+  "Forwarded message": msg`Forwarded message`,
+};
 
 /** A message's body alone, as its row would draw it, for plugin surfaces
  * such as table cells: no avatar, byline, bubble, actions or reactions. */
@@ -46,6 +57,7 @@ export function PluginMessageBody({
   extensions: ConversationExtensions;
   navigation?: Navigation | undefined;
 }) {
+  const { t, i18n } = useLingui();
   const directory = useReferenceDirectory(session, participantProfiles);
   const projection = useMemo(
     () => (preview ? messagePreview(row) : undefined),
@@ -79,16 +91,18 @@ export function PluginMessageBody({
     );
     if (typeof projection === "string")
       return (
-        <div className={styles.previewBody}>
-          <div className={styles.plainText}>{projection}</div>
+        <div className={styles.previewBody} lang={i18n.locale}>
+          <div className={styles.plainText}>
+            {t(previewKindLabels[projection] ?? msg`Message`)}
+          </div>
         </div>
       );
     return (
-      <div className={styles.previewBody}>
+      <div className={styles.previewBody} lang={i18n.locale}>
         {projection.body && render(projection.body)}
         {projection.quote && (
           <blockquote>
-            <span className="text-label-sm">Forwarded message</span>
+            <span className="text-label-sm">{t`Forwarded message`}</span>
             {render(projection.quote)}
           </blockquote>
         )}

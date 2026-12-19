@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useSyncExternalStore } from "react";
 import type {
   ComposerTool,
@@ -64,7 +66,10 @@ export function draftGif(
     !safeMessageUrl(image.url)
   )
     return;
-  return { source: gifSource(image.url, media), title: image.alt || "GIF" };
+  return {
+    source: gifSource(image.url, media),
+    title: image.alt || i18n._(msg`GIF`),
+  };
 }
 
 /** Presentation only: the editor retains the exact Markdown for undo and sending. */
@@ -80,7 +85,7 @@ export function gifDraftPreview(
       <img
         data-gif-preview
         src={source}
-        alt={title || "GIF"}
+        alt={title || i18n._(msg`GIF`)}
         draggable={false}
       />
     </span>

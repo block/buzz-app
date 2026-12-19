@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { hasEventProof, type EventData } from "../relay/events";
 import { AGENT_KEY, pubkeyOf } from "./membership";
 import type { AgentStore } from "./store";
@@ -101,14 +103,20 @@ export async function hasFolderFallback(
 }
 
 const failureMessage = {
-  "assigned-folder-unavailable":
-    "The assigned conversation folder could not be verified. Check it and retry.",
-  "fallback-workspace-unavailable":
-    "The agent workspace could not be verified. Check it and retry.",
-  "fallback-session-unavailable":
-    "The agent could not start this turn. Check its configuration and retry.",
-  "folder-fallback-target-changed":
-    "The message's agent conversation changed. Review it and send a new message.",
+  "assigned-folder-unavailable": () =>
+    i18n._(
+      msg`The assigned conversation folder could not be verified. Check it and retry.`,
+    ),
+  "fallback-workspace-unavailable": () =>
+    i18n._(msg`The agent workspace could not be verified. Check it and retry.`),
+  "fallback-session-unavailable": () =>
+    i18n._(
+      msg`The agent could not start this turn. Check its configuration and retry.`,
+    ),
+  "folder-fallback-target-changed": () =>
+    i18n._(
+      msg`The message's agent conversation changed. Review it and send a new message.`,
+    ),
 } as const;
 export type TurnFolderErrorCode = keyof typeof failureMessage;
 
@@ -120,7 +128,7 @@ export function isTurnFolderErrorCode(
 
 export class TurnFolderError extends Error {
   constructor(readonly code: TurnFolderErrorCode) {
-    super(failureMessage[code]);
+    super(failureMessage[code]());
   }
 }
 

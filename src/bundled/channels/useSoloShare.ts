@@ -1,5 +1,6 @@
 import { viewerMember } from "../../features/relay/membership";
 import { useProfileGeneration } from "../../features/relay/react";
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import type { Navigation } from "../../features/navigation/controller";
@@ -46,6 +47,7 @@ export function useSoloShare({
   query: string;
   close(): void;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   useChatConversions(session);
   const mounted = useRef(false);
@@ -102,7 +104,7 @@ export function useSoloShare({
             signal: controller.signal,
           })
         : Promise.reject(
-            new Error("Current access is unavailable on this connection."),
+            new Error(t`Current access is unavailable on this connection.`),
           )
     )
       .then((fresh) => {
@@ -111,7 +113,7 @@ export function useSoloShare({
           .list()
           .channels.find((item) => item.id === channelId);
         if (!fresh || current?.cached || !current?.members)
-          throw new Error("Current access could not be confirmed.");
+          throw new Error(t`Current access could not be confirmed.`);
         setRosterState("ready");
       })
       .catch((reason: unknown) => {
@@ -120,7 +122,7 @@ export function useSoloShare({
           setRosterError(
             reason instanceof Error
               ? reason.message
-              : "Current access could not be confirmed.",
+              : t`Current access could not be confirmed.`,
           );
         }
       });
@@ -128,7 +130,7 @@ export function useSoloShare({
       controller.abort();
       signal?.removeEventListener("abort", cancelled);
     };
-  }, [enabled, session, channelId, rosterReload, signal]);
+  }, [enabled, session, channelId, rosterReload, signal, t]);
   const profileGeneration = useProfileGeneration(session.profiles);
   const memberKeys =
     enabled && rosterState === "ready" && !source?.cached
@@ -172,7 +174,7 @@ export function useSoloShare({
     if (!visible() || running.current || !target) return;
     if (!eligible) {
       setError(
-        "Chat access changed. Close and reopen to check current access before retrying.",
+        t`Chat access changed. Close and reopen to check current access before retrying.`,
       );
       return;
     }
@@ -182,7 +184,7 @@ export function useSoloShare({
     setFailed(false);
     setBusy(true);
     setError("");
-    setProgress("Checking chat access…");
+    setProgress(t`Checking chat access…`);
     const controller = new AbortController();
     const cancelled = () => controller.abort();
     signal?.addEventListener("abort", cancelled, { once: true });
@@ -210,7 +212,7 @@ export function useSoloShare({
       active.throwIfAborted();
       if (!visible()) return;
       setConfirmation(undefined);
-      setProgress("Posting chat link…");
+      setProgress(t`Posting chat link…`);
       const current = session.channels
         .list()
         .channels.find((item) => item.id === channelId);
@@ -231,12 +233,16 @@ export function useSoloShare({
       const shared = session.channels
         .list()
         .channels.find((item) => item.id === target);
+      const channel = shared ? channelText(shared) : "";
+      const sharedNote = shared ? t`Shared in ${channel}` : t`Shared`;
       notify(
-        `${accessChanged.current ? "Chat changed to View only. " : ""}${shared ? `Shared in ${channelText(shared)}` : "Shared"}`,
+        accessChanged.current
+          ? t`Chat changed to View only. ${sharedNote}`
+          : sharedNote,
         "success",
         view && navigationController
           ? {
-              label: "View",
+              label: t`View`,
               onClick: () => {
                 void navigationController.open(view);
               },
@@ -248,9 +254,10 @@ export function useSoloShare({
     } catch (reason) {
       if (!visible()) return;
       setFailed(true);
-      setError(
-        `${reason instanceof Error ? reason.message : "Couldn’t share this chat."} The link was not posted. Any access change already saved is kept.`,
-      );
+      const reasonText =
+        reason instanceof Error ? reason.message : t`Couldn’t share this chat.`;
+      const keptNote = t`The link was not posted. Any access change already saved is kept.`;
+      setError(`${reasonText} ${keptNote}`);
     } finally {
       signal?.removeEventListener("abort", cancelled);
       running.current = false;

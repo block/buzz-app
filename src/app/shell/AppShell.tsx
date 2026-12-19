@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useToastClearance } from "../../shared/design-system/ui/Toast";
 import { ActivityNavigationProvider } from "./ActivityNavigation";
 import { PageNavigation } from "./PageNavigation";
@@ -165,6 +166,7 @@ function AppShellContent({
   creationInSidebar?: boolean;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const header = useRef<HTMLElement>(null);
   useToastClearance(header);
   const historyRef = useRef<HTMLDivElement>(null);
@@ -268,7 +270,7 @@ function AppShellContent({
     () =>
       searchServices?.shortcuts.registerHost({
         id: "new",
-        title: "Open New menu",
+        title: t`Open New menu`,
         binding: { key: "n", mod: true },
         order: 75,
         allowInEditable: true,
@@ -284,13 +286,15 @@ function AppShellContent({
           setCreationOpen(true);
         },
       }),
-    [searchServices, creationAction, creationContainer, hasNavigation],
+    [searchServices, creationAction, creationContainer, hasNavigation, t],
   );
   const toggleLabel = narrow
     ? navigationOpen
-      ? "Hide navigation"
-      : "Show navigation"
-    : `${sidebarOpen ? "Hide" : "Show"} sidebar`;
+      ? t`Hide navigation`
+      : t`Show navigation`
+    : sidebarOpen
+      ? t`Hide sidebar`
+      : t`Show sidebar`;
   // biome-ignore lint/correctness/useExhaustiveDependencies: Only a navigation attempt closes the drawer.
   useEffect(() => {
     if (navigationOpen && navigationToggle.current?.getClientRects().length) {
@@ -311,7 +315,7 @@ function AppShellContent({
     const content = sidebar
       ? sidebar(
           (sidebarPages.length > 0 || !!allPlugins) && (
-            <nav aria-label="Pages" className="shell-pages">
+            <nav aria-label={t`Pages`} className="shell-pages">
               <PageNavigation
                 pages={sidebarPages}
                 selected={selected}
@@ -333,6 +337,7 @@ function AppShellContent({
     creationInNavigation,
     pluginPins,
     allPlugins,
+    t,
   ]);
   // The header's chrome follows its own inputs, not each visit the shell
   // renders for: a channel switch changes only the page and the sidebar.
@@ -491,7 +496,7 @@ function AppShellContent({
         }}
         className="sr-only focus:not-sr-only focus:absolute focus:z-50 focus:rounded-lg focus:bg-surface focus:p-3"
       >
-        Skip to content
+        {t`Skip to content`}
       </a>
       {chrome}
 

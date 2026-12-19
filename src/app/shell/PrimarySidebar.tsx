@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   createContext,
   useContext,
@@ -41,6 +42,7 @@ const PageSidebarState = createContext<PageSidebar | undefined>(undefined);
 
 /** The legacy page contract participates as one opaque slot in the same host. */
 const pageSource: SidebarSectionSource["component"] = ({ target, render }) => {
+  const { t, i18n } = useLingui();
   const state = useContext(PageSidebarState);
   const Sidebar = state?.page.sidebar;
   if (!state || !Sidebar) return null;
@@ -57,7 +59,9 @@ const pageSource: SidebarSectionSource["component"] = ({ target, render }) => {
             <div className="shell-sidebar-default">
               <SidebarFrame label={`${state.page.title} sidebar`}>
                 <SidebarList>
-                  <p role="alert">This page’s sidebar is unavailable.</p>
+                  <p role="alert" lang={i18n.locale}>
+                    {t`This page’s sidebar is unavailable.`}
+                  </p>
                   {state.children}
                 </SidebarList>
               </SidebarFrame>
@@ -90,6 +94,7 @@ export function PrimarySidebar({
   replacement?: Omit<PageSidebar, "children"> | undefined;
   pendingReplacement?: boolean;
 }) {
+  const { t } = useLingui();
   const contexts = useSyncExternalStore(
     registry.contextSubscribe ?? noSubscription,
     registry.contextSnapshot ?? noContexts,
@@ -135,7 +140,7 @@ export function PrimarySidebar({
     };
   }, [registry, context, adapted]);
   const fallback = (
-    <SidebarContextFrame label="Page navigation">
+    <SidebarContextFrame label={t`Page navigation`}>
       <SidebarList>{children}</SidebarList>
     </SidebarContextFrame>
   );

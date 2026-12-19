@@ -19,6 +19,7 @@ import {
   type Template,
 } from "../channel-templates/model";
 import { NewWorkspace } from "./NewWorkspace";
+import { i18n } from "../localization/service";
 import { createRelaySession } from "../relay/session";
 import { channelTemplates } from "../channel-templates/local";
 import { readyAgentChoices } from "../agents/test-fakes";
@@ -549,3 +550,79 @@ it("publishes a template's available agents, and a retry keeps them after the te
   await waitFor(() => expect(close).toHaveBeenCalledOnce());
   expect(save).toHaveBeenCalledOnce();
 });
+
+it.each([
+  {
+    snapshot: { status: "error" as const, entries: [] as KitEntry[] },
+    en: "Workspace defaults are unavailable.",
+    ru: "Настройки рабочей области по умолчанию недоступны.",
+  },
+  {
+    snapshot: {
+      status: "error" as const,
+      error: "External raw failure",
+      entries: [] as KitEntry[],
+    },
+    en: "External raw failure",
+    ru: "External raw failure",
+  },
+])(
+  "shows the failed defaults diagnostic in the active locale",
+  async ({ snapshot, en, ru }) => {
+    const originalLocale = i18n.locale;
+    try {
+      act(() => {
+        i18n.activate("en-US");
+      });
+      const create = vi.fn(async () => {});
+      const save = vi.fn(async () => {});
+      const close = vi.fn();
+      render(
+        <NewWorkspace
+          create={create}
+          close={close}
+          onCreated={vi.fn()}
+          session={
+            {
+              ...templateSession,
+              scope: "https://relay.example.test:viewer",
+              channelKit: {
+                refresh: async () => {},
+                snapshot: () => snapshot,
+                save,
+              },
+            } as unknown as RelaySession
+          }
+        />,
+      );
+      const name = screen.getByRole("textbox", { name: "Name" });
+      const instructions = screen.getByRole("textbox", {
+        name: /^Instructions/,
+      });
+      fireEvent.change(name, { target: { value: "Work" } });
+      fireEvent.change(instructions, {
+        target: { value: "Keep changes small" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Create" }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent(en);
+      act(() => {
+        i18n.activate("ru-RU");
+      });
+      expect(alert).toHaveTextContent(ru);
+      // Observable outcomes of the failed creation, without pinning the
+      // internal reload: the typed draft is kept for the retry, nothing was
+      // persisted, and the dialog stays open.
+      expect(name).toHaveValue("Work");
+      expect(instructions).toHaveValue("Keep changes small");
+      expect(create).toHaveBeenCalledOnce();
+      expect(save).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    } finally {
+      act(() => {
+        i18n.activate(originalLocale);
+      });
+    }
+  },
+);

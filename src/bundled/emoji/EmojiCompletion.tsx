@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useEffect,
   useLayoutEffect,
@@ -150,6 +151,7 @@ export function EmojiCompletion({
   query,
   publish,
 }: ComposerCompletionProps) {
+  const { t } = useLingui();
   const catalog = useSyncExternalStore(
     session.emoji.subscribe,
     session.emoji.snapshot,
@@ -173,7 +175,7 @@ export function EmojiCompletion({
         id: item.id,
         label: `:${item.shortcode}:`,
         ...((counts.get(item.shortcode) ?? 0) > 1
-          ? { detail: item.url ? "Community emoji" : "Unicode emoji" }
+          ? { detail: item.url ? t`Community emoji` : t`Unicode emoji` }
           : {}),
         preview: item.url ? (
           <CustomEmoji
@@ -195,7 +197,7 @@ export function EmojiCompletion({
     };
     withdraw = publish({
       items: items(searchCustomEmoji(query.query, custom, uses)),
-      status: "Searching emoji…",
+      status: t`Searching emoji…`,
     });
     void searchEmoji(query.query, custom, uses)
       .then((matches) => {
@@ -208,7 +210,7 @@ export function EmojiCompletion({
             : {}),
           ...(catalog.status === "error"
             ? {
-                status: "Community emoji unavailable; Unicode results shown.",
+                status: t`Community emoji unavailable; Unicode results shown.`,
                 retry: retrySearch,
               }
             : {}),
@@ -219,7 +221,7 @@ export function EmojiCompletion({
         if (withdraw) withdraw();
         withdraw = publish({
           items: items(searchCustomEmoji(query.query, custom, uses)),
-          status: "Unicode emoji unavailable. Custom matches shown.",
+          status: t`Unicode emoji unavailable. Custom matches shown.`,
           retry: retrySearch,
         });
       });
@@ -232,6 +234,6 @@ export function EmojiCompletion({
       unsubscribe();
       if (withdraw) withdraw();
     };
-  }, [session, scope, query.query, publish, catalog, attempt]);
+  }, [session, scope, query.query, publish, catalog, attempt, t]);
   return null;
 }

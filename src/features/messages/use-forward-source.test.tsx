@@ -57,11 +57,9 @@ it("bounds simultaneous card source checks and releases readers after completion
     },
   } as unknown as RelaySession;
   const view = render(
-    <>
-      {Array.from({ length: 70 }, (_, index) => String(index)).map((id) => (
-        <Reader key={id} id={id} session={session} />
-      ))}
-    </>,
+    Array.from({ length: 70 }, (_, index) => String(index)).map((id) => (
+      <Reader key={id} id={id} session={session} />
+    )),
   );
   await waitFor(() => expect(thread).toHaveBeenCalledTimes(4));
   expect(active).toBe(4);

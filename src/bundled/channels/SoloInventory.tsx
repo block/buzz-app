@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useSoloRowActivation } from "../../features/channel-navigation/useSoloRowActivation";
 import { SpringLoadedNavigationItem } from "../../features/channel-navigation/SpringLoadedNavigationItem";
 import { useSpringLoaded } from "../../features/messages/spring-loaded-drag";
@@ -114,6 +115,7 @@ export function SoloInventory({
   ) => ReactNode;
   workspaceComposition?: WorkspaceSidebarComposition | undefined;
 }) {
+  const { t } = useLingui();
   const list = useChannelList(session.channels);
   const regions = useSoloNavigation(session);
   const standaloneClick = useRef<ReturnType<typeof setTimeout> | undefined>(
@@ -325,14 +327,16 @@ export function SoloInventory({
   };
   const creationItems = (
     <>
-      {!composing && <MenuItem onClick={() => newChat()}>New chat</MenuItem>}
+      {!composing && (
+        <MenuItem onClick={() => newChat()}>{t`New chat`}</MenuItem>
+      )}
       <MenuItem
         disabled={!session.sidebarPreferences.sectionCreationWritable}
         onClick={() => {
           if (current()) setCreatingProject(true);
         }}
       >
-        New workspace
+        {t`New workspace`}
       </MenuItem>
     </>
   );
@@ -351,9 +355,11 @@ export function SoloInventory({
               ref={trigger}
               size="compact"
               aria-label={
-                composing ? "Workspace actions" : "New chat or workspace"
+                composing ? t`Workspace actions` : t`New chat or workspace`
               }
-              title={composing ? "Workspace actions" : "New chat or workspace"}
+              title={
+                composing ? t`Workspace actions` : t`New chat or workspace`
+              }
               icon={
                 composing ? (
                   <DotsThreeIcon size={15} strokeWidth={2.5} />
@@ -385,7 +391,7 @@ export function SoloInventory({
       <InlineHeader
         title={
           <span className="text-standard" data-solo-heading="" tabIndex={-1}>
-            Solo
+            {t`Solo`}
           </span>
         }
         actions={actions}
@@ -397,7 +403,7 @@ export function SoloInventory({
       {!compose && empty && (
         <NavigationItem
           variant="row"
-          label="New chat"
+          label={t`New chat`}
           icon={<PlusIcon size={16} />}
           onClick={() => newChat()}
         />
@@ -441,8 +447,8 @@ export function SoloInventory({
               projectId: route?.project,
               content: (
                 <SpringLoadedNavigationItem
-                  label="New chat"
-                  aria-description="Unsent draft"
+                  label={t`New chat`}
+                  aria-description={t`Unsent draft`}
                   selected={selected}
                   onSpring={() => void navigator.open(destination)}
                   icon={
@@ -490,7 +496,9 @@ export function SoloInventory({
         onNew={newChat}
         renderChat={renderChat}
       />
-      {list.status === "loading" && <p role="status">Loading conversations…</p>}
+      {list.status === "loading" && (
+        <p role="status">{t`Loading conversations…`}</p>
+      )}
       {list.status === "error" && !rosterRecovers && (
         <p role="alert">{list.error}</p>
       )}
@@ -501,7 +509,7 @@ export function SoloInventory({
     <nav
       className={styles.sidebarContents}
       data-sidebar-card-group=""
-      aria-label={`${regions.regions.find((region) => region.source && !region.hidden)?.title ?? "Solo"} conversations`}
+      aria-label={t`${regions.regions.find((region) => region.source && !region.hidden)?.title ?? "Solo"} conversations`}
     >
       {renderContents ? (
         renderContents(content(), header, pendingClick, content)

@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { MicrophoneIcon } from "../../shared/design-system/icons";
 import type { PluginModule } from "../../plugins/api";
 import { VoiceCapture } from "./VoiceCapture";
@@ -9,15 +12,16 @@ export const inject = ["conversation"];
 export const apply: PluginModule["apply"] = (ctx) => {
   ctx.conversation.registerTool({
     id: "recorder",
-    title: "Voice Notes",
+    title: i18n._(msg`Voice Notes`),
     order: 10,
-    component: ({ session, disabled, capture, focus }) =>
-      session.attachments && capture ? (
+    component: ({ session, disabled, capture, focus }) => {
+      const { t } = useLingui();
+      return session.attachments && capture ? (
         <IconButton
           type="button"
           size="sm"
-          aria-label="Record voice note"
-          title="Record voice note"
+          aria-label={t`Record voice note`}
+          title={t`Record voice note`}
           disabled={disabled}
           onClick={() =>
             capture(({ accept, cancel }) => (
@@ -36,11 +40,12 @@ export const apply: PluginModule["apply"] = (ctx) => {
           }
           icon={<MicrophoneIcon size={16} aria-hidden="true" />}
         />
-      ) : null,
+      ) : null;
+    },
   });
   ctx.conversation.registerAttachment({
     id: "player",
-    title: "Voice note",
+    title: i18n._(msg`Voice note`),
     matches: (attachment) =>
       attachment.voiceNote === true ||
       isVoiceNoteAttachment({

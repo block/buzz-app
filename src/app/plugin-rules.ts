@@ -1,5 +1,7 @@
+import { msg } from "@lingui/core/macro";
 import type { AdminAccessState } from "../bundled/admin-access";
 import performanceDiagnosticsManifest from "../bundled/performance-diagnostics/manifest.json";
+import { i18n } from "../features/localization/service";
 import type { PluginInfo } from "../plugins/types";
 
 // Which plugins Settings → Plugins lists, and which of them can be switched
@@ -33,17 +35,19 @@ export function accessMessage(plugin: PluginInfo, state: AdminAccessState) {
     case "allowed":
       return null;
     case "checking":
-      return "Checking access…";
+      return i18n._(msg`Checking access…`);
     case "no-community":
-      return "Select a community to check access.";
+      return i18n._(msg`Select a community to check access.`);
     case "error":
-      return "Could not check access. Open details to try again.";
+      return i18n._(msg`Could not check access. Open details to try again.`);
     case "unavailable":
-      return "Access is unavailable in this build or on this relay.";
+      return i18n._(msg`Access is unavailable in this build or on this relay.`);
     case "denied":
       return plugin.manifest.id === "buzz.moderation"
-        ? "Select a community where you’re an owner or admin."
-        : "Select a community on a relay where you have staff access.";
+        ? i18n._(msg`Select a community where you’re an owner or admin.`)
+        : i18n._(
+            msg`Select a community on a relay where you have staff access.`,
+          );
   }
 }
 

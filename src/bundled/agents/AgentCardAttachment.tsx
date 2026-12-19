@@ -1,6 +1,7 @@
 // An agent card sent in a conversation, in the message's preview rail: the
 // Marketplace's card laid out wide in the large slot, or a small card, each
 // with an explicit Add agent action.
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState } from "react";
 import { MAX_PNG_BYTES, readSnapshot } from "../../features/agents/agent-share";
 import { useAgents } from "../../features/agents/react";
@@ -85,6 +86,7 @@ export function AgentCardAttachment({
    * absent, nothing offers to. */
   navigator?: Navigation | undefined;
 }) {
+  const { t } = useLingui();
   const connection = useRelayConnection(relay);
   const { types } = useAgents(agents);
   // `undefined` while the card is read; `null` when it holds no agent.
@@ -129,7 +131,7 @@ export function AgentCardAttachment({
       );
     return () => controller.abort();
   }, [source, attempt]);
-  const name = (attachment.name ?? "").replace(CARD, "") || "Agent";
+  const name = (attachment.name ?? "").replace(CARD, "") || t`Agent`;
   const community =
     connection.status === "ready" ? connection.origin : undefined;
   const shown = shared ?? { name, model: "" };
@@ -151,16 +153,18 @@ export function AgentCardAttachment({
       ref={trigger}
       variant="prominent"
       size="sm"
-      aria-label={`${failed ? "Try again" : "Add agent"}: ${shown.name}`}
+      aria-label={
+        failed ? t`Try again: ${shown.name}` : t`Add agent: ${shown.name}`
+      }
       aria-haspopup="dialog"
       disabled={waiting}
       onClick={act}
     >
       {failed
         ? small
-          ? "Try again"
-          : "Couldn’t load. Try again"
-        : "Add agent"}
+          ? t`Try again`
+          : t`Couldn’t load. Try again`
+        : t`Add agent`}
     </Button>
   );
   return (
@@ -176,7 +180,7 @@ export function AgentCardAttachment({
           caption={shown.model || undefined}
           image={portrait.pack?.preview ?? portrait.src}
           icon={<RobotIcon size={20} aria-hidden="true" />}
-          status={failed ? "Couldn’t load" : undefined}
+          status={failed ? t`Couldn’t load` : undefined}
           statusTone="danger"
           loading={waiting}
           action={action}
@@ -218,10 +222,11 @@ export function AgentCardAttachment({
           onImported={(agent) => {
             setAdding(false);
             const show = opener(agent);
+            const addedName = agent.name;
             notify(
-              `Added ${agent.name} to your agents.`,
+              t`Added ${addedName} to your agents.`,
               "success",
-              show && { label: "Open", onClick: show },
+              show && { label: t`Open`, onClick: show },
             );
           }}
           {...(navigator && {

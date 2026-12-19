@@ -6,6 +6,7 @@ import {
   type RefObject,
 } from "react";
 import styles from "./ResizeHandle.module.css";
+import { useLingui } from "@lingui/react/macro";
 
 export function ResizeHandle({
   width,
@@ -30,6 +31,7 @@ export function ResizeHandle({
   target?: RefObject<HTMLElement | null>;
   property?: string;
 }) {
+  const { t } = useLingui();
   const handle = useRef<HTMLHRElement>(null);
   const [renderedWidth, setRenderedWidth] = useState(width);
   const drag = useRef<{
@@ -141,7 +143,7 @@ export function ResizeHandle({
       aria-valuemax={max}
       aria-valuenow={Math.round(renderedWidth)}
       tabIndex={0}
-      data-tooltip="Drag to resize · Double-click to reset"
+      data-tooltip={t`Drag to resize · Double-click to reset`}
       onDoubleClick={reset}
       onKeyDown={(event) => {
         const step = event.shiftKey ? 48 : 16;

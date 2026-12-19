@@ -415,18 +415,16 @@ it("retries a failed evicted guest at its last page only on explicit Reload", as
   const sessions = new BrowserSessions(platform);
   const urls = [1, 2, 3, 4, 5].map((n) => `https://view${n}.example/`);
   const view = render(
-    <>
-      {urls.map((url, index) => (
-        <div key={url} data-testid={`pane-${index}`} data-covered="">
-          <BrowserHostView
-            url={url}
-            platform={platform}
-            sessions={sessions}
-            pollInterval={5}
-          />
-        </div>
-      ))}
-    </>,
+    urls.map((url, index) => (
+      <div key={url} data-testid={`pane-${index}`} data-covered="">
+        <BrowserHostView
+          url={url}
+          platform={platform}
+          sessions={sessions}
+          pollInterval={5}
+        />
+      </div>
+    )),
   );
   const show = async (index: number) => {
     for (const [other] of urls.entries())

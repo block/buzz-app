@@ -1,5 +1,6 @@
 // Share: send the agent to people or a channel, list it in its community's Marketplace, or
 // export it as a file.
+import { useLingui } from "@lingui/react/macro";
 import { isTauri } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -210,6 +211,8 @@ export function AgentShareDialog({
   onViewListing?: ((agent: SharedAgent) => void) | undefined;
   onClose(): void;
 }) {
+  const { t } = useLingui();
+  const agentName = agent.name;
   const notify = useToastNotification();
   // `null` while the catalog is read; `undefined` once read with no head.
   const [head, setHead] = useState<EventData | undefined | null>(null);
@@ -276,7 +279,7 @@ export function AgentShareDialog({
     setPending(via);
     setListing(shared);
     setFailure("");
-    let reason = "Try again.";
+    let reason = t`Try again.`;
     let content: string | undefined;
     try {
       // Removing keeps what was shared, so it never depends on the agent
@@ -308,18 +311,20 @@ export function AgentShareDialog({
       const listed = shared ? sharedAgents(next ? [next] : [])[0] : undefined;
       notify(
         shared
-          ? `Published ${agent.name} to the Marketplace.`
-          : `Removed ${agent.name} from the Marketplace.`,
+          ? t`Published ${agentName} to the Marketplace.`
+          : t`Removed ${agentName} from the Marketplace.`,
         "success",
         listed && onViewListing
-          ? { label: "View", onClick: () => onViewListing(listed) }
+          ? { label: t`View`, onClick: () => onViewListing(listed) }
           : undefined,
       );
       return true;
     }
     // The switch keeps what was asked for, so Done tries again.
     setFailure(
-      `Couldn’t ${shared ? "publish" : "remove"} ${agent.name}. ${reason}`,
+      shared
+        ? t`Couldn’t publish ${agentName}. ${reason}`
+        : t`Couldn’t remove ${agentName}. ${reason}`,
     );
     return false;
   };
@@ -395,12 +400,19 @@ export function AgentShareDialog({
       if (!snapshot) return;
       const path = await saveFile(snapshot, fileName(agent.name, as));
       notify(
-        `${as === "png" ? "Saved an agent card for" : "Saved"} ${agent.name}${path ? ` to ${path}` : ""}.`,
+        as === "png"
+          ? path
+            ? t`Saved an agent card for ${agentName} to ${path}.`
+            : t`Saved an agent card for ${agentName}.`
+          : path
+            ? t`Saved ${agentName} to ${path}.`
+            : t`Saved ${agentName}.`,
         "success",
       );
       if (as === "png") preview(false);
     } catch (reason) {
-      setError(`Couldn’t export ${agent.name}. ${message(reason)}`);
+      const exportError = message(reason);
+      setError(t`Couldn’t export ${agentName}. ${exportError}`);
     } finally {
       setPending(undefined);
     }
@@ -416,7 +428,7 @@ export function AgentShareDialog({
     const uploads = session.attachments;
     const outbox = session.outbox;
     if (!uploads || !outbox) {
-      setError("This community can’t send agents in messages.");
+      setError(t`This community can’t send agents in messages.`);
       return;
     }
     const controller = new AbortController();
@@ -442,7 +454,7 @@ export function AgentShareDialog({
         };
         if (!message) {
           if (target.kind === "person" && !session.directMessages.available)
-            throw new Error("Direct messages aren’t available here.");
+            throw new Error(t`Direct messages aren’t available here.`);
           // A person gets it in a direct message; a channel, in the channel.
           const channel =
             target.kind === "channel"
@@ -468,7 +480,7 @@ export function AgentShareDialog({
             channel,
             id: session.messages.send(
               channel,
-              `Here’s a copy of my agent, ${agent.name}. Choose the card to add it to your agents.`,
+              t`Here’s a copy of my agent, ${agentName}. Choose the card to add it to your agents.`,
               [],
               [copy.file],
               recovery,
@@ -491,30 +503,32 @@ export function AgentShareDialog({
     if (signal.aborted) return;
     setPending(undefined);
     const delivered = targets.filter((target) => !failed.includes(target));
+    const deliveredNames = names(delivered);
     if (delivered.length)
-      notify(`Sent ${agent.name} to ${names(delivered)}.`, "success");
+      notify(t`Sent ${agentName} to ${deliveredNames}.`, "success");
     // What it couldn't reach stays chosen, to try again.
     setTargets(failed);
     setSends((count) => count + 1);
     // A search hides Chosen; clear it so who it couldn't reach shows.
     if (failed.length) setQuery("");
+    const failedNames = names(failed);
+    const sendFailure = reasons.size === 1 ? [...reasons][0] : t`Try again.`;
     if (failed.length)
-      setError(
-        `Couldn’t send to ${names(failed)}. ${reasons.size === 1 ? [...reasons][0] : "Try again."}`,
-      );
+      setError(t`Couldn’t send to ${failedNames}. ${sendFailure}`);
     // Send gives way to Done once everyone is reached; focus follows it.
     requestAnimationFrame(() => primary.current?.focus());
   };
   const busy = !!pending;
+  const exportFormat = format === "png" ? t`an agent card` : t`a JSON file`;
   return (
     <Dialog
       open
       footerGap="compact"
-      title={previewing ? `Export ${agent.name}` : `Share ${agent.name}`}
+      title={previewing ? t`Export ${agentName}` : t`Share ${agentName}`}
       description={
         previewing
-          ? `Anyone with this card can add ${agent.name}, instructions and settings included. Memories and chats stay with you.`
-          : "Everyone gets their own copy. Later changes won’t sync."
+          ? t`Anyone with this card can add ${agentName}, instructions and settings included. Memories and chats stay with you.`
+          : t`Everyone gets their own copy. Later changes won’t sync.`
       }
       // Keep the same frame across steps so entering and leaving the card
       // does not resize the dialog during its crossfade.
@@ -533,8 +547,8 @@ export function AgentShareDialog({
       leadingActions={
         !previewing && (
           <SplitButton
-            aria-label={`Export ${agent.name} as ${format === "png" ? "an agent card" : "a JSON file"}`}
-            menuLabel="Choose an export format"
+            aria-label={t`Export ${agentName} as ${exportFormat}`}
+            menuLabel={t`Choose an export format`}
             loading={pending === "export"}
             disabled={busy || !definition}
             onClick={() =>
@@ -543,8 +557,7 @@ export function AgentShareDialog({
             menu={
               <>
                 <MenuNote>
-                  An agent card is an image that holds the agent’s setup, so
-                  anyone can add it to Buzz.
+                  {t`An agent card is an image that holds the agent’s setup, so anyone can add it to Buzz.`}
                 </MenuNote>
                 <MenuRadioGroup
                   value={format}
@@ -553,16 +566,16 @@ export function AgentShareDialog({
                   }
                 >
                   <MenuRadioItem value="png" closeOnClick>
-                    Agent card
+                    {t`Agent card`}
                   </MenuRadioItem>
                   <MenuRadioItem value="json" closeOnClick>
-                    JSON file
+                    {t`JSON file`}
                   </MenuRadioItem>
                 </MenuRadioGroup>
               </>
             }
           >
-            {format === "png" ? "Export agent card" : "Export JSON"}
+            {format === "png" ? t`Export agent card` : t`Export JSON`}
           </SplitButton>
         )
       }
@@ -574,7 +587,7 @@ export function AgentShareDialog({
               disabled={busy}
               onClick={() => preview(false)}
             >
-              Back
+              {t`Back`}
             </Button>
             <Button
               ref={saveButton}
@@ -583,7 +596,7 @@ export function AgentShareDialog({
               disabled={busy || !card || !definition}
               onClick={() => void save("png")}
             >
-              Save card
+              {t`Save card`}
             </Button>
           </>
         ) : targets.length ? (
@@ -604,7 +617,7 @@ export function AgentShareDialog({
             disabled={busy}
             onClick={() => void finish()}
           >
-            Done
+            {t`Done`}
           </Button>
         )
       }
@@ -613,7 +626,7 @@ export function AgentShareDialog({
         <div className={styles.preview}>
           <LoadingRegion
             pending={!card}
-            label="Drawing the card…"
+            label={t`Drawing the card…`}
             feedback={
               // A save can still fail after a card couldn’t be drawn, and an
               // agent can stop being shareable while previewed; say each.
@@ -621,13 +634,12 @@ export function AgentShareDialog({
                 <div className="grid gap-1">
                   {refused && (
                     <p role="alert" className="m-0 text-body-sm text-danger">
-                      {agent.name} can’t be shared. {refused}
+                      {t`${agentName} can’t be shared. ${refused}`}
                     </p>
                   )}
                   {card === "failed" && (
                     <p role="alert" className="m-0 text-body-sm text-danger">
-                      Couldn’t draw the card. Saving still keeps the agent’s
-                      setup.{" "}
+                      {t`Couldn’t draw the card. Saving still keeps the agent’s setup. `}
                       <Button
                         size="sm"
                         onClick={() => {
@@ -636,7 +648,7 @@ export function AgentShareDialog({
                           setCard(undefined);
                         }}
                       >
-                        Try again
+                        {t`Try again`}
                       </Button>
                     </p>
                   )}
@@ -653,7 +665,7 @@ export function AgentShareDialog({
               portrait={ready ? card.portrait : undefined}
               accentColor={ready ? card.accentColor : undefined}
               src={ready ? card.url : undefined}
-              alt={`${agent.name}’s agent card`}
+              alt={t`${agentName}’s agent card`}
             />
           </LoadingRegion>
         </div>
@@ -661,7 +673,7 @@ export function AgentShareDialog({
         <div className={styles.layout}>
           {refused && (
             <p role="alert" className="m-0 text-body-sm text-danger">
-              {agent.name} can’t be shared. {refused}
+              {t`${agentName} can’t be shared. ${refused}`}
             </p>
           )}
           <AgentShareRecipients
@@ -686,20 +698,22 @@ export function AgentShareDialog({
             <SettingsGroup>
               <SwitchPreferenceRow
                 label={
-                  listed ? "Published to Marketplace" : "Publish to Marketplace"
+                  listed
+                    ? t`Published to Marketplace`
+                    : t`Publish to Marketplace`
                 }
                 description={
                   unread
-                    ? "Couldn’t check the Marketplace."
+                    ? t`Couldn’t check the Marketplace.`
                     : head === null
-                      ? "Checking the Marketplace…"
+                      ? t`Checking the Marketplace…`
                       : listing !== undefined
                         ? listing
-                          ? "Publishing…"
-                          : "Removing…"
+                          ? t`Publishing…`
+                          : t`Removing…`
                         : stale
-                          ? "Your latest changes aren’t in the Marketplace yet."
-                          : "Anyone in this community can add a copy, instructions included. Memories and chats stay with you."
+                          ? t`Your latest changes aren’t in the Marketplace yet.`
+                          : t`Anyone in this community can add a copy, instructions included. Memories and chats stay with you.`
                 }
                 checked={listing ?? wanted ?? listed}
                 disabled={
@@ -718,7 +732,7 @@ export function AgentShareDialog({
             )}
             {unread && (
               <Button size="sm" onClick={() => setUnread(false)}>
-                Try again
+                {t`Try again`}
               </Button>
             )}
             {stale && (wanted ?? listed) && (
@@ -728,7 +742,7 @@ export function AgentShareDialog({
                 disabled={busy || !definition}
                 onClick={() => void share(true, "update")}
               >
-                Update Marketplace
+                {t`Update Marketplace`}
               </Button>
             )}
           </div>

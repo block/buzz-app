@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useState } from "react";
 import { CommunityDialog } from "../features/communities/CommunityDialog";
 import { CommunityRepositoriesSettings } from "./CommunityRepositoriesSettings";
@@ -34,6 +35,7 @@ export function CommunityLocalSettings({
   viewer: string | undefined;
   onUnsavedChange?: (dirty: boolean) => void;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const { copied, copy, status } = useCopyFeedback();
   const address = communityDestination(community.id).url;
@@ -44,7 +46,7 @@ export function CommunityLocalSettings({
     setCopying(true);
     setCopyError("");
     if ((await copy(() => writeClipboardText(address))) === "failed")
-      setCopyError("Couldn’t copy the URL. Select it and copy manually.");
+      setCopyError(t`Couldn’t copy the URL. Select it and copy manually.`);
     setCopying(false);
   };
   const [usage, setUsage] = useState<number>();
@@ -67,9 +69,9 @@ export function CommunityLocalSettings({
     setClearError("");
     try {
       await communities.relay.clearCache();
-      notify("Cache cleared.", "success");
+      notify(t`Cache cleared.`, "success");
     } catch {
-      setClearError("Couldn’t clear the cache. Try again.");
+      setClearError(t`Couldn’t clear the cache. Try again.`);
     } finally {
       setClearing(false);
       measureCache(address, viewer).then(setUsage, () => setUsage(undefined));
@@ -80,8 +82,8 @@ export function CommunityLocalSettings({
     <section aria-labelledby="community-local-settings-title">
       <Header
         id="community-local-settings-title"
-        title="Local settings"
-        subtitle="Settings only apply on this device."
+        title={t`Local settings`}
+        subtitle={t`Settings only apply on this device.`}
       />
       {viewer && (
         <DefaultLifetimeSettings scope={relayPartition(address, viewer)} />
@@ -95,8 +97,8 @@ export function CommunityLocalSettings({
       <div className="mt-section-gap">
         <SettingsGroup layout="form">
           <Field
-            label="Community address"
-            description="This is the relay URL you use to connect to this community."
+            label={t`Community address`}
+            description={t`This is the relay URL you use to connect to this community.`}
           >
             <Input value={address} readOnly />
           </Field>
@@ -109,11 +111,11 @@ export function CommunityLocalSettings({
             <Button
               type="button"
               size="xs"
-              aria-label="Copy URL"
+              aria-label={t`Copy URL`}
               loading={copying}
               onClick={() => void copyUrl()}
             >
-              <CopyLabel label="Copy URL" copied={copied} />
+              <CopyLabel label={t`Copy URL`} copied={copied} />
             </Button>
             {status}
             <Button
@@ -122,7 +124,7 @@ export function CommunityLocalSettings({
               disabled={!viewer || !communities.snapshot().relayAvailable}
               onClick={() => setEditingConnection(true)}
             >
-              Edit connection
+              {t`Edit connection`}
             </Button>
           </div>
         </SettingsGroup>
@@ -130,15 +132,15 @@ export function CommunityLocalSettings({
       <div className="mt-section-gap">
         <SettingsGroup>
           <PreferenceRow
-            title="Cached data"
-            subtitle={`Channels, messages and images this device saved from this community. Buzz loads them again as needed. Clearing also cancels uploads in progress.${usage === undefined ? "" : ` Uses ${size(usage)} on this device.`}`}
+            title={t`Cached data`}
+            subtitle={`${t`Channels, messages and images this device saved from this community. Buzz loads them again as needed. Clearing also cancels uploads in progress.`}${usage === undefined ? "" : ` ${t`Uses ${size(usage)} on this device.`}`}`}
             trailing={
               <Button
                 type="button"
                 loading={clearing}
                 onClick={() => void clearCache()}
               >
-                Clear cache
+                {t`Clear cache`}
               </Button>
             }
           />

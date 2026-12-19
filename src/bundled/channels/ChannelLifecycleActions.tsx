@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useCallback } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
@@ -25,6 +26,7 @@ export function ChannelUnarchiveButton({
   unarchive(trigger: HTMLElement): void;
 }) {
   const offer = useLifecycleOffer(session, channel);
+  const { t } = useLingui();
   return (
     offer?.canUnarchive &&
     session.channelLifecycle.available && (
@@ -34,7 +36,7 @@ export function ChannelUnarchiveButton({
         variant="prominent"
         onClick={(event) => unarchive(event.currentTarget)}
       >
-        Unarchive
+        {t`Unarchive`}
       </Button>
     )
   );
@@ -52,6 +54,7 @@ export function ChannelLifecycleActions({
   choose(action: ChannelLifecycleAction, trigger: HTMLElement): void;
   noun?: LifecycleNoun;
 }) {
+  const { t } = useLingui();
   const permissions = useLifecycleOffer(session, channel);
   // A refreshed or live role can retire the focused action. Ref cleanup runs
   // before its button detaches, while it still owns focus; keep focus in the
@@ -71,7 +74,7 @@ export function ChannelLifecycleActions({
   if (!session.channelLifecycle.available)
     return (
       <p className={styles.settingsUnavailable}>
-        Channel actions unavailable on this connection
+        {t`Channel actions unavailable on this connection`}
       </p>
     );
   const canToggleArchive = !!(
@@ -87,7 +90,7 @@ export function ChannelLifecycleActions({
           onClick={(event) => choose("leave", event.currentTarget)}
         >
           <SignOutIcon size={16} aria-hidden="true" />
-          Leave {noun}
+          {t`Leave ${noun}`}
         </Button>
       )}
       {canToggleArchive && (
@@ -101,7 +104,7 @@ export function ChannelLifecycleActions({
           }
         >
           <ArchiveIcon size={16} aria-hidden="true" />
-          {permissions.canUnarchive ? "Unarchive" : "Archive"} {noun}
+          {permissions.canUnarchive ? t`Unarchive ${noun}` : t`Archive ${noun}`}
         </Button>
       )}
       {permissions.canDelete && (
@@ -111,7 +114,7 @@ export function ChannelLifecycleActions({
           onClick={(event) => choose("delete", event.currentTarget)}
         >
           <TrashIcon size={16} aria-hidden="true" />
-          Delete {noun}
+          {t`Delete ${noun}`}
         </Button>
       )}
     </div>

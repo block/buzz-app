@@ -1,5 +1,7 @@
+import { msg } from "@lingui/core/macro";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { check, Update } from "@tauri-apps/plugin-updater";
+import { i18n } from "../localization/service";
 
 export type UpdateChannel = { id: string; label: string };
 export type UpdateChannelConfig = {
@@ -67,7 +69,9 @@ export type UpdateHandle = {
 type BlockedUpdate = { blocked: true; version: string };
 
 export function blockedUpdateMessage(version: string) {
-  return `Buzz can’t confirm that version ${version} will keep your Attention history. Check again for a compatible release.`;
+  return i18n._(
+    msg`Buzz can’t confirm that version ${version} will keep your Attention history. Check again for a compatible release.`,
+  );
 }
 
 export type UpdatePlatform = {

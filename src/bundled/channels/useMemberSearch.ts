@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import {
@@ -14,6 +15,7 @@ export function useMemberSearch(
   query: string,
   enabled: boolean,
 ) {
+  const { t } = useLingui();
   const text = query.trim();
   const [request, setRequest] = useState({ text, page: 1, attempt: 0 });
   const [result, setResult] = useState<
@@ -56,7 +58,7 @@ export function useMemberSearch(
               error:
                 error instanceof Error
                   ? error.message
-                  : "Search could not load. Try again.",
+                  : t`Search could not load. Try again.`,
             }));
         },
       );
@@ -65,7 +67,7 @@ export function useMemberSearch(
       cancel();
       abort.abort();
     };
-  }, [session, request, text, enabled]);
+  }, [session, request, text, enabled, t]);
   const visible = result.text === text && enabled;
   return {
     people: visible ? result.people : noPeople,

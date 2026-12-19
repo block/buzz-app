@@ -10,6 +10,8 @@ import { ArrowSquareOutIcon, InfoIcon } from "../shared/design-system/icons";
 import { PluginDetailHeader } from "./PluginDetailHeader";
 import settingsStyles from "./Settings.module.css";
 import { useEffect, useId, useState, useCallback, type ReactNode } from "react";
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../features/localization/service";
 import {
   loadPublisherCatalog,
   loadPublisherInstallCounts,
@@ -174,6 +176,7 @@ export function PublisherPluginOverview({
   provenance?: ReactNode;
   details?: ReactNode;
 }) {
+  const { t } = useLingui();
   const published = !pinned || matchesPublisherRelease(item, pinned);
   const maintainers = item.maintainers?.length
     ? item.maintainers
@@ -208,7 +211,7 @@ export function PublisherPluginOverview({
           className="m-0 flex items-center gap-2 rounded-[var(--radius-row)] bg-surface-inset px-3 py-2 text-body-sm"
         >
           <InfoIcon size={16} className="shrink-0" aria-hidden="true" />
-          There are more steps after installing.
+          {t`There are more steps after installing.`}
         </p>
       )}
       {(item.description || details) && (
@@ -251,6 +254,7 @@ export function PluginOverview({
   bundled?: boolean;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const titleId = useId();
   const category =
     pluginCategoryDefinitions.find(({ id }) => id === item.category)?.label ??
@@ -289,7 +293,7 @@ export function PluginOverview({
             <dl className="m-0 flex min-w-0 flex-wrap gap-x-5 gap-y-2 text-body-sm">
               {category && (
                 <div className="flex flex-wrap items-center gap-x-2">
-                  <dt className="text-metadata">Category</dt>
+                  <dt className="text-metadata">{t`Category`}</dt>
                   <dd className="m-0 flex items-center gap-2">
                     <span
                       className={`${settingsStyles.publisherPluginIcon} size-2 shrink-0`}
@@ -299,13 +303,13 @@ export function PluginOverview({
                         colorOnly
                       />
                     </span>
-                    {category}
+                    {typeof category === "string" ? category : t(category)}
                   </dd>
                 </div>
               )}
               {maintainers.length > 0 && (
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2">
-                  <dt className="text-metadata">Maintainers</dt>
+                  <dt className="text-metadata">{t`Maintainers`}</dt>
                   <dd className="m-0 flex min-w-0 flex-wrap gap-x-3 gap-y-1">
                     {maintainers.map(({ name, github }) => {
                       const profile = github && `https://github.com/${github}`;
@@ -355,8 +359,8 @@ export function PluginOverview({
             <div className="flex items-center gap-4">
               {(
                 [
-                  ["Docs", item.docsUrl],
-                  ["Source", item.sourceUrl],
+                  [t`Docs`, item.docsUrl],
+                  [t`Source`, item.sourceUrl],
                 ] as const
               ).map(
                 ([label, href]) =>
@@ -415,7 +419,9 @@ function publisherSearchMatcher(query: string) {
       item.tagline,
       item.owner,
       item.category,
-      pluginCategoryLabel(item.category),
+      // The category label is a host descriptor; the search reads the text
+      // the row shows, not its descriptor object.
+      i18n._(pluginCategoryLabel(item.category)),
     ]
       .join(" ")
       .toLowerCase();
@@ -473,12 +479,13 @@ function PublisherListingRow({
   onManage,
   onOpen,
 }: PublisherListingRowProps) {
+  const { t, i18n } = useLingui();
   const offer = installedUpdates?.updates.get(item.artifact.id);
   return (
     <PluginListingRow
-      {...publisherRow(item, installCounts)}
+      {...publisherRow(item, installCounts, i18n)}
       marketplace={marketplace}
-      label={`View ${item.name} listing`}
+      label={t`View ${item.name} listing`}
       onOpen={(event) => onOpen(event.currentTarget)}
       action={pluginRowAction(
         offer ? "Update" : installed ? "Manage" : "Install",
@@ -543,6 +550,7 @@ export function PublisherMarketplace({
   installedUpdates?: PublisherListingRowProps["installedUpdates"];
   productAction?: ReactNode;
 }) {
+  const { t } = useLingui();
   const { unavailable, retryCatalog } = data;
   const listings = data.listings ?? [];
   const item = slug
@@ -569,7 +577,7 @@ export function PublisherMarketplace({
             installedUpdates.review(offer, event.currentTarget)
           }
         >
-          Update
+          {t`Update`}
         </Button>
       );
     return installedIds.has(listing.artifact.id) ? (
@@ -579,7 +587,7 @@ export function PublisherMarketplace({
         data-plugin-install-action=""
         onClick={() => onManage(listing.artifact.id)}
       >
-        Manage
+        {t`Manage`}
       </Button>
     ) : (
       <Button
@@ -588,13 +596,13 @@ export function PublisherMarketplace({
         data-plugin-install-action=""
         onClick={() => onInstall(listing)}
       >
-        Install
+        {t`Install`}
       </Button>
     );
   };
 
   const catalogTitle = category
-    ? pluginCategoryLabel(category)
+    ? t(pluginCategoryLabel(category))
     : publisherCatalogName;
   if (slug && data.listings)
     return (
@@ -602,7 +610,7 @@ export function PublisherMarketplace({
         {!product && (
           <div>
             <Button variant="subtle" onClick={() => onOpen(null)}>
-              Back to {publisherCatalogName}
+              {t`Back to ${publisherCatalogName}`}
             </Button>
           </div>
         )}
@@ -615,7 +623,9 @@ export function PublisherMarketplace({
             action={productAction ?? pluginAction(item)}
           />
         ) : (
-          <p role="status">This listing is absent from the current catalog.</p>
+          <p role="status">
+            {t`This listing is absent from the current catalog.`}
+          </p>
         )}
       </div>
     );
@@ -647,7 +657,7 @@ export function PublisherMarketplace({
   if (browseOrder) sortPublisherListings(results, browseOrder, installCounts);
   const count = preview?.count ?? results.length;
   const remainingTitle =
-    remainingSort && count > 0 ? "More plugins" : undefined;
+    remainingSort && count > 0 ? t`More plugins` : undefined;
   const catalogHeader = remainingTitle ? (
     <InlineHeader
       flush
@@ -671,19 +681,19 @@ export function PublisherMarketplace({
         <>
           <p role="status">
             {unavailable
-              ? "Couldn’t load this catalog. Check your connection and try again."
-              : "Loading plugins…"}
+              ? t`Couldn’t load this catalog. Check your connection and try again.`
+              : t`Loading plugins…`}
           </p>
-          {unavailable && <Button onClick={retryCatalog}>Retry</Button>}
+          {unavailable && <Button onClick={retryCatalog}>{t`Retry`}</Button>}
         </>
       )}
       {popularityUnavailable && (
         <p role="status" className="text-caption text-secondary">
-          Install counts unavailable. Showing alphabetical order.
+          {t`Install counts unavailable. Showing alphabetical order.`}
         </p>
       )}
       {!count && data.listings && (
-        <p role="status">No plugins match in this catalog.</p>
+        <p role="status">{t`No plugins match in this catalog.`}</p>
       )}
     </>
   );
@@ -695,7 +705,7 @@ export function PublisherMarketplace({
           <PluginShelf
             title={publisherCatalogName}
             count={count}
-            description="Discover popular plugins and integrations for your workspace."
+            description={t`Discover popular plugins and integrations for your workspace.`}
             onShowMore={onShowMore}
             notice={notice}
             cards={preview.cards}

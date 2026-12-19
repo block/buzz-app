@@ -1,4 +1,6 @@
+import { msg } from "@lingui/core/macro";
 import { enteredRelayOrigin, resolveCommunity } from "./destination";
+import { i18n } from "../localization/service";
 
 export type InviteLink = Readonly<{
   community: string;
@@ -100,6 +102,6 @@ function isBareInviteCode(value: string) {
  * asks for its whole link, which also names the community. */
 export function pastedInviteError(input: string, fallback: string) {
   return isBareInviteCode(input)
-    ? "Paste the whole invite link, not only its code."
+    ? i18n._(msg`Paste the whole invite link, not only its code.`)
     : fallback;
 }

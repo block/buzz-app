@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { ChannelDurationField } from "../../bundled/channels/ChannelDurationField";
 import {
   canonicalDetailsName,
@@ -23,6 +26,8 @@ import {
   instructionsCanvas,
 } from "./ChatSettingsDialog";
 
+const settingsSaveFailed = msg`Settings couldn’t be saved on this device. Try again.`;
+
 /** Edits only the local draft; first-send owns remote setup and its retry receipt. */
 export function DraftSettings({
   session,
@@ -42,9 +47,10 @@ export function DraftSettings({
   ttlSeconds?: number | undefined;
   finalFocus?: ComponentProps<typeof Dialog>["finalFocus"];
   location?: string | undefined;
-  save(canvas: string, ttlSeconds?: number, name?: string): void;
+  save(canvas: string, ttlSeconds?: number, name?: string): undefined | false;
   close(): void;
 }) {
+  const { t } = useLingui();
   // A persisted name arrives unchecked; a malformed one opens blank.
   const openedName = typeof name === "string" ? name : "";
   const [value, setValue] = useState(openedName);
@@ -55,7 +61,7 @@ export function DraftSettings({
         description: "",
         visibility: "private",
       }).name
-      ? "Use a chat name of at most 120 characters."
+      ? t`Use a chat name of at most 120 characters.`
       : undefined
     : undefined;
   const [ttl, setTtl] = useState(ttlSeconds);
@@ -74,7 +80,7 @@ export function DraftSettings({
   const [opened, setOpened] = useState<string>();
   const historical = useRef<{ canvas: string; workspace: string }>(undefined);
   const loaded = opened !== undefined;
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | MessageDescriptor>("");
   const [attempt, setAttempt] = useState(0);
   // biome-ignore lint/correctness/useExhaustiveDependencies: attempt explicitly retries a failed settings read.
   useEffect(() => {
@@ -129,13 +135,17 @@ export function DraftSettings({
       saveDisabled={!loaded || !!nameError || !!lifetimeError}
       onSave={() => {
         try {
-          save(
+          const failed = save(
             rawCanvas === undefined
               ? workspaceCanvas(workspace)
               : workspaceCanvas({ folders: [], canvas: rawCanvas }),
             ttl,
             normalized,
           );
+          if (failed === false) {
+            setError(settingsSaveFailed);
+            return;
+          }
           close();
         } catch (reason) {
           setError(reason instanceof Error ? reason.message : String(reason));
@@ -151,7 +161,7 @@ export function DraftSettings({
           }
         />
       )}
-      <Field label="Chat name" optional error={nameError}>
+      <Field label={t`Chat name`} optional error={nameError}>
         <Input
           value={value}
           disabled={!loaded}
@@ -166,10 +176,10 @@ export function DraftSettings({
           onRawChange={setRaw}
         />
       ) : (
-        !error && <p role="status">Loading settings…</p>
+        !error && <p role="status">{t`Loading settings…`}</p>
       )}
       <ChannelDurationField
-        label="Lifetime"
+        label={t`Lifetime`}
         temporary={ttl !== undefined}
         ttlSeconds={temporaryTtl}
         disabled={!loaded}
@@ -179,10 +189,12 @@ export function DraftSettings({
           if (next !== undefined) setTemporaryTtl(next);
         }}
       />
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">{typeof error === "string" ? error : t(error)}</p>
+      )}
       {!loaded && error && (
         <Button onClick={() => setAttempt((value) => value + 1)}>
-          Retry settings
+          {t`Retry settings`}
         </Button>
       )}
     </ChatSettingsDialog>

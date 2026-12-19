@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import {
   AnimatePresence,
   motion,
@@ -52,6 +54,24 @@ const options = [
   ["Spoiler", DetectiveIcon],
 ] as const;
 
+// Logic keys stay English (matched against composerFormats and compared
+// above); the display labels are localized separately.
+const FORMAT_LABELS: Record<
+  (typeof options)[number][0],
+  ReturnType<typeof msg>
+> = {
+  Bold: msg`Bold`,
+  Italic: msg`Italic`,
+  Strikethrough: msg`Strikethrough`,
+  Code: msg`Code`,
+  "Code block": msg`Code block`,
+  Link: msg`Link`,
+  "Bullet list": msg`Bullet list`,
+  "Ordered list": msg`Ordered list`,
+  Quote: msg`Quote`,
+  Spoiler: msg`Spoiler`,
+};
+
 // An exiting group is paint-only, never a second set of focusable controls.
 const ToolGroup = forwardRef<HTMLDivElement, ComponentProps<typeof motion.div>>(
   function ToolGroup(props, ref) {
@@ -89,6 +109,7 @@ export function ComposerFormattingTools({
   toggleFormat(format: ComposerFormat): void;
   editLink(): void;
 }) {
+  const { t } = useLingui();
   const supportedOptions =
     markdownMode === "document"
       ? options.filter(([label]) => label !== "Spoiler")
@@ -130,9 +151,9 @@ export function ComposerFormattingTools({
       ref={closedToggle}
       size="sm"
       variant="ghost"
-      aria-label="Toggle formatting"
+      aria-label={t`Toggle formatting`}
       aria-pressed={open}
-      title="Formatting"
+      title={t`Formatting`}
       disabled={disabled}
       onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => change(!open, event.detail === 0)}
@@ -175,8 +196,8 @@ export function ComposerFormattingTools({
                     ref={openToggle}
                     size="sm"
                     variant="subtle"
-                    aria-label="Close formatting"
-                    title="Close formatting"
+                    aria-label={t`Close formatting`}
+                    title={t`Close formatting`}
                     disabled={disabled}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={(event) => change(false, event.detail === 0)}
@@ -194,7 +215,7 @@ export function ComposerFormattingTools({
               >
                 <fieldset
                   className={styles.options}
-                  aria-label="Formatting options"
+                  aria-label={t`Formatting options`}
                 >
                   {supportedOptions.map(([label, Icon]) => {
                     const format = composerFormats.find(
@@ -206,16 +227,20 @@ export function ComposerFormattingTools({
                     const active =
                       format && activeFormats.includes(format.mark);
                     const apple = isApplePlatform(navigator.platform);
+                    const bindingText = binding
+                      ? formatBinding(binding, apple).text
+                      : undefined;
+                    const displayName = t(FORMAT_LABELS[label]);
                     return (
                       <IconButton
                         hint={binding ? "familiar" : "helpful"}
                         key={label}
                         size="sm"
-                        aria-label={label}
+                        aria-label={displayName}
                         title={
                           binding
-                            ? `${label} (${formatBinding(binding, apple).text})`
-                            : `${label} (preview only)`
+                            ? t`${displayName} (${bindingText})`
+                            : t`${displayName} (preview only)`
                         }
                         aria-disabled={binding ? undefined : true}
                         aria-pressed={active}

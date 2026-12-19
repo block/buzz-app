@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   PanelHeader,
   PanelHeaderLabel,
@@ -21,14 +22,15 @@ export function SoloDraftView({
   header?: ReactNode;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   return (
     <section
       className={styles.work}
       data-attachment-drop-zone=""
-      aria-label="New chat"
+      aria-label={t`New chat`}
     >
       {header ?? (
-        <SoloTitle channel={{ name: "New chat" }}>{actions}</SoloTitle>
+        <SoloTitle channel={{ name: t`New chat` }}>{actions}</SoloTitle>
       )}
       <div className={styles.start}>
         <div className={styles.startContent}>{children}</div>

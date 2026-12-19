@@ -1,4 +1,5 @@
 import { PanelLocalTab, usePanelTabHost } from "./PanelWorkspace";
+import { useLingui } from "@lingui/react/macro";
 import {
   createContext,
   useCallback,
@@ -93,10 +94,12 @@ function InlinePanelSubview({
   onBack(): void;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const host = useContext(Host);
   const cover = host?.cover;
   const element = host?.element;
   const back = useRef<HTMLButtonElement>(null);
+  const panelName = title.toLowerCase();
   useLayoutEffect(() => {
     if (element === null) return;
     cover?.(true);
@@ -129,7 +132,7 @@ function InlinePanelSubview({
           host && (
             <IconButton
               size="toolbar"
-              aria-label={`Close ${title.toLowerCase()} panel`}
+              aria-label={t`Close ${panelName} panel`}
               onClick={host.close}
               icon={<XIcon size={18} aria-hidden="true" />}
             />

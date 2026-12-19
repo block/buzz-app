@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
+import type { I18n } from "@lingui/core";
 import {
   PluginMedia,
   pluginMediaImages,
@@ -41,26 +44,32 @@ export type PluginCard = {
   showFallbackBadge?: boolean;
 };
 
-export function formatInstallCount(count: number | undefined) {
+export function formatInstallCount(
+  count: number | undefined,
+  i18n: Pick<I18n, "_">,
+) {
   return count === undefined
     ? undefined
-    : `${count.toLocaleString()} ${count === 1 ? "install" : "installs"}`;
+    : i18n._(msg`{count, plural, one {# install} other {# installs}}`.id, {
+        count,
+      });
 }
 
 export function publisherRow(
   listing: PublisherMarketplaceListing,
-  counts?: ReadonlyMap<string, number>,
+  counts: ReadonlyMap<string, number> | undefined,
+  i18n: Pick<I18n, "_">,
 ) {
-  const installs = formatInstallCount(counts?.get(listing.artifact.id));
+  const installs = formatInstallCount(counts?.get(listing.artifact.id), i18n);
   return {
     title: listing.name,
     subtitle: listing.tagline || listing.description,
     logo: listing.logo,
     previewMedia: listing,
     metadata: [
-      pluginCategoryLabel(listing.category || "other"),
+      i18n._(pluginCategoryLabel(listing.category || "other")),
       ...(installs ? [installs] : []),
-      ...(listing.owner ? [`By ${listing.owner}`] : []),
+      ...(listing.owner ? [i18n._(msg`By ${listing.owner}`)] : []),
     ],
   };
 }
@@ -129,6 +138,7 @@ export function CategoryShelves({
   featured: ReadonlySet<string>;
   onBrowse: (category: string) => void;
 }) {
+  const { t } = useLingui();
   const unique = new Map<string, DiscoveryCard>();
   for (const card of cards) if (!unique.has(card.id)) unique.set(card.id, card);
   const distinct = [...unique.values()];
@@ -149,7 +159,7 @@ export function CategoryShelves({
     );
   if (!groups.length) return null;
   return (
-    <section aria-label="Category previews" className={styles.shelves}>
+    <section aria-label={t`Category previews`} className={styles.shelves}>
       {groups.map(({ category, count, remaining }) => (
         <PluginShelf
           showSource
@@ -157,8 +167,8 @@ export function CategoryShelves({
           installCounts={installCounts}
           key={category.id}
           category={category.id}
-          title={category.label}
-          description={category.description}
+          title={t(category.label)}
+          description={t(category.description)}
           cards={remaining.slice(0, previewLimit)}
           count={count}
           onShowMore={() => onBrowse(category.id)}
@@ -183,22 +193,26 @@ function PluginShelfIntro({
   count: number;
   onShowMore: () => void;
 }) {
+  const { t } = useLingui();
   return (
     <button
       type="button"
       className={`${styles.intro} ${settingsStyles.pluginCategoryTile}`}
       data-category={category}
       onClick={onShowMore}
-      aria-label={`Explore all · ${title} ${count.toLocaleString()} ${count === 1 ? "plugin" : "plugins"}`}
+      aria-label={t`Explore all · ${title} ${plural(count, { one: "# plugin", other: "# plugins" })}`}
       aria-description={description}
     >
       <span className={`${styles.introTitle} text-heading font-semibold`}>
         <span className={titleClassName}>{title}</span>
-        <CountBadge count={count} label={`${count} plugins`} />
+        <CountBadge
+          count={count}
+          label={t`${plural(count, { one: "# plugin", other: "# plugins" })}`}
+        />
       </span>
       <span className="text-body text-secondary">{description}</span>
       <span className={`${styles.explore} text-label-sm font-semibold`}>
-        Explore all <ArrowRightIcon size={16} aria-hidden="true" />
+        {t`Explore all`} <ArrowRightIcon size={16} aria-hidden="true" />
       </span>
     </button>
   );
@@ -269,19 +283,20 @@ function PluginCardRow({
   installCounts,
   onOpen,
 }: Pick<PluginCardsProps, "installCounts" | "onOpen"> & { card: PluginCard }) {
+  const { t, i18n } = useLingui();
   return (
     <PluginListingRow
       action={card.rowAction}
       titleAccessory={card.titleAccessory}
       {...(card.listing
-        ? publisherRow(card.listing, installCounts)
+        ? publisherRow(card.listing, installCounts, i18n)
         : {
             title: card.name,
             subtitle: card.description,
             metadata: card.metadata,
             previewMedia: card.previewMedia,
           })}
-      label={card.label ?? `View ${card.name} overview`}
+      label={card.label ?? t`View ${card.name} overview`}
       fallbackIcon={card.listing ? undefined : card.icon}
       trailing={
         !card.rowAction && card.installed ? <PluginInstalledBadge /> : undefined
@@ -313,6 +328,7 @@ export function PluginShelf({
   onShowMore: () => void;
   notice?: ReactNode;
 }) {
+  const { t, i18n } = useLingui();
   const [hovered, setHovered] = useState<string | null>(null);
   const reducedMotion = useReducedMotion();
   return (
@@ -345,7 +361,7 @@ export function PluginShelf({
           }) => {
             const installs =
               listing &&
-              formatInstallCount(installCounts?.get(listing.artifact.id));
+              formatInstallCount(installCounts?.get(listing.artifact.id), i18n);
             const source = listing ?? previewMedia;
             const video = source?.demo;
             const images = source
@@ -357,9 +373,9 @@ export function PluginShelf({
                 <button
                   type="button"
                   className={styles.card}
-                  aria-label={label ?? `View ${name} overview`}
+                  aria-label={label ?? t`View ${name} overview`}
                   aria-haspopup="dialog"
-                  aria-description={installed ? "Installed" : installs}
+                  aria-description={installed ? t`Installed` : installs}
                   onPointerEnter={(event) => {
                     if (canPreview && event.pointerType === "mouse")
                       setHovered(product);
@@ -446,11 +462,12 @@ function PluginCardArtwork({
 }
 
 function PluginInstalledBadge() {
+  const { t } = useLingui();
   return (
     <Badge>
       <span className="inline-flex items-center gap-1">
         <CheckIcon size={14} />
-        Installed
+        {t`Installed`}
       </span>
     </Badge>
   );

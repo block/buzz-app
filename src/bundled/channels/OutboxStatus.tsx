@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
+import { msg, plural } from "@lingui/core/macro";
 import { Button } from "../../shared/design-system/ui/Button";
 import { isWorkflowOperation } from "../../features/workflows/protocol";
 import { useState, useSyncExternalStore } from "react";
@@ -15,9 +18,11 @@ import { RefusedPin } from "../../features/messages/RefusedPin";
 /** A batch names everyone its Retry re-adds. */
 function additionLabel(tags: readonly (readonly string[])[]) {
   const people = tags.filter(([tag]) => tag === "p");
-  return people.length > 1
-    ? `Add ${people.length} people`
-    : `Add agent ${people[0]?.[1]?.slice(0, 12) ?? ""}`;
+  const count = people.length;
+  const agentName = people[0]?.[1]?.slice(0, 12) ?? "";
+  return count > 1
+    ? plural(count, { one: "Add # person", other: "Add # people" })
+    : i18n._(msg`Add agent ${agentName}`);
 }
 
 /** Delivery belongs to the session, including messages from other pages or a previous launch. */
@@ -33,6 +38,7 @@ export function OutboxStatus({
   /** Reads a pin list again after its command is refused as too old. */
   pins?: PinSource | undefined;
 }) {
+  const { t } = useLingui();
   const operations = useSyncExternalStore(
     outbox.subscribe,
     outbox.snapshot,
@@ -43,12 +49,17 @@ export function OutboxStatus({
       ...item,
       setup: soloAdminSetup(item),
     }));
+  const count = operations.length;
   const [error, setError] = useState<string>();
 
   return (
     <details>
-      <summary>Outbox · {operations.length} items</summary>
-      <p>Removing an item from the outbox does not delete a sent message.</p>
+      <summary>
+        {t`Outbox · ${plural(count, { one: "# item", other: "# items" })}`}
+      </summary>
+      <p>
+        {t`Removing an item from the outbox does not delete a sent message.`}
+      </p>
       <ul
         style={{
           maxHeight: "10rem",
@@ -67,11 +78,11 @@ export function OutboxStatus({
               ·{" "}
               {
                 {
-                  sending: "Sending",
-                  accepted: "Sent",
-                  unknown: "Unconfirmed",
-                  failed: "Not sent",
-                  seen: "Sent",
+                  sending: t`Sending`,
+                  accepted: t`Sent`,
+                  unknown: t`Unconfirmed`,
+                  failed: t`Not sent`,
+                  seen: t`Sent`,
                 }[item.delivery]
               }
             </span>{" "}
@@ -101,7 +112,7 @@ export function OutboxStatus({
                         );
                         if (!channelId || !pubkeys.length)
                           throw new Error(
-                            "Reopen Members to check this addition.",
+                            t`Reopen Members to check this addition.`,
                           );
                         // A stale explicit role must never overwrite a newer
                         // admission, so each person is checked again. A guest
@@ -137,14 +148,13 @@ export function OutboxStatus({
                     }
                   }}
                 >
-                  Retry
+                  {t`Retry`}
                 </Button>
               )}{" "}
             {item.guarded &&
               (item.delivery === "failed" || item.delivery === "unknown") && (
                 <span>
-                  Retry from the channel or agent profile after checking
-                  membership.
+                  {t`Retry from the channel or agent profile after checking membership.`}
                 </span>
               )}{" "}
             {item.held &&
@@ -176,7 +186,7 @@ export function OutboxStatus({
                     }
                   }}
                 >
-                  Remove from outbox
+                  {t`Remove from outbox`}
                 </Button>
               )}
           </li>

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useSyncExternalStore } from "react";
 import type { RelaySession } from "../../features/relay/session";
 import { orderedWorkspaces } from "../../features/relay/sidebar-preferences";
@@ -50,6 +51,7 @@ export function MoveToSubmenu({
   closeOnClick?: boolean;
   finalFocus?: false;
 }) {
+  const { t } = useLingui();
   const preferences = session.sidebarPreferences;
   const snapshot = useSyncExternalStore(
     preferences.subscribe,
@@ -72,16 +74,18 @@ export function MoveToSubmenu({
   // leaves Favorites through the same move as picking that workspace. While
   // placement is read-only (a pending migration), unstar keeps it instead.
   const returning = starred && placementWritable ? assigned : undefined;
+  // The row this menu removes the chat from, as its name to show the user.
+  const removeTarget = starred ? t`Favorites` : current?.name;
   return (
     <MenuSubmenu>
       <MenuSubmenuTrigger disabled={!preferences.starWritable || !data}>
         <MenuIcon>
           <Cube3dSphereIcon size={14} />
         </MenuIcon>
-        Move to
+        {t`Move to`}
       </MenuSubmenuTrigger>
       <MenuSubmenuPopup
-        aria-label={`Move ${channelName} to workspace`}
+        aria-label={t`Move ${channelName} to workspace`}
         {...(finalFocus === false ? { finalFocus } : {})}
       >
         <MenuRadioGroup
@@ -104,7 +108,7 @@ export function MoveToSubmenu({
             <MenuIcon>
               <SidebarStarIcon />
             </MenuIcon>
-            Favorites
+            {t`Favorites`}
           </MenuRadioItem>
           <MenuSeparator />
           {workspaces.map((group) => (
@@ -134,7 +138,7 @@ export function MoveToSubmenu({
           <MenuIcon>
             <PlusIcon size={14} />
           </MenuIcon>
-          Create new…
+          {t`Create new…`}
         </MenuItem>
         {(starred || current) && (
           <MenuItem
@@ -155,7 +159,7 @@ export function MoveToSubmenu({
             <MenuIcon>
               <MinusIcon size={14} />
             </MenuIcon>
-            Remove from {starred ? "Favorites" : current?.name}
+            {t`Remove from ${removeTarget}`}
           </MenuItem>
         )}
       </MenuSubmenuPopup>

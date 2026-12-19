@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { selectProfiles } from "../../features/relay/profile-selection";
 import type { Profile } from "../../features/relay/contracts";
 
@@ -79,6 +80,7 @@ export function MentionPicker({
   /** Return typing to the draft when the agent menu closes. */
   focusDraft?: ComposerToolProps["focus"];
 }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string>();
@@ -145,6 +147,11 @@ export function MentionPicker({
     audienceSelection?.snapshot ?? emptyAudienceProfiles,
   );
   const parentAdmission = !!channel && channel.channelType !== "solo";
+  // The addressed names are data the copy interpolates; one join for both
+  // trigger shapes and the tag summary.
+  const audienceNames = audience?.recipients
+    .map((person) => person.name)
+    .join(", ");
   // A DM adds the agents tagged in it; its people stay references.
   const addsAgents = directMessageAddsAgents(
     session,
@@ -165,13 +172,13 @@ export function MentionPicker({
       .catch(() => {
         if (current)
           setError(
-            "Names unavailable. Exact public keys still identify recipients.",
+            t`Names unavailable. Exact public keys still identify recipients.`,
           );
       });
     return () => {
       current = false;
     };
-  }, [session, open, memberKey, draftRoster, profileGeneration]);
+  }, [session, open, memberKey, draftRoster, profileGeneration, t]);
   const chooseRecipient = (
     recipient: (typeof candidates)[number]["recipient"],
   ) => {
@@ -343,7 +350,7 @@ export function MentionPicker({
         ref={controls}
         disabled={disabled}
         className={styles.pickerControls}
-        aria-label="Mention controls"
+        aria-label={t`Mention controls`}
       >
         <PopoverTrigger
           disabled={disabled}
@@ -356,10 +363,8 @@ export function MentionPicker({
                 size="toolbar"
                 ref={trigger}
                 type="button"
-                aria-label={`Sending to ${audience.recipients
-                  .map((person) => person.name)
-                  .join(", ")}. Change agents`}
-                title="Change agents"
+                aria-label={t`Sending to ${audienceNames}. Change agents`}
+                title={t`Change agents`}
                 icon={<CaretDownIcon size={16} aria-hidden="true" />}
               />
             ) : audience ? (
@@ -371,10 +376,8 @@ export function MentionPicker({
                 type="button"
                 aria-label={
                   audience.recipients.length
-                    ? `Sending to ${audience.recipients
-                        .map((person) => person.name)
-                        .join(", ")}. Change agents`
-                    : "Choose agent"
+                    ? t`Sending to ${audienceNames}. Change agents`
+                    : t`Choose agent`
                 }
               >
                 <AvatarStack
@@ -389,7 +392,7 @@ export function MentionPicker({
                     shape: "squircle",
                   }))}
                 />
-                {audience.recipients[0]?.name ?? "Choose agent"}
+                {audience.recipients[0]?.name ?? t`Choose agent`}
                 <CaretDownIcon size={12} aria-hidden="true" />
               </Button>
             ) : (
@@ -399,8 +402,8 @@ export function MentionPicker({
                 size="toolbar"
                 ref={trigger}
                 type="button"
-                aria-label="Mention a member"
-                title="Mention a member"
+                aria-label={t`Mention a member`}
+                title={t`Mention a member`}
                 icon={<AtIcon size={20} aria-hidden="true" />}
               />
             )
@@ -418,7 +421,7 @@ export function MentionPicker({
             overflow: "hidden",
             display: "flex",
           }}
-          aria-label="Mention a member or agent"
+          aria-label={t`Mention a member or agent`}
           finalFocus={
             // The agent menu stays open across picks; closing it resumes
             // typing in the draft, unless focus went somewhere else. The
@@ -438,10 +441,10 @@ export function MentionPicker({
               label={
                 !audience &&
                 allowsOutsideMentions(channel, draftRoster, inviteAgents)
-                  ? "Search community people and agents"
+                  ? t`Search community people and agents`
                   : draftRoster
-                    ? "Search recipients"
-                    : "Search members and agents"
+                    ? t`Search recipients`
+                    : t`Search members and agents`
               }
               value={search}
               onValueChange={setSearch}
@@ -463,23 +466,23 @@ export function MentionPicker({
             {!draftRoster && inviteAgents && (
               <p>
                 {parentAdmission
-                  ? "Agents you mention join this channel when you send, with access to its history."
-                  : "Agents you mention join this chat when you send, with access to its history."}
+                  ? t`Agents you mention join this channel when you send, with access to its history.`
+                  : t`Agents you mention join this chat when you send, with access to its history.`}
               </p>
             )}
             {model.directory.loading && (
-              <p role="status">Searching community…</p>
+              <p role="status">{t`Searching community…`}</p>
             )}
             {model.directory.error && (
               <>
                 <p role="status">{model.directory.error}</p>
                 <Button type="button" onClick={model.directory.retry}>
-                  Retry community search
+                  {t`Retry community search`}
                 </Button>
               </>
             )}
             {agentsLoading && !candidates.length && (
-              <p role="status">Loading agents…</p>
+              <p role="status">{t`Loading agents…`}</p>
             )}
             {agentsFailed && (
               <Button
@@ -490,7 +493,7 @@ export function MentionPicker({
                   )
                 }
               >
-                Retry agent list
+                {t`Retry agent list`}
               </Button>
             )}
             {model.archives.status === "error" && (
@@ -498,32 +501,32 @@ export function MentionPicker({
                 type="button"
                 onClick={() => void session.archives?.refresh()}
               >
-                Retry archive information
+                {t`Retry archive information`}
               </Button>
             )}
             {teams.status && (
               <p role="status">
                 {teams.status}{" "}
                 {teams.canRetry && (
-                  <Button onClick={teams.retry}>Retry legacy teams</Button>
+                  <Button onClick={teams.retry}>{t`Retry legacy teams`}</Button>
                 )}
               </p>
             )}
             {error && <p role="status">{error}</p>}
             {!draftRoster && list.error && (
               <>
-                <p role="alert">Could not refresh channel membership.</p>
+                <p role="alert">{t`Could not refresh channel membership.`}</p>
                 <Button
                   disabled={disabled}
                   type="button"
                   onClick={() => session.channels.refreshList?.()}
                 >
-                  Retry channel membership
+                  {t`Retry channel membership`}
                 </Button>
               </>
             )}
             {!draftRoster && (!inviteAgents || !!channel) && !members && (
-              <p role="status">Channel membership unavailable.</p>
+              <p role="status">{t`Channel membership unavailable.`}</p>
             )}
             <div
               className={`${styles.mentionChoices} buzz-thin-scrollbar`}
@@ -585,7 +588,9 @@ export function MentionPicker({
                               <RobotIcon />
                             </span>
                           )}
-                          {agent && <span className="sr-only"> Agent</span>}
+                          {agent && (
+                            <span className="sr-only"> {t`Agent`}</span>
+                          )}
                         </span>
                         {reason && <small>{reason}</small>}
                         {(remoteDetail ||
@@ -607,8 +612,8 @@ export function MentionPicker({
                                       recipient.pubkey,
                                     )
                                   ? parentAdmission
-                                    ? "Adds to channel when you send"
-                                    : "Adds to chat when you send"
+                                    ? t`Adds to channel when you send`
+                                    : t`Adds to chat when you send`
                                   : outsideMentionDetail(
                                       channel,
                                       elsewhere,
@@ -642,17 +647,19 @@ export function MentionPicker({
                   />
                 );
               })}
-              {empty && <p>No matching channel members.</p>}
+              {empty && <p>{t`No matching channel members.`}</p>}
               {audience?.named && (
                 <p className="text-caption text-subtle">
-                  Your message tags{" "}
-                  {audience.recipients.map((person) => person.name).join(", ")},
-                  so picks here add or remove tags.
+                  {t`Your message tags ${audienceNames}, so picks here add or remove tags.`}
                 </p>
               )}
               <p role="status" className="sr-only">
                 {highlightedLabel
-                  ? `${highlightedLabel}. Press Enter to ${audience ? "add or remove this agent" : "mention"}.`
+                  ? `${highlightedLabel}. ${
+                      audience
+                        ? t`Press Enter to add or remove this agent.`
+                        : t`Press Enter to mention.`
+                    }`
                   : ""}
               </p>
             </div>

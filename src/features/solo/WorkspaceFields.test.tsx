@@ -2,7 +2,8 @@
 import "@testing-library/jest-dom/vitest";
 import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { i18n } from "../localization/service";
 import userEvent from "@testing-library/user-event";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { WorkspaceFields } from "./WorkspaceFields";
@@ -45,6 +46,28 @@ it("adds a picked folder, preserves other fields, ignores cancellation and dupli
   expect(screen.getAllByRole("button", { name: /^Remove / })).toHaveLength(2);
   await user.click(add);
   expect(await screen.findByRole("alert")).toHaveTextContent("Already added.");
+  const originalLocale = i18n.locale;
+  try {
+    act(() => {
+      i18n.activate("ru-RU");
+    });
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(screen.getByRole("alert")).toHaveTextContent("Уже добавлено.");
+    // The duplicate did not replay the picker; paths, fields and focus
+    // are unchanged.
+    expect(invoke).toHaveBeenCalledTimes(3);
+    expect(
+      screen.getByRole("button", { name: "Удалить original" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Удалить chosen" }),
+    ).toBeVisible();
+    expect(add).toHaveFocus();
+  } finally {
+    act(() => {
+      i18n.activate(originalLocale);
+    });
+  }
   expect(screen.getAllByRole("button", { name: /^Remove / })).toHaveLength(2);
 });
 it("removing a folder moves focus to the next remove button, then to Add", async () => {

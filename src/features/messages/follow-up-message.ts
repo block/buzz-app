@@ -1,7 +1,9 @@
+import { msg } from "@lingui/core/macro";
 import { resolveForward, type ResolvedForward } from "./resolve-forward";
 import type { RelaySession } from "../relay/session";
 import type { OutboxRecovery } from "../relay/outbox";
 import { ownSolo } from "../solo/labels";
+import { i18n } from "../localization/service";
 import { archivedMention } from "./mention-admission";
 import type { FollowUpMessage } from "./follow-up-storage";
 import { signMessageTokens } from "./message-tokens";
@@ -35,7 +37,7 @@ export function followUpMessage(
       );
       if (message.recipients.some((key) => !channel.members?.includes(key)))
         throw new Error(
-          "A queued recipient is no longer a member of this chat.",
+          i18n._(msg`A queued recipient is no longer a member of this chat.`),
         );
     },
     publish(recovery?: OutboxRecovery) {
@@ -43,7 +45,9 @@ export function followUpMessage(
         .list()
         .channels.find((row) => row.id === message.channelId);
       if (!channel || channel.archived || channel.readOnly)
-        throw new Error("This chat is no longer available for sending.");
+        throw new Error(
+          i18n._(msg`This chat is no longer available for sending.`),
+        );
       if (
         !ownSolo(channel, session.viewer) ||
         message.recipients.some(
@@ -55,7 +59,9 @@ export function followUpMessage(
         )
       )
         throw new Error(
-          "This Solo chat or its recipients are no longer available.",
+          i18n._(
+            msg`This Solo chat or its recipients are no longer available.`,
+          ),
         );
       return sendWithOwnerMentions(
         session,

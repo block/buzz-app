@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { OnboardingBack } from "./OnboardingBack";
 import {
@@ -36,7 +38,7 @@ import {
 } from "../communities/join";
 import { createJoinJournal, JournalError } from "../communities/join-journal";
 import type { Communities, PersonalProfile } from "../communities/service";
-import { SIGN_IN_TIMED_OUT } from "../federated-identity/CommunitySignIn";
+import { isSignInTimedOut } from "../federated-identity/CommunitySignIn";
 import type { SignInOptions } from "../federated-identity/service";
 import { readErrorKind } from "../relay/errors";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
@@ -252,6 +254,7 @@ export function Welcome({
   /** The build's sign-in servers, for whether its Builderlab hosts a URL. */
   servers?: () => Promise<readonly SessionSnapshot[]>;
 }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(identity.subscribe, identity.snapshot);
   // Whether the next sign-in opens the sign-up screen: set by the landing's
   // Create account and taken by the sign-in it starts. A restart or a later
@@ -279,7 +282,7 @@ export function Welcome({
         return connect
           ? connect(signal, { signup: create, forceLogin: switching.current })
           : Promise.reject(
-              new Error("This Buzz build has no Builderlab sign-in."),
+              new Error(t`This Buzz build has no Builderlab sign-in.`),
             );
       },
       federatedIdentity &&
@@ -791,7 +794,7 @@ export function Welcome({
         : progress.status === "idle"
           ? state.status === "ready" && !keyLanding
             ? undefined
-            : auth.error === SIGN_IN_TIMED_OUT
+            : isSignInTimedOut(auth.error ?? "")
               ? "auth-timeout"
               : auth.error
                 ? "auth-error"
@@ -900,7 +903,7 @@ export function Welcome({
    * progress page until the restart, or fails if none comes.
    */
   const replaceKey = (linked: string | undefined): SetupStep => ({
-    label: "Signing in…",
+    label: t`Signing in…`,
     restarts: true,
     run: async () => {
       const withdraw = requestSignInAfterRestart(linked);
@@ -911,7 +914,7 @@ export function Welcome({
         throw new Error(signOutFailure(reason));
       }
       await new Promise((settle) => setTimeout(settle, RESTART_WAIT_MS));
-      throw new Error("Buzz didn’t restart. Quit and reopen Buzz to finish.");
+      throw new Error(t`Buzz didn’t restart. Quit and reopen Buzz to finish.`);
     },
   });
   if (inApp && viewer) {
@@ -985,7 +988,7 @@ export function Welcome({
       ...(expected
         ? [
             {
-              label: "Checking your account…",
+              label: t`Checking your account…`,
               run: async () => {
                 if (checkedKey !== expected) throw new Error(WRONG_ACCOUNT);
               },
@@ -998,7 +1001,7 @@ export function Welcome({
         setBackupUnknown(!!failed);
       }),
       {
-        label: "Preparing your identity…",
+        label: t`Preparing your identity…`,
         run: async () => {
           // The account's key, with no backup and not on this device, may be
           // old Buzz's: a first run linked it, then stopped before saving it.
@@ -1017,7 +1020,7 @@ export function Welcome({
             communities.snapshot().memberships.length > 0
               ? [
                   {
-                    label: "Opening Buzz…",
+                    label: t`Opening Buzz…`,
                     run: async () => {
                       enterApp();
                       return { status: "idle" };
@@ -1064,7 +1067,7 @@ export function Welcome({
                 const here = identity.snapshot();
                 if (here.status !== "ready")
                   throw new Error(
-                    "Your key could not be saved on this device.",
+                    t`Your key could not be saved on this device.`,
                   );
                 try {
                   await current.bind(here.viewer);
@@ -1118,7 +1121,7 @@ export function Welcome({
   };
   /** Rests where setup ends, as when the account check found its key here. */
   const settled: SetupStep = {
-    label: "Preparing your identity…",
+    label: t`Preparing your identity…`,
     run: async () => ({ status: "done" }),
   };
   /**
@@ -1284,13 +1287,12 @@ export function Welcome({
             switching.current = false;
           }
           if (login.snapshot().status !== "signed-in")
-            throw new Error("Sign in again to finish backing up your key.");
+            throw new Error(t`Sign in again to finish backing up your key.`);
           const credential = login.credential();
+          const email = original.email;
           if (credential.account.subject !== original.subject) {
             login.cancel();
-            throw new Error(
-              `Sign in as ${original.email} to back up this key.`,
-            );
+            throw new Error(t`Sign in as ${email} to back up this key.`);
           }
           currentAccount = account(credential, identity);
           reads.current = currentAccount;
@@ -1457,7 +1459,7 @@ export function Welcome({
       await finishJoin(step);
     } catch (error) {
       setJoinError({
-        title: "Couldn’t finish joining",
+        title: t`Couldn’t finish joining`,
         error: error instanceof Error ? error.message : String(error),
         admitted: step,
       });
@@ -1479,20 +1481,22 @@ export function Welcome({
     consent: JoinConsent,
     code: string,
   ) => {
-    const fail = (error: string, title = "Couldn’t join community") =>
+    const fail = (error: string, title = t`Couldn’t join community`) =>
       setJoinError({ title, error });
     const unreachable = () =>
-      fail("Could not reach the relay. Check your connection and try again.");
+      fail(t`Could not reach the relay. Check your connection and try again.`);
     const client = communities.snapshot();
     if (client.status !== "ready")
-      return fail(client.error ?? "Your saved communities aren’t ready yet.");
-    const needsInvite = (codeError?: string) =>
-      setJoinError({
-        title: "This community needs an invite",
-        error: `${found.host} admits members by invite, and this key has none yet. Enter an invite code, or send your public key to a community administrator so they can add you, then try again.`,
+      return fail(client.error ?? t`Your saved communities aren’t ready yet.`);
+    const needsInvite = (codeError?: string) => {
+      const host = found.host;
+      return setJoinError({
+        title: t`This community needs an invite`,
+        error: t`${host} admits members by invite, and this key has none yet. Enter an invite code, or send your public key to a community administrator so they can add you, then try again.`,
         denied: { found, consent },
         codeError,
       });
+    };
     let admission: Admission | undefined;
     try {
       admission = await admitCommunity({
@@ -1708,7 +1712,7 @@ export function Welcome({
             <>
               <SetupProgress label="Signing in…" />
               <AlertDialog
-                title="This identity belongs to another account"
+                title={t`This identity belongs to another account`}
                 description="This computer’s Buzz identity is connected to a different Builderlab account. Sign in with that account to use it here. Your identity stays on this computer."
                 onClose={switchAccount}
                 initialFocus={keepIdentity}
@@ -1728,10 +1732,10 @@ export function Welcome({
         // Keep leaves this device as it was, signed out of the new account.
         return (
           <>
-            <SetupProgress label="Signing in…" />
+            <SetupProgress label={t`Signing in…`} />
             <AlertDialog
-              title="This computer has a different Buzz identity"
-              description="The account you signed in to uses another identity. Choose which one to use here."
+              title={t`This computer has a different Buzz identity`}
+              description={t`The account you signed in to uses another identity. Choose which one to use here.`}
               onClose={switchAccount}
               initialFocus={keepIdentity}
               width="onboarding"
@@ -1760,7 +1764,7 @@ export function Welcome({
                 />
                 <div className="mt-3">
                   <Checkbox
-                    label="I have my key"
+                    label={t`I have my key`}
                     checked={replacingHaveKey}
                     disabled={!replacingKeyKept}
                     onCheckedChange={setReplacingHaveKey}
@@ -1793,7 +1797,7 @@ export function Welcome({
                 void identity
                   .signOut({ wipe: false, removeAgents: false })
                   .catch(() =>
-                    setSwitchError("Couldn’t switch accounts. Try again."),
+                    setSwitchError(t`Couldn’t switch accounts. Try again.`),
                   );
               }}
             />
@@ -1891,10 +1895,10 @@ export function Welcome({
               tabIndex={-1}
               className="text-heading text-standard"
             >
-              Your Buzz identity
+              {t`Your Buzz identity`}
             </h1>
             {state.status === "loading" ? (
-              <p role="status">Opening your saved identity…</p>
+              <p role="status">{t`Opening your saved identity…`}</p>
             ) : state.error === MALFORMED_IDENTITY ? (
               // Reading it again gets the same bytes: only removing it, which
               // restarts into first run's restore or import, gets past it.
@@ -1908,7 +1912,7 @@ export function Welcome({
                 </Button>
                 {removingKey && (
                   <AlertDialog
-                    title="Remove the unreadable key?"
+                    title={t`Remove the unreadable key?`}
                     description="This deletes it from this computer’s secure storage, signs you out of your organizations and restarts Buzz. Then sign in to restore your account’s key from its backup, or enter your private key. Without a backup or a copy, that identity can’t be recovered."
                     pending={removingKey.pending}
                     onClose={() => setRemovingKey(undefined)}
@@ -1950,7 +1954,7 @@ export function Welcome({
               <>
                 <p role="alert">{state.error}</p>
                 <Button onClick={() => void identity.retry()}>
-                  Retry secure storage access
+                  {t`Retry secure storage access`}
                 </Button>
               </>
             )}
@@ -1999,10 +2003,10 @@ export function Welcome({
               ref={focusCommunityHeading}
               className="text-heading text-standard"
             >
-              Join a community
+              {t`Join a community`}
             </h1>
             <p className="text-body-sm text-subtle">
-              Enter a community address or an invite link to continue.
+              {t`Enter a community address or an invite link to continue.`}
             </p>
           </>
         }
@@ -2150,7 +2154,7 @@ export function Welcome({
               <OnboardingWordmark />
             </h1>
             <p className={styles.tagline}>
-              Your people, your agents, one place.
+              {t`Your people, your agents, one place.`}
             </p>
           </>
         }
@@ -2200,7 +2204,7 @@ export function Welcome({
               data-return-focus="sign-in"
               onClick={() => start(false)}
             >
-              Sign in
+              {t`Sign in`}
             </Button>
           )
         )}
@@ -2216,7 +2220,7 @@ export function Welcome({
               enterApp();
             }}
           >
-            Continue without signing in
+            {t`Continue without signing in`}
           </Button>
         ) : (
           <>
@@ -2228,7 +2232,7 @@ export function Welcome({
                 data-return-focus="sign-up"
                 onClick={() => start(true)}
               >
-                Create account
+                {t`Create account`}
               </Button>
             )}
             {connect && (
@@ -2376,7 +2380,7 @@ export function Welcome({
         paused(progress.at)
       ) : progress.status === "failed" ? (
         <Failure
-          title="Couldn’t finish setup"
+          title={t`Couldn’t finish setup`}
           error={
             repairError && repairError.attempt === progress
               ? repairError.message
@@ -2491,9 +2495,9 @@ export function Welcome({
           }
           note={
             blocked
-              ? UNLINKED_NOTE
+              ? t(UNLINKED_NOTE)
               : failedAfterKey
-                ? "Your key is saved on this device."
+                ? t`Your key is saved on this device.`
                 : undefined
           }
           // After a Builderlab sign-in the way out signs out of it, so the
@@ -2519,7 +2523,7 @@ export function Welcome({
         />
       ) : auth.error ? (
         <Failure
-          title={auth.retrySignOut ? "Couldn’t sign out" : "Couldn’t sign in"}
+          title={auth.retrySignOut ? t`Couldn’t sign out` : t`Couldn’t sign in`}
           error={auth.error}
           onBack={backHoldingLink}
           onRetry={
@@ -2592,8 +2596,7 @@ function npubOf(state: ReturnType<Identity["snapshot"]>) {
  * which needs a linked key. The page has no way past it but Try again, where
  * another attempt can help, or leaving through Use a different account.
  */
-const UNLINKED_NOTE =
-  "Your key is saved on this device, but it isn’t linked to your account or backed up yet.";
+const UNLINKED_NOTE = msg`Your key is saved on this device, but it isn’t linked to your account or backed up yet.`;
 
 function Failure({
   title,
@@ -2602,7 +2605,7 @@ function Failure({
   note,
   next,
   onBack,
-  backLabel = "Back",
+  backLabel,
   publicKey,
   invite,
   onRetry,
@@ -2649,6 +2652,7 @@ function Failure({
   /** Which action is in flight: Try again's read, or the code's claim. */
   busy?: "read" | "code" | undefined;
 }) {
+  const { t } = useLingui();
   return (
     <>
       <h1
@@ -2680,7 +2684,7 @@ function Failure({
         <SignedInAs
           viewer={signedInAs.viewer}
           name={signedInAs.name}
-          hint="Is this your community? You might be signed in with a different identity."
+          hint={t`Is this your community? You might be signed in with a different identity.`}
         />
       )}
       {publicKey && <PublicKeyPanel publicKey={publicKey} />}
@@ -2722,7 +2726,7 @@ function Failure({
           <OnboardingBack
             onClick={onBack}
             disabled={!!busy}
-            aria-label={backLabel}
+            aria-label={backLabel ?? t`Back`}
           />
         )}
         {onSwitchAccount && (
@@ -2733,12 +2737,12 @@ function Failure({
             onClick={onSwitchAccount}
             disabled={!!busy}
           >
-            Use a different account
+            {t`Use a different account`}
           </Button>
         )}
         {onContinue && (
           <Button variant="prominent" size="lg" onClick={onContinue}>
-            Continue without backup
+            {t`Continue without backup`}
           </Button>
         )}
         {onRetry && (
@@ -2751,7 +2755,7 @@ function Failure({
             loading={busy === "read"}
             disabled={busy === "code"}
           >
-            Try again
+            {t`Try again`}
           </Button>
         )}
       </div>

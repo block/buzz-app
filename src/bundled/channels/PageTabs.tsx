@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useCallback,
   useEffectEvent,
@@ -302,6 +303,7 @@ export function PageTabs({
   HostProps & {
     workspace?: ConversationWorkspaceProps;
   }) {
+  const { t } = useLingui();
   const tabState = useChannelTabState(session, undefined, `page:${id}`);
   // Tabs read names and membership, not previews or activity, which replace
   // the list on every message in any channel.
@@ -956,8 +958,8 @@ export function PageTabs({
       ref={ref}
       data-tab-pane-toggle=""
       size="toolbar"
-      aria-label="Toggle tab pane"
-      title={showingPanel ? "Close tab pane" : "Open tab pane"}
+      aria-label={t`Toggle tab pane`}
+      title={showingPanel ? t`Close tab pane` : t`Open tab pane`}
       aria-expanded={showingPanel}
       onClick={onClick}
       icon={<SidebarRightIcon size="1rem" aria-hidden="true" />}
@@ -1007,7 +1009,7 @@ export function PageTabs({
                     main
                     tabMenu={tabMenu}
                     drag={secondary.drag.main}
-                    label={`${label} tabs`}
+                    label={t`${label} tabs`}
                     focusOnMount={false}
                     adoptSelection={closes}
                     value={secondary.selectedMain}
@@ -1045,8 +1047,8 @@ export function PageTabs({
                                     <IconButton
                                       hint="familiar"
                                       size="sm"
-                                      aria-label="Conversation actions"
-                                      title="Conversation actions"
+                                      aria-label={t`Conversation actions`}
+                                      title={t`Conversation actions`}
                                       icon={
                                         <DotsThreeIcon
                                           size="1rem"
@@ -1200,7 +1202,7 @@ export function PageTabs({
                               </HeldReplies>
                             ) : (
                               <p role="status" className={styles.empty}>
-                                This conversation is no longer available.
+                                {t`This conversation is no longer available.`}
                               </p>
                             )}
                           </WorkspaceRow>

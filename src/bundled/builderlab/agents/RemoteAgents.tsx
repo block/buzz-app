@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   useEffect,
   useLayoutEffect,
@@ -51,6 +52,7 @@ export function RemoteAgents({
   savedAgents?: readonly Pick<Agent, "pubkey" | "picture">[];
   openAgent?: ((pubkey: string) => void) | undefined;
 }) {
+  const { t } = useLingui();
   const login = useSyncExternalStore(session.subscribe, session.snapshot);
   useLayoutEffect(() => {
     if (
@@ -66,12 +68,12 @@ export function RemoteAgents({
       <AgentSection>
         {showHeading ? (
           <InlineHeader
-            title="Remote agents"
-            subtitle="Unavailable for this account"
+            title={t`Remote agents`}
+            subtitle={t`Unavailable for this account`}
           />
         ) : (
           <p className="text-body-sm text-secondary">
-            Unavailable for this account
+            {t`Unavailable for this account`}
           </p>
         )}
       </AgentSection>
@@ -122,6 +124,7 @@ function AgentList({
   savedAgents: readonly Pick<Agent, "pubkey" | "picture">[];
   openAgent?: ((pubkey: string) => void) | undefined;
 }) {
+  const { t } = useLingui();
   const [agents, setAgents] = useState<readonly RemoteAgent[]>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -185,7 +188,7 @@ function AgentList({
                 setError(
                   reason instanceof Error
                     ? reason.message
-                    : "Could not load agents.",
+                    : t`Could not load agents.`,
                 );
               setLoading(false);
               setRetrying(false);
@@ -205,25 +208,25 @@ function AgentList({
       refresh.current = () => {};
       window.removeEventListener("focus", focus);
     };
-  }, [client]);
+  }, [client, t]);
   return (
     <section
       data-buzz-ui=""
       className="flex flex-col gap-3"
-      aria-label="Remote agents"
+      aria-label={t`Remote agents`}
     >
-      {showHeading && <InlineHeader title="Remote agents" />}
+      {showHeading && <InlineHeader title={t`Remote agents`} />}
       <AgentSection>
         {loading && (
           <p role="status" className="text-body-sm text-secondary">
-            Loading agents…
+            {t`Loading agents…`}
           </p>
         )}
         {error && (
           <div role="alert">
             <EmptyState
               icon={<RobotIcon />}
-              title="Couldn’t load agents"
+              title={t`Couldn’t load agents`}
               description={error}
               action={
                 <Button
@@ -231,7 +234,7 @@ function AgentList({
                   loading={retrying}
                   onClick={() => refresh.current()}
                 >
-                  Try again
+                  {t`Try again`}
                 </Button>
               }
             />
@@ -240,8 +243,8 @@ function AgentList({
         {agents?.length === 0 && (
           <EmptyState
             icon={<RobotIcon />}
-            title="No agents yet"
-            description="Create agents in the Agents tab. They’ll show up here."
+            title={t`No agents yet`}
+            description={t`Create agents in the Agents tab. They’ll show up here.`}
             action={
               openAgents && (
                 <Button
@@ -250,7 +253,7 @@ function AgentList({
                     if (active()) openAgents();
                   }}
                 >
-                  Open Agents
+                  {t`Open Agents`}
                 </Button>
               )
             }
@@ -258,7 +261,7 @@ function AgentList({
           />
         )}
         {agents && agents.length > 0 && (
-          <ul className="m-0 list-none p-0" aria-label="Your remote agents">
+          <ul className="m-0 list-none p-0" aria-label={t`Your remote agents`}>
             {agents.map((agent) => (
               <AgentRow
                 key={agent.id}
@@ -296,15 +299,17 @@ function AgentRow({
   saved?: Pick<Agent, "pubkey" | "picture"> | undefined;
   openAgent?: ((pubkey: string) => void) | undefined;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
+  const name = agent.name;
   const state = agentState(agent);
   const copy = async () => {
     if (!active()) return;
     try {
       await writeClipboardText(agent.pubkey);
-      if (active()) notify("Key copied", "success");
+      if (active()) notify(t`Key copied`, "success");
     } catch {
-      if (active()) notify("Couldn’t copy the key", "error");
+      if (active()) notify(t`Couldn’t copy the key`, "error");
     }
   };
   return (
@@ -330,10 +335,10 @@ function AgentRow({
         }
         detail={
           <>
-            {agent.modelId ?? "No model selected"} · {state}
+            {agent.modelId ?? t`No model selected`} · {state}
           </>
         }
-        status={saved ? "In Agents" : undefined}
+        status={saved ? t`In Agents` : undefined}
         actions={
           <MenuRoot>
             <MenuTrigger
@@ -342,25 +347,22 @@ function AgentRow({
                   variant="bare"
                   size="sm"
                   shape="row-end"
-                  aria-label={`More actions for ${agent.name}`}
+                  aria-label={t`More actions for ${name}`}
                   icon={<DotsThreeIcon size={18} />}
                 />
               }
             />
-            <MenuPopup
-              align="end"
-              aria-label={`More actions for ${agent.name}`}
-            >
+            <MenuPopup align="end" aria-label={t`More actions for ${name}`}>
               {saved && openAgent && (
                 <MenuItem
                   onClick={() => {
                     if (active()) openAgent(agent.pubkey);
                   }}
                 >
-                  View Agent
+                  {t`View Agent`}
                 </MenuItem>
               )}
-              <MenuItem onClick={() => void copy()}>Copy key</MenuItem>
+              <MenuItem onClick={() => void copy()}>{t`Copy key`}</MenuItem>
             </MenuPopup>
           </MenuRoot>
         }

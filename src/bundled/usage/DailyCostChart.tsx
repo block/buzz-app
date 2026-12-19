@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { i18n } from "../../features/localization/service";
 import { scaleBand, scaleLinear } from "d3-scale";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { CaretDownIcon } from "../../shared/design-system/icons";
@@ -22,7 +24,7 @@ const BAR = 24;
 const GAP = 2;
 const RADIUS = 4;
 const day = (start: number) =>
-  new Date(start).toLocaleDateString(undefined, {
+  new Date(start).toLocaleDateString(i18n.locale, {
     month: "short",
     day: "numeric",
   });
@@ -53,7 +55,7 @@ export function DailyCostChart({
   weekly?: boolean;
   series: readonly Series[];
 }) {
-  const unit = weekly ? "Weekly" : "Daily";
+  const { t } = useLingui();
   const frame = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(0);
   const [hovered, setHovered] = useState<number>();
@@ -105,7 +107,7 @@ export function DailyCostChart({
   return (
     <div className={styles.chart}>
       {stacked && (
-        <ul className={styles.legend} aria-label="Harnesses">
+        <ul className={styles.legend} aria-label={t`Harnesses`}>
           {series.map((line) => (
             <li key={line.key}>
               <span
@@ -123,7 +125,7 @@ export function DailyCostChart({
             width={width}
             height={HEIGHT}
             role="img"
-            aria-label={`${unit} cost`}
+            aria-label={weekly ? t`Weekly cost` : t`Daily cost`}
           >
             {y.ticks(4).map((tick) => (
               <g key={tick}>
@@ -221,7 +223,7 @@ export function DailyCostChart({
                       </span>
                     ))}
                   <span className={styles.tipRow}>
-                    {stacked ? "Total" : "Cost"}
+                    {stacked ? t`Total` : t`Cost`}
                     <span>{text(dayTotals[index])}</span>
                   </span>
                 </span>
@@ -249,23 +251,31 @@ export function DailyCostChart({
           aria-controls={table}
           onClick={() => setFigures((shown) => !shown)}
         >
-          {figures ? "Hide" : "Show"} {unit.toLowerCase()} figures
+          {weekly
+            ? figures
+              ? t`Hide weekly figures`
+              : t`Show weekly figures`
+            : figures
+              ? t`Hide daily figures`
+              : t`Show daily figures`}
           <CaretDownIcon aria-hidden="true" />
         </Button>
       </div>
       {/* Screen readers have the table either way. */}
       <table id={table} className={figures ? styles.figures : "sr-only"}>
-        <caption className="sr-only">{unit} cost</caption>
+        <caption className="sr-only">
+          {weekly ? t`Weekly cost` : t`Daily cost`}
+        </caption>
         <thead>
           <tr>
-            <th scope="col">{weekly ? "Week" : "Day"}</th>
+            <th scope="col">{weekly ? t`Week` : t`Day`}</th>
             {stacked &&
               series.map((line) => (
                 <th key={line.key} scope="col">
                   {line.label}
                 </th>
               ))}
-            <th scope="col">{stacked ? "Total" : "Cost"}</th>
+            <th scope="col">{stacked ? t`Total` : t`Cost`}</th>
           </tr>
         </thead>
         <tbody>

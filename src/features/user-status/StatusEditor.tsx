@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import {
   statusDurations,
   statusDeadline,
@@ -28,11 +30,11 @@ import { StatusEmoji, useEmojiName } from "./StatusEmoji";
 import styles from "./Status.module.css";
 
 const choices = [
-  ["🗣️", "In a meeting"],
-  ["🚌", "Commuting"],
-  ["🤒", "Out sick"],
-  ["🏖️", "Vacationing"],
-  ["🏠", "Working remotely"],
+  ["🗣️", msg`In a meeting`],
+  ["🚌", msg`Commuting`],
+  ["🤒", msg`Out sick`],
+  ["🏖️", msg`Vacationing`],
+  ["🏠", msg`Working remotely`],
 ] as const;
 function draftFrom(status: UserStatus | undefined) {
   return {
@@ -63,6 +65,7 @@ export function StatusEditor({
   close(): void;
   finalFocus: RefObject<HTMLButtonElement | null>;
 }) {
+  const { t } = useLingui();
   const [current, setCurrent] = useState(initialCurrent);
   const edited = useRef(false);
   const submitted = useRef(false);
@@ -132,10 +135,15 @@ export function StatusEditor({
     setChecking(false);
     setCheckError(false);
   }
+  const presetLabel = statusDurations.find(
+    ([value]) => value === duration,
+  )?.[1];
   const durationLabel =
     duration === "custom"
-      ? "Custom date and time"
-      : statusDurations.find(([value]) => value === duration)?.[1];
+      ? t`Custom date and time`
+      : presetLabel
+        ? t(presetLabel)
+        : "";
   async function submit(clear = false) {
     if (working.current) return;
     const expiresAt =
@@ -154,7 +162,7 @@ export function StatusEditor({
       expiresAt !== undefined &&
       (!Number.isFinite(expiresAt) || expiresAt <= Date.now() / 1000)
     ) {
-      setError("Choose a date and time in the future.");
+      setError(t`Choose a date and time in the future.`);
       return;
     }
     markEdited();
@@ -181,9 +189,9 @@ export function StatusEditor({
     <Dialog
       size="compact"
       open
-      title="Set a status"
+      title={t`Set a status`}
       dismissOnOutsideClick={false}
-      closeLabel="Close status editor"
+      closeLabel={t`Close status editor`}
       onOpenChange={(open) => {
         if (!open) close();
       }}
@@ -198,7 +206,7 @@ export function StatusEditor({
               disabled={busy}
               onClick={() => void submit(true)}
             >
-              <span className="text-danger">Clear status</span>
+              <span className="text-danger">{t`Clear status`}</span>
             </Button>
           ) : (
             <span />
@@ -210,7 +218,7 @@ export function StatusEditor({
             loading={busy}
             disabled={busy || (!text.trim() && !emoji)}
           >
-            Save status
+            {t`Save status`}
           </Button>
         </div>
       }
@@ -236,7 +244,7 @@ export function StatusEditor({
                 <IconButton
                   ref={emojiTrigger}
                   size="sm"
-                  aria-label="Choose a status emoji"
+                  aria-label={t`Choose a status emoji`}
                   aria-expanded={pickerOpen}
                   aria-haspopup="dialog"
                   aria-controls={pickerOpen ? pickerId : undefined}
@@ -266,10 +274,10 @@ export function StatusEditor({
           >
             <Input
               ref={message}
-              aria-label="Status message"
+              aria-label={t`Status message`}
               autoComplete="off"
               maxLength={STATUS_TEXT_LIMIT}
-              placeholder="What's your status?"
+              placeholder={t`What's your status?`}
               value={text}
               onChange={(event) => {
                 markEdited();
@@ -278,11 +286,11 @@ export function StatusEditor({
             />
           </InputGroup>
           <div className={styles.section}>
-            <span className="text-label-sm text-subtle">Duration</span>
+            <span className="text-label-sm text-subtle">{t`Duration`}</span>
             <MenuRoot>
               <MenuTrigger
                 disabled={busy}
-                aria-label={`Duration: ${durationLabel}`}
+                aria-label={t`Duration: ${durationLabel}`}
                 render={<FieldButton />}
               >
                 {durationLabel}
@@ -295,11 +303,11 @@ export function StatusEditor({
                     setDuration(value);
                     setDurationChanged(true);
                   }}
-                  aria-label="Duration"
+                  aria-label={t`Duration`}
                 >
                   {statusDurations.map(([value, label]) => (
                     <MenuRadioItem key={value} value={value} closeOnClick>
-                      {label}
+                      {t(label)}
                     </MenuRadioItem>
                   ))}
                 </MenuRadioGroup>
@@ -320,17 +328,17 @@ export function StatusEditor({
           </div>
           {!current && (
             <div className={styles.section}>
-              <span className="text-label-sm text-subtle">Quick statuses</span>
+              <span className="text-label-sm text-subtle">{t`Quick statuses`}</span>
               <div className={styles.choices}>
                 {choices.map(([icon, label]) => (
                   <NavigationItem
                     variant="option"
-                    key={label}
+                    key={icon}
                     type="button"
                     onClick={() => {
                       markEdited();
                       setEmoji(icon);
-                      setText(label);
+                      setText(t(label));
                       message.current?.focus();
                     }}
                     icon={
@@ -338,7 +346,7 @@ export function StatusEditor({
                         {icon}
                       </span>
                     }
-                    label={label}
+                    label={t(label)}
                   />
                 ))}
               </div>
@@ -365,12 +373,12 @@ export function StatusEditor({
         )}
         {checking && (
           <p role="status" className="text-body-sm text-muted">
-            Checking your current status…
+            {t`Checking your current status…`}
           </p>
         )}
         {checkError && (
           <div role="alert" className="text-body-sm text-muted">
-            Couldn’t check your latest status. Your draft is unchanged.
+            {t`Couldn’t check your latest status. Your draft is unchanged.`}
             <Button
               variant="link"
               size="sm"
@@ -379,7 +387,7 @@ export function StatusEditor({
                 setCheckAttempt((value) => value + 1);
               }}
             >
-              Retry
+              {t`Retry`}
             </Button>
           </div>
         )}

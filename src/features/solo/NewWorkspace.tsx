@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { SidebarSectionEmojiInput } from "../../bundled/channels/SidebarSectionEmojiInput";
 import type { SidebarSectionDraft } from "../relay/sidebar-preferences";
 import {
@@ -32,6 +35,9 @@ import {
 import { WorkspaceFields } from "./WorkspaceFields";
 import styles from "./WorkspaceSettings.module.css";
 
+const defaultsUnavailable = msg`Workspace defaults are unavailable.`;
+const defaultsChanged = msg`Workspace defaults changed. Close this dialog and review Workspace settings.`;
+const creationFailed = msg`Workspace could not be created. Try again.`;
 const noSubscription = () => () => {};
 
 /**
@@ -54,6 +60,7 @@ export function NewWorkspace({
   close(): void;
   onCreated?(id: string): void | Promise<void>;
 }) {
+  const { t } = useLingui();
   const [id] = useState(() => crypto.randomUUID());
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("");
@@ -65,7 +72,7 @@ export function NewWorkspace({
   const templateSetup = useTemplateAgents(session, chosen);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(true);
-  const [error, setError] = useState("");
+  const [error, setError] = useState<string | MessageDescriptor | null>(null);
   // Once publication starts, retries must use the same project and defaults.
   const [submitted, setSubmitted] = useState(false);
   const [conflict, setConflict] = useState(false);
@@ -115,7 +122,7 @@ export function NewWorkspace({
       return;
     pending.current = true;
     setBusy(true);
-    setError("");
+    setError(null);
     try {
       // Validate defaults before anything is published; a retry reuses them
       // even if the template or its agents change meanwhile.
@@ -141,8 +148,11 @@ export function NewWorkspace({
         // the existing record before retrying its exact signed outbox intent.
         await session.channelKit.refresh();
         const state = session.channelKit.snapshot();
-        if (state.status !== "ready")
-          throw new Error(state.error ?? "Workspace defaults are unavailable.");
+        if (state.status !== "ready") {
+          // The raw kit error stays verbatim; only its fallback translates at render.
+          setError(state.error ?? defaultsUnavailable);
+          return;
+        }
         const existing = state.entries.find(
           (entry) =>
             entry.record.value.type === "template" &&
@@ -154,9 +164,8 @@ export function NewWorkspace({
             JSON.stringify(existing.record.value) !== JSON.stringify(template))
         ) {
           setConflict(true);
-          throw new Error(
-            "Workspace defaults changed. Close this dialog and review Workspace settings.",
-          );
+          setError(defaultsChanged);
+          return;
         }
         if (!existing)
           await session.channelKit.save(
@@ -172,11 +181,7 @@ export function NewWorkspace({
       setOpen(false);
     } catch (reason) {
       refocusAfterFailure.current = true;
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : "Workspace could not be created. Try again.",
-      );
+      setError(reason instanceof Error ? reason.message : creationFailed);
     } finally {
       pending.current = false;
       setBusy(false);
@@ -193,6 +198,7 @@ export function NewWorkspace({
       workspace.folders.length > 0 ||
       workspace.worktree !== undefined ||
       workspace.canvas.trim() !== "");
+  const shown = error ? (typeof error === "string" ? error : t(error)) : null;
   return (
     <Dialog
       open={open}
@@ -207,15 +213,15 @@ export function NewWorkspace({
       preventClose={busy}
       // A partly created workspace keeps its retry state; never drop it on a stray click.
       dismissOnOutsideClick={false}
-      title={moveConversation ? "Move to new workspace" : "New workspace"}
-      description="Set defaults for new conversations."
+      title={moveConversation ? t`Move to new workspace` : t`New workspace`}
+      description={t`Set defaults for new conversations.`}
       height="stable-tall"
       initialFocus={input}
       finalFocus={finalFocus}
       actions={
         <>
           <Button disabled={busy} onClick={() => setOpen(false)}>
-            {submitted ? "Close" : "Cancel"}
+            {submitted ? t`Close` : t`Cancel`}
           </Button>
           {!conflict && (
             <Button
@@ -230,10 +236,10 @@ export function NewWorkspace({
               }
             >
               {submitted
-                ? "Retry"
+                ? t`Retry`
                 : moveConversation
-                  ? "Create and move"
-                  : "Create"}
+                  ? t`Create and move`
+                  : t`Create`}
             </Button>
           )}
         </>
@@ -248,7 +254,7 @@ export function NewWorkspace({
           void submit();
         }}
       >
-        <Field label="Name">
+        <Field label={t`Name`}>
           <SidebarSectionEmojiInput
             session={session}
             scope={session.scope}
@@ -270,7 +276,7 @@ export function NewWorkspace({
         {templates.length > 0 && (
           <>
             <Select
-              label="Start from a template"
+              label={t`Start from a template`}
               variant="field"
               value={selectedTemplate}
               disabled={busy || submitted}
@@ -278,7 +284,7 @@ export function NewWorkspace({
                 {
                   label: "",
                   options: [
-                    { value: "", label: "Custom settings" },
+                    { value: "", label: t`Custom settings` },
                     ...templates.map((template) => ({
                       value: template.id,
                       label: template.name,
@@ -314,22 +320,24 @@ export function NewWorkspace({
         />
         {submitted && !busy && !conflict && (
           <p role="status">
-            Name, folders and instructions are kept for the retry.
+            {t`Name, folders and instructions are kept for the retry.`}
           </p>
         )}
-        {error && <p role="alert">{error}</p>}
+        {shown && <p role="alert">{shown}</p>}
         {!writable && !busy && (
           <>
-            <p role="status">Saved workspace preferences are unavailable.</p>
+            <p role="status">
+              {t`Saved workspace preferences are unavailable.`}
+            </p>
             <Button onClick={() => void preferences.refresh()}>
-              Retry preferences
+              {t`Retry preferences`}
             </Button>
           </>
         )}
       </form>
       {confirmDiscard && (
         <DiscardChanges
-          description="Your new workspace has unsaved changes."
+          description={t`Your new workspace has unsaved changes.`}
           onKeep={() => setConfirmDiscard(false)}
           onDiscard={() => setOpen(false)}
         />

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useCallback, useEffect, useState } from "react";
 import type {
   WorkflowCapability,
@@ -34,11 +35,12 @@ export function WorkflowRuns({
    * unread, failed, cleared or unavailable is unknown, and reports false. */
   onInProgressChange?: (inProgress: boolean) => void;
 }) {
+  const { t } = useLingui();
   const [cursor, setCursor] = useState<WorkflowRunCursor | undefined>();
   if (!capability.availability.history)
     return (
       <p className="text-secondary">
-        Run history is unavailable from this host.
+        {t`Run history is unavailable from this host.`}
       </p>
     );
   return (
@@ -68,6 +70,7 @@ function RunPage({
   heading: boolean;
   onInProgressChange: ((inProgress: boolean) => void) | undefined;
 }) {
+  const { t } = useLingui();
   useClockFormat();
   const { snapshot, refresh } = useWorkflowView(
     useCallback(
@@ -83,70 +86,73 @@ function RunPage({
     onInProgressChange?.(inProgress);
     return () => onInProgressChange?.(false);
   }, [inProgress, onInProgressChange]);
-  if (!snapshot) return <p role="status">Reading runs…</p>;
+  if (!snapshot) return <p role="status">{t`Reading runs…`}</p>;
   return (
-    <section aria-label="Workflow runs" className="workflow-runs">
+    <section aria-label={t`Workflow runs`} className="workflow-runs">
       <div className="workflow-toolbar">
-        {heading && <h3 className="text-heading">Runs</h3>}
+        {heading && <h3 className="text-heading">{t`Runs`}</h3>}
         <Button
           disabled={snapshot.status === "loading"}
           onClick={() => void refresh()}
         >
-          Refresh runs
+          {t`Refresh runs`}
         </Button>
       </div>
       {snapshot.status === "loading" && !snapshot.data.runs.length && (
-        <p role="status">Reading runs…</p>
+        <p role="status">{t`Reading runs…`}</p>
       )}
       {snapshot.status === "unavailable" && (
         <p role="status">
-          Run history is unavailable. This does not mean the workflow was
-          deleted.
+          {t`Run history is unavailable. This does not mean the workflow was deleted.`}
         </p>
       )}
       {snapshot.status === "idle" && (
-        <p role="status">History cleared. Refresh to read it again.</p>
+        <p role="status">{t`History cleared. Refresh to read it again.`}</p>
       )}
       {snapshot.status === "error" && (
         <p role="alert" className="text-danger">
           {snapshot.error ??
-            "Run history could not be read. Retry with Refresh runs."}
+            t`Run history could not be read. Retry with Refresh runs.`}
         </p>
       )}
       {snapshot.status === "ready" && !snapshot.data.runs.length && (
-        <p>No runs returned on this page.</p>
+        <p>{t`No runs returned on this page.`}</p>
       )}
-      {snapshot.data.runs.map((run) => (
-        <article key={run.id} className="workflow-step">
-          <p className="text-body">
-            <strong>{run.status.replaceAll("_", " ")}</strong> ·{" "}
-            <time
-              dateTime={new Date(run.createdAt * 1000).toISOString()}
-              title={formatFullTimestamp(run.createdAt)}
-            >
-              {formatItemTimestamp(run.createdAt, { withTime: true })}
-            </time>
-          </p>
-          <p className="text-body-sm text-secondary">
-            Current step: {run.currentStep}
-          </p>
-          {(run.errorCode || run.errorMessage) && (
-            <p className="text-danger">
-              {run.errorCode}: {run.errorMessage}
+      {snapshot.data.runs.map((run) => {
+        const currentStep = run.currentStep;
+        const runId = run.id;
+        return (
+          <article key={runId} className="workflow-step">
+            <p className="text-body">
+              <strong>{run.status.replaceAll("_", " ")}</strong> ·{" "}
+              <time
+                dateTime={new Date(run.createdAt * 1000).toISOString()}
+                title={formatFullTimestamp(run.createdAt)}
+              >
+                {formatItemTimestamp(run.createdAt, { withTime: true })}
+              </time>
             </p>
-          )}
-          <details>
-            <summary>Run details and trace</summary>
-            <p className="text-mono-sm workflow-key">Run ID: {run.id}</p>
-            <pre className="text-mono workflow-trace">
-              {JSON.stringify(run.trace, null, 2)}
-            </pre>
-          </details>
-        </article>
-      ))}
+            <p className="text-body-sm text-secondary">
+              {t`Current step: ${currentStep}`}
+            </p>
+            {(run.errorCode || run.errorMessage) && (
+              <p className="text-danger">
+                {run.errorCode}: {run.errorMessage}
+              </p>
+            )}
+            <details>
+              <summary>{t`Run details and trace`}</summary>
+              <p className="text-mono-sm workflow-key">{t`Run ID: ${runId}`}</p>
+              <pre className="text-mono workflow-trace">
+                {JSON.stringify(run.trace, null, 2)}
+              </pre>
+            </details>
+          </article>
+        );
+      })}
       <div className="workflow-toolbar">
         {cursor && (
-          <Button onClick={() => onPage(undefined)}>Newest runs</Button>
+          <Button onClick={() => onPage(undefined)}>{t`Newest runs`}</Button>
         )}
         {snapshot.status === "ready" && snapshot.data.next && (
           <Button
@@ -154,7 +160,7 @@ function RunPage({
               if (snapshot.data.next) onPage(snapshot.data.next);
             }}
           >
-            Older runs
+            {t`Older runs`}
           </Button>
         )}
       </div>

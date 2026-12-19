@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg, plural } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { DraftPreview } from "./DraftPreview";
 import type { ConversationHostServices } from "../conversation/ConversationHost";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -118,13 +121,11 @@ const lines = new WeakMap<Entry, string>();
 function lineOf(entry: Entry) {
   let line = lines.get(entry);
   if (line === undefined) {
-    line = preview(entry.text, "Attachment");
+    line = preview(entry.text, i18n._(msg`Attachment`));
     lines.set(entry, line);
   }
   return line;
 }
-const plural = (count: number, word: string) =>
-  `${count} ${word}${count === 1 ? "" : "s"}`;
 
 function useNow() {
   const [now, setNow] = useState(() => Date.now());
@@ -150,6 +151,7 @@ export function DraftsSentPage({
   panels: ConversationHostServices["panels"];
   extensions?: ConversationExtensions | undefined;
 }) {
+  const { t } = useLingui();
   const connection = useRelayConnection(relay);
   const scope = scopeOf(connection);
   useEffect(() => {
@@ -157,7 +159,7 @@ export function DraftsSentPage({
   }, [navigation]);
   return (
     <PanelFrame scope={connection.scope} companion={companion}>
-      <FullPageSurface aria-label="Drafts & sent">
+      <FullPageSurface aria-label={t`Drafts & sent`}>
         {connection.status === "ready" && scope ? (
           <ScopedPage
             key={`${connection.generation}:${connection.scope}`}
@@ -174,8 +176,8 @@ export function DraftsSentPage({
             <div className={styles.sections}>
               <EmptyState
                 icon={<SendIcon size={24} />}
-                title="Choose a community"
-                description="Your drafts and sent messages appear once a community is selected."
+                title={t`Choose a community`}
+                description={t`Your drafts and sent messages appear once a community is selected.`}
               />
             </div>
           </div>
@@ -186,11 +188,12 @@ export function DraftsSentPage({
 }
 
 function Header({ actions }: { actions?: React.ReactNode }) {
+  const { t } = useLingui();
   return (
     <PanelHeader
       title={
         <PanelHeaderLabel
-          title="Drafts & sent"
+          title={t`Drafts & sent`}
           icon={<SendIcon size="1rem" />}
         />
       }
@@ -225,6 +228,7 @@ function ScopedPage({
      * leaves the list only for its own send. */
     delivered?: string;
   };
+  const { t } = useLingui();
   useClockFormat();
   const [selected, setSelected] = useState<Visit>();
   const visit = useRef<Visit | undefined>(undefined);
@@ -285,10 +289,10 @@ function ScopedPage({
     ["dm", "solo"].includes(byId.get(id)?.channelType ?? "");
   const nameOf = (key: string, candidates?: readonly string[]) =>
     key === viewer
-      ? "You"
+      ? t`You`
       : resolveName(
           key,
-          profiles.get(key)?.name || "Unknown person",
+          profiles.get(key)?.name || t`Unknown person`,
           candidates,
         );
 
@@ -312,7 +316,7 @@ function ScopedPage({
     const channel = byId.get(channelId);
     if (!channel)
       return {
-        title: "Unavailable conversation",
+        title: t`Unavailable conversation`,
         kind: "unknown",
         members: [],
         available: false,
@@ -324,7 +328,7 @@ function ScopedPage({
     if (channel.channelType === "dm") {
       if (!members.length)
         return {
-          title: "Notes to self",
+          title: t`Notes to self`,
           kind: "dm",
           members,
           available,
@@ -367,7 +371,7 @@ function ScopedPage({
   if (selected?.draft && !selected.sent && currentIndex < 0)
     entries.splice(selectedIndex.current, 0, {
       ...selected.entry,
-      text: "Empty draft",
+      text: t`Empty draft`,
       placeholder: true,
     });
   const shownDrafts = entries.filter(shown);
@@ -436,25 +440,27 @@ function ScopedPage({
     // a count is a minimum, and "You're last" can't be known.
     const complete = entry.createdAt !== undefined && entry.createdAt > floor;
     const latest = activity.after[activity.after.length - 1];
-    const from = latest
-      ? `latest from ${nameOf(latest.author)}, ${relativeTimestamp(latest.created_at, now / 1000)}`
+    const latestAuthor = latest ? nameOf(latest.author) : "";
+    const latestTime = latest
+      ? relativeTimestamp(latest.created_at, now / 1000)
       : "";
+    const from = latest ? t`latest from ${latestAuthor}, ${latestTime}` : "";
     if (shape === "post") {
       if (!activity.replies) return undefined;
+      const replies = activity.replies;
       const label = complete
-        ? plural(activity.replies, "reply").replace("replys", "replies")
-        : `${activity.replies}+ replies`;
+        ? plural(replies, { one: "# reply", other: "# replies" })
+        : t`${replies}+ replies`;
       // The count stays, but your newer reply in its thread settles whether it's waiting on you.
       return {
         tone: newest && activity.after.length ? "new" : "quiet",
         icon: "reply",
         label,
-        detail: from ? `${label}, ${from}` : label,
+        detail: from ? t`${label}, ${from}` : label,
       };
     }
     // Older messages in a conversation you posted in again are settled by the newer one.
     if (!newest) return undefined;
-    const word = shape === "thread" ? "reply" : "message";
     const words = shape === "thread" ? "replies" : "messages";
     const count = activity.after.length;
     if (!count)
@@ -462,15 +468,26 @@ function ScopedPage({
         ? {
             tone: "last",
             icon: "check",
-            label: "You’re last",
-            detail: `No ${words} after yours`,
+            label: t`You’re last`,
+            detail: t`No ${words} after yours`,
           }
         : undefined;
     const shown = count > 99 ? "99+" : complete ? String(count) : `${count}+`;
+    const detail = complete
+      ? shape === "thread"
+        ? t`${plural(count, {
+            one: "# reply after yours",
+            other: "# replies after yours",
+          })}, ${from}`
+        : t`${plural(count, {
+            one: "# message after yours",
+            other: "# messages after yours",
+          })}, ${from}`
+      : t`At least ${count} ${words} after yours, ${from}`;
     return {
       tone: "new",
-      label: `${shown} after you`,
-      detail: `${complete ? count : `At least ${count}`} ${count === 1 && complete ? word : words} after yours, ${from}`,
+      label: t`${shown} after you`,
+      detail,
     };
   }
 
@@ -540,6 +557,7 @@ function ScopedPage({
   const sentLoading =
     (sent.status === "loading" || sent.status === "idle") &&
     !sent.events.length;
+  const searchQuery = search.trim();
 
   /** In channel, a thread opens beside its root there, as other threads' links do. */
   async function open(entry: Entry, draft: boolean, inChannel = false) {
@@ -571,10 +589,10 @@ function ScopedPage({
       );
       if (result.status === "failed")
         setNotice(
-          "This conversation could not be opened. It may have been removed, or your access may have changed.",
+          t`This conversation could not be opened. It may have been removed, or your access may have changed.`,
         );
     } catch {
-      setNotice("This conversation could not be opened. Try again.");
+      setNotice(t`This conversation could not be opened. Try again.`);
     }
   }
 
@@ -646,7 +664,7 @@ function ScopedPage({
     try {
       clearDraft(session, entry.id);
     } catch {
-      setNotice("This draft could not be cleared. Try again.");
+      setNotice(t`This draft could not be cleared. Try again.`);
       return;
     }
     if (visit.current?.entry.id === entry.id) {
@@ -772,8 +790,8 @@ function ScopedPage({
         variant="default"
         value={search}
         onValueChange={setSearch}
-        label="Search drafts and sent messages"
-        placeholder="Search drafts and sent messages"
+        label={t`Search drafts and sent messages`}
+        placeholder={t`Search drafts and sent messages`}
         inputRef={searchInput}
       />
     </div>
@@ -785,8 +803,8 @@ function ScopedPage({
         actions={
           <IconButton
             icon={<ArrowsClockwiseIcon size={16} />}
-            aria-label="Refresh"
-            title="Refresh"
+            aria-label={t`Refresh`}
+            title={t`Refresh`}
             disabled={sent.status === "loading"}
             onClick={refresh}
           />
@@ -795,14 +813,14 @@ function ScopedPage({
       <div className={styles.tabsToolbar}>
         <div className={styles.typeTabs}>
           <Tabs
-            label="Drafts and sent"
+            label={t`Drafts and sent`}
             variant="panel"
             size="sm"
             value={view}
             items={[
               {
                 value: "drafts",
-                label: "Drafts",
+                label: t`Drafts`,
                 panelId: "drafts-view",
                 trailing: shownDrafts.length ? (
                   <span className="text-caption text-subtle">
@@ -810,7 +828,7 @@ function ScopedPage({
                   </span>
                 ) : undefined,
               },
-              { value: "sent", label: "Sent", panelId: "sent-view" },
+              { value: "sent", label: t`Sent`, panelId: "sent-view" },
             ]}
             onValueChange={(next) => {
               visit.current = undefined;
@@ -843,23 +861,23 @@ function ScopedPage({
                   role="alert"
                   className={`text-body-sm text-subtle ${styles.sectionCopy}`}
                 >
-                  Some saved drafts could not be read. They are unchanged.
+                  {t`Some saved drafts could not be read. They are unchanged.`}
                 </p>
               )}
               {visibleDrafts.length ? (
-                <ul className={styles.list} aria-label="Drafts">
+                <ul className={styles.list} aria-label={t`Drafts`}>
                   {visibleDrafts.map((item) => row(item, true))}
                 </ul>
               ) : (
                 <EmptyState
                   icon={<SendIcon size={24} />}
                   title={
-                    search ? `No drafts match “${search.trim()}”.` : "No drafts"
+                    search ? t`No drafts match “${searchQuery}”.` : t`No drafts`
                   }
                   description={
                     search
                       ? undefined
-                      : "Messages you start and don’t send wait here."
+                      : t`Messages you start and don’t send wait here.`
                   }
                   action={
                     search ? (
@@ -870,7 +888,7 @@ function ScopedPage({
                           searchInput.current?.focus();
                         }}
                       >
-                        Clear search
+                        {t`Clear search`}
                       </Button>
                     ) : undefined
                   }
@@ -878,7 +896,7 @@ function ScopedPage({
               )}
               {drafts.limited && (
                 <p className={`text-caption text-subtle ${styles.sectionCopy}`}>
-                  Showing 500 drafts.
+                  {t`Showing 500 drafts.`}
                 </p>
               )}
             </div>
@@ -901,15 +919,15 @@ function ScopedPage({
                   role="alert"
                   className={`${styles.notice} ${styles.sectionCopy}`}
                 >
-                  <p>Sent messages could not be loaded.</p>
+                  <p>{t`Sent messages could not be loaded.`}</p>
                   <Button size="sm" onClick={() => refreshSent.current()}>
-                    Retry
+                    {t`Retry`}
                   </Button>
                 </div>
               )}
               <LoadingRegion
                 pending={sentLoading}
-                label="Loading sent messages…"
+                label={t`Loading sent messages…`}
                 statusVisibility={
                   sentLoading && !groups.length ? "visible" : "screen-reader"
                 }
@@ -932,8 +950,8 @@ function ScopedPage({
                 ) : sentLoading || sent.status === "error" ? null : search ? (
                   <EmptyState
                     icon={<SendIcon size={24} />}
-                    title={`No sent messages match “${search.trim()}”`}
-                    description={`Search covers your latest ${SENT_LIMIT} messages.`}
+                    title={t`No sent messages match “${searchQuery}”`}
+                    description={t`Search covers your latest ${SENT_LIMIT} messages.`}
                     action={
                       <Button
                         size="sm"
@@ -942,21 +960,21 @@ function ScopedPage({
                           searchInput.current?.focus();
                         }}
                       >
-                        Clear search
+                        {t`Clear search`}
                       </Button>
                     }
                   />
                 ) : (
                   <EmptyState
                     icon={<SendIcon size={24} />}
-                    title="Nothing sent yet"
-                    description="Messages you send in this community show up here."
+                    title={t`Nothing sent yet`}
+                    description={t`Messages you send in this community show up here.`}
                   />
                 )}
               </LoadingRegion>
               {sentRows.length >= SENT_LIMIT && (
                 <p className={`text-caption text-subtle ${styles.sectionCopy}`}>
-                  Showing your latest {SENT_LIMIT} messages.
+                  {t`Showing your latest ${SENT_LIMIT} messages.`}
                 </p>
               )}
             </div>
@@ -1011,9 +1029,12 @@ const ListRow = memo(function ListRow({
   selectedRef: React.RefObject<HTMLButtonElement | null>;
   actions: React.RefObject<RowActions>;
 }) {
-  const where = `${title}${entry.threadRootId ? ", thread" : ""}`;
+  const { t } = useLingui();
+  const where = entry.threadRootId ? t`${title}, thread` : title;
   const label = [
-    `${draft ? "Continue draft" : "View message"} in ${where}: ${line}`,
+    draft
+      ? t`Continue draft in ${where}: ${line}`
+      : t`View message in ${where}: ${line}`,
     statusDetail,
   ]
     .filter(Boolean)
@@ -1029,7 +1050,7 @@ const ListRow = memo(function ListRow({
       title={
         draft || available
           ? undefined
-          : "This conversation is not available right now"
+          : t`This conversation is not available right now`
       }
       onClick={(event) =>
         actions.current.pick(
@@ -1050,7 +1071,7 @@ const ListRow = memo(function ListRow({
         />
       }
       sender={<span className={styles.destinationName}>{title}</span>}
-      source={entry.threadRootId ? "· Thread" : undefined}
+      source={entry.threadRootId ? t`· Thread` : undefined}
       time={
         <span className={styles.rowMeta}>
           <span className={styles.deliveryMeta}>
@@ -1093,8 +1114,8 @@ const ListRow = memo(function ListRow({
             <IconButton
               variant="bare"
               icon={<TrashIcon size={16} aria-hidden="true" />}
-              aria-label={`Clear draft in ${where}: ${line}`}
-              title="Clear draft"
+              aria-label={t`Clear draft in ${where}: ${line}`}
+              title={t`Clear draft`}
               data-clear-draft=""
               onClick={(event) =>
                 actions.current.clear(entry, event.currentTarget)

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   DragOverlay,
   PointerSensor,
@@ -29,6 +30,7 @@ export function AgentInventoryDrag({
   overlay(agent: Agent): ReactNode;
   children(agents: readonly Agent[], dragging: boolean): ReactNode;
 }) {
+  const { t } = useLingui();
   const root = useRef<HTMLDivElement>(null);
   const reduced = useReducedMotion();
   const [activeKey, setActiveKey] = useState<string>();
@@ -89,10 +91,12 @@ export function AgentInventoryDrag({
       accessibility={{
         container: document.body,
         announcements: {
-          onDragStart: ({ active }) =>
-            `Picked up ${byKey.get(String(active.id))?.name ?? "agent"}. Escape cancels the move.`,
-          onDragEnd: () => "Agent move ended.",
-          onDragCancel: () => "Agent move cancelled.",
+          onDragStart: ({ active }) => {
+            const name = byKey.get(String(active.id))?.name ?? "agent";
+            return t`Picked up ${name}. Escape cancels the move.`;
+          },
+          onDragEnd: () => t`Agent move ended.`,
+          onDragCancel: () => t`Agent move cancelled.`,
           onDragOver: () => undefined,
         },
       }}

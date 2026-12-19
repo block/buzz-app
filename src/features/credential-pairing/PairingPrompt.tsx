@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState } from "react";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -19,6 +20,7 @@ export function PairingPrompt({
   /** The community open here, which a tool naming none pairs for. */
   active: string | null;
 }) {
+  const { t } = useLingui();
   const [request, setRequest] = useState<PairRequest | null>(null);
   const [left, setLeft] = useState(0);
   const deny = useRef<HTMLButtonElement>(null);
@@ -79,6 +81,9 @@ export function PairingPrompt({
     if (left === 0) setRequest(null);
   }, [left]);
   if (!request) return null;
+  const client = request.client;
+  const relay = request.relay;
+  const processName = request.process;
   const answer = (approve: boolean) => {
     void answerPairing(request.id, approve);
     setRequest(null);
@@ -87,32 +92,32 @@ export function PairingPrompt({
     <AlertDialog
       title={
         <>
-          <strong>{request.client}</strong> wants to use Buzz as you on{" "}
-          <strong>{request.relay}</strong>
+          <strong>{client}</strong> {t`wants to use Buzz as you on`}{" "}
+          <strong>{relay}</strong>
         </>
       }
-      description="It can post and read as you. It can’t change your profile, contacts or memberships."
+      description={t`It can post and read as you. It can’t change your profile, contacts or memberships.`}
       initialFocus={deny}
       onClose={() => answer(false)}
       actions={
         <>
           <Button ref={deny} onClick={() => answer(false)}>
-            Deny
+            {t`Deny`}
           </Button>
           <Button variant="prominent" onClick={() => answer(true)}>
-            Allow
+            {t`Allow`}
           </Button>
         </>
       }
     >
       <div className="min-w-0 space-y-2 text-body-sm">
         <p className="text-muted">
-          {request.process
-            ? `Requested by ${request.process}`
-            : "Requested by an unknown process"}
+          {processName
+            ? t`Requested by ${processName}`
+            : t`Requested by an unknown process`}
         </p>
         <p className="text-muted" role="timer" aria-live="off">
-          Expires in {left} s
+          {t`Expires in ${left} s`}
         </p>
       </div>
     </AlertDialog>

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { OnboardingBack } from "./OnboardingBack";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -19,13 +20,14 @@ export function ConnectChoice({
 }: {
   /** The found community's host, as the find page shows it. */
   host: string;
-  /** Sign in at the build portal and continue as the landing’s Sign in with Builderlab does. */
+  /** Sign in at the build portal and continue as the landing's Sign in with Builderlab does. */
   onConnect: () => void;
   /** The user already has a key: open the import page. */
   onImport: () => void;
   /** Return to the landing with the address kept. */
   onBack: () => void;
 }) {
+  const { t } = useLingui();
   return (
     <>
       <div>
@@ -34,11 +36,10 @@ export function ConnectChoice({
           tabIndex={-1}
           className="text-heading text-standard"
         >
-          Connect to your community
+          {t`Connect to your community`}
         </h1>
         <p className="mt-2 text-body text-subtle">
-          Sign in to your Builderlab account with email, or use an existing
-          private key to continue.
+          {t`Sign in to your Builderlab account with email, or use an existing private key to continue.`}
         </p>
       </div>
       <div
@@ -60,10 +61,10 @@ export function ConnectChoice({
           data-return-focus="sign-in"
           onClick={onConnect}
         >
-          Sign in with Builderlab
+          {t`Sign in with Builderlab`}
         </Button>
         <Button size="lg" data-return-focus="import" onClick={onImport}>
-          Use an existing key
+          {t`Use an existing key`}
         </Button>
       </div>
       <div data-onboarding-actions="">

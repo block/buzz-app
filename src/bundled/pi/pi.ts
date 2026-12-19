@@ -392,13 +392,13 @@ export class Pi {
         void evidence
           .handler(message)
           .then(
-            (reply) => connection.process.write(JSON.stringify(reply) + "\n"),
+            (reply) => connection.process.write(`${JSON.stringify(reply)}\n`),
             () =>
               connection.process.write(
-                JSON.stringify({
+                `${JSON.stringify({
                   id: message.id,
                   error: "Security evidence transfer failed",
-                }) + "\n",
+                })}\n`,
               ),
           )
           .catch(() => connection.process.kill());

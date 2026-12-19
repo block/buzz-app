@@ -5,6 +5,7 @@ import {
   type PointerEvent,
 } from "react";
 import { TabDragFeedback } from "../../shared/design-system/ui/TabDragFeedback";
+import { useLingui } from "@lingui/react/macro";
 
 export type DragPane = "main" | "side";
 export type TabDragHost = {
@@ -85,6 +86,7 @@ export function useTabDrag({
   canMove(id: string, pane: DragPane): boolean;
   move(id: string, pane: DragPane, index: number): void;
 }) {
+  const { t } = useLingui();
   const hosts = useRef(new Map<DragPane, HTMLDivElement>());
   const gesture = useRef<Gesture | undefined>(undefined);
   const suppressClick = useRef(false);
@@ -368,7 +370,7 @@ export function useTabDrag({
         const box = tab.getBoundingClientRect();
         gesture.current = {
           id,
-          label: tab.getAttribute("title") ?? tab.textContent ?? "Thread",
+          label: tab.getAttribute("title") ?? tab.textContent ?? t`Thread`,
           pane,
           pointer: event.pointerId,
           handle: event.currentTarget,

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { ChatCircleIcon } from "../../shared/design-system/icons";
 import { useState } from "react";
 import type { ChannelMessage } from "../../features/relay/contracts";
@@ -44,6 +45,7 @@ export function StartLinkedChat({
   channelId: string;
   message?: ChannelMessage;
 }) {
+  const { t } = useLingui();
   const [busy, setBusy] = useState(false);
   const notify = useToastNotification();
   async function start() {
@@ -58,7 +60,9 @@ export function StartLinkedChat({
         ? messageBuzzLink(message, session.scope)
         : `buzz://channel/${encodeURIComponent(channelId)}`;
       if (!link || (message && message.channelId !== channelId))
-        throw new Error("This source is unavailable. Reopen it and try again.");
+        throw new Error(
+          t`This source is unavailable. Reopen it and try again.`,
+        );
       const source: LinkedChat = { channelId, link };
       const id = await linkedDraftId(source);
       if (!current()) {
@@ -67,7 +71,7 @@ export function StartLinkedChat({
       }
       if (!writeView(session.scope, linkedDraftKey(id), source))
         throw new Error(
-          "Your new chat draft couldn’t be saved. Nothing was created.",
+          t`Your new chat draft couldn’t be saved. Nothing was created.`,
         );
       const opening = navigation.open(
         soloDraftTarget(session.scope, { linked: id }),
@@ -75,7 +79,7 @@ export function StartLinkedChat({
       owned = navigation.snapshot().attempt.id;
       const result = await opening;
       if (result.status === "failed")
-        throw new Error("The Solo chat couldn’t open. Try again.");
+        throw new Error(t`The Solo chat couldn’t open. Try again.`);
     } catch (error) {
       if (current())
         notify(error instanceof Error ? error.message : String(error), "error");
@@ -90,7 +94,7 @@ export function StartLinkedChat({
       <MenuIcon>
         <ChatCircleIcon size={16} aria-hidden="true" />
       </MenuIcon>
-      Start Solo chat
+      {t`Start Solo chat`}
     </MenuItem>
   );
 }

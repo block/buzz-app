@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { usePanelTabHost } from "./PanelWorkspace";
 import type { Ref } from "react";
 import { Panel } from "../../shared/design-system/ui/Panel";
@@ -25,13 +26,15 @@ export function PanelCard({
   contentKey?: string;
   opening?: unknown;
 }) {
+  const { t } = useLingui();
   const tabbed = !!usePanelTabHost();
+  const panelTitle = panel.title;
   return (
     <aside
       ref={ref}
       tabIndex={-1}
       className={styles.cardLayout}
-      aria-label={panel.title}
+      aria-label={panelTitle}
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.shiftKey && !tabbed) {
           event.stopPropagation();
@@ -47,17 +50,17 @@ export function PanelCard({
                 title={
                   panel.launcher ? (
                     <PanelHeaderLabel
-                      title={panel.title}
+                      title={panelTitle}
                       icon={<img src={panel.launcher.icon} alt="" />}
                     />
                   ) : (
-                    panel.title
+                    panelTitle
                   )
                 }
                 actions={
                   <IconButton
                     size="toolbar"
-                    aria-label={`Close ${panel.title} panel`}
+                    aria-label={t`Close ${panelTitle} panel`}
                     onClick={props.close}
                     icon={<XIcon size={18} aria-hidden="true" />}
                   />

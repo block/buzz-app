@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { hostComposerProvenance } from "./mention-draft";
 import { MessageLoading } from "./MessageLoading";
 import { TypingIndicator } from "./TypingIndicator";
@@ -165,6 +166,7 @@ function ResolvedReview({
   view: ThreadView | undefined;
   threadError: string | undefined;
 }) {
+  const { t } = useLingui();
   const snapshot = useSyncExternalStore(
     view?.subscribe ?? noThreadSubscription,
     view?.snapshot ?? noThreadSnapshot,
@@ -211,8 +213,8 @@ function ResolvedReview({
         error={
           snapshot.error ??
           (snapshot.root
-            ? "Attachment unavailable."
-            : "Original message unavailable.")
+            ? t`Attachment unavailable.`
+            : t`Original message unavailable.`)
         }
         unavailable
         retry={view.refresh}
@@ -232,7 +234,7 @@ function ResolvedReview({
     return (
       <ReviewShell
         {...props}
-        error="Original message unavailable."
+        error={t`Original message unavailable.`}
         unavailable
         retry={view.refresh}
       />
@@ -297,6 +299,7 @@ function ReviewShell({
   error?: string;
   retry?: () => void | Promise<void>;
 }) {
+  const { t } = useLingui();
   const source = session.media(attachment.url, undefined, channelId);
   // Listener unavailability is not a playback error the selection resets.
   const sourceUnavailable = useMediaElementSource(
@@ -414,7 +417,7 @@ function ReviewShell({
       : undefined;
   const mediaTitle =
     displayedAttachment.name?.trim() ||
-    (displayedAttachment.kind === "video" ? "Video" : "Image");
+    (displayedAttachment.kind === "video" ? t`Video` : t`Image`);
   const mediaIndex = mediaAttachments.findIndex(
     (item) => item.url === attachment.url,
   );
@@ -464,7 +467,7 @@ function ReviewShell({
   return (
     <MediaReviewFrame
       title={mediaTitle}
-      label={attachment.kind === "video" ? "Video review" : "Image viewer"}
+      label={attachment.kind === "video" ? t`Video review` : t`Image viewer`}
       isVideo={attachment.kind === "video"}
       video={video}
       frame={frame}
@@ -483,7 +486,7 @@ function ReviewShell({
             <div className={styles.imageReviewSwitcher}>
               <IconButton
                 size="compact"
-                aria-label="Previous media"
+                aria-label={t`Previous media`}
                 disabled={mediaIndex <= 0}
                 onClick={() => navigateMedia(-1)}
                 icon={<CaretLeftIcon size={20} />}
@@ -493,7 +496,7 @@ function ReviewShell({
               </span>
               <IconButton
                 size="compact"
-                aria-label="Next media"
+                aria-label={t`Next media`}
                 disabled={mediaIndex >= mediaAttachments.length - 1}
                 onClick={() => navigateMedia(1)}
                 icon={<CaretRightIcon size={20} />}
@@ -502,7 +505,7 @@ function ReviewShell({
           )}
           <IconButton
             size="compact"
-            aria-label={commentsOpen ? "Hide comments" : "Show comments"}
+            aria-label={commentsOpen ? t`Hide comments` : t`Show comments`}
             aria-pressed={commentsOpen}
             onClick={(event) => {
               prepareSidebarMotion(event.detail > 0);
@@ -519,7 +522,7 @@ function ReviewShell({
           className={styles.mediaReviewConversation}
           inert={!commentsOpen}
           aria-hidden={!commentsOpen || undefined}
-          aria-label="Media comments"
+          aria-label={t`Media comments`}
           data-attachment-drop-zone=""
         >
           <div className={styles.mediaReviewConversationContent}>
@@ -528,7 +531,7 @@ function ReviewShell({
                 variant="compact"
                 title={
                   <PanelHeaderLabel
-                    title="Comments"
+                    title={t`Comments`}
                     icon={<ChatCircleIcon size={20} />}
                   />
                 }
@@ -571,7 +574,7 @@ function ReviewShell({
                   <div className={styles.mediaReviewTimeOption}>
                     <span>{videoTime(currentTime)}</span>
                     <Checkbox
-                      label="Comment at current frame"
+                      label={t`Comment at current frame`}
                       checked={includeTime}
                       onCheckedChange={setIncludeTime}
                     />
@@ -615,13 +618,13 @@ function ReviewShell({
                 </div>
               </MessageEditScope>
             ) : !error ? (
-              <MessageLoading label="Loading comments…" />
+              <MessageLoading label={t`Loading comments…`} />
             ) : (
               <p className={styles.empty} role="alert">
                 {error}
                 {retry && !unavailable && (
                   <Button size="sm" type="button" onClick={retryThread}>
-                    Retry
+                    {t`Retry`}
                   </Button>
                 )}
               </p>
@@ -639,10 +642,10 @@ function ReviewShell({
           className={styles.mediaReviewUnavailable}
           role={error ? "alert" : "status"}
         >
-          {error ?? (loading ? "Loading media…" : "Media unavailable")}
+          {error ?? (loading ? t`Loading media…` : t`Media unavailable`)}
           {retry && unavailable && (
             <Button size="sm" type="button" onClick={retryThread}>
-              Retry
+              {t`Retry`}
             </Button>
           )}
         </p>
@@ -744,6 +747,7 @@ const ReviewComments = memo(function ReviewComments({
   canSeekTimecode(row: ChannelMessage): boolean;
   selectAttachment(attachment: Attachment, initialTime: number): void;
 }) {
+  const { t } = useLingui();
   const profiles = useRowProfiles(session.profiles, replies);
   const agentPubkeys = useKnownAgentPubkeys(session, profiles);
   const activitySnapshot = useActivityHistorySnapshot(
@@ -1145,7 +1149,7 @@ const ReviewComments = memo(function ReviewComments({
         ref={comments}
         data-message-scroller
         className={styles.mediaReviewThread}
-        aria-label="Media comments"
+        aria-label={t`Media comments`}
       >
         {topLevel.length > 0 && (
           <ol ref={listRef} className={styles.threadList}>
@@ -1162,11 +1166,13 @@ const ReviewComments = memo(function ReviewComments({
         />
         {!replies.length && (
           <p className={styles.threadNote}>
-            No comments yet. Add the first below.
+            {t`No comments yet. Add the first below.`}
           </p>
         )}
         {limited && (
-          <p className={styles.threadNote}>Thread history limit reached.</p>
+          <p className={styles.threadNote}>
+            {t`Thread history limit reached.`}
+          </p>
         )}
       </section>
     </LinkThreadTabContext>

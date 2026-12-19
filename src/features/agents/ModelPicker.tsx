@@ -1,5 +1,6 @@
 // A type's model choice, shared by agent types for the New agent dialog and
 // their settings. Each type decides whether its catalog accepts custom IDs.
+import { useLingui } from "@lingui/react/macro";
 import {
   useId,
   useRef,
@@ -105,6 +106,7 @@ export function CustomModelDialog({
   onClose(): void;
   finalFocus?: ComponentProps<typeof Dialog>["finalFocus"];
 }) {
+  const { t } = useLingui();
   const [model, setModel] = useState(initialValue);
   const input = useRef<HTMLInputElement>(null);
   const form = useId();
@@ -115,19 +117,19 @@ export function CustomModelDialog({
       onOpenChange={(open) => {
         if (!open) onClose();
       }}
-      title="Custom model"
+      title={t`Custom model`}
       initialFocus={input}
       finalFocus={finalFocus}
       actions={
         <>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose}>{t`Cancel`}</Button>
           <Button
             form={form}
             type="submit"
             variant="prominent"
             disabled={!model.trim()}
           >
-            Use model
+            {t`Use model`}
           </Button>
         </>
       }
@@ -141,11 +143,11 @@ export function CustomModelDialog({
           if (value) onSubmit(value);
         }}
       >
-        <Field label="Model ID" labelVisibility="hidden">
+        <Field label={t`Model ID`} labelVisibility="hidden">
           <Input
             ref={input}
             value={model}
-            placeholder="Enter a model ID"
+            placeholder={t`Enter a model ID`}
             required
             autoCorrect="off"
             autoCapitalize="none"
@@ -160,7 +162,7 @@ export function CustomModelDialog({
 
 /** `value` is a model ID, or "" to follow the type's default. */
 export function ModelPicker({
-  label = "Model",
+  label,
   groupByFamily = false,
   leading,
   onConfigure,
@@ -214,7 +216,9 @@ export function ModelPicker({
   disabled?: boolean;
   description?: string | undefined;
 }) {
+  const { t } = useLingui();
   const [customModel, setCustomModel] = useState<string | null>(null);
+  const fieldLabel = label ?? t`Model`;
   const control = useRef<HTMLDivElement>(null);
   const offered = useModelRoutes(harness ?? "");
   // Routes come first; an exclusive harness shows only them and the agent's
@@ -243,7 +247,7 @@ export function ModelPicker({
   )?.efforts;
   const fallback: ModelChoice = {
     id: "",
-    label: defaultModel ? (defaultChoice?.label ?? defaultLabel) : "Default",
+    label: defaultModel ? (defaultChoice?.label ?? defaultLabel) : t`Default`,
   };
   // A named model is always a pin, even when it currently matches Default.
   const listed: ModelChoice[] = [...models];
@@ -252,8 +256,8 @@ export function ModelPicker({
       routeOf(value)
         ? {
             id: value,
-            label: "Unavailable route",
-            description: "Runs on the default model",
+            label: t`Unavailable route`,
+            description: t`Runs on the default model`,
             unlisted: true,
             route: true,
           }
@@ -261,8 +265,8 @@ export function ModelPicker({
             id: value,
             label: value,
             description: allowCustomModel
-              ? "Custom model"
-              : "Unavailable model",
+              ? t`Custom model`
+              : t`Unavailable model`,
             unlisted: true,
           },
     );
@@ -275,12 +279,12 @@ export function ModelPicker({
     ...formattedDefault,
     description:
       defaultDescription ??
-      (defaultModel ? `Currently ${formattedDefault.label}` : undefined),
+      (defaultModel ? t`Currently ${formattedDefault.label}` : undefined),
   };
   const shown = includeDefault ? [shownDefault, ...shownListed] : shownListed;
   const selected = shown.find((model) => model.id === value) ?? shownDefault;
   const inherited = value === "";
-  const valueSuffix = inherited && defaultModel ? " · Default" : undefined;
+  const valueSuffix = inherited && defaultModel ? t` · Default` : undefined;
   const selectedLabel = `${selected.label}${valueSuffix ?? (inherited && selected.description ? ` · ${selected.description}` : "")}`;
   const discovering = loading && !pending;
   const choices =
@@ -312,12 +316,14 @@ export function ModelPicker({
             onEffortChange={onEffortChange}
             inherited={!discovering && inherited}
             valueSuffix={discovering ? undefined : valueSuffix}
-            label={label}
+            label={fieldLabel}
             compact={compact}
             onConfigure={onConfigure}
             models={shown.filter((model) => model.id !== "")}
             selected={
-              discovering ? { ...selected, label: "Loading models…" } : selected
+              discovering
+                ? { ...selected, label: t`Loading models…` }
+                : selected
             }
             defaultChoice={includeDefault ? shownDefault : undefined}
             disabled={disabled}
@@ -328,11 +334,11 @@ export function ModelPicker({
           />
         ) : (
           <Select
-            label={label}
+            label={fieldLabel}
             value={selected.id}
-            valueLabel={discovering ? "Loading models…" : selected.label}
+            valueLabel={discovering ? t`Loading models…` : selected.label}
             valueSuffix={discovering ? undefined : valueSuffix}
-            valueTitle={discovering ? "Loading models…" : selectedLabel}
+            valueTitle={discovering ? t`Loading models…` : selectedLabel}
             leading={choiceLogo(selected)}
             variant={compact ? "compact" : "preference"}
             appearance={appearance}
@@ -344,11 +350,18 @@ export function ModelPicker({
                 options: choices.map((model, index) => ({
                   value: model.id,
                   label:
-                    includeDefault && model.id === "" ? "Default" : model.label,
-                  description: model.description,
-                  // The empty fragment reserves Select's icon column only in mixed lists.
+                    model.id === CUSTOM_MODEL_ACTION.id
+                      ? t`Custom model`
+                      : includeDefault && model.id === ""
+                        ? t`Default`
+                        : model.label,
+                  description:
+                    model.id === CUSTOM_MODEL_ACTION.id
+                      ? t`Enter a model ID`
+                      : model.description,
                   leading: hasOptionLogos
-                    ? (optionLogos[index] ?? <></>)
+                    ? // biome-ignore lint/complexity/noUselessFragments: The empty fragment reserves Select's icon column only in mixed lists.
+                      (optionLogos[index] ?? <></>)
                     : undefined,
                 })),
               },
@@ -363,7 +376,7 @@ export function ModelPicker({
         )}
         {!groupByFamily && onEffortChange && efforts && efforts.length > 1 && (
           <Select
-            label="Thinking effort"
+            label={t`Thinking effort`}
             value={effort ?? ""}
             valueLabel={effortLabel}
             variant={compact ? "compact" : "preference"}

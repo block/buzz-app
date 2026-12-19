@@ -126,3 +126,39 @@ it("refuses a Personal-space card that also claims a group or section", () => {
     "Settings cards need an id, title and component",
   );
 });
+
+it("hands back a function that removes the card again", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const cards = new SettingsCardsService(root);
+  let remove: (() => void) | undefined;
+  const install = () =>
+    root
+      .extend({ pluginOwner: { id: "usage", revision: "one" } })
+      .plugin((ctx) => {
+        remove = ctx.settingsCards.register({
+          id: "usage",
+          title: "Usage",
+          component: () => null,
+        });
+      });
+  const first = install();
+  await first.await();
+  await flush();
+  expect(cards.snapshot().map((card) => card.key)).toEqual(["usage/usage"]);
+  // A card replaces itself through this, as when its title follows a language
+  // change, without tripping the already-registered guard.
+  remove?.();
+  expect(cards.snapshot()).toEqual([]);
+  const again = install();
+  await again.await();
+  expect(cards.snapshot().map((card) => card.key)).toEqual(["usage/usage"]);
+  remove?.();
+  expect(cards.snapshot()).toEqual([]);
+  await first.dispose();
+  await again.dispose();
+  await root.fiber.dispose();
+});

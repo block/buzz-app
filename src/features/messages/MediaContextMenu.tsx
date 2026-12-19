@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   cloneElement,
   useEffect,
@@ -61,6 +62,7 @@ export function MediaContextMenu({
   onView?: (() => void) | undefined;
   children: ReactElement<HTMLAttributes<HTMLElement>>;
 }) {
+  const { t } = useLingui();
   const active = useConversationPresentation();
   const notify = useMediaActionNotification();
   const dismiss = useToastDismiss();
@@ -92,7 +94,7 @@ export function MediaContextMenu({
     if (downloadSource && pending.has(downloadSource)) return;
     if (downloadSource) pending.add(downloadSource);
     const notice = downloadSource
-      ? notify("Starting download…", "info")
+      ? notify(t`Starting download…`, "info")
       : undefined;
     try {
       await action();
@@ -206,7 +208,7 @@ export function MediaContextMenu({
                 <MenuIcon>
                   <ArrowsOutIcon size={16} />
                 </MenuIcon>
-                Open {kind}
+                {kind === "image" ? t`Open image` : t`Open video`}
               </MenuItem>
             )}
             {kind === "image" && allowCopy && (
@@ -220,30 +222,30 @@ export function MediaContextMenu({
                         return Promise.reject(new Error("Image unavailable"));
                       return copyImageToClipboard(target.image, target.source);
                     },
-                    "Image copied",
-                    "Couldn’t copy image. Try again.",
+                    t`Image copied`,
+                    t`Couldn’t copy image. Try again.`,
                   )
                 }
               >
                 <MenuIcon>
                   <CopyIcon size={16} />
                 </MenuIcon>
-                Copy image
+                {t`Copy image`}
               </MenuItem>
             )}
             <MenuItem
               onClick={() =>
                 void run(
                   () => writeClipboardText(target.url),
-                  `${kind === "image" ? "Image" : "Video"} URL copied`,
-                  "Couldn’t copy URL. Try again.",
+                  kind === "image" ? t`Image URL copied` : t`Video URL copied`,
+                  t`Couldn’t copy URL. Try again.`,
                 )
               }
             >
               <MenuIcon>
                 <LinkIcon size={16} />
               </MenuIcon>
-              Copy {kind} URL
+              {kind === "image" ? t`Copy image URL` : t`Copy video URL`}
             </MenuItem>
             <MenuSeparator />
             {native ? (
@@ -251,8 +253,8 @@ export function MediaContextMenu({
                 onClick={() =>
                   void run(
                     () => downloadNativeMedia(target.source, name),
-                    "Saved to Downloads",
-                    "Couldn’t download. Try again.",
+                    t`Saved to Downloads`,
+                    t`Couldn’t download. Try again.`,
                     target.source,
                   )
                 }
@@ -260,14 +262,14 @@ export function MediaContextMenu({
                 <MenuIcon>
                   <DownloadIcon size={16} />
                 </MenuIcon>
-                Download {kind}
+                {kind === "image" ? t`Download image` : t`Download video`}
               </MenuItem>
             ) : (
               <MenuLinkItem href={target.source} download={name} closeOnClick>
                 <MenuIcon>
                   <DownloadIcon size={16} />
                 </MenuIcon>
-                Download {kind}
+                {kind === "image" ? t`Download image` : t`Download video`}
               </MenuLinkItem>
             )}
           </MenuPopup>

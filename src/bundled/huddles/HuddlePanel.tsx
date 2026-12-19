@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { hostComposerProvenance } from "../../features/messages/mention-draft";
 import type { ConversationExtensions } from "../../features/conversation/contracts";
 import { clearAttachmentDraft } from "../../features/messages/attachment-draft";
@@ -29,6 +30,7 @@ export function HuddlePanel({
     | undefined;
   extensions?: ConversationExtensions | undefined;
 }) {
+  const { t } = useLingui();
   const connection = useRelayConnection(relay);
   const pane = useContext(PanelPane);
   const parsed = parseHuddleTarget(target);
@@ -72,9 +74,9 @@ export function HuddlePanel({
           scope={connection.scope ?? ""}
           channelId={room}
           channelName="Huddle"
-          forwardAudience="Everyone in this Huddle"
-          label="Message this Huddle"
-          placeholder="Message this Huddle"
+          forwardAudience={t`Everyone in this Huddle`}
+          label={t`Message this Huddle`}
+          placeholder={t`Message this Huddle`}
           disabled={!discussion.writable}
         />
       }
@@ -87,8 +89,8 @@ export function HuddlePanel({
   ) : (
     <p className="p-4 text-secondary">
       {valid
-        ? "Loading conversation…"
-        : "This Huddle conversation is unavailable."}
+        ? t`Loading conversation…`
+        : t`This Huddle conversation is unavailable.`}
     </p>
   );
 }

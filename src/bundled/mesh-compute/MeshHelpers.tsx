@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useId, useRef, useState, useSyncExternalStore } from "react";
 import { randomAgentAvatar } from "../../features/agents/avatar-packs";
 import type { Agents } from "../../features/agents/service";
@@ -5,11 +6,13 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
+import { i18n } from "../../features/localization/service";
 import { DEFAULT_MESH_AGENT_CONFIG, meshAgentConfig } from "./meshAgent";
 import { MESH_AGENT_PRESETS, type MeshAgentPreset } from "./meshAgentPresets";
 
 /** Presets use the same creation service as Agents; editing stays in Settings. */
 export function MeshHelpers({ agents }: { agents: Agents }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(agents.subscribe, agents.snapshot);
   const title = useId();
   const disclosure = useId();
@@ -34,7 +37,8 @@ export function MeshHelpers({ agents }: { agents: Agents }) {
   const create = async (preset: MeshAgentPreset | null) => {
     if (busy.current || !type || state.status !== "ready" || existing(preset))
       return;
-    const name = preset?.name ?? "Custom agent";
+    // "Custom agent" stays English: it is persisted and compared in logic.
+    const name = preset ? i18n._(preset.name) : "Custom agent";
     busy.current = true;
     setPending(name);
     setCreated("");
@@ -67,24 +71,31 @@ export function MeshHelpers({ agents }: { agents: Agents }) {
     <section aria-labelledby={title} className="grid gap-3">
       <InlineHeader
         id={title}
-        title="Tools"
+        title={t`Tools`}
         subtitle={
           <span id={disclosure}>
-            Members serving a tool’s model can read its prompts and conversation
-            history.
+            {t`Members serving a tool’s model can read its prompts and conversation history.`}
           </span>
         }
       />
       <SettingsGroup>
         {[...MESH_AGENT_PRESETS, null].map((preset) => {
-          const name = preset?.name ?? "Custom agent";
+          const name = preset ? i18n._(preset.name) : "Custom agent";
           const made = existing(preset);
+          const madeName = made?.name;
           const mode = preset?.mode ?? DEFAULT_MESH_AGENT_CONFIG.mode;
+          const summary = preset
+            ? t(preset.summary)
+            : t`Start with the default assistant instructions.`;
+          const suffix =
+            mode === "chat"
+              ? t`Chat: no tools.`
+              : t`Agent: the serving member’s model directs shell and files on this machine, plus Buzz access; workspace ~/.buzz. Tool output and core memory may be sent to that member.`;
           return (
             <PreferenceRow
               key={preset?.id ?? "custom"}
-              title={made ? `${name} — Created` : name}
-              subtitle={`${preset?.summary ?? "Start with the default assistant instructions."} ${mode === "chat" ? "Chat: no tools." : "Agent: the serving member’s model directs shell and files on this machine, plus Buzz access; workspace ~/.buzz. Tool output and core memory may be sent to that member."}`}
+              title={made ? t`${name} — Created` : name}
+              subtitle={`${summary} ${suffix}`}
               trailing={
                 <Button
                   size="sm"
@@ -97,11 +108,11 @@ export function MeshHelpers({ agents }: { agents: Agents }) {
                   }
                   loading={pending === name}
                   aria-label={
-                    made ? `${name} created as ${made.name}` : `Create ${name}`
+                    made ? t`${name} created as ${madeName}` : t`Create ${name}`
                   }
                   onClick={() => void create(preset)}
                 >
-                  {made ? "Created" : "Create"}
+                  {made ? t`Created` : t`Create`}
                 </Button>
               }
             />
@@ -111,7 +122,7 @@ export function MeshHelpers({ agents }: { agents: Agents }) {
       {state.status !== "ready" && (
         <p role="status" className="m-0 text-body-sm text-secondary">
           {state.error ??
-            "Waiting for agents to be available in this community."}
+            t`Waiting for agents to be available in this community.`}
         </p>
       )}
       {error && (
@@ -121,7 +132,7 @@ export function MeshHelpers({ agents }: { agents: Agents }) {
       )}
       {created && (
         <p role="status" className="m-0 text-body-sm text-secondary">
-          {created} created. Find it in Agents and add it to a conversation.
+          {t`${created} created. Find it in Agents and add it to a conversation.`}
         </p>
       )}
     </section>

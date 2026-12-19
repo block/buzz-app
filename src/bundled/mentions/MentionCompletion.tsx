@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useProfileGeneration } from "../../features/relay/react";
 import { TeamMentionAvatars } from "./TeamMentionAvatars";
 import {
@@ -91,6 +92,7 @@ export function MentionCompletion({
   publish,
   quiet = false,
 }: ComposerCompletionProps & { quiet?: boolean }) {
+  const { t } = useLingui();
   // The host remounts this provider on every keystroke. One `@` token in one
   // composer is the chooser lifetime that keeps the last directory page.
   const model = useMentionChoices(
@@ -282,9 +284,9 @@ export function MentionCompletion({
                 memberKeys.has(recipient.pubkey)
                   ? undefined
                   : channel?.channelType === "dm"
-                    ? "not in this DM"
-                    : "not in this channel",
-                "won't be notified",
+                    ? t`not in this DM`
+                    : t`not in this channel`,
+                t`won't be notified`,
               ]
                 .filter(Boolean)
                 .join(" · ")
@@ -303,8 +305,8 @@ export function MentionCompletion({
                         recipient.pubkey,
                       )
                     ? parentAdmission
-                      ? "Adds to channel"
-                      : "Adds to chat"
+                      ? t`Adds to channel`
+                      : t`Adds to chat`
                     : outsideMentionDetail(
                         channel,
                         elsewhere,
@@ -450,28 +452,29 @@ export function MentionCompletion({
         : {}),
       items: next.flatMap((id) => byId.get(id) ?? []),
       ...(model.pending
-        ? { status: "Loading recipients…" }
+        ? { status: t`Loading recipients…` }
         : model.directory.error
           ? { status: model.directory.error }
           : !admitted
             ? {}
             : model.archives.status === "error"
-              ? { status: "Archive information unavailable. Retry to refresh." }
+              ? {
+                  status: t`Archive information unavailable. Retry to refresh.`,
+                }
               : agents.status === "error" || agents.error
-                ? { status: "Could not load agents. Retry to refresh." }
+                ? { status: t`Could not load agents. Retry to refresh.` }
                 : admitted && membershipMissing
-                  ? { status: "Channel membership unavailable." }
+                  ? { status: t`Channel membership unavailable.` }
                   : admitted && membershipError
-                    ? { status: "Could not refresh channel membership." }
+                    ? { status: t`Could not refresh channel membership.` }
                     : // Only a failed read: a member who never set a name is
                       // a complete answer, not an error.
                       error
                       ? {
-                          status:
-                            "Could not load some names. Retry to refresh.",
+                          status: t`Could not load some names. Retry to refresh.`,
                         }
                       : model.directory.loading
-                        ? { status: "Searching community…" }
+                        ? { status: t`Searching community…` }
                         : teams.status
                           ? { status: teams.status }
                           : {}),
@@ -531,6 +534,7 @@ export function MentionCompletion({
     fixed,
     quiet,
     toolbar,
+    t,
   ]);
   return null;
 }

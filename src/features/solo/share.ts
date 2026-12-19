@@ -1,3 +1,4 @@
+import { msg } from "@lingui/core/macro";
 import { viewerMember } from "../relay/membership";
 import {
   sameLabels,
@@ -9,6 +10,7 @@ import type { ChannelSummary } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { ownSolo, soloLabels } from "./labels";
 import { generalAccessPolicy } from "../channels/general-access";
+import { i18n } from "../localization/service";
 
 /** Sharing changes access, never presentation or Solo placement. */
 export function canShareConversation(
@@ -69,7 +71,9 @@ export async function checkShareDestination(
     !chatShareDestination(destination)
   )
     throw new Error(
-      "Destination membership could not be confirmed. Retry to share.",
+      i18n._(
+        msg`Destination membership could not be confirmed. Retry to share.`,
+      ),
     );
 }
 
@@ -100,7 +104,7 @@ export async function shareSoloChatAccess(
   if (pending) {
     if (pending.status !== "unconfirmed" || pending.draft !== attempts.get(id))
       throw new Error(
-        "Finish the existing General access change before sharing.",
+        i18n._(msg`Finish the existing General access change before sharing.`),
       );
     await details.check(id, signal);
     check();
@@ -109,7 +113,7 @@ export async function shareSoloChatAccess(
   const base = await details.load(id, signal);
   check();
   if (confirmed && confirmed.channelId !== id)
-    throw new Error("Chat selection changed. Try sharing again.");
+    throw new Error(i18n._(msg`Chat selection changed. Try sharing again.`));
   if (base.visibility === "public")
     return base.joinRole === "guest" && !confirmed ? base : undefined;
   const source = session.channels
@@ -120,11 +124,15 @@ export async function shareSoloChatAccess(
     !soloLabels(base.labels) ||
     !ownSolo(source, session.viewer)
   )
-    throw new Error("You can no longer change this chat’s general access.");
+    throw new Error(
+      i18n._(msg`You can no longer change this chat’s general access.`),
+    );
   if (!confirmed) return base;
   if (confirmed.visibility !== "private")
     throw new Error(
-      "The chat is now Private. Close this dialog and share again to confirm the access change.",
+      i18n._(
+        msg`The chat is now Private. Close this dialog and share again to confirm the access change.`,
+      ),
     );
   const saving = details.save(
     confirmed,
@@ -167,13 +175,17 @@ export async function applySharedChannelDetails(
   if (pending) {
     if (!matches(pending.draft) || pending.status !== "unconfirmed")
       throw new Error(
-        "Finish the existing channel details change before continuing.",
+        i18n._(
+          msg`Finish the existing channel details change before continuing.`,
+        ),
       );
     await details.check(id, signal);
   }
   const base = await details.load(id, signal);
   if (!base.canEdit)
-    throw new Error("You no longer have permission to edit this conversation.");
+    throw new Error(
+      i18n._(msg`You no longer have permission to edit this conversation.`),
+    );
   if (!matches(base)) {
     if (
       base.name !== expected.name ||
@@ -185,7 +197,9 @@ export async function applySharedChannelDetails(
         !sameLabels(base.labels ?? [], expected.labels ?? []))
     )
       throw new Error(
-        "Channel settings changed. Reload details before continuing.",
+        i18n._(
+          msg`Channel settings changed. Reload details before continuing.`,
+        ),
       );
     await details.save(base, draft, signal);
   }

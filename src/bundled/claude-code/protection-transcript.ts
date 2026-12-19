@@ -111,7 +111,7 @@ export async function protectionTranscript(
           pending.set(id, { resolve, reject }),
         );
         void answer.catch(() => {});
-        await child.write(JSON.stringify({ id, offset }) + "\n");
+        await child.write(`${JSON.stringify({ id, offset })}\n`);
         const value = await answer;
         const bytes = Uint8Array.from(atob(value.data), (char) =>
           char.charCodeAt(0),

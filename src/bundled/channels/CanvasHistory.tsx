@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import {
   type Ref,
   useCallback,
@@ -63,12 +65,16 @@ export function CanvasHistory({
   initialRevision?: string | undefined;
   onUseRevision(revision: RelayEvent, trigger: HTMLButtonElement): void;
 }) {
+  const { t } = useLingui();
   const [page, setPage] = useState<CanvasHistoryPage>();
   const [selected, setSelected] = useState<RelayEvent>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [full, setFull] = useState(false);
-  const [notice, setNotice] = useState("");
+  // Loaded counts stay data; the notice translates at render so a language
+  // change never re-runs the loading lifetime below.
+  const [loadedCount, setLoadedCount] = useState<number>();
+  const [exhausted, setExhausted] = useState(false);
   const generation = useRef(0);
   const refreshButton = useRef<HTMLButtonElement>(null);
   const rows = useRef<HTMLDivElement>(null);
@@ -136,26 +142,34 @@ export function CanvasHistory({
                 (row) => row.id === (revision ?? previous?.id),
               ) ?? result.revisions[0],
           );
-        setNotice(
-          result.revisions.length
-            ? `${result.revisions.length} revisions loaded.`
-            : "No more revisions.",
-        );
+        setLoadedCount(result.revisions.length || undefined);
+        setExhausted(!result.revisions.length);
       } catch (reason) {
         if (current === generation.current) setError(String(reason));
       } finally {
         if (current === generation.current) setLoading(false);
       }
     },
+    // The translator stays out of the lifetime: a locale change must not
+    // replace accumulated pages or reset the selected revision.
     [canvas, channelId],
   );
+  // Initialization reads `load` from this ref, so its lifetime depends only
+  // on the real channel/revision identity below, never on the translator or
+  // a recreated callback. Feedback the loader shows stays translated at
+  // render or through a ref at call time, so switching language cannot
+  // replay the initial load, replace accumulated pages or reset the
+  // selected revision.
+  const loadRef = useRef(load);
+  loadRef.current = load;
   useEffect(() => {
-    void load(undefined, initialRequest, initialRevision);
+    void loadRef.current(undefined, initialRequest, initialRevision);
     return () => {
       generation.current++;
     };
-    // This panel is keyed by the owning channel/session and mounted lazily.
-  }, [load, initialRequest, initialRevision]);
+    // This panel is keyed by the owning channel/session and mounted lazily,
+    // so only a real revision identity re-initializes, never a locale change.
+  }, [initialRequest, initialRevision]);
   // A head read that has failed stays failed through its retry, so Retry
   // keeps its place and focus until a read lands.
   const [headFailed, setHeadFailed] = useState(false);
@@ -165,7 +179,7 @@ export function CanvasHistory({
     <>
       {note && <p>{note}</p>}
       <Textarea
-        aria-label="Revision Markdown"
+        aria-label={t`Revision Markdown`}
         variant="code"
         rows={10}
         readOnly
@@ -187,15 +201,23 @@ export function CanvasHistory({
             void load();
           }}
         >
-          Refresh history
+          {t`Refresh history`}
         </Button>
-        <span role="status">{loading ? "Loading history…" : notice}</span>
+        <span role="status">
+          {loading
+            ? t`Loading history…`
+            : loadedCount
+              ? t`${plural(loadedCount, { one: "# revision loaded", other: "# revisions loaded" })}`
+              : exhausted
+                ? t`No more revisions.`
+                : ""}
+        </span>
       </div>
-      {page && !page.revisions.length && <p>No saved revisions.</p>}
+      {page && !page.revisions.length && <p>{t`No saved revisions.`}</p>}
       {page && page.revisions.length > 0 && (
         <>
           <div ref={rows} className={styles.choices}>
-            <Field label="Saved revisions">
+            <Field label={t`Saved revisions`}>
               <RadioGroup
                 value={selected?.id ?? ""}
                 disabled={busy}
@@ -203,26 +225,32 @@ export function CanvasHistory({
                   setSelected(page.revisions.find((row) => row.id === id))
                 }
               >
-                {page.revisions.map((event) => (
-                  <Radio
-                    key={event.id}
-                    value={event.id}
-                    data-revision={event.id}
-                    label={
-                      <>
-                        <time
-                          dateTime={new Date(
-                            event.created_at * 1000,
-                          ).toISOString()}
-                        >
-                          {new Date(event.created_at * 1000).toLocaleString()}
-                        </time>
-                        {event.id === head?.id ? " · Current" : ""}
-                      </>
-                    }
-                    description={`${profiles.get(event.pubkey)?.name ?? labels.get(event.pubkey)} · ${event.id.slice(0, 8)}`}
-                  />
-                ))}
+                {page.revisions.map((event) => {
+                  const authorName =
+                    profiles.get(event.pubkey)?.name ??
+                    labels.get(event.pubkey);
+                  const revisionId = event.id.slice(0, 8);
+                  return (
+                    <Radio
+                      key={event.id}
+                      value={event.id}
+                      data-revision={event.id}
+                      label={
+                        <>
+                          <time
+                            dateTime={new Date(
+                              event.created_at * 1000,
+                            ).toISOString()}
+                          >
+                            {new Date(event.created_at * 1000).toLocaleString()}
+                          </time>
+                          {event.id === head?.id ? t` · Current` : ""}
+                        </>
+                      }
+                      description={t`${authorName} · ${revisionId}`}
+                    />
+                  );
+                })}
               </RadioGroup>
             </Field>
           </div>
@@ -232,7 +260,7 @@ export function CanvasHistory({
               loading={loading}
               onClick={() => void load(page.next)}
             >
-              Load older
+              {t`Load older`}
             </Button>
           )}
         </>
@@ -245,7 +273,7 @@ export function CanvasHistory({
       {selected && (
         <>
           <Checkbox
-            label="Show full content"
+            label={t`Show full content`}
             checked={full}
             onCheckedChange={setFull}
           />
@@ -253,16 +281,15 @@ export function CanvasHistory({
             {!loaded ? (
               <LoadingRegion
                 pending={busy}
-                label="Reading the current Canvas…"
+                label={t`Reading the current Canvas…`}
                 feedback={
                   headFailed ? (
                     <div className={styles.actions}>
                       <p role="alert">
-                        The current Canvas could not be read, so this version
-                        cannot be compared with it.
+                        {t`The current Canvas could not be read, so this version cannot be compared with it.`}
                       </p>
                       <Button ref={retryRef} loading={busy} onClick={retryHead}>
-                        Retry
+                        {t`Retry`}
                       </Button>
                     </div>
                   ) : undefined
@@ -273,7 +300,7 @@ export function CanvasHistory({
             ) : full ? (
               fullContent()
             ) : selected.id === head?.id || selected.content === headContent ? (
-              <p>Same as current version.</p>
+              <p>{t`Same as current version.`}</p>
             ) : (
               <CanvasDiff
                 current={headContent}
@@ -282,11 +309,10 @@ export function CanvasHistory({
               />
             )}
           </div>
-          {!selected.content && <p>This version is empty.</p>}
+          {!selected.content && <p>{t`This version is empty.`}</p>}
           {tooLarge && (
             <p>
-              This version exceeds the {LIVE_CANVAS_LIMIT} Canvas limit and
-              cannot be restored here.
+              {t`This version exceeds the ${LIVE_CANVAS_LIMIT} Canvas limit and cannot be restored here.`}
             </p>
           )}
           <div className={styles.actions}>
@@ -303,7 +329,7 @@ export function CanvasHistory({
               }
               onClick={(event) => onUseRevision(selected, event.currentTarget)}
             >
-              Restore this version
+              {t`Restore this version`}
             </Button>
           </div>
         </>

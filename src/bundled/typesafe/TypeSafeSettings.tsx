@@ -1,6 +1,9 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { Fragment, useRef, useState, useSyncExternalStore } from "react";
 import { ApiKeyForm } from "../../features/settings/ApiKeyForm";
 import { SavedApiKey } from "../../features/settings/SavedApiKey";
+import { i18n } from "../../features/localization/service";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -8,13 +11,15 @@ import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
 import type { CommunityKey, KeyState } from "./key";
 
 const KEY_STATUS: Record<KeyState, string | undefined> = {
-  checking: "Checking for a saved key…",
-  saved: "Saved securely on this computer.",
+  checking: i18n._(msg`Checking for a saved key…`),
+  saved: i18n._(msg`Saved securely on this computer.`),
   missing: undefined,
-  unreadable:
-    "Buzz could not read your saved key. Unlock your keychain, or replace or remove the key.",
-  refused:
-    "TypeSafe did not accept your key. Replace it to keep using TypeSafe.",
+  unreadable: i18n._(
+    msg`Buzz could not read your saved key. Unlock your keychain, or replace or remove the key.`,
+  ),
+  refused: i18n._(
+    msg`TypeSafe did not accept your key. Replace it to keep using TypeSafe.`,
+  ),
 };
 
 /** Sets or removes one community's TypeSafe key. The key goes straight to
@@ -31,6 +36,7 @@ export function TypeSafeSettings({
   /** Whether the key goes to the macOS Keychain, which only Buzz can read. */
   apple?: boolean;
 }) {
+  const { t } = useLingui();
   const keyState = useSyncExternalStore(
     typesafe.subscribe,
     typesafe.snapshot,
@@ -44,8 +50,8 @@ export function TypeSafeSettings({
   const actionsButton = useRef<HTMLButtonElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const storage = apple
-    ? "this Mac’s Keychain"
-    : "this device’s secure storage";
+    ? t`this Mac’s Keychain`
+    : t`this device’s secure storage`;
   // A key may be saved in each state but these two.
   const saved = keyState !== "missing" && keyState !== "checking";
   const run = async (action: () => Promise<void>) => {
@@ -67,21 +73,21 @@ export function TypeSafeSettings({
   if (!typesafe.desktop())
     return (
       <p role="status" className="m-0 text-body-sm text-secondary">
-        Open the Buzz desktop app to use TypeSafe.
+        {t`Open the Buzz desktop app to use TypeSafe.`}
       </p>
     );
   const Group = grouped ? SettingsGroup : Fragment;
   const status = (
     <span role="status">
       {keyState === "missing"
-        ? "Your key will be stored securely on this computer."
+        ? t`Your key will be stored securely on this computer.`
         : KEY_STATUS[keyState]}
     </span>
   );
   const description =
     keyState === "missing" ? (
       <>
-        Create an API key at{" "}
+        {t`Create an API key at`}{" "}
         <Button
           variant="link"
           size="text"
@@ -97,7 +103,7 @@ export function TypeSafeSettings({
         >
           console.typesafe.ai
         </Button>{" "}
-        and paste it here. {status}
+        {t`and paste it here.`} {status}
       </>
     ) : (
       status
@@ -107,7 +113,7 @@ export function TypeSafeSettings({
       <Group {...(grouped ? { layout: "form" as const } : {})}>
         {saved ? (
           <SavedApiKey
-            label="TypeSafe API key"
+            label={t`TypeSafe API key`}
             labelVisibility="visible"
             credential={typesafe}
             active={active}
@@ -124,7 +130,7 @@ export function TypeSafeSettings({
           />
         ) : (
           <ApiKeyForm
-            label="TypeSafe API key"
+            label={t`TypeSafe API key`}
             description={description}
             value={key}
             onValueChange={setKey}
@@ -146,15 +152,14 @@ export function TypeSafeSettings({
         )}
         {!apple && (
           <p className="m-0 text-body-sm text-secondary">
-            Other programs you run, agent shells included, can read the saved
-            key.
+            {t`Other programs you run, agent shells included, can read the saved key.`}
           </p>
         )}
       </Group>
       {confirm && (
         <AlertDialog
-          title="Remove TypeSafe API key?"
-          description={`This removes this community’s key from ${storage}. Add a key again to keep using TypeSafe here.`}
+          title={t`Remove TypeSafe API key?`}
+          description={t`This removes this community’s key from ${storage}. Add a key again to keep using TypeSafe here.`}
           pending={busy}
           onClose={() => setConfirm(false)}
           finalFocus={() =>
@@ -164,14 +169,14 @@ export function TypeSafeSettings({
           actions={
             <>
               <Button disabled={busy} onClick={() => setConfirm(false)}>
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 variant="destructive"
                 loading={busy}
                 onClick={() => void run(() => typesafe.clear())}
               >
-                Remove key
+                {t`Remove key`}
               </Button>
             </>
           }

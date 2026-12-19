@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useEffect, useRef, useState } from "react";
 import {
   PopoverRoot,
@@ -25,7 +28,11 @@ import { useReauthorizedRetry } from "../../features/relay/RecoveryNotice";
 import "../../shared/design-system/styles/scrollbars.css";
 import styles from "./ResourcePicker.module.css";
 
-const kinds = { issue: "Issue", pr: "Pull request" } as const;
+const kinds = { issue: msg`Issue`, pr: msg`Pull request` } as const;
+const notFound = {
+  issue: msg`This issue is no longer available.`,
+  pr: msg`This pull request is no longer available.`,
+} as const;
 type Item = {
   type: keyof typeof kinds;
   id: string;
@@ -49,6 +56,7 @@ export function ResourcePicker({
   disabled,
   insertResource,
 }: ComposerToolProps) {
+  const { t } = useLingui();
   const [attempt, setAttempt] = useState(0);
   const [home, setHome] = useState<Home>(() => ({
     status: "loading",
@@ -126,7 +134,7 @@ export function ResourcePicker({
                       label:
                         value(event, "subject") ||
                         event.content.split("\n")[0] ||
-                        kinds[type],
+                        i18n._(kinds[type]),
                       createdAt: event.created_at,
                       repository,
                     },
@@ -201,6 +209,7 @@ export function ResourcePicker({
     wrap: true,
   });
   const highlighted = shown.find(({ item }) => item.id === highlight.active);
+  const highlightedLabel = highlighted?.item.label;
   if (visibleHome?.status === "none") return null;
   // A deleted or retargeted item must not become an accepted link.
   const choose = (item: Item) => {
@@ -235,13 +244,15 @@ export function ResourcePicker({
           id: item.id,
           failed:
             entityFailure(error) === "not-found"
-              ? `This ${kinds[item.type].toLowerCase()} is no longer available.`
-              : "Could not check this item. Choose it again to retry.",
+              ? i18n._(notFound[item.type])
+              : i18n._(
+                  msg`Could not check this item. Choose it again to retry.`,
+                ),
         });
       },
     );
   };
-  const label = "Add issue or pull request";
+  const label = t`Add issue or pull request`;
   return (
     <PopoverRoot
       open={open && !disabled && !pending}
@@ -258,7 +269,7 @@ export function ResourcePicker({
     >
       {pending && (
         <span role="status" className="sr-only">
-          Loading repositories…
+          {t`Loading repositories…`}
         </span>
       )}
       <fieldset
@@ -266,7 +277,7 @@ export function ResourcePicker({
         disabled={disabled}
         hidden={!visibleHome}
         className={styles.controls}
-        aria-label="Issue and pull request controls"
+        aria-label={t`Issue and pull request controls`}
       >
         <PopoverTrigger
           disabled={disabled || pending}
@@ -279,10 +290,10 @@ export function ResourcePicker({
               aria-label={label}
               title={
                 pending
-                  ? "Loading repositories…"
+                  ? t`Loading repositories…`
                   : repositories
                     ? label
-                    : `${label} (unavailable)`
+                    : t`${label} (unavailable)`
               }
               data-unavailable={
                 visibleHome?.status === "error" ? "" : undefined
@@ -309,9 +320,9 @@ export function ResourcePicker({
           <div className={styles.content}>
             {!repositories ? (
               <>
-                <p role="status">Could not load this channel’s repositories.</p>
+                <p role="status">{t`Could not load this channel’s repositories.`}</p>
                 <Button type="button" onClick={() => setAttempt((n) => n + 1)}>
-                  Retry repositories
+                  {t`Retry repositories`}
                 </Button>
               </>
             ) : (
@@ -319,7 +330,7 @@ export function ResourcePicker({
                 <SearchField
                   variant="capsule"
                   inputRef={searchInput}
-                  label="Search issues and pull requests"
+                  label={t`Search issues and pull requests`}
                   value={search}
                   onValueChange={setSearch}
                   disabled={disabled}
@@ -341,28 +352,27 @@ export function ResourcePicker({
                   }}
                 />
                 {items.status === "loading" && (
-                  <p role="status">Loading issues and pull requests…</p>
+                  <p role="status">{t`Loading issues and pull requests…`}</p>
                 )}
                 {items.status === "error" && (
                   <>
-                    <p role="alert">Could not load issues and pull requests.</p>
+                    <p role="alert">{t`Could not load issues and pull requests.`}</p>
                     <Button
                       type="button"
                       onClick={() => setOpening((n) => n + 1)}
                     >
-                      Retry
+                      {t`Retry`}
                     </Button>
                   </>
                 )}
                 {items.status === "ready" && items.truncated && (
                   <p role="status">
-                    Showing the latest items only. Some issues or pull requests
-                    may be missing.
+                    {t`Showing the latest items only. Some issues or pull requests may be missing.`}
                   </p>
                 )}
                 {checking && !checking.failed && (
                   <p role="status" className="sr-only">
-                    Checking the chosen item…
+                    {t`Checking the chosen item…`}
                   </p>
                 )}
                 {(checking?.failed ?? rejected) && (
@@ -373,51 +383,57 @@ export function ResourcePicker({
                   id={highlight.listId}
                   {...highlight.listProps}
                 >
-                  {shown.map(({ item, match }) => (
-                    <NavigationItem
-                      variant="option"
-                      data-resource-choice=""
-                      type="button"
-                      key={item.id}
-                      {...highlight.rowProps(item.id)}
-                      selected={highlight.active === item.id}
-                      aria-current={false}
-                      aria-label={`${item.label}, ${kinds[item.type]} in ${item.repository.name}`}
-                      disabled={disabled || busy}
-                      onClick={() => choose(item)}
-                      label={
-                        <span className="flex flex-col whitespace-normal">
-                          {/* One element, so the flex column keeps the
-                              underlined title on one line. */}
-                          <span>
-                            <MatchedLabel
-                              label={item.label}
-                              positions={
-                                query && match && match.rank <= 3
-                                  ? match.positions
-                                  : undefined
-                              }
-                            />
+                  {shown.map(({ item, match }) => {
+                    const kind = kinds[item.type];
+                    const kindLabel = t(kind);
+                    const itemLabel = item.label;
+                    const repositoryName = item.repository.name;
+                    return (
+                      <NavigationItem
+                        variant="option"
+                        data-resource-choice=""
+                        type="button"
+                        key={item.id}
+                        {...highlight.rowProps(item.id)}
+                        selected={highlight.active === item.id}
+                        aria-current={false}
+                        aria-label={t`${itemLabel}, ${kindLabel} in ${repositoryName}`}
+                        disabled={disabled || busy}
+                        onClick={() => choose(item)}
+                        label={
+                          <span className="flex flex-col whitespace-normal">
+                            {/* One element, so the flex column keeps the
+                                underlined title on one line. */}
+                            <span>
+                              <MatchedLabel
+                                label={item.label}
+                                positions={
+                                  query && match && match.rank <= 3
+                                    ? match.positions
+                                    : undefined
+                                }
+                              />
+                            </span>
+                            <small className="text-caption text-subtle">
+                              {checking?.id === item.id && !checking.failed
+                                ? t`Checking…`
+                                : t`${kindLabel} · ${repositoryName}`}
+                            </small>
                           </span>
-                          <small className="text-caption text-subtle">
-                            {checking?.id === item.id && !checking.failed
-                              ? "Checking…"
-                              : `${kinds[item.type]} · ${item.repository.name}`}
-                          </small>
-                        </span>
-                      }
-                    />
-                  ))}
+                        }
+                      />
+                    );
+                  })}
                   {items.status === "ready" && !shown.length && (
                     <p>
                       {items.items.length
-                        ? "No matching issues or pull requests."
-                        : "These repositories have no issues or pull requests yet."}
+                        ? t`No matching issues or pull requests.`
+                        : t`These repositories have no issues or pull requests yet.`}
                     </p>
                   )}
                   <p role="status" className="sr-only">
                     {highlighted
-                      ? `${highlighted.item.label}. Press Enter to add.`
+                      ? t`${highlightedLabel}. Press Enter to add.`
                       : ""}
                   </p>
                 </div>

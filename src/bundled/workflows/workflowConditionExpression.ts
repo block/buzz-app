@@ -1,4 +1,7 @@
 // Adapted from block/buzz desktop workflow condition helpers.
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
+import { i18n } from "../../features/localization/service";
 import type { TriggerType } from "./workflowFormTypes";
 
 export const CONDITION_OPERATORS = [
@@ -27,20 +30,21 @@ export type ParsedConditionExpression = {
   webhookField: string;
 };
 
-const AUTHOR_FIELD: ConditionField = {
-  label: "Author",
+type ConditionFieldDefinition = { label: MessageDescriptor; value: string };
+const AUTHOR_FIELD: ConditionFieldDefinition = {
+  label: msg`Author`,
   value: "trigger_author",
 };
-const FIELDS_BY_TRIGGER: Record<TriggerType, ConditionField[]> = {
+const FIELDS_BY_TRIGGER: Record<TriggerType, ConditionFieldDefinition[]> = {
   message_posted: [
-    { label: "Message text", value: "trigger_text" },
+    { label: msg`Message text`, value: "trigger_text" },
     AUTHOR_FIELD,
   ],
-  diff_posted: [{ label: "Diff text", value: "trigger_text" }, AUTHOR_FIELD],
+  diff_posted: [{ label: msg`Diff text`, value: "trigger_text" }, AUTHOR_FIELD],
   reaction_added: [
-    { label: "Reaction emoji", value: "trigger_emoji" },
+    { label: msg`Reaction emoji`, value: "trigger_emoji" },
     AUTHOR_FIELD,
-    { label: "Message", value: "trigger_message_id" },
+    { label: msg`Message`, value: "trigger_message_id" },
   ],
   webhook: [],
   schedule: [],
@@ -49,7 +53,10 @@ const FIELDS_BY_TRIGGER: Record<TriggerType, ConditionField[]> = {
 export function conditionFieldsForTrigger(
   triggerType: TriggerType,
 ): ConditionField[] {
-  return FIELDS_BY_TRIGGER[triggerType];
+  return FIELDS_BY_TRIGGER[triggerType].map((field) => ({
+    label: i18n._(field.label),
+    value: field.value,
+  }));
 }
 
 export function conditionOperatorsForField(
@@ -81,10 +88,10 @@ export function conditionValueError(
   const trimmed = value.trim();
   if (!value) return null;
   if (field === "trigger_author" && !HEX_ID_PATTERN.test(trimmed)) {
-    return "Enter a 64-character hex pubkey.";
+    return i18n._(msg`Enter a 64-character hex pubkey.`);
   }
   if (field.endsWith("_id") && !HEX_ID_PATTERN.test(trimmed)) {
-    return "Enter a 64-character hex event ID.";
+    return i18n._(msg`Enter a 64-character hex event ID.`);
   }
   return null;
 }
@@ -94,7 +101,7 @@ export function conditionRowError(
   row: ParsedConditionExpression,
 ): string | null {
   if (!conditionOperatorNeedsValue(row.operator)) return null;
-  if (!row.value) return "Enter a value or remove this condition.";
+  if (!row.value) return i18n._(msg`Enter a value or remove this condition.`);
   return conditionValueError(row.field, row.value);
 }
 

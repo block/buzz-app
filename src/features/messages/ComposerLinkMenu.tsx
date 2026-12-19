@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { writeClipboardText } from "../../shared/clipboard";
 import {
@@ -87,6 +88,7 @@ export function ComposerLinkMenu({
   onOpenLink?: ((url: string) => boolean) | undefined;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const [target, setTarget] = useState<
     LinkTarget & {
       anchor: { getBoundingClientRect(): DOMRect };
@@ -252,7 +254,7 @@ export function ComposerLinkMenu({
                 <MenuIcon>
                   <ArrowUpRightIcon size={16} />
                 </MenuIcon>
-                Open link
+                {t`Open link`}
               </MenuItem>
             )}
             {web && (
@@ -267,23 +269,23 @@ export function ComposerLinkMenu({
                 <MenuIcon>
                   <BrowserIcon size={16} />
                 </MenuIcon>
-                Open in browser
+                {t`Open in browser`}
               </MenuLinkItem>
             )}
             <MenuItem
               onClick={async () => {
                 try {
                   await writeClipboardText(target.url);
-                  notify("Link copied", "success");
+                  notify(t`Link copied`, "success");
                 } catch {
-                  notify("Couldn’t copy the link. Try again.", "error");
+                  notify(t`Couldn’t copy the link. Try again.`, "error");
                 }
               }}
             >
               <MenuIcon>
                 <CopyIcon size={16} />
               </MenuIcon>
-              Copy link
+              {t`Copy link`}
             </MenuItem>
             {web && panels && onOpenLink && (
               <LinkPanelMenuItem

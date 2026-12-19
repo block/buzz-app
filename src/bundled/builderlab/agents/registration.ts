@@ -1,3 +1,6 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../../features/localization/service";
+
 const PREFIX = "buzz.builderlab.registration.v1:";
 // Beekeeper guarantees registration replay for seven days. Leave a margin.
 const RETRY_WINDOW = 7 * 24 * 60 * 60 * 1000 - 5 * 60 * 1000;
@@ -24,7 +27,9 @@ export function registrationIntent(
     saved = JSON.parse(localStorage.getItem(storageKey) ?? "null");
   } catch {
     throw new Error(
-      "Could not read the pending creation. No new agent was registered.",
+      i18n._(
+        msg`Could not read the pending creation. No new agent was registered.`,
+      ),
     );
   }
   const now = Date.now();
@@ -38,7 +43,9 @@ export function registrationIntent(
       (saved.picture !== undefined && typeof saved.picture !== "string")
     )
       throw new Error(
-        "This pending creation cannot be retried safely. Check the agent list before creating with a different name.",
+        i18n._(
+          msg`This pending creation cannot be retried safely. Check the agent list before creating with a different name.`,
+        ),
       );
     return {
       storageKey,
@@ -54,7 +61,9 @@ export function registrationIntent(
     );
   } catch {
     throw new Error(
-      "Could not save the pending creation. No new agent was registered.",
+      i18n._(
+        msg`Could not save the pending creation. No new agent was registered.`,
+      ),
     );
   }
   return { storageKey, key, ...(picture ? { picture } : {}) };

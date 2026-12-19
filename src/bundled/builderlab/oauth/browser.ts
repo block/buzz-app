@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../../features/localization/service";
 import { isTauri } from "@tauri-apps/api/core";
 
 export const browserLoginAvailable = () => isTauri();
@@ -11,7 +13,7 @@ export function oauthTarget(
     url = new URL(value);
   } catch {
     throw new Error(
-      "Builderlab sign-in is not configured for this Buzz build.",
+      i18n._(msg`Builderlab sign-in is not configured for this Buzz build.`),
     );
   }
   if (
@@ -22,7 +24,9 @@ export function oauthTarget(
     url.href.includes("#")
   )
     throw new Error(
-      "This Buzz build does not support the configured Builderlab sign-in address.",
+      i18n._(
+        msg`This Buzz build does not support the configured Builderlab sign-in address.`,
+      ),
     );
   return `${url.href.replace(/\/$/, "")}/api/goose`;
 }

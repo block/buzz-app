@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useId, type ReactNode } from "react";
 import { ChoiceRow } from "../../shared/design-system/ui/ChoiceRow";
 import {
@@ -22,6 +23,7 @@ export function ManagementRow({
   actions?: ReactNode;
   onOpen?: (() => void) | undefined;
 }) {
+  const { t } = useLingui();
   const description = useId();
   return (
     <NavigationCard>
@@ -30,7 +32,7 @@ export function ManagementRow({
           <div className={styles.primary}>
             <NavigationItem
               label=""
-              aria-label={`View ${title}`}
+              aria-label={t`View ${title}`}
               aria-describedby={detail ? description : undefined}
               onClick={onOpen}
             />

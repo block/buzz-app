@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { RelaySession } from "../relay/session";
 import type { ChannelSummary } from "../relay/contracts";
@@ -34,6 +35,7 @@ export function useLifetime({
   signal?: AbortSignal | undefined;
   enabled: boolean;
 }) {
+  const { t } = useLingui();
   const details = session.channelDetails;
   const attempt = useSyncExternalStore(details?.subscribe ?? noSubscribe, () =>
     enabled ? details?.snapshot(id) : undefined,
@@ -61,7 +63,7 @@ export function useLifetime({
   const nameError =
     base && normalized
       ? detailsDraftErrors({ ...base, name: normalized }).name
-        ? "Use a chat name of at most 120 characters."
+        ? t`Use a chat name of at most 120 characters.`
         : undefined
       : undefined;
   const invalid =
@@ -184,7 +186,7 @@ export function useLifetime({
             active.throwIfAborted();
             if (!current.canEdit || !soloLabels(current.labels))
               throw new Error(
-                "This conversation is no longer an editable Solo chat. Reload its details before changing its name or lifetime.",
+                t`This conversation is no longer an editable Solo chat. Reload its details before changing its name or lifetime.`,
               );
             await details.save(
               current,

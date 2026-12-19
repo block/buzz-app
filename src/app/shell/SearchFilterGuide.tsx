@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import {
   CalendarIcon,
   ChatCircleIcon,
@@ -8,6 +10,7 @@ import {
 } from "../../shared/design-system/icons/index";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { ValueChip } from "../../shared/design-system/ui/ValueChip";
+import { i18n } from "../../features/localization/service";
 
 /** A filter the guide teaches, with what Enter on its row types. */
 export type GuideFilter = {
@@ -65,81 +68,92 @@ export function guideFilters({
     },
     {
       key: "from",
-      label: "Who sent it",
+      label: i18n._(msg`Who sent it`),
       syntax: "from:",
-      about:
-        "Messages one person sent. Type a name after it to pick someone, or me for your own.",
-      examples: [["from:me", "Your messages"]],
+      about: i18n._(
+        msg`Messages one person sent. Type a name after it to pick someone, or me for your own.`,
+      ),
+      examples: [["from:me", i18n._(msg`Your messages`)]],
       icon: UserIcon,
     },
     !scoped && {
       key: "in",
-      label: "Where it was sent",
+      label: i18n._(msg`Where it was sent`),
       syntax: "in:",
-      about:
-        "Messages in one channel, or in:@name for your direct messages with someone.",
-      examples: channel ? [[`in:#${channel}`, `In #${channel}`]] : [],
+      about: i18n._(
+        msg`Messages in one channel, or in:@name for your direct messages with someone.`,
+      ),
+      examples: channel
+        ? [[`in:#${channel}`, i18n._(msg`In #${channel}`)]]
+        : [],
       icon: HashIcon,
     },
     ask && {
       key: "ask",
-      label: `Ask ${agent ?? "your agent"}`,
+      label: i18n._(msg`Ask ${agent ?? "your agent"}`),
       syntax: "ask:",
-      about: `${agent ?? "Your agent"} searches Buzz for you and answers in a new chat. Filters you’ve added stay in the question.`,
-      examples: [["ask: what did we ship?", "Ask a question"]],
+      about: i18n._(
+        msg`${agent ?? "Your agent"} searches Buzz for you and answers in a new chat. Filters you’ve added stay in the question.`,
+      ),
+      examples: [["ask: what did we ship?", i18n._(msg`Ask a question`)]],
       icon: RobotIcon,
     },
 
     {
       key: "during",
-      label: "When it was sent",
+      label: i18n._(msg`When it was sent`),
       syntax: "during:",
-      about:
-        "Messages from a day, a month (march or 2026-03) or a year, or from the past few days, weeks, months or years (7d, 2w, 3m, 1y).",
+      about: i18n._(
+        msg`Messages from a day, a month (march or 2026-03) or a year, or from the past few days, weeks, months or years (7d, 2w, 3m, 1y).`,
+      ),
       examples: [
-        ["during:today", "Today"],
-        ["during:7d", "Past 7 days"],
-        ["during:march", "In March"],
-        [`during:${new Date().getFullYear()}`, "This year"],
+        ["during:today", i18n._(msg`Today`)],
+        ["during:7d", i18n._(msg`Past 7 days`)],
+        ["during:march", i18n._(msg`In March`)],
+        [`during:${new Date().getFullYear()}`, i18n._(msg`This year`)],
       ],
       icon: CalendarIcon,
     },
     {
       key: "before",
-      label: "Before a day",
+      label: i18n._(msg`Before a day`),
       syntax: "before:",
-      about:
-        "Messages sent before a day, not on it. Name the day as YYYY-MM-DD, today or yesterday.",
-      examples: [["before:today", "Before today"]],
+      about: i18n._(
+        msg`Messages sent before a day, not on it. Name the day as YYYY-MM-DD, today or yesterday.`,
+      ),
+      examples: [["before:today", i18n._(msg`Before today`)]],
       icon: CalendarIcon,
     },
     {
       key: "after",
-      label: "After a day",
+      label: i18n._(msg`After a day`),
       syntax: "after:",
-      about:
-        "Messages sent on or after a day. Name the day as YYYY-MM-DD, today or yesterday.",
-      examples: [["after:yesterday", "Since yesterday"]],
+      about: i18n._(
+        msg`Messages sent on or after a day. Name the day as YYYY-MM-DD, today or yesterday.`,
+      ),
+      examples: [["after:yesterday", i18n._(msg`Since yesterday`)]],
       icon: CalendarIcon,
     },
     {
       key: "on",
-      label: "On one day",
+      label: i18n._(msg`On one day`),
       syntax: "on:",
-      about:
-        "Messages sent on a single day. Name the day as YYYY-MM-DD, today or yesterday.",
-      examples: [["on:yesterday", "Yesterday"]],
+      about: i18n._(
+        msg`Messages sent on a single day. Name the day as YYYY-MM-DD, today or yesterday.`,
+      ),
+      examples: [["on:yesterday", i18n._(msg`Yesterday`)]],
       icon: CalendarIcon,
     },
     {
       key: "phrase",
-      label: "Exact words",
+      label: i18n._(msg`Exact words`),
       syntax: '"',
-      about:
-        "Words in quotes match together, in that order. Put - before a word to leave it out.",
+      about: i18n._(
+        msg`Words in quotes match together, in that order. Put - before a word to leave it out.`,
+      ),
       examples: [
-        ['"release notes"', "That phrase"],
-        ["-draft", "Without “draft”"],
+        ['"release notes"', i18n._(msg`That phrase`)],
+        ["-draft", i18n._(msg`Without “draft”`)],
       ],
       icon: ChatCircleIcon,
     },
@@ -189,6 +203,7 @@ export function FilterGuidePreview({
   filter: GuideFilter;
   onTry: (example: string) => void;
 }) {
+  const { t } = useLingui();
   return (
     <div className="search-peek-card">
       <div className="search-peek-summary">
@@ -200,7 +215,7 @@ export function FilterGuidePreview({
       </div>
       {filter.examples.length > 0 && (
         <div className="search-guide-examples">
-          <span className="text-label-sm text-subtle">Try</span>
+          <span className="text-label-sm text-subtle">{t`Try`}</span>
           <div className="search-guide-tries">
             {filter.examples.map(([example, meaning]) => (
               <NavigationItem

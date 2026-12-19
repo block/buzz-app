@@ -1,4 +1,7 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import type { PluginModule } from "../../plugins/api";
+import type { Page } from "../../features/pages/service";
 import { registerAttention } from "../../features/agents/attention-command";
 import { registerDiscovery } from "../../features/agents/attention-discovery";
 import { registerDecideTool } from "../../features/decisions/agent-tool";
@@ -56,19 +59,19 @@ export const apply: PluginModule["apply"] = (ctx) => {
         connect: ctx.agents.connectExternal.bind(ctx.agents),
         pairing: (operation, request) => {
           if (!ctx.host.externalMcpPairing)
-            throw new Error("Saved approval is unavailable");
+            throw new Error(i18n._(msg`Saved approval is unavailable`));
           return ctx.host.externalMcpPairing(operation, request);
         },
         deny: (request) => {
           if (!ctx.host.denyMcpAuthorization)
-            throw new Error("External authorization is unavailable");
+            throw new Error(i18n._(msg`External authorization is unavailable`));
           return ctx.host.denyMcpAuthorization(request);
         },
       }),
     );
     ctx.settingsCards.register({
       id: "external-apps",
-      title: "External apps",
+      title: i18n._(msg`External apps`),
       visibility: {
         snapshot: () =>
           externalMcpEnabled(ctx.communityReader.snapshot().selected),
@@ -80,7 +83,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   }
   ctx.conversation.registerAttachment({
     id: "agent-card",
-    title: "Agent card",
+    title: i18n._(msg`Agent card`),
     matches: isAgentCard,
     sizes: agentCardSizes,
     component: (props) => (
@@ -95,14 +98,15 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const cardReads = createAgentCardReads();
   ctx.conversation.registerLink({
     id: "agent-card",
-    title: "Agent card links",
+    title: i18n._(msg`Agent card links`),
     matches: (url) => agentCardLinkId(url) !== null,
     className: inlineStyles.link,
     component: ({ url }) => <AgentCardLink url={url} reads={cardReads} />,
   });
-  ctx.pages.register({
+  // The title resolves at registration, so PageSearch would otherwise match
+  // the startup language's name forever. Re-register on a language change.
+  const page: Omit<Page, "title"> = {
     id: "agents",
-    title: "Agents",
     layout: "workspace",
     primary: true,
     route: {
@@ -119,5 +123,16 @@ export const apply: PluginModule["apply"] = (ctx) => {
         {...(navigation ? { navigation } : {})}
       />
     ),
+  };
+  let remove: (() => void) | undefined;
+  const show = () => {
+    remove?.();
+    remove = ctx.pages.register({ ...page, title: i18n._(msg`Agents`) });
+  };
+  show();
+  const off = i18n.on("change", show);
+  ctx.effect(() => () => {
+    off();
+    remove?.();
   });
 };

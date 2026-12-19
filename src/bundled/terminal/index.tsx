@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { useLayoutEffect } from "react";
 import { TerminalWindowIcon } from "../../shared/design-system/icons/index";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
@@ -39,7 +42,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.settingsCards.register({
     id: "settings",
-    title: "Terminal",
+    title: i18n._(msg`Terminal`),
     icon: TerminalWindowIcon,
     group: "Plugins",
     component: (props) => (
@@ -48,7 +51,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   });
   ctx.shortcuts.register({
     id: "toggle",
-    title: "Toggle channel terminal",
+    title: i18n._(msg`Toggle channel terminal`),
     binding: TOGGLE_BINDING,
     // Plugin Settings order: the terminal action is the category's primary action.
     order: 10,
@@ -62,6 +65,11 @@ export const apply: PluginModule["apply"] = (ctx) => {
     pressed,
     available,
   }: ChannelLauncherProps) {
+    const { t } = useLingui();
+    const bindingText = formatBinding(
+      TOGGLE_BINDING,
+      isApplePlatform(navigator.platform),
+    ).text;
     const target = JSON.stringify(context);
     useLayoutEffect(() => {
       const current = { toggle: () => toggle(target), available };
@@ -74,8 +82,8 @@ export const apply: PluginModule["apply"] = (ctx) => {
       <IconButton
         size="toolbar"
         icon={<TerminalWindowIcon size={16} aria-hidden="true" />}
-        aria-label="Toggle channel terminal"
-        title={`Terminal (${formatBinding(TOGGLE_BINDING, isApplePlatform(navigator.platform)).text})`}
+        aria-label={t`Toggle channel terminal`}
+        title={t`Terminal (${bindingText})`}
         aria-expanded={pressed}
         onClick={(event) => {
           event.currentTarget.focus();
@@ -86,7 +94,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   }
   ctx.panels.register({
     id: "terminal",
-    title: "Terminal",
+    title: i18n._(msg`Terminal`),
     matches: () => false,
     channelLauncher: Launcher,
     component: (props) => <TerminalPanel {...props} sessions={sessions} />,

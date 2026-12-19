@@ -1,3 +1,5 @@
+import { CONVERSATION_LIST_LABEL } from "../bundled/channels/conversation-rows";
+import { i18n } from "../features/localization/service";
 import { focusWithKeyboard } from "../shared/design-system/useKeyboardFocusVisibility";
 
 const PRIMARY = "[data-main-workspace], [data-solo-focus-pane]";
@@ -104,7 +106,7 @@ export function sidebarActiveTarget() {
   const sidebar =
     document.getElementById("shell-navigation") ??
     document.querySelector<HTMLElement>(
-      'nav[aria-label="Subscribed channels"]',
+      `nav[aria-label="${i18n._(CONVERSATION_LIST_LABEL)}"]`,
     );
   if (!sidebar || sidebar.closest('[hidden], [inert], [aria-hidden="true"]'))
     return undefined;

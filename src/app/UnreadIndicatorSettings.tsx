@@ -1,6 +1,7 @@
 import { SettingsGroup } from "../shared/design-system/ui/SettingsGroup";
 import { InlineHeader } from "../shared/design-system/ui/Header";
 import { ToastNotice } from "../shared/design-system/ui/Toast";
+import { useLingui } from "@lingui/react/macro";
 import { useSyncExternalStore } from "react";
 import type { UnreadIndicator } from "../features/notifications/indicator";
 import { Button } from "../shared/design-system/ui/Button";
@@ -14,16 +15,17 @@ export function UnreadIndicatorSettings({
   indicator: UnreadIndicator;
   active?: boolean;
 }) {
+  const { t, i18n } = useLingui();
   const state = useSyncExternalStore(indicator.subscribe, indicator.snapshot);
   const [checking, checkPermission] = usePermissionCheck(indicator.refresh);
   if (!indicator.available) return null;
   return (
-    <div className="space-y-3">
-      <InlineHeader title="Dock unread badge" />
+    <div className="space-y-3" lang={i18n.locale}>
+      <InlineHeader title={t`Dock unread badge`} />
       <SettingsGroup>
         <SwitchPreferenceRow
-          label="Show a dot for other unread messages"
-          description="The badge counts Activity. This adds a dot for everything else."
+          label={t`Show a dot for other unread messages`}
+          description={t`The badge counts Activity. This adds a dot for everything else.`}
           checked={state.unreadDot}
           onCheckedChange={indicator.setUnreadDot}
         />
@@ -31,21 +33,19 @@ export function UnreadIndicatorSettings({
       <SettingsGroup layout="form">
         {state.permission === "unavailable" && (
           <p className="text-body-sm text-subtle">
-            Dock badges require a bundled macOS app and aren’t available from
-            the development server.
+            {t`Dock badges require a bundled macOS app and aren’t available from the development server.`}
           </p>
         )}
         {state.permission !== "unavailable" && (
           <p role="status" className="text-body-sm text-muted">
             {state.requesting
-              ? "Waiting for system permission…"
+              ? t`Waiting for system permission…`
               : {
-                  default:
-                    "Allow notifications and badges to show the unread dot.",
-                  setup: "Set up Dock badges to show the unread dot.",
-                  enabled: "Buzz can show Dock badges.",
-                  disabled: "Dock badges for Buzz are off in System Settings.",
-                  denied: "Notifications for Buzz are off in System Settings.",
+                  default: t`Allow notifications and badges to show the unread dot.`,
+                  setup: t`Set up Dock badges to show the unread dot.`,
+                  enabled: t`Buzz can show Dock badges.`,
+                  disabled: t`Dock badges for Buzz are off in System Settings.`,
+                  denied: t`Notifications for Buzz are off in System Settings.`,
                 }[state.permission]}
           </p>
         )}
@@ -59,14 +59,14 @@ export function UnreadIndicatorSettings({
                 onClick={() => void indicator.request()}
               >
                 {state.permission === "setup"
-                  ? "Set up Dock badges"
-                  : "Allow notifications and badges"}
+                  ? t`Set up Dock badges`
+                  : t`Allow notifications and badges`}
               </Button>
             )}
             {(state.permission === "disabled" ||
               state.permission === "denied") && (
               <Button type="button" onClick={indicator.openSettings}>
-                Open System Settings
+                {t`Open System Settings`}
               </Button>
             )}
             <Button
@@ -75,13 +75,18 @@ export function UnreadIndicatorSettings({
               loading={checking}
               onClick={checkPermission}
             >
-              Check Dock permission
+              {t`Check Dock permission`}
             </Button>
           </div>
         )}
       </SettingsGroup>
       {active && state.error && (
-        <ToastNotice title="Dock badge unavailable" description={state.error} />
+        <ToastNotice
+          title={t`Dock badge unavailable`}
+          description={state.error}
+          descriptionLang="en"
+          lang={i18n.locale}
+        />
       )}
     </div>
   );

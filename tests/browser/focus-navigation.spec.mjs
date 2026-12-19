@@ -614,11 +614,11 @@ test.extend({ readState: true, threadUnread: true })(
         .map((event) => event.created_at),
     );
     await expect
-      .poll(async () => (await frontiers())["alpha"] ?? 0)
+      .poll(async () => (await frontiers()).alpha ?? 0)
       .toBeGreaterThanOrEqual(newest);
     await page.setViewportSize({ width: 600, height: 900 });
     await expect(tab).toBeFocused();
-    const caughtUp = (await frontiers())["alpha"];
+    const caughtUp = (await frontiers()).alpha;
     const message = app.append(
       "primary",
       "alpha",

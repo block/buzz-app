@@ -36,7 +36,9 @@ export type SettingsCard = {
 export type SettingsCards = {
   snapshot(): readonly Contribution<SettingsCard>[];
   subscribe(listener: () => void): () => void;
-  register(card: SettingsCard): void;
+  /** Returns a function that removes the card again, so a contribution can
+   * replace itself, as when its title follows a language change. */
+  register(card: SettingsCard): () => void;
   retainVisibility(): () => void;
   visibility(key: string): boolean | "pending" | "error";
   /** Active registration, independent of cached authorization visibility. */
@@ -123,11 +125,12 @@ export class SettingsCardsService extends Service implements SettingsCards {
           typeof card.visibility.ensure !== "function"))
     )
       throw new Error("Settings cards need an id, title and component");
-    this.entries.register(this.ctx, card);
+    const remove = this.entries.register(this.ctx, card);
     if (card.visibility) {
       const visibility = card.visibility;
       this.ctx.effect(() => visibility.subscribe(this.publish));
     }
     this.publish();
+    return remove;
   }
 }

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import type { ReactNode } from "react";
 import { MessageComposer } from "../../../features/messages/MessageComposer";
 import { ComposerCopyPreview } from "./ComposerCopyPreview";
@@ -35,47 +36,51 @@ function ReadOnly() {
   return <MessageComposer {...props} session={session} />;
 }
 function ValidationError() {
+  const { t } = useLingui();
   const props = useComposerFixture({ initialDraft: "Retry this message" });
   const session = {
     ...props.session,
     messages: {
       ...props.session.messages,
       send: () => {
-        throw new Error("Example delivery failed. Your message is still here.");
+        throw new Error(
+          t`Example delivery failed. Your message is still here.`,
+        );
       },
     },
   } as typeof props.session;
   return <MessageComposer {...props} session={session} />;
 }
 export function ComposerStateGallery() {
+  const { t } = useLingui();
   return (
     <>
-      <section className="product-section" aria-label="Composer playground">
+      <section className="product-section" aria-label={t`Composer playground`}>
         <ComposerCopyPreview />
       </section>
-      <section className="product-section" aria-label="States">
+      <section className="product-section" aria-label={t`States`}>
         <div className="product-section-heading">
-          <h2 className="text-heading text-standard">States</h2>
+          <h2 className="text-heading text-standard">{t`States`}</h2>
           <p className="text-body text-subtle">
-            Hard-to-reach states of the same production composer.
+            {t`Hard-to-reach states of the same production composer.`}
           </p>
         </div>
         <div className="product-specimens">
           <Example
             title="Unavailable"
-            description="Writing and sending are disabled in this conversation."
+            description={t`Writing and sending are disabled in this conversation.`}
           >
             <Unavailable />
           </Example>
           <Example
             title="Read only"
-            description="This connection can read but cannot send messages."
+            description={t`This connection can read but cannot send messages.`}
           >
             <ReadOnly />
           </Example>
           <Example
             title="Validation and recovery"
-            description="A rejected send leaves the draft intact so the person can retry."
+            description={t`A rejected send leaves the draft intact so the person can retry.`}
           >
             <ValidationError />
           </Example>

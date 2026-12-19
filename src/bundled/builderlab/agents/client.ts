@@ -1,3 +1,6 @@
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
+import { i18n } from "../../../features/localization/service";
 import { transientStatus } from "../../../features/relay/errors";
 import { terminalOutcome } from "../../../features/agents/observer";
 import { retryRead } from "../../../features/relay/read-retry";
@@ -100,8 +103,7 @@ function modelSelectionStatus(
 
 export const MAX_INSTRUCTIONS_LENGTH = 20_000;
 const AGENT_NAME = /^[\w .-]{1,64}$/;
-const INVALID_NAME =
-  "Use 1–64 letters, numbers, spaces, dots, hyphens or underscores for the agent name.";
+const INVALID_NAME = msg`Use 1–64 letters, numbers, spaces, dots, hyphens or underscores for the agent name.`;
 
 export function validInstructions(value: unknown): value is string {
   return (
@@ -177,7 +179,7 @@ export function createAgentClient(
       : await session.freshCredential(signal);
     if (!credential.account.canUseRemoteAgents)
       throw new Error(
-        "Builderlab remote agents are unavailable for this account.",
+        i18n._(msg`Builderlab remote agents are unavailable for this account.`),
       );
     return credential;
   }
@@ -187,7 +189,10 @@ export function createAgentClient(
       session.snapshot().status !== "signed-in" ||
       session.credential() !== credential
     )
-      throw new DOMException("Builderlab session changed.", "AbortError");
+      throw new DOMException(
+        i18n._(msg`Builderlab session changed.`),
+        "AbortError",
+      );
   }
   function refuseUnauthorized(response: HostResponse) {
     if (response.status !== 401) return;
@@ -216,27 +221,37 @@ export function createAgentClient(
       });
     } catch {
       check(credential, signal);
-      throw new BuilderlabUnavailable("Could not reach Builderlab. Try again.");
+      throw new BuilderlabUnavailable(
+        i18n._(msg`Could not reach Builderlab. Try again.`),
+      );
     }
     check(credential, signal);
     refuseUnauthorized(response);
     if (response.status === 403)
       throw Object.assign(
-        new Error("This Builderlab account cannot manage remote agents."),
+        new Error(
+          i18n._(msg`This Builderlab account cannot manage remote agents.`),
+        ),
         { status: 403 },
       );
-    if (response.status < 200 || response.status >= 300)
+    if (response.status < 200 || response.status >= 300) {
+      const status = String(response.status);
       throw Object.assign(
-        new Error(`Builderlab request failed (HTTP ${response.status}).`),
+        new Error(
+          i18n._(msg`Builderlab request failed (HTTP ${status}).`.id, {
+            status,
+          }),
+        ),
         { status: response.status },
       );
+    }
     try {
       const result = JSON.parse(response.body);
       if (!result || typeof result !== "object" || Array.isArray(result))
         throw new Error();
       return result;
     } catch {
-      throw new Error("Builderlab returned an invalid response.");
+      throw new Error(i18n._(msg`Builderlab returned an invalid response.`));
     }
   }
   function readRequest(
@@ -285,7 +300,7 @@ export function createAgentClient(
       });
     } catch {
       check(credential, signal);
-      throw new Error("Could not reach Builderlab. Try again.");
+      throw new Error(i18n._(msg`Could not reach Builderlab. Try again.`));
     }
     check(credential, signal);
     refuseUnauthorized(response);
@@ -308,12 +323,14 @@ export function createAgentClient(
     if (typeof code === "string" && Object.hasOwn(LINK_ERRORS, code))
       throw new ApiFailure(
         code,
-        LINK_ERRORS[code] ?? "Could not link your Buzz identity.",
+        i18n._(LINK_ERRORS[code] ?? "Could not link your Buzz identity."),
       );
+    const detail = typeof code === "string" ? code : `HTTP ${response.status}`;
     throw new Error(
-      `Could not link your Buzz identity to Builderlab (${
-        typeof code === "string" ? code : `HTTP ${response.status}`
-      }).`,
+      i18n._(
+        msg`Could not link your Buzz identity to Builderlab (${detail}).`.id,
+        { detail },
+      ),
     );
   }
   const boundKey = (result: Record<string, unknown>) => {
@@ -348,7 +365,9 @@ export function createAgentClient(
     const key = await owner.key().catch(() => null);
     signal.throwIfAborted();
     if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key))
-      throw new Error("Set up your Buzz identity before creating an agent.");
+      throw new Error(
+        i18n._(msg`Set up your Buzz identity before creating an agent.`),
+      );
     const credential = session.credential();
     // The site this attempt links; a challenge for another is never signed.
     const expected = new URL(sessionTarget(session)).origin;
@@ -358,7 +377,7 @@ export function createAgentClient(
       return;
     }
     // Never replace another key's binding; unlinking is the account owner's choice.
-    if (bound) throw new Error(LINK_ERRORS.identity_already_bound);
+    if (bound) throw new Error(i18n._(IDENTITY_ALREADY_BOUND));
     const challenge = await identityRequest(
       "challenge",
       { origin: expected },
@@ -388,7 +407,9 @@ export function createAgentClient(
       signal,
     );
     if (boundKey(verified) !== key)
-      throw new Error("Builderlab did not confirm your Buzz identity link.");
+      throw new Error(
+        i18n._(msg`Builderlab did not confirm your Buzz identity link.`),
+      );
     backupLinkedIdentity();
   }
   function backupLinkedIdentity() {
@@ -411,14 +432,19 @@ export function createAgentClient(
       },
       signal,
     );
-    if (![1, "ACTIVE"].includes(resultStatus(result.status)))
+    if (![1, "ACTIVE"].includes(resultStatus(result.status))) {
+      const status =
+        typeof result.status === "string" || typeof result.status === "number"
+          ? String(result.status)
+          : "no status";
       throw new Error(
-        `Agent setup was not confirmed (${
-          typeof result.status === "string" || typeof result.status === "number"
-            ? result.status
-            : "no status"
-        }). Retry setup in Agents.`,
+        i18n._(
+          msg`Agent setup was not confirmed (${status}). Retry setup in Agents.`
+            .id,
+          { status },
+        ),
       );
+    }
   }
   return {
     /** Reads only terminal outcomes for exact tasks in the owner's agent session. */
@@ -542,7 +568,9 @@ export function createAgentClient(
             ),
         )
       )
-        throw new Error("Builderlab returned an invalid model catalog.");
+        throw new Error(
+          i18n._(msg`Builderlab returned an invalid model catalog.`),
+        );
       const { model_id: modelId, reasoning_effort: reasoningEffort } =
         (result.recommended_selection ?? {}) as Record<string, unknown>;
       const recommended = models.find((model) => model.id === modelId);
@@ -567,9 +595,11 @@ export function createAgentClient(
       signal: AbortSignal,
     ): Promise<void> {
       if (agent.status !== "Active" || !/^[0-9a-f]{64}$/.test(agent.pubkey))
-        throw new Error("Only Active agents can have their model edited.");
+        throw new Error(
+          i18n._(msg`Only Active agents can have their model edited.`),
+        );
       if (!modelId.trim() || !reasoningEffort.trim())
-        throw new Error("Choose a model and reasoning effort.");
+        throw new Error(i18n._(msg`Choose a model and reasoning effort.`));
       await request(
         "update-agent",
         {
@@ -596,7 +626,9 @@ export function createAgentClient(
         !settings.reasoningEffort.trim()
       )
         throw new Error(
-          "Choose a model and reasoning effort and check the instructions.",
+          i18n._(
+            msg`Choose a model and reasoning effort and check the instructions.`,
+          ),
         );
       await request(
         "update-agent",
@@ -616,11 +648,15 @@ export function createAgentClient(
     ): Promise<void> {
       if (agent.status !== "Active" || !/^[0-9a-f]{64}$/.test(agent.pubkey))
         throw new Error(
-          "Only Active agents can have their instructions edited.",
+          i18n._(msg`Only Active agents can have their instructions edited.`),
         );
       if (!validInstructions(instructions))
         throw new Error(
-          `Instructions must be empty or contain up to ${MAX_INSTRUCTIONS_LENGTH} characters of nonblank text.`,
+          i18n._(
+            msg`Instructions must be empty or contain up to ${MAX_INSTRUCTIONS_LENGTH} characters of nonblank text.`
+              .id,
+            { MAX_INSTRUCTIONS_LENGTH },
+          ),
         );
       await request(
         "update-agent",
@@ -639,7 +675,7 @@ export function createAgentClient(
       signal: AbortSignal,
     ): Promise<void> {
       const agentName = profile.name.trim();
-      if (!AGENT_NAME.test(agentName)) throw new Error(INVALID_NAME);
+      if (!AGENT_NAME.test(agentName)) throw new Error(i18n._(INVALID_NAME));
       await request(
         "update-agent-profile",
         {
@@ -655,7 +691,8 @@ export function createAgentClient(
       agent: Pick<RemoteAgent, "id">,
       signal: AbortSignal,
     ): Promise<void> {
-      if (!agent.id.trim()) throw new Error("Agent ID is unavailable.");
+      if (!agent.id.trim())
+        throw new Error(i18n._(msg`Agent ID is unavailable.`));
       const result = await request(
         "delete-agent",
         { agent_id: agent.id },
@@ -666,8 +703,8 @@ export function createAgentClient(
       if ([1, "DELETED", 3, "FOUND"].includes(status)) return;
       throw new Error(
         [2, "DISABLED"].includes(status)
-          ? "Agent deletion is disabled on this server."
-          : "Agent deletion was not confirmed. Retry Delete.",
+          ? i18n._(msg`Agent deletion is disabled on this server.`)
+          : i18n._(msg`Agent deletion was not confirmed. Retry Delete.`),
       );
     },
     /** The agent's attention in its community, as Builderlab holds and runs
@@ -725,7 +762,7 @@ export function createAgentClient(
       throw new Error(
         typeof result.message === "string" && result.message
           ? result.message
-          : "Builderlab did not stop the agent. Try again.",
+          : i18n._(msg`Builderlab did not stop the agent. Try again.`),
       );
     },
     async register(
@@ -741,7 +778,7 @@ export function createAgentClient(
     ): Promise<RemoteAgent & Readonly<{ picture?: string }>> {
       signal.throwIfAborted();
       const agentName = name.trim();
-      if (!AGENT_NAME.test(agentName)) throw new Error(INVALID_NAME);
+      if (!AGENT_NAME.test(agentName)) throw new Error(i18n._(INVALID_NAME));
       const credential = await remoteCredential(signal);
       const { account } = credential;
       // The server this account is on, read with it.
@@ -771,32 +808,37 @@ export function createAgentClient(
         ) {
           clearRegistration(intent);
         } else if (error instanceof Error && error.name !== "AbortError") {
+          const message = error.message;
           throw new Error(
-            `${error.message} Retry the same name to recover the original request.`,
+            i18n._(
+              msg`${message} Retry the same name to recover the original request.`
+                .id,
+              { message },
+            ),
           );
         }
         throw error;
       }
       const status = resultStatus(result.status);
-      const rejected = new Map<string | number, string>([
-        [2, "Agent creation is disabled on this server."],
-        ["DISABLED", "Agent creation is disabled on this server."],
-        [3, "Finish setup for an existing agent before creating another."],
+      const rejected = new Map<string | number, MessageDescriptor>([
+        [2, msg`Agent creation is disabled on this server.`],
+        ["DISABLED", msg`Agent creation is disabled on this server.`],
+        [3, msg`Finish setup for an existing agent before creating another.`],
         [
           "REGISTRATIONS",
-          "Finish setup for an existing agent before creating another.",
+          msg`Finish setup for an existing agent before creating another.`,
         ],
-        [4, "Your remote agent limit has been reached."],
-        ["AGENTS", "Your remote agent limit has been reached."],
-        [5, "This creation request conflicts with another agent name."],
+        [4, msg`Your remote agent limit has been reached.`],
+        ["AGENTS", msg`Your remote agent limit has been reached.`],
+        [5, msg`This creation request conflicts with another agent name.`],
         [
           "CONFLICT",
-          "This creation request conflicts with another agent name.",
+          msg`This creation request conflicts with another agent name.`,
         ],
       ]).get(status);
       if (rejected) {
         clearRegistration(intent);
-        throw new Error(rejected);
+        throw new Error(i18n._(rejected));
       }
       if (
         ![1, "UNATTESTED"].includes(status) ||
@@ -806,7 +848,9 @@ export function createAgentClient(
         !/^[0-9a-f]{64}$/.test(result.agent_pubkey)
       )
         throw new Error(
-          "Creation was not confirmed. Retry the same name to recover the original request.",
+          i18n._(
+            msg`Creation was not confirmed. Retry the same name to recover the original request.`,
+          ),
         );
       const agent: RemoteAgent = {
         id: result.agent_id,
@@ -830,7 +874,7 @@ export function createAgentClient(
         signal,
       );
       if (![1, "SUCCESS"].includes(resultStatus(result.status)))
-        throw new Error("Builderlab did not return an agent list.");
+        throw new Error(i18n._(msg`Builderlab did not return an agent list.`));
       // Protobuf JSON can omit an empty repeated field.
       const agents = result.agents ?? [];
       if (
@@ -847,7 +891,9 @@ export function createAgentClient(
               !validInstructions(row.agent_instructions)),
         )
       )
-        throw new Error("Builderlab returned an invalid agent list.");
+        throw new Error(
+          i18n._(msg`Builderlab returned an invalid agent list.`),
+        );
       return agents.map((row) => {
         const createdAt = managementTimestamp(row.created_at);
         return {

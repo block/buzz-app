@@ -5255,7 +5255,7 @@ it("fails closed when remote author verification is unavailable", async () => {
     await waitFor(() => expect(verificationReads.length).toBeGreaterThan(0));
     await act(async () => gate.reject(new Error("Verification unavailable")));
     await waitFor(() => expect(result.current.loading).toBe(false));
-    expect(result.current.error).toContain("Verification unavailable");
+    expect(result.current.error?.reason).toContain("Verification unavailable");
     expect(reads).toEqual([]);
   } finally {
     gate.resolve();

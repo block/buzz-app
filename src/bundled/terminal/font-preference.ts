@@ -1,3 +1,6 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
+
 /** Terminal-owned, device-local installed font preference. */
 export const TERMINAL_FONT_KEY = "buzz-terminal-font.v1";
 export const DEFAULT_FONT_SIZE = 12;
@@ -69,8 +72,9 @@ export function createTerminalFontPreference(
       publish({
         family: null,
         size: DEFAULT_FONT_SIZE,
-        error:
-          "Your terminal font could not be restored. The default is active.",
+        error: i18n._(
+          msg`Your terminal font could not be restored. The default is active.`,
+        ),
       });
     }
   };
@@ -91,8 +95,12 @@ export function createTerminalFontPreference(
     } catch {
       error =
         family === null && size === DEFAULT_FONT_SIZE
-          ? "The default terminal font is active, but this reset could not be saved on this device. Your previous font may return after restarting. Try again."
-          : "Your terminal font is active, but could not be saved on this device. Try again.";
+          ? i18n._(
+              msg`The default terminal font is active, but this reset could not be saved on this device. Your previous font may return after restarting. Try again.`,
+            )
+          : i18n._(
+              msg`Your terminal font is active, but could not be saved on this device. Try again.`,
+            );
     }
     publish({ family, size, error });
   };

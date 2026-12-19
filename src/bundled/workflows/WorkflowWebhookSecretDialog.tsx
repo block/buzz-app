@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -6,11 +8,10 @@ import { writeClipboardText } from "../../shared/clipboard";
 
 /** Shown when the user leaves before revealing or copying; the relay cannot re-issue the secret. */
 export const continueWithoutSecret = {
-  title: "Continue without this secret?",
-  description:
-    "This private webhook secret cannot be recovered. Copy and store it before continuing, or explicitly leave it behind.",
-  action: "Continue",
-  cancel: "Go back",
+  title: msg`Continue without this secret?`,
+  description: msg`This private webhook secret cannot be recovered. Copy and store it before continuing, or explicitly leave it behind.`,
+  action: msg`Continue`,
+  cancel: msg`Go back`,
   destructive: true,
 };
 
@@ -18,6 +19,7 @@ type CopyNotice = { text: string; error: boolean };
 
 /** Copies a webhook value; the result belongs in that surface's one {@link CopyStatus}. */
 function useWebhookCopy() {
+  const { t } = useLingui();
   const [notice, setNotice] = useState<CopyNotice>();
   const copy = async (value: string, label: "URL" | "secret") => {
     // A live region announces changes, so clear it first: repeating a copy
@@ -26,7 +28,7 @@ function useWebhookCopy() {
     try {
       await writeClipboardText(value);
       setNotice({
-        text: `${label === "URL" ? "URL" : "Secret"} copied.`,
+        text: label === "URL" ? t`URL copied.` : t`Secret copied.`,
         error: false,
       });
       return true;
@@ -34,8 +36,8 @@ function useWebhookCopy() {
       setNotice({
         text:
           label === "secret"
-            ? "Couldn’t copy the secret. Reveal it and copy it manually."
-            : "Couldn’t copy the URL. Select it and copy it manually.",
+            ? t`Couldn’t copy the secret. Reveal it and copy it manually.`
+            : t`Couldn’t copy the URL. Select it and copy it manually.`,
         error: true,
       });
       return false;
@@ -68,9 +70,10 @@ function WebhookUrl({
   testId: string;
   onCopy: (url: string) => void;
 }) {
+  const { t } = useLingui();
   return (
     <>
-      <p className="text-label-sm">Webhook URL</p>
+      <p className="text-label-sm">{t`Webhook URL`}</p>
       {hookUrl ? (
         <div className="workflow-secret-row">
           <code
@@ -80,13 +83,13 @@ function WebhookUrl({
             {hookUrl}
           </code>
           <Button size="compact" onClick={() => onCopy(hookUrl)}>
-            Copy URL
+            {t`Copy URL`}
           </Button>
         </div>
       ) : (
         <p className="text-body-sm text-secondary">
-          The relay’s HTTP address is unavailable from this host. Send requests
-          to <code>/hooks/{workflowId}</code> on the relay.
+          {t`The relay’s HTTP address is unavailable from this host. Send requests to `}
+          <code>/hooks/{workflowId}</code> {t`on the relay.`}
         </p>
       )}
     </>
@@ -166,6 +169,7 @@ export function WorkflowWebhookSecretDialog({
   take: () => string | undefined;
   onContinue: () => void;
 }) {
+  const { t } = useLingui();
   const id = useId();
   const [secret, setSecret] = useState<string>();
   const [revealed, setRevealed] = useState(false);
@@ -196,11 +200,11 @@ export function WorkflowWebhookSecretDialog({
         onOpenChange={(open) => {
           if (!open) leave();
         }}
-        title="Webhook ready"
-        description="This private secret is shown once and cannot be recovered. Copy and store it before continuing."
+        title={t`Webhook ready`}
+        description={t`This private secret is shown once and cannot be recovered. Copy and store it before continuing.`}
         actions={
           <Button variant="primary" onClick={leave}>
-            Continue
+            {t`Continue`}
           </Button>
         }
       >
@@ -212,7 +216,7 @@ export function WorkflowWebhookSecretDialog({
             onCopy={(url) => void copy(url, "URL")}
           />
           <p id={`${id}-secret`} className="text-label-sm">
-            X-Webhook-Secret header
+            {t`X-Webhook-Secret header`}
           </p>
           <div className="workflow-secret-row">
             <code
@@ -220,7 +224,7 @@ export function WorkflowWebhookSecretDialog({
               data-testid="webhook-secret"
             >
               {secret === undefined
-                ? "Unavailable"
+                ? t`Unavailable`
                 : revealed
                   ? secret
                   : "•".repeat(24)}
@@ -228,7 +232,7 @@ export function WorkflowWebhookSecretDialog({
             <Button
               size="compact"
               aria-label={
-                revealed ? "Hide webhook secret" : "Reveal webhook secret"
+                revealed ? t`Hide webhook secret` : t`Reveal webhook secret`
               }
               disabled={secret === undefined}
               onClick={() => {
@@ -236,19 +240,19 @@ export function WorkflowWebhookSecretDialog({
                 setHandled(true);
               }}
             >
-              {revealed ? "Hide" : "Reveal"}
+              {revealed ? t`Hide` : t`Reveal`}
             </Button>
             <Button
               size="compact"
               disabled={secret === undefined}
               onClick={() => secret !== undefined && void copySecret(secret)}
             >
-              Copy secret
+              {t`Copy secret`}
             </Button>
           </div>
           {secret === undefined && (
             <p role="alert" className="text-body-sm text-danger">
-              This secret is no longer available from this session.
+              {t`This secret is no longer available from this session.`}
             </p>
           )}
           <CopyStatus notice={notice} />
@@ -256,7 +260,11 @@ export function WorkflowWebhookSecretDialog({
       </Dialog>
       {confirming && (
         <ConfirmAction
-          {...continueWithoutSecret}
+          title={t(continueWithoutSecret.title)}
+          description={t(continueWithoutSecret.description)}
+          action={t(continueWithoutSecret.action)}
+          cancel={t(continueWithoutSecret.cancel)}
+          destructive={continueWithoutSecret.destructive}
           onCancel={() => setConfirming(false)}
           onConfirm={() => {
             setConfirming(false);

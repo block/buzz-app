@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import type { ReactNode, Ref } from "react";
 import { rosterRecovering } from "../../features/relay/live-recovery";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
@@ -56,13 +57,14 @@ export function ActivityLoadStatus({
   onRetry: () => void;
   onRefresh: () => void;
 }) {
+  const { t } = useLingui();
   if (failure)
     return (
       <LoadStatusIndicator
         key="failure"
         className={className}
         state="error"
-        label="Retry activity"
+        label={t`Retry activity`}
         reason={failure}
         pending={pending}
         buttonRef={buttonRef}
@@ -76,11 +78,11 @@ export function ActivityLoadStatus({
       key="refresh"
       className={className}
       state={stale ? "reconnecting" : "idle"}
-      label="Refresh"
+      label={t`Refresh`}
       reason={
         stale
-          ? "Reconnecting. Activity refreshes when the connection is back."
-          : "Check recent activity"
+          ? t`Reconnecting. Activity refreshes when the connection is back.`
+          : t`Check recent activity`
       }
       pending={pending}
       buttonRef={buttonRef}

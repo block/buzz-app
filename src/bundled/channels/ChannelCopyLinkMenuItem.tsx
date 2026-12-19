@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { buzzOpenUrl } from "../../features/navigation/buzz-links";
 import { LinkIcon } from "../../shared/design-system/icons";
 import { MenuIcon, MenuItem } from "../../shared/design-system/ui/Menu";
@@ -13,6 +14,7 @@ export function ChannelCopyLinkMenuItem({
   channelId: string;
   communityOrigin?: string | undefined;
 }) {
+  const { t } = useLingui();
   const notify = useToastNotification();
   const buzz = `buzz://channel/${encodeURIComponent(channelId)}`;
   const link = buzzOpenUrl(buzz, communityOrigin) ?? buzz;
@@ -20,15 +22,15 @@ export function ChannelCopyLinkMenuItem({
     <MenuItem
       onClick={() =>
         writeClipboardText(link).then(
-          () => notify("Link copied.", "success"),
-          () => notify("Couldn’t copy the link.", "error"),
+          () => notify(t`Link copied.`, "success"),
+          () => notify(t`Couldn’t copy the link.`, "error"),
         )
       }
     >
       <MenuIcon>
         <LinkIcon size={14} />
       </MenuIcon>
-      Copy link
+      {t`Copy link`}
     </MenuItem>
   );
 }

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -49,6 +50,7 @@ export function UpdateSettings({
     import.meta.env.VITE_BUZZ_FRONTEND_SOURCE_REVISION,
     import.meta.env.VITE_BUZZ_FRONTEND_SOURCE_STATE,
   );
+  const { t, i18n } = useLingui();
   const status = useSyncExternalStore(
     updates.subscribe,
     updates.snapshot,
@@ -122,32 +124,31 @@ export function UpdateSettings({
   ].includes(status.state);
   const messages = {
     idle: selected
-      ? `Check for the current release on ${selected.label}.`
-      : "Check if a new version is available.",
-    checking: "Checking for updates…",
+      ? t`Check for the current release on ${selected.label}.`
+      : t`Check if a new version is available.`,
+    checking: t`Checking for updates…`,
     "up-to-date": selected
-      ? `You're on the current version for ${selected.label}.`
-      : "You're on the latest version.",
+      ? t`You're on the current version for ${selected.label}.`
+      : t`You're on the latest version.`,
     blocked:
       status.state === "blocked" ? blockedUpdateMessage(status.version) : "",
-    unavailable:
-      "Automatic updates aren't available on this build. Download the latest release manually.",
-    available: "Preparing update…",
-    downloading: "Downloading update…",
+    unavailable: t`Automatic updates aren't available on this build. Download the latest release manually.`,
+    available: t`Preparing update…`,
+    downloading: t`Downloading update…`,
     installing:
       status.state === "installing"
         ? {
-            checking: "Checking for updates…",
-            downloading: `Downloading ${status.version}…`,
-            installing: "Installing update…",
-            restarting: `Version ${status.version} is installed. Buzz will restart when it's idle.`,
+            checking: t`Checking for updates…`,
+            downloading: t`Downloading ${status.version}…`,
+            installing: t`Installing update…`,
+            restarting: t`Version ${status.version} is installed. Buzz will restart when it's idle.`,
           }[status.step]
         : "",
     ready:
       status.state === "ready"
         ? status.isOlder
-          ? `Version ${status.version} is older than your installed version. Buzz will restart.`
-          : `Version ${status.version} is ready to install. Buzz will restart.`
+          ? t`Version ${status.version} is older than your installed version. Buzz will restart.`
+          : t`Version ${status.version} is ready to install. Buzz will restart.`
         : "",
     error: "",
   };
@@ -158,27 +159,27 @@ export function UpdateSettings({
   const label =
     status.state === "ready" || status.state === "installing"
       ? status.isOlder
-        ? "Install older version"
-        : "Update now"
+        ? t`Install older version`
+        : t`Update now`
       : status.state === "error"
-        ? "Retry"
+        ? t`Retry`
         : status.state === "up-to-date" ||
             status.state === "unavailable" ||
             status.state === "blocked"
-          ? "Check again"
-          : "Check for updates";
+          ? t`Check again`
+          : t`Check for updates`;
   return (
-    <section aria-labelledby="update-settings-title">
-      <Header id="update-settings-title" title="Software updates" />
+    <section aria-labelledby="update-settings-title" lang={i18n.locale}>
+      <Header id="update-settings-title" title={t`Software updates`} />
       <div className="grid gap-section-gap">
         {channel.channels.length > 0 && (
           <SettingsGroup>
             <Select
-              label="Update channel"
+              label={t`Update channel`}
               variant="preference"
               value={channel.selected}
-              placeholder="Choose a channel"
-              description="Choose a channel, then check for updates."
+              placeholder={t`Choose a channel`}
+              description={t`Choose a channel, then check for updates.`}
               error={channel.error}
               disabled={["available", "downloading", "installing"].includes(
                 status.state,
@@ -266,11 +267,13 @@ export function UpdateSettings({
           )}
         <EmptyState
           icon={<ArrowsClockwiseIcon />}
-          title={version ? `Version ${version}` : "Update status"}
+          title={version ? t`Version ${version}` : t`Update status`}
           description={
             <span role="status">
               {status.state === "error" ? (
-                <span className="error">Update failed: {status.message}</span>
+                <span className="error">
+                  {t`Update failed: ${status.message}`}
+                </span>
               ) : (
                 messages[status.state]
               )}
@@ -279,13 +282,13 @@ export function UpdateSettings({
                   {" "}
                   {refresh.state === "error" ? (
                     <span className="error">
-                      Update check failed: {refresh.message}
+                      {t`Update check failed: ${refresh.message}`}
                     </span>
                   ) : (
                     {
-                      checking: "Checking for a newer update…",
-                      downloading: `Downloading ${refresh.state === "downloading" ? refresh.version : ""}…`,
-                      newest: "It's the newest release.",
+                      checking: t`Checking for a newer update…`,
+                      downloading: t`Downloading ${refresh.state === "downloading" ? refresh.version : ""}…`,
+                      newest: t`It's the newest release.`,
                     }[refresh.state]
                   )}
                 </>
@@ -316,7 +319,7 @@ export function UpdateSettings({
                     }
                     onClick={() => void updates.checkForUpdate()}
                   >
-                    Check for updates
+                    {t`Check for updates`}
                   </Button>
                 )}
               </>
@@ -330,14 +333,15 @@ export function UpdateSettings({
           items={[
             {
               value: "Build details",
-              title: "Build details",
+              title: t`Build details`,
               content: (
                 <div className="grid gap-2 text-body-sm wrap-anywhere">
                   <p>
-                    Native image source: {describeBuildIdentity(nativeIdentity)}
+                    {t`Native image source: `}
+                    {describeBuildIdentity(nativeIdentity)}
                   </p>
                   <p>
-                    Loaded frontend source:{" "}
+                    {t`Loaded frontend source: `}
                     {describeBuildIdentity(frontendIdentity)}
                   </p>
                 </div>

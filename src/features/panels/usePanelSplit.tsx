@@ -13,6 +13,7 @@ import {
 } from "../../shared/view-state";
 import { ResizeHandle } from "./ResizeHandle";
 import styles from "./Panels.module.css";
+import { useLingui } from "@lingui/react/macro";
 
 const DEFAULT_ROOT_FONT_SIZE = 16;
 type PrimarySizing = { defaultWidth: number; maxRatio: number };
@@ -137,6 +138,7 @@ function PanelSplitHandle({
   primary: PrimarySizing | undefined;
   mainMinRem: number | undefined;
 }) {
+  const { t } = useLingui();
   const [available, setAvailable] = useState(0);
   const [contentWidth, setContentWidth] = useState(0);
   const [rootFontSize, setRootFontSize] = useState(DEFAULT_ROOT_FONT_SIZE);
@@ -213,7 +215,7 @@ function PanelSplitHandle({
   }, [ref, available, width, automatic]);
   return (
     <ResizeHandle
-      label="Resize main and secondary panels"
+      label={t`Resize main and secondary panels`}
       direction={-1}
       target={ref}
       property="--secondary-panel-width"

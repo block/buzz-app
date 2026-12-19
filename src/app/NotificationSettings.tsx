@@ -7,6 +7,8 @@ import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { Select } from "../shared/design-system/ui/Select";
 import { UnreadIndicatorSettings } from "./UnreadIndicatorSettings";
 import { usePermissionCheck } from "./usePermissionCheck";
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import {
   useCallback,
   useEffect,
@@ -17,7 +19,6 @@ import {
 import type { NotificationsService } from "../features/notifications/service";
 import type { NotificationCategory } from "../features/notifications/preferences";
 import {
-  CATEGORY_SOUND_LABELS,
   RECOMMENDED_SOUND_BY_CATEGORY,
   SOUND_NAMES,
   type SoundName,
@@ -34,6 +35,24 @@ const SOUND_ROWS: readonly NotificationCategory[] = [
   "agent",
 ];
 
+// Display-text owners for the technical notification categories; the service
+// and sound label values stay English. The sound spelling keeps "@" for mentions.
+const CATEGORY_MESSAGES = {
+  direct: msg`Direct messages`,
+  mention: msg`Mentions`,
+  thread: msg`Thread replies`,
+  agent: msg`Solo chat completions`,
+};
+const SOUND_MESSAGES = {
+  ...CATEGORY_MESSAGES,
+  mention: msg`@Mentions`,
+};
+
+/** True only for the built-in categories this screen owns display text for. */
+function isBuiltinCategory(key: string): key is keyof typeof CATEGORY_MESSAGES {
+  return Object.hasOwn(CATEGORY_MESSAGES, key);
+}
+
 function AlertSoundRow({
   category,
   value,
@@ -45,6 +64,7 @@ function AlertSoundRow({
   disabled: boolean;
   onChange: (next: SoundName) => void;
 }) {
+  const { t } = useLingui();
   const recommended = RECOMMENDED_SOUND_BY_CATEGORY[category];
 
   const names = [
@@ -54,15 +74,15 @@ function AlertSoundRow({
   ];
   return (
     <PreferenceRow
-      title={CATEGORY_SOUND_LABELS[category]}
+      title={t(SOUND_MESSAGES[category])}
       disabled={disabled}
       trailing={
         <Select
-          label={CATEGORY_SOUND_LABELS[category]}
+          label={t(SOUND_MESSAGES[category])}
           variant="compact"
           disabled={disabled}
           value={value}
-          valueLabel={value === "silent" ? "Silent" : value}
+          valueLabel={value === "silent" ? t`Silent` : value}
           groups={[
             {
               label: "",
@@ -70,9 +90,9 @@ function AlertSoundRow({
                 value: name,
                 label:
                   name === "silent"
-                    ? "Silent"
+                    ? t`Silent`
                     : name === recommended
-                      ? `${name} rec.`
+                      ? t`${name} rec.`
                       : name,
               })),
             },
@@ -91,6 +111,7 @@ export function NotificationSettings({
   notifications: NotificationsService;
   active?: boolean;
 }) {
+  const { t, i18n } = useLingui();
   const state = useSyncExternalStore(
     notifications.subscribe,
     notifications.snapshot,
@@ -138,17 +159,17 @@ export function NotificationSettings({
   }, [active, preferences, stopPreview]);
   const desktopAlertsEnabled = !state.developmentPaused && preferences.enabled;
   const permissionStatus = state.developmentPaused
-    ? "Notifications are paused by your local development setting. Remove BUZZ_DEV_NOTIFICATIONS=0 from .env.local and restart the dev server to resume normal behavior. Your saved alert choices are unchanged."
+    ? t`Notifications are paused by your local development setting. Remove BUZZ_DEV_NOTIFICATIONS=0 from .env.local and restart the dev server to resume normal behavior. Your saved alert choices are unchanged.`
     : state.requesting
-      ? "Waiting for system permission…"
+      ? t`Waiting for system permission…`
       : permission === "denied"
         ? state.opensSettings
-          ? "Notifications for Buzz are off in System Settings."
-          : "Notifications are off. Turn them on in your browser or system settings."
+          ? t`Notifications for Buzz are off in System Settings.`
+          : t`Notifications are off. Turn them on in your browser or system settings.`
         : permission === "unsupported"
-          ? "This build can’t show system notifications."
+          ? t`This build can’t show system notifications.`
           : permission === "default"
-            ? "Allow notifications to receive alerts."
+            ? t`Allow notifications to receive alerts.`
             : null;
   const showPermission =
     (desktopAlertsEnabled || state.developmentPaused) && !!permissionStatus;
@@ -168,35 +189,58 @@ export function NotificationSettings({
     <section
       className={styles.root}
       aria-labelledby="notification-settings-title"
+      lang={i18n.locale}
     >
-      <Header id="notification-settings-title" title="Notifications" />
+      <Header id="notification-settings-title" title={t`Notifications`} />
       <div className="grid grid-cols-1 gap-section-gap">
         <section aria-labelledby="notification-categories-title">
           <InlineHeader
             id="notification-categories-title"
-            title="Notify me about"
+            title={t`Notify me about`}
           />
           <SettingsGroup>
-            {state.categories.map(({ key, label }) => (
-              <SwitchPreferenceRow
-                key={key}
-                label={label}
-                checked={preferences.categories[key] !== false}
-                onCheckedChange={(enabled) =>
-                  notifications.updatePreferences({
-                    categories: { ...preferences.categories, [key]: enabled },
-                  })
-                }
-              />
-            ))}
+            {state.categories.map(({ key, label }) => {
+              const builtin = isBuiltinCategory(key);
+              const displayLabel = builtin ? t(CATEGORY_MESSAGES[key]) : label;
+              // Original plugin labels are third-party English: mark the
+              // fallback row with its own source language instead of the
+              // translated section language.
+              return builtin ? (
+                <SwitchPreferenceRow
+                  key={key}
+                  label={displayLabel}
+                  checked={preferences.categories[key] !== false}
+                  onCheckedChange={(enabled) =>
+                    notifications.updatePreferences({
+                      categories: { ...preferences.categories, [key]: enabled },
+                    })
+                  }
+                />
+              ) : (
+                <div key={key} lang="en">
+                  <SwitchPreferenceRow
+                    label={displayLabel}
+                    checked={preferences.categories[key] !== false}
+                    onCheckedChange={(enabled) =>
+                      notifications.updatePreferences({
+                        categories: {
+                          ...preferences.categories,
+                          [key]: enabled,
+                        },
+                      })
+                    }
+                  />
+                </div>
+              );
+            })}
           </SettingsGroup>
         </section>
-        <section id="setting-delivery" aria-label="Desktop delivery">
-          <InlineHeader title="Delivery" />
+        <section id="setting-delivery" aria-label={t`Desktop delivery`}>
+          <InlineHeader title={t`Delivery`} />
           <SettingsGroup>
             <SwitchPreferenceRow
               ref={desktopAlertsSwitch}
-              label="Desktop alerts"
+              label={t`Desktop alerts`}
               checked={desktopAlertsEnabled}
               disabled={state.developmentPaused}
               onCheckedChange={(enabled) =>
@@ -219,7 +263,7 @@ export function NotificationSettings({
                           disabled={state.requesting}
                           onClick={() => void notifications.requestPermission()}
                         >
-                          Allow notifications
+                          {t`Allow notifications`}
                         </Button>
                       )}
                       {state.opensSettings ? (
@@ -230,7 +274,7 @@ export function NotificationSettings({
                             variant="link"
                             onClick={() => notifications.openSettings()}
                           >
-                            Open System Settings
+                            {t`Open System Settings`}
                           </Button>
                         )
                       ) : (
@@ -244,7 +288,7 @@ export function NotificationSettings({
                           loading={checking}
                           onClick={checkPermission}
                         >
-                          Check permission
+                          {t`Check permission`}
                         </Button>
                       )}
                     </div>
@@ -255,8 +299,8 @@ export function NotificationSettings({
               <div className={styles.nestedPreferences}>
                 <SwitchPreferenceRow
                   id="setting-viewing"
-                  label="Notify while viewing"
-                  description="Include direct messages in the conversation you’re viewing."
+                  label={t`Notify while viewing`}
+                  description={t`Include direct messages in the conversation you’re viewing.`}
                   checked={preferences.notifyWhileViewing}
                   onCheckedChange={(notifyWhileViewing) =>
                     notifications.updatePreferences({ notifyWhileViewing })
@@ -264,8 +308,8 @@ export function NotificationSettings({
                 />
                 <SwitchPreferenceRow
                   id="setting-sound"
-                  label="Sound"
-                  description="Choose a sound to preview it."
+                  label={t`Sound`}
+                  description={t`Choose a sound to preview it.`}
                   checked={preferences.sound}
                   onCheckedChange={(sound) =>
                     notifications.updatePreferences({ sound })
@@ -303,29 +347,33 @@ export function NotificationSettings({
         />
         {active && state.preferencesError && (
           <ToastNotice
-            title="Notification choices weren’t saved"
+            title={t`Notification choices weren’t saved`}
             description={state.preferencesError}
+            descriptionLang="en"
+            lang={i18n.locale}
           >
             <Button
               type="button"
               size="sm"
               onClick={() => notifications.updatePreferences({})}
             >
-              Retry saving choices
+              {t`Retry saving choices`}
             </Button>{" "}
             <Button
               type="button"
               size="sm"
               onClick={() => notifications.reloadPreferences()}
             >
-              Reload saved choices
+              {t`Reload saved choices`}
             </Button>
           </ToastNotice>
         )}
         {active && state.error && (
           <ToastNotice
-            title="Buzz couldn’t send the notification"
+            title={t`Buzz couldn’t send the notification`}
             description={state.error}
+            descriptionLang="en"
+            lang={i18n.locale}
           />
         )}
       </div>

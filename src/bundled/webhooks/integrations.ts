@@ -1,3 +1,4 @@
+import { msg } from "@lingui/core/macro";
 import {
   useCallback,
   useEffect,
@@ -6,6 +7,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useIdentityNames } from "../../features/identity-names/react";
+import { i18n } from "../../features/localization/service";
 import { profileName } from "../../features/relay/profiles";
 import { useProfileGeneration } from "../../features/relay/react";
 import type { RelaySession } from "../../features/relay/session";
@@ -143,10 +145,10 @@ export const ownerLabel = (
   identity: (pubkey: string) => Identity,
 ) =>
   !owner
-    ? "Unknown owner"
+    ? i18n._(msg`Unknown owner`)
     : owner === viewer
-      ? "Yours"
-      : `Owner ${identity(owner).name}`;
+      ? i18n._(msg`Yours`)
+      : i18n._(msg`Owner ${identity(owner).name}`);
 
 /** Channel names from the channel store, including open channels the viewer
  * hasn't joined, which it looks up while mounted, as channel links do. Falls

@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   createContext,
   useCallback,
@@ -431,6 +432,7 @@ function drawableControls(controls: SoloChannelGroupProps["rowControls"]) {
 }
 
 export function RegionChannelGroup(props: SoloChannelGroupProps) {
+  const { t } = useLingui();
   const context = useContext(RegionDestinationContext);
   const channels = useContext(ChannelGroupsContext);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -787,7 +789,7 @@ export function RegionChannelGroup(props: SoloChannelGroupProps) {
                 session={session}
                 trigger={trigger}
                 size="compact"
-                label={`Actions for ${channel.name}`}
+                label={t`Actions for ${channel.name}`}
                 openDetails={() => void openDetails()}
                 leadingAction={
                   leading && (

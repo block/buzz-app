@@ -230,7 +230,7 @@ it("shows unavailable treatment when received video playback errors", () => {
 });
 
 it("shows unavailable treatment for a native video without the media listener", async () => {
-  const native = `buzz-media://localhost/${encodeURIComponent("https://relay.test/media/" + "a".repeat(64) + ".mp4")}`;
+  const native = `buzz-media://localhost/${encodeURIComponent(`https://relay.test/media/${"a".repeat(64)}.mp4`)}`;
   const { container } = render(
     <MediaAttachment attachment={videoAttachment} media={() => native} />,
   );

@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { messageEditText, validateMessageEdit } from "./message-edit";
 import {
   useEffect,
@@ -159,12 +161,14 @@ export function useMessageEdit(session: ComposerSession, restore: () => void) {
       }
       if (!body.trim()) return;
       if (!current || !lastEditableMessage(session, [current])) {
-        setError("This message is no longer available to edit.");
+        setError(i18n._(msg`This message is no longer available to edit.`));
         return;
       }
       if (source(current) !== source(target)) {
         setError(
-          "This message changed while you were editing. Copy your changes, then cancel and reopen it.",
+          i18n._(
+            msg`This message changed while you were editing. Copy your changes, then cancel and reopen it.`,
+          ),
         );
         return;
       }

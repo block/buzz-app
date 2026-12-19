@@ -77,9 +77,9 @@ afterEach(() => vi.restoreAllMocks());
 describe("deleting a protection plugin", () => {
   it("names the owner's agents and defaults it protects", async () => {
     const { service } = await start([
-      member("a".repeat(63) + "1", "Worker", "example"),
-      member("a".repeat(63) + "2", "Scout", "other"),
-      member("a".repeat(63) + "3", "Theirs", "example", other),
+      member(`${"a".repeat(63)}1`, "Worker", "example"),
+      member(`${"a".repeat(63)}2`, "Scout", "other"),
+      member(`${"a".repeat(63)}3`, "Theirs", "example", other),
     ]);
     await expect(service.protectedBy("example")).resolves.toEqual([
       "Worker",
@@ -89,12 +89,12 @@ describe("deleting a protection plugin", () => {
   });
 
   it("releases each of the owner's agents through a protection change, then the defaults", async () => {
-    const worker = "a".repeat(63) + "1";
+    const worker = `${"a".repeat(63)}1`;
     const { service, setProtection, setProtectionDefaults, changes } =
       await start([
         member(worker, "Worker", "example"),
-        member("a".repeat(63) + "2", "Scout", "other"),
-        member("a".repeat(63) + "3", "Theirs", "example", other),
+        member(`${"a".repeat(63)}2`, "Scout", "other"),
+        member(`${"a".repeat(63)}3`, "Theirs", "example", other),
       ]);
     await service.releaseProtection("example");
     expect(changes).toEqual([{ pubkey: worker, protecting: false }]);
@@ -114,8 +114,8 @@ describe("deleting a protection plugin", () => {
 
   it("stops at an agent it cannot release, leaving the rest and the defaults", async () => {
     const { service, setProtection, setProtectionDefaults } = await start([
-      member("a".repeat(63) + "1", "Worker", "example"),
-      member("a".repeat(63) + "2", "Scout", "example"),
+      member(`${"a".repeat(63)}1`, "Worker", "example"),
+      member(`${"a".repeat(63)}2`, "Scout", "example"),
     ]);
     setProtection.mockRejectedValueOnce(
       new Error("Quit the other copy of Buzz before changing protection"),

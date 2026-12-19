@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   ConversationChannel,
@@ -70,6 +71,7 @@ export function DraftPreview({
    * preview stays on its conversation, where the sent message now shows. */
   onSent(id: string): void;
 }) {
+  const { t } = useLingui();
   const region = useRef<HTMLElement>(null);
   const [sent, setSent] = useState<string>();
   const sending = useRef<string | undefined>(undefined);
@@ -147,20 +149,22 @@ export function DraftPreview({
     try {
       const text = mentionDraft(readView(session.scope, entry.id, "")).text;
       if (!text) {
-        setCopyStatus("This draft has no text to copy.");
+        setCopyStatus(t`This draft has no text to copy.`);
         return;
       }
       await writeClipboardText(text);
-      setCopyStatus("Draft text copied.");
+      setCopyStatus(t`Draft text copied.`);
     } catch {
-      setCopyStatus("Could not copy the text. Try again.");
+      setCopyStatus(t`Could not copy the text. Try again.`);
     }
   }
   return (
     <section
       ref={region}
       className={styles.draftPreview}
-      aria-label={`${mode === "draft" ? "Draft for" : "Sent message in"} ${title}`}
+      aria-label={
+        mode === "draft" ? t`Draft for ${title}` : t`Sent message in ${title}`
+      }
       onKeyDown={(event) => {
         if (
           event.key !== "Escape" ||
@@ -181,7 +185,9 @@ export function DraftPreview({
             <IconButton
               ref={back}
               size="sm"
-              aria-label={mode === "draft" ? "Back to drafts" : "Back to sent"}
+              aria-label={
+                mode === "draft" ? t`Back to drafts` : t`Back to sent`
+              }
               icon={<ArrowLeftIcon size="1rem" />}
               onClick={onClose}
             />
@@ -189,15 +195,15 @@ export function DraftPreview({
         }
         title={
           <PanelHeaderLabel
-            title={`${title}${entry.threadRootId ? " · Thread" : ""}`}
+            title={entry.threadRootId ? t`${title} · Thread` : title}
           />
         }
         actions={
           <>
             <IconButton
               size="sm"
-              aria-label="Open conversation"
-              title="Open conversation"
+              aria-label={t`Open conversation`}
+              title={t`Open conversation`}
               icon={<ArrowSquareOutIcon size="1rem" />}
               onClick={onOpen}
               disabled={!channel || channel.cached || channel.pending}
@@ -208,8 +214,8 @@ export function DraftPreview({
                 size="sm"
                 aria-label={
                   mode === "draft"
-                    ? "Close draft preview"
-                    : "Close sent preview"
+                    ? t`Close draft preview`
+                    : t`Close sent preview`
                 }
                 icon={<XIcon size="1rem" />}
                 onClick={onClose}
@@ -219,7 +225,7 @@ export function DraftPreview({
         }
       />
       {waiting ? (
-        <LoadingRegion pending label="Loading conversation…">
+        <LoadingRegion pending label={t`Loading conversation…`}>
           {null}
         </LoadingRegion>
       ) : channel && (writable || (mode === "sent" && readable)) ? (
@@ -268,14 +274,14 @@ export function DraftPreview({
         <div className={styles.draftUnavailable}>
           <p className="text-body-sm text-subtle">
             {mode === "sent"
-              ? "This conversation is not available for replying right now."
+              ? t`This conversation is not available for replying right now.`
               : channel
-                ? `You can’t post in ${title} anymore. Your draft is still saved.`
-                : "This conversation isn’t available right now. Your draft is still saved."}
+                ? t`You can’t post in ${title} anymore. Your draft is still saved.`
+                : t`This conversation isn’t available right now. Your draft is still saved.`}
           </p>
           {mode === "draft" && (
             <Button size="sm" onClick={() => void copy()}>
-              Copy text
+              {t`Copy text`}
             </Button>
           )}
           <p role="status" className="text-body-sm text-subtle">
@@ -308,6 +314,7 @@ function DraftChannel({
   onSend(id: string): void;
   onDraftSaved(sent: string | undefined): void;
 }) {
+  const { t } = useLingui();
   const { session, channelId } = useConversation();
   const channelWindow = useChannelWindow(session.channels, channelId);
   const [seekError, setSeekError] = useState(false);
@@ -369,7 +376,7 @@ function DraftChannel({
         <div className={styles.draftHistory} data-reading-surface="">
           {seekError && (
             <p role="status" className={styles.sectionCopy}>
-              The selected message could not be found in this conversation.
+              {t`The selected message could not be found in this conversation.`}
             </p>
           )}
           {!!channelWindow.rows.length && (
@@ -385,13 +392,13 @@ function DraftChannel({
           {channelWindow.status === "error" || channelWindow.error ? (
             <div className={styles.draftUnavailable}>
               <p role="alert" className="text-body-sm">
-                {channelWindow.error ?? "Could not load conversation."}
+                {channelWindow.error ?? t`Could not load conversation.`}
               </p>
               <Button
                 size="sm"
                 onClick={() => session.channels.refresh?.(channelId)}
               >
-                Retry conversation
+                {t`Retry conversation`}
               </Button>
             </div>
           ) : (
@@ -399,11 +406,11 @@ function DraftChannel({
             (channelWindow.status === "ready" ? (
               <EmptyState
                 icon={<ChatCircleIcon />}
-                title="No messages yet"
-                description="Start the conversation below."
+                title={t`No messages yet`}
+                description={t`Start the conversation below.`}
               />
             ) : (
-              <LoadingRegion pending label="Loading conversation…">
+              <LoadingRegion pending label={t`Loading conversation…`}>
                 {null}
               </LoadingRegion>
             ))
@@ -438,7 +445,7 @@ function DraftChannel({
         )}
         {writable && (
           <ConversationComposer
-            label={`Message ${title}`}
+            label={t`Message ${title}`}
             autoFocus={autoFocus}
             onSend={(id) => {
               setOutgoing(id);

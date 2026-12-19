@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
 import {
   type FormEvent,
   type RefObject,
@@ -9,14 +11,14 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Header } from "../../shared/design-system/ui/Header";
 import { Input } from "../../shared/design-system/ui/Input";
+import { i18n } from "../localization/service";
 import type { CredentialEntry, EntryContext } from "./secret-entry";
 import { slotPolicy } from "./secrets";
-
-const UNAVAILABLE = "This form is no longer open";
 
 /** The isolated credential form. Native destroys its window once a save or
  * Cancel finishes, so the form only reports what native refused. */
 export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
+  const { t } = useLingui();
   const [context, setContext] = useState<EntryContext>();
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -69,18 +71,18 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
 
   if (!context)
     return error ? (
-      <div className="flex h-dvh flex-col gap-4 p-6">
+      <div className="flex h-dvh flex-col gap-4 p-6" lang={i18n.locale}>
         <p role="alert" className="m-0 text-body text-secondary">
           {error}
         </p>
         <div className="mt-auto flex justify-end">
-          <Button onClick={cancel}>Close</Button>
+          <Button onClick={cancel}>{t`Close`}</Button>
         </div>
       </div>
     ) : null;
   const policy = slotPolicy(context.slot);
   return (
-    <form className="flex h-dvh flex-col" onSubmit={save}>
+    <form className="flex h-dvh flex-col" onSubmit={save} lang={i18n.locale}>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto scroll-pb-4 p-6 pb-4">
         <Header
           level={1}
@@ -89,25 +91,25 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
             <>
               <span className="block break-all">{context.id}</span>
               <span className="block break-all">
-                Sent only to {policy.origins.join(", ")}
+                {t`Sent only to ${policy.origins.join(", ")}`}
               </span>
             </>
           }
         />
         <details className="break-all text-body-sm text-secondary">
-          <summary>Request details</summary>
+          <summary>{t`Request details`}</summary>
           <p className="m-0">
-            {policy.methods.length ? policy.methods.join(", ") : "Any method"}
+            {policy.methods.length ? policy.methods.join(", ") : t`Any method`}
             {" · "}
             {policy.pathPrefixes.length
-              ? `Paths starting with ${policy.pathPrefixes.join(", ")}`
-              : "Any path"}
+              ? t`Paths starting with ${policy.pathPrefixes.join(", ")}`
+              : t`Any path`}
             {" · "}
             <code>
               {policy.header}: {policy.scheme ? `${policy.scheme} ` : ""}…
             </code>
             {policy.requestHeaders.length > 0 &&
-              ` · Plugin may also set ${policy.requestHeaders.join(", ")}`}
+              ` · ${t`Plugin may also set ${policy.requestHeaders.join(", ")}`}`}
           </p>
         </details>
         <Field label={context.slot.label} error={error}>
@@ -126,9 +128,9 @@ export function SecretEntryForm({ entry }: { entry: CredentialEntry }) {
         </Field>
       </div>
       <div className="flex justify-end gap-2 px-6 pb-6">
-        <Button onClick={cancel}>Cancel</Button>
+        <Button onClick={cancel}>{t`Cancel`}</Button>
         <Button type="submit" variant="prominent" loading={busy}>
-          {context.replace ? "Replace" : "Save"}
+          {context.replace ? t`Replace` : t`Save`}
         </Button>
       </div>
     </form>
@@ -146,5 +148,7 @@ function clearField(input: RefObject<HTMLInputElement | null>) {
 }
 
 function message(reason: unknown) {
-  return typeof reason === "string" ? reason : UNAVAILABLE;
+  return typeof reason === "string"
+    ? reason
+    : i18n._(msg`This form is no longer open`);
 }

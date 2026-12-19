@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useState } from "react";
 import { writeClipboardText } from "../../shared/clipboard";
 import { CopyIcon } from "../../shared/design-system/icons/index";
@@ -16,6 +17,7 @@ export function PublicKeyPanel({
   publicKey: string;
   heading?: string;
 }) {
+  const { t } = useLingui();
   const [copyStatus, setCopyStatus] = useState("");
   return (
     <WireframePanel>
@@ -28,7 +30,7 @@ export function PublicKeyPanel({
           onClick={() => {
             setCopyStatus("");
             writeClipboardText(publicKey).then(
-              () => setCopyStatus("Public key copied."),
+              () => setCopyStatus(t`Public key copied.`),
               () =>
                 setCopyStatus(
                   "Could not copy. Select the key above to copy it.",

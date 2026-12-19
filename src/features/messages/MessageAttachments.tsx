@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   type ReactNode,
   type Ref,
@@ -284,6 +285,7 @@ export function MessageAttachments({
    * a `PhotoMasonry` when the host opens a gallery. */
   masonry?: boolean;
 }) {
+  const { t } = useLingui();
   // A details message's reader takes the playback of its videos and audio
   // clips over from its row, and hands it back. A gallery's tiles never play,
   // so they hand nothing.
@@ -390,7 +392,13 @@ export function MessageAttachments({
     const first = group[0];
     const images = first?.kind === "image" || first?.kind === "video";
     const imageOnly = group.every((item) => item.kind === "image");
-    const groupLabel = `${group.length} ${imageOnly ? (group.length === 1 ? "image" : "images") : "photos and videos"}`;
+    const groupSize = group.length;
+    const groupKindLabel = imageOnly
+      ? groupSize === 1
+        ? t`image`
+        : t`images`
+      : t`photos and videos`;
+    const groupLabel = t`${groupSize} ${groupKindLabel}`;
     const own = images && !(first && drawn(first));
     // Opening the gallery is what shows the rest, so only a host with one
     // leaves any out.
@@ -424,10 +432,10 @@ export function MessageAttachments({
         label: covered
           ? `View all ${groupLabel}, starting at ${imageOnly ? "image" : "item"} ${index + 1}`
           : attachment.kind !== "image"
-            ? `Open video ${index + 1} of ${group.length}`
+            ? t`Open video ${index + 1} of ${group.length}`
             : group.length > 1
-              ? `Open image ${index + 1} of ${group.length}`
-              : "Open image attachment",
+              ? t`Open image ${index + 1} of ${group.length}`
+              : t`Open image attachment`,
       };
       return attachment.kind === "image"
         ? imageOf(attachment, url, shape)
@@ -454,7 +462,7 @@ export function MessageAttachments({
           groupKey={mediaGroupKey(row.id, first.url)}
           scope={scope}
           label={
-            group.length === 1 ? (imageOnly ? "Image" : "Video") : groupLabel
+            group.length === 1 ? (imageOnly ? t`Image` : t`Video`) : groupLabel
           }
           imageList={!inMasonry && (imageOnly || group.length >= 4)}
           grid={!inMasonry && group.length >= 4}

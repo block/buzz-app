@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { MAX_QUIET, QUIET_LIMIT } from "../messages/quiet-mentions";
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
@@ -199,8 +202,9 @@ const openNewChats = new Set<{
 /** The prompt last given back to each New chat, as saved, so a later refusal
  * that finds it still there can say so. */
 const restoredPrompts = new Map<string, string>();
-const REGION_UNAVAILABLE =
-  "This chat's plugin is unavailable. Your draft is saved.";
+const chatNameUnverified = msg`The chat name could not be verified.`;
+const soloAgentUnavailable = msg`Solo chats can only use your available agents. Check mentions and workspace defaults.`;
+const REGION_UNAVAILABLE = msg`This chat's plugin is unavailable. Your draft is saved.`;
 // Allow async local preparation without leaving Send stuck on a plugin.
 const PREPARE_START_TIMEOUT_MS = 3_000;
 
@@ -285,6 +289,7 @@ function SoloDraftEditor({
   draftKey,
 }: SoloDraftProps & { draftKey: string }) {
   const notify = useToastNotification();
+  const { t, i18n } = useLingui();
   // Reconcile explicit route intent before the composer restores its pick.
   useState(() => prepareNamedAgentDraft(scope, `${draftKey}:new-draft`, agent));
   // Read the source live: starting the chat consumes it.
@@ -412,7 +417,7 @@ function SoloDraftEditor({
   // it will start with stay locked too.
   const [preparing, setPreparing] = useState(false);
   const locked = busy || preparing;
-  const [error, setError] = useState<string>();
+  const [error, setError] = useState<string | MessageDescriptor>();
   const submitting = useRef(false);
   const admitted = useRef(false);
   // A workspace's defaults load as soon as it is picked, so starting a chat
@@ -484,8 +489,10 @@ function SoloDraftEditor({
       null,
     );
     try {
-      if (typeof name !== "string")
-        throw new Error("The chat name could not be verified.");
+      if (typeof name !== "string") {
+        if (mounted.current) setError(chatNameUnverified);
+        return;
+      }
       const errors = detailsDraftErrors({
         name,
         description: "",
@@ -533,10 +540,10 @@ function SoloDraftEditor({
         if (!mounted.current) return;
         references = outside();
         if (references.length && !session.agentChoices.snapshot().complete)
-          throw new Error("Could not load your agents. Retry.");
+          throw new Error(t`Could not load your agents. Retry.`);
       }
       const recipients = tagged.filter((key) => !references.includes(key));
-      if (!recipients.length) throw new Error("Tag an agent to send.");
+      if (!recipients.length) throw new Error(t`Tag an agent to send.`);
       // Names typed with `@.` are references too, unless also tagged.
       references = [
         ...new Set([
@@ -561,10 +568,10 @@ function SoloDraftEditor({
       if (!selectable()) {
         await session.agentChoices.refresh();
         if (!mounted.current) return;
-        if (!selectable())
-          throw new Error(
-            "Solo chats can only use your available agents. Check mentions and workspace defaults.",
-          );
+        if (!selectable()) {
+          setError(soloAgentUnavailable);
+          return;
+        }
       }
       const admins = [
         ...(await ownedSoloAgents(session.profiles, session.viewer, members)),
@@ -575,7 +582,7 @@ function SoloDraftEditor({
         const current = region
           ? soloNavigationFor(session)?.draftRegion(region)
           : undefined;
-        if (region && !current) throw new Error(REGION_UNAVAILABLE);
+        if (region && !current) throw new Error(i18n._(REGION_UNAVAILABLE));
         return current;
       };
       const eligible = regionOwner();
@@ -586,7 +593,7 @@ function SoloDraftEditor({
         members.some((key) => !accepts(eligible.binding, key))
       )
         throw new Error(
-          "This chat's plugin can't use one of these agents. Choose another agent.",
+          t`This chat's plugin can't use one of these agents. Choose another agent.`,
         );
       // Finish uploads before anything is created, so a failed file blocks
       // the start instead of leaving an empty chat behind.
@@ -603,7 +610,7 @@ function SoloDraftEditor({
       };
       if (startKey && !writeView(scope, startKey, startRecord))
         throw new Error(
-          "This chat couldn't be saved on this device. Your draft is kept.",
+          t`This chat couldn't be saved on this device. Your draft is kept.`,
         );
       const attached = files.snapshot();
       // The chat lists at once, in its workspace, and its message goes out
@@ -661,7 +668,7 @@ function SoloDraftEditor({
             current?.source !== owner.source ||
             current?.binding !== owner.binding
           )
-            throw new Error(REGION_UNAVAILABLE);
+            throw new Error(i18n._(REGION_UNAVAILABLE));
         }
         starting = session.channelWrites.start(
           channelId,
@@ -802,12 +809,12 @@ function SoloDraftEditor({
       onAdmitted?.(channelId, project || undefined, ready);
       if (clearedPicks === "failed")
         notify(
-          "Could not clear model and effort from New chat. Reset them before starting another chat.",
+          t`Could not clear model and effort from New chat. Reset them before starting another chat.`,
           "error",
         );
       if (!savedChatPicks)
         notify(
-          "Could not save model and effort for this chat. Choose them again before your next message.",
+          t`Could not save model and effort for this chat. Choose them again before your next message.`,
           "error",
         );
       // Only a start that made no chat ends here; the chat and its messages
@@ -901,7 +908,7 @@ function SoloDraftEditor({
               if (blank && !returned) {
                 await undoPrepared();
                 failedPromptWrite = true;
-                throw new Error("The recovered prompt could not be saved.");
+                throw new Error(t`The recovered prompt could not be saved.`);
               }
               writeView(scope, `draft:${channelId}`, null);
               clearAttachmentDraft(session, `${scope}:draft:${channelId}`);
@@ -912,11 +919,11 @@ function SoloDraftEditor({
               if (returned) {
                 restoredPrompts.set(returnedTo, JSON.stringify(draft));
                 if (source && !writeView(scope, draftKey, source))
-                  missing.push("link");
+                  missing.push(t`link`);
                 if (!writeView(scope, `${draftKey}:settings`, draftSettings))
-                  missing.push("settings");
+                  missing.push(t`settings`);
                 if (!writeView(scope, `${draftKey}:new-project`, project))
-                  missing.push("workspace");
+                  missing.push(t`workspace`);
                 // The pill's agents, as the viewer picked them, an emptied
                 // pill included; the composer reads them as it mounts. Without
                 // a pick, those the pill stood in with, beside the text's own
@@ -933,7 +940,7 @@ function SoloDraftEditor({
                     null &&
                   !writeView(scope, `${draftKey}:new-draft:agents`, pill)
                 )
-                  missing.push("agents");
+                  missing.push(t`agents`);
                 // The New chat composer reuses this store, so it takes the
                 // composer's saved place and keeps the files across a restart.
                 attachmentDraft(
@@ -949,31 +956,32 @@ function SoloDraftEditor({
                 ? reason.message
                 : `${reason.message}.`;
               const earlier = restoredPrompts.get(returnedTo);
+              const missingItems = new Intl.ListFormat(i18n.locale, {
+                type: "conjunction",
+              }).format(missing);
               const outcome = returned
                 ? missing.length
-                  ? `Your message is back in New chat, but its ${new Intl.ListFormat(
-                      undefined,
-                      { type: "conjunction" },
-                    ).format(missing)} could not be saved on this device.`
-                  : "Your message is back in New chat."
+                  ? t`Your message is back in New chat, but its ${missingItems} could not be saved on this device.`
+                  : t`Your message is back in New chat.`
                 : earlier !== undefined &&
                     viewRevision(scope, `${draftKey}:new-draft`) === earlier
-                  ? "New chat holds an earlier message that couldn't be sent, so this one was not restored."
-                  : "New chat has a newer draft, so your message was not restored.";
+                  ? t`New chat holds an earlier message that couldn't be sent, so this one was not restored.`
+                  : t`New chat has a newer draft, so your message was not restored.`;
               restored = true;
               release();
               onFailed?.(
                 channelId,
-                `Couldn't start "${name}": ${why} ${outcome}`,
+                t`Couldn't start "${name}": ${why} ${outcome}`,
               );
             });
           } catch {
+            const failureMessage = reason.message;
             const unavailable = failedPromptWrite
-              ? "Your message could not be saved on this device."
-              : "Window ownership or saved choices are unavailable.";
+              ? t`Your message could not be saved on this device.`
+              : t`Window ownership or saved choices are unavailable.`;
             onFailed?.(
               channelId,
-              `Couldn't start "${name}": ${reason.message}. ${unavailable} Retry to restore your message.`,
+              t`Couldn't start "${name}": ${failureMessage}. ${unavailable} Retry to restore your message.`,
               restore,
               release,
             );
@@ -1020,8 +1028,8 @@ function SoloDraftEditor({
         extensions={extensions}
         scope={scope}
         channelId={channelId}
-        channelName="this chat"
-        label="Message your agents"
+        channelName={t`this chat`}
+        label={t`Message your agents`}
         inviteAgents
         agentFilter={draftAgent ? agentFilter : undefined}
         defaultMention={defaultAgent}
@@ -1077,17 +1085,19 @@ function SoloDraftEditor({
       />
       {missingAgent && (
         <p role="status">
-          The requested agent is unavailable. Choose an available agent.
+          {t`The requested agent is unavailable. Choose an available agent.`}
         </p>
       )}
       {!available && (
         <p className={styles.availability} role="status">
           {region && !owner
-            ? REGION_UNAVAILABLE
-            : "Solo preferences or channel creation are unavailable. Your draft is saved."}
+            ? t(REGION_UNAVAILABLE)
+            : t`Solo preferences or channel creation are unavailable. Your draft is saved.`}
         </p>
       )}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p role="alert">{typeof error === "string" ? error : t(error)}</p>
+      )}
     </div>
   );
   const header = readSoloDraftHeader(owner, {
@@ -1095,8 +1105,8 @@ function SoloDraftEditor({
     ...(regionDraft ? { draft: regionDraft } : {}),
   });
   const settingsLabel = header.location
-    ? "Chat settings and draft location"
-    : "Chat settings";
+    ? t`Chat settings and draft location`
+    : t`Chat settings`;
   return (
     <SoloDraftView
       header={
@@ -1143,10 +1153,7 @@ function SoloDraftEditor({
               ...(chosen ? { lifetimeChosen: true as const } : {}),
               name: name ?? "",
             };
-            if (!writeView(scope, `${draftKey}:settings`, next))
-              throw new Error(
-                "Settings couldn’t be saved on this device. Try again.",
-              );
+            if (!writeView(scope, `${draftKey}:settings`, next)) return false;
             setDraftSettings(next);
           }}
         />

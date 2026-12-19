@@ -6,6 +6,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { useLingui } from "@lingui/react/macro";
 import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import { writeClipboardText } from "../../shared/clipboard";
 import {
@@ -56,7 +57,8 @@ function PluginHeaderCopy({
   kind: "link" | "setup";
   value: string;
 }) {
-  const label = kind === "link" ? "Copy link" : "Copy to clipboard";
+  const { t } = useLingui();
+  const label = kind === "link" ? t`Copy link` : t`Copy to clipboard`;
   const notify = useToastNotification();
   const { copy, copied, pending, status } = useCopyFeedback({
     reportsRefusal: true,
@@ -78,8 +80,8 @@ function PluginHeaderCopy({
           if ((await copy(() => writeClipboardText(value))) === "failed")
             notify(
               kind === "link"
-                ? "Couldn’t copy the link. Try again."
-                : "Couldn’t copy setup instructions. Try again.",
+                ? t`Couldn’t copy the link. Try again.`
+                : t`Couldn’t copy setup instructions. Try again.`,
               "error",
             );
         }}
@@ -96,7 +98,8 @@ function PluginCopyButton({
   kind: "command" | "link";
   value: string;
 }) {
-  const label = kind === "link" ? "Copy link" : "Copy command";
+  const { t } = useLingui();
+  const label = kind === "link" ? t`Copy link` : t`Copy command`;
   const Icon = kind === "link" ? LinkIcon : CopyIcon;
   const { copy, copied, failed, pending, status } = useCopyFeedback({
     reportsRefusal: true,
@@ -189,9 +192,10 @@ export function PluginSetupDialog({
   enabled?: boolean | undefined;
   finalFocus?: DialogProps["finalFocus"];
 }) {
+  const { t } = useLingui();
   const done = useRef<HTMLButtonElement>(null);
   const hasSteps = setup.steps.length > 0;
-  const description = `${setup.name} is installed. Follow these steps to finish setup.`;
+  const description = t`${setup.name} is installed. Follow these steps to finish setup.`;
   const instructions = [
     description,
     ...setup.steps.map(({ title, detail, command }, index) =>
@@ -201,7 +205,9 @@ export function PluginSetupDialog({
   const state =
     enabled === undefined
       ? ""
-      : `${setup.name} is ${enabled ? "enabled" : "disabled"}. `;
+      : enabled
+        ? t`${setup.name} is enabled. `
+        : t`${setup.name} is disabled. `;
   return (
     <Dialog
       open
@@ -209,22 +215,22 @@ export function PluginSetupDialog({
         onDetails ? (
           <span className="flex items-center gap-2 wrap-anywhere">
             <CheckIcon size={20} className="shrink-0" aria-hidden="true" />
-            {setup.name} installed
+            {t`${setup.name} installed`}
           </span>
         ) : (
-          `${setup.name} setup steps`
+          t`${setup.name} setup steps`
         )
       }
       description={
         onDetails
           ? state +
             (hasSteps
-              ? "Follow these steps to finish setup."
-              : "You can manage it in Plugins → Installed.")
+              ? t`Follow these steps to finish setup.`
+              : t`You can manage it in Plugins → Installed.`)
           : undefined
       }
       closeVariant="glass"
-      closeLabel="Dismiss"
+      closeLabel={t`Dismiss`}
       headerActions={
         hasSteps && <PluginHeaderCopy kind="setup" value={instructions} />
       }
@@ -241,10 +247,10 @@ export function PluginSetupDialog({
       actions={
         <>
           {onDetails && (
-            <Button onClick={onDetails}>View plugin details</Button>
+            <Button onClick={onDetails}>{t`View plugin details`}</Button>
           )}
           <Button ref={done} variant="prominent" onClick={onDone}>
-            Close
+            {t`Close`}
           </Button>
         </>
       }

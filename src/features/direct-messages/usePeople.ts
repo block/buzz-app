@@ -1,3 +1,5 @@
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { RelaySession } from "../relay/session";
 import type { Profile } from "../relay/contracts";
@@ -163,7 +165,7 @@ export function usePeople(session: RelaySession, query: string) {
             error:
               reason instanceof Error
                 ? reason.message
-                : "Could not load people.",
+                : i18n._(msg`Could not load people.`),
           }));
         }
       } finally {

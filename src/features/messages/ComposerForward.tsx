@@ -1,6 +1,7 @@
 import { isPrivateForwardSource } from "./is-private-forward-source";
 import { snapshotAttachments } from "../relay/forwarded-message";
 import { useEffect, useState } from "react";
+import { useLingui } from "@lingui/react/macro";
 import { fullSession, type ComposerSession } from "./composer-session";
 import { prepareForwardSource, type ResolvedForward } from "./resolve-forward";
 import type { RelaySession } from "../relay/session";
@@ -131,11 +132,12 @@ export function ComposerForward({
   disabled?: boolean;
   onRemove(): void;
 }) {
+  const { t } = useLingui();
   return (
     <div className={styles.composerPreview}>
       <div className={styles.removeForward}>
         <IconButton
-          aria-label="Remove forwarded message"
+          aria-label={t`Remove forwarded message`}
           icon={<XIcon size={16} />}
           disabled={disabled}
           onClick={onRemove}

@@ -1,3 +1,6 @@
+import { useLingui } from "@lingui/react/macro";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { usePanelTabHost } from "../../features/panels/PanelWorkspace";
 import {
   useEffect,
@@ -87,19 +90,21 @@ function channelSubtitle(channel: ChannelSummary) {
     channel.visibility
   )
     parts.push(
-      generalAccessOptions[
-        generalAccessValue({
-          visibility: channel.visibility,
-          joinRole: channel.joinRole,
-        })
-      ].label,
+      i18n._(
+        generalAccessOptions[
+          generalAccessValue({
+            visibility: channel.visibility,
+            joinRole: channel.joinRole,
+          })
+        ].label,
+      ),
     );
-  if (channel.archived) parts.push("Archived");
+  if (channel.archived) parts.push(i18n._(msg`Archived`));
   const created =
     typeof channel.createdAt === "number"
       ? formatCreatedDate(channel.createdAt)
       : undefined;
-  if (created) parts.push(`Created ${created}`);
+  if (created) parts.push(i18n._(msg`Created ${created}`));
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
@@ -132,6 +137,7 @@ export function ChannelSettingsPanel({
   canOpenLink?(target: string): boolean;
   onOpenLink?(url: string): boolean;
 }) {
+  const { t } = useLingui();
   const tabbed = !!usePanelTabHost();
   const header = useRef<HTMLDivElement>(null);
   const descriptionEditButton = useRef<HTMLButtonElement>(null);
@@ -188,11 +194,11 @@ export function ChannelSettingsPanel({
     const durationValue =
       channel?.ttlSeconds !== undefined
         ? channelDurationLabel(channel.ttlSeconds)
-        : "Ongoing";
+        : t`Ongoing`;
     return (
       <Panel
         as="aside"
-        aria-label="Channel settings"
+        aria-label={t`Channel settings`}
         aria-busy={loading}
         onKeyDown={(event) => {
           // Shift+Escape is Mark all as read, not a dismissal.
@@ -214,13 +220,13 @@ export function ChannelSettingsPanel({
               title={
                 <Tabs
                   variant="navigation"
-                  label="Panel tabs"
+                  label={t`Panel tabs`}
                   value="settings"
                   onValueChange={() => {}}
                   items={[
                     {
                       value: "settings",
-                      label: "Channel settings",
+                      label: t`Channel settings`,
                       icon: <GearIcon size="1rem" />,
                       panelId,
                       onClose: close,
@@ -251,7 +257,7 @@ export function ChannelSettingsPanel({
                       <button
                         type="button"
                         className={styles.settingsTitleAction}
-                        aria-label="Edit channel name"
+                        aria-label={t`Edit channel name`}
                         disabled={edit.pending}
                         aria-busy={edit.pending}
                         aria-description={channel.name}
@@ -325,16 +331,16 @@ export function ChannelSettingsPanel({
                         ) : (
                           <span className={styles.settingsEmptyDescription}>
                             {channel.description === undefined
-                              ? "Not available"
-                              : "No description"}
+                              ? t`Not available`
+                              : t`No description`}
                           </span>
                         )}
                       </div>
                       {edit && (
                         <IconButton
                           ref={descriptionEditButton}
-                          aria-label="Edit description"
-                          title="Edit description"
+                          aria-label={t`Edit description`}
+                          title={t`Edit description`}
                           variant="ghost"
                           size="sm"
                           hint="familiar"
@@ -360,7 +366,7 @@ export function ChannelSettingsPanel({
                   <SettingsGroup>
                     {channel.members && (
                       <SettingsRow
-                        label="Members"
+                        label={t`Members`}
                         value={String(channel.members.length)}
                         onOpen={openMembers}
                       />
@@ -377,9 +383,9 @@ export function ChannelSettingsPanel({
                     )}
                     {showDuration && (
                       <SettingsRow
-                        label="Duration"
+                        label={t`Duration`}
                         value={durationValue}
-                        actionLabel="Edit"
+                        actionLabel={t`Edit`}
                         loading={edit?.pending}
                         onOpen={
                           edit
@@ -405,7 +411,7 @@ export function ChannelSettingsPanel({
             {channel && <ChannelIdFooter key={channel.id} id={channel.id} />}
             {diagnosticsAvailable && (
               <details className={styles.settingsDiagnostics}>
-                <summary>Diagnostics</summary>
+                <summary>{t`Diagnostics`}</summary>
                 <div className={styles.settingsTools}>{children}</div>
               </details>
             )}
@@ -424,7 +430,7 @@ export function ChannelSettingsPanel({
   ) : (
     renderPanel(
       undefined,
-      editable ? <p>Editing is unavailable on this connection.</p> : undefined,
+      editable ? t`Editing is unavailable on this connection.` : undefined,
     )
   );
 }
@@ -444,6 +450,7 @@ function AutoJoinSetting({
   lifecycle: ChannelLifecycleCapability;
   membership: CommunityMembership;
 }) {
+  const { t } = useLingui();
   const role = useSyncExternalStore(
     membership.subscribe,
     () => membership.snapshot().role,
@@ -478,15 +485,15 @@ function AutoJoinSetting({
           message:
             // Setting the same value again is idempotent, so retrying is the check.
             error instanceof ChannelLifecycleUnconfirmed
-              ? "Saved, but not confirmed yet. Try again to check."
+              ? t`Saved, but not confirmed yet. Try again to check.`
               : // A rate limit or a write that never left this device, not a refusal.
                 error instanceof PublishNotSent
-                ? "Not sent. Try again."
+                ? t`Not sent. Try again.`
                 : (relayRefusal(error) ??
                   // A refused sign-in, which says nothing about the role.
                   authRefusal(error) ??
                   (error instanceof PublishRejected
-                    ? "Only community owners and admins can change this."
+                    ? t`Only community owners and admins can change this.`
                     : error instanceof Error
                       ? error.message
                       : String(error))),
@@ -499,9 +506,9 @@ function AutoJoinSetting({
   return (
     <SwitchPreferenceRow
       icon={<SparklesIcon size={16} />}
-      label="Starter channel"
-      description="New community members are added to this channel automatically."
-      aria-label="Starter channel for new members"
+      label={t`Starter channel`}
+      description={t`New community members are added to this channel automatically.`}
+      aria-label={t`Starter channel for new members`}
       aria-describedby={error ? alert : undefined}
       checked={!!channel.autoJoin}
       disabled={disabled}
@@ -570,17 +577,18 @@ function AccessRow({
   canChange: boolean;
   onOpen(trigger: HTMLButtonElement): void;
 }) {
+  const { t } = useLingui();
   const { label } = generalAccessOptions[access];
   return (
     <SettingsRow
-      label="Access"
-      value={label}
+      label={t`Access`}
+      value={t(label)}
       valueIcon={
         access === "private" ? (
           <LockIcon size={14} aria-hidden="true" />
         ) : undefined
       }
-      actionLabel="Change"
+      actionLabel={t`Change`}
       onOpen={canChange ? onOpen : undefined}
     />
   );
@@ -602,6 +610,8 @@ function SettingsRow({
   loading?: boolean | undefined;
   onOpen?: ((trigger: HTMLButtonElement) => void) | undefined;
 }) {
+  const { t } = useLingui();
+  const lowerLabel = label.toLowerCase();
   const trailing = (
     <span className={styles.settingsRowValue}>
       {valueIcon}
@@ -625,9 +635,7 @@ function SettingsRow({
       title={label}
       loading={loading}
       aria-label={
-        actionLabel
-          ? `${actionLabel} ${label.toLowerCase()}`
-          : `View ${label.toLowerCase()}`
+        actionLabel ? t`${actionLabel} ${lowerLabel}` : t`View ${lowerLabel}`
       }
       aria-description={value}
       aria-haspopup="dialog"
@@ -638,6 +646,7 @@ function SettingsRow({
 }
 
 function ChannelIdFooter({ id }: { id: string }) {
+  const { t } = useLingui();
   const { copied, pending, copy, status } = useCopyFeedback();
   const [failed, setFailed] = useState(false);
   async function handleCopy() {
@@ -652,7 +661,7 @@ function ChannelIdFooter({ id }: { id: string }) {
         variant="ghost"
         size="row"
         shape="control"
-        aria-label="Copy channel id"
+        aria-label={t`Copy channel id`}
         aria-description={id}
         aria-haspopup="false"
         disabled={pending}
@@ -661,7 +670,7 @@ function ChannelIdFooter({ id }: { id: string }) {
       >
         <span className={styles.settingsFooterContent}>
           <span className={styles.settingsFooterCopy}>
-            <span>Channel ID</span>
+            <span>{t`Channel ID`}</span>
             <span className={styles.settingsFooterValue}>{id}</span>
           </span>
           <span className={styles.settingsDetailIcon} aria-hidden="true">
@@ -673,7 +682,7 @@ function ChannelIdFooter({ id }: { id: string }) {
       {failed && (
         <div className={styles.settingsFooterError}>
           <p role="alert" className="text-danger">
-            Couldn’t copy channel ID. Copy it below or try again.
+            {t`Couldn’t copy channel ID. Copy it below or try again.`}
           </p>
           <code className={styles.settingsFooterFallback}>{id}</code>
         </div>

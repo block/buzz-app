@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import {
   PluginSetupDialog,
   usePluginReview,
@@ -25,7 +26,7 @@ export function PluginMenu({
   plugin,
   plugins,
   busy,
-  label = "More plugin actions",
+  label,
   productDialog,
   setup,
   onRemoved,
@@ -42,6 +43,7 @@ export function PluginMenu({
   onReinstall?: ((trigger: HTMLElement | null) => void) | undefined;
   openUpdateSettings?: boolean;
 }) {
+  const { t } = useLingui();
   const deleteTrigger = useRef<HTMLButtonElement>(null);
   const cancelDelete = useRef<HTMLButtonElement>(null);
   const rollBack = useRef<HTMLButtonElement>(null);
@@ -59,6 +61,8 @@ export function PluginMenu({
   const [rollbackError, setRollbackError] = useState<string | null>(null);
   const [showSetup, setShowSetup] = useState(false);
   const [showAccess, setShowAccess] = useState(false);
+  const name = plugin.manifest.name;
+  const triggerLabel = label ?? t`More plugin actions`;
   usePluginReview(!!productDialog && (showAccess || (showSetup && !!setup)));
   if (plugin.source !== "external") return null;
   const updates =
@@ -78,7 +82,7 @@ export function PluginMenu({
           render={
             <IconButton
               ref={deleteTrigger}
-              aria-label={label}
+              aria-label={triggerLabel}
               size="sm"
               disabled={busy}
               icon={<DotsThreeIcon size={16} aria-hidden="true" />}
@@ -87,17 +91,19 @@ export function PluginMenu({
         />
         <MenuPopup
           align="end"
-          aria-label="Plugin actions"
+          aria-label={t`Plugin actions`}
           finalFocus={
             confirmDelete || confirmRollback || showAccess || showSetup
               ? false
               : deleteTrigger
           }
         >
-          <MenuItem onClick={() => setShowAccess(true)}>Review access</MenuItem>
+          <MenuItem onClick={() => setShowAccess(true)}>
+            {t`Review access`}
+          </MenuItem>
           {setup && (
             <MenuItem onClick={() => setShowSetup(true)}>
-              Review setup steps
+              {t`Review setup steps`}
             </MenuItem>
           )}
           {updates && (
@@ -112,7 +118,7 @@ export function PluginMenu({
                 )
               }
             >
-              Check for updates automatically
+              {t`Check for updates automatically`}
             </MenuCheckboxItem>
           )}
           {onReinstall && (
@@ -128,7 +134,7 @@ export function PluginMenu({
                 setConfirmRollback(true);
               }}
             >
-              Roll back
+              {t`Roll back`}
             </MenuItem>
           )}
           {plugin.source === "external" && (
@@ -140,7 +146,7 @@ export function PluginMenu({
                 setConfirmDelete(true);
               }}
             >
-              Delete
+              {t`Delete`}
             </MenuItem>
           )}
         </MenuPopup>
@@ -160,16 +166,18 @@ export function PluginMenu({
         closeVariant={productDialog ? "glass" : "subtle"}
         open={showAccess}
         onOpenChange={setShowAccess}
-        title="What this plugin can do"
+        title={t`What this plugin can do`}
         finalFocus={deleteTrigger}
-        actions={<Button onClick={() => setShowAccess(false)}>Done</Button>}
+        actions={
+          <Button onClick={() => setShowAccess(false)}>{t`Done`}</Button>
+        }
       >
         <PluginAccessReview manifest={plugin.manifest} />
       </Dialog>
       {confirmRollback && (
         <AlertDialog
-          title={`Roll back ${plugin.manifest.name}?`}
-          description="Restore the previous installed version. You can update again from the source folder or repository."
+          title={t`Roll back ${name}?`}
+          description={t`Restore the previous installed version. You can update again from the source folder or repository.`}
           pending={busy || rollingBack}
           initialFocus={rollBack}
           finalFocus={deleteTrigger}
@@ -180,7 +188,7 @@ export function PluginMenu({
                 disabled={busy || rollingBack}
                 onClick={() => setConfirmRollback(false)}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 ref={rollBack}
@@ -207,14 +215,14 @@ export function PluginMenu({
                     else
                       setRollbackError(
                         plugins.snapshot().error ??
-                          "Plugin rollback wasn’t confirmed. Try again.",
+                          t`Plugin rollback wasn’t confirmed. Try again.`,
                       );
                   } finally {
                     setRollingBack(false);
                   }
                 }}
               >
-                Roll back
+                {t`Roll back`}
               </Button>
             </>
           }
@@ -228,8 +236,8 @@ export function PluginMenu({
       )}
       {confirmDelete && (
         <AlertDialog
-          title={`Delete ${plugin.manifest.name}?`}
-          description={`Removes this plugin and its rollback history from Buzz. You can install it again later.${protection ?? ""}`}
+          title={t`Delete ${name}?`}
+          description={`${t`Removes this plugin and its rollback history from Buzz. You can install it again later.`}${protection ?? ""}`}
           pending={busy || deleting}
           finalFocus={deleteTrigger}
           initialFocus={cancelDelete}
@@ -241,7 +249,7 @@ export function PluginMenu({
                 disabled={busy || deleting}
                 onClick={() => setConfirmDelete(false)}
               >
-                Cancel
+                {t`Cancel`}
               </Button>
               <Button
                 variant="destructive"
@@ -257,14 +265,14 @@ export function PluginMenu({
                     } else
                       setDeleteError(
                         plugins.snapshot().error ??
-                          "Plugin deletion wasn’t confirmed. Try again.",
+                          t`Plugin deletion wasn’t confirmed. Try again.`,
                       );
                   } finally {
                     setDeleting(false);
                   }
                 }}
               >
-                Delete plugin
+                {t`Delete plugin`}
               </Button>
             </>
           }

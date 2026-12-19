@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import type { Identity } from "./integrations";
 import styles from "./Webhooks.module.css";
@@ -51,11 +52,12 @@ export function OwnerName({
   owner: string | undefined;
   identity: (pubkey: string) => Identity;
 }) {
-  if (!owner) return "Unknown owner";
-  if (owner === viewer) return "Yours";
+  const { t } = useLingui();
+  if (!owner) return t`Unknown owner`;
+  if (owner === viewer) return t`Yours`;
   return (
     <>
-      Owner <IdentityName identity={identity(owner)} />
+      {t`Owner`} <IdentityName identity={identity(owner)} />
     </>
   );
 }

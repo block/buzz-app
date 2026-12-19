@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { SearchField } from "../../shared/design-system/ui/SearchField";
 import { Button } from "../../shared/design-system/ui/Button";
@@ -36,6 +37,7 @@ export function GifPicker({
   onQueryChange(query: string): void;
   select(gif: KlipyGif): void;
 }) {
+  const { t } = useLingui();
   const [query, setQuery] = useState(initialQuery);
   const [gifs, setGifs] = useState<KlipyGif[]>();
   const [error, setError] = useState<string>();
@@ -72,8 +74,8 @@ export function GifPicker({
           variant="capsule"
           inputRef={input}
           aria-describedby={unavailable ? unavailableId : undefined}
-          label="Search GIFs"
-          placeholder="Search GIFs"
+          label={t`Search GIFs`}
+          placeholder={t`Search GIFs`}
           spellCheck={false}
           autoCorrect="off"
           autoCapitalize="off"
@@ -102,7 +104,7 @@ export function GifPicker({
                   retryDiscovery();
                 }}
               >
-                Retry GIF availability
+                {t`Retry GIF availability`}
               </Button>
             )}
           </div>
@@ -110,7 +112,7 @@ export function GifPicker({
           <div
             className={styles.gifLoading}
             role="status"
-            aria-label="Loading GIFs"
+            aria-label={t`Loading GIFs`}
           >
             {LOADING_TILES.map((tile) => (
               <span key={tile} />
@@ -126,34 +128,37 @@ export function GifPicker({
                 retry(attempt + 1);
               }}
             >
-              Try again
+              {t`Try again`}
             </Button>
           </div>
         ) : gifs?.length ? (
           <div className={styles.gifGrid} data-testid="klipy-gif-grid">
-            {gifs.map((gif) => (
-              <button
-                key={`${gif.id}-${gif.slug}`}
-                type="button"
-                aria-label={`Choose ${gif.title}`}
-                title={gif.title}
-                onClick={() => select(gif)}
-              >
-                <img
-                  src={gif.preview.url}
-                  alt={gif.title}
-                  width={gif.preview.width}
-                  height={gif.preview.height}
-                  loading="lazy"
-                />
-              </button>
-            ))}
+            {gifs.map((gif) => {
+              const title = gif.title;
+              return (
+                <button
+                  key={`${gif.id}-${gif.slug}`}
+                  type="button"
+                  aria-label={t`Choose ${title}`}
+                  title={title}
+                  onClick={() => select(gif)}
+                >
+                  <img
+                    src={gif.preview.url}
+                    alt={title}
+                    width={gif.preview.width}
+                    height={gif.preview.height}
+                    loading="lazy"
+                  />
+                </button>
+              );
+            })}
           </div>
         ) : (
-          <div className={styles.gifEmpty}>No GIFs found.</div>
+          <div className={styles.gifEmpty}>{t`No GIFs found.`}</div>
         )}
       </div>
-      <div className={styles.gifAttribution}>Powered by KLIPY</div>
+      <div className={styles.gifAttribution}>{t`Powered by KLIPY`}</div>
     </div>
   );
 }

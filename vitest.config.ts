@@ -1,5 +1,6 @@
 import { configDefaults, defineConfig } from "vitest/config";
 import { fixtureAliases } from "./tests/relay-config.ts";
+import { linguiPlugin } from "./tests/lingui-plugin.mjs";
 const workerLimit = process.env.BUZZ_TEST_WORKERS;
 const maxWorkers = workerLimit === undefined ? undefined : Number(workerLimit);
 if (
@@ -42,6 +43,7 @@ const baseExclude = process.env.BUZZ_FLAKE_CHECK_FIXTURE
     ];
 
 export default defineConfig({
+  plugins: [linguiPlugin()],
   define: {
     "import.meta.env.VITE_BUZZ_COMMUNITY_ALIASES":
       JSON.stringify(fixtureAliases),

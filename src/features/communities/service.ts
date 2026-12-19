@@ -2,6 +2,8 @@ import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: Client identity and membership selection outlive community query sessions.
 import type { LocalAgents } from "../agents/local";
 import type { IdentityNames } from "../identity-names/service";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../localization/service";
 import { createPresenceActivity } from "../presence/activity";
 import { Context } from "@deepseek-ai/cordis";
 import {
@@ -195,7 +197,7 @@ export function createCommunities(
       // store that never saves should not read as the same retry every time.
       if (required)
         throw new Error(
-          "Could not save this community on this device. Try again.",
+          i18n._(msg`Could not save this community on this device. Try again.`),
           { cause: error },
         );
       // Preferences are best effort; storage failure must not strand a remote join.

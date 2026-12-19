@@ -1,4 +1,7 @@
 // Adapted from block/buzz desktop workflow helpers at b9392d9d.
+import { msg, plural } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
+
 const DURATION_PARTS_PATTERN =
   /^\s*(?:(\d+)\s*w)?\s*(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?\s*$/i;
 
@@ -58,14 +61,10 @@ export function formatDurationSeconds(totalSeconds: number): string {
   return parts.join(" ");
 }
 
-function verboseUnit(value: number, unit: string): string {
-  return `${value} ${unit}${value === 1 ? "" : "s"}`;
-}
-
 /** Format whole seconds with fully spelled-out units for summary UI. */
 export function formatDurationSecondsVerbose(totalSeconds: number): string {
   if (!Number.isSafeInteger(totalSeconds) || totalSeconds < 0) return "";
-  if (totalSeconds === 0) return "0 seconds";
+  if (totalSeconds === 0) return i18n._(msg`0 seconds`);
 
   const weeks = Math.floor(totalSeconds / SECONDS_PER_WEEK);
   const days = Math.floor((totalSeconds % SECONDS_PER_WEEK) / SECONDS_PER_DAY);
@@ -76,11 +75,13 @@ export function formatDurationSecondsVerbose(totalSeconds: number): string {
   const seconds = totalSeconds % SECONDS_PER_MINUTE;
   const parts: string[] = [];
 
-  if (weeks > 0) parts.push(verboseUnit(weeks, "week"));
-  if (days > 0) parts.push(verboseUnit(days, "day"));
-  if (hours > 0) parts.push(verboseUnit(hours, "hour"));
-  if (minutes > 0) parts.push(verboseUnit(minutes, "minute"));
-  if (seconds > 0) parts.push(verboseUnit(seconds, "second"));
+  if (weeks > 0) parts.push(plural(weeks, { one: "# week", other: "# weeks" }));
+  if (days > 0) parts.push(plural(days, { one: "# day", other: "# days" }));
+  if (hours > 0) parts.push(plural(hours, { one: "# hour", other: "# hours" }));
+  if (minutes > 0)
+    parts.push(plural(minutes, { one: "# minute", other: "# minutes" }));
+  if (seconds > 0)
+    parts.push(plural(seconds, { one: "# second", other: "# seconds" }));
 
   return parts.join(" ");
 }

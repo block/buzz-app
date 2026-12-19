@@ -1,3 +1,5 @@
+import { useLingui } from "@lingui/react/macro";
+import { plural } from "@lingui/core/macro";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import type { SidebarSortMode } from "../../features/relay/sidebar-sort";
@@ -58,8 +60,6 @@ export type SidebarViewHidden = {
   select: (channel: ChannelSummary) => void;
 };
 
-const daysLabel = (days: number) => `${days} ${days === 1 ? "day" : "days"}`;
-
 /**
  * A card's view choices in its ••• menu: the Sort and Filter submenus, then
  * Layout at the top level since it doesn't sort.
@@ -86,6 +86,9 @@ export function SidebarViewMenuItems({
     | { value: "list" | "icons"; set: (value: "list" | "icons") => void }
     | undefined;
 }) {
+  const { t } = useLingui();
+  const daysLabel = (days: number) =>
+    t`${plural(days, { one: "# day", other: "# days" })}`;
   const hasSortToggles = !!unreadsFirst || !!sortModifiers?.length;
   if (!sort && !hasSortToggles && !filter && !display) return null;
   const preset =
@@ -106,19 +109,19 @@ export function SidebarViewMenuItems({
             <MenuIcon>
               <ArrowsDownUpIcon size={14} />
             </MenuIcon>
-            Sort
+            {t`Sort`}
           </MenuSubmenuTrigger>
-          <MenuSubmenuPopup aria-label={`Sort ${title}`} finalFocus={false}>
+          <MenuSubmenuPopup aria-label={t`Sort ${title}`} finalFocus={false}>
             {sort && (
               <MenuRadioGroup
                 value={sort.value}
                 onValueChange={(mode) => sort.change(mode as SidebarSortMode)}
               >
                 <MenuRadioItem value="recent" selection="highlight">
-                  Recent
+                  {t`Recent`}
                 </MenuRadioItem>
                 <MenuRadioItem value="alpha" selection="highlight">
-                  A–Z
+                  {t`A–Z`}
                 </MenuRadioItem>
                 {/* Only when a plugin contributes its own order. */}
                 {sort.modes?.map((mode) => (
@@ -138,7 +141,7 @@ export function SidebarViewMenuItems({
                 checked={unreadsFirst.on}
                 onCheckedChange={unreadsFirst.set}
               >
-                Unreads first
+                {t`Unreads first`}
               </MenuCheckboxItem>
             )}
             {sortModifiers?.map((modifier) => (
@@ -159,9 +162,9 @@ export function SidebarViewMenuItems({
             <MenuIcon>
               <Filter2Icon size={14} />
             </MenuIcon>
-            Filter
+            {t`Filter`}
           </MenuSubmenuTrigger>
-          <MenuSubmenuPopup aria-label={`Filter ${title}`} finalFocus={false}>
+          <MenuSubmenuPopup aria-label={t`Filter ${title}`} finalFocus={false}>
             <MenuRadioGroup
               value={filterValue}
               onValueChange={(value) => {
@@ -183,14 +186,14 @@ export function SidebarViewMenuItems({
                 selection="highlight"
                 disabled={filter.disabled}
               >
-                All
+                {t`All`}
               </MenuRadioItem>
               <MenuRadioItem
                 value="unreads"
                 selection="highlight"
                 disabled={filter.disabled}
               >
-                Unreads
+                {t`Unreads`}
               </MenuRadioItem>
               {SIDEBAR_FILTER_DAYS.map((days) => (
                 <MenuRadioItem
@@ -210,8 +213,8 @@ export function SidebarViewMenuItems({
                   onClick={customFilter}
                 >
                   {preset || filter.days === undefined
-                    ? "Custom…"
-                    : `Custom (${daysLabel(filter.days)})`}
+                    ? t`Custom…`
+                    : t`Custom (${daysLabel(filter.days)})`}
                 </MenuRadioItem>
               )}
             </MenuRadioGroup>
@@ -221,8 +224,8 @@ export function SidebarViewMenuItems({
                 <MenuGroup>
                   <MenuGroupLabel emphasis="quiet">
                     {filter.unreads || filter.days === undefined
-                      ? "No unread messages"
-                      : `No activity in the last ${daysLabel(filter.days)}`}
+                      ? t`No unread messages`
+                      : t`No activity in the last ${daysLabel(filter.days)}`}
                   </MenuGroupLabel>
                   {hidden.rows.map((channel) =>
                     hidden.session ? (
@@ -255,7 +258,7 @@ export function SidebarViewMenuItems({
         <>
           {(sort || hasSortToggles || filter) && <MenuSeparator />}
           <MenuGroup>
-            <MenuGroupLabel emphasis="quiet">Layout</MenuGroupLabel>
+            <MenuGroupLabel emphasis="quiet">{t`Layout`}</MenuGroupLabel>
             <MenuRadioGroup
               value={display.value}
               onValueChange={(value) =>
@@ -266,13 +269,13 @@ export function SidebarViewMenuItems({
                 <MenuIcon>
                   <ListBulletsIcon size={14} />
                 </MenuIcon>
-                List
+                {t`List`}
               </MenuRadioItem>
               <MenuRadioItem value="icons" selection="highlight">
                 <MenuIcon>
                   <SquaresFourIcon size={14} />
                 </MenuIcon>
-                Icons
+                {t`Icons`}
               </MenuRadioItem>
             </MenuRadioGroup>
           </MenuGroup>

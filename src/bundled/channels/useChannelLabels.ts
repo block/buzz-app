@@ -1,5 +1,6 @@
 import { useIdentityNames } from "../../features/identity-names/react";
 import type { IdentityNameView } from "../../features/identity-names/service";
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { ProfileQueries } from "../../features/relay/profile-directory";
@@ -26,6 +27,7 @@ export function useChannelLabels(
   nameCandidates?: readonly string[],
   enrich = true,
 ) {
+  const { t } = useLingui();
   const resolveName = useIdentityNames(names);
   const channels = useMemo(() => roster.filter(listed), [roster]);
   const key = useMemo(
@@ -77,6 +79,7 @@ export function useChannelLabels(
         profiles: typeof profiles;
         resolveName: typeof resolveName;
         nameCandidates: typeof nameCandidates;
+        t: typeof t;
       }
     >(),
   );
@@ -90,7 +93,8 @@ export function useChannelLabels(
         if (
           previous?.profiles === profiles &&
           previous.resolveName === resolveName &&
-          previous.nameCandidates === nameCandidates
+          previous.nameCandidates === nameCandidates &&
+          previous.t === t
         )
           return previous.channel;
         const name = channel.participants.length
@@ -103,7 +107,7 @@ export function useChannelLabels(
                 ),
               ),
             ).join(", ")
-          : "Notes to self";
+          : t`Notes to self`;
         const result =
           previous?.name === name ? previous.channel : { ...channel, name };
         labelled.current.set(channel, {
@@ -112,10 +116,11 @@ export function useChannelLabels(
           profiles,
           resolveName,
           nameCandidates,
+          t,
         });
         return result;
       }),
-    [roster, profiles, resolveName, nameCandidates],
+    [roster, profiles, resolveName, nameCandidates, t],
   );
   const labelledChannels = useMemo(() => joined.filter(listed), [joined]);
   // The agents each DM's name leaves out, keyed by channel, for its row.

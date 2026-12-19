@@ -1,5 +1,7 @@
 import { Component, createRef } from "react";
+import { msg } from "@lingui/core/macro";
 import { Button } from "../shared/design-system/ui/Button";
+import { i18n } from "../features/localization/service";
 
 type FocusTarget = { refresh: HTMLButtonElement; focusVisible: boolean };
 
@@ -21,7 +23,7 @@ export class TranscriptPreviewNotice extends Component<{
     const refresh = button
       .closest("[data-transcript]")
       ?.querySelector<HTMLButtonElement>(
-        '[data-transcript-header] button[aria-label="Refresh transcript"]',
+        `[data-transcript-header] button[aria-label="${i18n._(msg`Refresh transcript`)}"]`,
       );
     return refresh
       ? { refresh, focusVisible: button.matches(":focus-visible") }
@@ -49,8 +51,8 @@ export class TranscriptPreviewNotice extends Component<{
   render() {
     if (!this.props.partial) return null;
     return (
-      <div className="text-body-sm text-subtle">
-        Earlier activity is not loaded.{" "}
+      <div className="text-body-sm text-subtle" lang={i18n.locale}>
+        {i18n._(msg`Earlier activity is not loaded.`)}{" "}
         <Button
           ref={this.load}
           variant="plain"
@@ -58,7 +60,7 @@ export class TranscriptPreviewNotice extends Component<{
           loading={this.props.loading ?? false}
           onClick={this.props.onLoad}
         >
-          Load earlier activity
+          {i18n._(msg`Load earlier activity`)}
         </Button>
       </div>
     );

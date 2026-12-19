@@ -1,4 +1,6 @@
 import type { ReactNode } from "react";
+import { plural } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { PencilSimpleIcon } from "../../shared/design-system/icons/index";
 import type { Profile } from "../relay/contracts";
@@ -45,6 +47,7 @@ export function ReplySummary({
   unreadLabel?: string | undefined;
   unreadCount?: number;
 }) {
+  const { t } = useLingui();
   const newest = [...new Set(participants)].filter(
     (id) => !workingParticipants.includes(id),
   );
@@ -77,12 +80,12 @@ export function ReplySummary({
       {(count > 0 || !(hideEmptyLabel || draft)) && (
         <span>
           {count > 0
-            ? `${count} ${count === 1 ? "reply" : "replies"}`
-            : "View thread"}
+            ? plural(count, { one: "# reply", other: "# replies" })
+            : t`View thread`}
         </span>
       )}
       {unreadCount ? (
-        <span>({unreadCount} new)</span>
+        <span>{t`({unreadCount} new)`}</span>
       ) : unreadLabel ? (
         <span
           className={styles.threadUnread}
@@ -94,7 +97,7 @@ export function ReplySummary({
         <span className={styles.threadDraft} data-thread-draft="">
           {replied && <span aria-hidden="true">·</span>}
           <PencilSimpleIcon size={14} aria-hidden="true" />
-          {replied ? "Draft" : "Draft reply"}
+          {replied ? t`Draft` : t`Draft reply`}
         </span>
       )}
     </>

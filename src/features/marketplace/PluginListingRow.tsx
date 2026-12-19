@@ -6,6 +6,9 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
+import { i18n } from "../localization/service";
 import { PuzzleIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Badge } from "../../shared/design-system/ui/Badge";
@@ -112,6 +115,26 @@ function PluginRowContent({
   );
 }
 
+/** The row action's resting label and the button's accessible name, both
+ * host copy around the plugin name. */
+const rowActionLabels: Record<
+  "Install" | "Update" | "Manage",
+  MessageDescriptor
+> = {
+  Install: msg`Install`,
+  Update: msg`Update`,
+  Manage: msg`Manage`,
+};
+
+const rowActionAriaLabels: Record<
+  "Install" | "Update" | "Manage",
+  (name: string) => string
+> = {
+  Install: (name: string) => i18n._(msg`Install ${name}`.id, { name }),
+  Update: (name: string) => i18n._(msg`Update ${name}`.id, { name }),
+  Manage: (name: string) => i18n._(msg`Manage ${name}`.id, { name }),
+};
+
 export function pluginRowAction(
   label: "Install" | "Update" | "Manage",
   name: string,
@@ -122,11 +145,11 @@ export function pluginRowAction(
     <Button
       size="sm"
       variant={hovered ? "prominent" : "subtle"}
-      aria-label={`${label} ${name}`}
+      aria-label={rowActionAriaLabels[label](name)}
       disabled={disabled}
       onClick={onClick}
     >
-      {label}
+      {i18n._(rowActionLabels[label])}
     </Button>
   );
 }

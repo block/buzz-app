@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isApplePlatform } from "../../features/shortcuts/format";
 import { AlertDialog } from "../../shared/design-system/ui/AlertDialog";
@@ -42,6 +43,7 @@ export function ClaudeSettings({
   clearKey(): Promise<void>;
   connection?: ClaudeConnection | undefined;
 }) {
+  const { t } = useLingui();
   const [configured, setConfigured] = useState<boolean>();
   const [own, setOwn] = useState<Credentials["own"]>();
   const [checking, setChecking] = useState(true);
@@ -162,7 +164,7 @@ export function ClaudeSettings({
       <div className="mt-section-gap grid gap-section-gap">
         <LoadingRegion
           pending={checking}
-          label="Checking for a saved key…"
+          label={t`Checking for a saved key…`}
           statusVisibility="screen-reader"
           feedback={
             connectionOpen && configured === false ? undefined : feedback
@@ -274,7 +276,7 @@ export function ClaudeSettings({
             >
               <LoadingRegion
                 pending={checking}
-                label="Checking for a saved key…"
+                label={t`Checking for a saved key…`}
                 statusVisibility="screen-reader"
                 feedback={feedback}
               >

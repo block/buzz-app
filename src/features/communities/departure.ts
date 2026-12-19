@@ -1,7 +1,14 @@
+import { msg } from "@lingui/core/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { requestLeave, type LeaveOutcome } from "./api";
 import { RelayPolicyError } from "./destination";
 import type { PurgeFailure } from "./device-state";
 import type { Communities, Membership } from "./service";
+
+type Translate = (
+  message: MessageDescriptor,
+  values?: Record<string, unknown>,
+) => string;
 
 export class CommunityDepartureError extends Error {
   constructor(
@@ -95,19 +102,25 @@ export async function departCommunity(
  * follows a leave its relay never settled, which may still have applied, so
  * the notice cannot claim the membership is unchanged. */
 export function departedText(
+  t: Translate,
   name: string,
   departure: Departure,
 ): [string, "success" | "info"] {
   const residue = departure.residue.length > 0;
   if (departure.intent === "remove") {
-    const removed = `${name} was removed from this device. Its relay didn’t confirm the leave, so you may still be a member.`;
+    const removed = t(
+      msg`${name} was removed from this device. Its relay didn’t confirm the leave, so you may still be a member.`,
+      { name },
+    );
     return [
-      residue ? `${removed} Some saved data couldn’t be cleared.` : removed,
+      residue
+        ? `${removed} ${t(msg`Some saved data couldn’t be cleared.`)}`
+        : removed,
       "success",
     ];
   }
   return [
-    leftCommunityText(name, departure.outcome, residue),
+    leftCommunityText(t, name, departure.outcome, residue),
     departure.outcome === "left" ? "success" : "info",
   ];
 }
@@ -115,6 +128,7 @@ export function departedText(
 /** Once the relay accepts a leave, a device persistence failure has different
  * recovery copy from a request it never settled. */
 export function departureFailureText(
+  t: Translate,
   name: string,
   intent: DepartureIntent,
   error: unknown,
@@ -122,41 +136,73 @@ export function departureFailureText(
   const departure =
     error instanceof CommunityDepartureError ? error : undefined;
   if (intent === "remove")
-    return deviceRemovalFailureText(name, departure?.reason ?? error);
+    return deviceRemovalFailureText(t, name, departure?.reason ?? error);
   return departure?.phase === "device"
-    ? leaveCleanupFailureText(name, departure.reason, departure.outcome)
-    : leaveCommunityFailureText(name, departure?.reason ?? error);
+    ? leaveCleanupFailureText(t, name, departure.reason, departure.outcome)
+    : leaveCommunityFailureText(t, name, departure?.reason ?? error);
 }
 
-export function removedFromDeviceText(name: string, residue: boolean) {
-  const result = `${name} was removed from this device. Your membership wasn’t changed. You can add it again later.`;
-  return residue ? `${result} Some saved data couldn’t be cleared.` : result;
+export function removedFromDeviceText(
+  t: Translate,
+  name: string,
+  residue: boolean,
+) {
+  const result = t(
+    msg`${name} was removed from this device. Your membership wasn’t changed. You can add it again later.`,
+    { name },
+  );
+  return residue
+    ? `${result} ${t(msg`Some saved data couldn’t be cleared.`)}`
+    : result;
 }
 
 /** What the relay settled, plus whether any saved data outlived the purge. */
 export function leftCommunityText(
+  t: Translate,
   name: string,
   outcome: LeaveOutcome,
   residue: boolean,
 ) {
   const settled =
     outcome === "already-absent"
-      ? `You were no longer a member of ${name}, so it was removed from this device.`
+      ? t(
+          msg`You were no longer a member of ${name}, so it was removed from this device.`,
+          { name },
+        )
       : outcome === "access-revoked"
-        ? `You’re currently banned from ${name}, so the leave was refused. It was removed from this device and can be added again by its URL if access is restored.`
-        : `Left ${name}.`;
-  return residue ? `${settled} Some saved data couldn’t be cleared.` : settled;
+        ? t(
+            msg`You’re currently banned from ${name}, so the leave was refused. It was removed from this device and can be added again by its URL if access is restored.`,
+            { name },
+          )
+        : t(msg`Left ${name}.`, { name });
+  return residue
+    ? `${settled} ${t(msg`Some saved data couldn’t be cleared.`)}`
+    : settled;
 }
 
-export function deviceRemovalFailureText(name: string, error: unknown) {
+export function deviceRemovalFailureText(
+  t: Translate,
+  name: string,
+  error: unknown,
+) {
   if (error instanceof RelayPolicyError) return error.message;
-  const reason =
-    wordsOf(error instanceof Error ? error.cause : undefined) || wordsOf(error);
-  return `Couldn’t remove ${name} from this device${reason ? ` (${reason.replace(/\.$/, "")})` : ""}. Try again.`;
+  // Strip the trailing period before interpolation: the Lingui macro captures
+  // the template values, and I18n._ prefers the descriptor's captured values
+  // over call-time ones, so overriding an interpolated placeholder here would
+  // be silently shadowed.
+  const reason = (
+    wordsOf(error instanceof Error ? error.cause : undefined) || wordsOf(error)
+  ).replace(/\.$/, "");
+  return reason
+    ? t(msg`Couldn’t remove ${name} from this device (${reason}). Try again.`, {
+        name,
+      })
+    : t(msg`Couldn’t remove ${name} from this device. Try again.`, { name });
 }
 
 /** The relay has answered; only the device record failed before it changed. */
 export function leaveCleanupFailureText(
+  t: Translate,
   name: string,
   error: unknown,
   outcome: LeaveOutcome = "left",
@@ -166,10 +212,19 @@ export function leaveCleanupFailureText(
   ).replace(/\.$/, "");
   const details = reason ? ` (${reason})` : "";
   if (outcome === "already-absent")
-    return `The relay no longer had a membership for ${name}, but this device couldn’t finish removing it${details}. Try again.`;
+    return t(
+      msg`The relay no longer had a membership for ${name}, but this device couldn’t finish removing it${details}. Try again.`,
+      { name, details },
+    );
   if (outcome === "access-revoked")
-    return `The leave was refused because you’re currently banned from ${name}, and this device couldn’t finish removing it${details}. Try again.`;
-  return `Left ${name}, but this device couldn’t finish cleaning up${details}. Leave it again to finish.`;
+    return t(
+      msg`The leave was refused because you’re currently banned from ${name}, and this device couldn’t finish removing it${details}. Try again.`,
+      { name, details },
+    );
+  return t(
+    msg`Left ${name}, but this device couldn’t finish cleaning up${details}. Leave it again to finish.`,
+    { name, details },
+  );
 }
 
 const OWNER_REFUSAL = "invalid: relay owner cannot leave";
@@ -185,11 +240,18 @@ export function leaveUnsettled(error: unknown) {
   );
 }
 
-export function leaveCommunityFailureText(name: string, error: unknown) {
+export function leaveCommunityFailureText(
+  t: Translate,
+  name: string,
+  error: unknown,
+) {
   if (error instanceof RelayPolicyError) return error.message;
   const reason = error instanceof Error ? error.message : "";
-  if (reason === OWNER_REFUSAL) return `The relay owner can’t leave ${name}.`;
-  return `Couldn’t leave ${name}. Check your connection and try again.`;
+  if (reason === OWNER_REFUSAL)
+    return t(msg`The relay owner can’t leave ${name}.`, { name });
+  return t(msg`Couldn’t leave ${name}. Check your connection and try again.`, {
+    name,
+  });
 }
 
 const wordsOf = (error: unknown) =>

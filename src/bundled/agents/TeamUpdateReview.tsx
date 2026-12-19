@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useState, useSyncExternalStore } from "react";
 import { Button } from "../../shared/design-system/ui/Button";
 import { Dialog } from "../../shared/design-system/ui/Dialog";
@@ -25,12 +26,15 @@ function TeamUpdateDialog({
   agents: Agents;
   request: TeamUpdateRequest;
 }) {
+  const { t } = useLingui();
   const [name, setName] = useState(request.name ?? request.base.name);
   const [instructions, setInstructions] = useState(
     request.instructions ?? request.base.instructions,
   );
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const baseName = request.base.name;
+  const requesterName = request.requesterName;
   const save = async () => {
     setPending(true);
     setError("");
@@ -50,8 +54,8 @@ function TeamUpdateDialog({
       onOpenChange={(open) => {
         if (!open && !pending) agents.dismissTeamUpdate(request.id);
       }}
-      title={`Edit ${request.base.name}`}
-      description={`${request.requesterName} proposed these changes. Nothing changes until you save.`}
+      title={t`Edit ${baseName}`}
+      description={t`${requesterName} proposed these changes. Nothing changes until you save.`}
       height="content"
       chromeSpacing="padded"
       actions={
@@ -61,19 +65,19 @@ function TeamUpdateDialog({
           disabled={!name.trim()}
           onClick={() => void save()}
         >
-          Save
+          {t`Save`}
         </Button>
       }
     >
       <div className="grid gap-4">
-        <Field label="Name">
+        <Field label={t`Name`}>
           <Input
             value={name}
             disabled={pending}
             onChange={(event) => setName(event.target.value)}
           />
         </Field>
-        <Field label="Instructions">
+        <Field label={t`Instructions`}>
           <Textarea
             rows={8}
             value={instructions}

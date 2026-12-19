@@ -18,6 +18,7 @@ import {
   type KeyboardEvent,
 } from "react";
 import { createPortal } from "react-dom";
+import { useLingui } from "@lingui/react/macro";
 import type { CollisionDetection, DragMoveEvent } from "@dnd-kit/core";
 import {
   GearIcon,
@@ -183,6 +184,7 @@ export function AllPlugins({
   onPinnedChange,
   onPinnedOrderChange,
 }: AllPluginsProps) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [dragging, setDragging] = useState<string>();
@@ -339,7 +341,7 @@ export function AllPlugins({
         openOnHover="preview"
         render={
           <NavigationItem
-            label="All plugins"
+            label={t`All plugins`}
             variant="row"
             icon={
               <span className="shell-page-icon">
@@ -382,14 +384,14 @@ export function AllPlugins({
           }
         >
           <div className={styles.header}>
-            <PopoverTitle>Your plugins</PopoverTitle>
+            <PopoverTitle>{t`Your plugins`}</PopoverTitle>
             {searchable && (
               <div className={styles.search}>
                 <SearchField
                   variant="compact"
-                  label="Search plugins"
+                  label={t`Search plugins`}
                   inputRef={searchInput}
-                  placeholder="Search plugins"
+                  placeholder={t`Search plugins`}
                   value={query}
                   onValueChange={setQuery}
                   onKeyDown={(event) => {
@@ -443,7 +445,7 @@ export function AllPlugins({
                 <ul
                   className={styles.list}
                   data-searching={searching || undefined}
-                  aria-label="Your plugins"
+                  aria-label={t`Your plugins`}
                 >
                   {pinned.length > 0 && rest.length > 0 && (
                     <li className={styles.pinnedLabel} aria-hidden="true">
@@ -479,8 +481,8 @@ export function AllPlugins({
             {pinned.length === 0 && rest.length === 0 && (
               <p className={`${styles.empty} text-body-sm`} role="status">
                 {searching
-                  ? `No plugins match “${query.trim()}”.`
-                  : "No plugin pages to open."}
+                  ? t`No plugins match “${query.trim()}”.`
+                  : t`No plugin pages to open.`}
               </p>
             )}
           </div>
@@ -515,6 +517,7 @@ function PluginRow({
   onOpen: (key: string) => void;
   onTogglePin: () => void;
 }) {
+  const { t } = useLingui();
   const drag = useDraggable({ id: plugin.key, disabled: !draggable });
   const drop = useDroppable({ id: plugin.key, disabled: !draggable });
   const { setNodeRef: setDragRef } = drag;
@@ -542,8 +545,8 @@ function PluginRow({
             <IconButton
               ref={drag.setActivatorNodeRef}
               data-plugin-grip=""
-              aria-label={`Reorder ${plugin.label}`}
-              title="Drag, or use the arrow keys, to reorder"
+              aria-label={t`Reorder ${plugin.label}`}
+              title={t`Drag, or use the arrow keys, to reorder`}
               size="sm"
               variant="glyph"
               icon={<GripVerticalIcon size={16} aria-hidden="true" />}
@@ -577,7 +580,9 @@ function PluginRow({
         >
           <IconButton
             data-plugin-pin=""
-            aria-label={`${plugin.pinned ? "Unpin" : "Pin"} ${plugin.label}`}
+            aria-label={
+              plugin.pinned ? t`Unpin ${plugin.label}` : t`Pin ${plugin.label}`
+            }
             aria-pressed={plugin.pinned}
             size="sm"
             variant="glyph"

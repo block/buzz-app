@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useState, type Ref } from "react";
 import { Field } from "../../shared/design-system/ui/Field";
 import { Input } from "../../shared/design-system/ui/Input";
@@ -58,10 +59,18 @@ export function ProfileFields({
       }
     | undefined;
 }) {
+  const { t } = useLingui();
   // A simplified form must still let people repair an invalid saved description.
   const [repairAbout] = useState(
     () => (profile.about?.length ?? 0) > PROFILE_ABOUT_MAX_LENGTH,
   );
+  const issuer = verifiedName?.issuerLabel ?? "";
+  const handle =
+    verifiedName?.username && verifiedName.username !== verifiedName.name
+      ? verifiedName.username
+      : undefined;
+  const aboutLength = profile.about?.length ?? 0;
+  const aboutMax = PROFILE_ABOUT_MAX_LENGTH;
   return (
     <div className="grid gap-4">
       {showAvatar && (
@@ -77,19 +86,13 @@ export function ProfileFields({
         />
       )}
       <Field
-        label="Display name"
+        label={t`Display name`}
         description={
           verifiedName
-            ? `${
-                verifiedName.status === "checked"
-                  ? `Name verified by ${verifiedName.issuerLabel}`
-                  : `Cached verification from ${verifiedName.issuerLabel}`
-              }${
-                verifiedName.username &&
-                verifiedName.username !== verifiedName.name
-                  ? ` · @${verifiedName.username}`
-                  : ""
-              }`
+            ? (verifiedName.status === "checked"
+                ? t`Name verified by ${issuer}`
+                : t`Cached verification from ${issuer}`) +
+              (handle ? t` · @${handle}` : "")
             : undefined
         }
       >
@@ -110,11 +113,11 @@ export function ProfileFields({
       </Field>
       {(showAbout || repairAbout) && (
         <Field
-          label="Profile description (optional)"
-          description={`${profile.about?.length ?? 0} of ${PROFILE_ABOUT_MAX_LENGTH} characters`}
+          label={t`Profile description (optional)`}
+          description={t`${aboutLength} of ${aboutMax} characters`}
           error={
-            (profile.about?.length ?? 0) > PROFILE_ABOUT_MAX_LENGTH
-              ? `Shorten the description to ${PROFILE_ABOUT_MAX_LENGTH} characters before saving.`
+            aboutLength > aboutMax
+              ? t`Shorten the description to ${aboutMax} characters before saving.`
               : undefined
           }
         >

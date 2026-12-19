@@ -1,10 +1,16 @@
 import { useEffect, useRef, useState, type ReactElement } from "react";
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
+import type { MessageDescriptor } from "@lingui/core";
 import { CheckIcon, WarningCircleIcon } from "./design-system/icons";
 import styles from "./CopyFeedback.module.css";
 
-const results = {
-  copied: { Icon: CheckIcon, text: "Copied" },
-  failed: { Icon: WarningCircleIcon, text: "Couldn’t copy" },
+const results: Readonly<{
+  copied: { Icon: typeof CheckIcon; text: MessageDescriptor };
+  failed: { Icon: typeof WarningCircleIcon; text: MessageDescriptor };
+}> = {
+  copied: { Icon: CheckIcon, text: msg`Copied` },
+  failed: { Icon: WarningCircleIcon, text: msg`Couldn’t copy` },
 };
 
 /** One copy control's latest result, for the control to show in place:
@@ -68,14 +74,15 @@ export function CopyLabel({
   copied: boolean;
   failed?: boolean;
 }) {
+  const { t } = useLingui();
   const result = copied ? results.copied : failed ? results.failed : undefined;
-  const reserve = result ? label : results.copied.text;
+  const reserve = result ? label : t(results.copied.text);
   const resultIcon = result && <result.Icon size={16} aria-hidden="true" />;
   return icon ? (
     <>
       {resultIcon ?? icon}
       <span className={styles.label} data-reserve={reserve}>
-        {result?.text ?? label}
+        {result ? t(result.text) : label}
       </span>
     </>
   ) : (
@@ -83,7 +90,7 @@ export function CopyLabel({
       {result ? (
         <span className={styles.result}>
           {resultIcon}
-          {result.text}
+          {t(result.text)}
         </span>
       ) : (
         label
@@ -104,9 +111,10 @@ export function CopyStatus({
   copied: boolean;
   failed?: boolean;
 }) {
+  const { t, i18n } = useLingui();
   return (
-    <span role="status" className="sr-only">
-      {copied ? results.copied.text : failed ? results.failed.text : null}
+    <span role="status" className="sr-only" lang={i18n.locale}>
+      {copied ? t(results.copied.text) : failed ? t(results.failed.text) : null}
     </span>
   );
 }

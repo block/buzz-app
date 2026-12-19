@@ -6,6 +6,8 @@
 // `offerBuilderlabDecisions`. Settings > Decisions API shows whether each
 // community's account can answer, and links a signed-out one to where it
 // signs in (Community sign-ins in FI builds).
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { useSyncExternalStore } from "react";
 import type { Context } from "@deepseek-ai/cordis";
 import { invoke, isTauri } from "@tauri-apps/api/core";
@@ -16,6 +18,7 @@ import {
   type DecisionReply,
 } from "../../features/decisions/service";
 import { SettingsSectionLink } from "../../features/navigation/SettingsSectionLink";
+import { i18n } from "../../features/localization/service";
 import {
   PENDING,
   type BuilderlabSession,
@@ -230,7 +233,7 @@ export function builderlabProvider(
   return {
     id: "builderlab",
     label: "Builderlab",
-    description: "Use your Builderlab account.",
+    description: i18n._(msg`Use your Builderlab account.`),
     // Builderlab bills a community, so it cannot answer without one.
     status: (community?: string): DecisionProviderStatus =>
       communities && community === undefined
@@ -322,6 +325,7 @@ function BuilderlabDecisionsState({
   active(): boolean;
   signIn: BuilderlabSignInLink | undefined;
 }) {
+  const { t } = useLingui();
   const state = useSyncExternalStore(session?.subscribe ?? noSubscription, () =>
     session?.snapshot(),
   );
@@ -330,11 +334,11 @@ function BuilderlabDecisionsState({
   if (state?.status !== "signed-in")
     return (
       <p role="status" className="m-0 text-body-sm text-secondary">
-        Not signed in to Builderlab for this community.
+        {t`Not signed in to Builderlab for this community.`}
         {signIn && (
           <>
             {" "}
-            Sign in from{" "}
+            {t`Sign in from`}{" "}
             <SettingsSectionLink
               section={signIn.section}
               open={(section) => {
@@ -351,15 +355,14 @@ function BuilderlabDecisionsState({
   if (state.deviceBound)
     return (
       <p role="status" className="m-0 text-body-sm text-secondary">
-        Decisions are not available with device-bound sign-in.
+        {t`Decisions are not available with device-bound sign-in.`}
       </p>
     );
   if (state.checkingPermissions || state.account?.canUseBuilderlabDecisions)
     return null;
   return (
     <p role="status" className="m-0 text-body-sm text-secondary">
-      This Builderlab account can’t use decisions. For access, contact your
-      account administrator.
+      {t`This Builderlab account can’t use decisions. For access, contact your account administrator.`}
     </p>
   );
 }

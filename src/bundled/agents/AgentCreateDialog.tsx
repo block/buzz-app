@@ -1,4 +1,5 @@
 // Avatar selection above the agent identity and type-owned setup fields.
+import { useLingui } from "@lingui/react/macro";
 import {
   type AriaAttributes,
   type ReactElement,
@@ -179,12 +180,16 @@ const SetUpFirst = ({
 }: Readonly<{
   when: boolean;
   children: ReactElement<Pick<AriaAttributes, "aria-describedby">>;
-}>) =>
-  when ? (
-    <Tooltip content="Set up Goose, Codex or Claude first.">{children}</Tooltip>
+}>) => {
+  const { t } = useLingui();
+  return when ? (
+    <Tooltip content={t`Set up Goose, Codex or Claude first.`}>
+      {children}
+    </Tooltip>
   ) : (
     children
   );
+};
 
 const startingConfig = (type: RegisteredAgentType | undefined) => {
   try {
@@ -206,34 +211,41 @@ function ProposedSettings({
   draft: unknown;
 }) {
   const headingId = useId();
+  const { t } = useLingui();
   const current = (saved ?? {}) as AgentSettingsProposal;
   const next = (draft ?? {}) as AgentSettingsProposal;
   const leavingRecommended = onRecommended(current) && !onRecommended(next);
   const labels = {
-    model: "Model",
-    effort: "Thinking",
-    scope: "Session scope",
-    workspace: "Workspace",
-    voice: "Huddle voice",
-    apps: "Codex apps and plugins",
-    compactAt: "Auto-compact at",
+    model: t`Model`,
+    effort: t`Thinking`,
+    scope: t`Session scope`,
+    workspace: t`Workspace`,
+    voice: t`Huddle voice`,
+    apps: t`Codex apps and plugins`,
+    compactAt: t`Auto-compact at`,
   } as const;
   const value = (settings: AgentSettingsProposal, key: keyof typeof labels) => {
-    if (key === "scope")
-      return `One session per ${sessionScope(settings.scope)}`;
-    if (key === "apps") return settings.apps === true ? "On" : "Off";
+    if (key === "scope") {
+      const scope = sessionScope(settings.scope);
+      return scope === "community"
+        ? t`One session per community`
+        : scope === "channel"
+          ? t`One session per channel`
+          : t`One session per thread`;
+    }
+    if (key === "apps") return settings.apps === true ? t`On` : t`Off`;
     if (key === "compactAt") {
       const tokens = compactAt(settings.compactAt);
-      return tokens ? `${tokens / 1000}K tokens` : "Harness default";
+      return tokens ? t`${tokens / 1000}K tokens` : t`Harness default`;
     }
     if (key === "workspace")
       return typeof settings.workspace === "string" && settings.workspace.trim()
         ? settings.workspace.trim()
         : "~/.buzz";
     if ((key === "model" || key === "effort") && onRecommended(settings))
-      return "Recommended";
+      return t`Recommended`;
     const text = settings[key];
-    return typeof text === "string" && text ? text : "Default";
+    return typeof text === "string" && text ? text : t`Default`;
   };
   const rows = (Object.keys(labels) as (keyof typeof labels)[]).flatMap(
     (key) => {
@@ -253,7 +265,7 @@ function ProposedSettings({
         ref={headingRef}
         id={headingId}
         level={2}
-        title="Proposed settings"
+        title={t`Proposed settings`}
         tabIndex={-1}
       />
       {rows.length ? (
@@ -275,7 +287,7 @@ function ProposedSettings({
         </SettingsGroup>
       ) : (
         <p className="m-0 text-body-sm text-subtle">
-          The proposed settings match the saved settings.
+          {t`The proposed settings match the saved settings.`}
         </p>
       )}
     </section>
@@ -313,7 +325,12 @@ export function AgentCreateDialog({
     onSave(input: NewAgent): Promise<void>;
   }>;
 }) {
+  const { t } = useLingui();
   const edited = update?.agent;
+  const editedName = edited?.name;
+  const requesterName = update
+    ? update.request.requesterName
+    : request?.requesterName;
   const reviewingSettings = !!update?.request.settings;
   const [open, setOpen] = useState(true);
   const [settingsActions, setSettingsActions] = useState<HTMLDivElement | null>(
@@ -589,12 +606,13 @@ export function AgentCreateDialog({
   const create = async (introduced = false, settings?: { config: unknown }) => {
     if (!type || pending || waiting || (!settings && !canCreate)) return;
     if (avatarBusy) {
-      if (settings) throw new Error("Wait for the picture to finish preparing");
+      if (settings)
+        throw new Error(t`Wait for the picture to finish preparing`);
       return;
     }
     if (!name.trim()) {
       namePrompt.prompt();
-      if (settings) throw new Error("Name the agent");
+      if (settings) throw new Error(t`Name the agent`);
       return;
     }
     if (!update && type.remote && !introduced) {
@@ -622,7 +640,7 @@ export function AgentCreateDialog({
       // A check that fails or takes too long counts as not ready.
       if (picked && !(await bounded(pick.type.recommends?.(pick.candidate)))) {
         setAsked((count) => count + 1);
-        setError(`${pick.type.title} isn’t ready on this computer.`);
+        setError(t`${pick.type.title} isn’t ready on this computer.`);
         setPending(false);
         return;
       }
@@ -633,7 +651,7 @@ export function AgentCreateDialog({
         setError(
           admitted.state === "held"
             ? admitted.reason
-            : `Couldn’t check whether ${type.title} can make this agent. Try again.`,
+            : t`Couldn’t check whether ${type.title} can make this agent. Try again.`,
         );
         setPending(false);
         return;
@@ -691,11 +709,11 @@ export function AgentCreateDialog({
   const harnessControl = (
     <PreferenceRow
       id={harnessId}
-      title="Harness"
+      title={t`Harness`}
       trailing={
         <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           <Select
-            label="Harness"
+            label={t`Harness`}
             variant="compact"
             align="end"
             value={type?.key ?? ""}
@@ -703,7 +721,7 @@ export function AgentCreateDialog({
             disabled={pending || choices.length < 2}
             groups={[true, false]
               .map((remote) => ({
-                label: remote ? "Remote" : "Local",
+                label: remote ? t`Remote` : t`Local`,
                 options: choices
                   .filter((item) => Boolean(item.remote) === remote)
                   .map((item) => ({
@@ -750,7 +768,7 @@ export function AgentCreateDialog({
       {harnessControl}
       {Model && (
         <PreferenceRow
-          title="Model"
+          title={t`Model`}
           trailing={
             <Model
               key={type.key}
@@ -765,7 +783,7 @@ export function AgentCreateDialog({
       )}
       {Thinking && (
         <PreferenceRow
-          title="Thinking"
+          title={t`Thinking`}
           trailing={
             <Thinking
               key={type.key}
@@ -790,24 +808,24 @@ export function AgentCreateDialog({
       }}
       title={
         showRemoteIntro
-          ? "Meet your remote agent"
+          ? t`Meet your remote agent`
           : edited
-            ? `Edit ${edited.name}`
-            : "Create agent"
+            ? t`Edit ${editedName}`
+            : t`Create agent`
       }
       description={
         showRemoteIntro
           ? undefined
           : update
-            ? `${update.request.requesterName} proposed these changes. Nothing changes until you save.`
+            ? t`${requesterName} proposed these changes. Nothing changes until you save.`
             : request
-              ? `${request.requesterName} requested this agent. Review its settings before creating it.`
+              ? t`${requesterName} requested this agent. Review its settings before creating it.`
               : draft
-                ? "From an agent card. Review its settings before creating it."
+                ? t`From an agent card. Review its settings before creating it.`
                 : undefined
       }
       size={showRemoteIntro ? "compact" : "default"}
-      closeLabel={showRemoteIntro ? "Back to agent settings" : "Close"}
+      closeLabel={showRemoteIntro ? t`Back to agent settings` : t`Close`}
       height="content"
       chromeSpacing="padded"
       initialFocus={reviewingSettings ? proposalHeading : nameField}
@@ -826,7 +844,7 @@ export function AgentCreateDialog({
               disabled={pending}
               onClick={() => setShowRemoteIntro(false)}
             >
-              Back
+              {t`Back`}
             </Button>
             <Button
               ref={introContinue}
@@ -835,7 +853,7 @@ export function AgentCreateDialog({
               disabled={!canCreate || avatarBusy}
               onClick={() => void create(true)}
             >
-              Let’s go
+              {t`Let’s go`}
             </Button>
           </>
         ) : reviewingSettings ? (
@@ -859,7 +877,7 @@ export function AgentCreateDialog({
                 !name.trim()
               }
             >
-              {update ? "Save changes" : "Create agent"}
+              {update ? t`Save changes` : t`Create agent`}
             </Button>
           </SetUpFirst>
         )
@@ -875,8 +893,8 @@ export function AgentCreateDialog({
           reviewingSettings
             ? undefined
             : edited
-              ? `Edit ${edited.name}`
-              : "New agent"
+              ? t`Edit ${edited.name}`
+              : t`New agent`
         }
         onFocusCapture={
           reviewingSettings
@@ -904,7 +922,7 @@ export function AgentCreateDialog({
               draft={proposedConfig}
             />
           )}
-          <section aria-label="Identity" className={styles.profileIdentity}>
+          <section aria-label={t`Identity`} className={styles.profileIdentity}>
             <div>
               <AgentAvatarPicker
                 name={name}
@@ -928,19 +946,19 @@ export function AgentCreateDialog({
           </section>
           <div>
             <Field
-              label="Name"
+              label={t`Name`}
               error={
                 namePrompt.attempts
                   ? update
-                    ? "Name the agent"
-                    : "Add a name to create your agent"
+                    ? t`Name the agent`
+                    : t`Add a name to create your agent`
                   : undefined
               }
             >
               <div ref={nameControl}>
                 <Input
                   ref={nameField}
-                  placeholder="Name"
+                  placeholder={t`Name`}
                   value={name}
                   disabled={pending}
                   onKeyDown={
@@ -967,7 +985,7 @@ export function AgentCreateDialog({
             </Field>
           </div>
           <section
-            aria-label="AI configuration"
+            aria-label={t`AI configuration`}
             className={styles.configuration}
             onFocusCapture={(event) =>
               reveal(event.target instanceof HTMLElement ? event.target : null)
@@ -1031,8 +1049,8 @@ export function AgentCreateDialog({
                 {nothingSetUp && (
                   <PreferenceRow
                     icon={<PlugIcon size={20} aria-hidden="true" />}
-                    title="One thing to set up first"
-                    subtitle="Set up a local harness for Automatic, or choose Custom to select another harness."
+                    title={t`One thing to set up first`}
+                    subtitle={t`Set up a local harness for Automatic, or choose Custom to select another harness.`}
                     trailing={
                       openSettings && (
                         <Button
@@ -1040,7 +1058,7 @@ export function AgentCreateDialog({
                           size="sm"
                           onClick={() => openSettings("agents")}
                         >
-                          Set up
+                          {t`Set up`}
                         </Button>
                       )
                     }
@@ -1069,7 +1087,7 @@ export function AgentCreateDialog({
                     size="sm"
                     onClick={() => setSettingUp(true)}
                   >
-                    Set up
+                    {t`Set up`}
                   </Button>
                 )}
               </p>
@@ -1079,9 +1097,9 @@ export function AgentCreateDialog({
                 role="status"
                 className="m-0 flex items-center gap-2 text-body-sm"
               >
-                Couldn’t check whether {type.title} can make this agent.
+                {t`Couldn’t check whether ${type.title} can make this agent.`}
                 <Button size="sm" onClick={retry}>
-                  Retry
+                  {t`Retry`}
                 </Button>
               </p>
             )}
@@ -1111,7 +1129,7 @@ export function AgentCreateDialog({
             ) : (
               <p role="alert" className="m-0 text-body-sm text-danger">
                 {edited?.configProblem ??
-                  "Settings are unavailable for this harness."}
+                  t`Settings are unavailable for this harness.`}
               </p>
             )
           ) : Create ? (
@@ -1126,7 +1144,7 @@ export function AgentCreateDialog({
             />
           ) : (
             <p className="m-0 text-body-sm text-secondary">
-              Set it up after it is made.
+              {t`Set it up after it is made.`}
             </p>
           )}
           {preview && type && (

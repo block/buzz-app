@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useConversationPresentation } from "../conversation/ConversationPresentation";
 import { prepareReviewEntrance } from "./use-review-entrance";
 import { useMediaCorners } from "./use-media-corners";
@@ -37,7 +38,7 @@ export function AttachmentImage({
   onOpenReview,
   onOpenLink,
   keepMounted,
-  label = "Open image attachment",
+  label,
 }: {
   label?: string;
   attachment: Attachment;
@@ -59,6 +60,7 @@ export function AttachmentImage({
   /** Pins the owning row in a virtualized list; returns the release. */
   keepMounted?: (() => () => void) | undefined;
 }) {
+  const { t } = useLingui();
   const active = useConversationPresentation();
   const corners = useMediaCorners();
   const [viewerOpen, setViewerOpen] = useState(false);
@@ -152,7 +154,7 @@ export function AttachmentImage({
         style={style}
         role="status"
       >
-        <span>Image unavailable</span>
+        <span>{t`Image unavailable`}</span>
       </span>
     );
   return (
@@ -216,7 +218,7 @@ export function AttachmentImage({
         viewerOpen &&
         createPortal(
           <MediaViewer
-            title="Image attachment"
+            title={t`Image attachment`}
             close={() => setViewerOpen(false)}
           >
             <MediaContextMenu
@@ -228,7 +230,7 @@ export function AttachmentImage({
               <img
                 className={styles.mediaViewerImage}
                 src={source}
-                alt="Attachment preview"
+                alt={t`Attachment preview`}
               />
             </MediaContextMenu>
           </MediaViewer>,

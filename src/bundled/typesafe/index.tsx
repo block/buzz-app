@@ -1,8 +1,11 @@
 // TypeSafe as a decision provider: the user's own TypeSafe key for each
 // community, kept and sent by native code. Settings > Decisions API shows
 // each community's key form in its row.
+import { msg } from "@lingui/core/macro";
+import { useLingui } from "@lingui/react/macro";
 import { communityDestination } from "../../features/communities/destination";
 import type { DecisionProvider } from "../../features/decisions/service";
+import { i18n } from "../../features/localization/service";
 import type { PluginModule } from "../../plugins/api";
 import {
   type JoinedCommunities,
@@ -18,14 +21,15 @@ export const inject = ["decisions", "communityReader"];
 export const typesafeProvider = (typesafe: TypeSafeKeys): DecisionProvider => ({
   id: "typesafe",
   label: "TypeSafe",
-  description: "Use your own TypeSafe API key.",
+  description: i18n._(msg`Use your own TypeSafe API key.`),
   status: typesafe.status,
   subscribe: typesafe.subscribe,
   decide: typesafe.decide,
-  Settings: ({ active, grouped, community }) =>
-    community === undefined ? (
+  Settings: ({ active, grouped, community }) => {
+    const { t } = useLingui();
+    return community === undefined ? (
       <p role="status" className="m-0 text-body-sm text-secondary">
-        Join a community to add its TypeSafe API key.
+        {t`Join a community to add its TypeSafe API key.`}
       </p>
     ) : (
       <TypeSafeSettings
@@ -33,7 +37,8 @@ export const typesafeProvider = (typesafe: TypeSafeKeys): DecisionProvider => ({
         active={active}
         grouped={grouped ?? true}
       />
-    ),
+    );
+  },
 });
 
 /** The joined communities from `reader`, as relay URLs. */

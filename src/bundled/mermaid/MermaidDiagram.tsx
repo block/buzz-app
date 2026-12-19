@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useState } from "react";
 import type { MountOptions } from "pele/lazy";
 import styles from "./Mermaid.module.css";
@@ -21,6 +22,7 @@ export function MermaidDiagram({
   code: string;
   expanded?: boolean;
 }) {
+  const { t } = useLingui();
   const container = useRef<HTMLDivElement>(null);
   const [failure, setFailure] = useState<{ code: string; message: string }>();
   useEffect(() => {
@@ -28,7 +30,7 @@ export function MermaidDiagram({
     if (!element) return;
     let live = true;
     let diagram: { destroy(): void } | undefined;
-    const fail = (message = "This diagram couldn't be drawn.") => {
+    const fail = (message = t`This diagram couldn't be drawn.`) => {
       if (!live) return;
       element.replaceChildren();
       setFailure({ code, message });
@@ -60,7 +62,7 @@ export function MermaidDiagram({
       live = false;
       diagram?.destroy();
     };
-  }, [code, expanded]);
+  }, [code, expanded, t]);
   const message = failure?.code === code ? failure.message : undefined;
   return (
     <>

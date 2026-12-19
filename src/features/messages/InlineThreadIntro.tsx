@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useLingui } from "@lingui/react/macro";
 import { ArrowRightIcon } from "../../shared/design-system/icons";
 import { Button } from "../../shared/design-system/ui/Button";
 import {
@@ -43,6 +44,7 @@ export function InlineThreadIntro({
   onNext(): void;
   onDone(): void;
 }) {
+  const { t } = useLingui();
   const { placement } = useThreadPlacementPreference();
   // Next hands focus to step 2 once it mounts at its anchor.
   const focusStep = useRef(false);
@@ -134,7 +136,7 @@ export function InlineThreadIntro({
               </PopoverDescription>
               <div className={styles.actions}>
                 <Switch
-                  label="Open threads inline"
+                  label={t`Open threads inline`}
                   checked={placement === "inline"}
                   onCheckedChange={(inline) => {
                     // Off restores the earlier default; this sheet stays open.

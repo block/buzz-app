@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { Communities } from "../../features/communities/service";
 import type { SearchServices } from "./PageSearch";
@@ -19,6 +20,7 @@ export function CommunityShortcuts({
   shortcuts: SearchServices["shortcuts"];
   onSelect?: ((id: string | null) => void) | undefined;
 }) {
+  const { t } = useLingui();
   const client = useSyncExternalStore(
     communities.subscribe,
     communities.snapshot,
@@ -44,7 +46,7 @@ export function CommunityShortcuts({
         shortcuts.registerHost({
           // New ids, so rebinds saved for the old numbering do not carry over.
           id: `community-${index + 1}`,
-          title: `Switch to community ${index + 1} in the switcher`,
+          title: t`Switch to community ${index + 1} in the switcher`,
           binding: { key: String(index + 1), mod: true },
           order: ORDER + index / 100,
           allowInEditable: true,
@@ -57,8 +59,8 @@ export function CommunityShortcuts({
       ),
       ...(
         [
-          ["next-community", "Switch to next community", "]", "}", 1],
-          ["previous-community", "Switch to previous community", "[", "{", -1],
+          ["next-community", t`Switch to next community`, "]", "}", 1],
+          ["previous-community", t`Switch to previous community`, "[", "{", -1],
         ] as const
       ).map(([id, title, key, shifted, by], index) =>
         shortcuts.registerHost({
@@ -79,6 +81,6 @@ export function CommunityShortcuts({
     return () => {
       for (const remove of removes) remove();
     };
-  }, [shortcuts, communities]);
+  }, [shortcuts, communities, t]);
   return null;
 }

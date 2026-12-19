@@ -1,12 +1,16 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import { linguiPlugin } from "./tests/lingui-plugin.mjs";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
 
 export default defineConfig({
   plugins: [
     react(),
+    // Shared controls call useLingui/t through the Lingui macro; the transform
+    // must run here or the macro shim throws in the viewer at runtime.
+    linguiPlugin(),
     {
       name: "design-system-boundary",
       generateBundle() {
@@ -32,6 +36,19 @@ export default defineConfig({
   ],
   publicDir: false,
   base: "./",
+  resolve: {
+    alias: {
+      // Point the macro-generated localization import at the boundary-safe
+      // fixture stub instead of the host service (which pulls in the .po
+      // catalogs and app graph the viewer must not bundle).
+      "#localization": fileURLToPath(
+        new URL(
+          "./tests/fixtures/design-system/localization-stub.ts",
+          import.meta.url,
+        ),
+      ),
+    },
+  },
   server: {
     port: 1442,
     strictPort: true,

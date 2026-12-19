@@ -1,4 +1,6 @@
 import type { MediaSize } from "../../features/relay/transport";
+import { msg } from "@lingui/core/macro";
+import { i18n } from "../../features/localization/service";
 import { forwardTerminalKey as forwardHostKey } from "../../features/shortcuts/terminal-key-event";
 import scrollbarStyles from "../../shared/design-system/styles/scrollbars.css?raw";
 import searchFieldStyles from "../../shared/design-system/styles/search-field.css?raw";
@@ -26,6 +28,10 @@ import {
 import { rootFontSize, spaciousGrid } from "./picker-layout";
 
 const martSearch = SearchIndex.search;
+// Host-owned picker copy, resolved in the active locale when the picker mounts.
+const searchEmoji = msg`Search emoji`;
+const chooseSkinTone = msg`Choose skin tone`;
+const customCategory = msg`Custom`;
 /** Like colon suggestions: the typed name itself, then names equal or
  * starting with it apart from case and separators, then other matches, each
  * ordered by the reader's picks. The sort is stable, so equal
@@ -312,7 +318,7 @@ export function mountEmojiMart({
   const picker = new Picker({
     data,
     custom: emojis.length
-      ? [{ id: "buzz-custom", name: "Custom", emojis }]
+      ? [{ id: "buzz-custom", name: i18n._(customCategory), emojis }]
       : [],
     autoFocus: false,
     categoryIcons,
@@ -733,7 +739,7 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
     button.className = "buzz-skin-tone-nav-button flex flex-center flex-middle";
     button.setAttribute(
       "aria-label",
-      source.getAttribute("aria-label") ?? "Choose skin tone",
+      source.getAttribute("aria-label") ?? i18n._(chooseSkinTone),
     );
     button.title = source.title;
     const tone = host.ownerDocument.createElement("span");
@@ -1017,8 +1023,8 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
       true,
     );
     input.spellcheck = false;
-    input.placeholder = "Search emoji";
-    input.setAttribute("aria-label", "Search emoji");
+    input.placeholder = i18n._(searchEmoji);
+    input.setAttribute("aria-label", i18n._(searchEmoji));
     input.setAttribute("autocorrect", "off");
     input.setAttribute("autocapitalize", "off");
     if (handlers.search) {

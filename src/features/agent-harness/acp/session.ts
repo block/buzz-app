@@ -307,6 +307,7 @@ export class AcpSession {
   private steers(model?: string, effort?: string) {
     return (
       this.prompting &&
+      !this.closed &&
       !this.stopped &&
       !this.ending &&
       !!this.acp.hooks.steering &&

@@ -1342,7 +1342,8 @@ export class GooseRuntime {
         (!nextModel || nextModel === picks.model) &&
         (!nextEffort || nextEffort === picks.effort),
       picks,
-      handed,
+      // A later message waits for this one's handoff, not for its failure.
+      handed: handed.catch(() => undefined),
       settled: Promise.all([same ? prior?.settled : undefined, done]).then(() =>
         entry.sessions.idle(key),
       ),
@@ -1868,14 +1869,17 @@ export class GooseRuntime {
                   next.model,
                   next.effort,
                 );
-                // The turn says its failure; a stop ended this message too.
+                // One goose took ends as the turn does, which says its
+                // failure; one it never took answers for itself.
                 return (
                   steered && {
-                    settled: steered.settled.then(async (result) =>
-                      result.ok || !(await done).stopped
-                        ? result
-                        : { ok: true, stopped: true as const },
-                    ),
+                    settled: steered.settled.then(async (result) => {
+                      if (result.undelivered) return result;
+                      const outcome = await done;
+                      if (outcome.stopped)
+                        return { ok: true, stopped: true as const };
+                      return outcome.ok ? result : { ok: false };
+                    }),
                   }
                 );
               },

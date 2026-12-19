@@ -686,6 +686,20 @@ describe("a session's steer-only message", () => {
     expect(harness.turns).toHaveLength(1);
   });
 
+  it("declines a steer into a session that failed while its turn unwinds", async () => {
+    const harness = fakeHarness({ hold: true });
+    const acp = await start(harness, {}, announced);
+    const session = await acp.open({ cwd: "/work", systemPrompt: "" });
+    const first = session.send("first");
+    await flush();
+    session.update({ sessionUpdate: "announce", runId: "run-1" });
+    session.fail("The session was stopped");
+    await expect(first).resolves.toMatchObject({ ok: false });
+    await expect(session.steerRun("second", {})).resolves.toBeUndefined();
+    expect(harness.sent("steer")).toEqual([]);
+    harness.turns[0]?.finish();
+  });
+
   it("discards a message whose refresh fails, with its error", async () => {
     const harness = fakeHarness({ hold: true });
     const acp = await start(harness, {}, announced);

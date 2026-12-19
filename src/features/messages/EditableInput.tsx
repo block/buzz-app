@@ -3,6 +3,8 @@ import {
   isPlainCommandArrow,
   keyboardKey,
 } from "../../shared/keyboard-key";
+import { MAX_QUIET, quietPeople } from "./quiet-mentions";
+import { profileTarget } from "../profiles/target";
 import {
   memo,
   useLayoutEffect,
@@ -82,6 +84,8 @@ import {
   composerCodeFence,
   composerFenceDelimiters,
   composerPrefixDelimiters,
+  composerJoinBackward,
+  composerJoinForward,
 } from "./composer-blocks";
 import { composerLinkLabel } from "./composer-link-label";
 import {
@@ -130,6 +134,7 @@ import {
 import {
   buzzCopyDocument,
   externalLinkMarkdown,
+  externalTableMarkdown,
   composerClipboard,
   hasProtectedClipboardMentions,
   identityLink,
@@ -182,6 +187,14 @@ const arrowDirections: Partial<
   ArrowUp: "up",
   ArrowDown: "down",
 };
+/** An empty inline image, as ProseMirror's own separator, that gives the
+ * browser a caret position before a token that starts a line. */
+function lineStartSeparator() {
+  const separator = document.createElement("img");
+  separator.className = "ProseMirror-separator";
+  separator.alt = "";
+  return separator;
+}
 /** The source offsets of the line edges, between line breaks, around `offset`. */
 function lineBounds(text: string, offset: number) {
   const end = text.indexOf("\n", offset);
@@ -387,7 +400,8 @@ function crossTokenLine(
   }
   return false;
 }
-type PendingChip = { id: string; name: string };
+/** `quiet`: typed `@.Name`, so it settles as a name given without notifying. */
+type PendingChip = { id: string; name: string; quiet?: true };
 // Pending chip ids outlive an editor: a host keeps its resolvers across remounts.
 let pendingChips = 0;
 // Token hosts are keyed so one chip leaving keeps every later chip mounted.
@@ -412,6 +426,12 @@ export type EditableInputProps = Omit<
   onEditLink?(edit: ComposerLinkEdit): void;
   /** A paste would exceed the serialized message budget; nothing was inserted. */
   onPasteTooLong?(): void;
+  /** A paste or quote would name more people without notifying them than a
+   * message can; nothing was inserted. */
+  onQuietLimit?(): void;
+  /** A pasted or quoted quiet name becomes its profile link, as an edit's
+   * picker inserts one: an edit keeps the message's original notifications. */
+  quietAsLinks?: boolean | undefined;
   /** Handle semantic clipboard content only when prose paste permits it. */
   onSemanticPaste?(data: DataTransfer): boolean;
   /** Vet a pasted identity link as a notification recipient: the recipient under
@@ -489,6 +509,8 @@ export function EditableInput({
   isEmptyForShortcuts,
   onEditLink,
   onPasteTooLong,
+  onQuietLimit,
+  quietAsLinks,
   onSemanticPaste,
   acceptRecipient,
   onPastedMentions,
@@ -520,6 +542,8 @@ export function EditableInput({
     isEmptyForShortcuts,
     onEditLink,
     onPasteTooLong,
+    onQuietLimit,
+    quietAsLinks,
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
@@ -544,6 +568,8 @@ export function EditableInput({
     isEmptyForShortcuts,
     onEditLink,
     onPasteTooLong,
+    onQuietLimit,
+    quietAsLinks,
     onSemanticPaste,
     acceptRecipient,
     onAnnotationMenu,
@@ -600,16 +626,28 @@ export function EditableInput({
   } | null>(null);
 
   useLayoutEffect(() => {
-    const document = mount.current?.ownerDocument;
-    if (!document) return;
+    const root = mount.current;
+    const document = root?.ownerDocument;
+    if (!root || !document) return;
+    // A drag that sweeps a selection across chips keeps their artwork; a
+    // press on a chip's remove X is not a selection. Native, since a token's
+    // portal is not a React child of the editor and its presses skip the
+    // editor's React handlers.
+    const select = (event: PointerEvent) => {
+      if (!(event.target as Element | null)?.closest?.(".inline-chip-remove"))
+        root.setAttribute("data-pointer-selecting", "");
+    };
     const release = () => {
       pointing.current = false;
+      root.removeAttribute("data-pointer-selecting");
     };
+    root.addEventListener("pointerdown", select);
     document.addEventListener("pointerup", release);
     document.addEventListener("pointercancel", release);
     document.defaultView?.addEventListener("blur", release);
     return () => {
       release();
+      root.removeEventListener("pointerdown", select);
       document.removeEventListener("pointerup", release);
       document.removeEventListener("pointercancel", release);
       document.defaultView?.removeEventListener("blur", release);
@@ -635,14 +673,18 @@ export function EditableInput({
     return () => document.removeEventListener("selectionchange", track);
   }, []);
 
+  const pendingDestroy = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
     if (!mount.current) return;
+    // React can replay this effect on the same node.
+    pendingDestroy.current?.();
     const initial = readComposerDocument(
       current.current.draft,
       current.current.decorationsFor(current.current.draft),
       current.current.markdownMode,
     );
     let editor: EditorView;
+    let released = false;
     // Retained by the pending token/history, including mixed inline marks.
     const pastedMentionFragments = new WeakMap<object, Fragment>();
     const literalMention = (token: EditorNode): EditorNode | Fragment => {
@@ -664,6 +706,9 @@ export function EditableInput({
     };
     const maxPendingPastedHandles = 128;
     let separateHistory = false;
+    // A block's source, such as a table, pasted with no marks at all: the
+    // caret's or a replaced selection's would wrap each line in delimiters.
+    let pastingUnmarked = false;
     // WebKit saves the caret as a character count before a system text
     // replacement (smart quotes, autocorrect) and restores it by that count
     // afterwards. Beside an uneditable chip that restore can fail, and WebKit
@@ -675,7 +720,7 @@ export function EditableInput({
     const restoreReplacedCaret = () => {
       const head = replacedCaret;
       replacedCaret = undefined;
-      if (head === undefined || editor.isDestroyed) return;
+      if (head === undefined || released) return;
       const { selection, doc } = editor.state;
       if (
         !selection.empty ||
@@ -719,7 +764,9 @@ export function EditableInput({
     const projection = () => projectComposerDocument(editor.state.doc);
     const isEmptyForShortcuts = () =>
       current.current.isEmptyForShortcuts?.() ?? false;
-    const tokenViews = () => refresh((revision) => revision + 1);
+    const tokenViews = () => {
+      if (!released) refresh((revision) => revision + 1);
+    };
     const { markdown_table: table, paragraph } = composerSchema.nodes;
     const endsWithTable = (doc: EditorNode) => doc.lastChild?.type === table;
     const preserveTableSources = (tr: Transaction, overBudget = false) => {
@@ -828,8 +875,7 @@ export function EditableInput({
         .filter(({ from, to }) => from < to);
     };
     const flushTokens = () => {
-      if (editor.isDestroyed || editor.composing || !pendingTokens.length)
-        return;
+      if (released || editor.composing || !pendingTokens.length) return;
       pendingTokens = [];
       const tr = editor.state.tr
         .setMeta("composer-decorations", true)
@@ -931,6 +977,7 @@ export function EditableInput({
             if (
               attrs.editAsText !== !!item.editAsText &&
               !attrs.recipient &&
+              !attrs.reference &&
               !attrs.resource &&
               !attrs.semantic &&
               !attrs.pending
@@ -977,8 +1024,11 @@ export function EditableInput({
         // recipient provenance, and return a pending mention to its typed query.
         for (const token of next.tokens) {
           if (
-            token.node.attrs.recipient
-              ? safe.recipients.some(
+            token.node.attrs.recipient || token.node.attrs.reference
+              ? (token.node.attrs.reference
+                  ? (safe.quiet ?? [])
+                  : safe.recipients
+                ).some(
                   (item) =>
                     item.start === token.start && item.end === token.end,
                 )
@@ -1056,16 +1106,28 @@ export function EditableInput({
               }),
             );
           }
-          state.doc.descendants((node, pos) => {
-            if (
-              node.type.name === "token" &&
-              from < to &&
-              from <= pos &&
-              to >= pos + node.nodeSize
-            )
+          state.doc.descendants((node, pos, parent, index) => {
+            if (node.type.name !== "token") return;
+            if (from < to && from <= pos && to >= pos + node.nodeSize)
               ranges.push(
                 Decoration.node(pos, pos + node.nodeSize, {
                   "data-editor-selected": "",
+                }),
+              );
+            // Browsers have no caret position between a line break and an
+            // uneditable node: a caret before a token that starts a line is
+            // drawn and typed into on the line above in WebKit, and after the
+            // token in Chromium. ProseMirror gives a token that ends a line
+            // the same separator.
+            const before = index > 0 ? parent?.child(index - 1) : undefined;
+            if (
+              before?.type === composerSchema.nodes.hard_break ||
+              before?.text?.endsWith("\n")
+            )
+              ranges.push(
+                Decoration.widget(pos, lineStartSeparator, {
+                  side: -1,
+                  key: "line-start-separator",
                 }),
               );
           });
@@ -1224,9 +1286,14 @@ export function EditableInput({
         ? source.position(range.end, -1)
         : editor.state.selection.to;
       const $from = editor.state.doc.resolve(from);
-      const marks = $from.parent.type
-        .allowedMarks(editor.state.storedMarks ?? $from.marks())
-        .filter((mark) => mark.type !== composerSchema.marks.recipient);
+      // An automatic edit lands away from the caret, so it neither takes nor
+      // clears the caret's typing mode.
+      const typing = editor.state.storedMarks;
+      const marks = pastingUnmarked
+        ? []
+        : $from.parent.type
+            .allowedMarks((focus ? typing : null) ?? $from.marks())
+            .filter((mark) => mark.type !== composerSchema.marks.recipient);
       text = text.replace(/\r\n?/g, "\n");
       const tr = closeHistory(editor.state.tr);
       if (recipient) {
@@ -1239,17 +1306,28 @@ export function EditableInput({
           Fragment.fromArray(
             recipients.flatMap((person) => [
               $from.parent.type.spec.code
-                ? composerSchema.text(`@${person.name}`, [
-                    composerSchema.marks.recipient.create(person),
-                  ])
+                ? // Code is never bound, so a quiet name there is its text.
+                  composerSchema.text(
+                    `@${person.name}`,
+                    person.quiet
+                      ? []
+                      : [composerSchema.marks.recipient.create(person)],
+                  )
                 : composerSchema.nodes.token.create(
                     {
                       source: `@${person.name}`,
-                      recipient: person,
+                      ...(person.quiet
+                        ? { reference: person }
+                        : { recipient: person }),
                       editAsText: false,
                     },
                     null,
-                    marks,
+                    // A mention typed inside a link splits it, never joins it.
+                    marks.filter(
+                      (mark) =>
+                        mark.type !== composerSchema.marks.link &&
+                        mark.type !== composerSchema.marks.literal,
+                    ),
                   ),
               composerSchema.text(after, marks),
             ]),
@@ -1268,10 +1346,8 @@ export function EditableInput({
         projectComposerDocument(tr.doc).draft.recipients.length > 32
       )
         return false;
-      if (
-        text &&
-        composerSchema.marks.code.isInSet(editor.state.storedMarks ?? [])
-      )
+      if (!focus) tr.setStoredMarks(typing);
+      else if (text && composerSchema.marks.code.isInSet(typing ?? []))
         tr.setStoredMarks(marks);
       if (
         current.current.serializeDraft(projectComposerDocument(tr.doc).draft)
@@ -1299,6 +1375,24 @@ export function EditableInput({
       text: string,
       onTooLong: (() => void) | undefined = current.current.onPasteTooLong,
     ) => insert(text, undefined, undefined, undefined, true, onTooLong);
+    const pasteUnmarked = (paste: () => boolean) => {
+      pastingUnmarked = true;
+      try {
+        return paste();
+      } finally {
+        pastingUnmarked = false;
+      }
+    };
+    /** A quiet name's source is a plain `@Name`, which a paste would resolve
+     * to a recipient, so a copy that has one keeps its nodes. */
+    const hasQuietName = (copy: EditorNode) => {
+      let found = false;
+      copy.descendants((node) => {
+        found ||= !!node.attrs.reference;
+        return !found;
+      });
+      return found;
+    };
     /** Without formatting, this app's copy pastes as its Markdown source. Its
      * identity links stay source, so they become recipients as typed ones do. */
     const flattenedSource = (copy: EditorNode) => {
@@ -1308,9 +1402,12 @@ export function EditableInput({
       const single =
         copy.childCount === 1 &&
         copy.firstChild?.type === composerSchema.nodes.paragraph;
-      if (single || !markdown) return markdown;
-      // A blank line keeps neighbouring text out of the block: a lazy line
-      // would join a quote or list, and some lists cannot interrupt prose.
+      return single || !markdown ? markdown : ownBlockSource(markdown);
+    };
+    /** A blank line keeps neighbouring text out of a pasted block's source: a
+     * lazy line would join a quote, list or table, and some lists cannot
+     * interrupt prose. */
+    const ownBlockSource = (markdown: string) => {
       const source = projection();
       const { from, to } = editor.state.selection;
       const before = source.draft.text.slice(0, source.source(from));
@@ -1387,6 +1484,10 @@ export function EditableInput({
         }
       }
       const projected = projectComposerDocument(tr.doc);
+      if (quietPeople(projected.draft.quiet) > MAX_QUIET) {
+        current.current.onQuietLimit?.();
+        return null;
+      }
       const markdown = current.current.serializeDraft(projected.draft);
       if (markdown.length > current.current.maxLength) {
         onTooLong?.();
@@ -1414,7 +1515,12 @@ export function EditableInput({
      * never notifies them. */
     const insertQuote = (html: string, sourceLinks: readonly string[] = []) => {
       if (!editable() || composing.current || editor.composing) return false;
-      const copy = buzzCopyDocument(html);
+      const copy = buzzCopyDocument(
+        html,
+        undefined,
+        undefined,
+        !current.current.quietAsLinks,
+      );
       if (!copy?.textContent.trim()) return false;
       const { nodes } = composerSchema;
       const tr = closeHistory(editor.state.tr);
@@ -1439,10 +1545,12 @@ export function EditableInput({
         nodes.paragraph.create(),
       ]);
       tr.setSelection(Selection.atEnd(tr.doc));
-      if (
-        composerMarkdown(projectComposerDocument(tr.doc).draft).length >
-        current.current.maxLength
-      ) {
+      const quoted = projectComposerDocument(tr.doc).draft;
+      if (quietPeople(quoted.quiet) > MAX_QUIET) {
+        current.current.onQuietLimit?.();
+        return false;
+      }
+      if (composerMarkdown(quoted).length > current.current.maxLength) {
         current.current.onPasteTooLong?.();
         return false;
       }
@@ -1453,6 +1561,58 @@ export function EditableInput({
       separateHistory = true;
       editor.focus();
       return true;
+    };
+    /** Deletes each mention of a matching recipient with one space after it,
+     * last first so earlier positions hold. */
+    const deleteMentions = (
+      tr: Transaction,
+      source: ReturnType<typeof projection>,
+      remove: (pubkey: string) => boolean,
+    ) => {
+      for (const person of [...source.draft.recipients].reverse())
+        if (remove(person.pubkey)) deleteSpan(tr, source, person);
+    };
+    /** A mention's text and the space after it. */
+    const deleteSpan = (
+      tr: Transaction,
+      source: ReturnType<typeof projection>,
+      span: { start: number; end: number },
+    ) => {
+      const end = span.end + (source.draft.text[span.end] === " " ? 1 : 0);
+      tr.delete(source.position(span.start), source.position(end, -1));
+    };
+    /** Applies a change to the draft's mentions, opened with closeHistory,
+     * as one undo step: the caret and stored marks carry over, and typing
+     * right after is a step of its own, as after a quote. */
+    const commitMentions = (tr: Transaction) => {
+      tr.setSelection(editor.state.selection.map(tr.doc, tr.mapping));
+      if (editor.state.storedMarks)
+        tr.setStoredMarks(
+          tr.selection.$from.parent.type.allowedMarks(editor.state.storedMarks),
+        );
+      const before = editor.state;
+      editor.dispatch(tr);
+      if (editor.state === before) return false;
+      separateHistory = true;
+      return true;
+    };
+    /** The chip's X: the mention leaves the draft, not just its tag. */
+    const removeRecipient = (pubkey: string) => {
+      if (!editable() || composing.current || editor.composing) return;
+      const tr = closeHistory(editor.state.tr);
+      deleteMentions(tr, projection(), (key) => key === pubkey);
+      if (tr.docChanged) commitMentions(tr);
+    };
+    /** A quiet chip's X: that name leaves the draft, and whoever the draft
+     * notifies, even the same person, stays. */
+    const removeQuiet = (start: number) => {
+      if (!editable() || composing.current || editor.composing) return;
+      const source = projection();
+      const person = source.draft.quiet?.find((item) => item.start === start);
+      if (!person) return;
+      const tr = closeHistory(editor.state.tr);
+      deleteSpan(tr, source, person);
+      commitMentions(tr);
     };
     const replaceRecipients = (recipients: readonly MentionRecipient[]) => {
       if (!editable() || composing.current || editor.composing) return false;
@@ -1468,12 +1628,7 @@ export function EditableInput({
         return true;
       const added = recipients.filter((person) => !existing.has(person.pubkey));
       const tr = closeHistory(editor.state.tr);
-      for (const person of [...source.draft.recipients].reverse()) {
-        if (requested.has(person.pubkey)) continue;
-        const end =
-          person.end + (source.draft.text[person.end] === " " ? 1 : 0);
-        tr.delete(source.position(person.start), source.position(end, -1));
-      }
+      deleteMentions(tr, source, (pubkey) => !requested.has(pubkey));
       if (added.length) {
         const at = Selection.atStart(tr.doc).from;
         const code = tr.doc.resolve(at).parent.type.spec.code;
@@ -1501,14 +1656,7 @@ export function EditableInput({
         current.current.serializeDraft(next).length > current.current.maxLength
       )
         return false;
-      tr.setSelection(editor.state.selection.map(tr.doc, tr.mapping));
-      if (editor.state.storedMarks)
-        tr.setStoredMarks(
-          tr.selection.$from.parent.type.allowedMarks(editor.state.storedMarks),
-        );
-      const before = editor.state;
-      editor.dispatch(tr);
-      return editor.state !== before;
+      return commitMentions(tr);
     };
     /** The typed `@name` becomes one atom the host resolves later: one undo
      * step, like a selected mention, and the caret moves past the key that
@@ -1517,16 +1665,18 @@ export function EditableInput({
       name: string,
       range: { start: number; end: number },
       terminator = " ",
+      quiet = false,
     ): string | false => {
       if (!editable() || composing.current || editor.composing) return false;
       const source = projection();
+      const typed = `@${quiet ? "." : ""}${name}`;
       const from = source.position(range.start),
         to = source.position(range.end, -1);
       const $from = editor.state.doc.resolve(from);
       if (
         !editor.state.selection.empty ||
         source.source(editor.state.selection.from) !== range.end ||
-        source.draft.text.slice(range.start, range.end) !== `@${name}` ||
+        source.draft.text.slice(range.start, range.end) !== typed ||
         $from.parent.type.spec.code
       )
         return false;
@@ -1539,9 +1689,18 @@ export function EditableInput({
         to,
         Fragment.fromArray([
           composerSchema.nodes.token.create(
-            { source: `@${name}`, pending: { id, name }, editAsText: false },
+            {
+              source: typed,
+              pending: { id, name, ...(quiet ? { quiet: true } : {}) },
+              editAsText: false,
+            },
             null,
-            marks,
+            // Like a chosen mention, a typed one splits a link, never joins it.
+            marks.filter(
+              (mark) =>
+                mark.type !== composerSchema.marks.link &&
+                mark.type !== composerSchema.marks.literal,
+            ),
           ),
           composerSchema.text(terminator, marks),
         ]),
@@ -1569,7 +1728,7 @@ export function EditableInput({
       id: string,
       recipient: MentionRecipient | null,
     ): boolean | Promise<boolean> => {
-      if (!pendingToken(id)) return false;
+      if (released || !pendingToken(id)) return false;
       // A document change under a composition can drop or commit it early,
       // and this runs from a promise at any time. Hold it until compositionend
       // and answer with the replay's outcome, so the host does not treat a
@@ -1588,8 +1747,17 @@ export function EditableInput({
     const applySettle = (id: string, recipient: MentionRecipient | null) => {
       const token = pendingToken(id);
       if (!token) return false;
+      const quiet = (token.node.attrs.pending as PendingChip).quiet === true;
+      const { draft } = projection();
       // Capacity can change between identity resolution and an IME replay.
-      if (projection().draft.recipients.length >= 32) recipient = null;
+      if (
+        quiet
+          ? !draft.quiet?.some(
+              (person) => person.pubkey === recipient?.pubkey,
+            ) && quietPeople(draft.quiet) >= MAX_QUIET
+          : draft.recipients.length >= 32
+      )
+        recipient = null;
       const convert = (person: MentionRecipient | null) =>
         editor.state.tr
           .replaceWith(
@@ -1597,7 +1765,16 @@ export function EditableInput({
             token.to,
             person
               ? composerSchema.nodes.token.create(
-                  { source: `@${person.name}`, recipient: person },
+                  quiet
+                    ? {
+                        source: `@${person.name}`,
+                        reference: {
+                          pubkey: person.pubkey,
+                          name: person.name,
+                          quiet: true,
+                        },
+                      }
+                    : { source: `@${person.name}`, recipient: person },
                   null,
                   token.node.marks,
                 )
@@ -1623,7 +1800,7 @@ export function EditableInput({
       id: string,
       remainder: string,
     ): boolean | Promise<boolean> => {
-      if (!remainder || !pendingToken(id)) return false;
+      if (released || !remainder || !pendingToken(id)) return false;
       if (composing.current) return hold(() => applyExtend(id, remainder));
       return applyExtend(id, remainder);
     };
@@ -1650,7 +1827,11 @@ export function EditableInput({
             token.from,
             token.to,
             composerSchema.nodes.token.create(
-              { source: `@${name}`, pending: { id, name }, editAsText: false },
+              {
+                source: `@${pending.quiet ? "." : ""}${name}`,
+                pending: { ...pending, name },
+                editAsText: false,
+              },
               null,
               token.node.marks,
             ),
@@ -1887,7 +2068,11 @@ export function EditableInput({
       })(editor.state, (tr) => editor.dispatch(closeHistory(tr)));
       editor.focus();
     };
-    const editLink = (): ComposerLinkEdit | null => {
+    /** `range` narrows the selection for a paste that leaves mentions out. */
+    const linkEdit = (range?: {
+      from: number;
+      to: number;
+    }): ComposerLinkEdit | null => {
       if (
         !editable() ||
         composing.current ||
@@ -1899,8 +2084,8 @@ export function EditableInput({
         source = projection();
       const context = composerMarkdownContext(doc, source);
       const literals = markdownRanges(context.text).literal;
-      let { from, to } = editor.state.selection;
-      if (editor.state.selection instanceof AllSelection) {
+      let { from, to } = range ?? editor.state.selection;
+      if (!range && editor.state.selection instanceof AllSelection) {
         from = Selection.atStart(doc).from;
         to = Selection.atEnd(doc).to;
       }
@@ -1986,6 +2171,20 @@ export function EditableInput({
         )
       )
         return null;
+      // A mention stays a mention rather than a lookalike label for a URL. A
+      // link that already covers one (an older draft) can still be removed.
+      const mention =
+        source.tokens.some(
+          (token) =>
+            (token.node.attrs.recipient ||
+              token.node.attrs.reference ||
+              token.node.attrs.pending) &&
+            token.from < to &&
+            token.to > from,
+        ) ||
+        (from < to &&
+          doc.rangeHasMark(from, to, composerSchema.marks.recipient));
+      if (mention && !href) return null;
       let applied = false;
       const commit = (label: string, destination?: string) => {
         // Dialog callbacks are valid only for the document that supplied the range.
@@ -2027,6 +2226,20 @@ export function EditableInput({
         const end = replace ? from + value.length : to;
         tr.removeMark(from, end, link);
         tr.addMark(from, end, composerSchema.marks.literal.create());
+        // Unlinking an older link over a mention leaves the mention a mention.
+        if (mention)
+          tr.doc.nodesBetween(from, end, (node, position) => {
+            if (
+              node.attrs.recipient ||
+              node.attrs.reference ||
+              node.attrs.pending
+            )
+              tr.removeMark(
+                position,
+                position + node.nodeSize,
+                composerSchema.marks.literal,
+              );
+          });
         if (url) tr.addMark(from, end, link.create({ href: url }));
         tr.setSelection(TextSelection.create(tr.doc, end));
         tr.setStoredMarks(
@@ -2055,9 +2268,49 @@ export function EditableInput({
         text,
         href,
         existing: !!href,
-        save: (label, url) => commit(label, url),
+        save: (label, url) => !mention && commit(label, url),
         remove: () => commit(text),
       };
+    };
+    const editLink = () => linkEdit();
+    /** The selection without mentions and spaces at its edges, so a URL pasted
+     * over "@Honey notes" links only "notes". Undefined when no mention sits at
+     * an edge; an empty range when nothing but mentions and spaces is selected. */
+    const unmentionedSelection = () => {
+      const { doc, selection } = editor.state;
+      if (selection instanceof AllSelection) return;
+      let { from, to } = selection;
+      let trimmed = false;
+      const skip = (position: number, forward: boolean) => {
+        const near = doc.resolve(position);
+        const node = forward ? near.nodeAfter : near.nodeBefore;
+        if (!node) return 0;
+        if (
+          (node.type === composerSchema.nodes.token &&
+            (node.attrs.recipient ||
+              node.attrs.reference ||
+              node.attrs.pending)) ||
+          (node.isText && composerSchema.marks.recipient.isInSet(node.marks))
+        ) {
+          trimmed = true;
+          return node.nodeSize;
+        }
+        const edge = node.isText
+          ? forward
+            ? node.text?.[0]
+            : node.text?.at(-1)
+          : undefined;
+        return edge === " " || edge === "\u00a0" ? 1 : 0;
+      };
+      for (let step = skip(from, true); step && from < to; ) {
+        from = Math.min(from + step, to);
+        step = skip(from, true);
+      }
+      for (let step = skip(to, false); step && to > from; ) {
+        to = Math.max(to - step, from);
+        step = skip(to, false);
+      }
+      return trimmed ? { from, to } : undefined;
     };
     // Edit → Copy stays enabled, so WebKit fires copy and cut with nothing
     // selected. Cancelling without data leaves the system clipboard as it was
@@ -2100,6 +2353,23 @@ export function EditableInput({
       event.clipboardData?.setData("text/html", html);
       event.preventDefault();
     };
+    /** Whether pasting `text` would name more than `MAX_QUIET` people without
+     * notifying them, counting the quiet names the paste keeps. An edit keeps quiet
+     * links as links, so it names no one. */
+    const overQuietLimit = (
+      text: string,
+      quiet: readonly MentionRecipient[] = [],
+    ) => {
+      if (current.current.quietAsLinks) return false;
+      const people = new Set(quiet.map((person) => person.pubkey));
+      for (const { position } of scanMarkdown(text).links) {
+        const identity =
+          position &&
+          identityLink(text.slice(position.start.offset, position.end.offset));
+        if (identity?.quiet) people.add(identity.pubkey);
+      }
+      return people.size > MAX_QUIET;
+    };
     /** Pasted identity links become recipients when the host accepts them; the
      * rest stay display chips. One transaction, so undo removes the paste whole. */
     const promoteRecipients = (
@@ -2128,6 +2398,7 @@ export function EditableInput({
       let from = -1;
       let last = -1;
       let count = draft.recipients.length;
+      const quiet = new Set((draft.quiet ?? []).map((person) => person.pubkey));
       // Later tokens first: earlier positions stay valid, and each boundary
       // check sees the text that now follows the token.
       for (const token of [...tokens].reverse()) {
@@ -2135,10 +2406,62 @@ export function EditableInput({
           token.start < start ||
           token.end > end ||
           !token.editAsText ||
-          token.node.attrs.recipient
+          token.node.attrs.recipient ||
+          token.node.attrs.reference
         )
           continue;
         const identity = identityLink(token.node.attrs.source);
+        // `[@.Name](…)` names them without notifying them, outside an edit,
+        // which keeps the message's notifications and so its links.
+        if (identity?.quiet) {
+          const href = profileTarget(identity.pubkey);
+          if (current.current.quietAsLinks) {
+            // An edit keeps its notifications, so the name stays its link,
+            // under the label an edit's picker writes.
+            if (!href) continue;
+            tr.replaceWith(
+              token.from,
+              token.to,
+              token.node.type.create(
+                {
+                  ...token.node.attrs,
+                  source: `[@${identity.name.replace(/[\\[\]]/g, "\\$&")}](${href})`,
+                },
+                null,
+                token.node.marks,
+              ),
+            );
+            from = token.from;
+            if (last < 0) last = token.to;
+            continue;
+          }
+          if (
+            (!quiet.has(identity.pubkey) && quiet.size >= MAX_QUIET) ||
+            !mentionBoundary(
+              projectComposerDocument(tr.doc).draft.text,
+              token.end,
+            )
+          )
+            continue;
+          const reference = {
+            pubkey: identity.pubkey,
+            name: identity.name,
+            quiet: true as const,
+          };
+          tr.replaceWith(
+            token.from,
+            token.to,
+            composerSchema.nodes.token.create(
+              { source: `@${identity.name}`, reference },
+              null,
+              token.node.marks,
+            ),
+          );
+          from = token.from;
+          if (last < 0) last = token.to;
+          quiet.add(identity.pubkey);
+          continue;
+        }
         if (
           !identity ||
           count >= 32 ||
@@ -2166,19 +2489,32 @@ export function EditableInput({
       const chips: PendingChip[] = [];
       // Leave pathological pastes as prose without allocating a chip and timer
       // per occurrence. Ordinary pastes still fill capacity after resolution.
+      // A quiet handle takes a place under its own cap, not the recipients'.
       const candidates =
-        handles.length <= maxPendingPastedHandles && count < 32 ? handles : [];
+        handles.length <= maxPendingPastedHandles
+          ? handles.filter((handle) =>
+              handle.quiet ? quiet.size < MAX_QUIET : count < 32,
+            )
+          : [];
       for (const handle of candidates.reverse()) {
         const from = tr.mapping.map(source.position(handle.start));
         const to = tr.mapping.map(source.position(handle.end, -1));
-        const pending = { id: `pending-${++pendingChips}`, name: handle.name };
+        const pending: PendingChip = {
+          id: `pending-${++pendingChips}`,
+          name: handle.name,
+          ...(handle.quiet ? { quiet: true as const } : {}),
+        };
         const literal = tr.doc.slice(from, to).content;
         pastedMentionFragments.set(pending, literal);
         tr.replaceWith(
           from,
           to,
           composerSchema.nodes.token.create(
-            { source: `@${handle.name}`, pending, editAsText: false },
+            {
+              source: `@${handle.quiet ? "." : ""}${handle.name}`,
+              pending,
+              editAsText: false,
+            },
             null,
             literal.firstChild?.marks,
           ),
@@ -2558,6 +2894,7 @@ export function EditableInput({
           writingsuggestions: "false",
         }),
         dispatchTransaction(tr: Transaction) {
+          if (released) return;
           if (tr.docChanged && current.current.markdownMode === "document") {
             if (current.current.images) limitDocumentImageAtoms(tr);
             preserveTableSources(tr);
@@ -2869,6 +3206,7 @@ export function EditableInput({
           // character by the native path. Move the caret here instead.
           if (named !== event.key) return moveCaret(named, event);
           if (event.key === "Backspace" || event.key === "Delete") {
+            const backspace = event.key === "Backspace";
             if (!editable()) return false;
             if (
               deleteSelection(editor.state, (tr) =>
@@ -2877,39 +3215,32 @@ export function EditableInput({
             )
               return true;
             if (event.altKey || primary) return false;
-            if (selectAdjacentTable(event.key === "Backspace")) return true;
-            adjacent(event.key === "Backspace", false, false);
+            if (selectAdjacentTable(backspace)) return true;
+            adjacent(backspace, false, false);
             const { empty, $from } = editor.state.selection;
             if (
+              backspace &&
               empty &&
               $from.parent.type.spec.code &&
-              !$from.parentOffset &&
-              event.key === "Backspace"
+              !$from.parentOffset
             ) {
               toggleFormat("code_block");
               return true;
             }
-            // In chat, Backspace at an item's start drops its marker one
-            // level, as Shift+Tab does. joinBackward would instead merge the
-            // item into the one above as an indented second paragraph.
-            if (
-              current.current.markdownMode === "chat" &&
-              empty &&
-              !$from.parentOffset &&
-              event.key === "Backspace" &&
-              $from.depth > 1 &&
-              $from.node(-1).type === composerSchema.nodes.list_item &&
-              $from.index(-1) === 0 &&
-              liftListItem(composerSchema.nodes.list_item)(editor.state, (tr) =>
-                editor.dispatch(closeHistory(tr)),
-              )
-            )
-              return true;
+            const join =
+              current.current.markdownMode === "chat"
+                ? backspace
+                  ? composerJoinBackward
+                  : composerJoinForward
+                : backspace
+                  ? joinBackward
+                  : joinForward;
             if (
               editable() &&
-              (event.key === "Backspace" ? joinBackward : joinForward)(
+              join(
                 editor.state,
                 (tr) => editor.dispatch(closeHistory(tr)),
+                editor,
               )
             )
               return true;
@@ -3143,6 +3474,7 @@ export function EditableInput({
                   html,
                   current.current.markdownMode,
                   !!current.current.images,
+                  !current.current.quietAsLinks,
                 );
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
@@ -3153,7 +3485,7 @@ export function EditableInput({
               (paragraph.firstChild?.isText ?? true) &&
               !paragraph.firstChild?.marks.length
                 ? paragraph.textContent
-                : copy && markdownAsTyped()
+                : copy && markdownAsTyped() && !hasQuietName(copy)
                   ? flattenedSource(copy)
                   : undefined;
             const { $from, $to } = editor.state.selection;
@@ -3188,21 +3520,33 @@ export function EditableInput({
             const source = projection(),
               start = source.source(editor.state.selection.from),
               end = source.source(editor.state.selection.to);
-            const externalLinks =
-              !code && prose === undefined
-                ? externalLinkMarkdown(html, hasPlain ? plain : undefined)
-                : undefined;
-            const text = (!code && (prose ?? externalLinks)) || plain || "";
+            const copiedPlain = hasPlain ? plain : undefined;
+            const convertsHtml = !code && prose === undefined;
+            const tableMarkdown =
+              convertsHtml &&
+              externalTableMarkdown(
+                html,
+                copiedPlain,
+                current.current.maxLength,
+              );
+            const table = tableMarkdown
+              ? ownBlockSource(tableMarkdown)
+              : undefined;
+            const external = convertsHtml
+              ? (table ?? externalLinkMarkdown(html, copiedPlain))
+              : undefined;
+            const text = (!code && (prose ?? external)) || plain || "";
             if (!text) return true;
             const fallbackPlain =
-              externalLinks && hasPlain && plain && externalLinks !== plain
+              external && hasPlain && plain && external !== plain
                 ? plain
                 : undefined;
             // A bare URL pasted over selected text links the selection, as other
             // editors do. editLink() owns the guards (code, resources, unsafe
             // URLs, limits); when it declines, the paste replaces as before.
             // Like the Link dialog, a selection inside a longer link re-targets
-            // the whole link, while one crossing its edge splits it.
+            // the whole link, while one crossing its edge splits it. Mentions
+            // at the selection's edges stay outside the link.
             const url = text.trim().replace(/^<(.*)>$/, "$1");
             if (!code && !markdownAsTyped() && !editor.state.selection.empty) {
               const bare = (value: string) => {
@@ -3213,7 +3557,11 @@ export function EditableInput({
                 });
                 return whole;
               };
-              const edit = bare(url) ? editLink() : null;
+              const range = unmentionedSelection();
+              const edit =
+                bare(url) && (!range || range.from < range.to)
+                  ? linkEdit(range)
+                  : null;
               // A whitespace-only label is not a link the timeline recognises,
               // and pasting over a selected URL swaps it rather than labelling it.
               if (
@@ -3271,6 +3619,23 @@ export function EditableInput({
                   return !!insertDocument(parsed, onTooLong);
                 }
               }
+              // Promotion names `[@.Name](…)` links one at a time, so refuse
+              // the whole paste first when they would pass the cap, as the
+              // copied-HTML path does, rather than leave some as links.
+              // Code stays literal text, so it names no one.
+              if (
+                !code &&
+                overQuietLimit(
+                  value,
+                  // The selection's names go with it.
+                  source.draft.quiet?.filter(
+                    (person) => person.end <= start || person.start >= end,
+                  ),
+                )
+              ) {
+                current.current.onQuietLimit?.();
+                return true;
+              }
               if (!insertPastedText(value, onTooLong)) return false;
               const inserted = projection().source(editor.state.selection.to);
               if (reuse) {
@@ -3293,11 +3658,13 @@ export function EditableInput({
             const silentTooLong = current.current.onPasteTooLong
               ? () => {}
               : undefined;
-            if (
-              !pasteText(
+            const pasteConverted = () =>
+              pasteText(
                 text,
                 fallbackPlain ? silentTooLong : current.current.onPasteTooLong,
-              ) &&
+              );
+            if (
+              !(table ? pasteUnmarked(pasteConverted) : pasteConverted()) &&
               fallbackPlain
             )
               pasteText(fallbackPlain, current.current.onPasteTooLong);
@@ -3470,29 +3837,8 @@ export function EditableInput({
       },
       editLink: { configurable: true, value: editLink },
       insertQuote: { configurable: true, value: insertQuote },
-      removeRecipient: {
-        configurable: true,
-        value: (pubkey: string) => {
-          if (!editable()) return;
-          const tr = closeHistory(editor.state.tr);
-          editor.state.doc.descendants((node, pos) => {
-            if (
-              node.type.name === "token" &&
-              node.attrs.recipient?.pubkey === pubkey
-            )
-              tr.setNodeMarkup(pos, undefined, {
-                ...node.attrs,
-                recipient: null,
-              });
-            const mark = composerSchema.marks.recipient.isInSet(node.marks);
-            if (mark?.attrs.pubkey === pubkey)
-              tr.removeMark(pos, pos + node.nodeSize, mark);
-          });
-          if (editor.state.storedMarks)
-            tr.setStoredMarks(editor.state.storedMarks);
-          editor.dispatch(tr);
-        },
-      },
+      removeRecipient: { configurable: true, value: removeRecipient },
+      removeQuiet: { configurable: true, value: removeQuiet },
       undo: { configurable: true, value: historyCommand },
       checkpoint: {
         configurable: true,
@@ -3687,12 +4033,22 @@ export function EditableInput({
     tokenViews();
     selected();
     return () => {
+      released = true;
       ref.current = null;
       view.current = null;
       api.current = null;
       openAnnotation.current = undefined;
+      composing.current = false;
       for (const held of heldSettles.current.splice(0)) held.resolve(false);
-      editor.destroy();
+      // Destroy removes editing attributes. Wait until React detaches the
+      // focused node so this does not trigger layout during the commit.
+      const destroy = () => {
+        if (pendingDestroy.current !== destroy) return;
+        pendingDestroy.current = undefined;
+        editor.destroy();
+      };
+      pendingDestroy.current = destroy;
+      queueMicrotask(destroy);
     };
   }, [ref]);
 
@@ -3871,7 +4227,10 @@ export function EditableInput({
           // microtask queued by its own compositionend handler, which ran
           // first; a settle dispatched before that flush would rewrite the
           // text node those records point at and lose the committed text.
-          queueMicrotask(() => api.current?.settleHeld());
+          const composingEditor = api.current;
+          queueMicrotask(() => {
+            if (api.current === composingEditor) composingEditor?.settleHeld();
+          });
           events.onCompositionEnd?.(event as never);
         }}
       />
@@ -3925,6 +4284,7 @@ export function EditableInput({
                 loading: true,
                 resolved: false,
               }}
+              muted={host.pending.quiet ? "won't be notified" : undefined}
               interactive={false}
             />
           ) : host.resource ? (

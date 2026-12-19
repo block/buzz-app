@@ -198,6 +198,8 @@ export type LiveActivityMessage = Readonly<{
   broadcast: boolean;
   agents: boolean;
   own: boolean;
+  /** Your own message, sent from this client. */
+  sentHere?: boolean;
 }>;
 
 export type CapturedRowPreview = Readonly<{
@@ -215,12 +217,14 @@ export const capturePreview = (
 
 /** A mark waiting in memory for the relay. Marks are never saved: one not
  * yet sent when the app quits is lost, as with any unsent NIP-RS mark. */
-type HeldIntent = Readonly<{
+type HeldIntent = {
+  /** What the row showed when the mark was queued, moved on past your own
+   * messages from elsewhere. */
+  shown: CapturedRowPreview;
+} & Readonly<{
   /** Queue order, so carryover can tell marks queued before a plan pass. */
   seq: number;
   intent: ReadIntent;
-  at: number | undefined;
-  previewId: string | null | undefined;
   /** Queued while writes were held behind carryover/NIP-RS settle (retried
    * without the open-write attempt cap). */
   duringHold?: true | undefined;
@@ -358,9 +362,10 @@ class ActivityList {
     if (entry.intent.type !== "mark_through") return true;
     const previewId = row.preview?.id ?? null;
     if (previewId === entry.intent.messageId) return true;
-    if (entry.at === undefined) return previewId === null;
-    if (entry.previewId !== null) return previewId === entry.previewId;
-    return previewId === null && row.at === entry.at;
+    const { shown } = entry;
+    if (shown.at === undefined) return previewId === null;
+    if (shown.previewId !== null) return previewId === shown.previewId;
+    return previewId === null && row.at === shown.at;
   }
 
   /** A shallow copy with still-applicable held intents overlaid for
@@ -391,11 +396,13 @@ class ActivityList {
     return view;
   }
 
-  /** Your own post moves your read position to it; anyone else's makes an
-   * unmuted row unread. True when a listed row changed. */
+  /** Applies a live message and returns the listed rows it changed. Anyone
+   * else's makes an unmuted row unread, and one you sent here reads it. Your
+   * own from elsewhere leaves it as it was: posted on another device it read
+   * the row, but one the relay sent at its scheduled time did not. */
   observe(message: LiveActivityMessage, at: number) {
     const thread =
-      !!message.rootId &&
+      message.rootId &&
       !message.agents &&
       this.touch(`thread:${message.rootId}`, message, at);
     const timeline = !message.rootId || message.broadcast;
@@ -403,7 +410,7 @@ class ActivityList {
       timeline &&
       !message.agents &&
       this.touch(this.conversationKey(message.channelId), message, at);
-    return thread || conversation;
+    return [thread, conversation].filter((row) => !!row);
   }
 
   private touch(
@@ -412,11 +419,14 @@ class ActivityList {
     at: number,
   ) {
     const row = key ? this.rows.get(key) : undefined;
-    if (!row || row.channelId !== message.channelId) return false;
+    if (!row || row.channelId !== message.channelId) return;
     const { id, pubkey, createdAt } = message;
-    const unread = !message.own && (row.unread || !row.muted);
-    this.put({ ...row, at, preview: { id, pubkey, createdAt }, unread }, true);
-    return true;
+    const unread = message.own
+      ? row.unread && !message.sentHere
+      : row.unread || !row.muted;
+    const next = { ...row, at, preview: { id, pubkey, createdAt }, unread };
+    this.put(next, true);
+    return next;
   }
 
   wire() {
@@ -1021,7 +1031,7 @@ export class ActivityStore {
     return this.sync();
   };
 
-  private schedulePostWriteSync(epoch: number) {
+  private scheduleSync(epoch: number) {
     if (this.closed || epoch !== this.epoch) return;
     if (this.postWriteSyncDebounceMs <= 0) {
       void this.sync();
@@ -1212,7 +1222,7 @@ export class ActivityStore {
           this.heldFailures = 0;
         }
         if (!this.closed && epoch === this.epoch && !this.held.length)
-          this.schedulePostWriteSync(epoch);
+          this.scheduleSync(epoch);
       } finally {
         if (epoch === this.epoch) this.flushingHeld = false;
       }
@@ -1264,7 +1274,8 @@ export class ActivityStore {
       this.held.push({
         seq: ++this.heldSeq,
         intent,
-        ...(captured?.get(intent) ?? capturePreview(this.list.rowFor(intent))),
+        shown:
+          captured?.get(intent) ?? capturePreview(this.list.rowFor(intent)),
         ...(duringHold ? { duringHold } : {}),
       });
     }
@@ -1399,10 +1410,24 @@ export class ActivityStore {
   }
 
   /** Applies a live message to its rows (the contract's rule), until the
-   * next `since` read corrects them. */
+   * next `since` read corrects them. Only the relay knows whether your own
+   * message from elsewhere read a row, so one still unread asks it. */
   observe(message: LiveActivityMessage) {
     if (this.closed) return;
-    if (this.list.observe(message, Math.floor(this.now() / 1000))) this.emit();
+    const elsewhere = message.own && !message.sentHere;
+    // It adds nothing to read, so a waiting mark that covers a row still does.
+    const covering = elsewhere
+      ? [...this.heldInFlight, ...this.held].filter((entry) =>
+          this.list.matches(entry),
+        )
+      : [];
+    const rows = this.list.observe(message, Math.floor(this.now() / 1000));
+    if (!rows.length) return;
+    for (const entry of covering)
+      entry.shown = capturePreview(this.list.rowFor(entry.intent));
+    if (elsewhere && rows.some((row) => row.unread))
+      this.scheduleSync(this.epoch);
+    this.emit();
   }
 
   private stopTimers() {

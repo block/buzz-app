@@ -63,6 +63,7 @@ function setup(
   let established: LiveCallbacks["established"] = () => {};
   let state: LiveCallbacks["state"] = () => {};
   let journal: ReadJournal | undefined;
+  const published: RelayEvent[] = [];
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
@@ -80,6 +81,12 @@ function setup(
             }),
           }
         : {}),
+      writer: {
+        sign: async (template) => signed(viewer, template),
+        publish: async (event) => {
+          published.push(event);
+        },
+      },
       ...relayHost,
       readState: {
         decode: async (events: readonly RelayEvent[]) =>
@@ -98,6 +105,7 @@ function setup(
     {
       readStateFloor: () => 0,
       activityStorage: storage,
+      outboxStorage: { load: () => [], save() {} },
       ...(flag === "1" || flag === "on" ? { activityMode: "on" as const } : {}),
       readPublisherLock: async (_signal, work) => work(),
       readStateStorage: {
@@ -123,6 +131,7 @@ function setup(
     peer,
     viewer,
     relayKey,
+    published,
     receive,
     snapshot,
     establish: (...args: Parameters<LiveCallbacks["established"]>) =>
@@ -686,6 +695,19 @@ it("a live message from someone else makes the saved read row unread", () => {
   expect(
     h.session.relayActivity?.snapshot().rows.get(`channel:${CHANNEL}`)?.unread,
   ).toBe(true);
+});
+
+it("your own live message reads its row at once only when you sent it here", async () => {
+  const h = setup();
+  const live = (event: RelayEvent) =>
+    h.receive([event], { phase: "live", channelId: CHANNEL });
+  // The relay sent this one at the time you had scheduled, on any device.
+  live(message(h.viewer, CHANNEL, "scheduled", 20));
+  expect(rowUnread(h.snapshot(), false, false)).toBe(true);
+  h.session.messages.send(CHANNEL, "back now");
+  await vi.waitFor(() => expect(h.published).toHaveLength(1));
+  for (const event of h.published) live(event);
+  expect(rowUnread(h.snapshot(), false, false)).toBe(false);
 });
 
 // The roster reloads after a clear, and a joined channel reads the list.

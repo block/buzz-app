@@ -424,11 +424,50 @@ test("a live message follows the contract's rule for each row", async () => {
   store.observe({ ...message, rootId: ROOT, agents: true });
   expect(row(store, `thread:${ROOT}`)?.unread).toBe(false);
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
-  // A top-level message makes the conversation unread; your own reads it.
+  // A top-level message makes the conversation unread; one you send reads it.
   store.observe(message);
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
-  store.observe({ ...message, id: hex("e"), pubkey: ME, own: true });
+  const mine = { ...message, id: hex("e"), pubkey: ME, own: true };
+  store.observe({ ...mine, sentHere: true });
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+});
+
+test("your own message from elsewhere leaves its rows as they were, and the relay says whether it read them", async () => {
+  const mine = { ...message, id: hex("e"), pubkey: ME, own: true };
+  const rows = (unread: boolean) => [
+    conversationRow(CHANNEL, { unread, preview: mine.id, author: ME }),
+    threadRow(ROOT, CHANNEL, { unread, preview: mine.id }),
+  ];
+  // Unread messages before it: the relay sent it at its scheduled time, so
+  // they stay unread, or it was posted on another device, so they are read.
+  for (const unread of [true, false]) {
+    const { relay, store } = loaded([
+      conversationRow(CHANNEL, { unread: true }),
+      threadRow(ROOT, CHANNEL, { unread: true }),
+    ]);
+    await store.sync();
+    relay.read({ rows: rows(unread), totals: totals(), marker: "100.6" });
+    store.observe({ ...mine, rootId: ROOT, broadcast: true });
+    for (const key of [`channel:${CHANNEL}`, `thread:${ROOT}`])
+      expect(row(store, key)).toMatchObject({
+        unread: true,
+        preview: { id: mine.id },
+      });
+    await vi.waitFor(() => expect(relay.reads()).toHaveLength(2));
+    await vi.waitFor(() =>
+      expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(unread),
+    );
+    expect(row(store, `thread:${ROOT}`)?.unread).toBe(unread);
+  }
+  // Nothing unread before it: it is never unread for you, and asks nothing.
+  const { relay, store } = loaded([
+    conversationRow(CHANNEL, { unread: false }),
+  ]);
+  await store.sync();
+  store.observe(mine);
+  await Promise.resolve();
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(relay.reads()).toHaveLength(1);
 });
 
 test("a live message never makes a muted row unread, though it moves its preview", async () => {
@@ -694,6 +733,29 @@ test("a newer live message overrides a held mark_through in snapshot and during 
   held.release();
   await store.whenFlushed();
   expect(relay.writes()).toHaveLength(1);
+});
+
+test("a held mark still covers its row when your own message from elsewhere follows", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL)], {
+    carried: false,
+    nipRsSettled: false,
+  });
+  await store.sync();
+  await store.send([through(CHANNEL, hex("a"))]);
+  // The relay has not seen the mark, so it still answers unread.
+  const mine = { ...message, id: hex("e"), pubkey: ME, own: true };
+  relay.read({
+    rows: [conversationRow(CHANNEL, { preview: mine.id, author: ME })],
+    totals: totals({ channel: 1 }),
+    marker: "100.6",
+  });
+  store.observe(mine);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  await store.sync();
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  // Someone else's message is new to read.
+  store.observe(message);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
 });
 
 test("a since read returning a newer unread preview overrides a held mark_through", async () => {

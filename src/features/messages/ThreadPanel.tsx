@@ -102,7 +102,11 @@ import type { CSSProperties } from "react";
 import styles from "./Messages.module.css";
 import { Reading, readingPositioned } from "./use-reading";
 import { useTrailingSheet } from "./use-trailing-sheet";
-import { useMessageReveal } from "./use-message-reveal";
+import {
+  useMessageReveal,
+  watchArrival,
+  type RevealArrival,
+} from "./use-message-reveal";
 import { useArrivalAnnouncement } from "./ArrivalAnnouncement";
 import { useMessageLinkOffer } from "./use-message-link-offer";
 import { checkingThreadRoot, verifiedThreadRoot } from "./thread-link-offer";
@@ -374,6 +378,8 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     // Settles with its selection, so a retarget's line is decided for it.
     unreadRequest: ThreadPanelProps["unreadRequest"];
     revision: number;
+    /** The person's input since a request confirmed in place arrived. */
+    arrival?: RevealArrival | undefined;
   };
   const current = useRef<Opening | undefined>(undefined);
   const [opening, setOpening] = useState<Opening>();
@@ -449,6 +455,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     const signal = navigation
       ? AbortSignal.any([request.signal, navigation.signal])
       : request.signal;
+    let stopArrival: (() => void) | undefined;
     if (!retrying.current) {
       setError(undefined);
       setFailure(undefined);
@@ -480,6 +487,10 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       }
       if (prior?.view.snapshot().root) {
         if (navigation) setRouting(navigation);
+        // The editor stays usable while the read runs, so focus the person
+        // moves or text they type meanwhile belongs to this request's reveal.
+        const arrival = { input: false };
+        stopArrival = watchArrival(arrival);
         let result: ThreadRetarget;
         try {
           result = await prior.view.retarget(messageId, signal);
@@ -497,6 +508,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
             revealSelected,
             revealRequest,
             unreadRequest,
+            arrival,
           };
           current.current = next;
           setOpening(next);
@@ -592,7 +604,10 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
       }
     }
     void select();
-    return () => request.abort();
+    return () => {
+      request.abort();
+      stopArrival?.();
+    };
   }, [
     session,
     channelId,
@@ -629,6 +644,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           revealSelected={opening.revealSelected}
           revealRequest={opening.revealRequest}
           unreadRequest={opening.unreadRequest}
+          arrival={opening.arrival}
           selectionFailure={
             failure && { ...failure, pending, retry: retryNavigation }
           }
@@ -839,6 +855,7 @@ function ThreadMessages({
   selectionFailure,
   onResolvedRoot,
   routePending,
+  arrival,
 }: {
   localOnly?: boolean | undefined;
   intro?: ReactNode;
@@ -848,6 +865,8 @@ function ThreadMessages({
   sourceThreadId?: ThreadPanelProps["sourceThreadId"];
   threadRootId?: ThreadPanelProps["threadRootId"];
   onResolvedRoot?: ThreadPanelProps["onResolvedRoot"];
+  /** The person's input since the request retargeted in place arrived. */
+  arrival?: RevealArrival | undefined;
   /** A route to this reader is on its way: until it lands, a reader not yet
    * shown stays hidden and unread rather than showing a place the route
    * replaces. */
@@ -1982,6 +2001,7 @@ function ThreadMessages({
     prepare: prepareTarget,
     // A notch between preparing and placing must not glide off the target.
     placed: bumpIntent,
+    arrival,
   });
   // Leaving a visit once it was presented, by navigating on, hiding or
   // unmounting, records where the reader was. A return counts only once

@@ -1920,8 +1920,11 @@ export class ClaudeRuntime {
       void this.offerTitle(done, agent.key, key, settings.workspace, named);
   }
 
-  /** After a Solo chat's turn, offers the host the title Claude Code generated
-   * for its session, once. The host decides whether the chat takes it. */
+  /** Offers the host the title Claude Code generated for a Solo chat's
+   * session, once. Claude Code saves the title a few seconds after it takes
+   * the first prompt, so this looks while the turn runs as well as after it
+   * ends; a long first turn would otherwise keep the chat's first-message
+   * name for minutes. The host decides whether the chat takes it. */
   private async offerTitle(
     done: Promise<Settled>,
     agent: AgentKey,
@@ -1933,29 +1936,67 @@ export class ClaudeRuntime {
     const once = `${agent}:${key}`;
     if (this.titled.has(once)) return;
     this.titled.add(once);
-    if (!(await done).ok) {
-      // A failed turn has offered no title; a successful retry may still name it.
-      this.titled.delete(once);
-      return;
-    }
-    const signal = AbortSignal.timeout(30_000);
-    // Claude Code writes the title alongside the first reply; give it a moment.
-    for (const wait of [0, 3_000, 10_000]) {
-      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+    let settled: Settled | undefined;
+    // Cancels a read still waiting on the host when the turn ends, so a
+    // failed turn frees the chat for a retry at once.
+    const over = new AbortController();
+    const ended = done.then((result) => {
+      settled = result;
+      over.abort();
+      return result;
+    });
+    // Waits `ms`, or less when the turn ends first.
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        void ended.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    const read = (signal: AbortSignal) => {
       const session = this.savedSessions(agent).get(key)?.id;
-      if (!session || signal.aborted) return;
+      return session
+        ? readSessionTitle(
+            this.native,
+            this.place(agent, key, workspace),
+            session,
+            signal,
+          )
+        : undefined;
+    };
+    // While the turn runs: about 2, 5, 10 and 30 seconds after it starts. A
+    // failed read leaves the next one, and the reads after the turn, to try.
+    for (const wait of [2_000, 3_000, 5_000, 20_000]) {
+      await pause(wait);
+      if (settled || this.disposed) break;
       try {
-        const title = await readSessionTitle(
-          this.native,
-          this.place(agent, key, workspace),
-          session,
-          signal,
+        const title = await read(
+          AbortSignal.any([over.signal, AbortSignal.timeout(30_000)]),
         );
         if (title) return named(title);
       } catch (error) {
-        console.warn("Claude could not read its session title", error);
-        return;
+        if (!settled)
+          console.warn("Claude could not read its session title", error);
       }
+    }
+    if (!(await ended).ok) {
+      // A turn that failed before Claude saved a title offered none; a
+      // successful retry may still name the chat.
+      this.titled.delete(once);
+      return;
+    }
+    try {
+      // After the turn, in case Claude saved the title late.
+      const signal = AbortSignal.timeout(30_000);
+      for (const wait of [0, 3_000, 10_000]) {
+        if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+        if (signal.aborted || this.disposed) return;
+        const title = await read(signal);
+        if (title) return named(title);
+      }
+    } catch (error) {
+      console.warn("Claude could not read its session title", error);
     }
   }
 

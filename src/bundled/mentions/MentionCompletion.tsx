@@ -188,17 +188,6 @@ export function MentionCompletion({
   const community = useContext(AgentsContext);
   const draftRoster = roster?.recipients;
   const members = draftRoster?.map((p) => p.pubkey) ?? channel?.members ?? [];
-  // Failures stop reporting once another reader names the member, confirms
-  // no profile, or membership changes.
-  const error =
-    !draftRoster &&
-    failedNames.size > 0 &&
-    members.some(
-      (key) =>
-        failedNames.has(key) &&
-        !profiles.has(key) &&
-        !session.profiles.unnamed?.()?.has(key),
-    );
   const memberKey = members.join(":");
   const readMemberKey =
     channel?.channelType === "solo"
@@ -206,6 +195,19 @@ export function MentionCompletion({
       : draftRoster
         ? ""
         : memberKey;
+  // Failures stop reporting once another reader names the member, confirms
+  // no profile, or membership changes.
+  const error =
+    failedNames.size > 0 &&
+    readMemberKey
+      .split(":")
+      .filter(Boolean)
+      .some(
+        (key) =>
+          failedNames.has(key) &&
+          !profiles.has(key) &&
+          !session.profiles.unnamed?.()?.has(key),
+      );
   const parentAdmission = !!channel && channel.channelType !== "solo";
   // A DM adds the agents tagged in it; its people stay references.
   const fixed = useContext(FixedDirectMessage);

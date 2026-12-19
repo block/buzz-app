@@ -74,6 +74,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
     // Read at a forwarded turn, after `setup` exists.
     () => setup.defaultProvider(),
     agents.conversationReads,
+    (choice) => setup.resolveDefault(choice),
   );
   runtime.usageOn = usageOn(ctx.settingsCards);
   const desktop =

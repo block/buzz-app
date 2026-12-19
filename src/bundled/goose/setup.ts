@@ -262,6 +262,41 @@ export class GooseSetup {
     }
   }
 
+  /** Resolves an inherited model that its provider no longer lists to the
+   * provider's default, or its first available model. An explicit model, a
+   * valid inherited one, and one hidden only by a model filter stay unchanged.
+   * A fallback also drops an effort chosen for the retired model. */
+  async resolveDefault(choice: Choice): Promise<Choice> {
+    if (choice.model.trim()) return choice;
+    const provider = choice.provider.trim();
+    const { providers, defaults } = await this.providers();
+    const id = provider || defaults.provider;
+    const listed = providers.find((item) => item.id === id);
+    if (!id || !listed || listed.needs) return choice;
+    const current =
+      (provider ? listed.defaultModel : defaults.model)?.trim() ?? "";
+    const offered = await this.models(id);
+    if (current && offered.some((model) => model.id === current)) return choice;
+    // DATABRICKS_MODEL_FILTER hides models without making them unrunnable.
+    if (
+      current &&
+      id.startsWith("databricks") &&
+      !(await this.with(async (goose) => {
+        const { value } = (await goose.request(
+          "_goose/unstable/config/read",
+          { key: MODEL_FILTER, isSecret: false },
+          REQUEST_TIMEOUT_MS,
+        )) as { value?: unknown };
+        return modelFilter(value)(current);
+      }))
+    )
+      return choice;
+    const fallback =
+      offered.find((model) => model.id === listed.defaultModel.trim()) ??
+      offered[0];
+    return fallback ? { ...choice, model: fallback.id, effort: "" } : choice;
+  }
+
   /** The models an agent on `choice` can be asked to run a turn on: those of
    * its provider, or goose's config's, and the one it runs on without. Each
    * has the thinking levels goose offers on it, resting on the agent's own

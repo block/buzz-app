@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type {
   WorkflowCapability,
   WorkflowDefinition,
   WorkflowRun,
-  WorkflowRunCursor,
   WorkflowReference,
 } from "../../features/workflows/types";
 import {
@@ -13,6 +19,8 @@ import {
 import { useClockFormat } from "../../shared/clock-preference";
 import { Button } from "../../shared/design-system/ui/Button";
 import { useWorkflowView } from "./useWorkflowView";
+import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
+import { useWorkflowRunList } from "./useWorkflowRunList";
 
 /** A run with one of these statuses has not finished. */
 const UNFINISHED: ReadonlySet<WorkflowRun["status"]> = new Set([
@@ -30,11 +38,10 @@ export function WorkflowRuns({
   capability: WorkflowCapability;
   workflow: WorkflowDefinition;
   heading?: boolean;
-  /** Whether the page on screen lists an unfinished run. History that is
+  /** Whether the list on screen includes an unfinished run. History that is
    * unread, failed, cleared or unavailable is unknown, and reports false. */
   onInProgressChange?: (inProgress: boolean) => void;
 }) {
-  const [cursor, setCursor] = useState<WorkflowRunCursor | undefined>();
   if (!capability.availability.history)
     return (
       <p className="text-secondary">
@@ -42,84 +49,135 @@ export function WorkflowRuns({
       </p>
     );
   return (
-    <RunPage
-      key={cursor ? `${cursor.before}:${cursor.beforeId}` : "first"}
+    <RunList
       capability={capability}
       workflow={workflow}
-      cursor={cursor}
-      onPage={setCursor}
       heading={heading}
       onInProgressChange={onInProgressChange}
     />
   );
 }
-function RunPage({
+/** One list, newest first, that keeps itself current while it is on screen. */
+function RunList({
   capability,
   workflow,
-  cursor,
-  onPage,
   heading,
   onInProgressChange,
 }: {
   capability: WorkflowCapability;
   workflow: WorkflowReference;
-  cursor: WorkflowRunCursor | undefined;
-  onPage: (cursor: WorkflowRunCursor | undefined) => void;
   heading: boolean;
   onInProgressChange: ((inProgress: boolean) => void) | undefined;
 }) {
   useClockFormat();
   const { snapshot, refresh } = useWorkflowView(
-    useCallback(
-      () => capability.runs(workflow, cursor),
-      [capability, workflow, cursor],
-    ),
+    useCallback(() => capability.runs(workflow), [capability, workflow]),
   );
-  // A refresh keeps the rows it is replacing on screen, so they still count.
+  const list = useWorkflowRunList({
+    capability,
+    workflow,
+    newest: snapshot,
+    refresh,
+  });
+  // Refreshes keep the merged rows on screen, including older active runs.
   const inProgress =
     (snapshot?.status === "ready" || snapshot?.status === "loading") &&
-    snapshot.data.runs.some((run) => UNFINISHED.has(run.status));
+    list.runs.some((run) => UNFINISHED.has(run.status));
   useEffect(() => {
     onInProgressChange?.(inProgress);
     return () => onInProgressChange?.(false);
   }, [inProgress, onInProgressChange]);
-  if (!snapshot) return <p role="status">Reading runs…</p>;
+  const [refreshing, setRefreshing] = useState(false);
+  // A control that leaves while it has focus hands it on, never to the
+  // document. Refresh runs sits above the rows and hands it to the list. Load
+  // older runs sits below them and hands it to the line that marks the end of
+  // the list when its last page arrived, and to the list otherwise.
+  const oldest = useRef<HTMLParagraphElement>(null);
+  const left = useRef<LeavingControl | null>(null);
+  const refreshLeaves = useLeavingFocus(left, "refresh");
+  const olderLeaves = useLeavingFocus(left, "older");
+  useLayoutEffect(() => {
+    const control = left.current;
+    if (!control) return;
+    left.current = null;
+    ((control === "older" && oldest.current) || list.region)?.focus();
+  });
+  // A view replaced for the same workflow keeps the runs it had read.
+  if (!snapshot && !list.loaded && !list.refused)
+    return <p role="status">Reading runs…</p>;
+  const status = snapshot?.status;
+  // A failure lasts until a read succeeds, so its line and its retry stay put
+  // while the list tries again by itself.
+  const needsRefresh =
+    status === "idle" || list.failed || !!list.refused || refreshing;
   return (
-    <section aria-label="Workflow runs" className="workflow-runs">
-      <div className="workflow-toolbar">
-        {heading && <h3 className="text-heading">Runs</h3>}
-        <Button
-          disabled={snapshot.status === "loading"}
-          onClick={() => void refresh()}
-        >
-          Refresh runs
-        </Button>
-      </div>
-      {snapshot.status === "loading" && !snapshot.data.runs.length && (
-        <p role="status">Reading runs…</p>
+    <section
+      ref={list.section}
+      tabIndex={-1}
+      aria-label="Workflow runs"
+      className="workflow-runs"
+    >
+      {(heading || needsRefresh) && (
+        <div className="workflow-toolbar">
+          {heading && <h3 className="text-heading">Runs</h3>}
+          {/* The list rereads itself; only these states wait for a person. */}
+          {needsRefresh && (
+            <Button
+              ref={refreshLeaves}
+              loading={refreshing}
+              onClick={() => {
+                setRefreshing(true);
+                void list.refresh().finally(() => setRefreshing(false));
+              }}
+            >
+              Refresh runs
+            </Button>
+          )}
+        </div>
       )}
-      {snapshot.status === "unavailable" && (
+      {status === "loading" &&
+        !list.loaded &&
+        !list.failed &&
+        !list.refused && <p role="status">Reading runs…</p>}
+      {status === "unavailable" && (
         <p role="status">
           Run history is unavailable. This does not mean the workflow was
           deleted.
         </p>
       )}
-      {snapshot.status === "idle" && (
+      {status === "idle" && (
         <p role="status">History cleared. Refresh to read it again.</p>
       )}
-      {snapshot.status === "error" && (
+      {list.refused && (
+        // The relay answers 404 both for a workflow that is missing and for
+        // one this person may no longer read, so that line gives no reason.
         <p role="alert" className="text-danger">
-          {snapshot.error ??
+          {list.refused === "access"
+            ? "You don’t have access to this workflow’s runs."
+            : "Workflow unavailable."}{" "}
+          Retry with Refresh runs.
+        </p>
+      )}
+      {list.failed && (
+        <p role="alert" className="text-danger">
+          {list.error ??
             "Run history could not be read. Retry with Refresh runs."}
         </p>
       )}
-      {snapshot.status === "ready" && !snapshot.data.runs.length && (
-        <p>No runs returned on this page.</p>
+      {list.stale && !list.failed && (
+        // A failed newest page has the line above for the whole list. This
+        // one keeps its text from one failure to the next, so it is announced
+        // once, and it leaves when the page is reread.
+        <p role="status" className="text-warning">
+          Some older runs couldn’t be updated, so their statuses may be out of
+          date. Retrying automatically.
+        </p>
       )}
-      {snapshot.data.runs.map((run) => (
+      {list.loaded && !list.failed && !list.runs.length && <p>No runs yet.</p>}
+      {list.runs.map((run) => (
         <article key={run.id} className="workflow-step">
           <p className="text-body">
-            <strong>{run.status.replaceAll("_", " ")}</strong> ·{" "}
+            <strong>{RUN_STATUS_LABELS[run.status]}</strong> ·{" "}
             <time
               dateTime={new Date(run.createdAt * 1000).toISOString()}
               title={formatFullTimestamp(run.createdAt)}
@@ -127,9 +185,16 @@ function RunPage({
               {formatItemTimestamp(run.createdAt, { withTime: true })}
             </time>
           </p>
-          <p className="text-body-sm text-secondary">
-            Current step: {run.currentStep}
-          </p>
+          {run.status === "waiting_approval" ? (
+            <p className="text-body text-secondary">
+              Current step: {run.currentStep + 1}
+            </p>
+          ) : run.status === "failed" && run.startedAt !== null ? (
+            // A run that failed without starting never reached a step.
+            <p className="text-body text-secondary">
+              Step {run.currentStep + 1}
+            </p>
+          ) : null}
           {(run.errorCode || run.errorMessage) && (
             <p className="text-danger">
               {run.errorCode}: {run.errorMessage}
@@ -144,20 +209,71 @@ function RunPage({
           </details>
         </article>
       ))}
-      <div className="workflow-toolbar">
-        {cursor && (
-          <Button onClick={() => onPage(undefined)}>Newest runs</Button>
-        )}
-        {snapshot.status === "ready" && snapshot.data.next && (
-          <Button
-            onClick={() => {
-              if (snapshot.data.next) onPage(snapshot.data.next);
-            }}
+      {/* Like LoadingRegion's line: mounted throughout, a status only when it
+          has something to say. */}
+      <p className="sr-only" role={list.added ? "status" : undefined}>
+        {list.added
+          ? `${list.added} older ${list.added === 1 ? "run" : "runs"} loaded.`
+          : ""}
+      </p>
+      {list.more ? (
+        // Reaching this loads the next page; the button is the same action
+        // for a keyboard or screen reader, and stays put while a page is read.
+        <div ref={list.end}>
+          <LoadingRegion
+            pending={list.older === "loading"}
+            label="Reading older runs…"
+            feedback={
+              list.older === "failed" ? (
+                <p role="alert" className="text-danger">
+                  Older runs could not be read. Retry with Load older runs.
+                </p>
+              ) : undefined
+            }
           >
-            Older runs
-          </Button>
-        )}
-      </div>
+            <Button ref={olderLeaves} onClick={() => void list.loadOlder()}>
+              Load older runs
+            </Button>
+          </LoadingRegion>
+        </div>
+      ) : (
+        list.ended && (
+          <p
+            ref={oldest}
+            tabIndex={-1}
+            className="workflow-runs-end text-body text-secondary"
+          >
+            No older runs.
+          </p>
+        )
+      )}
     </section>
   );
 }
+
+type LeavingControl = "refresh" | "older";
+/** A ref for a control that names itself in `left` when it unmounts with
+ * focus. The ref is stable: one that changed would run this on every render. */
+function useLeavingFocus(
+  left: RefObject<LeavingControl | null>,
+  control: LeavingControl,
+) {
+  return useCallback(
+    (node: HTMLButtonElement | null) => {
+      if (!node) return;
+      return () => {
+        if (document.activeElement === node) left.current = control;
+      };
+    },
+    [left, control],
+  );
+}
+
+const RUN_STATUS_LABELS: Record<WorkflowRun["status"], string> = {
+  pending: "Pending",
+  running: "Running",
+  waiting_approval: "Waiting for approval",
+  completed: "Completed",
+  failed: "Failed",
+  cancelled: "Cancelled",
+};

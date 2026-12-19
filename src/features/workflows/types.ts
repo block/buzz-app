@@ -35,6 +35,15 @@ export interface WorkflowView<T> {
     cause?: "interrupted" | "paused" | "access";
     /** With `paused`: the earliest the same read can be admitted. */
     retryAfterMs?: number;
+    /** With "error": the relay itself refused this read (401 or 403), so
+     * whatever was copied from earlier reads must go. Absent for a failure
+     * that may pass on its own. */
+    denied?: true;
+    /** With "error": the relay answered 404 for this workflow's runs. It
+     * answers that both for a workflow that does not exist and for one this
+     * person may not read, so the copies go as for `denied` and no reason is
+     * known. */
+    notFound?: true;
   }>;
   subscribe(listener: () => void): () => void;
   refresh(options?: { ifStale?: boolean }): Promise<void>;
@@ -53,8 +62,10 @@ export type WorkflowRun = Readonly<{
     | "completed"
     | "failed"
     | "cancelled";
+  /** 0-based index of the step the run is on; equals the step count once completed. The relay writes it only at start, on approval suspend, on failure, and on completion, so it is stale while running. */
   currentStep: number;
   trace: readonly unknown[];
+  /** Set when the relay marks the run running, before its first step. Null on a failed run means the relay rejected it before any step ran (at capacity, unreadable definition, or the start itself failed). */
   startedAt: number | null;
   completedAt: number | null;
   createdAt: number;

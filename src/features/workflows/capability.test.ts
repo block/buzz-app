@@ -1,5 +1,7 @@
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { createWorkflows } from "./capability";
+import { ReadError } from "../relay/errors";
+import { WorkflowNotFound } from "./host";
 import {
   createOutbox,
   PublishNotSent,
@@ -1059,4 +1061,56 @@ it("batch definitions use one bounded filter and count unique events before coor
   h.read.mockResolvedValue([{ ...first, tags: [...first.tags, ["h", other]] }]);
   await view.refresh();
   expect(view.snapshot().status).toBe("error");
+});
+
+it("marks a run read the relay refused or answered 404, and no other failure, while local access still stands", async () => {
+  const failure: { current: Error } = {
+    current: new ReadError("denied", "refused", 403),
+  };
+  const workflows = createWorkflows({
+    reader: undefined,
+    viewer: keypair().pubkey,
+    outbox: undefined,
+    local: undefined,
+    host: {
+      runs: async () => {
+        throw failure.current;
+      },
+    },
+    // Membership as this session last heard it: still a member.
+    canAccess: () => true,
+  });
+  disposers.push(() => workflows.dispose());
+  const view = workflows.capability.runs({
+    id,
+    channelId,
+    owner: "a".repeat(64),
+  });
+  await view.refresh();
+  expect(view.snapshot()).toEqual({
+    status: "error",
+    data: { runs: [], next: null },
+    error: "Couldn't read workflow data. Try again.",
+    cause: "access",
+    denied: true,
+  });
+  for (const [error, metadata] of [
+    [new ReadError("unavailable", "busy", 503), {}],
+    [
+      new ReadError("unavailable", "slow down", 429, 1000),
+      { cause: "paused", retryAfterMs: 1000 },
+    ],
+    [new Error("Relay read failed (403)"), { cause: "access" }],
+    // The relay's 404 claims no reason: missing and unreadable look alike.
+    [new WorkflowNotFound("gone"), { notFound: true }],
+  ] as const) {
+    failure.current = error;
+    await view.refresh();
+    expect(view.snapshot()).toEqual({
+      status: "error",
+      data: { runs: [], next: null },
+      error: "Couldn't read workflow data. Try again.",
+      ...metadata,
+    });
+  }
 });

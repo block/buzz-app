@@ -189,15 +189,17 @@ it("a latest message too tall to fit is read from its start, once it fills most 
     [before, -460, 400],
     [tall, -60, 1000],
   ]);
-  expect(h.viewing(tall)).toBe(true);
+  // Rows ask while they render.
+  const { result } = renderHook(() => h.viewing(tall));
+  expect(result.current).toBe(true);
 });
 
-it("pausing further down a tall message the relay already has as read sends nothing more", async () => {
+it("pausing further down a tall message the relay already has as read sends nothing more, even once it is marked unread", async () => {
   const h = await setup((post) => [post("tall", 12)], { activity: true });
   const [tall] = h.events as [RelayEvent];
   for (let i = 0; i < 3; i++) h.relay.write(applied(1));
   h.show([[tall, 40, 2000]]);
-  h.read(tall);
+  const visit = h.read(tall);
   await h.dwell();
   await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
   h.show([[tall, -300, 2000]]);
@@ -205,6 +207,27 @@ it("pausing further down a tall message the relay already has as read sends noth
   h.show([[tall, -700, 2000]]);
   await h.dwell();
   expect(h.relay.writes()).toHaveLength(1);
+  // A mark made now lasts until the reader comes back.
+  await h.session.unread.markUnreadLocal({
+    kind: "channel",
+    channelId: "room",
+  });
+  h.show([[tall, -900, 2000]]);
+  await h.dwell();
+  const sent = () =>
+    h.relay
+      .writes()
+      .flatMap(({ body }) => (body as { intents: { type: string }[] }).intents)
+      .map(({ type }) => type);
+  await vi.waitFor(() =>
+    expect(sent()).toEqual(["mark_through", "mark_unread"]),
+  );
+  visit.unmount();
+  h.read(tall);
+  await h.dwell();
+  await vi.waitFor(() =>
+    expect(sent()).toEqual(["mark_through", "mark_unread", "mark_through"]),
+  );
 });
 
 it("a tall reply also sent to the channel is read past the channel's newest post", async () => {
@@ -266,5 +289,14 @@ it.each([
     await h.dwell();
     expect(h.unread(tall)).toBe(dm);
     expect(h.unread(below)).toBe(true);
+    // Once nothing follows it, as when the branch below folds away, it catches up.
+    h.show([
+      [first, -60, 100],
+      [below, 40, 10],
+      [tall, 50, 1000],
+    ]);
+    await h.dwell();
+    expect(h.unread(tall)).toBe(false);
+    expect(h.unread(below)).toBe(false);
   },
 );

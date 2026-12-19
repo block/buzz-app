@@ -94,11 +94,13 @@ export function useReading({
   // already remeasures in the next frame, so it must not restart observation.
   const latestId = useEffectEvent(() => latestMessageId);
   const catchUpId = useEffectEvent(() => catchUpMessageId ?? latestMessageId);
-  // A ref, not an effect event: unread attention asks whether a row is shown
+  // Refs, not effect events: unread attention asks whether a row is shown
   // while it renders.
+  const latestRow = useRef(latestMessageId);
   const trailingEdge = useRef(trailing);
   const covering = useRef(covers);
   useLayoutEffect(() => {
+    latestRow.current = latestMessageId;
     trailingEdge.current = trailing;
     covering.current = covers;
   });
@@ -118,8 +120,8 @@ export function useReading({
     let visited = false;
     // Whether the visit's last completed measurement showed any row.
     let showing = false;
-    // The tall message this visit read, or is still saving as read.
-    let tallRead: { id: string; saving: boolean } | undefined;
+    // How this visit read a tall message, or is still saving it as read.
+    let tallRead: { id: string; through: string | undefined } | undefined;
     function depart() {
       if (visited) session.unread.leave(visit);
       visit = {};
@@ -329,20 +331,10 @@ export function useReading({
     function readTall(row: HTMLElement) {
       const id = row.dataset.messageId;
       if (!id) return;
-      // Pausing again further down it reads nothing new, unless it or its
-      // conversation was marked unread since.
-      if (
-        tallRead?.id === id &&
-        (tallRead.saving ||
-          (!session.unread.attention(channelId, id).unread &&
-            session.unread.snapshot(
-              rootId
-                ? { kind: "thread", channelId, rootId }
-                : { kind: "channel", channelId },
-            ).manual === "none"))
-      )
-        return;
       const through = endsList(row) ? catchUpId() : undefined;
+      // Pausing again further down it reads nothing new, unless it now ends the
+      // list. Something marked unread since stays so until the reader returns.
+      if (tallRead?.id === id && tallRead.through === through) return;
       // An "Also send to channel" reply is past where its channel catches up.
       if (through === id) return { id, through };
       const dm = session.channels
@@ -368,7 +360,7 @@ export function useReading({
       const viewport = element.getBoundingClientRect();
       return (
         shown(row, viewport) ||
-        (id === latestId() && fills(row, viewport, covering.current()))
+        (id === latestRow.current && fills(row, viewport, covering.current()))
       );
     };
     function bottomId() {
@@ -486,9 +478,10 @@ export function useReading({
         const filling =
           !atBottom &&
           tall &&
-          tall.dataset.messageId === now.tall?.dataset.messageId &&
+          now.tall &&
+          tall.dataset.messageId === now.tall.dataset.messageId &&
           !restoring?.()
-            ? readTall(tall)
+            ? readTall(now.tall)
             : undefined;
         if (
           (remained.length || atBottom || filling) &&
@@ -513,8 +506,15 @@ export function useReading({
           }
           const through = atBottom ? catchUpId() : filling?.through;
           const alone = filling?.alone;
-          const saving = filling && { id: filling.id, saving: true };
+          // The next pause retries a read that was declined or failed.
+          const saving: typeof tallRead = filling && {
+            id: filling.id,
+            through: filling.through,
+          };
           if (saving) tallRead = saving;
+          const failed = () => {
+            if (saving && tallRead === saving) tallRead = undefined;
+          };
           void (async () => {
             let read = true;
             if (through)
@@ -523,12 +523,9 @@ export function useReading({
               alone ? [...remained, alone] : remained,
             );
             if (alone && !seen?.includes(alone)) read = false;
-            if (saving && read) saving.saving = false;
-            else if (saving && tallRead === saving) tallRead = undefined;
+            if (!read) failed();
           })()
-            .catch(() => {
-              if (saving && tallRead === saving) tallRead = undefined;
-            })
+            .catch(failed)
             .finally(() => {
               if (observing.delete(observed)) observed.dispose();
             });

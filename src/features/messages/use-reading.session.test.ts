@@ -33,10 +33,7 @@ afterEach(() => {
 
 /** A real unread session with one channel, and a focused 500px list. */
 async function setup(
-  build: (
-    post: (content: string, at: number, tags?: string[][]) => RelayEvent,
-    viewer: string,
-  ) => RelayEvent[],
+  build: (post: (content: string, at: number) => RelayEvent) => RelayEvent[],
   { dm = false, activity = false } = {},
 ) {
   // A relay that serves `/buzz/v1`, in a build that takes unread from it.
@@ -92,10 +89,7 @@ async function setup(
     },
   );
   stops.push(owner.dispose);
-  const events = build(
-    (content, at, tags) => message(alice, "room", content, at, tags),
-    viewer.pubkey,
-  );
+  const events = build((content, at) => message(alice, "room", content, at));
   receive([
     roster(relay, "room", [viewer.pubkey], 10),
     metadata(relay, "room", "Room", 10, dm ? [["t", "dm"]] : []),
@@ -144,16 +138,15 @@ async function setup(
       );
       list.dispatchEvent(new Event("scroll"));
     },
-    read: (latest: RelayEvent, rootId?: string, catchUp?: RelayEvent) =>
+    read: (latest: RelayEvent) =>
       renderHook(useReading, {
         initialProps: {
           session,
           channelId: "room",
-          rootId,
           scroller: { current: list },
           settled: { current: true },
           latestMessageId: latest.id,
-          catchUpMessageId: catchUp?.id,
+          startMessageId: latest.id,
         },
       }),
     async dwell() {
@@ -162,155 +155,74 @@ async function setup(
     },
     unread: (event: RelayEvent) =>
       session.unread.attention("room", event.id).unread,
-    viewing: (event: RelayEvent) =>
-      session.unread.attention("room", event.id).viewing,
+    /** The kinds of mark sent to the relay, in order. */
+    sent: () =>
+      scripted
+        .writes()
+        .flatMap(
+          ({ body }) => (body as { intents: { type: string }[] }).intents,
+        )
+        .map(({ type }) => type),
     session,
     relay: scripted,
     events,
   };
 }
 
-it("a latest message too tall to fit is read from its start, once it fills most of the view", async () => {
-  const h = await setup((post) => [post("before", 11), post("tall", 12)]);
-  const [before, tall] = h.events as [RelayEvent, RelayEvent];
-  h.show([
-    [before, -100, 400],
-    [tall, 300, 1000],
-  ]);
-  h.read(tall);
-  await h.dwell();
-  expect(h.unread(tall)).toBe(true);
-  h.show([
-    [before, -360, 400],
-    [tall, 40, 1000],
-  ]);
-  await h.dwell();
-  expect(h.unread(tall)).toBe(false);
-  expect(h.unread(before)).toBe(false);
-  // Still viewed once read, and while a scroll waits for its frame: an alert
-  // for it follows the view.
-  expect(h.viewing(tall)).toBe(true);
-  h.show([
-    [before, -460, 400],
-    [tall, -60, 1000],
-  ]);
-  // Rows ask while they render.
-  const { result } = renderHook(() => h.viewing(tall));
-  expect(result.current).toBe(true);
-});
-
-it("pausing further down a tall message the relay already has as read sends nothing more, even once it is marked unread", async () => {
-  const h = await setup((post) => [post("tall", 12)], { activity: true });
-  const [tall] = h.events as [RelayEvent];
-  for (let i = 0; i < 3; i++) h.relay.write(applied(1));
-  h.show([[tall, 40, 2000]]);
-  const visit = h.read(tall);
-  await h.dwell();
-  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
-  h.show([[tall, -300, 2000]]);
-  await h.dwell();
-  h.show([[tall, -700, 2000]]);
-  await h.dwell();
-  expect(h.relay.writes()).toHaveLength(1);
-  // A mark made now lasts until the reader comes back.
-  await h.session.unread.markUnreadLocal({
-    kind: "channel",
-    channelId: "room",
-  });
-  h.show([[tall, -900, 2000]]);
-  await h.dwell();
-  const sent = () =>
-    h.relay
-      .writes()
-      .flatMap(({ body }) => (body as { intents: { type: string }[] }).intents)
-      .map(({ type }) => type);
-  await vi.waitFor(() =>
-    expect(sent()).toEqual(["mark_through", "mark_unread"]),
-  );
-  visit.unmount();
-  h.read(tall);
-  await h.dwell();
-  await vi.waitFor(() =>
-    expect(sent()).toEqual(["mark_through", "mark_unread", "mark_through"]),
-  );
-});
-
 it.each([
-  { place: "start", top: 40, atEnd: false },
-  { place: "end", top: -500, atEnd: true },
+  { place: "a channel", dm: false },
+  { place: "a DM", dm: true },
 ])(
-  "a tall reply also sent to the channel is read at its $place, past the channel's newest post",
-  async ({ top, atEnd }) => {
-    const h = await setup((post, viewer) => {
-      const root = post("root", 11);
-      return [
-        root,
-        post("tall", 12, [
-          ["e", root.id, "", "reply"],
-          ["broadcast", "1"],
-          ["p", viewer],
-        ]),
-      ];
+  "in $place, a latest message shown from its start is read once it fills most of the view",
+  async ({ dm }) => {
+    const h = await setup((post) => [post("before", 11), post("tall", 12)], {
+      dm,
     });
-    const [root, tall] = h.events as [RelayEvent, RelayEvent];
-    h.show(
-      [
-        [root, top - 100, 100],
-        [tall, top, 1000],
-      ],
-      atEnd,
-    );
-    h.read(tall, undefined, root);
+    const [before, tall] = h.events as [RelayEvent, RelayEvent];
+    h.show([
+      [before, -100, 400],
+      [tall, 300, 1000],
+    ]);
+    h.read(tall);
+    await h.dwell();
+    expect(h.unread(tall)).toBe(true);
+    h.show([
+      [before, -360, 400],
+      [tall, 40, 1000],
+    ]);
     await h.dwell();
     expect(h.unread(tall)).toBe(false);
-    expect(h.unread(root)).toBe(false);
+    expect(h.unread(before)).toBe(false);
   },
 );
 
 it.each([
-  { place: "a channel", dm: false },
-  // A DM reads everything through a message, so it waits for the end.
-  { place: "a DM", dm: true },
+  { order: "its start, then its end", places: [40, -300, -500] },
+  { order: "its end, then further up", places: [-500, -300, 40] },
 ])(
-  "in $place's thread, a tall newest reply nested above another leaves the one below unread",
-  async ({ dm }) => {
-    const h = await setup(
-      (post, viewer) => {
-        const root = post("root", 11);
-        const reply = (content: string, at: number, parent = root) =>
-          post(content, at, [
-            ["e", root.id, "", "root"],
-            ["e", parent.id, "", "reply"],
-            ["p", viewer],
-          ]);
-        const first = reply("first", 12);
-        return [root, first, reply("below", 13), reply("tall", 14, first)];
-      },
-      { dm },
+  "reading a tall message at $order sends one mark, and keeps an unread mark made since until its end",
+  async ({ places }) => {
+    const h = await setup((post) => [post("tall", 12)], { activity: true });
+    const [tall] = h.events as [RelayEvent];
+    for (let i = 0; i < 3; i++) h.relay.write(applied(1));
+    const pause = async (top: number) => {
+      h.show([[tall, top, 1000]], top === -500);
+      await h.dwell();
+    };
+    h.read(tall);
+    for (const top of places) await pause(top);
+    await vi.waitFor(() => expect(h.sent()).toEqual(["mark_through"]));
+    await h.session.unread.markUnreadLocal({
+      kind: "channel",
+      channelId: "room",
+    });
+    await pause(-200);
+    await vi.waitFor(() =>
+      expect(h.sent()).toEqual(["mark_through", "mark_unread"]),
     );
-    const [root, first, below, tall] = h.events as [
-      RelayEvent,
-      RelayEvent,
-      RelayEvent,
-      RelayEvent,
-    ];
-    h.show([
-      [first, -60, 100],
-      [tall, 40, 1000],
-      [below, 1040, 100],
-    ]);
-    h.read(tall, root.id);
-    await h.dwell();
-    expect(h.unread(tall)).toBe(dm);
-    expect(h.unread(below)).toBe(true);
-    // Once nothing follows it, as when the branch below folds away, it catches up.
-    h.show([
-      [first, -60, 100],
-      [below, 40, 10],
-      [tall, 50, 1000],
-    ]);
-    await h.dwell();
-    expect(h.unread(tall)).toBe(false);
-    expect(h.unread(below)).toBe(false);
+    await pause(-500);
+    await vi.waitFor(() =>
+      expect(h.sent()).toEqual(["mark_through", "mark_unread", "mark_through"]),
+    );
   },
 );

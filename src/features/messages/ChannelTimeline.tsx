@@ -2026,26 +2026,30 @@ function Timeline({
     () => pendingRestore.current === intent.current,
     [],
   );
+  const latestRow = newestRow(
+    window.rows,
+    (row) => !row.membership && !row.huddle,
+  );
+  // The channel's read mark stops at its newest top-level post: an "Also send
+  // to channel" reply at the bottom is not one.
+  const latestPost = newestRow(
+    window.rows,
+    (row) =>
+      !row.membership && !row.huddle && !row.threadRootId && !row.replyParentId,
+  );
   useReading({
     session: queries,
     channelId,
     scroller,
     settled,
     restoring,
-    latestMessageId: newestRow(
-      window.rows,
-      (row) => !row.membership && !row.huddle,
-    )?.id,
-    // The channel's read mark stops at its newest top-level post: an "Also
-    // send to channel" reply at the bottom is not one.
-    catchUpMessageId: newestRow(
-      window.rows,
-      (row) =>
-        !row.membership &&
-        !row.huddle &&
-        !row.threadRootId &&
-        !row.replyParentId,
-    )?.id,
+    latestMessageId: latestRow?.id,
+    catchUpMessageId: latestPost?.id,
+    // Expanded details taller than the view show from their start (`tallOpened`).
+    startMessageId:
+      latestPost?.id === latestRow?.id && latestPost?.audience === "details"
+        ? latestPost.id
+        : undefined,
     // Reading before the entry boundary settles would erase the evidence it
     // waits for: catch-up reads every loaded row and observe the unread ones,
     // and either advances the read revision that settles it with no line.

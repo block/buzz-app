@@ -14,7 +14,8 @@ export type Shortcut = Readonly<{
   id: string;
   title: string;
   binding: KeyBinding | readonly KeyBinding[];
-  run: () => void | Promise<void>;
+  /** The event is present when the keyboard triggered the action. */
+  run: (event?: KeyboardEvent) => void | Promise<void>;
   /** Read current state; false makes this registration ineligible. */
   when?: () => boolean;
   allowInEditable?: boolean;

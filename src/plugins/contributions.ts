@@ -70,6 +70,17 @@ export function createContributions<T extends { id: string }>(root: Context) {
   root.effect(() => root.pluginStatus.subscribe(publish));
   return {
     snapshot: () => ready,
+    /** A plugin can read its own registrations while it is still starting. */
+    own(ctx: Context, id: string) {
+      const owner = ctx.pluginOwner;
+      if (!owner) return undefined;
+      return entries.find(
+        (entry) =>
+          entry.pluginId === owner.id &&
+          entry.revision === owner.revision &&
+          entry.id === id,
+      );
+    },
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => {

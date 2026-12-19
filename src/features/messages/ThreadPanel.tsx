@@ -1570,9 +1570,15 @@ function ThreadMessages({
     )
       linkNavigation.complete({ status: "opened" });
   }, [linkNavigation, offeringLink, snapshot.status, snapshot.targetStatus]);
+  // Exact inline opens may have only an address hint. Report the root after
+  // verifying the selected message and, when present, settling its offer.
+  const reportableRoot =
+    linkNavigation || revealSelected
+      ? !(linkNavigation && offeringLink) && verifiedRoot()
+      : resolvedRoot;
   useEffect(() => {
-    if (resolvedRoot && !linkNavigation) reportRoot.current?.(resolvedRoot);
-  }, [resolvedRoot, linkNavigation]);
+    if (reportableRoot) reportRoot.current?.(reportableRoot);
+  }, [reportableRoot]);
   // Ordinary opens are positioned, not revealed; so is a return to a saved place.
   const positionedVisit = rootTarget || returning;
   // Reopening an already-shown thread selects nothing new, so its reader needs

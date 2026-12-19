@@ -130,6 +130,8 @@ export function InlineThreadSheet({
   leavesFocus,
   moveToTab,
   onResolvedRoot,
+  onShownThreadChange,
+  focusKey,
 }: {
   session: RelaySession;
   /** The thread's conversation. */
@@ -167,6 +169,13 @@ export function InlineThreadSheet({
   /** The thread's verified root, which a link to one of its replies names
    * only once the reply is read. */
   onResolvedRoot?: ((rootId: string) => void) | undefined;
+  focusKey?: string | undefined;
+  /** Reports the sheet once the host can draw it, including after an offer. */
+  onShownThreadChange?: (
+    target:
+      | { channelId: string; sheetKey: string; threadId?: string }
+      | undefined,
+  ) => void;
 }) {
   const view = useComposerScope();
   const dock = useComposerDock(view?.handle);
@@ -203,6 +212,31 @@ export function InlineThreadSheet({
       if (timer) clearTimeout(timer);
     };
   }, [held]);
+  const host = !held && dock ? composerHost(view?.handle) : null;
+  const shown = !!host;
+  // A link can name a reply or carry an incorrect thread hint. Keep the
+  // reader's result across canonicalization of the same selected message.
+  const targetId = messageId ?? rootId;
+  const [verifiedRoot, setVerifiedRoot] = useState<{
+    channelId: string;
+    targetId: string;
+    root: string;
+  }>();
+  const threadId =
+    verifiedRoot?.channelId === channelId && verifiedRoot.targetId === targetId
+      ? verifiedRoot.root
+      : undefined;
+  useLayoutEffect(() => {
+    if (!shown || !onShownThreadChange) return;
+    onShownThreadChange({
+      channelId,
+      sheetKey: focusKey ?? rootId,
+      ...(threadId && { threadId }),
+    });
+  }, [shown, channelId, focusKey, rootId, threadId, onShownThreadChange]);
+  useLayoutEffect(() => {
+    if (shown) return () => onShownThreadChange?.(undefined);
+  }, [shown, onShownThreadChange]);
   if (held)
     return (
       <ThreadLinkOffer
@@ -210,13 +244,12 @@ export function InlineThreadSheet({
         session={session}
         confirmed={!!confirmedChannel("thread", channel, session.viewer)}
         channelId={channelId}
-        messageId={messageId ?? rootId}
+        messageId={targetId}
         threadRootId={rootId}
         navigation={linkNavigation}
         onSettled={release}
       />
     );
-  const host = dock ? composerHost(view?.handle) : null;
   if (!host) return null;
   return (
     <>
@@ -270,7 +303,7 @@ export function InlineThreadSheet({
                 // The thread's own view, for the details and panels its rows open.
                 <ComposerScopeProvider rootId={rootId}>
                   <ConversationThread
-                    messageId={messageId ?? rootId}
+                    messageId={targetId}
                     revealSelected={messageId !== undefined}
                     revealReply={revealReply}
                     revealFocus={revealsFocus}
@@ -278,7 +311,10 @@ export function InlineThreadSheet({
                     composerOpening={composerOpening}
                     opening={opening}
                     focusRequest={focusRequest}
-                    onResolvedRoot={onResolvedRoot}
+                    onResolvedRoot={(root) => {
+                      setVerifiedRoot({ channelId, targetId, root });
+                      onResolvedRoot?.(root);
+                    }}
                     threadRootId={rootId}
                   />
                   <LayerReader channelId={confirmed.id} />

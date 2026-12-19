@@ -246,6 +246,8 @@ export type {
   RegisteredShortcut,
 } from "../features/shortcuts/service";
 
+export type { FormattedBinding } from "../features/shortcuts/format";
+
 export type { CommandId, Commands } from "../features/commands/service";
 export type {
   ActivePane,

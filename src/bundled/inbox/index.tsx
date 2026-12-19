@@ -16,6 +16,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
   const relay = ctx.relay;
   const navigator = ctx.navigation;
   const threads = threadClaims(ctx.pages, navigator);
+  const pluginTabs = ctx.reflect.get("activityTabs");
   // Slack's chords for jumping to a filtered Activity view, including from the composer.
   const open = (
     id: string,
@@ -59,6 +60,7 @@ export const apply: PluginModule["apply"] = (ctx) => {
         tabs={ctx.conversation.ui.Tabs}
         navigation={navigation}
         threads={threads}
+        pluginTabs={pluginTabs}
       />
     ),
     preview: ({ close }) => (

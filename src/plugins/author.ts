@@ -309,6 +309,13 @@ export type {
   NavigationToolbar,
 } from "../features/navigation/toolbar";
 export type {
+  ActivityRow,
+  ActivityRows,
+  ActivityTab,
+  ActivityTabs,
+  RegisteredActivityTab,
+} from "../features/pages/activity-tabs";
+export type {
   OpenTarget,
   NavigationScope,
   JsonValue,

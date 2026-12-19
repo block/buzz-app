@@ -76,6 +76,13 @@ import {
 } from "../../shared/design-system/ui/Menu";
 import { communityRefusalTitle } from "../../features/federated-identity/CommunitySignIn";
 import styles from "./Inbox.module.css";
+import {
+  ActivityTabContent,
+  activityTabItem,
+  useActivityTabs,
+} from "./ActivityTabs";
+import { ActivityTabRowButton, useActivityTabRows } from "./ActivityTabRows";
+import type { ActivityTabs } from "../../features/pages/activity-tabs";
 import listRowStyles from "../../features/messages/MessageListRow.module.css";
 import {
   readView,
@@ -219,10 +226,13 @@ export function InboxPage({
   tabs,
   navigation,
   threads,
+  pluginTabs,
 }: {
   relay: RelayData;
   navigator: Navigation;
   navigation?: PageNavigation | undefined;
+  /** Plugin tabs after Activity's own type tabs, while the host offers them. */
+  pluginTabs?: ActivityTabs | undefined;
   /** Offers a row's thread to pages before it opens in a tab here. */
   threads?: ThreadClaims | undefined;
   /** The host tab workspace, `conversation.ui.Tabs`, while a plugin provides it. */
@@ -247,6 +257,7 @@ export function InboxPage({
             tabs={tabs}
             navigation={navigation}
             threads={threads}
+            pluginTabs={pluginTabs}
           />
         ) : (
           <div data-buzz-ui="" className={styles.page}>
@@ -286,6 +297,7 @@ type InboxViewProps = {
   tabs?: InboxPageTabs | undefined;
   navigation?: PageNavigation | undefined;
   threads?: ThreadClaims | undefined;
+  pluginTabs?: ActivityTabs | undefined;
 };
 
 const never = () => false;
@@ -303,7 +315,16 @@ export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
     open: (target: PageTabTarget) => boolean,
     close: (target: PageTabTarget) => boolean,
     isOpen: (target: PageTabTarget) => boolean,
-  ) => <InboxList {...props} open={open} close={close} isOpen={isOpen} />;
+    openPanel?: (target: string) => boolean,
+  ) => (
+    <InboxList
+      {...props}
+      open={open}
+      close={close}
+      isOpen={isOpen}
+      openPanel={openPanel}
+    />
+  );
   // Without the host tab workspace, rows have nowhere to open.
   if (!Tabs) return list(never, never, never);
   return (
@@ -328,15 +349,21 @@ function InboxList({
   navigator,
   navigation,
   threads,
+  pluginTabs,
   open: openTab,
   close: closeTab,
   isOpen,
+  openPanel,
 }: InboxViewProps & {
   open(target: PageTabTarget): boolean;
   close(target: PageTabTarget): boolean;
   isOpen(target: PageTabTarget): boolean;
+  /** Shows a plugin panel beside the list, while the tab workspace offers it. */
+  openPanel?: ((target: string) => boolean) | undefined;
 }) {
   const previewId = useId();
+  const plugin = useActivityTabs(pluginTabs);
+  const pluginRows = useActivityTabRows(plugin.tabs);
   const list = useChannelRoster(session.channels, { asOf: true });
   // This page shows activity from every conversation: hear it at once.
   useEffect(() => session.foreground?.(), [session]);
@@ -405,6 +432,8 @@ function InboxList({
     )
       return;
     appliedRoutes.add(navigation);
+    // An open with filters asks for Activity's own list, not a plugin tab.
+    plugin.show(undefined);
     setFilter(route);
   }, [navigation]);
   const subscribeFilters = useCallback(
@@ -807,9 +836,15 @@ function InboxList({
               (senderFilter === "agents" ? "agent" : "human"),
         )
       : [];
+  // Plugin tabs' rows join All for Anyone; their own tab shows the rest.
+  const tabRowItems =
+    activity === "all" && senderFilter === "everyone"
+      ? pluginRows.filter((item) => !unreadOnly || item.row.unread)
+      : [];
   const rows = [
     ...visible.map((item) => ({ kind: "conversation" as const, item })),
     ...reactionItems.map((item) => ({ kind: "reaction" as const, item })),
+    ...tabRowItems.map((item) => ({ kind: "plugin" as const, item })),
   ].sort(
     (a, b) =>
       b.item.createdAt - a.item.createdAt || a.item.id.localeCompare(b.item.id),
@@ -1226,6 +1261,9 @@ function InboxList({
         onUnreadChange={(checked) =>
           setFilter({ attention: checked ? "unread" : "all" })
         }
+        pluginTabs={plugin.tabs.map(activityTabItem)}
+        pluginTab={plugin.shown?.key}
+        onPluginTabChange={plugin.show}
         status={
           <div className={styles.refreshSlot}>
             <ActivityLoadStatus
@@ -1281,6 +1319,7 @@ function InboxList({
           <div
             ref={scroller}
             className={styles.scroll}
+            hidden={!!plugin.shown}
             onScroll={(event) => {
               // Saved as it moves, so any teardown keeps the last offset.
               // Rows arriving above a covered list can still anchor it,
@@ -1395,6 +1434,25 @@ function InboxList({
                 }}
               >
                 {rows.map((row) => {
+                  if (row.kind === "plugin")
+                    return (
+                      <li
+                        key={row.item.id}
+                        className={styles.row}
+                        data-inbox-row={row.item.id}
+                      >
+                        <ActivityTabRowButton
+                          item={row.item}
+                          onOpen={() =>
+                            plugin.openRow(
+                              row.item.tab,
+                              row.item.row.id,
+                              openPanel,
+                            )
+                          }
+                        />
+                      </li>
+                    );
                   if (row.kind === "reaction") {
                     const item = row.item;
                     return (
@@ -1622,6 +1680,14 @@ function InboxList({
               </MenuPopup>
             </ContextMenuRoot>
           </div>
+          {pluginTabs && plugin.shown && (
+            <ActivityTabContent
+              tab={plugin.shown}
+              registry={pluginTabs}
+              focusPending={plugin.focusPending}
+              onFocused={plugin.focused}
+            />
+          )}
         </div>
       </div>
     </div>

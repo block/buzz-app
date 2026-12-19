@@ -1679,11 +1679,12 @@ describe.skipIf(!BIN)("goose-acp", () => {
               await expect
                 .poll(() => bodies.length, { timeout: 30_000, interval: 50 })
                 .toBe(1);
-              expect(session.steers()).toBe(true);
-              return session.send("Also: BANANA", {
+              const steer = await session.steerRun("Also: BANANA", {
                 refresh: async () => "Also: BANANA",
                 delivered: steerTaken,
               });
+              expect(steer).toBeDefined();
+              return steer?.settled;
             })();
           },
           outlives: (retirement) => void retired.push(retirement),

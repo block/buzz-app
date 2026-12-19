@@ -7052,6 +7052,45 @@ describe("goose turns through the agent gateway", () => {
         class: "inference",
         child: false,
       });
+      const workingUntil = vi.fn<Delivery["workingUntil"]>();
+      await f.deliver(
+        message("2", "@Gander and the tests", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        }),
+        { ...dispatched(), workingUntil },
+      );
+      const turn = f.fake.geese[0]?.turns[0];
+      await vi.waitFor(() => expect(turn?.steered).toHaveLength(1));
+      // The model fails after goose took the steer: the turn says so, once.
+      turn?.finish("refusal");
+      await vi.waitFor(() => expect(f.published).toHaveLength(1));
+      expect(f.published[0]?.content).toContain("goose refused the request");
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await flush(30);
+      expect(f.published).toHaveLength(1);
+      // The steered message failed with the turn; nobody stopped it.
+      await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+        ok: false,
+      });
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("says goose's error after the gateway's when a steer joined a turn no model request reached", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
       await f.deliver(
         message("2", "@Gander and the tests", {
           tags: [
@@ -7064,19 +7103,155 @@ describe("goose turns through the agent gateway", () => {
       );
       const turn = f.fake.geese[0]?.turns[0];
       await vi.waitFor(() => expect(turn?.steered).toHaveLength(1));
-      // The model fails after goose took the steer, which owns the error.
       turn?.finish("refusal");
-      await vi.waitFor(() => expect(f.published).toHaveLength(1));
-      expect(f.published[0]?.content).toContain("goose refused the request");
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));
       await flush(30);
       expect(f.published).toHaveLength(1);
+      expect(f.published[0]?.content).toContain(
+        `${UNREACHED} goose refused the request`,
+      );
     } finally {
       f.runtime.dispose();
     }
   });
 
-  it("asks a follow-up's model route once goose refuses its steer and it runs as the next prompt", async () => {
+  it("steers only a message with the running turn's trigger", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    const triggered = (trigger: string) => {
+      const { gateway: route } = dispatched() as unknown as {
+        gateway: { turn: object };
+      };
+      return {
+        gateway: { ...route, turn: { ...route.turn, trigger } },
+      } as unknown as Partial<Delivery>;
+    };
+    try {
+      await f.deliver(root, triggered("mention"));
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      const reply = (id: string) =>
+        message(id, "@Gander and the tests", {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        });
+      await f.deliver(reply("2"), triggered("attention"));
+      await f.deliver(reply("3"), triggered("mention"));
+      await flush(30);
+      const turn = f.fake.geese[0]?.turns[0];
+      // The wake waits for a turn of its own, and the mention behind it.
+      expect(turn?.steered).toEqual([]);
+      turn?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[1]?.turns).toHaveLength(1));
+      f.fake.geese[1]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(f.fake.geese[2]?.turns).toHaveLength(1));
+      f.fake.geese[2]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 3"));
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("keeps steering a conversation after a follow-up's model route fails", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      const turn = f.fake.geese[0]?.turns[0];
+      const reply = (id: string, text: string) =>
+        message(id, text, {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        });
+      // goose refuses its steer, and its own turn's route throws.
+      if (turn) turn.runId = "run-elsewhere";
+      const route = vi.fn(async () => {
+        throw new Error("The router is down");
+      });
+      await f
+        .deliver(reply("2", "@Gander redo it"), {
+          ...dispatched(),
+          route,
+        } as Partial<Delivery>)
+        .catch(() => undefined);
+      await vi.waitFor(() => expect(route).toHaveBeenCalledOnce());
+      turn?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      await flush(30);
+      // The conversation's next turn still takes a steer.
+      await f.deliver(reply("3", "@Gander and the docs"), dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[1]?.turns).toHaveLength(1));
+      const next = f.fake.geese[1]?.turns[0];
+      await f.deliver(reply("4", "@Gander then ship it"), dispatched());
+      await vi.waitFor(() => expect(next?.steered).toHaveLength(1));
+      expect(next?.steered[0]).toContain("then ship it");
+      next?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 2"));
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("never steers past a message waiting for an ordinary turn", async () => {
+    const g = gateway();
+    const f = setup({
+      forwarding: g.forwarding,
+      provider: "databricks",
+      hold: true,
+    });
+    try {
+      await f.deliver(root, dispatched());
+      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      const reply = (id: string, text: string) =>
+        message(id, text, {
+          tags: [
+            ["h", channel],
+            ["e", root.id, "", "reply"],
+            ["p", self],
+          ],
+        });
+      // Without the gateway, it waits for the forwarded turn to end.
+      await f.deliver(reply("2", "@Gander redo it"));
+      await f.deliver(reply("3", "@Gander and the docs"), dispatched());
+      await flush(30);
+      const turn = f.fake.geese[0]?.turns[0];
+      expect(turn?.steered).toEqual([]);
+      turn?.finish();
+      await vi.waitFor(() =>
+        expect(
+          f.fake.geese.flatMap((goose) => goose.turns).map((t) => t.text),
+        ).toHaveLength(2),
+      );
+      const second = f.fake.geese.flatMap((goose) => goose.turns)[1];
+      expect(second?.text).toContain("redo it");
+      expect(second?.text).not.toContain("and the docs");
+      second?.finish();
+      await vi.waitFor(() =>
+        expect(f.fake.geese.flatMap((goose) => goose.turns)).toHaveLength(3),
+      );
+      expect(f.fake.geese.flatMap((goose) => goose.turns)[2]?.text).toContain(
+        "and the docs",
+      );
+    } finally {
+      f.runtime.dispose();
+    }
+  });
+
+  it("gives a follow-up goose refuses as a steer a forwarded turn of its own, routed once", async () => {
     const g = gateway();
     const f = setup({
       forwarding: g.forwarding,
@@ -7103,11 +7278,12 @@ describe("goose turns through the agent gateway", () => {
       await flush(30);
       expect(turn?.steered).toEqual([]);
       turn?.finish();
-      await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(2));
-      expect(f.fake.geese[0]?.turns[1]?.text).toContain("and the tests");
+      await vi.waitFor(() => expect(f.fake.geese[1]?.turns).toHaveLength(1));
+      expect(f.fake.geese[1]?.turns[0]?.text).toContain("and the tests");
+      expect(f.fake.geese[0]?.turns).toHaveLength(1);
       expect(route).toHaveBeenCalledTimes(1);
-      f.fake.geese[0]?.turns[1]?.finish();
-      await vi.waitFor(() => expect(g.calls).toContain("close 1"));
+      f.fake.geese[1]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 2"));
     } finally {
       f.runtime.dispose();
     }

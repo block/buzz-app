@@ -265,9 +265,9 @@ type Entry = {
   forwarding: Map<string, Readonly<{ sessionId?: string; at: number }>>;
   /** Forwarded turns a later message of the conversation can steer now. */
   steerers: Map<string, Steerer>;
-  /** Messages waiting for a forwarded turn of their own, by conversation:
-   * none may be passed by a steer. */
-  forwardsWaiting: Map<string, number>;
+  /** Messages waiting for a turn of their own, by conversation: none may be
+   * passed by a steer. */
+  waiting: Map<string, number>;
   config: Config;
   /** The team sections of the latest run; a change reopens idle sessions. */
   team: string;
@@ -1241,35 +1241,27 @@ export class GooseRuntime {
               };
             },
           };
-          // A running turn at the same route and thread takes it as a steer,
-          // on the turn's own model route, unless a message before it waits
-          // for a turn of its own.
+          // A running turn at the same route, thread and trigger takes it as
+          // a steer, unless a message before it waits for a turn of its own.
           const steerer = entry.steerers.get(key);
           const steered =
             steerer?.mark === steerMark(gateway.route.revision, gateway.turn) &&
-            !entry.forwardsWaiting.has(key)
-              ? await steerer.steer(forwardTurn, chooseModel)
+            !entry.waiting.has(key)
+              ? await steerer.steer(forwardTurn)
               : undefined;
           if (steered) {
             delivered = steered.settled;
             return;
           }
-          // It waits for a turn of its own: later messages wait behind it
-          // until it starts.
-          const waiting = entry.forwardsWaiting;
-          waiting.set(key, (waiting.get(key) ?? 0) + 1);
-          let started = false;
-          const start = () => {
-            if (started) return;
-            started = true;
-            const left = (waiting.get(key) ?? 1) - 1;
-            if (left) waiting.set(key, left);
-            else waiting.delete(key);
-          };
+          const start = this.waits(entry, key);
           // A forwarded turn of its own: its route chooses now.
-          const chosen = chooseModel ? await chooseModel() : {};
+          let chosen: Awaited<ReturnType<TurnRoute>> | undefined;
+          try {
+            chosen = chooseModel ? await chooseModel() : {};
+          } finally {
+            if (!chosen) start();
+          }
           if (!chosen) {
-            start();
             delivered = Promise.resolve({ ok: true, undelivered: true });
             return;
           }
@@ -1283,6 +1275,7 @@ export class GooseRuntime {
           ).finally(start);
           return;
         }
+        const waited = this.waits(entry, key);
         delivered = entry.sessions.deliver(key, text, shown, {
           ...options,
           ...(chooseModel ? { route: chooseModel } : {}),
@@ -1312,6 +1305,7 @@ export class GooseRuntime {
           // A Solo chat takes the name goose gives its first session.
           ...(solo && named ? { named } : {}),
         });
+        void delivered.then(waited, waited);
       },
     );
     const handed = handoff.done;
@@ -1600,6 +1594,21 @@ export class GooseRuntime {
       );
   }
 
+  /** Counts a message of conversation `key` waiting for a turn of its own;
+   * the answer, called once or more, says it no longer waits. */
+  private waits(entry: Entry, key: string) {
+    const { waiting } = entry;
+    waiting.set(key, (waiting.get(key) ?? 0) + 1);
+    let left = false;
+    return () => {
+      if (left) return;
+      left = true;
+      const rest = (waiting.get(key) ?? 1) - 1;
+      if (rest) waiting.set(key, rest);
+      else waiting.delete(key);
+    };
+  }
+
   /** Compacts the saved session a forwarded turn left: by its own turn of
    * `/compact` through the gateway, where the agent's turns go through it
    * now, else not at all. */
@@ -1837,21 +1846,15 @@ export class GooseRuntime {
             if (!session) return;
             const own: Steerer = {
               mark: steerMark(revision ?? gateway.route.revision, gateway.turn),
-              steer: async (next, route) => {
+              steer: async (next) => {
                 const first = await next.prompt(false);
-                if (
-                  !first ||
-                  entry.steerers.get(key) !== own ||
-                  !session.steers(next.model, next.effort)
-                )
-                  return undefined;
+                if (!first || entry.steerers.get(key) !== own) return undefined;
                 let nextShown = first.shown;
-                const settled = session.send(
+                const steered = await session.steerRun(
                   first.text,
                   {
                     ...next.activity,
-                    // Wrapped as a steer when sent, or sent as is should the
-                    // turn end first and it run as the next prompt.
+                    // Wrapped as a steer when sent.
                     refresh: async () => {
                       const prompt = await next.prompt(false);
                       nextShown = prompt?.shown ?? nextShown;
@@ -1864,23 +1867,17 @@ export class GooseRuntime {
                   },
                   next.model,
                   next.effort,
-                  next.kept,
-                  // Asked only should goose refuse the steer and it start a
-                  // prompt of its own.
-                  route ? { route } : {},
                 );
-                return {
-                  // A stop, or an error the turn reports itself, is the
-                  // turn's to say, once; any other failure is this steer's,
-                  // as goose answered it last.
-                  settled: settled.then(async (result) => {
-                    if (result.ok) return result;
-                    const outcome = await done;
-                    return outcome.stopped || outcome.error !== undefined
-                      ? { ok: true, stopped: true as const }
-                      : result;
-                  }),
-                };
+                // The turn says its failure; a stop ended this message too.
+                return (
+                  steered && {
+                    settled: steered.settled.then(async (result) =>
+                      result.ok || !(await done).stopped
+                        ? result
+                        : { ok: true, stopped: true as const },
+                    ),
+                  }
+                );
               },
             };
             steerer = own;
@@ -2179,7 +2176,7 @@ export class GooseRuntime {
       retiring: new Set(),
       forwarding: new Map(),
       steerers: new Map(),
-      forwardsWaiting: new Map(),
+      waiting: new Map(),
       contexts: new Map(),
       folders: new Map(),
       located: new Map(),
@@ -2508,13 +2505,12 @@ type Steerer = Readonly<{
   mark: string;
   steer(
     turn: ForwardTurn,
-    route?: TurnRoute,
   ): Promise<Readonly<{ settled: Promise<Settled> }> | undefined>;
 }>;
 /** A steered message runs under the turn's frozen headers, which name the
- * turn's route and first message: another route or thread needs its own. */
+ * turn's route, first message and trigger: another needs its own turn. */
 const steerMark = (revision: number, turn: TurnContext) =>
-  JSON.stringify([revision, turn.channel_id, turn.thread_id]);
+  JSON.stringify([revision, turn.channel_id, turn.thread_id, turn.trigger]);
 
 const COMMUNITY_FORWARDING_UNSUPPORTED =
   "Goose cannot use the agent gateway with Community session scope. Choose Thread or Channel scope.";

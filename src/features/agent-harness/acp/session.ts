@@ -304,7 +304,7 @@ export class AcpSession {
   /** Whether a message sent now on `model` and `effort` steers the running
    * turn rather than waiting for a turn of its own. A steer cannot change the
    * model or level, and must not pass a queued turn. */
-  steers(model?: string, effort?: string) {
+  private steers(model?: string, effort?: string) {
     return (
       this.prompting &&
       !this.stopped &&
@@ -314,6 +314,39 @@ export class AcpSession {
       (!model || model === this.model) &&
       (!effort || effort === this.level)
     );
+  }
+
+  /** Steers the running turn with `text`, once goose has named its run, or
+   * declines it: unlike `send`, it never queues the message for a turn of
+   * its own. Resolves with the message's answer once the turn took it, or
+   * with undefined. The turn keeps the burst's error and text, to say them
+   * once; the message gets only `ok`. */
+  steerRun(
+    text: string,
+    activity: ActivityReceipt,
+    model?: string,
+    effort?: string,
+  ): Promise<Readonly<{ settled: Promise<Settled> }> | undefined> {
+    if (!this.runId || !this.steers(model, effort))
+      return Promise.resolve(undefined);
+    this.pending++;
+    let waiter!: Waiter;
+    const settled = new Promise<Settled>((resolve) => {
+      waiter = resolve;
+      this.waiters.push(resolve);
+    });
+    return new Promise((took) => {
+      void this.steer(
+        text,
+        activity,
+        waiter,
+        model,
+        effort,
+        undefined,
+        {},
+        (steered) => took(steered ? { settled } : undefined),
+      );
+    });
   }
 
   /** Whether the work running now, if any, still runs unstopped and
@@ -500,7 +533,11 @@ export class AcpSession {
     effort?: string,
     kept?: string,
     turn: Turn = {},
+    /** Told whether the steer took the message, for `steerRun`: one it
+     * didn't take is discarded rather than queued. */
+    took?: (steered: boolean) => void,
   ) {
+    let steered = true;
     this.steering.add(waiter);
     const prior = this.steered;
     let release!: () => void;
@@ -515,14 +552,18 @@ export class AcpSession {
       if (!live()) return;
       const runId =
         this.runId ??
-        (this.prompting
+        (this.prompting && !took
           ? await new Promise<string | undefined>((resolve) =>
               this.runWaiters.push(resolve),
             )
           : undefined);
-      const said = activity.refresh
-        ? steerPrompt(await activity.refresh())
-        : text;
+      let said = text;
+      try {
+        if (activity.refresh) said = steerPrompt(await activity.refresh());
+      } catch (error) {
+        if (live()) this.discard(waiter, errorMessage(error), codeOf(error));
+        return;
+      }
       if (!live()) return;
       if (activity.current && !activity.current()) {
         this.discard(waiter);
@@ -538,14 +579,19 @@ export class AcpSession {
           await steering.steer(this.acp, this.id, runId, said);
           if (live()) {
             activity.delivered?.();
+            const owner = this.owner;
             this.acknowledge(activity, waiter);
+            if (took) this.owner = owner;
           }
           return;
         } catch {
           // The turn ended, or another took its place: run it as the next.
         }
       }
-      if (live()) {
+      if (took) {
+        steered = !live();
+        if (!steered) this.discard(waiter);
+      } else if (live()) {
         const next = this.queue.findIndex(
           (turn) =>
             turn.waiter &&
@@ -567,6 +613,7 @@ export class AcpSession {
         this.acknowledge(activity, waiter, true);
       }
     } finally {
+      took?.(steered);
       release();
       this.steering.delete(waiter);
       // Runs the next turn, or ends work whose turn ended during the steer.

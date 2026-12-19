@@ -320,6 +320,8 @@ if that desktop app is up and running.
   the link as `<…>`.
 - **Thread replies.** Select **Also send to channel** beside Send when writing a
   direct reply to show it in the channel as well as in the thread.
+- **Solo chat actions.** Right-click the name in a Solo chat’s header to open
+  the same menu as the **…** button.
 - **Thread titles and agent relays.** In a channel or conversation **…**
   menu, choose **Compact rows** (the default) or **Gutter marks** for
   title-only thread roots and verified agent relays (including first-level

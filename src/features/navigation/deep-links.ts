@@ -10,7 +10,13 @@ import type { ClientSnapshot } from "../communities/service";
 import { agentCardTarget, parseBuzzLink, settingsTarget } from "./buzz-links";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
 import { entityTarget } from "../repos/routes";
-import type { Navigation, OpenFailure, OpenResult } from "./controller";
+import {
+  movedOn,
+  type Navigation,
+  type OpenFailure,
+  type OpenResult,
+} from "./controller";
+import type { MessageLinkRouting } from "./message-link-community";
 import { parseOpenTarget, type OpenTarget } from "./targets";
 import {
   parseExternalAuthorization,
@@ -30,6 +36,8 @@ export type DeepLinkHost = Readonly<{
   navigation: Pick<Navigation, "open" | "snapshot" | "subscribe">;
   /** Host-only: record an ingress that produced no destination. */
   fail(reason: OpenFailure, retry?: () => Promise<OpenResult>): void;
+  /** Host-only: put away that failure once something else handles the link. */
+  dismissIngress?(): void;
   /** Explain a link that names no Buzz destination. */
   rejected(): void;
   /** A newer link names a destination, so an earlier rejection's notice is stale. */
@@ -47,6 +55,8 @@ export type DeepLinkHost = Readonly<{
     "offer" | "subscribe"
   >;
   authorize?: (request: ExternalAuthorization, viewer: string) => void;
+  /** A message link without a community may belong to another joined one. */
+  messageLinks?: Pick<MessageLinkRouting, "route" | "cancel">;
 }>;
 type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected">;
 
@@ -254,7 +264,41 @@ export function bindDeepLinks(
     const step = deepLinkStep(incoming.url, client);
     if ("open" in step) {
       held = undefined;
-      return host.navigation.open(step.open);
+      const target = step.open;
+      // A lookup's late open is this link's own, not a newer user visit.
+      const open = (next: OpenTarget) => {
+        const selected = communities.snapshot().selected;
+        routedOrigin =
+          next.kind === "conversation" &&
+          (!selected ||
+            communityDestination(selected).url !== next.scope.communityOrigin)
+            ? next.scope.communityOrigin
+            : undefined;
+        ownOpen = true;
+        try {
+          return host.navigation.open(next);
+        } finally {
+          ownOpen = false;
+        }
+      };
+      if (
+        target.kind === "conversation" &&
+        host.messageLinks?.route(
+          incoming.url,
+          target.scope,
+          () => open(target),
+          {
+            open,
+            recover: true,
+          },
+        )
+      ) {
+        // The lookup places the link or explains it from here on, so a
+        // failure it left must not hold the app's next moves for a Retry.
+        host.dismissIngress?.();
+        return Promise.resolve({ status: "cancelled" });
+      }
+      return host.navigation.open(target);
     }
     if (step.fail === "invalid-target") return reject(client, incoming.launch);
     // Only an unbound link fails here; it stays held for Retry.
@@ -290,6 +334,10 @@ export function bindDeepLinks(
   // Pings coalesce while a read is in flight; neither URLs nor waiting drains grow.
   let draining = false;
   let requested = false;
+  // A held link's community lookup is opening it, and the community it
+  // opened it in.
+  let ownOpen = false;
+  let routedOrigin: string | undefined;
   const drain = async () => {
     requested = true;
     if (draining || closed) return;
@@ -297,7 +345,16 @@ export function bindDeepLinks(
     try {
       while (requested && !closed) {
         requested = false;
-        const started = host.navigation.snapshot().attempt;
+        // Whether anyone moved on while the shell read: a visit reopening by
+        // itself, as it recovers on reconnect, or this queue's own lookup
+        // opening a link, isn't; any deliberate opening in between counts.
+        let attempt = host.navigation.snapshot().attempt;
+        let moved = false;
+        const stopFollowing = host.navigation.subscribe(() => {
+          const next = host.navigation.snapshot().attempt;
+          if (!ownOpen && movedOn(next, attempt)) moved = true;
+          attempt = next;
+        });
         const epoch = clientEpoch;
         const launch = !running;
         let urls: readonly string[];
@@ -307,9 +364,10 @@ export function bindDeepLinks(
           if (!closed)
             console.error("Could not read pending deep links", error);
           continue;
+        } finally {
+          stopFollowing();
         }
-        if (closed || started.id !== host.navigation.snapshot().attempt.id)
-          continue;
+        if (closed || moved) continue;
         // Two ingress-only links name no destination; neither is held, bound
         // or rejected, and they follow different selection rules:
         // - Bare `buzz://` (Builderlab's "Open Buzz app") only asks for the
@@ -328,12 +386,16 @@ export function bindDeepLinks(
           }
         }
         if (url === undefined) continue;
+        // A newer link supersedes a lookup still placing an earlier one, once
+        // it is taken: a read the person's switch outdated stops nothing.
         if (isSignInLink(url)) {
+          host.messageLinks?.cancel();
           requestSignIn();
           continue;
         }
         const plugin = parseBuzzLink(url)?.format === "plugin-install";
         if (epoch !== clientEpoch && !plugin) continue;
+        host.messageLinks?.cancel();
         const client = communities.snapshot();
         const invite = parseInviteLink(url);
         const authorization = parseExternalAuthorization(url);
@@ -359,10 +421,20 @@ export function bindDeepLinks(
   };
   const stopClient = communities.subscribe(() => {
     const next = communities.snapshot();
+    // Selecting the community a lookup just opened a link in is that
+    // link's; any other selection is the person's, and ends the exemption.
+    const reselected = client.selected !== next.selected;
+    const routedSelection =
+      reselected &&
+      !!routedOrigin &&
+      !!next.selected &&
+      communityDestination(next.selected).url === routedOrigin;
+    if (reselected) routedOrigin = undefined;
     if (
       (client.viewer && client.viewer !== next.viewer) ||
       (client.selected &&
         client.selected !== next.selected &&
+        !routedSelection &&
         !held?.invite &&
         !held?.authorization)
     )

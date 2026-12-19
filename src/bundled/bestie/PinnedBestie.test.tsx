@@ -43,6 +43,9 @@ import { readView, writeView } from "../../shared/view-state";
 import { ToastProvider } from "../../shared/design-system/ui/Toast";
 import { rememberFirstAgent } from "./FirstAgentWelcome";
 import { PinnedBestie } from "./PinnedBestie";
+import { MessageLinksContext } from "../../features/navigation/MessageLinksContext";
+import { MessageLinkNotice } from "../../features/navigation/MessageLinkNotice";
+import { linkRouting } from "../../features/navigation/link-communities-testing";
 import { bestieInlineTarget, bestieRoute, bestieThreadTarget } from "./routes";
 import { BestieNavigationProvider } from "../../app/shell/BestieNavigation";
 import { useBestieConversation } from "../../app/shell/bestie-context";
@@ -138,6 +141,7 @@ async function fixture({
   archived = false,
   withReply = false,
   hasOlder = false,
+  rootText = "Are you there?",
 } = {}) {
   // jsdom has no native scrolling; thread reveals still use this DOM boundary.
   HTMLElement.prototype.scrollIntoView = vi.fn();
@@ -172,7 +176,7 @@ async function fixture({
     ]);
     return id;
   }
-  const root = message(viewer, pollenDM, "Are you there?", 1_700_000_000);
+  const root = message(viewer, pollenDM, rootText, 1_700_000_000);
   const response = message(
     keypair(),
     pollenDM,
@@ -1272,3 +1276,66 @@ it("opens the DM an addition lands in, when Bestie's Members starts or finds ano
     }),
   );
 });
+
+it.each([
+  ["Bestie's community", "click", "found", "absent", "https://test.example"],
+  ["only another community", "click", "absent", "found", "https://other.test"],
+  ["only another community", "Enter", "absent", "found", "https://other.test"],
+  ["no community", "click", "absent", "absent", undefined],
+] as const)(
+  "opens a community-less link %s holds where it is, from a %s in Bestie",
+  async (_case, input, local, remote, opened) => {
+    const id = "e".repeat(64);
+    const link = `buzz://message?channel=elsewhere&id=${id}`;
+    const f = await fixture({
+      existing: true,
+      withReply: true,
+      rootText: `[Elsewhere](${link})`,
+    });
+    rememberFirstAgent(f.scope, pollen);
+    f.choose(pollen);
+    const routing = linkRouting(
+      {
+        "https://test.example": { channels: ["elsewhere"], answer: local },
+        "https://other.test": { channels: ["elsewhere"], answer: remote },
+      },
+      f.navigator,
+      f.viewer,
+    );
+    render(
+      <MessageLinksContext value={routing.links}>
+        <ToastProvider>
+          <MessageLinkNotice notices={routing.notices} />
+        </ToastProvider>
+        {f.element()}
+      </MessageLinksContext>,
+    );
+    const anchor = await screen.findByRole("link", { name: /Elsewhere/ });
+    const user = userEvent.setup();
+    if (input === "click") await user.click(anchor);
+    else {
+      anchor.focus();
+      await user.keyboard("{Enter}");
+    }
+    if (opened)
+      await waitFor(() =>
+        expect(f.navigator.snapshot().entry.target).toMatchObject({
+          kind: "conversation",
+          channelId: "elsewhere",
+          messageId: id,
+          scope: { viewer: f.viewer, communityOrigin: opened },
+        }),
+      );
+    else
+      expect(
+        await screen.findByText(
+          "We couldn’t find this message in your communities",
+        ),
+      ).toBeVisible();
+    if (opened !== "https://test.example")
+      expect(f.navigator.snapshot().entry.target).not.toMatchObject({
+        scope: { communityOrigin: "https://test.example" },
+        channelId: "elsewhere",
+      });
+  },
+);

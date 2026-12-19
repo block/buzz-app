@@ -51,6 +51,7 @@ import {
   isBuzzLink,
 } from "../navigation/buzz-links";
 import { isPrimaryModifiedClick } from "../navigation/use-open-modified-external-links";
+import { MessageLinksContext } from "../navigation/MessageLinksContext";
 import { splitPartition } from "../relay/partition";
 import { safeLinkUrl } from "../relay/message-content";
 import { canonicalDetailsName } from "../relay/channel-details-protocol";
@@ -250,6 +251,16 @@ export function MessageLink({
   const named = referenced ? namedChannel(reference) : undefined;
   const withheld = reference.state === "withheld";
   const withheldChannel = withheld && !!referenced;
+  // A message link's channel withheld here may be another community's.
+  const messageLinks = useContext(MessageLinksContext);
+  const partition = splitPartition(scope ?? session?.scope ?? "");
+  const elsewhere = withheld && !!destination?.messageId && !!messageLinks;
+  const reaches = useSyncExternalStore(
+    elsewhere ? messageLinks.subscribeReach : subscribe,
+    () => elsewhere && !!partition && messageLinks.reaches(url, partition),
+    () => false,
+  );
+  const blocked = withheld && !reaches;
   // A card focused while the lookup was pending stops being a link once the
   // channel is withheld, and its focused node is replaced: return focus to
   // the link the reader came from.
@@ -424,13 +435,14 @@ export function MessageLink({
     // Focusing the link above can request a preview. A failed activation
     // already has a notice, so don't announce a pending read over it.
     if (opened || preview) setIntent(undefined);
+    return opened;
   };
   const navigation = {
     target: "_blank",
     rel: "noopener noreferrer",
     onClick: (event: MouseEvent<HTMLAnchorElement>) => {
       // A withheld link has nowhere to go until its recheck admits it.
-      if (!active || withheld) {
+      if (!active || blocked) {
         event.preventDefault();
         return;
       }
@@ -462,7 +474,7 @@ export function MessageLink({
     },
     onAuxClick: internal
       ? (event: MouseEvent<HTMLAnchorElement>) => {
-          if (!active || withheld) {
+          if (!active || blocked) {
             event.preventDefault();
             return;
           }
@@ -514,9 +526,9 @@ export function MessageLink({
         label={display}
         description={
           // A withheld message link has no title; its preview says why.
-          withheld && !referenced ? previewFailures.withheld : undefined
+          blocked && !referenced ? previewFailures.withheld : undefined
         }
-        aria-disabled={withheld || undefined}
+        aria-disabled={blocked || undefined}
         data-preview-loading={loading ? "" : undefined}
         {...prefetch}
         data-link-label={current ?? label ?? ""}
@@ -666,22 +678,33 @@ export function MessageLink({
             <MenuPopup size="compact" anchor={menuAnchor} finalFocus={trigger}>
               {thread ? (
                 <MenuItem
-                  disabled={withheld}
+                  disabled={blocked}
                   onClick={() => {
-                    if (!active || withheld) return;
+                    if (!active || blocked) return;
                     // The host records the focused link as the tab's return target.
                     if (trigger.current?.isConnected)
                       trigger.current.focus({ preventScroll: true });
-                    // A workspace that cannot show the thread opens it as a click would.
-                    if (
-                      openThreadTab?.(
+                    const openTab = () => {
+                      const opened = !!openThreadTab?.(
                         thread.channelId,
                         thread.messageId,
                         thread.rootId,
-                      )
+                      );
+                      if (opened) setUnavailable(false);
+                      return opened;
+                    };
+                    // A workspace that cannot show the thread opens it as a click would.
+                    const here = () => openTab() || openInternal();
+                    // A link another joined community may hold takes its tab only
+                    // once this community is confirmed to hold the message, or
+                    // none does: the tab shows it missing.
+                    if (
+                      !partition ||
+                      !messageLinks?.route(url, partition, here, {
+                        missingHere: true,
+                      })
                     )
-                      setUnavailable(false);
-                    else openInternal();
+                      here();
                   }}
                 >
                   <MenuIcon>

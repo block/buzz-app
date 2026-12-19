@@ -19,6 +19,10 @@ import type {
 } from "../../features/agents/execution";
 import { CodexExecution } from "./execution";
 import { callbackHookArgs, openHookBridge } from "./hook-bridge";
+import {
+  appendCodexReasoning,
+  reasoningPublicText,
+} from "./codex-thought-spool";
 import type { Host, ProcessProtection } from "../../features/host/service";
 import type { CodexHome } from "./launcher";
 import { nativeHookState } from "./hooks";
@@ -764,6 +768,7 @@ export class CodexRuntime {
     { key: string; ready: Promise<Models> }
   >();
   private memoryReads = new MemoryReads();
+  private readonly thoughtBridgeThreads = new Set<string>();
   /** A failed turn's notice as the thread reads it, such as where to sign
    * Codex in again. */
   explain: (notice: string) => string = (notice) => notice;
@@ -3907,6 +3912,21 @@ export class CodexRuntime {
   /** A positive harness response transfers presentation, not execution or
    * success. Watches have no bubble; mentions in other threads keep theirs,
    * and a top-level chat is one scope. */
+  private startThoughtBridge(threadId: string, agent: AgentKey) {
+    if (this.thoughtBridgeThreads.has(threadId) || !this.protectionHost?.spawn)
+      return;
+    this.thoughtBridgeThreads.add(threadId);
+    void this.protectionHost
+      .spawn("codex-thought-bridge", {
+        args: [threadId],
+        envAgent: pubkeyOf(agent),
+        agentCredential: true,
+      })
+      .catch(() => {
+        this.thoughtBridgeThreads.delete(threadId);
+      });
+  }
+
   private acknowledgeActivity(
     active: Active,
     request: Request,
@@ -5138,6 +5158,10 @@ export class CodexRuntime {
             taken.step?.(step.tool, step.target, step.origin);
         if (method === "item/started" && item.command)
           this.status(agent.key, key, "Working", item.command);
+        if (item.type === "reasoning" && turnId) {
+          const text = reasoningPublicText(item);
+          if (text) void appendCodexReasoning(turnId, item.id ?? turnId, text);
+        }
         if (method === "item/completed" && item.type === "commandExecution")
           this.status(
             agent.key,
@@ -5380,6 +5404,7 @@ export class CodexRuntime {
             request.solo ? request.canvas : NO_PROJECT,
           );
         active.turnId = turn.turn.id;
+        this.startThoughtBridge(threadId, agent.key);
         this.keepShown(threadId, request, [
           ...shown,
           ...(request.wake ? [] : [request.event.id]),
@@ -5640,6 +5665,8 @@ type Item = {
   phase?: string;
   command?: string;
   aggregatedOutput?: string;
+  summary?: unknown;
+  content?: unknown;
 };
 /** Follows `turn`'s thread on `rpc`: notes its turn id, passes its items to
  * `onItem`, and settles `completed` with the turn's status. Rejects when the

@@ -200,6 +200,9 @@ export function UnreadBadge({
       : needsYouLabel(needs.count)
     : unreadLabel;
   const dot = labelUnread === "ordinary" && !preserveUnread;
+  // Mute hides the Needs you cue, not all unread. Keep unread that isn't
+  // otherwise visible on the row findable.
+  const mutedDot = dot && muted && quietUnread && !ordinary;
   return (
     <>
       {label !== undefined && (
@@ -213,7 +216,7 @@ export function UnreadBadge({
       )}
       {(unread || needs.waiting) && (
         <span
-          className={styles.unreadState}
+          className={mutedDot ? styles.needsYouDot : styles.unreadState}
           data-channel-unread={unread || undefined}
           data-channel-muted={muted || undefined}
           role="img"

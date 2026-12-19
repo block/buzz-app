@@ -701,7 +701,8 @@ export async function readAttentionGeneration(
  * unchanged, as Janet's do: a new interval applies from its next run, and
  * enabling it again runs at most one overdue occurrence. A new `armed_at` (a
  * rearm) sets a new deadline, one interval after it, and keeps the occurrences
- * already used. Only a timer with no saved state counts what was already due.
+ * already used. A timer with no saved state counts what was already due: a new
+ * one on its own schedule, an edited one on the schedule it had before.
  * `schedule` overrides that for a timer: `rearm` always sets the new deadline,
  * even at the same `armed_at`, and `restart` also gives it a fresh budget, as
  * the owner's "Run again" does. */
@@ -734,13 +735,22 @@ export function setAttention(
       .length >= OBJECT_LIMIT
   )
     throw new Error(`An agent can have at most ${OBJECT_LIMIT} ${kind}`);
+  // An edited timer without saved state counts what its old schedule already
+  // used, as the runner would, before the edit applies; counting on the new
+  // schedule could give back runs it spent.
   const kept =
     value.type === "timer"
       ? {
           ...timers,
           [slug]:
-            state && prior?.type === "timer"
-              ? rearmed(value, state, now, schedule, prior)
+            prior?.type === "timer"
+              ? rearmed(
+                  value,
+                  timerState(prior, state, now),
+                  now,
+                  schedule,
+                  prior,
+                )
               : timerState(value, undefined, now),
         }
       : timers;

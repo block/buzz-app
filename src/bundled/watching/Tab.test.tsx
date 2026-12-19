@@ -1857,6 +1857,186 @@ it("does not repeat consecutive sonar messages across sweeps", () => {
   }
 });
 
+it("lets the owner move a timer to a daily time, keeping the rest of it", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const value = {
+    type: "timer",
+    interest_id: "release",
+    enabled: true,
+    prompt: "Check the release.",
+    channel,
+    armed_at: now - 3 * 1800,
+    interval_secs: 1800,
+    max_occurrences: null,
+    expires_at: null,
+  };
+  const timer = { slug: "watch/tick", modifiedAt: 1, value };
+  const agent = {
+    key: "membership-a",
+    pubkey: "a",
+    owner: viewer,
+    relay: "wss://example.com",
+    name: "Ada",
+    attentionEnabled: true,
+    timers: {
+      "watch/tick": { armedAt: value.armed_at, nextDue: now + 1800, used: 3 },
+    },
+    attention: {
+      "interest/release": {
+        slug: "interest/release",
+        modifiedAt: 1,
+        value: { type: "interest", instructions: "Keep releases moving." },
+      },
+      "watch/tick": timer,
+    },
+  };
+  const save = vi.fn(async () => {});
+  const snapshot = { status: "ready", running: [agent] };
+  const disconnected = { status: "disconnected", ...community };
+  const ctx = {
+    react: React,
+    agents: {
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
+      subscribe: () => () => {},
+      save,
+    },
+    relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+  } as unknown as Context;
+  render(
+    React.createElement(createTab(ctx), { agent: { key: "membership-a" } }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: /^Watch status for release, Every 30m/,
+    }),
+  );
+  fireEvent.click(
+    screen.getByRole("menuitem", {
+      name: /^Edit schedule for release, Every 30m/,
+    }),
+  );
+  const dialog = await screen.findByRole("dialog", { name: "Edit schedule" });
+  // A limit at or below the runs already used would leave it spent.
+  fireEvent.change(within(dialog).getByLabelText(/^Total runs/), {
+    target: { value: "3" },
+  });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(within(dialog).getByText(/^It has run 3 times\./)).toBeTruthy(),
+  );
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.change(within(dialog).getByLabelText(/^Total runs/), {
+    target: { value: "" },
+  });
+  fireEvent.click(
+    within(dialog).getByRole("radio", { name: "At a time of day" }),
+  );
+  fireEvent.change(within(dialog).getByLabelText("Time"), {
+    target: { value: "08:05" },
+  });
+  fireEvent.change(within(dialog).getByLabelText("Time zone"), {
+    target: { value: "America/Boise" },
+  });
+  expect(
+    within(dialog).getByText(/^Daily at 08:05 \(America\/Boise\)/),
+  ).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+  // Only the schedule changes: its prompt, destination, Interest, enabled
+  // state and start are kept, and the save is refused if the timer changed.
+  const { interval_secs: _, ...kept } = value;
+  expect(save).toHaveBeenCalledWith("membership-a", {
+    attentionExpected: { "watch/tick": timer },
+    attention: {
+      "watch/tick": {
+        ...kept,
+        schedule: { time: "08:05", time_zone: "America/Boise" },
+      },
+    },
+  });
+});
+
+/** Opens Edit schedule on an hourly timer with no saved run state. */
+async function editHourly(fields: Record<string, unknown>) {
+  const value = {
+    type: "timer",
+    interest_id: "release",
+    enabled: true,
+    prompt: "Check the release.",
+    channel,
+    interval_secs: 3600,
+    max_occurrences: null,
+    expires_at: null,
+    ...fields,
+  };
+  const agent = {
+    key: "membership-a",
+    pubkey: "a",
+    owner: viewer,
+    relay: "wss://example.com",
+    name: "Ada",
+    attentionEnabled: true,
+    timers: {},
+    attention: {
+      "interest/release": {
+        slug: "interest/release",
+        modifiedAt: 1,
+        value: { type: "interest", instructions: "Keep releases moving." },
+      },
+      "watch/tick": { slug: "watch/tick", modifiedAt: 1, value },
+    },
+  };
+  const snapshot = { status: "ready", running: [agent] };
+  const disconnected = { status: "disconnected", ...community };
+  const ctx = {
+    react: React,
+    agents: {
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      classifier: () => "unavailable" as const,
+      subscribe: () => () => {},
+      save: vi.fn(async () => {}),
+    },
+    relay: { snapshot: () => disconnected, subscribe: () => () => {} },
+  } as unknown as Context;
+  render(
+    React.createElement(createTab(ctx), { agent: { key: "membership-a" } }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: /^Watch status for release/ }),
+  );
+  fireEvent.click(
+    screen.getByRole("menuitem", { name: /^Edit schedule for release/ }),
+  );
+  return screen.findByRole("dialog", { name: "Edit schedule" });
+}
+
+it("counts runs already due and promises no run after the timer stops", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const dialog = await editHourly({
+    armed_at: now - 2 * 3600 - 60,
+    expires_at: now + 1800,
+  });
+  // Without saved state, the two runs already due count as used.
+  expect(within(dialog).getByText(/^Used 2 so far\./)).toBeTruthy();
+  // Its next run, an hour on, comes after it stops.
+  expect(within(dialog).getAllByText("Stops before then")).toHaveLength(2);
+  fireEvent.click(
+    within(dialog).getByRole("radio", { name: "Count from now" }),
+  );
+  expect(
+    within(dialog).getByText(/^It stops before its next run would start/),
+  ).toBeTruthy();
+  expect(within(dialog).queryByText(/^Saving moves the next run/)).toBeNull();
+});
+
+it("edits a timer whose next run is past what a date can show", async () => {
+  const dialog = await editHourly({ armed_at: 10_000_000_000_000 });
+  expect(within(dialog).getByText("Date out of range")).toBeTruthy();
+});
+
 it("confirms deleting an Interest whose only watch was skipped", () => {
   const agent = {
     key: "membership-a",

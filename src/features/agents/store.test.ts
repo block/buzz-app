@@ -323,6 +323,25 @@ it("keeps a timer's budget across edits; only a rearm moves its deadline", () =>
       "watch/t"
     ],
   ).toEqual({ armedAt: 100, nextDue: 100 + 3 * 3600, used: 2 });
+  // Editing an hourly timer two hours on to run daily keeps the two runs it
+  // used, whether or not its state was saved: they count on its old schedule.
+  const twoRuns = 100 + 2 * 3600 + 5;
+  const hourly = { ...record, attention: armed.attention };
+  for (const before of [
+    hourly,
+    {
+      ...hourly,
+      timers: { "watch/t": { armedAt: 100, nextDue: 100 + 3 * 3600, used: 2 } },
+    },
+  ])
+    expect(
+      setAttention(
+        before,
+        "watch/t",
+        { ...timer, interval_secs: 86_400 },
+        twoRuns,
+      ).timers?.["watch/t"]?.used,
+    ).toBe(2);
 });
 
 it("validates, replaces and deletes one object at a time", () => {

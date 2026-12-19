@@ -85,7 +85,13 @@ import { artifactTemplate } from "./agent-config-artifacts";
 import { type ConfigAgent, fields } from "./community-config";
 import type { Mode } from "./agent-start";
 import { channelTemplates } from "../channel-templates/local";
-import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
+import {
+  eventDto,
+  tag,
+  type ReadFilter,
+  type RelayEvent,
+} from "../relay/events";
+import { ROSTER_LIMIT } from "./elsewhere";
 import { createAgentWorkspaces } from "./agent-workspaces";
 import { keypair, message, ownedProfile, signed } from "../relay/testing";
 import { createRelayReader } from "../relay/reader";
@@ -7165,6 +7171,430 @@ describe("an agent in several communities", () => {
       pubkey: bot,
       relay: "wss://relay.example.test",
     });
+  });
+
+  describe("reading another community", () => {
+    const home = "https://relay.example.test";
+    const destination = "https://other.example.test";
+    const homeId = "16f992af-a9c2-49b6-b89e-e6a2dbcd3401";
+    const destinationId = "70d86ee1-d09f-410d-856a-f29d2b6c3401";
+    const open = "aa46fea2-6bc8-4a55-9fdc-932602be51a0";
+    const reading = "bb46fea2-6bc8-4a55-9fdc-932602be51a0";
+    const writing = "cc46fea2-6bc8-4a55-9fdc-932602be51a0";
+    const unjoined = "dd46fea2-6bc8-4a55-9fdc-932602be51a0";
+    const openUnjoined = "ee46fea2-6bc8-4a55-9fdc-932602be51a0";
+    const forged = "ff46fea2-6bc8-4a55-9fdc-932602be51a0";
+    const authorized = "0a46fea2-6bc8-4a55-9fdc-932602be51a0";
+    const authority = "a".repeat(64);
+    const destinationRelay = "f".repeat(64);
+    const metadata = (id: string, ...tags: string[][]) =>
+      event(`meta-${id}`, {
+        kind: 39000,
+        pubkey: destinationRelay,
+        tags: [["d", id], ...tags],
+      });
+    const roster = (id: string, ...members: string[][]) =>
+      event(`roster-${id}`, {
+        kind: 39002,
+        pubkey: destinationRelay,
+        tags: [["d", id], ...members.map((member) => ["p", ...member])],
+      });
+    const post = (id: string, channelId: string, content: string) =>
+      event(id, { pubkey: sibling, content, tags: [["h", channelId]] });
+    /** The authority's list for `authorized`, scoped to `community`. */
+    const authorityRoster = (community: string | undefined, role = "member") =>
+      event(`authority-roster-${authorized}-${community}-${role}`, {
+        kind: 39002,
+        pubkey: authority,
+        tags: [
+          ["d", authorized],
+          ...(community ? [["community", community]] : []),
+          ["p", bot, "", role],
+        ],
+      });
+    const successor = "b".repeat(64);
+    /** `signer`'s list for `authorized` at `at`, handing it on to `to`. */
+    const list = (signer: string, at: number, role: string, to?: string) =>
+      event(`list-${signer.slice(0, 4)}-${at}-${role}`, {
+        kind: 39002,
+        pubkey: signer,
+        created_at: at,
+        tags: [
+          ["d", authorized],
+          ["community", destinationId],
+          ...(to ? [["membership_authority", to]] : []),
+          ["p", bot, "", role],
+        ],
+      });
+    /** `authorized` with metadata naming `named`, and these lists. */
+    const handedOff = (named: string, ...lists: RelayEvent[]) =>
+      store
+        .filter((item) => tag(item, "d") !== authorized)
+        .concat(
+          metadata(authorized, ["private"], ["membership_authority", named]),
+          ...lists,
+        );
+    let store: RelayEvent[] = [];
+    const seeded = () => [
+      metadata(open, ["public"]),
+      post("a", open, "The launch moved to Friday."),
+      metadata(reading, ["private"]),
+      roster(reading, [bot, "", "member"]),
+      post("b", reading, "The vault code is cedar-47."),
+      metadata(writing, ["private"]),
+      roster(writing, [bot, "", "writer"], [viewer, "", "member"]),
+      post("c", writing, "Integrations post here unread."),
+      metadata(unjoined, ["private"]),
+      roster(unjoined, [viewer, "", "member"]),
+      post("d", unjoined, "Only its members know this."),
+      metadata(openUnjoined, ["public"]),
+      roster(openUnjoined, [viewer, "", "member"]),
+      post("e", openUnjoined, "Anyone in the community may read this."),
+      // Open by its own word, but not the relay's.
+      event(`meta-${forged}`, {
+        kind: 39000,
+        pubkey: sibling,
+        tags: [["d", forged], ["public"]],
+      }),
+      post("f", forged, "Says it is open."),
+      // NIP-MA: its member list is the authority's, not the relay's.
+      metadata(authorized, ["private"], ["membership_authority", authority]),
+      authorityRoster(destinationId),
+      post("g", authorized, "The authority keeps this list."),
+    ];
+    beforeEach(() => {
+      store = seeded();
+    });
+    /** The destination relay's answer to the agent: open channels, and
+     * private ones it is in; a writer sees the channel but none of its
+     * messages. */
+    const readable = (channelId: string | undefined, messages: boolean) =>
+      store.some(
+        (item) =>
+          item.tags.some(([name, id]) => name === "d" && id === channelId) &&
+          (item.tags.some(([name]) => name === "public") ||
+            item.tags.some(
+              ([name, key, , role]) =>
+                name === "p" && key === bot && (!messages || role !== "writer"),
+            )),
+      );
+    const destinationQuery = async (filters: readonly object[]) =>
+      store.filter(
+        (item) =>
+          (item.kind === 39000 || item.kind === 39002
+            ? readable(item.tags.find(([name]) => name === "d")?.[1], false)
+            : readable(item.tags.find(([name]) => name === "h")?.[1], true)) &&
+          filters.some((filter) => {
+            const { kinds, ...rest } = filter as {
+              kinds?: number[];
+            } & Record<string, unknown>;
+            return (
+              (!kinds || kinds.includes(item.kind)) &&
+              Object.entries(rest).every(
+                ([key, values]) =>
+                  !key.startsWith("#") ||
+                  item.tags.some(
+                    ([name, id]) =>
+                      name === key.slice(1) &&
+                      (values as string[]).includes(id ?? ""),
+                  ),
+              )
+            );
+          }),
+      );
+
+    async function fixture({ membershipAuthority = false } = {}) {
+      const f = await joined();
+      f.readsCommunity(homeId);
+      f.connect(false);
+      f.connect(true);
+      f.second.readsCommunity(destinationId);
+      f.second.readsRelayAuthor(destinationRelay);
+      f.second.readsMembershipAuthority(membershipAuthority);
+      f.second.connect(false);
+      f.second.connect(true);
+      f.select(home);
+      const homeQuery = f.native.query.getMockImplementation();
+      f.native.query.mockImplementation(async (member, filters) =>
+        member.relay === "wss://other.example.test"
+          ? destinationQuery(filters)
+          : ((await homeQuery?.(member, filters)) ?? []),
+      );
+      // Someone other than its owner asks.
+      f.emit({
+        events: [
+          event("ask", {
+            pubkey: other,
+            content: "What does the other community say?",
+            tags: [
+              ["h", dm],
+              ["p", bot],
+            ],
+          }),
+        ],
+      });
+      await vi.waitFor(() => expect(f.run).toHaveBeenCalled());
+      const agent = f.run.mock.calls.at(-1)?.[0].agent;
+      if (!agent) throw new Error("Expected a run");
+      const client = appClient(agent, {
+        read: vi.fn(),
+        memories: async () => ({ entries: [], partial: false }),
+      });
+      // From an ordinary channel with other people in it.
+      const read = (args: Record<string, unknown>) =>
+        callSessionTool(client, { channel }, "read", args) as Promise<string>;
+      const destinationReads = () =>
+        f.native.query.mock.calls.filter(
+          ([member]) => member.relay === "wss://other.example.test",
+        );
+      return { ...f, client, read, destinationReads };
+    }
+
+    it("reads an open channel and a private one it reads there, as itself, from an ordinary conversation", async () => {
+      const f = await fixture();
+      const opened = await f.read({ community: destination, channel: open });
+      expect(opened).toMatch(/^community https:\/\/other\.example\.test\n/);
+      expect(opened).toContain("The launch moved to Friday.");
+      await expect(
+        f.read({ community: "wss://other.example.test", channel: reading }),
+      ).resolves.toContain("The vault code is cedar-47.");
+      expect(f.destinationReads().length).toBeGreaterThan(0);
+      for (const [member] of f.destinationReads())
+        expect(member).toMatchObject({ pubkey: bot });
+      expect(f.communities.snapshot().selected).toBe(home);
+    });
+
+    it("reads an open channel there it hasn't joined, but nothing of a private one it hasn't joined or only writes to", async () => {
+      const f = await fixture();
+      await expect(
+        f.read({ community: destination, channel: openUnjoined }),
+      ).resolves.toContain("Anyone in the community may read this.");
+      for (const [channelId, gap] of [
+        [unjoined, "can't see"],
+        [forged, "can't see"],
+        [writing, "has no read access to"],
+      ] as const)
+        await expect(
+          f.read({ community: destination, channel: channelId }),
+        ).rejects.toThrow(
+          `Echo ${gap} channel ${channelId} in ${destination}, so nothing from it was read.`,
+        );
+    });
+
+    it("takes a private channel's member list from its membership authority only where the relay advertises it", async () => {
+      const legacy = await fixture();
+      await expect(
+        legacy.read({ community: destination, channel: authorized }),
+      ).rejects.toThrow(
+        `Echo has no read access to channel ${authorized} in ${destination}`,
+      );
+      await expect(
+        legacy.read({ community: destination, channel: reading }),
+      ).resolves.toContain("The vault code is cedar-47.");
+
+      const f = await fixture({ membershipAuthority: true });
+      await expect(
+        f.read({ community: destination, channel: authorized }),
+      ).resolves.toContain("The authority keeps this list.");
+      // A list scoped to another community, or to none, never counts here.
+      for (const scoped of [homeId, undefined]) {
+        store = store.map((item) =>
+          item.pubkey === authority ? authorityRoster(scoped) : item,
+        );
+        await expect(
+          f.read({ community: destination, channel: authorized }),
+        ).rejects.toThrow(
+          `Echo can't confirm its access to channel ${authorized} in ${destination}`,
+        );
+      }
+      store = seeded();
+      // The relay's own list for that channel no longer counts.
+      store = store.map((item) =>
+        item.pubkey === authority
+          ? event(`relay-roster-${authorized}`, {
+              kind: 39002,
+              pubkey: destinationRelay,
+              tags: item.tags,
+            })
+          : item,
+      );
+      await expect(
+        f.read({ community: destination, channel: authorized }),
+      ).rejects.toThrow(
+        `Echo has no read access to channel ${authorized} in ${destination}`,
+      );
+      // A relay-signed list still counts for a channel that names no authority.
+      await expect(
+        f.read({ community: destination, channel: reading }),
+      ).resolves.toContain("The vault code is cedar-47.");
+    });
+
+    it("reads under a membership authority only once its current roster is settled", async () => {
+      const f = await fixture({ membershipAuthority: true });
+      const read = () =>
+        f.read({ community: destination, channel: authorized });
+      // Stale metadata names A; A's handoff to B lists the agent, but B's
+      // newer list makes it a writer.
+      store = handedOff(
+        authority,
+        list(authority, 110, "member", successor),
+        list(successor, 120, "writer"),
+      );
+      await expect(read()).rejects.toThrow(
+        `Echo can't confirm its access to channel ${authorized} in ${destination}`,
+      );
+      // B has taken over, and its current list makes it a writer.
+      store = handedOff(
+        successor,
+        list(authority, 110, "member", successor),
+        list(successor, 120, "writer"),
+      );
+      await expect(read()).rejects.toThrow(
+        `Echo has no read access to channel ${authorized} in ${destination}`,
+      );
+      // Only the handoff so far: B's own list is still owed.
+      store = handedOff(successor, list(authority, 110, "member", successor));
+      await expect(read()).rejects.toThrow(
+        `Echo can't confirm its access to channel ${authorized} in ${destination}`,
+      );
+      // Once B's current list lists the agent, it reads.
+      store = handedOff(
+        successor,
+        list(authority, 110, "writer", successor),
+        list(successor, 120, "member"),
+        post("h", authorized, "B keeps this list now."),
+      );
+      await expect(read()).resolves.toContain("B keeps this list now.");
+      // A read that fills its roster limit may have missed a step.
+      store = handedOff(
+        successor,
+        list(authority, 110, "writer", successor),
+        list(successor, 120, "member"),
+        ...Array.from({ length: ROSTER_LIMIT - 2 }, (_, index) =>
+          list(String(index + 1).repeat(64), 100, "member"),
+        ),
+      );
+      await expect(read()).rejects.toThrow(
+        `Echo can't confirm its access to channel ${authorized} in ${destination}`,
+      );
+    });
+
+    it("shares nothing when its membership authority makes it a writer while the result is reviewed", async () => {
+      const f = await fixture({ membershipAuthority: true });
+      const entered = runnerGate();
+      const release = runnerGate();
+      f.client.protect = async (action) => {
+        if (action.kind !== "tool-result") return;
+        entered.resolve(undefined);
+        await release.promise;
+      };
+      const answer = f.read({ community: destination, channel: authorized });
+      const denied = expect(answer).rejects.toThrow(
+        `Echo has no read access to channel ${authorized} in ${destination}, so nothing from it was read.`,
+      );
+      await entered.promise;
+      store = store.map((item) =>
+        item.pubkey === authority
+          ? {
+              ...authorityRoster(destinationId, "writer"),
+              created_at: item.created_at + 1,
+            }
+          : item,
+      );
+      release.resolve(undefined);
+      await denied;
+    });
+
+    it("shares nothing when its read access there ends while the result is reviewed, and reads again once it's back", async () => {
+      const f = await fixture();
+      const entered = runnerGate();
+      const release = runnerGate();
+      f.client.protect = async (action) => {
+        if (action.kind !== "tool-result") return;
+        entered.resolve(undefined);
+        await release.promise;
+      };
+      const answer = f.read({ community: destination, channel: reading });
+      const denied = expect(answer).rejects.toThrow(
+        `Echo has no read access to channel ${reading} in ${destination}, so nothing from it was read.`,
+      );
+      await entered.promise;
+      // The relay still shows the channel, now with the agent only writing.
+      store = store.map((item) =>
+        item.id === roster(reading, [bot, "", "member"]).id
+          ? roster(reading, [bot, "", "writer"])
+          : item,
+      );
+      release.resolve(undefined);
+      await denied;
+      f.client.protect = async () => {};
+      store = seeded();
+      await expect(
+        f.read({ community: destination, channel: reading }),
+      ).resolves.toContain("The vault code is cedar-47.");
+    });
+
+    it("reads no community it isn't a current member of on this device", async () => {
+      const f = await fixture();
+      await expect(
+        f.read({ community: "https://third.example.test", channel: open }),
+      ).rejects.toThrow(
+        "Echo isn't connected to https://third.example.test as itself on this device",
+      );
+      f.second.connect(false);
+      await expect(
+        f.read({ community: destination, channel: open }),
+      ).rejects.toThrow(
+        `Echo isn't connected to ${destination} as itself on this device`,
+      );
+      expect(f.destinationReads()).toEqual([]);
+    });
+
+    it("keeps a read of its own community local", async () => {
+      const f = await fixture();
+      await f.read({ community: home, channel });
+      expect(f.destinationReads()).toEqual([]);
+    });
+
+    it.each([
+      ["another account signs in", "account"],
+      ["its connection there changes", "connection"],
+    ] as const)(
+      "drops a read when %s during it, and reads again after",
+      async (_, change) => {
+        const f = await fixture();
+        const entered = runnerGate();
+        const release = runnerGate();
+        const answer = f.native.query.getMockImplementation();
+        f.native.query.mockImplementationOnce(async (member, filters) => {
+          entered.resolve(undefined);
+          await release.promise;
+          return (await answer?.(member, filters)) ?? [];
+        });
+        const reading_ = f.read({ community: destination, channel: reading });
+        const denied = expect(reading_).rejects.toThrow(
+          `Echo's access to ${destination} changed, so nothing from it was read.`,
+        );
+        await entered.promise;
+        const signedIn = f.communities.snapshot();
+        const switched =
+          change === "account"
+            ? vi
+                .spyOn(f.communities, "snapshot")
+                .mockReturnValue({ ...signedIn, viewer: "f".repeat(64) })
+            : undefined;
+        if (change === "connection") {
+          f.second.connect(false);
+          f.second.connect(true);
+        }
+        release.resolve(undefined);
+        await denied;
+        switched?.mockRestore();
+        await expect(
+          f.read({ community: destination, channel: reading }),
+        ).resolves.toContain("The vault code is cedar-47.");
+      },
+    );
   });
 
   describe("with config channels", () => {

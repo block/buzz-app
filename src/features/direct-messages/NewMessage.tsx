@@ -863,17 +863,22 @@ export function NewMessage({
             Retry send
           </Button>
         )}
-        {pending && failed && pending.draft.forward && (
-          // Sending from the composer loads the forward's source again. The
-          // message already holds its copy, so it can go out without one.
-          <Button
-            type="button"
-            disabled={!!busy}
-            onClick={() => pending && void send(pending.draft)}
-          >
-            Retry without changes
-          </Button>
-        )}
+        {pending &&
+          failed &&
+          pending.draft.forward &&
+          // The saved message goes to the people it was written for; other
+          // recipients make it a new message, which the composer sends.
+          pending.recipients === keyFor(recipients) && (
+            // Sending from the composer loads the forward's source again. The
+            // message already holds its copy, so it can go out without one.
+            <Button
+              type="button"
+              disabled={!!busy}
+              onClick={() => pending && void send(pending.draft)}
+            >
+              Retry without changes
+            </Button>
+          )}
         {error && (
           <div role="alert">
             <p>{error}</p>

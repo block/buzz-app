@@ -937,6 +937,15 @@ it("retries an unchanged failed forward whose source can no longer be loaded", a
   t.mount(t.create());
   await screen.findByText(/^Couldn't load this message\./);
   expect(send()).toBeDisabled();
+  // Other recipients make it a new message, which this retry can't send.
+  await t.user.click(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+  );
+  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+  expect(
+    screen.queryByRole("button", { name: "Retry without changes" }),
+  ).not.toBeInTheDocument();
+  await t.user.click(screen.getByRole("button", { name: /^Remove Zoe/ }));
   await t.user.click(
     screen.getByRole("button", { name: "Retry without changes" }),
   );

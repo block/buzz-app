@@ -197,7 +197,7 @@ export function MentionCompletion({
       (key) =>
         failedNames.has(key) &&
         !profiles.has(key) &&
-        !session.profiles.unnamed?.().has(key),
+        !session.profiles.unnamed?.()?.has(key),
     );
   const memberKey = members.join(":");
   const readMemberKey =

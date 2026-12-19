@@ -16,6 +16,7 @@ import { MessageLink } from "../conversation/MessageLink";
 import { LinkMessageIdContext } from "../conversation/LinkLabelContext";
 import { remarkLinkForms } from "./link-forms";
 import { parseBuzzLink } from "../navigation/buzz-links";
+import { splitPartition } from "../relay/partition";
 import { bareHostParts, messageLinkParts } from "./message-link-parts";
 import { labelText } from "./label-text";
 import { placeholder } from "./placeholder-characters";
@@ -72,6 +73,7 @@ import {
 import styles from "./Messages.module.css";
 import {
   checkedHandle,
+  namedWithoutNotifying,
   profileMentionNames,
   renderedProfileMentionParts,
 } from "./profile-mentions";
@@ -83,6 +85,7 @@ import {
   recentResults,
   type PreparedMarkdown,
 } from "./markdown-preparation";
+import type { MediaSize } from "../relay/transport";
 
 type MarkdownNode = {
   type: string;
@@ -546,6 +549,7 @@ export function MessageMarkdown({
   directory = emptyReferenceDirectory,
   session,
   scope,
+  communityOrigin,
   extensions,
   media,
   onOpenLink,
@@ -553,25 +557,30 @@ export function MessageMarkdown({
   participantProfiles,
   largeEmoji = false,
   interactive = true,
+  previewLink,
   edited = false,
 }: {
   row: ChannelMessage;
   directory?: typeof emptyReferenceDirectory;
   session?: RelaySession | ComposerSession | undefined;
   scope?: string | undefined;
+  communityOrigin?: string | undefined;
   extensions?: ConversationExtensions | undefined;
-  media(url: string): string | undefined;
+  media(url: string, size?: MediaSize): string | undefined;
   onOpenLink(url: string): boolean;
   canOpenLink?: ((target: string) => boolean) | undefined;
   participantProfiles?: ReadonlyMap<string, Profile> | undefined;
   largeEmoji?: boolean | undefined;
   interactive?: boolean;
+  /** In a plugin preview only this host anchor can be interactive. */
+  previewLink?: ((url: string, label: ReactNode) => ReactNode) | undefined;
   /** Mark the body as replaced by an edit, after its last line. */
   edited?: boolean | undefined;
 }) {
   const resolveName = useChannelIdentityNames(session, row.channelId);
   const prepared = useMemo(() => preparedMarkdown(row.content), [row.content]);
-  if (prepared.kind === "plain")
+  if (prepared.kind === "plain") {
+    if (previewLink) return <div className={styles.plainText}>Message</div>;
     return (
       <div key={prepared.content} className={styles.plainText}>
         {renderPlainFallback(
@@ -582,6 +591,7 @@ export function MessageMarkdown({
         {edited && <EditedMarker />}
       </div>
     );
+  }
   return (
     <LinkMessageIdContext value={interactive ? row.id : undefined}>
       <PreparedMessageMarkdown
@@ -590,6 +600,7 @@ export function MessageMarkdown({
         directory={directory}
         session={session}
         scope={scope}
+        communityOrigin={communityOrigin}
         extensions={extensions}
         media={media}
         onOpenLink={onOpenLink}
@@ -598,6 +609,7 @@ export function MessageMarkdown({
         resolveName={resolveName}
         largeEmoji={largeEmoji}
         interactive={interactive}
+        previewLink={previewLink}
         edited={edited}
       />
     </LinkMessageIdContext>
@@ -615,6 +627,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   directory = emptyReferenceDirectory,
   session,
   scope,
+  communityOrigin,
   extensions,
   media,
   onOpenLink,
@@ -623,6 +636,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
   resolveName,
   largeEmoji = false,
   interactive = true,
+  previewLink,
   edited = false,
 }: Parameters<typeof MessageMarkdown>[0] & {
   prepared: Extract<PreparedMarkdown, { kind: "markdown" }>;
@@ -671,6 +685,9 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     [sourceRow.mentionLabels],
   );
   const components = useMemo<MessageComponents>(() => {
+    const resolvedCommunityOrigin =
+      communityOrigin ??
+      splitPartition(scope ?? session?.scope ?? "")?.communityOrigin;
     const renderLink = (
       url: string,
       label?: string,
@@ -680,18 +697,27 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         source?: { url: string; occurrence: number } | undefined;
       },
     ) => {
-      const channel = channelForLink(url, directory.channels);
+      const directoryLabel = () =>
+        channelLinkLabel(url, directory.channels, resolvedCommunityOrigin);
+      if (previewLink)
+        return previewLink(url, children ?? label ?? directoryLabel() ?? url);
+      const channel = channelForLink(
+        url,
+        directory.channels,
+        resolvedCommunityOrigin,
+      );
       return (
         <MessageLink
           url={url}
           label={label}
-          directoryLabel={channelLinkLabel(url, directory.channels)}
+          directoryLabel={directoryLabel()}
           registry={extensions?.links}
           panels={extensions?.linkPanels}
           onOpenLink={onOpenLink}
           canOpenLink={canOpenLink}
           session={session}
           scope={scope}
+          communityOrigin={resolvedCommunityOrigin}
           interactive={interactive}
           channelPrivate={!!channel?.private}
           channelSolo={channel?.channelType === "solo"}
@@ -735,6 +761,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
               session={session}
               scope={scope}
               interactive={interactive}
+              previewLink={previewLink}
             />
           );
         });
@@ -750,17 +777,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         <ProfileMention
           text={text}
           target={target}
-          reference={
-            // A forwarded copy's names are all display labels: not this case.
-            // Nor is a thread reply's channel copy, which keeps every name as
-            // a reference so it notifies nobody twice.
-            signed &&
-            !row.mentionLabels &&
-            !row.sentFromThread &&
-            !!key &&
-            !row.mentions.includes(key) &&
-            !!row.mentionReferences?.includes(key)
-          }
+          reference={namedWithoutNotifying(row, key)}
           profiles={profiles}
           agents={directory.agents}
           viewer={session?.viewer}
@@ -768,6 +785,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           onOpen={clickable ? onOpenLink : undefined}
           signed={signed}
           handles={frozenHandles}
+          hideAvatar={!!previewLink}
           media={media}
         />
       );
@@ -793,7 +811,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         );
         const href =
           target &&
-          (parseBuzzLink(target) ||
+          (parseBuzzLink(target, resolvedCommunityOrigin) ||
           profileKey(target) ||
           (interactive &&
             !/^(?:https?|buzz|nostr):/i.test(target) &&
@@ -807,6 +825,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             href,
           );
         }
+        // Folding a linked thumbnail can leave an empty link in the prose.
+        if (previewLink && !labelText(children, true).trim()) return null;
         const plain = labelText(children) === href;
         return href ? (
           renderLink(
@@ -836,7 +856,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         if ((props as Record<string, unknown>)["data-spoiler"] === "true")
           return (
             <MessageSpoiler key={row.content} interactive={interactive}>
-              {children}
+              {previewLink ? "[Spoiler]" : children}
             </MessageSpoiler>
           );
         const {
@@ -876,6 +896,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     directory,
     session,
     scope,
+    communityOrigin,
     extensions,
     media,
     onOpenLink,
@@ -886,6 +907,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
     verbatim,
     largeEmoji,
     interactive,
+    previewLink,
     edited,
   ]);
 
@@ -900,7 +922,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         : [],
     [body, prepared.content, prepared.spoilerDelimiters],
   );
-  if (body === null)
+  if (body === null) {
+    if (previewLink) return <div className={styles.plainText}>Message</div>;
     return (
       <div key={prepared.content} className={styles.plainText}>
         {renderPlainFallback(
@@ -911,6 +934,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
         {edited && <EditedMarker />}
       </div>
     );
+  }
   const markdown = (
     <MessageComponentsContext value={components}>
       {body}

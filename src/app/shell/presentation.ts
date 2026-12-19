@@ -1,6 +1,6 @@
 import {
-  AlarmIcon,
   BellIcon,
+  BookmarkIcon,
   BrowserIcon,
   ChatsCircleIcon,
   ClockIcon,
@@ -31,6 +31,10 @@ const bundledOrder = [
   "buzz.reminders/reminders",
   "buzz.bestie/bestie",
 ];
+export function orderSearchablePages(pages: readonly RegisteredPage[]) {
+  return orderPages(pages.filter((page) => page.searchable !== false));
+}
+
 export function orderPages(pages: readonly RegisteredPage[]) {
   const rank = (page: RegisteredPage) => {
     const slot = bundledOrder.indexOf(page.key);
@@ -51,7 +55,7 @@ const bundledIcons = new Map<string, typeof BrowserIcon>([
   ["buzz.inbox/inbox", BellIcon],
   ["buzz.drafts-and-sent/drafts-sent", SendIcon],
   ["buzz.scheduled/scheduled", ClockIcon],
-  ["buzz.reminders/reminders", AlarmIcon],
+  ["buzz.reminders/reminders", BookmarkIcon],
   ["buzz.agents/agents", RobotIcon],
   ["buzz.workflows/workflows", LightningIcon],
   ["buzz.relay-notes/notes", NoteIcon],

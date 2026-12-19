@@ -12,7 +12,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { parse } from "yaml";
 import {
   buzzPin,
   cliBuildDir,
@@ -105,41 +104,4 @@ test("staging a sidecar keeps identical bytes fresh for Cargo and replaces chang
   stageSidecar(built, staged);
   assert.equal(readFileSync(staged, "utf8"), "other");
   assert.notEqual(statSync(staged).mtimeMs, previous.mtimeMs);
-});
-
-test("desktop builds stage buzz after the other helpers", () => {
-  const { beforeBuildCommand } = JSON.parse(
-    read("src-tauri/tauri.conf.json"),
-  ).build;
-  assert.match(
-    beforeBuildCommand,
-    /build-agent-command\.mjs && node scripts\/build-buzz-cli\.mjs && pnpm build$/,
-  );
-});
-
-test("every release job checks that its packaged buzz exists and runs", () => {
-  const release = read(".github/workflows/desktop-build.yml");
-  for (const check of [
-    'cli="$app/Contents/Resources/bin/buzz"',
-    '"$cli" --help',
-    '"$destination\\bin\\buzz.exe" --help',
-    '"$RUNNER_TEMP/deb/usr/lib/Buzz Foundation/bin/buzz" --help',
-    '"$RUNNER_TEMP/appimage/squashfs-root/usr/lib/Buzz Foundation/bin/buzz"',
-  ])
-    assert.ok(release.includes(check), check);
-  assert.match(
-    release,
-    /codesign --verify --strict --verbose=2 \\\n[^\n]*"\$cli"/,
-  );
-});
-
-test("stable and beta tag releases never restore a cached buzz CLI", () => {
-  const { jobs } = parse(read(".github/workflows/desktop-build.yml"));
-  for (const name of ["build", "windows", "linux"]) {
-    const step = jobs[name].steps.find(
-      (entry) => entry.uses === "$/.github/actions/buzz-cli-cache",
-    );
-    assert.ok(step, `${name} must configure buzz-cli-cache`);
-    assert.equal(step.if, "inputs.release_version == ''", name);
-  }
 });

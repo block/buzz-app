@@ -13,6 +13,7 @@ export type OutgoingMessage = Readonly<{
   channelId: string;
   /** A thread reply's root, and the reply it answers when not the root. */
   threadRootId?: string;
+  threadTitle?: true;
   parentId?: string;
   /** Also show this direct reply in its channel. */
   broadcast?: true;
@@ -99,6 +100,7 @@ export async function publishOutgoing(
           undefined,
           message.references,
           message.picks,
+          ...(message.threadTitle ? [true] : []),
         );
   return tokens.length ? signMessageTokens(tokens, publish) : publish();
 }

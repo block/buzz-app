@@ -508,6 +508,7 @@ export function createMessages(
     attachments: readonly UploadedAttachment[],
     references: readonly string[],
     picks: MentionPicks,
+    threadTitle = false,
   ) => {
     if (!channelId) throw new Error("A channel is required");
     const message = attachmentMessage(content, attachments, relayOrigin);
@@ -516,6 +517,7 @@ export function createMessages(
       content: text(message.content),
       tags: [
         ["h", channelId],
+        ...(threadTitle ? [["thread-title", "1"]] : []),
         ...mentionTags(channelId, withDmAgents(channelId, mentions)),
         ...referenceTags(references),
         ...pickTags(channelId, mentions, picks),
@@ -639,6 +641,7 @@ export function createMessages(
       recovery?: OutboxRecovery,
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      threadTitle?: boolean,
     ) {
       const out = writer(9, channelId);
       return out.send(
@@ -649,6 +652,7 @@ export function createMessages(
           attachments,
           references,
           picks,
+          threadTitle,
         ),
         ...(recovery ? [recovery] : []),
       );
@@ -661,6 +665,7 @@ export function createMessages(
       attachments: readonly UploadedAttachment[] = [],
       references: readonly string[] = [],
       picks: MentionPicks = {},
+      threadTitle?: boolean,
     ) {
       if (!canWrite(channelId))
         throw new Error("You don’t have write access to this conversation.");
@@ -671,6 +676,7 @@ export function createMessages(
         attachments,
         references,
         picks,
+        threadTitle,
       );
     },
     /** Forward only the reconciled row supplied by an authorized source reader. */

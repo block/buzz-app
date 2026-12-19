@@ -62,6 +62,7 @@ import {
   mentionChannel,
   pastedMentionRecipient,
 } from "./mention-admission";
+import { minimizeMention } from "./mention-minimization";
 import { rememberMention } from "./mention-history";
 import {
   composerChips,
@@ -4299,6 +4300,22 @@ function Composer({
           recipients = recipients.filter((key) => !references.includes(key));
         }
       }
+      const minimize =
+        !threadRootId &&
+        !captured.forward &&
+        !!agents &&
+        !!recipients.length &&
+        minimizeMention(
+          session,
+          channelId,
+          recipients,
+          agents,
+          extensions?.minimizationPolicies,
+          attempt.signal,
+        );
+      if (minimize instanceof Promise) setSending(true);
+      const threadTitle =
+        minimize instanceof Promise ? await minimize : minimize;
       attempt.signal.throwIfAborted();
       if (sendingFiles().some((item) => item.status === "error")) return;
       if (
@@ -4428,6 +4445,7 @@ function Composer({
                 uploaded,
                 references,
                 sentPicks,
+                ...(threadTitle ? [true] : []),
               );
           if (replaced)
             return main.scheduledSends
@@ -4561,7 +4579,7 @@ function Composer({
               ...(mediaTargetUrl || broadcast ? [mediaTargetUrl] : []),
               ...(broadcast ? [true] : []),
             )
-          : references.length || tuned
+          : references.length || tuned || threadTitle
             ? sender.messages.send(
                 channelId,
                 content,
@@ -4569,7 +4587,8 @@ function Composer({
                 uploaded,
                 undefined,
                 references,
-                ...(tuned ? [sentPicks] : []),
+                ...(tuned || threadTitle ? [sentPicks] : []),
+                ...(threadTitle ? [true] : []),
               )
             : sender.messages.send(channelId, content, recipients, uploaded);
       }
@@ -4615,6 +4634,7 @@ function Composer({
                   ? { parentId: replyParentId }
                   : {}),
                 ...(broadcast ? { broadcast: true } : {}),
+                ...(threadTitle ? { threadTitle: true } : {}),
                 text: content,
                 recipients,
                 references,

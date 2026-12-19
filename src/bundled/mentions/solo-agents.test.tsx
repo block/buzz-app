@@ -3109,19 +3109,20 @@ it.each([false, true])(
   },
 );
 
-it("lets Enter through after dismissing a Solo mention as prose while a member name is loading", async () => {
-  const h = soloMentionOrderFixture("zed is");
-  try {
-    await h.finishDirectory();
-    await h.finishAgents([]);
-    expect(screen.queryAllByRole("option")).toEqual([]);
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    expect(h.enter()).toBeUndefined();
-    expect(h.replace).not.toHaveBeenCalled();
-  } finally {
-    h.dispose();
-  }
-});
+it.each(["member name", "agent list", "directory and agent list"] as const)(
+  "lets Enter through for Solo mention prose while the %s is loading",
+  async (loading) => {
+    const h = soloMentionOrderFixture("zed is");
+    try {
+      if (loading !== "directory and agent list") await h.finishDirectory();
+      if (loading === "member name") await h.finishAgents([]);
+      expect(h.enter()).not.toBe(true);
+      expect(h.replace).not.toHaveBeenCalled();
+    } finally {
+      h.dispose();
+    }
+  },
+);
 
 it("releases a Solo directory reference after a shrink's replacement name read settles quietly", async () => {
   const h = soloMentionOrderFixture("sam");

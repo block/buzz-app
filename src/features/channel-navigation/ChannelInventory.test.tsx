@@ -2200,6 +2200,36 @@ it("keeps Huddle rooms out of the sidebar before and after metadata arrives", as
   expect(screen.queryByRole("button", { name: "Call room" })).toBeNull();
 });
 
+it("shows a temporary row's clock in an A–Z sidebar", async () => {
+  const h = fixture(undefined, "ready", [
+    { id: "alpha", name: "alpha", channelType: "stream" },
+    {
+      id: "expiring",
+      name: "Private project",
+      channelType: "stream",
+      ttlSeconds: 3600,
+    },
+  ]);
+  // Stands in for the session: reading activity lands it on the list.
+  Object.assign(h.session.channels, {
+    demandActivity() {
+      setTimeout(() =>
+        h.publish("expiring", {
+          lastActivityAt: Math.floor(Date.now() / 1000) - 600,
+          activityKnown: true,
+        }),
+      );
+      return () => {};
+    },
+  });
+  render(h.view("alpha"));
+  await waitFor(() =>
+    expect(
+      document.querySelector('[data-channel-id="expiring"]'),
+    ).toHaveAccessibleName(/^Private project.*Archives in 4\d minutes$/),
+  );
+});
+
 it("hides generated legacy rooms while keeping ordinary expiring channels visible", async () => {
   const h = fixture();
   const relay = keypair(),
@@ -2257,12 +2287,12 @@ it("hides generated legacy rooms while keeping ordinary expiring channels visibl
   render(h.view("alpha"));
   expect(
     await screen.findByRole("button", {
-      name: "Private projectTemporary channel. Cleans up after 1 hour without activity.",
+      name: "Private project",
     }),
   ).toBeVisible();
   expect(
     screen.getAllByRole("button", {
-      name: /^Huddle(?:Temporary channel\. Cleans up after 1 hour without activity\.)?$/,
+      name: "Huddle",
     }),
   ).toHaveLength(4);
   expect(screen.queryByRole("button", { name: /^huddle-33333333/ })).toBeNull();

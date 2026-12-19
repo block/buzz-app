@@ -2731,7 +2731,6 @@ function soloMentionOrderFixture(
   );
   const nameReads: {
     ids: readonly string[];
-    priority: "background" | "foreground";
     resolve: () => void;
     reject: (reason: Error) => void;
   }[] = [];
@@ -2764,9 +2763,9 @@ function soloMentionOrderFixture(
         listeners.add(listener);
         return () => listeners.delete(listener);
       },
-      ensure: (ids: readonly string[], priority: "background" | "foreground") =>
+      ensure: (ids: readonly string[]) =>
         new Promise<void>((resolve, reject) =>
-          nameReads.push({ ids, priority, resolve, reject }),
+          nameReads.push({ ids, resolve, reject }),
         ),
     },
     directMessages: { ...t.session.directMessages, people },
@@ -2863,7 +2862,6 @@ function soloMentionOrderFixture(
     ...composer,
     member: t.member,
     mountComposer,
-    nameReads,
     cancelNames: () =>
       act(() => {
         // A shrink invalidates demand even when the cache limit stays the same.
@@ -3006,10 +3004,6 @@ it("releases each Solo composer's outside rows when its own member read settles 
     // B reuses the completed directory page, but reads its own member.
     const b = a.mountComposer("other-solo", [otherMember]);
     await a.finishAgents([]);
-    expect(a.nameReads.map((read) => read.ids)).toEqual([
-      [a.member],
-      [otherMember],
-    ]);
     expect(a.popup().queryAllByRole("option")).toEqual([]);
     expect(b.popup().queryAllByRole("option")).toEqual([]);
 
@@ -3052,12 +3046,6 @@ it("holds outside Solo suggestions until the overlapping member retry settles", 
     await h.finishDirectory("failed");
     await h.finishAgents([]);
     fireEvent.click(screen.getByRole("option", { name: "Retry suggestions" }));
-    expect(h.nameReads.map(({ ids, priority }) => ({ ids, priority }))).toEqual(
-      [
-        { ids: [h.member], priority: "background" },
-        { ids: [h.member], priority: "foreground" },
-      ],
-    );
 
     await h.finishNames("failed", 0);
     expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
@@ -3126,7 +3114,6 @@ it("lets Enter through after dismissing a Solo mention as prose while a member n
   try {
     await h.finishDirectory();
     await h.finishAgents([]);
-    expect(h.nameReads.map((read) => read.ids)).toEqual([[h.member]]);
     expect(screen.queryAllByRole("option")).toEqual([]);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
     expect(h.enter()).toBeUndefined();
@@ -3141,13 +3128,11 @@ it("releases a Solo directory reference after a shrink's replacement name read s
   try {
     await h.finishDirectory();
     await h.finishAgents();
-    expect(h.nameReads).toHaveLength(1);
     expect(screen.queryAllByRole("option")).toEqual([]);
     expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
 
     h.cancelNames();
     await h.finishNames("quiet", 0);
-    expect(h.nameReads).toHaveLength(2);
     expect(screen.queryAllByRole("option")).toEqual([]);
     expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
 

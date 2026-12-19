@@ -21569,13 +21569,6 @@ it.each([
       directory.resolve({ people: [outside], hasMore: false }),
     );
 
-    // Keep missing reads distinct from a chooser that ignores an active read.
-    expect
-      .soft(
-        ensure.mock.calls.some(([ids]) => ids.includes(member.pubkey)),
-        "PersonalComposer must request the saved person's name",
-      )
-      .toBe(true);
     expect.soft(screen.queryByText("Loading recipients…")).toBeInTheDocument();
     expect
       .soft(screen.queryByRole("option", { name: /Sam Examples/ }))

@@ -6,6 +6,10 @@ import { open, walkRows } from "./timeline.mjs";
 
 test.use({
   productionBroker: true,
+  // These measurements stay in one community. Extra live streams share the
+  // HTTP/1 fixture's connection pool with three deliberately held label reads,
+  // starving the decoder until the profile deadlines expire.
+  savedCommunities: ["primary"],
   largeSidebar: true,
   historyCounts: { alpha: 20, beta: 20 },
 });

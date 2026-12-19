@@ -92,6 +92,45 @@ starts sign-in when needed and continues after it succeeds. Both flows share
 an existing sign-in attempt. Deletion's wait has no cancellation control;
 disabling the plugin or closing Buzz also cancels it. Sign-out lives in
 Identity → Organization sign-in, because community sign-in shares the session.
+
+`agents/hosted-tools.ts` runs a hosted agent's plugin tool calls in the
+owner's open app. Beekeeper holds each call until the signed-in owner's app
+claims it; the app reports the claim to Agents (`callHostedTool`), which runs
+the tool as the agent, and settles the result under the claim's lease. A call
+keeps its id across claims and restarts. A claim repeated while the tool runs
+joins that run; one repeated after a lease ran out or Buzz restarted runs the
+tool again under the same id, so its posts keep their operations. A tool's
+message is
+signed and posted by Beekeeper under an operation id: asked again with the
+same one, Beekeeper answers the first signed event, also after the call's
+lease ended. While Beekeeper has not confirmed a post, the plugin asks again
+with the same operation, for up to two minutes, instead of failing the tool.
+Claims, results and messages go to the sign-in server of the agent's own
+community, not the one in view: Agents also posts queued messages for
+communities that are connected but not selected. Beekeeper names the tools its agents may call; the tool's plugin
+must also allow hosted agents. The app asks for calls only while signed in
+with a connected community, for the first two minutes and then while one of
+the agent's turns is in view: one that is working, or one that gave its last
+sign of life within two minutes. The plugin keeps agent activity observed
+while it has hosted agents, so a new turn is seen with Agent Activity off. A
+call that timed out at Beekeeper is not started, and a running tool stops at
+the call's deadline. The deadline comes from the time left that the claim
+reply gives, when it gives one, so the device clock need not agree with
+Beekeeper's. A call claimed again after a reconnect starts only when
+its stopped run has ended, also when the plugin was disabled and enabled
+between the two. The tool starts once the connection has read the call's
+channel, because Agents refuses a channel it has only from cache. A tool
+that stays pending after its call timed out does not keep the plugin asking.
+Activity is not observed for a server without the routes. Each claim answer
+can list the tools its agent may call, with or without a call waiting, so
+the plugin knows what an agent may call before its first call. The list is
+kept per agent and community and ends with the sign-in or connection that
+gave it, also when only the sign-in at the agent's own server ends. It is
+empty for an agent whose community is not selected, whose calls are not
+claimed; an agent Beekeeper does not serve is not asked again and has none. A running tool's post and its result are not sent
+after the call's deadline. A tool's image without text is reported as an
+error, because Beekeeper takes text only. A server without these routes is not asked
+again for that sign-in.
 Beekeeper accepts an owner proof only from the Buzz key bound to the signed-in
 Builderlab account. After sign-in, and again before each activation, the plugin
 checks `/v1/buzz/nostr-identities/current` and binds an unbound account to this

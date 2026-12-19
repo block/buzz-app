@@ -13,6 +13,7 @@ import {
   ApiFailure,
 } from "../communities/api";
 import type { HostedAttention } from "../../../features/agents/types";
+import type { BuzzEvent, Template } from "../../../buzz-mcp/client";
 import type { LinkOutcomes } from "../link-outcomes";
 import { hostedAttention } from "./attention";
 import { managementTimestamp } from "../management-date";
@@ -62,6 +63,43 @@ const communityHost = (community: string) => {
     throw new Error(`The agent's community is not a URL: ${community}`);
   }
 };
+
+/** A hosted agent's plugin tool call, as Beekeeper hands it to its owner's
+ * app. `id` names the call across claims and restarts; `lease` is this
+ * claim's right to settle it, until `leaseExpiresAt`. */
+export type ToolCallClaim = Readonly<{
+  id: string;
+  turn: string;
+  channel: string;
+  /** Absent when the turn's conversation is the whole channel. */
+  root?: string;
+  name: string;
+  args: Readonly<Record<string, unknown>>;
+  lease: string;
+  /** When Beekeeper stops offering the call, as a `performance.now()` time:
+   * a change of the device's clock during the call does not move it. */
+  deadline: number;
+  /** The same deadline in Unix milliseconds on this device's clock. The
+   * monotonic clock stops while the device sleeps; this one does not. */
+  deadlineAt: number;
+  leaseExpiresAt: number;
+}>;
+/** What Beekeeper answers a claim with. `tools` names the tools this agent
+ * may call under this sign-in, whether or not a call waits; an older
+ * Beekeeper gives none. */
+export type ToolCallReply = Readonly<{
+  claim?: ToolCallClaim;
+  tools?: readonly string[];
+}>;
+/** The time a claimed call has left, in milliseconds. The call is over when
+ * either clock says so: a clock set back cannot extend it, and sleep ends it. */
+export const toolCallTimeLeft = (
+  claim: Pick<ToolCallClaim, "deadline" | "deadlineAt">,
+) =>
+  Math.min(claim.deadline - performance.now(), claim.deadlineAt - Date.now());
+/** Beekeeper names a community by its HTTPS origin in tool call routes. */
+export const communityOrigin = (community: string) =>
+  `https://${communityHost(community)}`;
 
 export type RemoteAgentModel = Readonly<{
   id: string;
@@ -197,12 +235,16 @@ export function createAgentClient(
     path: string,
     body: unknown,
     signal: AbortSignal,
+    /** Throws when the request must no longer go out. Reading the sign-in
+     * can take a while, so it runs after that, right before sending. */
+    still?: () => void,
   ): Promise<Record<string, unknown>> {
     signal.throwIfAborted();
     const credential = await remoteCredential(
       signal,
       path === "cancel-agent-turn",
     );
+    still?.();
     let response: HostResponse;
     try {
       response = await session.request(credential, {
@@ -822,6 +864,152 @@ export function createAgentClient(
         ...agent,
         ...(intent.picture ? { picture: intent.picture } : {}),
       };
+    },
+    /** The sign-in this client's requests go out as now, if it has one. */
+    credential: () =>
+      session.snapshot().status === "signed-in"
+        ? session.credential()
+        : undefined,
+    /** The agent's next plugin tool call that waits for this owner's app,
+     * if any. `claimId` names the attempt: repeat it when the answer was
+     * lost, and use a new one after an answer. A call whose lease ran out
+     * comes back under the same `id` with a new lease. */
+    async claimToolCall(
+      agent: Readonly<{ pubkey: string; community: string }>,
+      claimId: string,
+      signal: AbortSignal,
+    ): Promise<ToolCallReply> {
+      const community = communityOrigin(agent.community);
+      const asked = performance.now();
+      const askedAt = Date.now();
+      const { claim, tools: listed } = await request(
+        "claim-hosted-review-call",
+        { community, pubkey: agent.pubkey, claim_id: claimId },
+        signal,
+      );
+      const text = (value: unknown): value is string =>
+        typeof value === "string" && !!value;
+      if (
+        listed !== undefined &&
+        !(Array.isArray(listed) && listed.every(text))
+      )
+        throw new Error("Builderlab returned an invalid tool list.");
+      const tools =
+        listed === undefined ? {} : { tools: [...listed] as string[] };
+      if (claim === null || claim === undefined) return tools;
+      const row = claim as Record<string, unknown>;
+      const { args } = row;
+      if (
+        ![row.id, row.turn, row.channel, row.name, row.lease].every(text) ||
+        // A claim for another agent or community is never run as this one.
+        row.pubkey !== agent.pubkey ||
+        row.community !== community ||
+        (row.root !== null && row.root !== undefined && !text(row.root)) ||
+        !args ||
+        typeof args !== "object" ||
+        Array.isArray(args) ||
+        typeof row.deadline_ms !== "number" ||
+        typeof row.lease_expires_at_ms !== "number" ||
+        (row.remaining_ms !== undefined &&
+          (typeof row.remaining_ms !== "number" ||
+            !Number.isFinite(row.remaining_ms)))
+      )
+        throw new Error("Builderlab returned an invalid tool call.");
+      // The time left does not depend on this device's clock agreeing with
+      // Beekeeper's. Counting from before the request never overstates it.
+      // An older provider gives only the absolute time.
+      const deadline =
+        typeof row.remaining_ms === "number"
+          ? asked + Math.max(0, row.remaining_ms)
+          : performance.now() + row.deadline_ms - Date.now();
+      return {
+        ...tools,
+        claim: {
+          id: row.id as string,
+          turn: row.turn as string,
+          channel: row.channel as string,
+          ...(text(row.root) ? { root: row.root } : {}),
+          name: row.name as string,
+          args: args as Record<string, unknown>,
+          lease: row.lease as string,
+          deadline,
+          // Counted from before the request too: a device that slept while
+          // the answer was on its way must not get the time over again.
+          deadlineAt:
+            typeof row.remaining_ms === "number"
+              ? askedAt + Math.max(0, row.remaining_ms)
+              : row.deadline_ms,
+          leaseExpiresAt: row.lease_expires_at_ms,
+        },
+      };
+    },
+    /** Gives Beekeeper the call's result under `lease`. False when the lease
+     * no longer holds, as after it ran out or the agent's turn stopped: a
+     * later claim of the call, if any, settles it. Repeating a settlement
+     * whose answer was lost is safe. `still` throws when the result must
+     * no longer be sent, as after the call's deadline. */
+    async settleToolCall(
+      agent: Readonly<{ pubkey: string; community: string }>,
+      call: Pick<ToolCallClaim, "id" | "lease">,
+      result: Readonly<{ text: string; isError: boolean }>,
+      signal: AbortSignal,
+      still?: () => void,
+    ): Promise<boolean> {
+      try {
+        await request(
+          "settle-hosted-review-call",
+          {
+            community: communityOrigin(agent.community),
+            pubkey: agent.pubkey,
+            id: call.id,
+            lease: call.lease,
+            result: result.text,
+            is_error: result.isError,
+          },
+          signal,
+          still,
+        );
+        return true;
+      } catch (error) {
+        if ((error as { status?: unknown } | null)?.status === 409)
+          return false;
+        throw error;
+      }
+    },
+    /** Has Beekeeper sign `event` as the agent and post it once for
+     * `operation`: asked again with the same operation and event, it answers
+     * the first signed event and posts nothing more. Rejects while Beekeeper
+     * cannot yet confirm the post; ask again later with the same input.
+     * `still` throws when the message must no longer be sent. */
+    async publishToolMessage(
+      input: Readonly<{
+        pubkey: string;
+        community: string;
+        operation: string;
+        event: Template;
+      }>,
+      signal: AbortSignal,
+      still?: () => void,
+    ): Promise<BuzzEvent> {
+      const result = await request(
+        "publish-hosted-review-callback",
+        {
+          community: communityOrigin(input.community),
+          pubkey: input.pubkey,
+          operation: input.operation,
+          event: input.event,
+        },
+        signal,
+        still,
+      );
+      const { event } = result;
+      if (result.status === "confirmed" && event && typeof event === "object")
+        return event as BuzzEvent;
+      if (result.status === "pending")
+        throw new BuilderlabUnavailable(
+          "Builderlab has not confirmed this message yet. Try again.",
+        );
+      throw new Error("Builderlab returned an invalid message result.");
     },
     async list(signal: AbortSignal): Promise<readonly RemoteAgent[]> {
       const result = await readRequest(

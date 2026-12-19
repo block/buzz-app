@@ -2261,7 +2261,7 @@ button.mediaPreview {
   border-radius: var(--radius-control);
   background: var(--affordance-subtle);
 }
-.text[data-single-emoji] img {
+.text[data-single-emoji] :is(img, [data-copy-emoji]) {
   vertical-align: top;
 }
 .text[data-single-emoji] {

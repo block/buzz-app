@@ -109,6 +109,9 @@ export type ClaudeLaunch = Readonly<{
   resume?: string;
   /** The id a new session takes, so it is known before its first turn. */
   sessionId?: string;
+  /** Starts session `id` as a copy of the saved session `source` that ends
+   * at the assistant record with uuid `at`. That session is left as it is. */
+  fork?: Readonly<{ source: string; at: string; id: string }>;
   /** The in-process MCP server's tools. */
   tools?: ToolServer;
   hook?: ClaudeHook;
@@ -360,6 +363,7 @@ export class ClaudeProcess {
   ) {
     launch.protection?.gate.assertAvailable();
     const security = launch.protection;
+    const { fork } = launch;
     const pinned =
       security || launch.pinned
         ? await protectedRuntime(launch.platform)
@@ -444,10 +448,21 @@ export class ClaudeProcess {
             ? ["--json-schema", JSON.stringify(launch.outputSchema)]
             : []),
           ...(launch.effort ? ["--effort", launch.effort] : []),
-          ...(launch.resume ? ["--resume", launch.resume] : []),
-          ...(!launch.resume && launch.sessionId
-            ? ["--session-id", launch.sessionId]
-            : []),
+          ...(fork
+            ? [
+                "--resume",
+                fork.source,
+                "--fork-session",
+                "--resume-session-at",
+                fork.at,
+                "--session-id",
+                fork.id,
+              ]
+            : launch.resume
+              ? ["--resume", launch.resume]
+              : launch.sessionId
+                ? ["--session-id", launch.sessionId]
+                : []),
           ...(launch.tools
             ? [
                 "--mcp-config",
@@ -552,7 +567,7 @@ export class ClaudeProcess {
       void process.exited.then(() => file.remove().catch(() => undefined));
     claude = new ClaudeProcess(
       process,
-      launch.resume ?? launch.sessionId,
+      fork?.id ?? launch.resume ?? launch.sessionId,
       launch.tools,
       launch.model,
       launch.hook,
@@ -572,7 +587,7 @@ export class ClaudeProcess {
     let inherited: Promise<boolean | undefined> | undefined;
     claude.inherited = () =>
       (inherited ??= setsInheritedHeaders(launch.inheritedHeaders));
-    claude.resuming = !!launch.resume;
+    claude.resuming = !!(fork || launch.resume);
     claude.protectedInstructions = launch.systemPrompt ?? "";
     for (const data of earlyErrors) claude.readError(data);
     for (const data of early) claude.read(data);

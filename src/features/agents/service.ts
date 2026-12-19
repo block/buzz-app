@@ -163,6 +163,7 @@ import {
   ALREADY_STARTED,
   conversationFolder as storedFolder,
   conversationKey,
+  releaseConversationFolder as releaseFolder,
 } from "./conversation-folders";
 import {
   conversationInstructions as storedInstructions,
@@ -324,7 +325,12 @@ import {
   type Unfinished,
 } from "./store";
 import { isHuddleRoom } from "../huddle/lifecycle";
-import { flatChannel, soloChat } from "./solo-chat";
+import {
+  chatConfirmed,
+  flatChannel,
+  privateSoloChat,
+  soloChat,
+} from "./solo-chat";
 import {
   addWritten,
   agentSender,
@@ -485,6 +491,9 @@ const RETRY_MS = 30_000;
 /** How long a tool call waits for a reloading community; past the 8-second
  * connection deadline, so a failed reload reports its own error. */
 const RELOAD_WAIT_MS = 10_000;
+/** How long a session copy waits for the relay's record of a chat this
+ * device just started; as long as the read that confirms one may take. */
+const CHAT_CONFIRM_MS = 15_000;
 /** How often agents are said to be online; the relay keeps it 180 seconds. */
 const PRESENCE_MS = 60_000;
 /** The most agents one presence event names. */
@@ -5490,6 +5499,26 @@ export class AgentsService extends Service implements Agents {
       !isHuddleRoom(summary.description)
     );
   }
+  /** Whether the channel is a Solo chat that the agent's owner alone reads
+   * now: one they started, private, whose members the community confirms as
+   * the owner and their agents here. */
+  private ownerAlone(
+    agent: Readonly<{ key: AgentKey; owner: string }>,
+    channelId: string,
+  ) {
+    const own = new Set(
+      this.state.agents
+        .filter((other) => other.owner === agent.owner)
+        .map((other) => other.pubkey),
+    );
+    return privateSoloChat(
+      () => this.relay(agent.key),
+      agent.owner,
+      channelId,
+      own,
+      new AbortController().signal,
+    );
+  }
   /** Whether the agent's mention of its owner in this conversation stays
    * quiet for the owner: the owner's session for the agent's community has a
    * plugin's quiet-agent conversation there that keeps mentions quiet, and
@@ -5586,6 +5615,89 @@ export class AgentsService extends Service implements Agents {
               this.sessionAdmissions.reset(key, current.type, actual, change)
           : undefined,
       );
+    });
+  }
+
+  canForkSession(key: AgentKey, place: SessionPlace) {
+    const agent = this.agent(key);
+    const type = agent && this.types().find((kind) => kind.key === agent.type);
+    return (
+      !!agent &&
+      !!type?.sessionControls?.fork &&
+      !agent.protection &&
+      // A community session is the agent's only one: it has no other
+      // conversation to copy to.
+      type.sessionControls.scope(agent) !== "community" &&
+      !this.executions.read(key) &&
+      this.sessionState(key, place) !== "unavailable"
+    );
+  }
+  async forkSession(
+    key: AgentKey,
+    source: SessionPlace,
+    target: SessionPlace,
+    event: string,
+  ) {
+    const shown = () => this.state.agents.find((agent) => agent.key === key);
+    const agent = shown();
+    const type = agent && this.types().find((kind) => kind.key === agent.type);
+    if (!agent || !type || !this.canForkSession(key, source))
+      throw new Error("This agent's sessions cannot be copied here.");
+    if (!/^[0-9a-f]{64}$/.test(event))
+      throw new Error("A session is copied up to a message, named by its id");
+    // A chat this device just started lists as pending until the relay's
+    // record of it arrives, which alone says who reads it.
+    const waited = new AbortController();
+    const deadline = setTimeout(() => waited.abort(), CHAT_CONFIRM_MS);
+    const confirmed = await chatConfirmed(
+      () => this.relay(key),
+      target.channelId,
+      waited.signal,
+    ).finally(() => clearTimeout(deadline));
+    if (!confirmed)
+      throw new Error(
+        "The new chat is not confirmed by the community yet. Try again.",
+      );
+    // The copy holds what the agent read where it worked. Only a Solo chat
+    // that its owner alone reads takes it, as the owner can already read its
+    // sessions.
+    if (!(await this.ownerAlone(agent, target.channelId)))
+      throw new Error(
+        "A session is copied only to a Solo chat that its owner alone reads",
+      );
+    if (await this.executions.inspect(key))
+      throw new Error(
+        "A session on an execution target cannot be copied to another conversation",
+      );
+    await runnersOf(this).control(key, async () => {
+      const current = shown();
+      const fork = type.sessionControls?.fork;
+      if (current?.type !== agent.type || !this.types().includes(type) || !fork)
+        throw new Error("The agent's harness changed. Try again.");
+      const from = this.sessionPlace(current, type, source);
+      const to = this.sessionPlace(current, type, target);
+      // A harness finds a session by the folder it ran in, so the copy
+      // starts where its source did. Refused for a target that began in
+      // the workspace or has another folder.
+      let given: (() => Promise<void>) | undefined;
+      if (type.conversationFolders) {
+        const { scope, conversation } = this.folderPlace(key, from);
+        const folder = storedFolder(this.storage, scope, key, conversation);
+        const copy = this.folderPlace(key, to).conversation;
+        if (folder) {
+          const had = storedFolder(this.storage, scope, key, copy);
+          await assignFolder(this.storage, scope, key, copy, folder);
+          if (!had)
+            given = () => releaseFolder(this.storage, scope, key, copy, folder);
+        }
+      }
+      try {
+        await fork(current, from, to, event);
+      } catch (error) {
+        // A conversation that got no copy keeps no folder for one.
+        await given?.();
+        throw error;
+      }
     });
   }
 

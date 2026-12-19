@@ -133,6 +133,7 @@ import {
 import {
   AgentSessions,
   type Attribute,
+  localForks,
   localSessions,
   type SavedSession,
   Spare,
@@ -151,6 +152,7 @@ import type { EligibleRoute } from "../../features/agents/gateway/route";
 import {
   readLatestTurns,
   readSessionTitle,
+  readForkPoint,
   readTranscript,
   readTranscriptPreview,
   withNotices,
@@ -1086,10 +1088,15 @@ export class ClaudeRuntime {
     poll?: WorkingPoll,
   ) {
     const prompts = this.prompts(conversation.agent);
+    const elsewhere = new Set(
+      this.savedSessions(conversation.agent)
+        .list()
+        .flatMap(([other, saved]) => (other === key ? [] : [saved.id])),
+    );
     return read(
       this.native,
       this.place(conversation.agent, key, workspace),
-      conversation,
+      { ...conversation, elsewhere },
       working,
       signal,
       (pubkey) => this.reads(conversation.agent)?.name(pubkey),
@@ -1395,6 +1402,73 @@ export class ClaudeRuntime {
         if (!result.ok) throw new Error(result.error);
       }
       signal.throwIfAborted();
+    });
+  }
+
+  /** Makes the conversation `target`, which has no session, start as a copy
+   * of the session in `source`, ending with the turn that Buzz event `event`
+   * began, steered or was posted in. The source session is left as it is. */
+  async fork(
+    agent: Agent,
+    source: SessionPlace,
+    target: SessionPlace,
+    event: string,
+  ): Promise<void> {
+    if (this.target || (await this.inspect?.(agent.key)))
+      throw new Error(
+        "A session on an execution target cannot be copied to another conversation",
+      );
+    // A protected session's history was reviewed for its own conversation.
+    if (agent.protection)
+      throw new Error("A protected agent's session cannot be copied");
+    const from = this.controlKey(agent, source);
+    const to = this.controlKey(agent, target);
+    if (from === to)
+      throw new Error("A session is copied to another conversation");
+    const control = `${agent.key}/${to}`;
+    const forks = localForks(this.storage, agent.key);
+    const occupied = () =>
+      !!this.savedSessions(agent.key).get(to) || !!forks.get(to);
+    if (occupied()) throw new Error("That conversation already has a session");
+    if (
+      this.sessionState(agent, source) !== "idle" ||
+      this.sessionState(agent, target) !== "idle"
+    )
+      throw new Error("Wait for the active turn to finish first.");
+    const saved = this.savedSessions(agent.key).get(from);
+    // One saved while the agent was protected is not its session now: a
+    // turn there starts a new one.
+    if (!saved || saved.pending || saved.protection !== undefined)
+      throw new Error("That conversation has no session to copy");
+    // Claude Code finds a session by the folder it ran in.
+    const { workspace } = this.resolveConfig(agent.config);
+    const place = this.place(agent.key, from, workspace);
+    if (
+      JSON.stringify(place) !==
+      JSON.stringify(this.place(agent.key, to, workspace))
+    )
+      throw new Error(
+        "The conversations work in different folders. Give the new one the same folder first.",
+      );
+    return this.controls.run(control, "new", async (signal) => {
+      const at = await readForkPoint(
+        this.native,
+        place,
+        saved.id,
+        event,
+        signal,
+      );
+      signal.throwIfAborted();
+      if (!at)
+        throw new Error(
+          "That message is not in the session's history on this computer",
+        );
+      if (occupied())
+        throw new Error("That conversation already has a session");
+      if (this.savedSessions(agent.key).get(from)?.id !== saved.id)
+        throw new Error("The session changed. Try again.");
+      await forks.set(to, { source: saved.id, at });
+      this.notify();
     });
   }
 
@@ -2563,6 +2637,7 @@ export class ClaudeRuntime {
         return reply;
       };
     const saved = this.savedSessions(agent);
+    const forks = localForks(this.storage, agent);
     entry.sessions = new AgentSessions({
       spawn: (id, options) => this.spawn(id, agentEnv(id, options, agent)),
       room: () => this.room(),
@@ -2580,6 +2655,17 @@ export class ClaudeRuntime {
           }
         : {}),
       strictResume: !!this.target,
+      ...(!this.target
+        ? {
+            forks: {
+              ...forks,
+              // A copy is of a session saved without protection, which a
+              // protected agent does not resume either.
+              get: (key: string) =>
+                entry.handle?.protection ? undefined : forks.get(key),
+            },
+          }
+        : {}),
       store: {
         get: (key) => {
           const value = saved.get(key);

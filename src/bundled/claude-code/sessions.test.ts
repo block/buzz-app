@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { fileStore, localStore } from "../../features/agents/state";
+import { fileStore, isAgentKey, localStore } from "../../features/agents/state";
 import {
   backgroundTasks,
   fakeSpawn,
@@ -18,9 +18,13 @@ import {
 import {
   AgentSessions,
   IDLE_MS,
+  localForks,
   localSessions,
   PROCESS_LIMIT,
+  FORK_LOST,
+  FORK_NOTE,
   type SavedSession,
+  type SessionFork,
   Spare,
   type SessionStore,
 } from "./sessions";
@@ -63,6 +67,7 @@ function sessions(
     /** The host refuses every process, as at its process limit. */
     full: boolean;
     room: () => Promise<boolean>;
+    forks: Map<string, SessionFork>;
     nativeMcp: NonNullable<
       Parameters<typeof ClaudeProcess.start>[1]["nativeMcp"]
     >;
@@ -101,6 +106,15 @@ function sessions(
     ...(options.room ? { room: options.room } : {}),
     strictResume: !!options.strictResume,
     ...(options.spare ? { spare: options.spare } : {}),
+    ...(options.forks
+      ? {
+          forks: {
+            get: (key) => options.forks?.get(key),
+            set: (key, fork) => void options.forks?.set(key, fork),
+            delete: (key) => void options.forks?.delete(key),
+          },
+        }
+      : {}),
     store,
     launch: async () => {
       const current = model;
@@ -1354,6 +1368,39 @@ it("keeps saved sessions per agent in storage", () => {
   expect(one.get("c/root")).toBeUndefined();
 });
 
+it("keeps the conversations that wait to start as a copy per agent, with its saved sessions", async () => {
+  const data = new Map<string, string>();
+  const storage = mapStore(data);
+  const one = localForks(storage, "one");
+  const waiting = { source: "s1", at: "reply" };
+  await one.set("c/root", waiting);
+  await one.set("c/root", { ...waiting, id: "copy", taken: true });
+  expect(localForks(storage, "one").get("c/root")).toEqual({
+    ...waiting,
+    id: "copy",
+    taken: true,
+  });
+  expect(localForks(storage, "two").get("c/root")).toBeUndefined();
+  // Agent state, so it moves with the agent's saved sessions.
+  const [key] = [...data.keys()];
+  expect(key).toBe("buzz.claude-code.sessions.forks.v1:one");
+  expect(isAgentKey(key ?? "")).toBe(true);
+  // One that is not as saved is none.
+  for (const saved of [
+    { source: 1 },
+    { source: "s1" },
+    { ...waiting, taken: "yes" },
+  ]) {
+    data.set(key ?? "", JSON.stringify({ "c/root": saved }));
+    expect(one.get("c/root")).toBeUndefined();
+  }
+  data.set(key ?? "", "not json");
+  expect(one.get("c/root")).toBeUndefined();
+  await one.set("c/root", waiting);
+  await one.delete("c/root");
+  expect(data.size).toBe(0);
+});
+
 it("reads an agent's sessions from the shared value until it saves its own", async () => {
   const data = new Map<string, string>([
     [
@@ -1952,4 +1999,149 @@ it("settles a failed remote save and permits the next delivery", async () => {
   } finally {
     await f.pool.shutdown();
   }
+});
+
+it("starts a conversation as a copy of another session, then resumes the copy", async () => {
+  const forks = new Map<string, SessionFork>([
+    ["fork", { source: "saved-a", at: "reply-2" }],
+  ]);
+  const { pool, store, claudes, live } = sessions({
+    known: new Set(["saved-a"]),
+    forks,
+  });
+  const delivered = vi.fn();
+  const first = await pool.deliver("fork", "hello", 10, { delivered });
+  expect(first.ok).toBe(true);
+  // Marking the copy as taken keeps the turn's own receipt.
+  expect(delivered).toHaveBeenCalledOnce();
+  expect(claudes()[0]?.options.args).toEqual(
+    expect.arrayContaining([
+      "--resume",
+      "saved-a",
+      "--fork-session",
+      "--resume-session-at",
+      "reply-2",
+      "--session-id",
+      "new-1",
+    ]),
+  );
+  expect(claudes()[0]?.prompts).toEqual([`${FORK_NOTE}\n\nhello`]);
+  // A turn began in the copy: the conversation is its own from here.
+  expect(forks.size).toBe(0);
+  expect(store.get("fork")?.id).toBe("new-1");
+  live()[0]?.exit(0);
+  await flush();
+  await pool.deliver("fork", "again", 20);
+  const resumed = claudes().at(-1);
+  expect(resumed?.options.args).toEqual(
+    expect.arrayContaining(["--resume", "new-1"]),
+  );
+  expect(resumed?.options.args).not.toContain("--fork-session");
+  expect(resumed?.prompts).toEqual(["again"]);
+});
+
+it.each([
+  ["resumes it, with the turn it holds", true],
+  ["copies its source again when it no longer loads", false],
+])("after a copy's first turn is cut short, %s", async (_case, loads) => {
+  const forks = new Map<string, SessionFork>([
+    ["fork", { source: "saved-a", at: "reply-2" }],
+  ]);
+  const known = new Set(["saved-a"]);
+  const store = memoryStore();
+  const first = sessions({ known, forks, store, hold: true });
+  void first.pool.deliver("fork", "hello", 10);
+  // Claude took the prompt: from then the copy holds a turn of its own.
+  await vi.waitFor(() =>
+    expect(forks.get("fork")).toMatchObject({ id: "new-1", taken: true }),
+  );
+  expect(first.claudes()[0]?.prompts).toHaveLength(1);
+  expect(store.get("fork")?.id).toBe("new-1");
+  // The app quits during that turn.
+  first.pool.dispose();
+  if (!loads) known.delete("new-1");
+  const next = sessions({ known, forks, store });
+  expect((await next.pool.deliver("fork", "again", 20)).ok).toBe(true);
+  const args = next.claudes().at(-1)?.options.args;
+  if (loads) {
+    // Copying the source again would lose the turn.
+    expect(args).toEqual(expect.arrayContaining(["--resume", "new-1"]));
+    expect(args).not.toContain("--fork-session");
+    expect(next.claudes().at(-1)?.prompts).toEqual(["again"]);
+  } else {
+    // Never started over without the history it continues from.
+    expect(args).toEqual(
+      expect.arrayContaining(["--resume", "saved-a", "--fork-session"]),
+    );
+    expect(next.claudes().at(-1)?.prompts).toEqual([`${FORK_NOTE}\n\nagain`]);
+  }
+  // A turn ended in it: the conversation's own session from here.
+  expect(forks.size).toBe(0);
+});
+
+it("leaves a copy that took no prompt out of Compact, and compacts one that did", async () => {
+  const waiting = { source: "saved-a", at: "reply-2" };
+  const forks = new Map<string, SessionFork>([
+    ["fork", { ...waiting, id: "lost" }],
+  ]);
+  const known = new Set(["saved-a", "new-9"]);
+  const { pool, claudes, store } = sessions({ known, forks });
+  // Saved for the conversation as its first turn opened, which then failed
+  // before Claude took the prompt.
+  await store.set("fork", { id: "lost", seen: 1, at: 1 });
+  expect(await pool.compact("fork")).toEqual({ ok: true });
+  expect(claudes()).toHaveLength(0);
+  expect(forks.get("fork")).toEqual({ ...waiting, id: "lost" });
+  // One that Claude took a prompt in is the conversation's to compact.
+  forks.set("fork", { ...waiting, id: "new-9", taken: true });
+  await store.set("fork", { id: "new-9", seen: 1, at: 1 });
+  expect((await pool.compact("fork")).ok).toBe(true);
+  const args = claudes().at(-1)?.options.args;
+  expect(args).toEqual(expect.arrayContaining(["--resume", "new-9"]));
+  expect(args).not.toContain("--fork-session");
+  expect(claudes().at(-1)?.prompts).toEqual(["/compact"]);
+});
+
+it("fails a copied conversation's turn when its source is gone, and never starts it over", async () => {
+  const forks = new Map<string, SessionFork>([
+    ["fork", { source: "lost", at: "reply-2" }],
+  ]);
+  const { pool, claudes } = sessions({ forks });
+  for (const text of ["hello", "again"]) {
+    const settled = await pool.deliver("fork", text, 10);
+    expect(settled).toMatchObject({
+      ok: false,
+      error: FORK_LOST,
+      // Claude's own words stay for the log.
+      cause: expect.stringMatching(/No (conversation|message) found/),
+    });
+  }
+  expect(forks.size).toBe(1);
+  for (const claude of claudes())
+    expect(claude.options.args).toContain("--fork-session");
+  // New session gives up the copy.
+  await pool.forget("fork");
+  expect(forks.size).toBe(0);
+  expect((await pool.deliver("fork", "fresh", 30)).ok).toBe(true);
+  expect(claudes().at(-1)?.options.args).not.toContain("--fork-session");
+});
+
+it("resumes a session saved for a conversation that waits to start as a copy, when it is not the copy", async () => {
+  // As a build that knows nothing of copies leaves, having taken the
+  // conversation's first turn: its session is the conversation's own.
+  const forks = new Map<string, SessionFork>([
+    ["fork", { source: "saved-a", at: "reply-2" }],
+  ]);
+  const { pool, store, claudes } = sessions({
+    known: new Set(["saved-a", "own"]),
+    forks,
+  });
+  store.set("fork", { id: "own", seen: 5, at: 5 });
+  expect((await pool.deliver("fork", "hello", 10)).ok).toBe(true);
+  expect(forks.size).toBe(0);
+  expect(claudes()[0]?.options.args).toEqual(
+    expect.arrayContaining(["--resume", "own"]),
+  );
+  expect(claudes()[0]?.options.args).not.toContain("--fork-session");
+  expect(claudes()[0]?.prompts).toEqual(["hello"]);
 });

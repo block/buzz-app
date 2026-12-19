@@ -5,8 +5,10 @@ import { isMessageTool } from "../../buzz-mcp/session-tools";
 import { readEventBody } from "../../features/agent-harness/turn-records";
 import {
   postedAs,
+  promptEventIds,
   promptMessage,
   promptSections,
+  sentEventIds,
   STEER,
   type ToolItem,
   type Transcript,
@@ -48,6 +50,10 @@ export type Conversation = Readonly<{
   community?: true;
   channelId: string;
   root?: string;
+  /** Sessions saved for the agent's other conversations. One copied from
+   * this conversation's session opens with its first prompt, yet is not this
+   * conversation's to show. */
+  elsewhere?: ReadonlySet<string>;
 }>;
 
 const object = (value: unknown): Json | undefined =>
@@ -60,6 +66,10 @@ const blocks = (value: unknown) =>
     const entry = object(block);
     return entry ? [entry] : [];
   });
+/** Whether the tool is one of Buzz's own that posts a message. */
+const postsMessage = (name: string) =>
+  name.startsWith("mcp__buzz__") &&
+  isMessageTool(name.slice("mcp__buzz__".length));
 const text = (value: unknown) =>
   typeof value === "string"
     ? value
@@ -244,11 +254,7 @@ export function claudeTurns(
       else if (block.type === "tool_use") {
         const name = str(block.name);
         const input = object(block.input) ?? {};
-        if (
-          name.startsWith("mcp__buzz__") &&
-          isMessageTool(name.slice("mcp__buzz__".length)) &&
-          str(input.text).trim()
-        ) {
+        if (postsMessage(name) && str(input.text).trim()) {
           const message: TranscriptItem & { posted?: boolean } = {
             id: key,
             at,
@@ -326,6 +332,103 @@ export function startedFor(file: string, conversation: Conversation) {
     );
   }
   return false;
+}
+
+/** Where the session file `file` is cut for a copy of it that ends at Buzz
+ * event `event`: the uuid of the record Claude Code continues a copy from
+ * (its `--resume-session-at`). It is the last one, of the turn the event
+ * began, steered or was posted in, that leaves no tool call unanswered: a
+ * reply, or the result of the turn's last call, which is where a message
+ * marked final ends its turn. A message asked again belongs to its latest
+ * turn that has one, as the attempt that answered. Undefined when the file
+ * names no such event, or no turn of it has such a record yet. */
+export function forkPoint(file: string, event: string): string | undefined {
+  /** Where the latest earlier turn that has the event is cut. */
+  let cut: string | undefined;
+  /** Where the turn being read is cut, and whether it has the event. */
+  let last: string | undefined;
+  let found = false;
+  /** Its tool calls that have no result yet, and those that post a message:
+   * only their results say what was posted. */
+  const calls = new Set<string>();
+  const sends = new Set<string>();
+  for (const line of file.split("\n")) {
+    let entry: Json | undefined;
+    try {
+      entry = object(JSON.parse(line));
+    } catch {
+      continue;
+    }
+    // A compaction's summary is a user record that no one sent: the turn it
+    // was written in goes on after it.
+    if (
+      !entry ||
+      entry.isSidechain ||
+      entry.isMeta ||
+      entry.isCompactSummary ||
+      !str(entry.uuid)
+    )
+      continue;
+    if (entry.type === "attachment") {
+      const attachment = object(entry.attachment);
+      if (
+        attachment?.type === "queued_command" &&
+        names(str(attachment.prompt), event)
+      )
+        found = true;
+      continue;
+    }
+    const message = object(entry.message);
+    if (!message) continue;
+    if (entry.type === "assistant") {
+      for (const block of blocks(message.content)) {
+        if (block.type !== "tool_use") continue;
+        calls.add(str(block.id));
+        const name = str(block.name);
+        if (postsMessage(name)) sends.add(str(block.id));
+      }
+      if (!calls.size) last = str(entry.uuid);
+      continue;
+    }
+    if (entry.type !== "user") continue;
+    const results = blocks(message.content).filter(
+      (block) => block.type === "tool_result",
+    );
+    if (results.length) {
+      for (const result of results) calls.delete(str(result.tool_use_id));
+      if (
+        results.some(
+          (result) =>
+            !result.is_error &&
+            sends.has(str(result.tool_use_id)) &&
+            sentEventIds(text(result.content)).includes(event),
+        )
+      )
+        found = true;
+      if (!calls.size) last = str(entry.uuid);
+      continue;
+    }
+    const prompt = text(message.content);
+    const steer = promptSections(prompt).some(({ tag }) => tag === STEER);
+    // A prompt that is no steer opens the next turn, which ends the one before.
+    if (!steer) {
+      if (found && last) cut = last;
+      last = undefined;
+      found = false;
+      calls.clear();
+      sends.clear();
+    }
+    if (names(prompt, event)) found = true;
+  }
+  return (found && last) || cut;
+}
+
+/** Whether a prompt is for `event`, itself or within an older steer. */
+function names(prompt: string, event: string): boolean {
+  const sections = promptSections(prompt);
+  if (promptEventIds(sections).includes(event)) return true;
+  const steer = sections.find(({ tag }) => tag === STEER);
+  return !!steer && promptEventIds(promptSections(steer.body)).includes(event);
 }
 
 /** Whether the index says a session was started for `conversation`. Its
@@ -630,6 +733,34 @@ async function readSession(
   };
 }
 
+/** Where session `sessionId`, which ran in `workspace`, is cut for a copy
+ * that ends at Buzz event `event` (`forkPoint`). Undefined when this computer
+ * has no file for it, or the event is not in what could be read of it. */
+export async function readForkPoint(
+  native: ClaudeNative,
+  workspace: SessionsPlace,
+  sessionId: string,
+  event: string,
+  signal: AbortSignal,
+) {
+  const project = await workspaceProject(native, workspace, signal);
+  if (!project || !/^[\w-]+$/.test(sessionId)) return undefined;
+  try {
+    const file = await readSession(
+      native,
+      `./${project}/${sessionId}.jsonl`,
+      signal,
+      (text) => !!forkPoint(text, event),
+    );
+    return forkPoint(file.text, event);
+  } catch (error) {
+    signal.throwIfAborted();
+    if (/no such file/i.test(error instanceof Error ? error.message : ""))
+      return undefined;
+    throw error;
+  }
+}
+
 /** The title Claude Code generated for a session (its latest `ai-title`
  * record), or undefined before it has one. */
 export async function readSessionTitle(
@@ -702,7 +833,10 @@ export async function readTranscript(
     ...(saved ? [saved] : []),
     ...[...starts]
       .filter(([, start]) => indexedFor(start, conversation))
-      .map(([name]) => name),
+      .map(([name]) => name)
+      .filter(
+        (name) => !conversation.elsewhere?.has(name.slice(0, -".jsonl".length)),
+      ),
   ]);
   signal.throwIfAborted();
   const turns: TranscriptTurn[] = [];

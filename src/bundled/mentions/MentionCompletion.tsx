@@ -9,8 +9,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useTeamMentions } from "./use-team-mentions";
+import { spaceGroup, useGroupMentions } from "./use-group-mentions";
 import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
-import type { ComposerCompletionProps } from "../../features/conversation/contracts";
+import type {
+  CompletionEdit,
+  ComposerCompletionProps,
+} from "../../features/conversation/contracts";
 import type { ComposerSession } from "../../features/messages/composer-session";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import {
@@ -100,6 +104,7 @@ export function MentionCompletion({
     query.query,
     model,
   );
+  const groups = useGroupMentions(session, query.query);
   const selected = useContext(SelectedMentionContext);
   const roster = useContext(DraftMentionRoster);
   const community = useContext(AgentsContext);
@@ -220,7 +225,9 @@ export function MentionCompletion({
           ...choices,
         ].flatMap((c) => [...c.aliases, c.label]),
       ) ||
-      (teams.names.length > 0 && matchesMentionQuery(query.query, teams.names));
+      (teams.names.length > 0 &&
+        matchesMentionQuery(query.query, teams.names)) ||
+      groups.length > 0;
     const matching = admitted ? choices : [];
     const matchingTeams = admitted ? teams.choices : [];
     const membershipMissing =
@@ -323,6 +330,24 @@ export function MentionCompletion({
           ? { text: `@${team.name}` }
           : { mentions: team.recipients },
       })),
+      // A mentionable group: one chip carrying the group, which send tags.
+      ...(admitted ? groups : []).map((group) => ({
+        id: `group:${group.id}`,
+        label: `@${group.handle}`,
+        detail: `${group.name} · ${group.members.length} ${
+          group.members.length === 1 ? "person" : "people"
+        }`,
+        preview: (
+          <TeamMentionAvatars
+            session={session}
+            recipients={group.members.map((pubkey) => ({ pubkey, name: "" }))}
+          />
+        ),
+        // A host edit only bundled providers may publish (HostCompletionEdit).
+        edit: {
+          groupMention: { id: group.id, handle: group.handle },
+        } as unknown as CompletionEdit,
+      })),
     ];
     const key = JSON.stringify([
       channelId,
@@ -339,9 +364,17 @@ export function MentionCompletion({
     // choices within the cap, so on a bare `@` they and your own agents lead.
     // Once shown, the budget is append-only, regardless of which source
     // arrives next; new rows keep that order among themselves.
+    // Groups rank by handle among the teams, so a matching group isn't
+    // pushed past the cap by people.
     const ranked = withTeams(
       matching,
-      matchingTeams,
+      [
+        ...matchingTeams.map((team) => ({ id: team.id, name: team.name })),
+        ...(admitted ? groups : []).map((group) => ({
+          id: `group:${group.id}`,
+          name: group.handle,
+        })),
+      ],
       (team) => team.name,
       query.query,
     ).map((row) => ("team" in row ? row.team.id : row.choice.recipient.pubkey));
@@ -376,8 +409,29 @@ export function MentionCompletion({
         ),
         query.query,
       );
+    // A group's exact, unique handle selects like a person's exact name, once
+    // every name that could also be it is known.
+    const groupSpace =
+      admitted &&
+      model.spaceId === undefined &&
+      !teams.blocksSpace &&
+      !model.pending &&
+      !model.missingNames &&
+      !model.directory.loading &&
+      !model.directory.error &&
+      !model.directory.more
+        ? spaceGroup(
+            groups,
+            query.query,
+            [...model.candidates, ...choices]
+              .flatMap((c) => [...c.aliases, c.label])
+              .concat(teams.names),
+          )
+        : undefined;
     const withdraw = publish({
-      spaceId: teams.blocksSpace ? undefined : model.spaceId,
+      spaceId: teams.blocksSpace
+        ? undefined
+        : (model.spaceId ?? (groupSpace && `group:${groupSpace.id}`)),
       ...(undecided
         ? {
             spacePending: {
@@ -467,6 +521,7 @@ export function MentionCompletion({
     memberKey,
     model,
     teams,
+    groups,
     profiles,
     list,
     agents,

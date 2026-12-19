@@ -1,3 +1,11 @@
+import {
+  checkGroupMentions,
+  checkRecipientLimit,
+  createGroupMentions,
+  GROUP_UNVERIFIED,
+  GroupMentionError,
+  queuedRefusal,
+} from "./group-mentions";
 import { threadReference } from "./thread-reference";
 import type { LocalAgentSource } from "../agents/local-activity";
 // FOUNDATION: One relay session owns reads, local intent, delivery and shared views.
@@ -184,6 +192,7 @@ import {
   browserOutboxStorage,
   createOutbox,
   PublishDeferred,
+  type KeptGroup,
   type OutboxStorage,
   type OutgoingEvent,
 } from "./outbox";
@@ -235,6 +244,8 @@ import {
 } from "./background-lane";
 
 const EMPTY_LOCAL_WRITES: readonly OutgoingEvent[] = Object.freeze([]);
+/** Group mentions the relay's mentions-of-me read returned, kept by id. */
+const RELAY_GROUP_MENTIONS_KEPT = 2000;
 
 export type EventViewSnapshot = Readonly<{
   status: "idle" | "loading" | "ready" | "error";
@@ -565,7 +576,7 @@ export function createRelaySession(
               if (ready && event.kind === 9 && !waits) hearStarting(event, id);
               return ready;
             },
-            preparePublish: async (event, signal, waits) => {
+            preparePublish: async (event, signal, waits, groups) => {
               validateChannelWrite(event);
               workflows.validate(event);
               if (event.kind === 40100) {
@@ -579,6 +590,7 @@ export function createRelaySession(
                 event,
                 signal,
                 waits,
+                groups,
               );
               return () => {
                 validateChannelWrite(event);
@@ -1723,6 +1735,7 @@ export function createRelaySession(
             ? { liveLag: transport.liveLag }
             : {}),
           groups: transport.groups,
+          mentionableGroups: transport.mentionableGroups,
           media: (url, size) => transport.media(url, size),
           statuses: {
             image: (author) => {
@@ -1978,7 +1991,33 @@ export function createRelaySession(
       : undefined,
   });
   void reads.ready.then(() => threadFollows.refresh());
+  // Events the relay's mentions-of-me read returned for a group the viewer
+  // is in: they mention the viewer by construction. Bounded, oldest first out.
+  const relayGroupMentions = new Set<string>();
+  const groupMentionMarks = transport?.mentionReaderGroups
+    ? Object.freeze({
+        /** Records the marks; unread classifies the held rows again only
+         * on `reclassify`, so a caller can guard their previews first. */
+        mark(ids: readonly string[]) {
+          for (const id of ids) {
+            relayGroupMentions.delete(id);
+            relayGroupMentions.add(id);
+          }
+          for (const id of relayGroupMentions) {
+            if (relayGroupMentions.size <= RELAY_GROUP_MENTIONS_KEPT) break;
+            relayGroupMentions.delete(id);
+          }
+        },
+        // Evidence indexed before the mark, from a channel window or the
+        // live stream, said it didn't mention the viewer.
+        reclassify(ids: readonly string[]) {
+          if (ids.length) unread.relayMentionsMarked(ids);
+        },
+        has: (id: string) => relayGroupMentions.has(id),
+      })
+    : undefined;
   const unread = createUnread({
+    ...(groupMentionMarks ? { relayMentioned: groupMentionMarks.has } : {}),
     profiles: profiles.queries,
     ...(quietAgents ? { quietAgents } : {}),
     reads,
@@ -2053,6 +2092,11 @@ export function createRelaySession(
     : unread.capability;
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
+  // Mentionable groups: read on demand by the composer's picker and checked
+  // again at send.
+  const groupMentions = createGroupMentions(
+    channels.queries.findMentionableGroups,
+  );
   const inboxFeed = createInboxFeed({
     reactionReader: {
       read: (filters, settings) =>
@@ -2095,6 +2139,7 @@ export function createRelaySession(
       ),
     channels: channels.queries,
     viewer: transport?.viewer ?? "",
+    ...(groupMentionMarks ? { groupMentions: groupMentionMarks } : {}),
     notify,
   });
   let traffic: LiveSubscription | undefined;
@@ -2483,8 +2528,13 @@ export function createRelaySession(
     event: RelayEvent,
     signal: AbortSignal,
     waits: boolean,
+    groups: readonly KeptGroup[] | undefined,
   ) {
-    if (event.kind !== 9 || !event.tags.some(([name]) => name === "p")) return;
+    if (
+      event.kind !== 9 ||
+      !event.tags.some(([name]) => name === "p" || name === "g")
+    )
+      return;
     // A stream may have missed membership changes. Neither AUTH nor a cached
     // roster proves freshness; each attempt prepares outside the dispatch phase.
     const generation = liveGeneration;
@@ -2494,14 +2544,16 @@ export function createRelaySession(
       waits && error instanceof PublishDeferred
         ? error
         : new PublishRejected(
-            error instanceof Error
-              ? error.message
-              : "Mention rejected before dispatch",
+            queuedRefusal(error) ?? "Mention rejected before dispatch",
           );
     let verified: string | undefined;
     try {
-      verified = await preflightMentions(event, signal, waits);
+      verified = await preflightMentions(event, groups, signal, waits);
     } catch (error) {
+      // A group that stopped being mentionable: read the directory again so
+      // the picker stops offering it.
+      if (error instanceof GroupMentionError && error.stale.length)
+        void groupMentions.ensure(true);
       throw rejected(error);
     }
     return () => {
@@ -2536,6 +2588,64 @@ export function createRelaySession(
   /** `waits`: a failed read has no answer yet, and the read takes the
    * background lane, where it never delays what a person is waiting for. */
   async function preflightMentions(
+    event: EventData,
+    groups: readonly KeptGroup[] | undefined,
+    signal?: AbortSignal,
+    waits = false,
+  ): Promise<string | undefined> {
+    const verified = await preflightPeople(event, signal, waits);
+    await preflightGroups(event, groups, signal, waits);
+    return verified;
+  }
+  /** A message's mentioned groups, however it reached the outbox (a send, a
+   * retry, a restored queue): each `g` tag one of the composer's chips, kept
+   * with the message (`groups`), whose group still carries that chip's
+   * handle, which no other mentionable group shares, read fresh from the
+   * relay; and its current members with the `p` tags within the 32 a message
+   * may notify. A message without its chips can't prove which handle each
+   * `g` tag was sent under, so it is refused. */
+  async function preflightGroups(
+    event: EventData,
+    groups: readonly KeptGroup[] | undefined,
+    signal?: AbortSignal,
+    waits = false,
+  ) {
+    if (event.kind !== 9) return;
+    const ids = [
+      ...new Set(
+        event.tags.flatMap(([name, id]) => (name === "g" && id ? [id] : [])),
+      ),
+    ];
+    if (!ids.length) return;
+    const chosen = new Set(groups?.map((group) => group.id));
+    if (
+      !groups?.length ||
+      chosen.size !== groups.length ||
+      chosen.size !== ids.length ||
+      ids.some((id) => !chosen.has(id))
+    )
+      // Every Retry would be refused the same way, so its row says to pick
+      // the groups again instead of offering one.
+      throw new GroupMentionError(GROUP_UNVERIFIED);
+    const read = channels.queries.readGroupMentions;
+    if (!read) throw new Error("Group mentions aren't available here");
+    const found = await read(ids, {
+      ...(signal ? { signal } : {}),
+      priority: waits ? "background" : "foreground",
+    }).catch((error: unknown) => {
+      if (!waits || closed || signal?.aborted || !isTransientFailure(error))
+        throw error;
+      throw new PublishDeferred(
+        error instanceof Error ? error.message : "Relay read failed",
+      );
+    });
+    signal?.throwIfAborted();
+    checkRecipientLimit(
+      event.tags.flatMap(([name, key]) => (name === "p" && key ? [key] : [])),
+      checkGroupMentions(groups, found),
+    );
+  }
+  async function preflightPeople(
     event: EventData,
     signal?: AbortSignal,
     waits = false,
@@ -2781,12 +2891,13 @@ export function createRelaySession(
             : {}),
           // A scheduled message gets the outbox's pre-sign checks; the relay
           // checks again at release.
-          sign: async (template, signal) => {
+          sign: async (template, signal, groups) => {
             if (template.kind === 9) {
               validateChannelWrite(template);
               validateNewRecipients(template);
               await preflightMentions(
                 { ...template, id: "", pubkey: transport.viewer },
+                groups,
                 signal,
               );
             }
@@ -4005,10 +4116,16 @@ export function createRelaySession(
         ? ("wait" as const)
         : ("lost" as const);
     },
-    quietAgentIncoming(message: IncomingMessage, mentioned = false) {
+    quietAgentIncoming(
+      message: IncomingMessage,
+      mentioned = false,
+      /** Ask the current policy, not how unread classed it: a message still
+       * waiting on the groups it names isn't classed for good yet. */
+      policy = false,
+    ) {
       // Classified once, a message stays as unread classed it, as in
       // `quietAgentEvent`.
-      const held = retainedQuiet?.(message.messageId);
+      const held = policy ? undefined : retainedQuiet?.(message.messageId);
       if (held) return held === "quiet";
       return (
         !!quietAgents?.names(message.channelId) &&
@@ -4284,6 +4401,7 @@ export function createRelaySession(
               return row && { row, events };
             }
           : undefined,
+        groupMentions.available,
       ),
       /** UI eligibility only; signing/publication recheck the same role proof. */
       canRetry(event: Pick<EventData, "kind" | "tags">) {
@@ -4543,6 +4661,7 @@ export function createRelaySession(
     agentLibrary: agentLibrary.queries,
     agentChoices,
     inboxFeed,
+    groupMentions,
     workflows: workflows.capability,
     repositories,
     projectGit: transport?.projectGit
@@ -6108,6 +6227,7 @@ export function createRelaySession(
       threadFollows.dispose();
       unread.dispose();
       inboxFeed.dispose();
+      groupMentions.dispose();
       writes?.dispose();
       requests.dispose();
       channels.dispose();

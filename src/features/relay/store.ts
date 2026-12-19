@@ -1,3 +1,4 @@
+import { groupMentionable } from "./channel-details-protocol";
 import { retryRead } from "./read-retry";
 import { reactionTarget } from "./reaction-target";
 import {
@@ -23,6 +24,7 @@ import type {
   ChannelMessage,
   ChannelQueries,
   ChannelSummary,
+  GroupMentionReads,
   PublicChannelSearch,
   ChannelWindow,
 } from "./contracts";
@@ -479,6 +481,8 @@ export function createChannelStore(
         relayCommunity?: string | undefined;
         /** The relay advertises `buzz-groups`; group lookups need it. */
         groups?: true | undefined;
+        /** The relay advertises `buzz-mentionable-groups`. */
+        mentionableGroups?: true | undefined;
         /** A `viewerLookup` read these channels' metadata, or a mounted
          * link named a channel already known. */
         resolved?(ids: readonly string[]): void;
@@ -5268,6 +5272,114 @@ export function createChannelStore(
       })
       .sort(compareChannelAge);
   }
+  /** Groups anyone may mention, with their members, one page. The relay tags
+   * a mentionable group's metadata `["t","mentionable"]` so it can be found
+   * without paging every group; a channel only labelled "mentionable" is not
+   * one, so each result must be a group carrying the bare flag. */
+  async function findMentionableGroups(
+    settings?: ChannelReadOptions,
+  ): Promise<readonly ChannelSummary[]> {
+    if (disposed || !transport || !discovery || options.cachedOnly)
+      throw new Error("Relay is unavailable");
+    const metadata = await transport.read(
+      [
+        {
+          kinds: [39000],
+          authors: [transport.relayAuthor],
+          "#t": ["mentionable"],
+          limit: LABELED_CHANNEL_PAGE,
+        },
+      ],
+      { ...settings, fresh: true },
+    );
+    settings?.signal?.throwIfAborted();
+    const ids = [
+      ...new Set(
+        metadata.flatMap((event) => {
+          const id = tag(event, "d");
+          return event.kind === 39000 &&
+            event.pubkey === transport.relayAuthor &&
+            id &&
+            tag(event, "t") === "group" &&
+            groupMentionable(event)
+            ? [id]
+            : [];
+        }),
+      ),
+    ];
+    if (!ids.length) return [];
+    return (await findGroups({ ...settings, ids })).filter(
+      (group) => group.mentionable && !!group.handle,
+    );
+  }
+  /** What send checks group chips against: strong exact reads of the
+   * relay-signed metadata (39000) of the groups `ids` names and of one page
+   * of mentionable groups, and of the named groups' rosters (39002), the
+   * latest of each group's. Never what discovery holds. */
+  async function readGroupMentions(
+    ids: readonly string[],
+    settings?: Pick<ChannelReadOptions, "signal" | "priority">,
+  ): Promise<GroupMentionReads> {
+    if (disposed || !transport || options.cachedOnly)
+      throw new Error("Relay is unavailable");
+    if (!ids.length || ids.length > LABELED_CHANNEL_PAGE)
+      throw new Error("Invalid group lookup");
+    const author = transport.relayAuthor;
+    const latest = (events: readonly RelayEvent[], kind: number) => {
+      const found = new Map<string, RelayEvent>();
+      for (const event of events) {
+        const id = tag(event, "d");
+        if (event.kind === kind && event.pubkey === author && id)
+          found.set(id, newer(found.get(id), event));
+      }
+      return [...found.values()];
+    };
+    const read = { ...settings, fresh: true };
+    const metadata = transport.read(
+      [
+        {
+          kinds: [39000],
+          consistency: "strong",
+          authors: [author],
+          "#d": [...ids],
+          limit: ids.length,
+        },
+        {
+          kinds: [39000],
+          consistency: "strong",
+          authors: [author],
+          "#t": ["mentionable"],
+          limit: LABELED_CHANNEL_PAGE,
+        },
+      ],
+      read,
+    );
+    const chunks: string[][] = [];
+    for (let start = 0; start < ids.length; start += MEMBER_COUNT_CHUNK)
+      chunks.push(ids.slice(start, start + MEMBER_COUNT_CHUNK));
+    const rosters = Promise.all(
+      chunks.map((chunk) =>
+        transport.read(
+          [
+            {
+              kinds: [39002],
+              consistency: "strong",
+              authors: [author],
+              "#d": chunk,
+              limit: chunk.length,
+            },
+          ],
+          read,
+        ),
+      ),
+    );
+    const [found, members] = await Promise.all([metadata, rosters]);
+    settings?.signal?.throwIfAborted();
+    return Object.freeze({
+      metadata: latest(found, 39000),
+      rosters: latest(members.flat(), 39002),
+    });
+  }
   /** An open channel's current read-only preview, as name search admits it. */
   function previewable(id: string) {
     const channel = discovery?.get(id);
@@ -5760,6 +5872,17 @@ export function createChannelStore(
       transport ? transport.channelIdentity === true : undefined,
     // Only where the relay advertises groups, so Settings can hide them.
     ...(transport?.groups ? { findGroups } : {}),
+    // Group mentions reach the viewer through the groups they're in.
+    ...(transport?.groups && transport.mentionableGroups
+      ? {
+          findMentionableGroups,
+          readGroupMentions,
+          viewerGroups: () =>
+            disposed || !discovery
+              ? []
+              : discovery.viewerGroups().map(({ id }) => id),
+        }
+      : {}),
     matchPublic,
     readDirectory,
     anyChannel,

@@ -7,6 +7,13 @@ import type { RelayReader } from "./reader";
 import { freezeArray } from "../../shared/freeze-array.ts";
 
 const mentionKinds = [9, 40002];
+/** The relay's mentions-of-me read with its group opt-in (NIP-11
+ * `live_mentions.reader_groups`): it also returns events that `g`-tag a group
+ * the reader is in, resolved by the relay when it reads. */
+const MENTIONS_OF_ME = ["buzz:mentions", "buzz:mentions-groups"];
+/** Group reads always carry a window: their cost grows with how many group
+ * mentions it holds. */
+const GROUP_MENTIONS_WINDOW_SECONDS = 30 * 24 * 60 * 60;
 const cursorOf = (event: RelayEvent) => ({
   until: event.created_at,
   before_id: event.id,
@@ -33,6 +40,7 @@ export function createInboxFeed({
   addressedRead,
   retainedEvent,
   retainedEditIds,
+  groupMentions,
   notify = (listener) => listener(),
 }: {
   viewer: string;
@@ -50,6 +58,15 @@ export function createInboxFeed({
     signal: AbortSignal,
     prepare: (events: readonly RelayEvent[]) => void,
   ) => Promise<readonly RelayEvent[]>;
+  /** Where the relay advertises `live_mentions.reader_groups`: `mark`
+   * records events its mentions-of-me read returned, which mention the viewer
+   * by construction, before unread classifies them; `reclassify` has unread
+   * classify rows it already held again; `has` asks. */
+  groupMentions?: Readonly<{
+    mark: (ids: readonly string[]) => void;
+    reclassify: (ids: readonly string[]) => void;
+    has: (id: string) => boolean;
+  }>;
   notify?: (listener: () => void) => void;
 }) {
   const reactions = createInboxReactions({
@@ -73,7 +90,10 @@ export function createInboxFeed({
   // Metadata can hide a row without revoking access. Settle its overlays before
   // later ordinary metadata can reveal the retained mention.
   const admitted = (event: RelayEvent) => {
-    if (!event.tags.some(([name, value]) => name === "p" && value === viewer))
+    if (
+      !event.tags.some(([name, value]) => name === "p" && value === viewer) &&
+      !groupMentions?.has(event.id)
+    )
       return false;
     const hs = event.tags.filter(([name]) => name === "h");
     return (
@@ -158,20 +178,50 @@ export function createInboxFeed({
           "#p": [viewer],
           limit: 50,
         };
-        const mentions = await addressedRead(
-          mentionFilter,
-          owned.signal,
-          (events) => {
-            if (closed || generation !== epoch || owned.signal.aborted) return;
-            const ids = project(events).map((event) => event.id);
-            if (ids.length)
-              publish({
-                incomplete: freezeArray([
-                  ...new Set([...snapshot.incomplete, ...ids]),
-                ]),
-              });
-          },
-        );
+        const pending = (events: readonly RelayEvent[]) => {
+          if (closed || generation !== epoch || owned.signal.aborted) return;
+          const ids = project(events).map((event) => event.id);
+          if (ids.length)
+            publish({
+              incomplete: freezeArray([
+                ...new Set([...snapshot.incomplete, ...ids]),
+              ]),
+            });
+        };
+        const mentions = [
+          ...(await addressedRead(mentionFilter, owned.signal, pending)),
+        ];
+        // Mentions of the groups the viewer is in, at parity with `#p`: the
+        // relay resolves which groups are theirs when it reads, so every
+        // event it returns mentions them. Like `#p`, only channels the
+        // viewer has joined are admitted (see admitted).
+        if (groupMentions && !(closed || generation !== epoch))
+          mentions.push(
+            ...(await addressedRead(
+              {
+                kinds: mentionKinds,
+                "#p": [viewer],
+                "#t": MENTIONS_OF_ME,
+                since:
+                  Math.floor(Date.now() / 1000) - GROUP_MENTIONS_WINDOW_SECONDS,
+                limit: 50,
+              },
+              owned.signal,
+              (events) => {
+                // Marked first, so these rows are admitted and marked
+                // incomplete; then unread classifies held rows again, with
+                // their previews already guarded.
+                const marked = events.flatMap((event) =>
+                  event.tags.some(([name]) => name === "g") ? [event.id] : [],
+                );
+                // Only rows not marked before need classifying again.
+                const added = marked.filter((id) => !groupMentions.has(id));
+                groupMentions.mark(marked);
+                pending(events);
+                groupMentions.reclassify(added);
+              },
+            )),
+          );
         if (closed || generation !== epoch) return;
         // Retry older failed targets even when newer addressed rows pushed them
         // beyond the latest page; never clear an unchecked exact ID.

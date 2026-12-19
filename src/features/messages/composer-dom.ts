@@ -1,4 +1,8 @@
-import type { MentionDraft, MentionRecipient } from "./mention-draft";
+import type {
+  GroupChip,
+  MentionDraft,
+  MentionRecipient,
+} from "./mention-draft";
 import type { ComposerResource } from "../conversation/contracts";
 import type { ComposerToken } from "./composer-token";
 import type { AnnotationMark } from "./composer-annotations";
@@ -149,6 +153,17 @@ export type ComposerInputElement = HTMLDivElement & {
     token: ComposerToken,
     range: { start: number; end: number },
   ): boolean;
+  /** A mentionable group's chip over the open query, followed by the key
+   * that ended it (a space by default); one undo step. */
+  insertGroup(
+    group: GroupChip,
+    range: { start: number; end: number },
+    terminator?: string,
+  ): boolean;
+  /** Turn the chips of these groups back into the `@handle` text they
+   * show. Outside undo history and allowed while sending; false when no such
+   * chip is in the draft. */
+  ungroupMentions(ids: readonly string[]): boolean;
   toggleFormat(format: ComposerFormat): void;
   insertLineBreak(kind?: "paragraph" | "hard"): boolean;
   /** Turn an emoticon such as `:D` that ends right at the caret into its

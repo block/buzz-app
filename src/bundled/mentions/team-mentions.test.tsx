@@ -33,6 +33,7 @@ import { MentionPicker } from "./MentionPicker";
 import { mentionQuery } from "./mention-query";
 import { MENTION_ROWS, useMentionChoices } from "./use-mention-choices";
 import { useTeamMentions } from "./use-team-mentions";
+import { spaceGroup } from "./use-group-mentions";
 import { createAgentLibrary } from "../../features/agents/library";
 import { createAgentChoices } from "../../features/agents/choices";
 import { ComposerCompletions } from "../../features/conversation/ComposerCompletions";
@@ -43,7 +44,10 @@ import type {
 import type { CompletionEditor } from "../../features/conversation/useCompletionEditor";
 import type { ComposerInputElement } from "../../features/messages/composer-dom";
 import type { MentionRecipient } from "../../features/messages/mention-draft";
-import { SelectedMentionContext } from "../../features/messages/selected-mention-context";
+import {
+  GroupMentionsContext,
+  SelectedMentionContext,
+} from "../../features/messages/selected-mention-context";
 import type { RelaySession } from "../../features/relay/session";
 import type { Contribution } from "../../plugins/contributions";
 import { bundledContribution } from "../../plugins/provenance";
@@ -1583,4 +1587,114 @@ it("projects confirmed synced teams through the real service without colliding w
     h.library.dispose();
     await h.context.fiber.dispose();
   }
+});
+
+function withGroups(h: ReturnType<typeof fixture>) {
+  const groups = [
+    {
+      id: "33333333-3333-4333-8333-333333333333",
+      name: "Design crit",
+      handle: "design",
+      members: h.people.slice(0, 2).map((person) => person.pubkey),
+    },
+  ];
+  const ensure = vi.fn(async () => {});
+  Object.assign(h.session, {
+    groupMentions: {
+      available: true,
+      snapshot: () => ({ status: "ready", groups }),
+      subscribe: () => () => {},
+      ensure,
+    },
+  });
+  return { groups, ensure, id: `group:${groups[0]?.id}` };
+}
+
+it("offers a mentionable group as one chip carrying the group, ranked within the rows people fill", async () => {
+  const h = fixture({ count: MENTION_ROWS + 5 });
+  const { id, ensure } = withGroups(h);
+  const view = inline(h.session);
+  await waitFor(() =>
+    expect(view.result()?.items.find((item) => item.id === id)).toMatchObject({
+      label: "@design",
+      detail: "Design crit · 2 people",
+      edit: {
+        groupMention: {
+          id: "33333333-3333-4333-8333-333333333333",
+          handle: "design",
+        },
+      },
+    }),
+  );
+  expect(view.result()?.items).toHaveLength(MENTION_ROWS);
+  expect(ensure).toHaveBeenCalled();
+  // A query that starts neither the handle nor the name offers no group.
+  view.view.rerender(
+    <MentionCompletion
+      {...view.props}
+      observation={{ revision: 2, text: "@zz", start: 3, end: 3 }}
+      query={{ start: 0, end: 3, query: "zz" }}
+    />,
+  );
+  await waitFor(() =>
+    expect(
+      view.result()?.items.some((item) => item.id.startsWith("group:")) ??
+        false,
+    ).toBe(false),
+  );
+});
+
+it("lets Space select a group only by its exact, unique handle", async () => {
+  const h = fixture({ count: 2 });
+  const { id, groups } = withGroups(h);
+  const view = inline(h.session);
+  const typed = (query: string, revision: number) =>
+    view.view.rerender(
+      <MentionCompletion
+        {...view.props}
+        observation={{
+          revision,
+          text: `@${query}`,
+          start: query.length + 1,
+          end: query.length + 1,
+        }}
+        query={{ start: 0, end: query.length + 1, query }}
+      />,
+    );
+  typed("design", 2);
+  await waitFor(() => expect(view.result()?.spaceId).toBe(id));
+  typed("des", 3);
+  await waitFor(() =>
+    expect(view.result()?.items.some((item) => item.id === id)).toBe(true),
+  );
+  expect(view.result()?.spaceId).toBeUndefined();
+  // A composer that can't send a group chip offers and selects none.
+  view.view.rerender(
+    <GroupMentionsContext.Provider value={false}>
+      <MentionCompletion
+        {...view.props}
+        observation={{ revision: 4, text: "@design", start: 7, end: 7 }}
+        query={{ start: 0, end: 7, query: "design" }}
+      />
+    </GroupMentionsContext.Provider>,
+  );
+  await waitFor(() =>
+    expect(view.result()?.items.some((item) => item.id === id)).toBe(false),
+  );
+  expect(view.result()?.spaceId).toBeUndefined();
+  // A name that is or continues the handle keeps Space from choosing.
+  expect(spaceGroup(groups, "design", ["Design Lead"])).toBeUndefined();
+  // Compared without accents or case, as the mention rules compare names.
+  expect(
+    spaceGroup([{ ...groups[0], handle: "jose" }] as never, "jose", [
+      "José Luis",
+    ]),
+  ).toBeUndefined();
+  expect(
+    spaceGroup(
+      [...groups, { ...groups[0], id: "x", handle: "design-team" }] as never,
+      "design",
+      [],
+    ),
+  ).toBeUndefined();
 });

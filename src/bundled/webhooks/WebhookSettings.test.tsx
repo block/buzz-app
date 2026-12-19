@@ -443,7 +443,12 @@ afterEach(() => {
 it("lists the supported providers and delivery modes and asks for a channel expression only when the provider selects the channel", async () => {
   await setup();
   await ready();
-  expect(await options("Provider")).toEqual(["PagerDuty", "GitHub", "Custom"]);
+  expect(await options("Provider")).toEqual([
+    "PagerDuty",
+    "GitHub",
+    "Buildkite",
+    "Custom",
+  ]);
   expect(await options("Updates")).toEqual([
     "Post a new message",
     "Reply in thread",
@@ -632,6 +637,50 @@ it("sends a required secret with the first registration", async () => {
   });
   expect(screen.queryByText("Signing secret")).toBeNull();
   expect(screen.queryByDisplayValue("chosen-secret")).toBeNull();
+});
+
+it("registers Buildkite before saving its webhook token and a message for build events", async () => {
+  const { webhookGateway } = await setup();
+  await ready();
+  await choose("Provider", "GitHub");
+  fireEvent.change(secretField(), { target: { value: "github-secret" } });
+  await choose("Provider", "Buildkite");
+  expect(screen.queryByLabelText("Signing secret")).toBeNull();
+  create();
+
+  await screen.findByText("Webhook created");
+  const body = must(webhookGateway.createIntegration.mock.calls[0]?.[1]);
+  expect(body).toMatchObject({
+    provider: "buildkite",
+    delivery_mode: "channel_subscriptions",
+  });
+  expect(body.secret).not.toBe("github-secret");
+  expect(typeof body.secret).toBe("string");
+  expect(String(body.secret).length).toBeGreaterThan(32);
+  expect(body).not.toHaveProperty("group_key_action");
+  fireEvent.change(secretField(), { target: { value: "buildkite-token" } });
+  fireEvent.click(screen.getByRole("button", { name: "Save secret" }));
+  await screen.findByText("Secret saved. It can't be read back.");
+  expect(webhookGateway.putIntegrationSecret.mock.calls[0]?.[2]).toMatchObject({
+    revision: 2,
+    secret: "buildkite-token",
+  });
+  const render = (build: Record<string, unknown>) =>
+    evaluatePreview({
+      expression: String(body.message_expr),
+      provider: "buildkite",
+      sample: JSON.stringify({
+        event: "build.finished",
+        build,
+        pipeline: { name: "Deploy" },
+      }),
+    });
+  expect(render({ state: "passed" })).toEqual({
+    messageData: '"Build Deploy passed"',
+  });
+  expect(render({ state: "passed", blocked: true })).toEqual({
+    messageData: '"Build Deploy blocked"',
+  });
 });
 
 it("retries a sent registration with the same agent and operation, its formatting locked", async () => {

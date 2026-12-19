@@ -1,7 +1,15 @@
 // An agent as a card: its portrait large, its name, and one line about it.
 // Pack avatars play their animation, and an uploaded animated GIF or WebP
-// plays in the large portrait; any other picture shows still.
-import type { ComponentProps, ReactNode } from "react";
+// plays once in the large portrait while the card is pointed at; any other
+// picture shows still.
+import {
+  useRef,
+  useState,
+  type ComponentProps,
+  type FocusEvent,
+  type PointerEvent,
+  type ReactNode,
+} from "react";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { StarFilledIcon } from "../../shared/design-system/icons";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
@@ -12,7 +20,7 @@ import {
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import styles from "./AgentCard.module.css";
-import { PackedAgentAvatar, useSeenOnScreen } from "./PackedAgentAvatar";
+import { PackedAgentAvatar } from "./PackedAgentAvatar";
 
 type Portrayed = Readonly<{ name: string; picture?: string | undefined }>;
 
@@ -28,27 +36,30 @@ export function useAgentPortraitSource(agent: Portrayed, community?: string) {
 }
 
 /** An agent's picture: a pack avatar animates; any other shows through its
- * community's media access. An uploaded animated avatar plays only where
- * `animated` is set (large portraits, not lists or icons), since it is fetched
- * full size, and never when motion is reduced. */
+ * community's media access. An uploaded animated avatar plays once for each
+ * `play` (large portraits, not lists or icons, since it is fetched full size),
+ * and never when motion is reduced. */
 export function AgentPortrait({
   agent,
   community,
-  animated = false,
+  play,
 }: {
   agent: Portrayed;
   community?: string | undefined;
-  animated?: boolean;
+  play?: number | undefined;
 }) {
   const { pack, src } = useAgentPortraitSource(agent, community);
   const animation = useAvatarAnimation(
-    pack || !animated ? undefined : agent.picture,
+    pack ? undefined : agent.picture,
     community,
+    undefined,
+    play,
   );
   if (pack) return <PackedAgentAvatar avatar={pack} />;
   return (
     <Avatar
-      src={animation ?? src}
+      src={src}
+      animation={animation}
       alt=""
       fallback={agent.name}
       artworkSurface="transparent"
@@ -107,10 +118,9 @@ export function AgentCard({
   children?: ReactNode;
   menu?: ReactNode;
 }) {
-  // The Agents grid isn't virtualized, so cards below the fold wait.
-  const [portrait, seen] = useSeenOnScreen<HTMLSpanElement>();
+  const [play, point] = usePlayWhilePointedAt(props);
   return (
-    <div {...props} className={`${styles.card} ${styles.agentCard}`}>
+    <div {...props} {...point} className={`${styles.card} ${styles.agentCard}`}>
       <AgentCardBackdrop agent={agent} community={community} />
       {isBestie && (
         <span
@@ -173,8 +183,8 @@ export function AgentCard({
         </span>
       )}
       {menu && <div className={styles.menu}>{menu}</div>}
-      <span ref={portrait} className={styles.portrait} aria-hidden="true">
-        <AgentPortrait agent={agent} community={community} animated={seen} />
+      <span className={styles.portrait} aria-hidden="true">
+        <AgentPortrait agent={agent} community={community} play={play} />
       </span>
       <span className={styles.identity}>
         <span className={`${styles.name} text-label`}>{agent.name}</span>
@@ -188,6 +198,54 @@ export function AgentCard({
       </span>
     </div>
   );
+}
+
+/** A card's portrait plays once each time a pointer or focus arrives, and
+ * fades back as soon as both have left. Touch has no hover, so it never plays
+ * a card. */
+function usePlayWhilePointedAt(
+  props: Pick<
+    ComponentProps<"div">,
+    "onPointerEnter" | "onPointerLeave" | "onFocus" | "onBlur"
+  >,
+) {
+  const [play, setPlay] = useState<number>();
+  const hovered = useRef(false);
+  const focused = useRef(false);
+  const arrive = () => {
+    if (!hovered.current && !focused.current) setPlay(0);
+  };
+  const leave = () => {
+    if (!hovered.current && !focused.current) setPlay(undefined);
+  };
+  return [
+    play,
+    {
+      onPointerEnter(event: PointerEvent<HTMLDivElement>) {
+        props.onPointerEnter?.(event);
+        if (event.pointerType === "touch") return;
+        arrive();
+        hovered.current = true;
+      },
+      onPointerLeave(event: PointerEvent<HTMLDivElement>) {
+        props.onPointerLeave?.(event);
+        hovered.current = false;
+        leave();
+      },
+      onFocus(event: FocusEvent<HTMLDivElement>) {
+        props.onFocus?.(event);
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        arrive();
+        focused.current = true;
+      },
+      onBlur(event: FocusEvent<HTMLDivElement>) {
+        props.onBlur?.(event);
+        if (event.currentTarget.contains(event.relatedTarget)) return;
+        focused.current = false;
+        leave();
+      },
+    },
+  ] as const;
 }
 
 /** A team as a card: its first members' portraits overlapped, its name, and

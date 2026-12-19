@@ -560,10 +560,11 @@ if that desktop app is up and running.
   If settings change elsewhere while you’re reviewing a switch, choose
   **Reload settings**, then pick the harness again to review the updated preview.
 - **Animated picture**: in an agent's avatar picker choose **Upload image**
-  and pick an animated GIF or WebP. It plays on the agent's card and details
-  page and in Attention. It keeps its transparent background, and Reduce Motion
-  keeps it still. The still stays visible while an animation loads or if it
-  can't load. Animations can be up to 512 × 512 pixels, 3.5 MB and 64 frames at
+  and pick an animated GIF or WebP. It plays once, for a few seconds, then
+  fades back to its still: when the agent's details page or Attention opens,
+  when you point at or tab to the agent's card, and in the picker's preview. It
+  keeps its transparent background, and Reduce Motion keeps it still. The still
+  stays visible while an animation loads or if it can't load. Animations can be up to 512 × 512 pixels, 3.5 MB and 64 frames at
   full size (smaller ones can have more frames); a larger WebP, or GIF up to
   10 MB, can be used as a still picture. GIF and WebP avatars saved earlier play
   too, without uploading them again.

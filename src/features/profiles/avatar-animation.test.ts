@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import {
-  avatarAnimationFits,
+  avatarAnimationPlayback,
   playsAsAvatarAnimation,
 } from "./avatar-animation";
 import { ANIMATION_MAX } from "../relay/video-preparation";
@@ -27,6 +27,10 @@ const join = (...parts: Uint8Array[]) => {
 };
 const view = (b: Uint8Array) =>
   new DataView(b.buffer, b.byteOffset, b.byteLength);
+/** Whether the shared check lets an animation play. */
+const avatarAnimationFits = async (
+  ...args: Parameters<typeof avatarAnimationPlayback>
+) => !!(await avatarAnimationPlayback(...args));
 
 it.each(["gif", "webp", "png"])(
   "accepts the existing real %s animation bytes",
@@ -318,4 +322,41 @@ it("frees a desktop check slot whose response never arrives", async () => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
   }
+});
+
+it("plays whole loops for about 2.5 seconds, and never past 5", async () => {
+  const head = new Uint8Array([71, 73, 70, 56, 57, 97, 2, 0, 2, 0, 0, 0, 0]);
+  const image = new Uint8Array([44, 0, 0, 0, 0, 2, 0, 2, 0, 0, 2, 2, 68, 1, 0]);
+  // Each frame's delay, in hundredths of a second.
+  const gif = (...delays: number[]) =>
+    join(
+      head,
+      ...delays.flatMap((delay) => [
+        new Uint8Array([33, 249, 4, 0, delay & 255, delay >> 8, 0, 0]),
+        image,
+      ]),
+      new Uint8Array([59]),
+    );
+  const playMs = async (bytes: Uint8Array) => {
+    vi.stubGlobal("fetch", async () => new Response(bytes.slice()));
+    try {
+      const source = `/example/${Math.random()}.gif`;
+      const playback = await avatarAnimationPlayback(
+        source,
+        undefined,
+        new AbortController().signal,
+      );
+      return playback?.playMs;
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  };
+  // A 1.2 s loop plays twice.
+  expect(await playMs(gif(30, 30, 30, 30))).toBe(2400);
+  // Browsers show unset delays for 100 ms, so a 0.4 s flicker plays six times.
+  expect(await playMs(gif(0, 0, 0, 0))).toBe(2400);
+  // A loop near the target plays once, whole.
+  expect(await playMs(gif(200, 200))).toBe(4000);
+  // A long loop stops at 5 s.
+  expect(await playMs(gif(300, 300))).toBe(5000);
 });

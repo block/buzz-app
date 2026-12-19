@@ -133,10 +133,13 @@ export function AttentionSonar({
     community,
     "small",
   );
+  // Plays once when it first shows, not under a covering pane.
   const [portrait, seen] = useSeenOnScreen<HTMLSpanElement>();
   const animation = useAvatarAnimation(
-    avatar || !seen ? undefined : picture,
+    avatar ? undefined : picture,
     community,
+    undefined,
+    seen ? 0 : undefined,
   );
   return (
     <div
@@ -196,7 +199,8 @@ export function AttentionSonar({
             <PackedAgentAvatar avatar={avatar} />
           ) : (
             <Avatar
-              src={animation ?? poster}
+              src={poster}
+              animation={animation}
               alt=""
               artworkSurface="transparent"
               fallback={name}

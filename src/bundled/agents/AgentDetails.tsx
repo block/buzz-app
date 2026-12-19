@@ -146,12 +146,16 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
-  // An uploaded animation moves behind the portrait as a pack avatar does.
-  // Both wait until the header shows, not under a covering pane.
+  // An uploaded animation plays once behind the portrait as well as in it,
+  // when the header first shows, not under a covering pane; scrolling never
+  // plays it again.
   const [header, seen] = useSeenOnScreen<HTMLDivElement>();
+  const play = seen ? 0 : undefined;
   const animatedBackdrop = useAvatarAnimation(
-    pack || !seen ? undefined : agent.picture,
+    pack ? undefined : agent.picture,
     agent.relay,
+    undefined,
+    play,
   );
   const reducedMotion = useReducedMotion();
   const identityTransition = {
@@ -353,7 +357,11 @@ export function AgentDetails({
                     }
             }
           >
-            <ProfileBackdrop src={animatedBackdrop ?? backdrop} panelArtwork>
+            <ProfileBackdrop
+              src={backdrop}
+              animation={animatedBackdrop}
+              panelArtwork
+            >
               {pack ? (
                 <PackedAgentAvatar avatar={pack} fit="cover" />
               ) : undefined}
@@ -371,7 +379,7 @@ export function AgentDetails({
               <AgentPortrait
                 agent={agent}
                 community={agent.relay}
-                animated={seen}
+                play={play}
               />
             </motion.div>
             <motion.div

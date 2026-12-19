@@ -13,7 +13,10 @@ import { useEffect, useState } from "react";
 import { communityDestination } from "../communities/destination";
 import { registerBrokerCommunity } from "../relay/transport";
 import { avatarPreview } from "./avatar-upload";
-import { avatarAnimationFits } from "./avatar-animation";
+import {
+  avatarAnimationPlayback,
+  type AvatarAnimationPlayback,
+} from "./avatar-animation";
 
 /** A protected image must not mount before its destination is registered. */
 export function useAvatarPreview(
@@ -48,20 +51,32 @@ export function useAvatarPreview(
   return !destination || registered === destination ? source : undefined;
 }
 
-// Animation loads still waiting, by source, so one mount's success wakes the
+// Animation checks still waiting, by source, so one mount's success wakes the
 // rest.
 const waiting = new Map<string, Set<() => void>>();
 
-/** An animated avatar's full-size animation once it has passed the playback
- * check and decoded. The poster shows until then, and whenever motion is
- * reduced. A failed load retries on the same schedule as a mounted image, and
- * when a connection recovers. Pass `media` where a session has already bound
- * the community's media access, `community` elsewhere. */
+/** One play of an animated avatar, on its own copy so it starts at frame one
+ * even while the same file plays elsewhere. `ending` is the fade back to the
+ * still, which shows underneath throughout. */
+export type AvatarAnimationPlay = Readonly<{ src: string; ending: boolean }>;
+
+// The fade back to the still: --time-settle.
+const FADE_MS = 220;
+
+/** Plays an animated avatar's full-size animation once per `play`: whole
+ * loops for about 2.5 s, at most 5 s, then a fade back to the still. Nothing
+ * is fetched until `play` is first set; each new value plays it again from
+ * frame one, and clearing it fades back at once. The animation must first pass
+ * the playback check; a failed check retries on the same schedule as a
+ * mounted image, and when a connection recovers. Under reduced motion nothing
+ * is fetched or played. Pass `media` where a session has already bound the
+ * community's media access, `community` elsewhere. */
 export function useAvatarAnimation(
   picture: string | undefined,
-  community?: string,
-  media?: (url: string) => string | undefined,
-): string | undefined {
+  community: string | undefined,
+  media: ((url: string) => string | undefined) | undefined,
+  play: number | undefined,
+): AvatarAnimationPlay | undefined {
   const still = usePrefersReducedMotion();
   // Reduced motion never fetches the animation.
   const parts = still ? undefined : animatedAvatar(picture);
@@ -72,10 +87,17 @@ export function useAvatarAnimation(
   const preview = media ? animation && media(animation) : brokered;
   // Every animation is read before it plays, which only the community's media
   // access allows; one hosted elsewhere stays still.
-  const source = preview === animation ? undefined : preview;
+  const resolved = preview === animation ? undefined : preview;
+  // Nothing downloads before the first play is asked for.
+  const [asked, setAsked] = useState<string>();
+  if (resolved && play !== undefined && asked !== resolved) setAsked(resolved);
+  const source = asked === resolved ? resolved : undefined;
   // A saved picture must also be the kind its name says.
   const type = saved?.type;
-  const [loaded, setLoaded] = useState<string>();
+  const [loaded, setLoaded] = useState<{
+    source: string;
+    playback: AvatarAnimationPlayback;
+  }>();
   useEffect(() => {
     if (!source) return;
     let live = true;
@@ -97,44 +119,19 @@ export function useAvatarAnimation(
       window.clearTimeout(timer);
       pending = true;
       recovered = false;
-      const attempt = async () => {
-        // An animation over the budget never plays, so it isn't retried.
-        if (!(await avatarAnimationFits(source, type, request.signal)))
-          return false;
-        const image = new Image();
-        // Leaving cancels the download and lets go of the decoder.
-        const release = () => {
-          image.onload = null;
-          image.onerror = null;
-          image.removeAttribute("src");
-        };
-        request.signal.addEventListener("abort", release, { once: true });
-        try {
-          image.src = source;
-          await (typeof image.decode === "function"
-            ? image.decode()
-            : new Promise((done, fail) => {
-                image.onload = done;
-                image.onerror = fail;
-              }));
-        } finally {
-          request.signal.removeEventListener("abort", release);
-        }
-        return true;
-      };
-      attempt().then(
-        (plays) => {
+      avatarAnimationPlayback(source, type, request.signal).then(
+        (playback) => {
           pending = false;
           if (!live) return;
           stop();
-          if (!plays) return;
-          rememberLoadedImage(source);
-          setLoaded(source);
+          // An animation over the budget never plays, so it isn't retried.
+          if (!playback) return;
+          setLoaded({ source, playback });
           // Other mounts still waiting on it can play it now.
           for (const peer of [...peers]) peer();
         },
         () => {
-          // The poster stays meanwhile.
+          // The still stays meanwhile.
           pending = false;
           if (!live) return;
           const delay = recovered ? 0 : RETRY_DELAYS_MS[failures++];
@@ -157,5 +154,54 @@ export function useAvatarAnimation(
       stop();
     };
   }, [source, type]);
-  return loaded === source ? source : undefined;
+  const playback = loaded?.source === source ? loaded?.playback : undefined;
+  const [shown, setShown] = useState<AvatarAnimationPlay>();
+  useEffect(() => {
+    if (!playback || play === undefined) return;
+    const src = URL.createObjectURL(playback.blob);
+    const image = new Image();
+    let showing = false;
+    let ended = false;
+    let playing = 0;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      window.clearTimeout(playing);
+      if (!showing) {
+        URL.revokeObjectURL(src);
+        return;
+      }
+      setShown((current) =>
+        current?.src === src ? { src, ending: true } : current,
+      );
+      window.setTimeout(() => {
+        setShown((current) => (current?.src === src ? undefined : current));
+        URL.revokeObjectURL(src);
+      }, FADE_MS);
+    };
+    // Decoded before it shows, so the still never gives way to a blank frame.
+    image.src = src;
+    void (
+      typeof image.decode === "function"
+        ? image.decode()
+        : new Promise((done, fail) => {
+            image.onload = done;
+            image.onerror = fail;
+          })
+    ).then(() => {
+      if (ended) return;
+      showing = true;
+      rememberLoadedImage(src);
+      setShown({ src, ending: false });
+      playing = window.setTimeout(end, playback.playMs);
+    }, end);
+    return () => {
+      // Leaving early fades back at once, and lets go of the decoder.
+      image.onload = null;
+      image.onerror = null;
+      image.removeAttribute("src");
+      end();
+    };
+  }, [playback, play]);
+  return playback ? shown : undefined;
 }

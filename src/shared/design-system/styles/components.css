@@ -1310,6 +1310,22 @@
       var(--easing-state);
   }
 
+  /* One play of an animated picture, over its still; it fades back to it. */
+  .buzz-avatar img[data-avatar-animation] {
+    opacity: var(--avatar-artwork-opacity, 1);
+    transition: opacity var(--duration-settle) var(--easing-enter);
+  }
+
+  .buzz-avatar img[data-avatar-animation][data-ending] {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .buzz-avatar img[data-avatar-animation] {
+      transition: none;
+    }
+  }
+
   .buzz-avatar-status {
     position: relative;
     display: inline-grid;

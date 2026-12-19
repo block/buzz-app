@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
 import { AgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { Context } from "../../plugins/author";
 import { createTab, describe } from "./Tab";
@@ -1858,7 +1859,8 @@ it("does not repeat consecutive sonar messages across sweeps", () => {
   }
 });
 
-it("shows an uploaded animation through its community's media access, animated once it decodes", async () => {
+it("plays an uploaded animation once over its still when it shows, through its community's media access", async () => {
+  const plays = stubAnimationPlays();
   const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
   // Registration, then the playback check reads the animation.
   vi.stubGlobal("fetch", async (url: string) =>
@@ -1872,15 +1874,19 @@ it("shows an uploaded animation through its community's media access, animated o
     const { container } = render(
       <AttentionSonar name="Ada" picture={picture} community={relay} />,
     );
+    await waitFor(() => expect(plays).toHaveLength(1));
     await waitFor(() =>
       expect(
         container
-          .querySelector(".attention-sonar-portrait img")
+          .querySelector(".attention-sonar-portrait img[data-avatar-animation]")
           ?.getAttribute("src"),
-      ).toBe(
-        `/api/relay/${encodeURIComponent(relay)}/media?url=${encodeURIComponent(animation)}`,
-      ),
+      ).toBe(plays[0]),
     );
+    expect(
+      container.querySelector(
+        `.attention-sonar-portrait img[src="/api/relay/${encodeURIComponent(relay)}/media?url=${encodeURIComponent(`${relay}/media/${"a".repeat(64)}.thumb.webp`)}"]`,
+      ),
+    ).not.toBeNull();
   } finally {
     Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
     vi.unstubAllGlobals();

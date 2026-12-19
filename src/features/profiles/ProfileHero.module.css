@@ -46,6 +46,20 @@
     opacity var(--profile-backdrop-duration, 0s) var(--easing-state),
     transform var(--profile-backdrop-duration, 0s) var(--easing-enter);
 }
+/* One play of an animated picture, over its still; it fades back to it. */
+.avatarBackdropPlay {
+  position: absolute;
+  inset: 0;
+  transition: opacity var(--duration-settle) var(--easing-enter);
+}
+.avatarBackdropPlay[data-ending] {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .avatarBackdropPlay {
+    transition: none;
+  }
+}
 @media (prefers-reduced-transparency: reduce), (forced-colors: active) {
   .avatarBackdrop {
     display: none;

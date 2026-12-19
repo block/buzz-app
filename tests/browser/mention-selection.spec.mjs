@@ -497,13 +497,17 @@ test("dragging past a long draft's edge scrolls it and extends the selection", a
   const box = await input.boundingBox();
   await page.mouse.move(box.x + 4, box.y + 8);
   await page.mouse.down();
-  await page.mouse.move(box.x + 40, box.y + box.height + 20, { steps: 8 });
+  // Just past the edge it creeps, so the lines on the way pass on screen.
+  await page.mouse.move(box.x + 40, box.y + box.height + 3, { steps: 8 });
+  const crept = await input.evaluate(async (el) => {
+    for (let frame = 0; frame < 30; frame++)
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    return el.scrollTop;
+  });
+  expect(crept).toBeGreaterThan(0);
+  expect(crept).toBeLessThan(60);
+  await page.mouse.move(box.x + 40, box.y + box.height + 20, { steps: 4 });
   const end = await input.evaluate((el) => el.value.length);
-  // It scrolls gradually, so the lines on the way pass on screen.
-  await expect
-    .poll(() => input.evaluate((el) => el.scrollTop))
-    .toBeGreaterThan(0);
-  expect(await input.evaluate((el) => el.selectionEnd)).toBeLessThan(end);
   await expect.poll(() => input.evaluate((el) => el.selectionEnd)).toBe(end);
   await page.mouse.move(box.x + 40, box.y - 20, { steps: 8 });
   await expect.poll(() => input.evaluate((el) => el.scrollTop)).toBe(0);

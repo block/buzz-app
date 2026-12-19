@@ -596,6 +596,8 @@ export function EditableInput({
     { apply(): boolean; resolve(applied: boolean): void }[]
   >([]);
   const pointing = useRef(false);
+  /** Set while the drag auto-scroll replays a move, which scrolls on its own. */
+  const replaying = useRef(false);
   const nativeEditing = useRef(false);
   const plain = useRef<PlainLink[]>([]);
   const locked = useRef(false);
@@ -649,6 +651,7 @@ export function EditableInput({
         Math.sign(past) * Math.max(1, Math.round((speed * elapsed) / 1000));
       if (root.scrollTop === before) return;
       last = now;
+      replaying.current = true;
       root.dispatchEvent(
         new MouseEvent("mousemove", {
           bubbles: true,
@@ -657,6 +660,7 @@ export function EditableInput({
           clientY: Math.min(Math.max(y, top + 1), bottom - 1),
         }),
       );
+      replaying.current = false;
       frame = requestAnimationFrame(scroll);
     };
     const move = (event: MouseEvent) => {
@@ -2681,6 +2685,7 @@ export function EditableInput({
         state: state(),
         editable,
         handleScrollToSelection(view) {
+          if (replaying.current) return true;
           const { onScrollCaret } = current.current;
           const { empty, head } = view.state.selection;
           if (onScrollCaret && empty && view.hasFocus()) {

@@ -314,11 +314,11 @@ it("removal and cancellation abort in-flight send preparation", async () => {
   ]);
 });
 
-it("accepts the 500 MiB source and 1,000 MiB shared retention boundaries, not cap+1", () => {
+it("accepts the 3072 MiB source and 6,144 MiB shared retention boundaries, not cap+1", () => {
   const h = fixture();
   const a = renderHook(() => useAttachmentDraft(h.session, "a", "a"));
   const b = renderHook(() => useAttachmentDraft(h.session, "b", "b"));
-  const cap = 500 * 1024 * 1024;
+  const cap = 3072 * 1024 * 1024;
   act(() => a.result.current.store.add([file("a.bin", cap)]));
   act(() => b.result.current.store.add([file("b.bin", cap)]));
   expect(h.upload).not.toHaveBeenCalled();
@@ -349,7 +349,7 @@ it("admits a batch's files that fit in pick order and names the rest by reason",
     left = draft.result.current.store.add([
       file("4.txt"),
       file("empty.txt", 0),
-      file("big.bin", 500 * 1024 * 1024 + 1),
+      file("big.bin", 3072 * 1024 * 1024 + 1),
       ...names(5, 12).map((n) => file(n)),
     ]);
   });
@@ -359,7 +359,7 @@ it("admits a batch's files that fit in pick order and names the rest by reason",
   );
   expect(left).toEqual([
     "empty.txt is empty.",
-    "big.bin: File exceeds the supported limit: images 50 MiB, GIFs 10 MiB, documents 100 MiB, videos 500 MiB. The relay may enforce a lower limit.",
+    "big.bin: File exceeds the supported limit: images 50 MiB, GIFs 10 MiB, documents 100 MiB, videos 3072 MiB. The relay may enforce a lower limit.",
     "11.txt, 12.txt: Attach at most 10 files per message.",
   ]);
   act(() => {
@@ -467,7 +467,7 @@ it("charges a batch's admitted files, not its refused ones, to the shared retent
   const h = fixture();
   const a = renderHook(() => useAttachmentDraft(h.session, "a", "a"));
   const b = renderHook(() => useAttachmentDraft(h.session, "b", "b"));
-  const cap = 500 * 1024 * 1024;
+  const cap = 3072 * 1024 * 1024;
   act(() => b.result.current.store.add([file("b.bin", cap)]));
   let left: readonly string[] = [];
   act(() => {
@@ -482,7 +482,7 @@ it("charges a batch's admitted files, not its refused ones, to the shared retent
     "last.txt",
   ]);
   expect(left).toEqual([
-    "over.bin: Attachment drafts are full (1,000 MiB). Send or remove some files first.",
+    "over.bin: Attachment drafts are full (6,144 MiB). Send or remove some files first.",
   ]);
 });
 

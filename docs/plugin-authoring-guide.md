@@ -932,8 +932,9 @@ ctx.conversation.registerGutterMark?.({
 ```
 
 Among active matching contributions, the lowest contribution key
-(`pluginId/id`) wins, regardless of activation order. The viewer must choose
-**Gutter marks** in the channel menu; contributions do not make other messages eligible.
+(`pluginId/id`) wins, regardless of activation order. Contributions apply only when
+**Minimized messages** is set to **Gutter marks** (the default) in the channel
+menu. They do not make other messages eligible.
 Single marks, each hover row and the message's thread-title line (in the
 expanded tray and in the Rows presentation) show the kind badge. A plain click or Enter
 on any mark, single or not, expands it. `open` runs when the viewer clicks a

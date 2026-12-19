@@ -1135,7 +1135,8 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   display: flex;
   flex-direction: column;
   min-width: 0;
-  min-height: 0;
+  /* The editor's own minimum, so the scroller's end padding follows it. */
+  min-height: 1.5rem;
   width: 100%;
   padding-inline: var(--space-1);
 }

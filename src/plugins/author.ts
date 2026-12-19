@@ -224,6 +224,7 @@ export type {
   ConversationKind,
   ThreadBroadcastPolicy,
   ComposerDefault,
+  ComposerRecipientSet,
   DetailsPolicy,
   DetailsPolicyContext,
   OutgoingMessage,

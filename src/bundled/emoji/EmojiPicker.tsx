@@ -2,6 +2,8 @@ import { createShortcutBindings } from "../../features/shortcuts/preferences";
 import { matches } from "../../features/shortcuts/bindings";
 import type { GifShortcut } from "./gif-shortcut";
 import { useConversationPresentation } from "../../features/conversation/ConversationPresentation";
+import { ContributionBoundary } from "../../features/conversation/ContributionBoundary";
+import type { WorkflowCapability } from "../../features/workflows/types";
 import { Tabs } from "../../shared/design-system/ui/Tabs";
 import { Button } from "../../shared/design-system/ui/Button";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
@@ -41,13 +43,11 @@ import type { EmojiSearchSelection } from "./emoji-mart";
 import { PREVIEW_ACTION_SLOT, type AddEmoji } from "./add-emoji";
 import { SKIN_TONE_SLOT, defaultSkinTone, toneHand } from "./skin-tone";
 import { rootFontSize, spaciousGrid } from "./picker-layout";
-import { ContributionBoundary } from "../../features/conversation/ContributionBoundary";
-import type { WorkflowCapability } from "../../features/workflows/types";
-const WorkflowReactions = lazy(() => import("./WorkflowReactions"));
 const NO_ADD_EMOJI = {
   snapshot: () => undefined,
   subscribe: () => () => {},
 };
+const WorkflowReactions = lazy(() => import("./WorkflowReactions"));
 
 // Picker-sized glyphs in control-sized cells, resolved from the tokens so
 // text-size preferences scale them. Fallbacks are their 1rem values.

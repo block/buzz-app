@@ -30,6 +30,8 @@ import {
   DiscoveryState,
   metadataName,
   openMetadata,
+  rosterKeys,
+  rosterViewerRole,
   soloChannelMetadata,
 } from "./discovery";
 import { firstListCounts, rosterSigner } from "./membership-authority";
@@ -475,6 +477,8 @@ export function createChannelStore(
         /** The relay's community from NIP-11, for NIP-MA lists whose
          * channel metadata carries no `community`. */
         relayCommunity?: string | undefined;
+        /** The relay advertises `buzz-groups`; group lookups need it. */
+        groups?: true | undefined;
         /** A `viewerLookup` read these channels' metadata, or a mounted
          * link named a channel already known. */
         resolved?(ids: readonly string[]): void;
@@ -604,6 +608,11 @@ export function createChannelStore(
   // Full cache clears. Profiles outlive access purges (which move `epoch`),
   // so only a clear or disposal fences a profile restore.
   let cleared = 0;
+  // Roster passes started, so a late group reconcile knows a newer one began.
+  let passes = 0;
+  /** The latest `confirmMetadata` read, so a revocation that cancels it can
+   * start it again once it has settled. */
+  let metadataConfirmation: Promise<void> | undefined;
   let listAgain = false;
   // Epoch of the latest access revocation. When that revocation is what made a
   // full read stale, it interrupted rather than failed it: a pass is still owed.
@@ -612,7 +621,11 @@ export function createChannelStore(
   let listRetryAt = 0;
   // Keep a smaller page size across refreshes so a large community doesn't
   // download the same oversized response on every roster change.
-  const rosterLimits = { system: DISCOVERY_LIMIT, ordinary: DISCOVERY_LIMIT };
+  const rosterLimits = {
+    system: DISCOVERY_LIMIT,
+    group: DISCOVERY_LIMIT,
+    ordinary: DISCOVERY_LIMIT,
+  };
   type RosterRefresh = Readonly<{
     state: "idle" | "pending" | "verified" | "deferred" | "error";
     error?: string;
@@ -2706,8 +2719,13 @@ export function createChannelStore(
       scanObservations,
       listing,
       follow,
+      exact = false,
+      completeScope,
     }: {
       complete?: ReadonlySet<string> | undefined;
+      /** Limits what `complete` proves to these ids: an omission drops only
+       * one of them, and the read says nothing about the rest of the list. */
+      completeScope?: ReadonlySet<string>;
       started?: ReadonlyMap<string, RelayEvent>;
       /** Viewer-scoped roster reads the scan paged through: whichever of them
        * discovery takes or holds as its channel's roster is added to `ids`,
@@ -2723,6 +2741,8 @@ export function createChannelStore(
        * `false` when the caller is the follow itself, `"retry"` when it is a
        * read someone asked for, which ignores an earlier stalled follow. */
       follow?: false | "retry";
+      /** An exact lookup's read: it never recovers a failed list. */
+      exact?: boolean;
     } = {},
   ) {
     if (disposed || !transport || !discovery) return;
@@ -2810,8 +2830,8 @@ export function createChannelStore(
     }
     // Only a complete viewer-scoped roster read proves absence; capped reads and live traffic never revoke by omission.
     if (complete && started) {
-      discovery.retain(complete, started);
-      coverage = undefined;
+      discovery.retain(complete, started, completeScope);
+      if (!completeScope) coverage = undefined;
     }
     const confirmed = list.channels.filter(
       (channel) =>
@@ -2844,16 +2864,28 @@ export function createChannelStore(
         if (!authorized(state.channelId)) evict(state);
       for (const id of heads.keys()) if (!authorized(id)) heads.delete(id);
       for (const id of tails.keys()) if (!authorized(id)) tails.delete(id);
-      if (complete) {
+      if (complete && !completeScope) {
         void persistence?.retain([...nextAllowed]).catch(() => {});
         void options.channelMedia?.retain([...nextAllowed]).catch(() => {});
       }
       appliedEpoch = epoch;
       const asOf = now();
-      const rosterAsOf = complete ? asOf : list.rosterAsOf;
+      const rosterAsOf = complete && !completeScope ? asOf : list.rosterAsOf;
+      // An exact lookup never decides the list's status: one that lands after
+      // the list failed keeps its error and retry, and one that lands while a
+      // retry is loading leaves it loading. The pass, or the roster, settles it.
+      const failed =
+        exact && list.status === "error"
+          ? {
+              status: "error" as const,
+              ...(list.error !== undefined ? { error: list.error } : {}),
+            }
+          : exact && list.status === "loading"
+            ? { status: "loading" as const }
+            : { status: "ready" as const };
       setList(
         {
-          status: "ready",
+          ...failed,
           channels,
           ...(coverage ? { coverage } : {}),
           asOf,
@@ -2875,7 +2907,7 @@ export function createChannelStore(
     // Only a whole roster, saved or complete, can authorize the saved heads: a
     // lookup for one channel would skip the rest, and the roster completing
     // after the restore began would then discard every saved head.
-    if (prepared && !hydration && (cached || complete)) {
+    if (prepared && !hydration && (cached || (complete && !completeScope))) {
       const reveal = revealHydration;
       hydration = hydrate().finally(() => reveal?.());
     }
@@ -2890,7 +2922,7 @@ export function createChannelStore(
       // Catch-up delivers many batches: coalesce them into one snapshot write,
       // except revocation, which must not leave denied content on disk.
       if (persistence?.roster) {
-        if (complete) {
+        if (complete && !completeScope) {
           completeRosterRevision++;
           // A channel in transition that the scan left out is undecided, not
           // absent: its saved row stays, or a restart would lose the signer.
@@ -2902,7 +2934,10 @@ export function createChannelStore(
         for (const [id, removal] of removals) queueRosterRemoval(id, removal);
         if (revoked) {
           for (const id of lost)
-            if (!removals.has(id) && (!complete || complete.has(id)))
+            if (
+              !removals.has(id) &&
+              (!complete || complete.has(id) || !!completeScope?.has(id))
+            )
               queueRosterRemoval(id, { observedAt });
           saveDiscovery();
         } else discoverySave ??= setTimeout(saveDiscovery, 500);
@@ -2923,7 +2958,11 @@ export function createChannelStore(
         follow === "retry",
         // A complete scan's omissions that are still in transition have no
         // event to schedule them by.
-        complete ? discovery.undecidedMembership() : [],
+        complete
+          ? discovery
+              .undecidedMembership()
+              .filter((id) => !completeScope || completeScope.has(id))
+          : [],
       );
     if (!disposed && appliedEpoch === epoch) {
       for (const id of unreadable) {
@@ -3421,6 +3460,8 @@ export function createChannelStore(
     const started = discovery.rosterVersions();
     const scanObservations = new Set<string>();
     const scanGeneration = cleared;
+    // A newer pass supersedes this one's late group reconcile.
+    const pass = ++passes;
     const observedAt = now();
     const overflowRevision = discovery.overflowRevision;
     let readingRoster = true;
@@ -3441,6 +3482,8 @@ export function createChannelStore(
       const readRosterPage = async (
         group: keyof typeof rosterLimits,
         after: RelayEvent | undefined,
+        signal = controller.signal,
+        stale = () => disposed || generation !== epoch,
       ) => {
         let limit = rosterLimits[group];
         for (;;) {
@@ -3451,14 +3494,21 @@ export function createChannelStore(
                   kinds: [39002],
                   ...consistency,
                   "#p": [transport.viewer],
-                  ...(group === "system" ? { "#t": ["system"] } : {}),
+                  ...(group === "ordinary" ? {} : { "#t": [group] }),
                   limit,
                   ...(after
                     ? { until: after.created_at, before_id: after.id }
                     : {}),
                 },
               ],
-              { signal: controller.signal, deadlineMs: LARGE_READ_DEADLINE_MS },
+              {
+                signal,
+                deadlineMs: LARGE_READ_DEADLINE_MS,
+                // Each pass reads its own groups: one joined to an older
+                // pass's request in flight would apply that pass's omissions
+                // as its own.
+                ...(group === "group" ? { fresh: true } : {}),
+              },
             );
             rosterLimits[group] = limit;
             // A full reduced page is still partial evidence of membership.
@@ -3467,9 +3517,8 @@ export function createChannelStore(
             if (
               !(error instanceof RelayReadTooLarge) ||
               limit === 1 ||
-              disposed ||
-              generation !== epoch ||
-              controller.signal.aborted
+              stale() ||
+              signal.aborted
             )
               throw error;
             limit = Math.floor(limit / 2);
@@ -3482,8 +3531,14 @@ export function createChannelStore(
       // other channel's. They apply with the first roster page, never before
       // it: applying commits the list as ready.
       let system: RelayEvent[] = [];
-      if (transport.channelIdentity) {
+      /** One opt-in type's viewer rosters, or undefined once `stale`. */
+      const scanOptIn = async (
+        optIn: "system" | "group",
+        signal: AbortSignal,
+        stale: () => boolean,
+      ) => {
         let systemCursor: RelayEvent | undefined;
+        const found: RelayEvent[] = [];
         for (;;) {
           if (scannedBytes >= discovery.maxBytes)
             throw new ReadError(
@@ -3491,10 +3546,12 @@ export function createChannelStore(
               "System channel discovery exceeded its read budget",
             );
           const { rosters, short } = await readRosterPage(
-            "system",
+            optIn,
             systemCursor,
+            signal,
+            stale,
           );
-          if (disposed || generation !== epoch) return;
+          if (stale()) return undefined;
           scannedBytes += listByteSize(rosters);
           const members = rosters
             .filter(
@@ -3502,7 +3559,7 @@ export function createChannelStore(
                 event.kind === 39002 &&
                 event.pubkey === transport.relayAuthor &&
                 hasTag(event, "p", transport.viewer) &&
-                hasTag(event, "t", "system") &&
+                hasTag(event, "t", optIn) &&
                 tag(event, "d"),
             )
             .sort(
@@ -3523,17 +3580,181 @@ export function createChannelStore(
               "invalid-response",
               "System channel discovery cursor did not advance",
             );
-          for (const event of members) {
+          found.push(...members);
+          if (short) return { found, paged: !!systemCursor };
+          systemCursor = last;
+        }
+      };
+      // Groups are opted in the same way, but read beside the ordinary pass,
+      // never ahead of it: a stalled group read must not hold up the channel
+      // list. Their ids join the complete set when the scan is back by then.
+      // A scan that isn't, or failed, proves no group lost: every group the
+      // viewer still holds stays in the complete set. One still out is waited
+      // for once the list is ready, and this pass reconciles its groups then
+      // (`reconcileGroups`). A group already lost stays lost: its kept roster
+      // is no evidence.
+      let groups: readonly RelayEvent[] | "skipped" | "cancelled" | undefined;
+      let groupsPaged = false;
+      let groupsMerged = false;
+      // Applying this pass's own complete roster moves `epoch`, and can retire
+      // the reads in flight, so a group scan is stale only once the session's
+      // cache is.
+      const groupsStale = () => disposed || scanGeneration !== cleared;
+      const scanGroups = () => {
+        const groupController = new AbortController();
+        controllers.add(groupController);
+        return scanOptIn("group", groupController.signal, groupsStale)
+          .then(
+            (scan) => {
+              groups = scan?.found ?? "skipped";
+              groupsPaged = !!scan?.paged;
+            },
+            (error: unknown) => {
+              groups =
+                error instanceof DOMException && error.name === "AbortError"
+                  ? "cancelled"
+                  : "skipped";
+            },
+          )
+          .finally(() => controllers.delete(groupController));
+      };
+      const groupScan =
+        transport.channelIdentity && transport.groups
+          ? scanGroups()
+          : undefined;
+      /** The groups the complete set kept for a scan still out, which
+       * `reconcileGroups` judges once it is back. */
+      let heldGroups: Set<string> | undefined;
+      const mergeGroups = (final: boolean): readonly RelayEvent[] => {
+        if (!groupScan || groupsMerged) return [];
+        if (Array.isArray(groups)) {
+          groupsMerged = true;
+          // A roster can move ahead of a paged scan's cursor, as below, so
+          // its pass needs the same omission confirmation.
+          if (groupsPaged) paged = true;
+          const found: readonly RelayEvent[] = groups;
+          for (const event of found) {
             const id = tag(event, "d");
             if (id) ids.add(id);
           }
-          system.push(...members);
-          if (short) break;
-          systemCursor = last;
-          // A roster can move ahead of this cursor mid-scan, as below, so a
-          // paged system read needs the same omission confirmation.
-          paged = true;
+          return found;
         }
+        if (!final) return [];
+        groupsMerged = true;
+        const held = new Set<string>();
+        for (const [id, roster] of started)
+          if (discovery.authorized(id) && tag(roster, "t") === "group") {
+            ids.add(id);
+            held.add(id);
+          }
+        if (groups !== "skipped") heldGroups = held;
+        return [];
+      };
+      /** Reconciles the groups this pass held for a scan still out, once the
+       * scan is back and the pass has finished: by the same applyDiscovery
+       * rules as the pass, with the complete set scoped to those groups, so an
+       * omission can only drop one of them and never an ordinary channel. A
+       * paged scan's omissions are confirmed by id first. A failed scan, or
+       * one a newer pass or a cleared cache superseded, changes nothing; one
+       * this pass's own revocation cancelled is asked once more. Never decides
+       * the list's status. */
+      const reconcileGroups = async (held: ReadonlySet<string>) => {
+        if (!groupScan) return;
+        const current = () =>
+          !disposed && scanGeneration === cleared && pass === passes;
+        await groupScan;
+        if (groups === "cancelled" && current()) await scanGroups();
+        if (!current() || !Array.isArray(groups)) return;
+        const found: readonly RelayEvent[] = groups;
+        const scanned = new Set(
+          found.flatMap((event) => tag(event, "d") ?? []),
+        );
+        const groupComplete = new Set(scanned);
+        if (groupsPaged) {
+          const versions = discovery.rosterVersions();
+          const omitted = [...held].filter(
+            (id) =>
+              !scanned.has(id) &&
+              versions.get(id) === started.get(id) &&
+              discovery.authorized(id),
+          );
+          const confirming = new AbortController();
+          controllers.add(confirming);
+          try {
+            for (
+              let offset = 0;
+              offset < omitted.length;
+              offset += DISCOVERY_CONFIRM_LIMIT
+            ) {
+              // A failed confirmation proves no loss: the held groups stay.
+              const confirmations = await readListed(
+                omitted.slice(offset, offset + DISCOVERY_CONFIRM_LIMIT),
+                consistency.consistency === "strong",
+                confirming.signal,
+              ).catch(() => undefined);
+              if (!confirmations || !current()) return;
+              for (const event of confirmations) {
+                const id = tag(event, "d");
+                if (id) groupComplete.add(id);
+              }
+              applyDiscovery(confirmations, {
+                observedAt,
+                follow: "retry",
+                exact: true,
+              });
+            }
+          } finally {
+            controllers.delete(confirming);
+          }
+          if (!current()) return;
+        }
+        // A group it drops revokes access, which cancels every read in
+        // flight: an ordinary metadata confirmation it interrupts starts again
+        // once it has settled, rather than waiting for recovery.
+        const confirming = confirmingMetadata
+          ? metadataConfirmation
+          : undefined;
+        applyDiscovery(found, {
+          ...(discovery.overflowRevision === overflowRevision
+            ? {
+                complete: groupComplete,
+                // The groups it returned are judged too, so a group a lagging
+                // read omitted is restored when the same roster comes back.
+                completeScope: new Set([...held, ...scanned]),
+                started,
+              }
+            : {}),
+          observedAt,
+          follow: "retry",
+          exact: true,
+        });
+        if (confirming)
+          void confirming.then(() => {
+            if (!disposed) void confirmMetadata();
+          });
+        // An exact lookup each, as a link would read it: one that fails
+        // leaves the group unnamed for the next pass.
+        const fresh = [...scanned].filter((id) => !discovery.named(id));
+        for (let offset = 0; offset < fresh.length; offset += 128)
+          void resolve(
+            fresh.slice(offset, offset + 128),
+            undefined,
+            true,
+          ).catch(() => {});
+      };
+      if (transport.channelIdentity) {
+        const found = await scanOptIn(
+          "system",
+          controller.signal,
+          () => disposed || generation !== epoch,
+        );
+        if (!found) return;
+        if (found.paged) paged = true;
+        for (const event of found.found) {
+          const id = tag(event, "d");
+          if (id) ids.add(id);
+        }
+        system.push(...found.found);
       }
       // Bound scanned bytes as well as retained evidence, including repeated versions.
       for (;;) {
@@ -3567,6 +3788,7 @@ export function createChannelStore(
           ) &&
           (short || !!last);
         const shortPage = advances && short;
+        system.push(...mergeGroups(shortPage));
         const pageComplete = shortPage ? ids : undefined;
         const evidence = system.length ? [...system, ...rosters] : rosters;
         system = [];
@@ -3598,6 +3820,15 @@ export function createChannelStore(
         cursor = last;
         paged = true;
       }
+      // A pass that stopped short of a complete read still applies groups
+      // that are back, or picks them up when they come.
+      const lateGroups = mergeGroups(true);
+      if (lateGroups.length)
+        applyDiscovery(lateGroups, {
+          observedAt,
+          scanObservations,
+          follow: "retry",
+        });
       if (complete && !retainedComplete) {
         denyAllOnFailure = false;
         const current = discovery.rosterVersions();
@@ -3642,6 +3873,9 @@ export function createChannelStore(
         scanObservations.clear();
         transport.rosterComplete?.();
       }
+      // The pass's own completeness is done: groups it held for their scan
+      // are reconciled on their own when it is back, never holding the pass.
+      if (heldGroups) void reconcileGroups(heldGroups);
       // Saved metadata of a channel the viewer has not joined, as a public
       // preview's, is read again here too: the roster read never returns it.
       const outsideRoster = [...pendingMetadata].filter(
@@ -3787,6 +4021,83 @@ export function createChannelStore(
       }
     }
   }
+  /** Reads again the metadata still unconfirmed, as after a continuous
+   * resume that skips the roster read and so the discovery that would. In
+   * discovery's bounded batches, beside a discovery already reading it.
+   * One that does not finish, failed or cancelled, owes a discovery
+   * (`rosterOwed`), which recovery and Retry dispatch within the relay's
+   * cooldown. */
+  function confirmMetadata(): Promise<void> {
+    const run = readUnconfirmedMetadata();
+    metadataConfirmation = run;
+    return run;
+  }
+  async function readUnconfirmedMetadata() {
+    if (
+      disposed ||
+      !transport ||
+      !discovery ||
+      options.cachedOnly ||
+      confirmingMetadata ||
+      listBusy
+    )
+      return;
+    const ids = [...pendingMetadata].filter(authorized);
+    if (!ids.length) return;
+    const generation = epoch;
+    const controller = new AbortController();
+    controllers.add(controller);
+    confirmingMetadata = true;
+    let finished = false;
+    const omittedPreviews = new Map<string, OmittedPreview>();
+    try {
+      for (let offset = 0; offset < ids.length; offset += DISCOVERY_LIMIT) {
+        const batch = ids.slice(offset, offset + DISCOVERY_LIMIT);
+        const versions = new Map(
+          batch.map((id) => [id, discovery.metadataVersion(id)]),
+        );
+        const observedAt = now();
+        const metadata = await transport.read(
+          [
+            {
+              kinds: [39000],
+              authors: [transport.relayAuthor],
+              "#d": batch,
+              limit: DISCOVERY_LIMIT,
+            },
+          ],
+          { signal: controller.signal, priority: "background", fresh: true },
+        );
+        if (disposed || generation !== epoch) return;
+        applyDiscovery(metadata);
+        for (const id of batch)
+          if (
+            !discovery.authorized(id) &&
+            omittedPreview(id, metadata, versions)
+          )
+            omittedPreviews.set(id, {
+              version: versions.get(id),
+              observedAt,
+            });
+      }
+      finished = true;
+      denyOmitted(omittedPreviews);
+    } catch (error) {
+      if (
+        !disposed &&
+        generation === epoch &&
+        error instanceof ReadError &&
+        error.retryAfterMs !== undefined
+      )
+        listRetryAt = performance.now() + error.retryAfterMs;
+    } finally {
+      controllers.delete(controller);
+      confirmingMetadata = false;
+      // A revocation elsewhere cancels this read too, but not the need.
+      if (!finished && !disposed && [...pendingMetadata].some(authorized))
+        metadataOwed = true;
+    }
+  }
   /** Resolve only returned/demanded nonmember channels, through the verified reader.
    *
    * Search, channel-writes.ts `refresh`, findLabeled, and session.ts membership
@@ -3800,9 +4111,10 @@ export function createChannelStore(
    *   "admits a created ... channel through the store's exact read without
    *   rediscovering the roster". A member addition to a joined channel is
    *   confirmed by `refreshRoster` below, not by widening this filter.
-   * - Events apply through `applyDiscovery`, which always commits the list as
-   *   `ready`. Only resolve into a list discovery has already made ready; on an
-   *   idle, loading or error list this would publish a ready list holding just
+   * - Events apply through `applyDiscovery`, which commits the list as `ready`
+   *   (unless `exact`, which keeps an error or loading list as it is). Only
+   *   resolve into a list discovery has already made ready; on an idle,
+   *   loading or error list this would publish a ready list holding just
    *   these channels and hide a failed initial discovery. See "creates a channel
    *   during initial discovery without committing a list of only that channel";
    *   its check that every ready snapshot carries the first page's channel is
@@ -4027,6 +4339,7 @@ export function createChannelStore(
         deferPreviewAccessRestored: true,
         observedAt,
         follow: "retry",
+        exact: true,
       },
     );
     // Successful verified lookup may restore the same public version after
@@ -4806,6 +5119,155 @@ export function createChannelStore(
       })
       .sort(compareChannelAge);
   }
+  /** Settles once discovery has made the list ready, starting it if needed;
+   * rejects with the list's error. Exact reads commit the list as ready, so
+   * they may only extend a list that already is. */
+  function listReady(signal?: AbortSignal) {
+    if (list.status === "ready") return Promise.resolve();
+    return new Promise<void>((resolve, reject) => {
+      const stop = () => {
+        unsubscribe();
+        signal?.removeEventListener("abort", aborted);
+      };
+      const aborted = () => {
+        stop();
+        reject(signal?.reason);
+      };
+      const unsubscribe = subscribe(listListeners, () => {
+        if (list.status === "ready") {
+          stop();
+          resolve();
+        } else if (list.status === "error") {
+          stop();
+          reject(new Error(list.error ?? "Channels couldn't load."));
+        }
+      });
+      signal?.addEventListener("abort", aborted, { once: true });
+      if (signal?.aborted) return aborted();
+      if (!persistence?.readStartup) void discover();
+      else void restore().then(() => discover());
+    });
+  }
+  /** The community's groups, oldest first, up to one page, or the groups
+   * `ids` names. The relay leaves groups out of every read that does not ask
+   * for them by type, so this is their only listing. Matches become readable
+   * through `get`; they never enter `list()`. */
+  async function findGroups(
+    settings?: ChannelReadOptions & { ids?: readonly string[] },
+  ): Promise<readonly ChannelSummary[]> {
+    if (disposed || !transport || !discovery || options.cachedOnly)
+      throw new Error("Relay is unavailable");
+    const { ids: only, ...read } = settings ?? {};
+    if (only && (!only.length || only.length > LABELED_CHANNEL_PAGE))
+      throw new Error("Invalid group lookup");
+    await listReady(read.signal);
+    read.signal?.throwIfAborted();
+    const generation = epoch;
+    const consistency = read.consistency
+      ? { consistency: read.consistency }
+      : {};
+    const relaySigned = (event: RelayEvent, kind: number) =>
+      event.kind === kind &&
+      event.pubkey === transport.relayAuthor &&
+      tag(event, "t") === "group" &&
+      tag(event, "d");
+    const stale = () => {
+      read.signal?.throwIfAborted();
+      if (disposed || generation !== epoch)
+        throw new DOMException("Stale group lookup", "AbortError");
+    };
+    const metadata = await transport.read(
+      [
+        {
+          kinds: [39000],
+          ...consistency,
+          authors: [transport.relayAuthor],
+          "#t": ["group"],
+          ...(only ? { "#d": [...only] } : {}),
+          limit: only ? only.length : LABELED_CHANNEL_PAGE,
+        },
+      ],
+      { ...read, fresh: true },
+    );
+    stale();
+    const wanted = new Set(only);
+    const ids = [
+      ...new Set(
+        metadata.flatMap((event) => {
+          const id = relaySigned(event, 39000);
+          return id && (!only || wanted.has(id)) ? [id] : [];
+        }),
+      ),
+    ];
+    if (!ids.length) return [];
+    // Anyone in the community may see who is in a group, so the found
+    // groups' rosters are read too; discovery keeps only the viewer's own. A
+    // roster can run to hundreds of KB, so the reads stay small, as member
+    // counts' do.
+    const chunks: string[][] = [];
+    for (let start = 0; start < ids.length; start += MEMBER_COUNT_CHUNK)
+      chunks.push(ids.slice(start, start + MEMBER_COUNT_CHUNK));
+    const rosterEvents = (
+      await Promise.all(
+        chunks.map((chunk) =>
+          transport.read(
+            [
+              {
+                kinds: [39002],
+                ...consistency,
+                authors: [transport.relayAuthor],
+                "#t": ["group"],
+                "#d": chunk,
+                limit: chunk.length,
+              },
+            ],
+            { ...read, fresh: true },
+          ),
+        ),
+      )
+    ).flat();
+    stale();
+    const found = new Set(ids);
+    const rosters = new Map<string, RelayEvent>();
+    for (const event of rosterEvents) {
+      const id = relaySigned(event, 39002);
+      const known = id && rosters.get(id);
+      if (
+        id &&
+        found.has(id) &&
+        (!known || event.created_at > known.created_at)
+      )
+        rosters.set(id, event);
+    }
+    // `resolve` skips groups discovery already holds, so another person's
+    // rename would never reach them: newer metadata replaces what it holds.
+    const newer = metadata.filter((event) => {
+      const id = relaySigned(event, 39000);
+      const held = id && found.has(id) && discovery.metadataVersion(id);
+      return !!held && event.created_at > held.created_at;
+    });
+    if (newer.length) applyDiscovery(newer, { exact: true });
+    await resolve(ids, { ...read, viewerLookup: true }, true);
+    stale();
+    return ids
+      .flatMap((id) => {
+        const channel = discovery.get(id);
+        const roster = rosters.get(id);
+        if (channel?.channelType !== "group") return [];
+        if (!roster) return [channel];
+        // The fresh roster decides both who's in it and the viewer's role.
+        const { viewerRole: _stale, ...rest } = channel;
+        const viewerRole = rosterViewerRole(roster, transport.viewer);
+        return [
+          {
+            ...rest,
+            members: rosterKeys(roster),
+            ...(viewerRole ? { viewerRole } : {}),
+          },
+        ];
+      })
+      .sort(compareChannelAge);
+  }
   /** An open channel's current read-only preview, as name search admits it. */
   function previewable(id: string) {
     const channel = discovery?.get(id);
@@ -5296,6 +5758,8 @@ export function createChannelStore(
     findLabeled,
     channelIdentity: () =>
       transport ? transport.channelIdentity === true : undefined,
+    // Only where the relay advertises groups, so Settings can hide them.
+    ...(transport?.groups ? { findGroups } : {}),
     matchPublic,
     readDirectory,
     anyChannel,
@@ -6093,77 +6557,8 @@ export function createChannelStore(
         }
       if (changed) setList(list, true);
     },
-    /** Reads again the metadata still unconfirmed, as after a continuous
-     * resume that skips the roster read and so the discovery that would. In
-     * discovery's bounded batches, beside a discovery already reading it.
-     * One that does not finish, failed or cancelled, owes a discovery
-     * (`rosterOwed`), which recovery and Retry dispatch within the relay's
-     * cooldown. */
-    async confirmMetadata() {
-      if (
-        disposed ||
-        !transport ||
-        !discovery ||
-        options.cachedOnly ||
-        confirmingMetadata ||
-        listBusy
-      )
-        return;
-      const ids = [...pendingMetadata].filter(authorized);
-      if (!ids.length) return;
-      const generation = epoch;
-      const controller = new AbortController();
-      controllers.add(controller);
-      confirmingMetadata = true;
-      let finished = false;
-      const omittedPreviews = new Map<string, OmittedPreview>();
-      try {
-        for (let offset = 0; offset < ids.length; offset += DISCOVERY_LIMIT) {
-          const batch = ids.slice(offset, offset + DISCOVERY_LIMIT);
-          const versions = new Map(
-            batch.map((id) => [id, discovery.metadataVersion(id)]),
-          );
-          const observedAt = now();
-          const metadata = await transport.read(
-            [
-              {
-                kinds: [39000],
-                authors: [transport.relayAuthor],
-                "#d": batch,
-                limit: DISCOVERY_LIMIT,
-              },
-            ],
-            { signal: controller.signal, priority: "background", fresh: true },
-          );
-          if (disposed || generation !== epoch) return;
-          applyDiscovery(metadata);
-          for (const id of batch)
-            if (
-              !discovery.authorized(id) &&
-              omittedPreview(id, metadata, versions)
-            )
-              omittedPreviews.set(id, {
-                version: versions.get(id),
-                observedAt,
-              });
-        }
-        finished = true;
-        denyOmitted(omittedPreviews);
-      } catch (error) {
-        if (
-          !disposed &&
-          generation === epoch &&
-          error instanceof ReadError &&
-          error.retryAfterMs !== undefined
-        )
-          listRetryAt = performance.now() + error.retryAfterMs;
-      } finally {
-        controllers.delete(controller);
-        confirmingMetadata = false;
-        // A revocation elsewhere cancels this read too, but not the need.
-        if (!finished && !disposed && [...pendingMetadata].some(authorized))
-          metadataOwed = true;
-      }
+    confirmMetadata() {
+      return confirmMetadata();
     },
     /** A disconnected stream invalidates a head's freshness lease, not its content.
      * Inactive cached heads will revalidate when demanded, without an all-roster read.

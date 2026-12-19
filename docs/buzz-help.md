@@ -107,6 +107,17 @@ if that desktop app is up and running.
   elsewhere and keep working while that computer is off, but can't open its
   files.
 - **Teams**: saved groups of agents that can be mentioned together and carry instructions.
+- **Groups**: named lists of people in a community. The Groups plugin is off
+  by default; turn it on in **Settings → Plugins → Manage plugins** to add a
+  **Groups** page to the sidebar's **Plugins** card.
+  Anyone can make one and becomes its owner. Owners and admins add and remove
+  people and rename the group; owners can make others owners too. Anyone in a
+  group can leave it, except its only owner. Everyone in the community can see
+  who's in it, and the group page names whom to ask to join. Groups hold people
+  only, not agents, and never appear in the channel list. The relay must
+  support them. Where the relay supports mentioning groups, owners and admins
+  can open **Mention settings** from the group's ⋯ menu to let anyone mention the
+  group and to set the handle people use, such as `@design-team`.
 - **Canvas**: shared Markdown notes for a channel.
 - **Memory**: an agent's own notes, shown in its **Memory** tab. For an agent
   that runs on this device, you can edit, add or delete entries there
@@ -165,8 +176,9 @@ if that desktop app is up and running.
   **Small** (default), **Medium** and **Large**. Interface size scales them with
   the text.
 - **Left Sidebar**: a stack of cards. The **Plugins** card includes your pinned
-  plugin pages. Open **All plugins** to find other pages, pin or unpin a plugin,
-  or reorder your pins. Then come **Solo**,
+  plugin pages, such as **Agents** and **Workflows**. Open **All plugins** to
+  find other pages, pin or unpin a plugin, or reorder your pins. Then come
+  **Solo**,
   **Favorites**, your workspaces (which organize groups of channels/chats/dms),
   **Team** and **Direct messages**, with "new" buttons for creating more of the
   same. Cards that plugins add, including extra Solo sections, start at the

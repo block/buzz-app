@@ -478,7 +478,7 @@ export function MentionCompletion({
         query.query,
       );
     const withdraw = publish({
-      ...(model.outsidePending ? { waiting: true } : {}),
+      ...(admitted && model.outsidePending ? { waiting: true } : {}),
       spaceId: quiet
         ? matching.find(({ recipient }) => recipient.pubkey === model.spaceId)
             ?.recipient.pubkey

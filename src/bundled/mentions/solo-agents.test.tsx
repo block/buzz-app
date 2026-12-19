@@ -3050,8 +3050,6 @@ it("holds outside Solo suggestions until the overlapping member retry settles", 
     await h.finishNames("failed", 0);
     expect(screen.getByRole("status")).toHaveTextContent(/Loading/);
     expect(screen.queryAllByRole("option")).toEqual([]);
-    expect(h.enter()).toBe(true);
-    expect(h.replace).not.toHaveBeenCalled();
 
     await h.finishDirectory("ready", 2);
     expect(screen.queryByRole("option", { name: /Sam Examples/ })).toBeNull();

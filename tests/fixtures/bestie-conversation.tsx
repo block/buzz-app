@@ -82,6 +82,7 @@ const owner = createRelaySession(
       (
         await Promise.all(
           filters.map(async (filter) => {
+            if (filter.thread_window && filter["#e"]) await threadsHeld;
             if (filter.thread_window)
               return threadWindowPage(
                 {
@@ -124,7 +125,10 @@ const owner = createRelaySession(
             return roots.flatMap((root, index) =>
               filter.ids?.includes(root.id) || filter["#e"]?.includes(root.id)
                 ? [root, ...replies.slice(index, index + 1)]
-                : [],
+                : replies.filter(
+                    (reply, at) =>
+                      at === index && filter.ids?.includes(reply.id),
+                  ),
             );
           }),
         )
@@ -196,8 +200,20 @@ const panels = {
   resolve: (target: string) =>
     profilePanel.matches(target) ? profilePanel : undefined,
 };
+// A test can hold thread reads to act while a thread is still loading.
+let threadsHeld: Promise<void> | undefined;
+let releaseThreads = () => {};
 Object.assign(window, {
   bestieFixture: {
+    holdThreads() {
+      threadsHeld = new Promise((resolve) => {
+        releaseThreads = () => {
+          threadsHeld = undefined;
+          resolve();
+        };
+      });
+    },
+    releaseThreads: () => releaseThreads(),
     back: navigator.back,
     forward: navigator.forward,
     target: () => navigator.snapshot().entry.target,
@@ -205,6 +221,7 @@ Object.assign(window, {
     tabs: channelTabs(owner.session, navigator),
     channelId: id,
     rootIds: roots.map((root) => root.id),
+    replyIds: replies.map((reply) => reply.id),
   },
 });
 function Fixture() {

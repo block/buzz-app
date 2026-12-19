@@ -1,7 +1,7 @@
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
 import { NavigationItem } from "./NavigationItem";
 import { IconButton } from "./IconButton";
-import { Input } from "./Input";
+import { RenameField } from "./RenameField";
 import { Tooltip } from "./Tooltip";
 import {
   ContextMenuRoot,
@@ -290,13 +290,21 @@ export function Tabs<Value extends string>({
                 />
               )}
               {item.onRename && renaming === item.value && (
-                <TabRename
-                  label={item.label}
-                  onDone={(name) => {
-                    setRenaming(undefined);
-                    if (name !== undefined) item.onRename?.(name);
-                  }}
-                />
+                <span className="buzz-tabs-rename">
+                  <RenameField
+                    name={item.label}
+                    label="Tab name"
+                    returnFocus={(field) =>
+                      field
+                        .closest(".buzz-tabs-item")
+                        ?.querySelector<HTMLElement>('[role="tab"]')
+                    }
+                    onDone={(name) => {
+                      setRenaming(undefined);
+                      if (name !== undefined) item.onRename?.(name);
+                    }}
+                  />
+                </span>
               )}
             </TabMenu>
           );
@@ -486,71 +494,6 @@ function TabMenu({
         )}
       </MenuPopup>
     </ContextMenuRoot>
-  );
-}
-
-/** Edits a tab's name over the tab; Enter or leaving saves, Escape cancels. */
-function TabRename({
-  label,
-  onDone,
-}: {
-  label: string;
-  onDone(name: string | undefined): void;
-}) {
-  const done = useRef(false);
-  const initial = useRef(label);
-  const finish = (input: HTMLInputElement, name: string | undefined) => {
-    if (done.current) return;
-    done.current = true;
-    const tab = input
-      .closest(".buzz-tabs-item")
-      ?.querySelector<HTMLElement>('[role="tab"]');
-    onDone(name?.trim() === initial.current ? undefined : name);
-    // Enter and Escape return to the tab; leaving keeps focus where it went.
-    if (input === document.activeElement) tab?.focus();
-  };
-  return (
-    <span className="buzz-tabs-rename">
-      <Input
-        controlSize="sm"
-        aria-label="Tab name"
-        defaultValue={label}
-        autoFocus
-        // The field keeps its own text menu and middle-click paste rather than
-        // the tab's.
-        onContextMenu={(event) => event.stopPropagation()}
-        onMouseDown={(event) => event.stopPropagation()}
-        onAuxClick={(event) => event.stopPropagation()}
-        onFocus={(event) => event.currentTarget.select()}
-        onBlur={(event) =>
-          finish(event.currentTarget, event.currentTarget.value)
-        }
-        onKeyDown={(event) => {
-          // The tab list would take arrows, Home and End at either end of the
-          // text; other keys still reach the app's shortcuts.
-          if (
-            event.key.startsWith("Arrow") ||
-            event.key === "Home" ||
-            event.key === "End"
-          )
-            event.stopPropagation();
-          // WebKit's IME commit Enter arrives after composition ends.
-          if (
-            event.nativeEvent.isComposing ||
-            event.nativeEvent.keyCode === 229
-          )
-            return;
-          if (event.key === "Enter" || event.key === "Escape") {
-            event.preventDefault();
-            event.stopPropagation();
-            finish(
-              event.currentTarget,
-              event.key === "Enter" ? event.currentTarget.value : undefined,
-            );
-          }
-        }}
-      />
-    </span>
   );
 }
 

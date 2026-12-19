@@ -736,7 +736,7 @@ export function PageTabs({
       key: ++sheetKey.current,
       channelId,
       rootId,
-      ...(messageId && messageId !== rootId && { messageId }),
+      messageId,
     });
   };
   // A message opened without its thread's root reads as the root until the
@@ -778,7 +778,12 @@ export function PageTabs({
       if (!mounted.current || !workspace) return false;
       const rootId = threadRootId ?? messageId;
       if (inlineHere(channelId, rootId)) {
-        showSheet(channelId, rootId, messageId);
+        // A bare link is not a verified root, even if its IDs coincide.
+        showSheet(
+          channelId,
+          rootId,
+          messageId === threadRootId ? undefined : messageId,
+        );
         return true;
       }
       // Beside the page: a reply in its thread's tab, a message whose
@@ -1123,7 +1128,9 @@ export function PageTabs({
                                         ? showSheet(
                                             primaryChannel.id,
                                             rootId,
-                                            messageId,
+                                            messageId === rootId
+                                              ? undefined
+                                              : messageId,
                                             intent,
                                           )
                                         : secondary.openConversationThread(

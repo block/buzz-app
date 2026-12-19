@@ -39,7 +39,11 @@ import { communityPresentation } from "../../features/communities/community-icon
 import { buzzOpenUrl } from "../../features/navigation/buzz-links";
 import { splitPartition } from "../../features/relay/partition";
 import { useIdentityNames } from "../../features/identity-names/react";
-import { usePresenceStatus } from "../../features/presence/react";
+import {
+  presenceBadge,
+  presenceDescription,
+  usePresenceStatus,
+} from "../../features/presence/react";
 import { profileTarget } from "../../features/profiles/target";
 import {
   otherVerifiedName,
@@ -192,10 +196,10 @@ function MemberAvatar({
         src={avatarMedia(picture, session.media)}
         size="default"
         shape={agent ? "squircle" : "circle"}
-        statusBadge={presence === "unknown" ? undefined : presence}
+        statusBadge={presenceBadge(presence)}
       />
       <span className="sr-only" id={descriptionId}>
-        {presence === "unknown" ? "" : `Presence: ${presence}`}
+        {presenceDescription(presence)}
       </span>
     </>
   );

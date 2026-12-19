@@ -39,6 +39,12 @@ import {
 import type { VerifiedProfile } from "../relay/verified-profile";
 import { peopleRelationships } from "../profiles/relationships";
 import { useChipRemoval } from "./useChipRemoval";
+import type { Presence } from "../presence/presence";
+import {
+  PresenceAvatar,
+  presenceBadge,
+  usePresenceStatus,
+} from "../presence/react";
 import styles from "./NewMessage.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 
@@ -481,15 +487,6 @@ export function RecipientPicker({
     onChange(selection.current);
     focus();
   }
-  const avatar = (person: Recipient, small = false) => (
-    <Avatar
-      alt=""
-      fallback={person.name}
-      src={avatarMedia(person.picture, session.media)}
-      size={small ? "small" : "default"}
-      shape={person.isAgent ? "squircle" : "circle"}
-    />
-  );
   const renderOption = (person: VerifiedPerson<Recipient>, index: number) => (
     <RecipientOption
       key={person.pubkey}
@@ -500,6 +497,7 @@ export function RecipientPicker({
       verified={verifiedDetail(person)}
       query={needle}
       media={session.media}
+      presence={session.presence}
       position={index + 1}
       count={keys.length}
     />
@@ -595,12 +593,27 @@ export function RecipientPicker({
                   );
                 }}
               >
-                {avatar(person, true)}
+                {/* Profile priority: a chosen person is about to be messaged. */}
+                <PresenceAvatar
+                  alt=""
+                  fallback={person.name}
+                  src={avatarMedia(person.picture, session.media)}
+                  size="small"
+                  shape={person.isAgent ? "squircle" : "circle"}
+                  presence={session.presence}
+                  pubkey={person.pubkey}
+                  profile
+                  spoken={false}
+                />
                 <span className={styles.removeIcon}>
                   <XIcon size={12} aria-hidden="true" />
                 </span>
               </button>
               <span className={styles.chipName}>{person.name}</span>
+              <ChipPresence
+                pubkey={person.pubkey}
+                presence={session.presence}
+              />
               {discriminator(person) && (
                 <span className={styles.agent}>{discriminator(person)}</span>
               )}
@@ -885,6 +898,20 @@ function optionKey(target: EventTarget | null) {
     : undefined;
 }
 
+/** The chip's remove button is named for removal, so its status is spoken here. */
+function ChipPresence({
+  pubkey,
+  presence,
+}: {
+  pubkey: string;
+  presence: Presence;
+}) {
+  const status = usePresenceStatus(presence, pubkey, true);
+  return status === "unknown" ? null : (
+    <span className="sr-only">, {status}</span>
+  );
+}
+
 /** Hover changes two rows; the other avatars and labels keep their render. */
 const RecipientOption = memo(function RecipientOption({
   person,
@@ -894,6 +921,7 @@ const RecipientOption = memo(function RecipientOption({
   verified,
   query,
   media,
+  presence,
   position,
   count,
 }: {
@@ -905,9 +933,11 @@ const RecipientOption = memo(function RecipientOption({
   verified: string | undefined;
   query: string;
   media: RelaySession["media"];
+  presence: Presence;
   position: number;
   count: number;
 }) {
+  const status = usePresenceStatus(presence, person.pubkey);
   return (
     <NavigationItem
       id={id}
@@ -916,7 +946,7 @@ const RecipientOption = memo(function RecipientOption({
       role="option"
       aria-posinset={position}
       aria-setsize={count}
-      aria-label={`${[person.name, discriminator].filter(Boolean).join(" ")}${verified ? `, ${verified}` : ""}${person.isAgent ? ", Agent" : ""}`}
+      aria-label={`${[person.name, discriminator].filter(Boolean).join(" ")}${verified ? `, ${verified}` : ""}${person.isAgent ? ", Agent" : ""}${status === "unknown" ? "" : `, ${status}`}`}
       tabIndex={-1}
       selected={active}
       aria-selected={active}
@@ -928,6 +958,7 @@ const RecipientOption = memo(function RecipientOption({
           src={avatarMedia(person.picture, media)}
           size="default"
           shape={person.isAgent ? "squircle" : "circle"}
+          statusBadge={presenceBadge(status)}
         />
       }
       label={

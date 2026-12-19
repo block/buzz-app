@@ -125,8 +125,13 @@ async function setup(
   vi.spyOn(list, "clientHeight", "get").mockReturnValue(500);
   vi.spyOn(list, "scrollHeight", "get").mockReturnValue(3000);
   return {
-    /** Lays out rows in display order, each `[event, top, height]`. */
-    show(rows: readonly (readonly [RelayEvent, number, number])[]) {
+    /** Lays out rows in display order, each `[event, top, height]`, at the
+     * list's end when `atEnd`. */
+    show(
+      rows: readonly (readonly [RelayEvent, number, number])[],
+      atEnd = false,
+    ) {
+      list.scrollTop = atEnd ? 2500 : 0;
       list.replaceChildren(
         ...rows.map(([event, top, height]) => {
           const row = document.createElement("div");
@@ -230,28 +235,37 @@ it("pausing further down a tall message the relay already has as read sends noth
   );
 });
 
-it("a tall reply also sent to the channel is read past the channel's newest post", async () => {
-  const h = await setup((post, viewer) => {
-    const root = post("root", 11);
-    return [
-      root,
-      post("tall", 12, [
-        ["e", root.id, "", "reply"],
-        ["broadcast", "1"],
-        ["p", viewer],
-      ]),
-    ];
-  });
-  const [root, tall] = h.events as [RelayEvent, RelayEvent];
-  h.show([
-    [root, -60, 100],
-    [tall, 40, 1000],
-  ]);
-  h.read(tall, undefined, root);
-  await h.dwell();
-  expect(h.unread(tall)).toBe(false);
-  expect(h.unread(root)).toBe(false);
-});
+it.each([
+  { place: "start", top: 40, atEnd: false },
+  { place: "end", top: -500, atEnd: true },
+])(
+  "a tall reply also sent to the channel is read at its $place, past the channel's newest post",
+  async ({ top, atEnd }) => {
+    const h = await setup((post, viewer) => {
+      const root = post("root", 11);
+      return [
+        root,
+        post("tall", 12, [
+          ["e", root.id, "", "reply"],
+          ["broadcast", "1"],
+          ["p", viewer],
+        ]),
+      ];
+    });
+    const [root, tall] = h.events as [RelayEvent, RelayEvent];
+    h.show(
+      [
+        [root, top - 100, 100],
+        [tall, top, 1000],
+      ],
+      atEnd,
+    );
+    h.read(tall, undefined, root);
+    await h.dwell();
+    expect(h.unread(tall)).toBe(false);
+    expect(h.unread(root)).toBe(false);
+  },
+);
 
 it.each([
   { place: "a channel", dm: false },

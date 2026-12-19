@@ -476,7 +476,6 @@ export function useReading({
         const remained = ids.filter((id) => visible.has(id));
         const atBottom = !!bottom && bottom === bottomId() && !restoring?.();
         const filling =
-          !atBottom &&
           tall &&
           now.tall &&
           tall.dataset.messageId === now.tall.dataset.messageId &&

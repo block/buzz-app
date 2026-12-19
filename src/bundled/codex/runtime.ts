@@ -19,10 +19,7 @@ import type {
 } from "../../features/agents/execution";
 import { CodexExecution } from "./execution";
 import { callbackHookArgs, openHookBridge } from "./hook-bridge";
-import {
-  appendCodexReasoning,
-  reasoningPublicText,
-} from "./codex-thought-spool";
+import { reasoningPublicText } from "./codex-reasoning-text";
 import type { Host, ProcessProtection } from "../../features/host/service";
 import type { CodexHome } from "./launcher";
 import { nativeHookState } from "./hooks";
@@ -5160,7 +5157,11 @@ export class CodexRuntime {
           this.status(agent.key, key, "Working", item.command);
         if (item.type === "reasoning" && turnId) {
           const text = reasoningPublicText(item);
-          if (text) void appendCodexReasoning(turnId, item.id ?? turnId, text);
+          if (text) {
+            void import("./thought-spool.mjs").then((spool) =>
+              spool.appendCodexReasoning(turnId, item.id ?? turnId, text),
+            );
+          }
         }
         if (method === "item/completed" && item.type === "commandExecution")
           this.status(

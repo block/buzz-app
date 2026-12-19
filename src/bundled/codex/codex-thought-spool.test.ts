@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { reasoningPublicText } from "./codex-thought-spool";
+import { reasoningPublicText } from "./codex-reasoning-text";
 
 it("mirrors transcript reasoning text", () => {
   expect(

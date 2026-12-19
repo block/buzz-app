@@ -14,18 +14,14 @@ const home =
     : join(homedir(), ".local", "share", "buzz", "codex-home"));
 
 const script = join(homedir(), ".buzz", "scripts", "codex_activity.py");
-const child = spawn(
-  "/usr/bin/python3",
-  [script],
-  {
-    env: {
-      ...process.env,
-      CODEX_THREAD_ID: thread,
-      CODEX_HOME: home,
-    },
-    detached: true,
-    stdio: "ignore",
+const child = spawn("/usr/bin/python3", [script], {
+  env: {
+    ...process.env,
+    CODEX_THREAD_ID: thread,
+    CODEX_HOME: home,
   },
-);
+  detached: true,
+  stdio: "ignore",
+});
 child.unref();
 process.exit(0);

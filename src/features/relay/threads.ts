@@ -158,6 +158,7 @@ export function createThreadView({
   targetReader: sourceTargetReader = sourceReader,
   admitTarget,
   admitDiscovery = (events) => events,
+  discoveryResolved,
   seed,
   resume,
   localHistory,
@@ -186,6 +187,7 @@ export function createThreadView({
   reader: RelayReader;
   targetReader?: RelayReader;
   admitDiscovery?: (events: readonly RelayEvent[]) => readonly RelayEvent[];
+  discoveryResolved?: (id: string) => void;
   admitTarget?: (events: readonly RelayEvent[]) => readonly RelayEvent[];
   seed: RelayEvent | undefined;
   /** Ignored by exact views and by a view of a reply. */
@@ -1155,6 +1157,7 @@ export function createThreadView({
           missing = true;
           throw new Error("The selected message is unavailable.");
         }
+        if (discoveryRevision) discoveryResolved?.(messageId);
         discoveryRevision = 0;
         const reference = threadReference(event);
         rootId = reference?.rootId ?? event.id;
@@ -1416,9 +1419,6 @@ export function createThreadView({
     // An unknown target gives no authority to admit the deletion itself.
     get discoveryTarget() {
       return !rootId && !exact ? messageId : undefined;
-    },
-    get discoveryConflict() {
-      return discoveryRevision > 0;
     },
     invalidateDiscovery() {
       discoveryRevision++;

@@ -424,6 +424,7 @@ it.each(["missing", "error"])(
           request.fail(new Error("offline"));
       await flush();
       expect(exposed).toBe(false);
+      expect(read.filters[0]?.consistency).toBe("strong");
     };
     await answer(recheck);
     await loading;
@@ -431,20 +432,31 @@ it.each(["missing", "error"])(
     const retry = thread.refresh();
     await answer(h.next());
     await retry;
-    const second = h.session.thread("a", root.id);
-    expect(second.snapshot().root).toBeUndefined();
-    second.subscribe(() => {
-      const snapshot = second.snapshot();
-      exposed ||= !!snapshot.root || !!snapshot.rootVerified;
-    });
-    const reopening = second.refresh();
-    await answer(h.next());
-    await reopening;
     expect(thread.snapshot()).toMatchObject({
       status: "error",
       missing: outcome === "missing" || undefined,
       root: undefined,
     });
+    const openAgain = async () => {
+      const second = h.session.thread("a", root.id);
+      expect(second.snapshot().root).toBeUndefined();
+      expect(second.snapshot().rootVerified).toBeUndefined();
+      second.subscribe(() => {
+        const snapshot = second.snapshot();
+        exposed ||= !!snapshot.root || !!snapshot.rootVerified;
+      });
+      const reopening = second.refresh();
+      await answer(h.next());
+      await reopening;
+      expect(exposed).toBe(false);
+      second.dispose();
+    };
+    await openAgain();
+    thread.dispose();
+    await openAgain();
+    // A delayed copy arriving while closed cannot seed the next view.
+    h.traffic.receive([root]);
+    await openAgain();
   },
 );
 

@@ -1119,10 +1119,14 @@ html[data-keyboard-navigation] .attachmentImage:focus-visible {
   flex-direction: column;
   gap: var(--space-2);
   min-width: 0;
-  /* Scrolls only when even the shortest editor can't fit beside the toolbar. */
+  /* Scrolls only when even the shortest editor can't fit beside the toolbar.
+     The scrollport reaches the composer's inner edge, where the attachment
+     strip already scrolls, and keeps room for focus rings at every side. */
   overflow-y: auto;
-  padding-block-start: var(--space-1);
-  padding-inline-start: var(--space-1);
+  margin: calc(-1 * var(--space-1h)) calc(-1 * var(--space-1h))
+    calc(-1 * var(--space-1));
+  padding: calc(var(--space-1) + var(--space-1h)) var(--space-1h) var(--space-1)
+    calc(var(--space-1) + var(--space-1h));
 }
 .composerInput {
   @apply text-message;

@@ -450,6 +450,10 @@ html .sheet[data-contained-composer][data-quick] [data-thread-history-frame] {
   flex: 1 1 auto;
   min-height: 0;
 }
+/* The history takes what the reply box leaves; a long thread never squeezes it. */
+html .sheet[data-contained-composer][data-quick] [data-thread-history-frame] {
+  flex-basis: 0;
+}
 /* Keep the thread hidden until its rows and reply box are ready. */
 .sheet[data-contained-composer][data-quick]:not([data-revealed])
   > .content

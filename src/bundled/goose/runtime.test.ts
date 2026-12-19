@@ -6442,6 +6442,12 @@ describe("goose turns through the agent gateway", () => {
     try {
       await f.deliver(root, dispatched());
       await vi.waitFor(() => expect(f.fake.geese[0]?.turns).toHaveLength(1));
+      // A follow-up goose took fails with the turn, not as stopped.
+      const workingUntil = vi.fn<Delivery["workingUntil"]>();
+      await f.deliver(reply("2"), { ...dispatched(), workingUntil });
+      await vi.waitFor(() =>
+        expect(f.fake.geese[0]?.turns[0]?.steered).toHaveLength(1),
+      );
       g.opens[0]?.onEvent({
         type: "finished",
         request: 1,
@@ -6451,6 +6457,9 @@ describe("goose turns through the agent gateway", () => {
       await vi.waitFor(() => expect(f.published).toHaveLength(1));
       expect(f.published[0]?.content).toContain(refusedBy(403));
       expect(f.published[0]?.content).not.toContain(CHANGED);
+      await expect(workingUntil.mock.calls[0]?.[0]).resolves.toEqual({
+        ok: false,
+      });
     } finally {
       f.runtime.dispose();
     }
@@ -6987,11 +6996,20 @@ describe("goose turns through the agent gateway", () => {
       await vi.waitFor(() => expect(g.calls).toContain("close 1"));
       await vi.waitFor(() => expect(f.fake.geese[1]?.turns).toHaveLength(1));
       expect(f.fake.geese[1]?.turns[0]?.text).toContain("redo it");
+      // While 4 still waits, a later message neither steers 3's turn nor
+      // runs before 4.
+      await f.deliver(reply("5", "@Gander then ship it"), dispatched());
+      await flush(30);
+      expect(f.fake.geese[1]?.turns[0]?.steered).toEqual([]);
       f.fake.geese[1]?.turns[0]?.finish();
       await vi.waitFor(() => expect(f.fake.geese[2]?.turns).toHaveLength(1));
       expect(f.fake.geese[2]?.turns[0]?.text).toContain("and the docs");
+      expect(f.fake.geese[2]?.turns[0]?.text).not.toContain("then ship it");
       f.fake.geese[2]?.turns[0]?.finish();
-      await vi.waitFor(() => expect(g.calls).toContain("close 3"));
+      await vi.waitFor(() => expect(f.fake.geese[3]?.turns).toHaveLength(1));
+      expect(f.fake.geese[3]?.turns[0]?.text).toContain("then ship it");
+      f.fake.geese[3]?.turns[0]?.finish();
+      await vi.waitFor(() => expect(g.calls).toContain("close 4"));
     } finally {
       f.runtime.dispose();
     }

@@ -693,7 +693,9 @@ function relayReading(
    * message, or Mark as unread lists it unread again. A message replayed
    * after a reconnect is not on the row until its next read, so it is new
    * here; a reconnect forgets what went out, as the row may be stale. Muted
-   * rows never list unread. */
+   * rows never list unread. A dropped `mark_read` leaves its row as it was,
+   * so it stays recorded until the row lists unread or the connection
+   * changes. */
   const unsent = (
     type: ReadIntent["type"],
     target: ActivityTarget,
@@ -732,14 +734,23 @@ function relayReading(
       // unread invalidated must not clear it on every device.
       async observe(messageIds: readonly string[]) {
         const read = (await handle.observe(messageIds)) ?? [];
-        send(
-          intents
-            .messages(read.filter(tagsYou))
-            .filter(
-              (intent) =>
-                intent.type === "mark_read" &&
-                unsent(intent.type, intent.target, [intent.messageId]).length,
+        const marks = intents.messages(read.filter(tagsYou));
+        const scopes = new Map(marks.map((m) => [scopeKeyOf(m.target), m]));
+        const fresh = new Set(
+          [...scopes].flatMap(([key, { target }]) =>
+            unsent(
+              "mark_read",
+              target,
+              marks.flatMap((m) =>
+                m.type === "mark_read" && scopeKeyOf(m.target) === key
+                  ? [m.messageId]
+                  : [],
+              ),
             ),
+          ),
+        );
+        send(
+          marks.filter((m) => m.type === "mark_read" && fresh.has(m.messageId)),
         );
         return read;
       },

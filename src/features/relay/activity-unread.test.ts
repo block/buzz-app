@@ -1319,3 +1319,23 @@ test("a channel read during carryover also marks threads NIP-RS shows unread", a
     rootId: ROOT_B,
   });
 });
+
+test("messages that tag you read together while the row lists unread are not resent once it lists read", async () => {
+  const ms = [1, 2, 3].map((n) =>
+    message(peer, CHANNEL, `m${n}`, n, [["p", me.pubkey]]),
+  );
+  const last = ms[2] as RelayEvent;
+  const h = await setup(ms, [
+    conversationRow(CHANNEL, { unread: true, preview: last.id }),
+  ]);
+  await h.loaded();
+  const ids = ms.map((m) => m.id);
+  await h.unread.reading(CHANNEL).observe(ids);
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  await h.unread.markThrough({ kind: "channel", channelId: CHANNEL }, last.id);
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  const before = h.sent.length;
+  await h.unread.reading(CHANNEL).observe(ids);
+  await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  expect(h.sent.slice(before)).toEqual([]);
+});

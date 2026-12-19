@@ -1910,6 +1910,7 @@ export function createRelaySession(
   const projectedChannels = new WeakMap<ChannelSummary, ChannelSummary>();
   const channelQueries = Object.freeze({
     ...channels.queries,
+    ...(transport && { windowLatencyMs: requests.windowLatencyMs }),
     // Viewer surfaces promote their lookups by default. Explicit agent lookups
     // extend discovery without turning watch-only channels into mention targets.
     ...(channels.queries.resolve && {

@@ -34,6 +34,16 @@
   box-shadow: none;
   background: transparent;
 }
+.feed[aria-busy="true"] {
+  visibility: hidden;
+}
+/* A sibling so positioning the hidden list never scrolls the placeholders. */
+.openingMessages {
+  position: absolute;
+  width: 100%;
+  padding: var(--space-8) var(--space-4);
+  pointer-events: none;
+}
 .feed {
   --message-hover-inset: var(--space-panel-inset);
   --timeline-measure: var(--buzz-message-width, 52rem);

@@ -26,6 +26,8 @@ import { useChannelWindow, useRowProfiles } from "../../features/relay/react";
 import { useRecoveryOwns } from "../../features/relay/RecoveryNotice";
 import { headRecovering } from "../../features/relay/live-recovery";
 import { clientMetrics } from "../../features/developer/client-metrics";
+import { channelTiming } from "../../features/telemetry/ui";
+import { hasVisibleChannelRows } from "../../features/telemetry/VisibleRows";
 import { MessageLoading } from "../../features/messages/MessageLoading";
 import { Button } from "../../shared/design-system/ui/Button";
 import styles from "./Channels.module.css";
@@ -89,6 +91,19 @@ export const ChannelBody = memo(function ChannelBody({
   useEffect(() => {
     if (newest || settled) onContentReady?.(channelId);
   }, [channelId, newest, settled, onContentReady]);
+  useLayoutEffect(
+    () => () => channelTiming.cancel(queries, channelId),
+    [queries, channelId],
+  );
+  useLayoutEffect(() => {
+    if (newest || (settled && !(window.status === "error" && headRecovers)))
+      channelTiming.visible(
+        queries,
+        channelId,
+        () => hasVisibleChannelRows(channelId),
+        newest ? "ok" : window.status === "error" ? "error" : "empty",
+      );
+  }, [queries, channelId, newest, settled, window.status, headRecovers]);
   useLayoutEffect(() => {
     // Repeat calls for the same open are ignored; only the first rows count.
     // Any row counts as content, since a saved scroll position may keep the

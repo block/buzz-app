@@ -65,6 +65,14 @@ export type {
   TelemetrySubscriptionOptions,
 } from "../features/telemetry/service";
 export type { TelemetryTopics } from "../features/telemetry/events";
+export type {
+  LivePhaseEvent,
+  RequestEvent,
+  RequestInfo,
+  RequestOperation,
+  RequestOutcome,
+  UiTimingEvent,
+} from "../features/telemetry/operational-events";
 export type { SubjectLift } from "../features/messages/subject-lift";
 export type {
   PluginAccordionItem,

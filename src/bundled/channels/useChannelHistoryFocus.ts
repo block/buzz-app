@@ -35,16 +35,16 @@ export function useChannelHistoryFocus(
   }, [container, signal, plain]);
   useEffect(() => {
     if (!plain || !enabled || !ready || signal?.aborted) return;
-    const previous = pending.current;
-    if (!previous || previous !== document.activeElement) return;
     const history = container.current?.querySelector<HTMLElement>(
       "[data-message-scroller]",
     );
     if (!history) return;
     const handoff = () => {
+      // Search can transfer focus to the container while history fills.
+      const previous = pending.current;
       if (
         signal?.aborted ||
-        pending.current !== previous ||
+        !previous ||
         previous !== document.activeElement ||
         history.closest('[hidden], [inert], [aria-hidden="true"]') ||
         previous.closest('dialog[open], [aria-modal="true"], [role="menu"]')

@@ -2999,6 +2999,10 @@ function Timeline({
       window.loadingOlder
     )
       return;
+    const startFeedback = () =>
+      setFillLoadingAt(
+        timelineLoadingAt(queries.channels.windowLatencyMs?.(), fillLoadingAt),
+      );
     let pageRows: number;
     if (opening) {
       // Virtua reports estimates until its first resize. Its resize callback
@@ -3012,8 +3016,12 @@ function Timeline({
         setOpeningPending(false);
         return;
       }
-      // Revalidation owns the store's reader until the head lands.
-      if (awaitingHead) return;
+      // A refresh can block this short timeline before it can page.
+      // A queued catch-up alone has no network read to announce.
+      if (awaitingHead) {
+        if (window.refreshing) startFeedback();
+        return;
+      }
       pageRows = OPEN_FILL_ROWS;
     } else {
       if (
@@ -3042,10 +3050,7 @@ function Timeline({
       if (opening && window.freshness !== "cached") setOpeningPending(false);
       return;
     }
-    if (opening)
-      setFillLoadingAt(
-        timelineLoadingAt(queries.channels.windowLatencyMs?.(), fillLoadingAt),
-      );
+    if (opening) startFeedback();
     olderRequested.current = {
       at: performance.now(),
       height: element.scrollHeight,
@@ -3771,11 +3776,13 @@ function Timeline({
   return (
     <>
       <MessageContextMenus>{feed}</MessageContextMenus>
-      {opening && window.loadingOlder && fillLoadingAt !== undefined && (
-        <div className={styles.openingMessages}>
-          <MessageLoading timelineAt={fillLoadingAt} />
-        </div>
-      )}
+      {opening &&
+        (window.refreshing || window.loadingOlder) &&
+        fillLoadingAt !== undefined && (
+          <div className={styles.openingMessages}>
+            <MessageLoading timelineAt={fillLoadingAt} />
+          </div>
+        )}
       {/* After the history, so keyboard order follows the card's place
           between the history and the composer. */}
       {sheet && (

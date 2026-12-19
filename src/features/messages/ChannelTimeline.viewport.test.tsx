@@ -1824,20 +1824,31 @@ it("reopens a full measured timeline without another busy frame", () => {
 });
 
 it("keeps a short head busy through revalidation and fills the verified page", () => {
-  const h = fillFixture({ window: { refreshing: true } });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const h = fillFixture({
+    window: { freshness: "cached", refreshing: true },
+    latencyMs: 40,
+  });
   try {
     const history = screen.getByRole("region", {
       name: "Channel message history",
     });
     expect(history).toHaveAttribute("aria-busy", "true");
+    act(() => vi.advanceTimersByTime(149));
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
     h.verifyHead();
     expect(history).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
     viewport.scrollHeight = 1000;
     h.deliverRequestedPage();
     expect(history).toHaveAttribute("aria-busy", "false");
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
     expect(screen.getByText("Older 1")).toBeVisible();
   } finally {
     h.dispose();
+    vi.useRealTimers();
   }
 });
 

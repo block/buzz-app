@@ -750,7 +750,7 @@ describe.skipIf(!BIN)("goose-acp", () => {
         {
           entries: {
             providerId: string;
-            defaultModel?: string;
+            configuredModel?: string;
             configured?: boolean;
             acp?: boolean;
             models?: { id: string }[];
@@ -764,12 +764,12 @@ describe.skipIf(!BIN)("goose-acp", () => {
         (entry) =>
           entry.configured &&
           !entry.acp &&
-          entry.defaultModel &&
+          entry.configuredModel &&
           entry.providerId !== defaults.providerId &&
-          entry.models?.some((model) => model.id !== entry.defaultModel),
+          entry.models?.some((model) => model.id !== entry.configuredModel),
       );
       const model = other?.models?.find(
-        (item) => item.id !== other.defaultModel,
+        (item) => item.id !== other.configuredModel,
       )?.id;
       if (!other || !model || !defaults.providerId)
         throw new Error("goose's config names no provider to switch from");
@@ -790,10 +790,10 @@ describe.skipIf(!BIN)("goose-acp", () => {
         systemPrompt: "",
         choice: () => choice,
       });
-      // The provider's default model, though goose's config has none for it.
+      // The provider's configured model, not the active provider's.
       expect(current("session/new")).toEqual([
         other.providerId,
-        other.defaultModel,
+        other.configuredModel,
       ]);
       const ask = () => session.send("Reply with exactly: OK");
       choice = { provider: other.providerId, model };
@@ -806,7 +806,7 @@ describe.skipIf(!BIN)("goose-acp", () => {
       await ask();
       expect(current("session/set_config_option")).toEqual([
         other.providerId,
-        other.defaultModel,
+        other.configuredModel,
       ]);
       choice = { provider: "", model: "" };
       const settled = await ask();

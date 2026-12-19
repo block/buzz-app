@@ -180,8 +180,8 @@ function setup(
     load: true,
     // As goose lists it: a resumed session is put back on its default.
     providers: [
-      { providerId: "databricks", defaultModel: "db-default" },
-      { providerId: "databricks_v2", defaultModel: "db-v2-default" },
+      { providerId: "databricks", configuredModel: "db-default" },
+      { providerId: "databricks_v2", configuredModel: "db-v2-default" },
     ],
     ...(options.protection && {
       history: [
@@ -2802,9 +2802,9 @@ describe("GooseRuntime", () => {
       await flush(100);
       expect(fake.geese[0]?.opened[0]?._meta).toMatchObject({
         provider: "openai",
+        model: "model-b",
       });
       expect(fake.geese[0]?.configured).toEqual([
-        "session-1 model=model-b",
         "session-1 thinking_effort=max",
       ]);
       await deliver(
@@ -5780,8 +5780,8 @@ it("puts a reused session on the agent's current instructions before voice deleg
 it("selects the agent's model and thinking level before opening voice", async () => {
   const f = setup({ scope: "channel" });
   vi.mocked(openVoice).mockImplementation(async () => {
+    expect(f.fake.geese[0]?.opened[0]?._meta).toMatchObject({ model: "o3" });
     expect(f.fake.geese[0]?.configured).toEqual([
-      "session-1 model=o3",
       "session-1 thinking_effort=high",
     ]);
     return { input: vi.fn(), close: vi.fn(async () => {}) };
@@ -6511,8 +6511,7 @@ describe("goose turns through the agent gateway", () => {
         });
         await vi.waitFor(() => expect(g.calls).toContain("close 1"));
         const goose = f.fake.geese[0];
-        expect(goose?.opened[0]?._meta).toMatchObject({ provider });
-        expect(goose?.configured).toContain(`session-1 model=${model}`);
+        expect(goose?.opened[0]?._meta).toMatchObject({ provider, model });
         expect(goose?.env).toMatchObject({
           GOOSE_SUBAGENT_PROVIDER: provider,
           GOOSE_SUBAGENT_MODEL: model,
@@ -7091,7 +7090,10 @@ describe("goose turns through the agent gateway", () => {
       ).resolves.toMatchObject({ ok: true });
       expect(g.opens).toHaveLength(1);
       expect(f.fake.geese[0]?.env.GOOSE_SUBAGENT_PROVIDER).toBe(provider);
-      expect(f.fake.geese[0]?.configured).toContain(`session-1 model=${model}`);
+      expect(f.fake.geese[0]?.opened[0]?._meta).toMatchObject({
+        provider,
+        model,
+      });
     } finally {
       f.runtime.dispose();
       vi.unstubAllEnvs();

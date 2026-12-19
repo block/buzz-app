@@ -364,12 +364,17 @@ it("lists the recommended provider and model for a Recommended agent instead of 
   vi.spyOn(GooseSetup.prototype, "providers").mockResolvedValue({
     defaults: { provider: "openai", model: "gpt-5" },
     providers: [
-      { id: "openai", name: "OpenAI", configured: true, defaultModel: "gpt-5" },
+      {
+        id: "openai",
+        name: "OpenAI",
+        configured: true,
+        configuredModel: "gpt-5",
+      },
       {
         id: "databricks",
         name: "Databricks",
         configured: true,
-        defaultModel: "databricks-default",
+        configuredModel: "databricks-default",
       },
     ],
   } as unknown as Awaited<ReturnType<GooseSetup["providers"]>>);

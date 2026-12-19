@@ -66,7 +66,7 @@ const PROVIDERS = [
     providerId: "anthropic",
     providerName: "Anthropic",
     description: "Claude models",
-    defaultModel: "claude-sonnet-5-5",
+    configuredModel: "claude-sonnet-5-5",
     visibleInSetup: true,
     configKeys: [{ name: "ANTHROPIC_API_KEY", required: true, secret: true }],
     models: [{ id: "claude-opus-5-5", name: "claude-opus-5-5" }],
@@ -571,8 +571,10 @@ it("reads Thinking levels for a chosen model when goose's config names a provide
   expect(screen.queryByText(/Could not read goose's levels/)).toBeNull();
   const opened = fake.geese.flatMap((goose) => goose.opened);
   expect(opened.length).toBeGreaterThanOrEqual(2);
-  for (const params of opened)
-    expect(params._meta).toMatchObject({ provider: "databricks" });
+  for (const params of opened) {
+    expect(params._meta).toMatchObject({ model: "plain-model" });
+    expect(params._meta).not.toHaveProperty("provider");
+  }
 });
 
 it("says when Create agent's Thinking cannot read goose's levels, and tries again", async () => {

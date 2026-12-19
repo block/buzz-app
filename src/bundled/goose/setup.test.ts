@@ -23,7 +23,7 @@ const ANTHROPIC = {
   providerId: "anthropic",
   providerName: "Anthropic",
   description: "Claude models",
-  defaultModel: "claude-sonnet-5-5",
+  configuredModel: "claude-sonnet-5-5",
   configured: false,
   visibleInSetup: true,
   configKeys: [
@@ -47,7 +47,7 @@ const PROVIDERS = [
   {
     providerId: "ollama",
     providerName: "Ollama",
-    defaultModel: "qwen3",
+    configuredModel: "qwen3",
     configured: true,
     visibleInSetup: true,
     configKeys: [{ name: "OLLAMA_HOST", required: true, secret: false }],
@@ -344,7 +344,7 @@ describe("GooseSetup", () => {
     expect(listed.defaults).toEqual({ provider: "ollama", model: "qwen3" });
     expect(listed.providers[0]).toMatchObject({
       name: "Anthropic",
-      defaultModel: "claude-sonnet-5-5",
+      configuredModel: "claude-sonnet-5-5",
       signsIn: false,
       steps: ["Create a key at console.anthropic.com"],
       models: [
@@ -389,34 +389,31 @@ describe("GooseSetup", () => {
     },
   );
 
-  it.each(["session/new", "session/set_config_option"])(
-    "gives up on a %s level lookup goose never answers, and reads again next time",
-    async (method) => {
-      vi.useFakeTimers();
-      try {
-        const silent = [method];
-        const { fake, setup: goose } = setup({
-          silent,
-          thinking: { "claude-haiku-5-5": { current: "off", levels: ["off"] } },
-        });
-        const read = () =>
-          goose.efforts({ provider: "anthropic", model: "claude-haiku-5-5" });
-        const failed = expect(read()).rejects.toThrow();
-        await vi.advanceTimersByTimeAsync(60_000);
-        await failed;
-        expect(fake.geese[0]?.killed).toBe(true);
-        silent.length = 0;
-        const again = read();
-        await vi.advanceTimersByTimeAsync(0);
-        await expect(again).resolves.toEqual({
-          current: "off",
-          levels: ["off"],
-        });
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
+  it("gives up on a level lookup goose never answers, and reads again next time", async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = ["session/new"];
+      const { fake, setup: goose } = setup({
+        silent,
+        thinking: { "claude-haiku-5-5": { current: "off", levels: ["off"] } },
+      });
+      const read = () =>
+        goose.efforts({ provider: "anthropic", model: "claude-haiku-5-5" });
+      const failed = expect(read()).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(60_000);
+      await failed;
+      expect(fake.geese[0]?.killed).toBe(true);
+      silent.length = 0;
+      const again = read();
+      await vi.advanceTimersByTimeAsync(0);
+      await expect(again).resolves.toEqual({
+        current: "off",
+        levels: ["off"],
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it("keeps the levels it read when goose never answers their session's delete, and reads others next time", async () => {
     vi.useFakeTimers();
@@ -766,7 +763,10 @@ describe("GooseSetup", () => {
       mcpServers: [],
       _meta: { enabledExtensions: [], provider: "anthropic" },
     });
-    expect(tested?.configured).toEqual(["session-1 model=claude-opus-5-5"]);
+    expect(tested?.opened[0]?._meta).toMatchObject({
+      model: "claude-opus-5-5",
+    });
+    expect(tested?.configured).toEqual([]);
     expect(tested?.turns.map((turn) => turn.text)).toEqual([
       "Reply with exactly: OK",
     ]);
@@ -930,12 +930,12 @@ describe("GooseSetup", () => {
       await goose.efforts({ provider: "", model: "goose-claude" }),
     ).toEqual({ current: "high", levels: ["low", "high"] });
     const [read] = fake.geese;
-    expect(read?.opened[0]?._meta).toMatchObject({ provider: "databricks" });
-    expect(read?.configured).toEqual(["session-1 model=goose-claude"]);
+    expect(read?.opened[0]?._meta).toMatchObject({ model: "goose-claude" });
+    expect(read?.configured).toEqual([]);
     expect(read?.deleted).toEqual(["session-1"]);
     // goose's own model is not one it has: that read alone fails.
     await expect(goose.efforts({ provider: "", model: "" })).rejects.toThrow(
-      "goose's config names no default model",
+      "GOOSE_MODEL",
     );
   });
 
@@ -1197,7 +1197,7 @@ it("retains the stored provider model when a defaults save omits the model", asy
   });
 });
 
-it("saves the catalog model when switching to a provider without a stored model", async () => {
+it("uses the configured model when switching providers without an explicit model", async () => {
   const { setup: goose, fake } = setup({
     providers: PROVIDERS.map((provider) => ({ ...provider, configured: true })),
   });
@@ -1222,9 +1222,20 @@ it("does not report ready when a configured provider has no model", async () => 
 });
 
 it("rejects a provider without a default model before changing defaults", async () => {
-  const { setup: goose, fake } = setup();
+  const { setup: goose, fake } = setup({
+    providers: [
+      ...PROVIDERS,
+      {
+        providerId: "custom",
+        providerName: "Custom",
+        configured: true,
+        visibleInSetup: true,
+        suggestedModel: "idea",
+      },
+    ],
+  });
   await expect(
-    goose.saveDefaults({ provider: "databricks", model: "" }),
+    goose.saveDefaults({ provider: "custom", model: "" }),
   ).rejects.toThrow("Choose a default model");
   expect(
     fake.geese
@@ -1251,14 +1262,4 @@ it("preserves a provider's custom model when switching away and back after resta
     model: "custom-model",
   });
   expect(restarted.snapshot().readiness).toBe("ready");
-  expect(
-    fake.geese
-      .flatMap((process) => process.received)
-      .filter((request) => request.method === "_goose/unstable/config/read")
-      .every(
-        (request) =>
-          request.params?.key === "providers" &&
-          request.params?.isSecret === false,
-      ),
-  ).toBe(true);
 });

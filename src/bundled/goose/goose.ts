@@ -247,6 +247,7 @@ const gooseHooks = (protectedProcess: boolean): AcpHooks => ({
     {
       title,
       provider,
+      model,
       platform,
       tags,
       strict,
@@ -291,8 +292,8 @@ const gooseHooks = (protectedProcess: boolean): AcpHooks => ({
           }
         : {}),
     ...(title ? { sessionTitle: title } : {}),
-    // On the provider's default model, whatever goose's config holds.
     ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
     // Indexed by goose, so `session/list` finds the session by them.
     ...(tags ? { tags } : {}),
   }),
@@ -432,11 +433,11 @@ const gooseHooks = (protectedProcess: boolean): AcpHooks => ({
       // with. goose's own default provider resets it to the default model.
       const resumed = session.chosen.provider === SAVED.provider;
       if (want.provider && want.provider === session.chosen.provider)
-        await configure("model", await defaultModel(goose, want.provider));
+        await configure("model", await configuredModel(goose, want.provider));
       else {
         await configure("provider", want.provider || CONFIGURED);
         if (resumed && want.provider && !want.model)
-          await configure("model", await defaultModel(goose, want.provider));
+          await configure("model", await configuredModel(goose, want.provider));
       }
       session.chosen = {
         ...session.chosen,
@@ -530,13 +531,14 @@ export const GooseProcess = {
   },
 };
 
-async function defaultModel(goose: AcpProcess, provider: string) {
+async function configuredModel(goose: AcpProcess, provider: string) {
   const { entries } = (await goose.request("_goose/unstable/providers/list", {
     providerIds: [provider],
-  })) as { entries: { providerId: string; defaultModel?: string }[] };
+  })) as { entries: { providerId: string; configuredModel?: string }[] };
   const model = entries.find(
     (entry) => entry.providerId === provider,
-  )?.defaultModel;
-  if (!model) throw new Error(`goose has no default model for ${provider}`);
+  )?.configuredModel;
+  if (!model)
+    throw new Error(`Choose a model for ${provider} in Goose settings.`);
   return model;
 }

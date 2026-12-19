@@ -26,7 +26,10 @@ import { BestieConversationContext } from "./bestie-context";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { createRelaySession } from "../../features/relay/session";
 import { personKey } from "../../features/search/people-rank";
-import type { ChannelList } from "../../features/relay/contracts";
+import type {
+  ChannelList,
+  ChannelSummary,
+} from "../../features/relay/contracts";
 import { eventDto, type RelayEvent } from "../../features/relay/events";
 import type { VerifiedProfileSink } from "../../features/relay/verified-profile";
 import { ReadError } from "../../features/relay/errors";
@@ -14945,5 +14948,97 @@ it("keeps a chosen plugin group in Peek while it answers again for the same text
   } finally {
     cleanup();
     owner.dispose();
+  }
+});
+
+it("finds threads by the names the viewer gave their tabs", async () => {
+  localStorage.clear();
+  const relay = keypair(),
+    viewer = keypair();
+  const wire = scriptedTransport(viewer.pubkey, relay.pubkey);
+  const discovery = [
+    metadata(relay, "launch", "Launch room", 1700000000, [["t", "stream"]]),
+    roster(relay, "launch", [viewer.pubkey]),
+  ];
+  const owner = createRelaySession({
+    ...wire.transport,
+    query: async (filters) =>
+      discovery.filter((event) =>
+        filters.some((filter) => matchFilter(filter as Filter, event)),
+      ),
+  });
+  const root = "a".repeat(64),
+    other = "c".repeat(64);
+  // A name for a thread in a conversation this viewer can't open is left out.
+  writeView(owner.session.scope, "tab-names", {
+    [`elsewhere:${"b".repeat(64)}`]: "Relay retro",
+    [`launch:${other}`]: "Relay notes",
+    [`launch:${root}`]: "Relay upgrade",
+    [`lobby:${"d".repeat(64)}`]: "Relay lobby",
+    [`quiet:${"e".repeat(64)}`]: "Relay quiet",
+  });
+  // An open channel read without joining is served by get() alone, never
+  // listed; its thread tabs take names too.
+  const lobby = {
+    id: "lobby",
+    name: "Lobby",
+    channelType: "stream",
+    viewerMembership: { pubkey: viewer.pubkey, joined: false },
+  } as ChannelSummary;
+  // One the viewer hid stays out, as it does from the channel list.
+  const quiet = { ...lobby, id: "quiet", name: "Quiet", hidden: true as const };
+  const session = {
+    ...owner.session,
+    channels: {
+      ...owner.session.channels,
+      get: (id: string) =>
+        id === "lobby"
+          ? lobby
+          : id === "quiet"
+            ? quiet
+            : owner.session.channels.get?.(id),
+    },
+  };
+  // The thread chosen before for this text comes first.
+  recordChoice(usage, "relay", `thread:launch:${root}`);
+  const open = vi.fn();
+  try {
+    render(
+      <SearchResults
+        session={session}
+        query="relay"
+        onQueryChange={() => {}}
+        input={createRef<HTMLInputElement>()}
+        pages={[]}
+        openNewMessage={() => {}}
+        openConversation={open}
+        usageScope={usage}
+      />,
+    );
+    const threads = await screen.findByRole("group", { name: "Threads" });
+    const rows = within(threads).getAllByRole("option");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      expect.stringMatching(/Relay upgrade.*#Launch room/),
+      expect.stringMatching(/Relay lobby.*#Lobby/),
+      expect.stringMatching(/Relay notes.*#Launch room/),
+    ]);
+    expect(
+      within(threads).getByText(/You picked this before/),
+    ).toBeInTheDocument();
+    // A thread match is a result: Messages says none were found only when
+    // nothing else was.
+    // The relay's message search answers with nothing.
+    await act(
+      () => new Promise((done) => setTimeout(done, SEARCH_DEBOUNCE_MS + 50)),
+    );
+    expect(
+      screen.queryByText("No matching messages in accessible conversations."),
+    ).toBeNull();
+    fireEvent.click(rows[2] as HTMLElement);
+    expect(open).toHaveBeenCalledWith("launch", other, other);
+  } finally {
+    cleanup();
+    owner.dispose();
+    localStorage.clear();
   }
 });

@@ -1,3 +1,4 @@
+import { openFromTab } from "../../features/panels/opening-pane";
 import { useSearchSettings } from "./SearchSettings";
 import { usePagePresentation } from "./BestieNavigation";
 import { isBestiePage, useBestieConversation } from "./bestie-context";
@@ -653,19 +654,24 @@ function CommunitySearch({
   ) => {
     if (!current() || !connection.session.channels.get?.(channelId)) return;
     close(messageId ? undefined : channelId);
-    const target = {
-      version: 1,
-      kind: "conversation",
-      scope,
-      channelId,
-      ...(messageId ? { messageId } : {}),
-      // A page may claim the thread, as it may a link to it.
-      ...(messageId && threadRootId
-        ? { threadRootId, messageLink: "thread" as const }
-        : {}),
-    } as const;
-    if (messageId) void services.navigation.open(target, { focus: "composer" });
-    else void services.navigation.open(target);
+    // Opened as a link is: one naming the visit on screen, as a thread whose
+    // tab pane was closed since, asks its page to show that thread again.
+    openFromTab(
+      services.navigation,
+      {
+        version: 1,
+        kind: "conversation",
+        scope,
+        channelId,
+        ...(messageId ? { messageId } : {}),
+        // A page may claim the thread, as it may a link to it.
+        ...(messageId && threadRootId
+          ? { threadRootId, messageLink: "thread" as const }
+          : {}),
+      },
+      undefined,
+      messageId ? { focus: "composer" } : undefined,
+    );
   };
   const views =
     !scopedChannelId && !saved && connection.session.channels.readDirectory

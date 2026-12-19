@@ -342,6 +342,17 @@ const saveThreadTabName = (
   if (existed || name !== undefined)
     writeView(scope, NAMES, Object.fromEntries([...names].slice(-MAX_NAMES)));
 };
+/** Thread names saved on this device, newest first, without cleared ones. */
+export function savedThreadTabNames(
+  scope: string,
+): readonly Readonly<{ channelId: string; rootId: string; name: string }>[] {
+  return [...savedNames(scope)].reverse().flatMap(([key, name]) => {
+    const split = key.indexOf(":");
+    return typeof name === "string" && name.trim() && split > 0
+      ? [{ channelId: key.slice(0, split), rootId: key.slice(split + 1), name }]
+      : [];
+  });
+}
 function withSavedNames(
   scope: string,
   previous: State,

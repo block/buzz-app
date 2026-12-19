@@ -496,6 +496,8 @@ export class ActivityStore {
   private heldFailures = 0;
   private heldRetryTimer: ReturnType<typeof setTimeout> | undefined;
   private postWriteSyncTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Your own message from elsewhere arrived while that timer ran. */
+  private checkAgain = false;
   private staleSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private staleSyncAt = 0;
   private flushingHeld = false;
@@ -1040,8 +1042,25 @@ export class ActivityStore {
     clearTimeout(this.postWriteSyncTimer);
     this.postWriteSyncTimer = setTimeout(() => {
       this.postWriteSyncTimer = undefined;
-      if (!this.closed && epoch === this.epoch) void this.sync();
+      if (this.closed || epoch !== this.epoch) return;
+      // A read that overlaps a write can answer from before it, and would show
+      // the row being marked as unread again.
+      const writing = this.flushingHeld;
+      if (writing || this.checkAgain) {
+        this.checkAgain = false;
+        this.scheduleSync(epoch);
+      }
+      if (!writing) void this.sync();
     }, this.postWriteSyncDebounceMs);
+  }
+
+  /** Asks the relay whether your own message from elsewhere read its row. It
+   * never restarts a waiting timer, or a stream of them would put the answer
+   * off for good; one more read follows, for a message the first is too early
+   * for. */
+  private scheduleCheck() {
+    if (this.postWriteSyncTimer === undefined) this.scheduleSync(this.epoch);
+    else this.checkAgain = true;
   }
 
   /** The relay's outcomes, plus any capped `Retry-After` wait from an HTTP
@@ -1411,7 +1430,7 @@ export class ActivityStore {
 
   /** Applies a live message to its rows (the contract's rule), until the
    * next `since` read corrects them. Only the relay knows whether your own
-   * message from elsewhere read a row, so one still unread asks it. */
+   * message from elsewhere read a row, so one that still shows unread asks. */
   observe(message: LiveActivityMessage) {
     if (this.closed) return;
     const elsewhere = message.own && !message.sentHere;
@@ -1425,9 +1444,11 @@ export class ActivityStore {
     if (!rows.length) return;
     for (const entry of covering)
       entry.shown = capturePreview(this.list.rowFor(entry.intent));
-    if (elsewhere && rows.some((row) => row.unread))
-      this.scheduleSync(this.epoch);
     this.emit();
+    if (!elsewhere) return;
+    const shown = this.snapshot().rows;
+    if (rows.some((row) => shown.get(activityRowKey(row))?.unread))
+      this.scheduleCheck();
   }
 
   private stopTimers() {
@@ -1441,6 +1462,7 @@ export class ActivityStore {
     this.retryTimer = undefined;
     this.heldRetryTimer = undefined;
     this.postWriteSyncTimer = undefined;
+    this.checkAgain = false;
     this.staleSyncTimer = undefined;
     this.staleSyncAt = 0;
   }

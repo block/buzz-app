@@ -751,11 +751,113 @@ test("a held mark still covers its row when your own message from elsewhere foll
   });
   store.observe(mine);
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  // The row shows read, so there is nothing to ask.
+  expect(relay.reads()).toHaveLength(1);
   await store.sync();
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
   // Someone else's message is new to read.
   store.observe(message);
   expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+});
+
+/** A relay that lists CHANNEL unread until a mark lands, and answers marks
+ * only when released. Its preview is `latest`. */
+function slowRelay() {
+  const relay = {
+    latest: hex("a"),
+    marked: false,
+    reads: [] as number[],
+    release: () => {},
+    host: {
+      async request(_path: string, body?: unknown) {
+        if (body !== undefined) {
+          await new Promise<void>((go) => {
+            relay.release = go;
+          });
+          relay.marked = true;
+        } else relay.reads.push(Date.now());
+        const rows = [
+          conversationRow(CHANNEL, {
+            unread: !relay.marked,
+            preview: relay.latest,
+          }),
+        ];
+        return Response.json(
+          body === undefined
+            ? { ...firstPage(rows), next: null }
+            : applied(1, rows),
+        );
+      },
+    },
+  };
+  return relay;
+}
+
+test.each(["before", "after"])(
+  "a channel just read stays read while its mark is slow, when your own message from elsewhere arrives %s the mark",
+  async (when) => {
+    vi.useFakeTimers();
+    const relay = slowRelay();
+    const store = createTestStore({
+      host: relay.host,
+      storage: memoryStorage(),
+      carried: true,
+      nipRsSettled: true,
+      postWriteSyncDebounceMs: 1_000,
+    });
+    await store.sync();
+    const arrive = () => {
+      relay.latest = hex("e");
+      store.observe({ ...message, id: hex("e"), pubkey: ME, own: true });
+    };
+    if (when === "before") {
+      arrive();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    void store.send([through(CHANNEL, relay.latest)]);
+    const shown: (boolean | undefined)[] = [];
+    store.subscribe(() => {
+      shown.push(row(store, `channel:${CHANNEL}`)?.unread);
+    });
+    if (when === "after") {
+      await vi.advanceTimersByTimeAsync(100);
+      arrive();
+    }
+    // The mark outlasts the check's delay.
+    await vi.advanceTimersByTimeAsync(2_500);
+    relay.release();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(relay.marked).toBe(true);
+    expect(new Set(shown)).toEqual(new Set([false]));
+  },
+);
+
+test("a stream of your own messages from elsewhere never puts off asking the relay, and the last is asked about in time", async () => {
+  vi.useFakeTimers();
+  const relay = slowRelay();
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+    postWriteSyncDebounceMs: 1_000,
+  });
+  await store.sync();
+  const started = Date.now();
+  let last = 0;
+  for (let n = 0; n < 10; n++) {
+    last = Date.now();
+    const id = n.toString(16).repeat(64);
+    store.observe({ ...message, id, pubkey: ME, own: true });
+    await vi.advanceTimersByTimeAsync(600);
+  }
+  const during = relay.reads.filter((at) => at > started && at < last);
+  expect(during.length).toBeGreaterThanOrEqual(3);
+  await vi.advanceTimersByTimeAsync(5_000);
+  // The relay writes the read position a moment after the message, so the
+  // answer that counts comes a full delay after it.
+  expect(relay.reads.at(-1)).toBeGreaterThanOrEqual(last + 1_000);
+  expect(relay.reads.at(-1)).toBeLessThanOrEqual(last + 2_000);
 });
 
 test("a since read returning a newer unread preview overrides a held mark_through", async () => {

@@ -861,7 +861,7 @@ it("retries an unchanged failed forward that carries its source's media", async 
       delivery: "failed",
       error: "Not sent",
       recovery: {
-        key: "direct-message:new",
+        key: "direct-message:new-forward",
         value: JSON.stringify({
           people: [{ pubkey: other.pubkey, name: "Avery" }],
           draft: {

@@ -69,6 +69,11 @@ import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
 
 const recoveryKey = "direct-message:new";
+/** A failed send that carries a forward. Releases that could not start a DM
+ * with a forward would restore it as an edited message and send only its
+ * note, so they must not find it: there it stays a failed message in the DM,
+ * which retries as it is. */
+const forwardRecoveryKey = "direct-message:new-forward";
 /** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
  * which only earlier builds saved, keeps the page's former single key. */
 const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
@@ -168,7 +173,11 @@ function savedLegacy(scope: string, viewer?: string) {
 }
 
 function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
-  const item = operations.find((item) => item.recovery?.key === recoveryKey);
+  const item = operations.find(
+    (item) =>
+      item.recovery?.key === recoveryKey ||
+      item.recovery?.key === forwardRecoveryKey,
+  );
   if (!item?.recovery) return undefined;
   const value = JSON.parse(item.recovery.value);
   const people = validRecipients(value.people, viewer);
@@ -643,7 +652,7 @@ export function NewMessage({
           explicitRecipientIds?.filter((key) => members.has(key)),
           () => {
             const recovery = {
-              key: recoveryKey,
+              key: forward ? forwardRecoveryKey : recoveryKey,
               value: JSON.stringify({
                 people: recipients.map(recipientView),
                 draft: newConversationDraft(draft),

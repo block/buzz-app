@@ -1212,6 +1212,7 @@ it("starts a DM with a pasted forward as its first message", async () => {
   expect(forward.mock.calls[0]?.[1]).toMatchObject({ id: row.id });
   // Releases that can't send a forward first read `forward`: a failed send
   // they restore must be its text alone.
+  expect(forward.mock.calls[0]?.[4]?.key).toBe("direct-message:new-forward");
   const kept = JSON.parse(forward.mock.calls[0]?.[4]?.value ?? "{}").draft;
   expect(kept).toMatchObject({ firstForward: { id: row.id } });
   expect(kept).not.toHaveProperty("forward");

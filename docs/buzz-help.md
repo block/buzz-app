@@ -849,6 +849,10 @@ update at any time.
 
 Launching Buzz with `BUZZ_AUTOMATIC_PLUGIN_UPDATES` set to plugin ids lets those Git plugins update with no review when the update is the tip of the named branch they were installed from, keeps their host access and publisher, and passes the usual checks; see [plugins](plugins.md#updates-without-review).
 
+A plugin can show some channels its own way, such as a board with columns. The
+channel keeps its row, sections and settings, and links to a message still open
+the conversation. Turn the plugin off to see the channel's messages again.
+
 A plugin runs with the same reach as Buzz itself, with no sandbox. Install
 one only if you trust its author with your account and your computer. An optional
 [plugin trust file](plugin-trust.md) restricts external plugins to trusted

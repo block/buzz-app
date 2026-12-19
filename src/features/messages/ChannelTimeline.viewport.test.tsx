@@ -1579,6 +1579,7 @@ it("keeps positioning idle when an unrelated activity update leaves the shown ro
 // schedules the fill's layout effect and frames; Virtua is the mocked boundary.
 function fillFixture({
   latencyMs = undefined as number | undefined,
+  catchingUp = false,
   loadingAt = undefined as number | undefined,
   measure = true,
   window: patch = {} as Partial<ChannelWindow>,
@@ -1657,7 +1658,7 @@ function fillFixture({
   const recovery = { recovering, attempt: 0, shown: false, reauthorized: 0 };
   // The store marks the window loading as it accepts a read.
   const loadOlder = vi.fn(() => {
-    if (window.refreshing) return;
+    if (window.refreshing || catchingUp) return;
     if (!window.loadingOlder) {
       window = { ...window, loadingOlder: true };
       view.rerender(content());
@@ -1666,6 +1667,13 @@ function fillFixture({
   const cancelOlder = vi.fn();
   const queries = {
     ...owner.session,
+    live: {
+      ...owner.session.live,
+      snapshot: () => ({
+        ...owner.session.live.snapshot(),
+        heads: catchingUp ? [{ channelId: "alpha", state: "pending" }] : [],
+      }),
+    },
     channels: {
       ...owner.session.channels,
       loadOlder,
@@ -1700,6 +1708,7 @@ function fillFixture({
       view.rerender(content());
     },
     verifyHead() {
+      catchingUp = false;
       window = { ...window, refreshing: undefined, freshness: "verified" };
       view.rerender(content());
       flush();
@@ -1823,34 +1832,38 @@ it("reopens a full measured timeline without another busy frame", () => {
   }
 });
 
-it("keeps a short head busy through revalidation and fills the verified page", () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
-  const h = fillFixture({
-    window: { freshness: "cached", refreshing: true },
-    latencyMs: 40,
-  });
-  try {
-    const history = screen.getByRole("region", {
-      name: "Channel message history",
+it.each(["refresh", "live catch-up"])(
+  "shares loading feedback across a short head's %s and the older page",
+  (read) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const h = fillFixture({
+      window: { freshness: "cached", refreshing: read === "refresh" },
+      catchingUp: read === "live catch-up",
+      latencyMs: 40,
     });
-    expect(history).toHaveAttribute("aria-busy", "true");
-    act(() => vi.advanceTimersByTime(149));
-    expect(screen.queryByText(/Loading messages/)).toBeNull();
-    act(() => vi.advanceTimersByTime(1));
-    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
-    h.verifyHead();
-    expect(history).toHaveAttribute("aria-busy", "true");
-    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
-    viewport.scrollHeight = 1000;
-    h.deliverRequestedPage();
-    expect(history).toHaveAttribute("aria-busy", "false");
-    expect(screen.queryByText(/Loading messages/)).toBeNull();
-    expect(screen.getByText("Older 1")).toBeVisible();
-  } finally {
-    h.dispose();
-    vi.useRealTimers();
-  }
-});
+    try {
+      const history = screen.getByRole("region", {
+        name: "Channel message history",
+      });
+      expect(history).toHaveAttribute("aria-busy", "true");
+      act(() => vi.advanceTimersByTime(149));
+      expect(screen.queryByText(/Loading messages/)).toBeNull();
+      act(() => vi.advanceTimersByTime(1));
+      expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+      h.verifyHead();
+      expect(history).toHaveAttribute("aria-busy", "true");
+      expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+      viewport.scrollHeight = 1000;
+      h.deliverRequestedPage();
+      expect(history).toHaveAttribute("aria-busy", "false");
+      expect(screen.queryByText(/Loading messages/)).toBeNull();
+      expect(screen.getByText("Older 1")).toBeVisible();
+    } finally {
+      h.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it.each([150, 50])(
   "shares the fast relay quiet period with the head and releases a stalled fill (%i ms left)",

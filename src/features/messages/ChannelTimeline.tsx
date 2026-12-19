@@ -3016,10 +3016,9 @@ function Timeline({
         setOpeningPending(false);
         return;
       }
-      // A refresh can block this short timeline before it can page.
-      // A queued catch-up alone has no network read to announce.
+      // Both a refresh and live catch-up can block paging on a warm head.
       if (awaitingHead) {
-        if (window.refreshing) startFeedback();
+        startFeedback();
         return;
       }
       pageRows = OPEN_FILL_ROWS;
@@ -3777,7 +3776,7 @@ function Timeline({
     <>
       <MessageContextMenus>{feed}</MessageContextMenus>
       {opening &&
-        (window.refreshing || window.loadingOlder) &&
+        (awaitingHead || window.loadingOlder) &&
         fillLoadingAt !== undefined && (
           <div className={styles.openingMessages}>
             <MessageLoading timelineAt={fillLoadingAt} />

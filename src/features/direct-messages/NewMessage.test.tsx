@@ -31,7 +31,11 @@ import {
 } from "@testing-library/react";
 import type { PageNavigation } from "../navigation/service";
 import userEvent from "@testing-library/user-event";
-import type { ChannelSummary, Profile } from "../relay/contracts";
+import type {
+  ChannelMessage,
+  ChannelSummary,
+  Profile,
+} from "../relay/contracts";
 import type { VerifiedProfile } from "../relay/verified-profile";
 import type { OutgoingEvent } from "../relay/outbox";
 import {
@@ -51,6 +55,7 @@ import { NewMessage } from "./NewMessage";
 import { readView, writeView } from "../../shared/view-state";
 import { QUIET_LIMIT } from "../messages/quiet-mentions";
 import { mentionDraft } from "../messages/mention-draft";
+import { forwardClipboard } from "../messages/forward-clipboard";
 import { createAgentChoices } from "../agents/choices";
 import type { LocalAgentsSnapshot } from "../agents/local";
 
@@ -1144,6 +1149,75 @@ it("addresses the draft to the person it was opened from, creating the DM only o
   expect(t.messages.send).toHaveBeenCalledOnce();
 });
 
+it("starts a DM with a pasted forward as its first message", async () => {
+  const t = setup();
+  const [person] = people;
+  if (!person) throw new Error("No person");
+  t.profiles.set(person.pubkey, { name: person.name });
+  // The source the viewer copied: a message in a private channel they can read.
+  const row = {
+    id: "c".repeat(64),
+    channelId: "source",
+    authorId: person.pubkey,
+    content: "Original",
+    createdAt: 1,
+    mentions: [],
+    attachments: [],
+    participants: [],
+  } as unknown as ChannelMessage;
+  const forward = vi.fn<RelaySession["messages"]["forward"]>(() =>
+    "e".repeat(64),
+  );
+  Object.assign(t.messages, { forward, forwardProblem: () => undefined });
+  Object.assign(t.session, {
+    scope,
+    unread: {},
+    thread: () => ({
+      snapshot: () => ({ status: "ready", root: row, replies: [] }),
+      subscribe: () => () => {},
+      refresh: async () => {},
+      dispose() {},
+    }),
+  });
+  Object.assign(t.session.channels, {
+    list: () => ({ status: "ready", channels: [] }),
+    describe: () => ({ state: "found", private: true }),
+  });
+  t.mount(undefined, person.pubkey);
+  await screen.findByRole("button", { name: "Remove Person 1" });
+  const payload = forwardClipboard(
+    {
+      version: 1,
+      origin: "https://relay.example",
+      channelId: "source",
+      id: row.id,
+    },
+    "Original",
+  );
+  fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+  // The DM doesn't exist yet, so the notice names its people, not a channel.
+  expect(
+    (await screen.findAllByText(/^The recipients will be able to read/))[0],
+  ).toBeVisible();
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(forward.mock.calls[0]?.[0]).toBe(channel);
+  expect(forward.mock.calls[0]?.[1]).toMatchObject({ id: row.id });
+  // Releases that can't send a forward first read `forward`: a failed send
+  // they restore must be its text alone.
+  expect(forward.mock.calls[0]?.[4]?.key).toBe("direct-message:new-forward");
+  const kept = JSON.parse(forward.mock.calls[0]?.[4]?.value ?? "{}").draft;
+  expect(kept).toMatchObject({ firstForward: { id: row.id } });
+  expect(kept).not.toHaveProperty("forward");
+  expect(t.messages.send).not.toHaveBeenCalled();
+});
 it("files a message begun from Favorites in Favorites once it is delivered", async () => {
   const t = setup();
   t.mount(undefined, undefined, undefined, true);

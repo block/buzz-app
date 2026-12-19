@@ -5,7 +5,11 @@ import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
 import { agentUnavailable } from "../agents/choices";
 import { avatarMedia } from "../../shared/avatar-source";
 import { useChannelWindow } from "../relay/react";
-import type { ChannelSummary, Profile } from "../relay/contracts";
+import type {
+  ChannelMessage,
+  ChannelSummary,
+  Profile,
+} from "../relay/contracts";
 import { sameDirectMessage } from "../relay/direct-message-policy";
 import {
   ConversationChannel,
@@ -40,6 +44,7 @@ import { MessageComposer } from "../messages/MessageComposer";
 import {
   hasDraftContent,
   mentionDraft,
+  newConversationDraft,
   type MentionDraft,
 } from "../messages/mention-draft";
 import {
@@ -64,6 +69,11 @@ import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
 
 const recoveryKey = "direct-message:new";
+/** A failed send that carries a forward. Releases that could not start a DM
+ * with a forward would restore it as an edited message and send only its
+ * note, so they must not find it: there it stays a failed message in the DM,
+ * which retries as it is. */
+const forwardRecoveryKey = "direct-message:new-forward";
 /** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
  * which only earlier builds saved, keeps the page's former single key. */
 const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
@@ -163,7 +173,11 @@ function savedLegacy(scope: string, viewer?: string) {
 }
 
 function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
-  const item = operations.find((item) => item.recovery?.key === recoveryKey);
+  const item = operations.find(
+    (item) =>
+      item.recovery?.key === recoveryKey ||
+      item.recovery?.key === forwardRecoveryKey,
+  );
   if (!item?.recovery) return undefined;
   const value = JSON.parse(item.recovery.value);
   const people = validRecipients(value.people, viewer);
@@ -182,7 +196,14 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
         : {}),
     recipients: keyFor(people),
     draft: mentionDraft(value.draft),
-    attachments: item.event.tags.filter(([name]) => name === "imeta"),
+    // A forward's event also carries its source's media, ahead of the
+    // files this message added.
+    attachments: item.event.tags
+      .filter(([name]) => name === "imeta")
+      .filter(
+        (_tag, index, all) =>
+          !Number.isInteger(value.files) || index >= all.length - value.files,
+      ),
     people,
   };
 }
@@ -534,13 +555,14 @@ export function NewMessage({
     draft: MentionDraft,
     files?: AttachmentDraft,
     explicitRecipientIds?: readonly string[],
+    forward?: { row: ChannelMessage; name: string },
   ) {
     const content = composerMarkdown(draft);
     if (
       attempt.current ||
       !ready ||
       !recipients.length ||
-      (!content.trim() && !files?.snapshot().length && !pending) ||
+      (!content.trim() && !forward && !files?.snapshot().length && !pending) ||
       !session.directMessages.available
     )
       return;
@@ -628,23 +650,35 @@ export function NewMessage({
         const messageId = sendWithOwnerMentions(
           session,
           explicitRecipientIds?.filter((key) => members.has(key)),
-          () =>
-            session.messages.send(
-              id,
-              content,
-              mentions,
-              uploaded,
-              {
-                key: recoveryKey,
-                value: JSON.stringify({
-                  people: recipients.map(recipientView),
-                  draft,
-                  ...(workspace ? { workspace } : {}),
-                  ...(starred ? { starred } : {}),
-                }),
-              },
-              references,
-            ),
+          () => {
+            const recovery = {
+              key: forward ? forwardRecoveryKey : recoveryKey,
+              value: JSON.stringify({
+                people: recipients.map(recipientView),
+                draft: newConversationDraft(draft),
+                ...(workspace ? { workspace } : {}),
+                ...(starred ? { starred } : {}),
+                ...(forward ? { files: uploaded.length } : {}),
+              }),
+            };
+            return forward
+              ? session.messages.forward(
+                  id,
+                  forward.row,
+                  forward.name,
+                  content,
+                  recovery,
+                  { mentions, references, attachments: uploaded },
+                )
+              : session.messages.send(
+                  id,
+                  content,
+                  mentions,
+                  uploaded,
+                  recovery,
+                  references,
+                );
+          },
         );
         current = {
           id: messageId,
@@ -854,6 +888,7 @@ export function NewMessage({
           channelId={draftChannel}
           focusRequest={composerFocus}
           channelName={recipientNames || "new message"}
+          forwardAudience="The recipients"
           label={recipientNames ? `Message ${recipientNames}` : "New message"}
           placeholder={recipientNames ? undefined : ""}
           disabled={!recipients.length}
@@ -861,6 +896,7 @@ export function NewMessage({
             draftKey,
             attachments: true,
             allowAttachmentOnly: true,
+            forward: true,
             recoveredDraft: restoredDraft,
             onDraftChange: draftEdited,
             locked,
@@ -878,7 +914,8 @@ export function NewMessage({
               _draftPicks,
               _revision,
               explicitRecipientIds,
-            ) => void send(draft, files, explicitRecipientIds),
+              forward,
+            ) => void send(draft, files, explicitRecipientIds, forward),
           }}
         />
       </DraftMentionRoster.Provider>

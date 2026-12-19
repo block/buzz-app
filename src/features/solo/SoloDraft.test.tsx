@@ -436,9 +436,8 @@ const pasteForward = (id: string) => {
     },
   });
 };
-it("starts a chat with a pasted forward as its first message", async () => {
-  const test = setup();
-  // The source the viewer copied: a message in a channel they can read.
+/** A session whose viewer copied `row`, a message in a channel they can read. */
+function forwardSource(test: ReturnType<typeof setup>) {
   const row = {
     id: "c".repeat(64),
     channelId: "source",
@@ -466,17 +465,45 @@ it("starts a chat with a pasted forward as its first message", async () => {
   Object.assign(test.session.channels, {
     describe: () => ({ state: "found" }),
   });
-  writeView("test", "solo:new-draft", taggedDraft("See this"));
-  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
-  pasteForward(row.id);
+  return { row, forward };
+}
+async function sendForward(id: string) {
+  pasteForward(id);
   await screen.findByRole("button", { name: "Remove forwarded message" });
   const send = screen.getByRole("button", { name: "Send message" });
   await waitFor(() => expect(send).toBeEnabled());
   await userEvent.click(send);
+}
+it("starts a chat with a pasted forward as its first message", async () => {
+  const test = setup();
+  const { row, forward } = forwardSource(test);
+  writeView("test", "solo:new-draft", taggedDraft("See this"));
+  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
+  await sendForward(row.id);
   await waitFor(() => expect(forward).toHaveBeenCalledOnce());
   expect(forward.mock.calls[0]?.[1]).toMatchObject({ id: row.id });
   expect(forward.mock.calls[0]?.[3]).toBe("@Member agent See this");
   expect(forward.mock.calls[0]?.[5]?.mentions).toEqual(["a".repeat(64)]);
+  expect(test.messages.send).not.toHaveBeenCalled();
+});
+it("a forward that can't go out waits in the new chat's composer", async () => {
+  const test = setup(),
+    onStarted = vi.fn();
+  const { row, forward } = forwardSource(test);
+  forward.mockImplementationOnce(() => {
+    throw new Error("Reload the message before forwarding it.");
+  });
+  writeView("test", "solo:new-draft", taggedDraft("See this"));
+  render(
+    <SoloDraft session={test.session} scope="test" onStarted={onStarted} />,
+  );
+  await sendForward(row.id);
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  const [id] = onStarted.mock.calls[0] ?? [];
+  expect(readView("test", `draft:${id}`, null)).toMatchObject({
+    ...taggedDraft("See this"),
+    forward: { id: row.id },
+  });
   expect(test.messages.send).not.toHaveBeenCalled();
 });
 type User = ReturnType<typeof userEvent.setup>;

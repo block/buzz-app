@@ -25,6 +25,10 @@ import type { RelaySession } from "../relay/session";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
 import { ProfileBackdrop } from "./ProfileBackdrop";
 import { ProfileLocalTime } from "./ProfileLocalTime";
+import {
+  type AvatarAnimationPlay,
+  useAvatarAnimation,
+} from "./use-avatar-preview";
 import styles from "./ProfilePeek.module.css";
 import {
   otherVerifiedName,
@@ -36,6 +40,9 @@ type ProfilePeekProps = {
   trigger: ReactElement;
   name: string;
   picture: string | undefined;
+  /** The profile's picture as published, which may name an uploaded
+   * animation; an agent's plays once in the preview each time it opens. */
+  avatarSource?: string | undefined;
   pubkey: string;
   agent: boolean;
   session: RelaySession | undefined;
@@ -94,6 +101,7 @@ function ProfilePeekContent({
   open,
   name,
   picture,
+  animation,
   pubkey,
   agent,
   session,
@@ -109,6 +117,7 @@ function ProfilePeekContent({
   open: boolean;
   name: string;
   picture: string | undefined;
+  animation: AvatarAnimationPlay | undefined;
   pubkey: string;
   agent: boolean;
   session: RelaySession | undefined;
@@ -158,7 +167,7 @@ function ProfilePeekContent({
     <div className={styles.content} {...focusRegion}>
       <div className={styles.lockup} data-no-picture={!picture || undefined}>
         <div className={styles.backdrop}>
-          <ProfileBackdrop src={picture} />
+          <ProfileBackdrop src={picture} animation={animation} />
         </div>
         <div className={styles.artwork}>
           <div className={styles.portrait}>
@@ -167,6 +176,7 @@ function ProfilePeekContent({
               agentPubkey={pubkey}
               channelId={channelId}
               src={picture}
+              animation={animation}
               alt=""
               fallback={name}
               size="fill"
@@ -299,6 +309,7 @@ export function ProfilePeek({
   onOpen,
   name,
   picture,
+  avatarSource,
   pubkey,
   agent,
   session,
@@ -307,6 +318,14 @@ export function ProfilePeek({
   onFocusChange,
 }: ProfilePeekProps) {
   const [open, setOpen] = useState(false);
+  // The avatar you hover stays still; an agent's preview plays it once as it
+  // opens, and again each time it reopens.
+  const animation = useAvatarAnimation(
+    agent ? avatarSource : undefined,
+    undefined,
+    session?.media,
+    open ? 0 : undefined,
+  );
   const compact = useMessageDensity() === "compact";
   const [handedOff, setHandedOff] = useState(false);
   const profileButton = useRef<HTMLButtonElement>(null);
@@ -457,6 +476,7 @@ export function ProfilePeek({
         open={open}
         name={name}
         picture={picture}
+        animation={animation}
         pubkey={pubkey}
         agent={agent}
         session={session}

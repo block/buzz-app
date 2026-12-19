@@ -18,6 +18,8 @@ import { localAgentsFixture } from "../agents/local-testing";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 import { newMessageLink } from "../direct-messages/message-person";
+import { readFileSync } from "node:fs";
+import { stubAnimationPlays } from "./avatar-animation-testing";
 import { ProfilePeek } from "./ProfilePeek";
 
 beforeEach(() => {
@@ -40,6 +42,75 @@ afterEach(() => {
 });
 const person = "a".repeat(64);
 const viewer = "b".repeat(64);
+it("plays an agent's uploaded animation once in its preview each time it opens, while the avatar stays still", async () => {
+  const owner = createRelaySession(null);
+  const still = `https://community.test/media/${"1".repeat(64)}.png`;
+  const loop = `https://community.test/media/${"2".repeat(64)}.webp`;
+  const media = (url: string) => `protected:${url}`;
+  const webp = readFileSync("tests/fixtures/attachment-media/animated.webp");
+  const fetcher = vi.fn(async (url: string) =>
+    url === media(loop) ? new Response(webp.slice()) : Response.json({}),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  HTMLImageElement.prototype.decode = () => Promise.resolve();
+  vi.stubGlobal(
+    "Image",
+    class {
+      src = "";
+      decode = () => Promise.resolve();
+      removeAttribute() {}
+    },
+  );
+  const plays = stubAnimationPlays();
+  const view = render(
+    <ProfilePeek
+      trigger={
+        <button type="button" aria-label="Avatar">
+          Agent
+        </button>
+      }
+      name="Agent"
+      picture="still"
+      avatarSource={`${still}#buzz-anim=${encodeURIComponent(loop)}`}
+      pubkey={person}
+      agent
+      session={{ ...owner.session, media }}
+      viewer={viewer}
+      channelId="channel"
+      target="profile"
+      onOpen={() => true}
+    />,
+  );
+  try {
+    const trigger = screen.getByRole("button", { name: "Avatar" });
+    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(100, 100, 40, 40),
+    );
+    const playing = () => document.querySelector("img[data-avatar-animation]");
+    // Nothing downloads for the avatar itself.
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(fetcher.mock.calls.some(([url]) => url === media(loop))).toBe(false);
+    const user = userEvent.setup();
+    await user.tab();
+    await screen.findByRole("dialog", { name: "Agent profile preview" });
+    await waitFor(() => expect(playing()).toHaveProperty("src", plays[0]));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    // Reopening plays its own copy again, from the start.
+    trigger.blur();
+    await user.tab();
+    await screen.findByRole("dialog", { name: "Agent profile preview" });
+    await waitFor(() => expect(playing()).toHaveProperty("src", plays[1]));
+    expect(
+      fetcher.mock.calls.filter(([url]) => url === media(loop)),
+    ).toHaveLength(1);
+  } finally {
+    view.unmount();
+    owner.dispose();
+    Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+  }
+});
+
 /** Without `dm`, the viewer has no DM with the person yet. */
 function fixture(
   agent = false,

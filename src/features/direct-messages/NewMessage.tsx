@@ -23,7 +23,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { attachmentMessage } from "../relay/attachments";
+import { attachmentMessage, imetaAttachments } from "../relay/attachments";
 import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -37,6 +37,8 @@ import {
   type AttachmentDraft,
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
+import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
+import { writeClipboardText } from "../../shared/clipboard";
 import {
   hasDraftContent,
   mentionDraft,
@@ -304,6 +306,8 @@ export function NewMessage({
   const retiring = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState<"uploading" | "sending" | undefined>();
   const [error, setError] = useState("");
+  // The send whose Discard keeps a different saved draft once asked again.
+  const [conflict, setConflict] = useState<string>();
   const [uploadFailed, setUploadFailed] = useState(false);
   const [draftChannel] = useState(() => crypto.randomUUID());
   // Mentions follow the DM this message starts, from its first render.
@@ -334,6 +338,13 @@ export function NewMessage({
   const failed =
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
+  // Past the relay's age limit an unconfirmed send can be neither confirmed
+  // nor resent, so Retry would refuse it forever; only removing it is left.
+  const record =
+    pending && operations.find((item) => item.event.id === pending.id);
+  const stale =
+    record?.delivery === "unknown" &&
+    tooOldToRetry({ delivery: record.delivery, deliveryError: record.error });
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
   // Drafts & sent would not list the draft.
@@ -702,6 +713,52 @@ export function NewMessage({
       if (attempt.current === controller) attempt.current = null;
     }
   }
+  async function discard() {
+    if (!pending || !record?.recovery) return;
+    // Only the send goes, never the only copy of its text or files: they
+    // become the draft to these people, and a different saved draft replaces it only
+    // once asked again.
+    const own = draftKeyFor(pending.people);
+    const saved = mentionDraft(readView<unknown>(scope, own, null) ?? "");
+    const files = keptFiles(keeping, own);
+    if (!files.snapshot().length)
+      for (const upload of imetaAttachments(pending.attachments))
+        files.addUploaded(upload);
+    if (!hasDraftContent(saved)) {
+      if (!writeView(scope, own, pending.draft)) {
+        setError("Your draft couldn’t be kept. Try again.");
+        return;
+      }
+    } else if (
+      conflict !== pending.id &&
+      JSON.stringify(mentionDraft(restoreChatLinks(saved))) !==
+        JSON.stringify(mentionDraft(restoreChatLinks(pending.draft)))
+    ) {
+      setError("");
+      setConflict(pending.id);
+      return;
+    }
+    try {
+      await outbox?.dismiss(pending.id, record.recovery);
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not discard the message. Try again.",
+      );
+      return;
+    }
+    setError("");
+    if (own !== draftKey) return;
+    writeView(
+      scope,
+      "direct-message:recipients",
+      recipients.map(recipientView),
+    );
+    writeView(scope, NEW_MESSAGE_DRAFT_FOR, draftFor.map(recipientView));
+    setRestoredDraft(undefined);
+    setDraftRevision((revision) => revision + 1);
+  }
   const existing = useMemo(() => {
     if (!recipients.length || !session.viewer) return undefined;
     const agents = new Set(
@@ -821,7 +878,14 @@ export function NewMessage({
             Starting direct messages is unavailable on this connection.
           </p>
         )}
-        {pending && !failed && !busy && !error && (
+        {stale && !busy && !error && (
+          <p role="status">
+            {conflict === pending?.id
+              ? "A different draft to these people is saved. Copy this message if you need it, then Discard again to keep the saved draft."
+              : TOO_OLD_TO_RETRY}
+          </p>
+        )}
+        {pending && !failed && !stale && !busy && !error && (
           <Button
             type="button"
             onClick={() => pending && void send(pending.draft)}
@@ -832,7 +896,7 @@ export function NewMessage({
         {error && (
           <div role="alert">
             <p>{error}</p>
-            {pending && !failed && (
+            {pending && !failed && !stale && (
               <Button
                 type="button"
                 disabled={!!busy}
@@ -842,6 +906,23 @@ export function NewMessage({
               </Button>
             )}
           </div>
+        )}
+        {pending && stale && !busy && conflict === pending.id && (
+          <Button
+            type="button"
+            onClick={() =>
+              void writeClipboardText(composerMarkdown(pending.draft)).catch(
+                () => setError("Couldn’t copy the message. Try again."),
+              )
+            }
+          >
+            Copy message
+          </Button>
+        )}
+        {stale && !busy && (
+          <Button type="button" onClick={() => void discard()}>
+            Discard
+          </Button>
         )}
       </div>
       <DraftMentionRoster.Provider value={roster}>
@@ -869,6 +950,7 @@ export function NewMessage({
               !!busy ||
               !recipients.length ||
               typed ||
+              stale ||
               !session.directMessages.available,
             submit: (
               draft,

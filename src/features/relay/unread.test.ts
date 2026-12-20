@@ -10043,6 +10043,9 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
         channelId: chUnseenBroadcast,
         rootId: unloadedRoot.id,
       });
+      expect(cutPlan4.manualThreads).toEqual([
+        { channelId: chUnseenBroadcast, rootId: manualRoot.id },
+      ]);
     }
     expect(fetchedIds).not.toContain(unloadedRoot.id);
     expect(fetchedIds).not.toContain(unloadedReply.id);

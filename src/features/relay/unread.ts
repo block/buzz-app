@@ -61,11 +61,18 @@ export type CarryoverChannel = Readonly<{ id: string; dm: boolean }>;
  * - `wait`: passive wait for engine signals (`subscribeEvidence`, roster, sync)
  *   while repair or thread lookups are still running;
  * - `retry`: transient relay read failed or an empty preview needs backoff;
- * - `ready`: exact `(channelId, rootId?)` targets to send as `carry_unread`. */
+ * - `ready`: exact `(channelId, rootId?)` targets to send as `carry_unread`,
+ *   plus whole-thread manual marks (`manualThreads`) to follow with
+ *   `mark_unread` once every carry settles so they persist past the 30-day
+ *   carried-thread window. */
 export type CarryoverPlanResult =
   | Readonly<{ kind: "wait" }>
   | Readonly<{ kind: "retry" }>
-  | Readonly<{ kind: "ready"; targets: readonly ActivityTarget[] }>;
+  | Readonly<{
+      kind: "ready";
+      targets: readonly ActivityTarget[];
+      manualThreads?: readonly ActivityTarget[];
+    }>;
 
 /** Passive, no-fetch, no-refold unread state for one channel with observed local
  * evidence, used by debounced shadow comparison without triggering lookups or
@@ -5859,6 +5866,7 @@ export function createUnread({
         const finalLookups = lookupStateOf(finalListed.map((c) => c.id));
 
         const targets: ActivityTarget[] = [];
+        const manualThreads: ActivityTarget[] = [];
         for (const channel of finalListed) {
           const { id: channelId } = channel;
           const sharedUnread = sharedUnreadOf(channel);
@@ -5883,17 +5891,22 @@ export function createUnread({
           // Carry only threads this device already loaded and shows as unread
           // (plus explicit whole-thread manual marks): never fetch or carry
           // older threads cut off from the loaded sample.
+          const manual = activeManualThreads(channelId, state);
           const carriedThreads = new Set<string>([
             ...[...sharedUnreadThreadsOf(channelId, state)].filter((rootId) =>
               threadStoredIn(state, channelId, rootId),
             ),
-            ...activeManualThreads(channelId, state),
+            ...manual,
           ]);
           if (timeline) targets.push({ channelId });
           for (const rootId of carriedThreads)
             targets.push({ channelId, rootId });
+          for (const rootId of manual)
+            manualThreads.push({ channelId, rootId });
         }
-        return { kind: "ready", targets };
+        return manualThreads.length
+          ? { kind: "ready", targets, manualThreads }
+          : { kind: "ready", targets };
       }
       // Reads kept landing mid-plan: run again on the next trigger instead
       // of backing off.

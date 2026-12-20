@@ -1209,9 +1209,11 @@ export class ActivityStore {
     await this.writing;
   };
 
-  /** `carry_unread` and `set_state` only: never held by the carryover gate,
-   * and returns each intent's outcome plus any `Retry-After` wait so callers
-   * stop immediately on rate-limit/error responses and back off cleanly. */
+  /** `carry_unread`, `set_state`, and whole-thread `mark_unread` (sent by
+   * carryover after `carry_unread` settles) only: never held by the carryover
+   * gate, and returns each intent's outcome plus any `Retry-After` wait so
+   * callers stop immediately on rate-limit/error responses and back off
+   * cleanly. */
   carry = async (intents: readonly ReadIntent[]): Promise<CarryResult> => {
     if (this.closed || !intents.length)
       return {
@@ -1221,9 +1223,15 @@ export class ActivityStore {
         sinceReadStarted: this.sinceStarted,
       };
     const early = (intent: ReadIntent) =>
-      intent.type === "carry_unread" || intent.type === "set_state";
+      intent.type === "carry_unread" ||
+      intent.type === "set_state" ||
+      (intent.type === "mark_unread" &&
+        intent.target.rootId !== undefined &&
+        intent.messageId === undefined);
     if (!intents.every(early))
-      throw new Error("Only carryover and mute intents skip the hold");
+      throw new Error(
+        "Only carryover, mute, and manual thread unread intents skip the hold",
+      );
     const epoch = this.epoch;
     const job = async (): Promise<CarryResult> => {
       const outcomes: IntentOutcome[] = [];

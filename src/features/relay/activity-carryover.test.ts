@@ -497,3 +497,71 @@ it("plans again when mutes change before a failed carry batch is resent", async 
   });
   c.dispose();
 });
+
+it("sends mark_unread after carry_unread settles for hand-marked threads only", async () => {
+  const plainRoot = hex("1");
+  const manualRoot = hex("2");
+  const { relay, store } = makeStore([
+    conversationRow(CHANNEL, { unread: true }),
+  ]);
+  await store.sync();
+  // First carry POST leaves plainRoot unknown so carry_unread must retry
+  // before any mark_unread closes carryover on the relay.
+  relay.write({
+    outcomes: [{ status: "unknown", retryable: true }, { status: "applied" }],
+    rows: [],
+  });
+  relay.write(applied(1)); // retried carry_unread for plainRoot
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  relay.write(applied(1)); // mark_unread for manualRoot only
+  relay.read({ rows: [], totals: null, marker: "100.7" });
+
+  const { carryover: c } = start(
+    makeSource({
+      channels: [{ id: CHANNEL, dm: false }],
+      planCarryover: async () => ({
+        kind: "ready",
+        targets: [
+          { channelId: CHANNEL, rootId: plainRoot },
+          { channelId: CHANNEL, rootId: manualRoot },
+        ],
+        manualThreads: [{ channelId: CHANNEL, rootId: manualRoot }],
+      }),
+    }),
+    store,
+  );
+  store.settleMutes();
+  await c.run();
+  expect(store.isCarried).toBe(true);
+  expect(relay.writes().map((w) => w.body)).toEqual([
+    {
+      intents: [
+        {
+          type: "carry_unread",
+          target: { channel_id: CHANNEL, root_id: plainRoot },
+        },
+        {
+          type: "carry_unread",
+          target: { channel_id: CHANNEL, root_id: manualRoot },
+        },
+      ],
+    },
+    {
+      intents: [
+        {
+          type: "carry_unread",
+          target: { channel_id: CHANNEL, root_id: plainRoot },
+        },
+      ],
+    },
+    {
+      intents: [
+        {
+          type: "mark_unread",
+          target: { channel_id: CHANNEL, root_id: manualRoot },
+        },
+      ],
+    },
+  ]);
+  c.dispose();
+});

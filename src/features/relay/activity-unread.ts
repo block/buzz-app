@@ -51,6 +51,9 @@ const tag = (event: RelayEvent, name: string) =>
 const channelOf = (event: RelayEvent) => tag(event, "h");
 const tagsViewer = (event: RelayEvent, viewer: string) =>
   event.tags.some(([name, value]) => name === "p" && value === viewer);
+/** Also sent to the channel: an "Also send to channel" reply. */
+const isBroadcast = (event: RelayEvent) =>
+  event.tags.some(([name, value]) => name === "broadcast" && value === "1");
 /** The relay's rule, so a live message changes a row only when the relay's
  * own list would. */
 const isContent = (event: RelayEvent) =>
@@ -67,9 +70,7 @@ export function liveMessage(event: RelayEvent, viewer: string) {
     pubkey: event.pubkey,
     createdAt: event.created_at,
     rootId: threadReference(event)?.rootId,
-    broadcast: event.tags.some(
-      ([name, value]) => name === "broadcast" && value === "1",
-    ),
+    broadcast: isBroadcast(event),
     agents: agentAudience(event),
     own: event.pubkey === viewer,
   };
@@ -507,7 +508,9 @@ class ActivityIntents {
   }
 
   /** Messages read on their own, each in its scope. */
-  messages(ids: readonly string[]): ReadIntent[] {
+  messages(
+    ids: readonly string[],
+  ): Extract<ReadIntent, { type: "mark_read" }>[] {
     return ids.flatMap((messageId) => {
       const target = this.scope(messageId);
       return target ? [{ type: "mark_read" as const, target, messageId }] : [];
@@ -532,12 +535,12 @@ class ActivityIntents {
       return found && this.counts(target, found) ? [order(found)] : [];
     });
     const newest = counted.sort(compareMessages).at(-1)?.id;
-    const preview = counted.some(({ id }) => id === previewId);
+    const preview = counted.find(({ id }) => id === previewId)?.id;
     return [
       ...new Set([
         messageId,
         ...(newest ? [newest] : []),
-        ...(preview && previewId ? [previewId] : []),
+        ...(preview ? [preview] : []),
       ]),
     ];
   }
@@ -554,13 +557,7 @@ class ActivityIntents {
       return false;
     const ref = threadReference(event);
     if (target.kind === "thread") return ref?.rootId === target.rootId;
-    return (
-      !ref ||
-      (ref.parentId === ref.rootId &&
-        event.tags.some(
-          ([name, value]) => name === "broadcast" && value === "1",
-        ))
-    );
+    return !ref || (ref.parentId === ref.rootId && isBroadcast(event));
   }
 
   through(target: ReadTarget, messageId: string): ReadIntent[] {
@@ -687,15 +684,13 @@ function relayReading(
 ) {
   /** The messages each kind of mark already went out for, per row. */
   const sent = new Map<string, { connection: unknown; ids: Set<string> }>();
-  /** `ids` less those `type` already went out for while the relay lists the
-   * row read on this connection, recording what goes out. A mark still held
-   * or retrying shows the row read meanwhile, and one that fails, a new
-   * message, or Mark as unread lists it unread again. A message replayed
-   * after a reconnect is not on the row until its next read, so it is new
-   * here; a reconnect forgets what went out, as the row may be stale. Muted
-   * rows never list unread. A dropped `mark_read` leaves its row as it was,
-   * so it stays recorded until the row lists unread or the connection
-   * changes. */
+  /** `ids` less those already sent as `type` for this row, recording the
+   * rest. A send is remembered only while the relay lists the row read on the
+   * same connection: a refused mark, a new message or Mark as unread lists the
+   * row unread again, and a reconnect forgets every send, since rows may be
+   * stale until the next list read. A muted row never lists read, so nothing
+   * is skipped there. A dropped `mark_read` leaves its row as it was, so it
+   * stays remembered until one of those happens. */
   const unsent = (
     type: ReadIntent["type"],
     target: ActivityTarget,
@@ -734,23 +729,26 @@ function relayReading(
       // unread invalidated must not clear it on every device.
       async observe(messageIds: readonly string[]) {
         const read = (await handle.observe(messageIds)) ?? [];
-        const marks = intents.messages(read.filter(tagsYou));
-        const scopes = new Map(marks.map((m) => [scopeKeyOf(m.target), m]));
-        const fresh = new Set(
-          [...scopes].flatMap(([key, { target }]) =>
-            unsent(
-              "mark_read",
-              target,
-              marks.flatMap((m) =>
-                m.type === "mark_read" && scopeKeyOf(m.target) === key
-                  ? [m.messageId]
-                  : [],
-              ),
-            ),
-          ),
-        );
+        // One check per row, so a batch keeps every message it sends.
+        const scopes = new Map<
+          string,
+          { target: ActivityTarget; ids: string[] }
+        >();
+        for (const { target, messageId } of intents.messages(
+          read.filter(tagsYou),
+        )) {
+          const scope = scopes.get(scopeKeyOf(target)) ?? { target, ids: [] };
+          scope.ids.push(messageId);
+          scopes.set(scopeKeyOf(target), scope);
+        }
         send(
-          marks.filter((m) => m.type === "mark_read" && fresh.has(m.messageId)),
+          [...scopes.values()].flatMap(({ target, ids }) =>
+            unsent("mark_read", target, ids).map((messageId) => ({
+              type: "mark_read" as const,
+              target,
+              messageId,
+            })),
+          ),
         );
         return read;
       },

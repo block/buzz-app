@@ -952,83 +952,10 @@ async function arrivalSession(
   };
 }
 
-it.each([
-  ["live", "post"],
-  ["replay", "post"],
-  ["live", "also sent to channel"],
-  ["replay", "also sent to channel"],
-] as const)(
-  "a message read at the bottom is marked read on the relay (%s, %s)",
-  async (phase, kind) => {
-    vi.useFakeTimers();
-    // The reconnect read waits a random 0-10 s: keep it past the dwell, so a
-    // replayed message is not on the row yet when the reader catches up.
-    const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
-    onTestFinished(() => random.mockRestore());
-    const peer = keypair();
-    const now = Math.floor(Date.now() / 1000);
-    const first = message(peer, CHANNEL, "first", now - 100);
-    const h = await arrivalSession(first, peer);
-    h.session.channels.ensureList();
-    await h.session.unread.ensure();
-    h.receive([first], { phase: "live", channelId: CHANNEL });
-    h.state({ status: "connected", routes: [] });
-    h.established(undefined, { route: "membership", continuous: false });
-    await vi.advanceTimersByTimeAsync(20_000);
-    const lease = async (id: string, shown = [id]) => {
-      const reading = h.session.unread.reading(CHANNEL);
-      reading.view(shown, () => true);
-      await vi.advanceTimersByTimeAsync(300);
-      const read = await reading.catchUp(id);
-      await reading.observe(shown);
-      reading.dispose();
-      return read;
-    };
-    await lease(first.id);
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(h.row()?.unread).toBe(false);
-
-    // The next message arrives while the reader sits at the bottom.
-    const next = message(
-      peer,
-      CHANNEL,
-      "next",
-      now - 10,
-      kind === "post"
-        ? []
-        : [
-            ["e", first.id, "", "reply"],
-            ["broadcast", "1"],
-          ],
-    );
-    h.arrived.push(next);
-    if (phase === "replay") {
-      h.state({ status: "retrying", routes: [] });
-      h.state({ status: "connected", routes: [] });
-    }
-    h.receive([next], { phase, channelId: CHANNEL });
-    if (phase === "replay")
-      h.established(undefined, { route: "membership", continuous: true });
-    // Its row mounts, so the timeline dwells once. Nothing else moves.
-    // The channel's catch-up message is its newest top-level post.
-    const read = await lease(kind === "post" ? next.id : first.id, [
-      first.id,
-      next.id,
-    ]);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(read).toBe(true);
-    expect(h.row()?.preview?.id).toBe(next.id);
-    expect(h.row()?.unread).toBe(false);
-    // Staying at the bottom sends no more marks.
-    const sent = h.marks.length;
-    await lease(kind === "post" ? next.id : first.id, [first.id, next.id]);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(h.marks).toHaveLength(sent);
-  },
-);
-
-/** A connected session with `first` loaded, and `dwell`: shown `id`, then
- * caught up through it once the lease no longer reports it. */
+/** A connected session with `first` read at the bottom, and `dwell`: shown
+ * `shown`, then caught up through `id`. The reconnect read waits a random
+ * 0-10 s: it is kept past the dwell, so a replayed message is not on the row
+ * yet when the reader catches up. */
 async function readAtBottom() {
   vi.useFakeTimers();
   const random = vi.spyOn(Math, "random").mockReturnValue(0.5);
@@ -1043,25 +970,72 @@ async function readAtBottom() {
   h.state({ status: "connected", routes: [] });
   h.established(undefined, { route: "membership", continuous: false });
   await vi.advanceTimersByTimeAsync(20_000);
-  async function dwell(id: string, afterStart?: () => void) {
+  async function dwell(id: string, shown = [id], afterStart?: () => void) {
     const reading = h.session.unread.reading(CHANNEL);
-    reading.view([id], () => true);
+    reading.view(shown, () => true);
     await vi.advanceTimersByTimeAsync(300);
-    reading.view([], () => false);
     const caughtUp = reading.catchUp(id);
     afterStart?.();
     expect(await caughtUp).toBe(true);
-    await reading.observe([id]);
+    await reading.observe(shown);
     reading.dispose();
   }
+  await dwell(first.id);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.row()?.unread).toBe(false);
   return { ...h, peer, now, first, dwell };
 }
+
+it.each([
+  ["live", "post"],
+  ["replay", "post"],
+  ["live", "also sent to channel"],
+  ["replay", "also sent to channel"],
+] as const)(
+  "a message read at the bottom is marked read on the relay (%s, %s)",
+  async (phase, kind) => {
+    const h = await readAtBottom();
+    // The next message arrives while the reader sits at the bottom.
+    const next = message(
+      h.peer,
+      CHANNEL,
+      "next",
+      h.now - 10,
+      kind === "post"
+        ? []
+        : [
+            ["e", h.first.id, "", "reply"],
+            ["broadcast", "1"],
+          ],
+    );
+    h.arrived.push(next);
+    if (phase === "replay") {
+      h.state({ status: "retrying", routes: [] });
+      h.state({ status: "connected", routes: [] });
+    }
+    h.receive([next], { phase, channelId: CHANNEL });
+    if (phase === "replay")
+      h.established(undefined, { route: "membership", continuous: true });
+    // Its row mounts, so the timeline dwells once. The channel's catch-up
+    // message is its newest top-level post.
+    const bottom = kind === "post" ? next.id : h.first.id;
+    await h.dwell(bottom, [h.first.id, next.id]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.row()?.preview?.id).toBe(next.id);
+    expect(h.row()?.unread).toBe(false);
+    // Staying at the bottom sends no more marks.
+    const sent = h.marks.length;
+    await h.dwell(bottom, [h.first.id, next.id]);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(h.marks).toHaveLength(sent);
+  },
+);
 
 it("a message that arrives during catch-up and was never shown stays unread", async () => {
   const h = await readAtBottom();
   // Sorts above the bottom, so it lands offscreen.
   const delayed = message(h.peer, CHANNEL, "arrived later", h.now - 106);
-  await h.dwell(h.first.id, () => {
+  await h.dwell(h.first.id, [h.first.id], () => {
     h.arrived.push(delayed);
     h.receive([delayed], { phase: "live", channelId: CHANNEL });
   });
@@ -1072,9 +1046,6 @@ it("a message that arrives during catch-up and was never shown stays unread", as
 
 it("rereading after a reconnect marks a channel marked unread elsewhere meanwhile", async () => {
   const h = await readAtBottom();
-  await h.dwell(h.first.id);
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(h.row()?.unread).toBe(false);
   h.state({ status: "retrying", routes: [] });
   h.markUnreadElsewhere();
   h.state({ status: "connected", routes: [] });

@@ -491,6 +491,17 @@ test("rereading a muted channel sends its marks once", async () => {
     await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
   }
   expect(h.sent).toHaveLength(1);
+  // Marked unread here, the next reread marks it again: the muted row still
+  // lists not unread.
+  await h.unread.markUnreadLocal({ kind: "channel", channelId: CHANNEL });
+  const reading = h.unread.reading(CHANNEL);
+  reading.view([post.id, sent.id], () => true);
+  await reading.catchUp(post.id);
+  await h.written(3);
+  expect(h.sent.at(-1)?.map(({ type }) => type)).toEqual([
+    "mark_through",
+    "mark_through",
+  ]);
 });
 
 const ROOT = hex("9");

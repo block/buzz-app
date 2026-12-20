@@ -580,6 +580,9 @@ class ActivityIntents {
   }
 }
 
+/** The messages each kind of mark already went out for, per row. */
+type SentMarks = Map<string, { connection: unknown; ids: string[] }>;
+
 type Send = (
   intents: readonly ReadIntent[],
   captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
@@ -694,16 +697,16 @@ function relayReading(
   send: Send,
   tagsYou: (id: string) => boolean,
   connection: () => unknown,
+  sent: SentMarks,
 ) {
-  /** The messages each kind of mark already went out for, per row. */
-  const sent = new Map<string, { connection: unknown; ids: string[] }>();
   /** `ids` less those already sent as `type` for this row, recording them.
    * A send is remembered only while a recent list read lists the row read on
    * the same connection: a refused mark, a new message or Mark as unread on
-   * any device lists the row unread again once read, and a reconnect forgets
-   * every send. A dropped mark on a muted row, or a dropped `mark_read`,
-   * leaves the row as it was, so it stays remembered until one of those
-   * happens or the read gets old. */
+   * another device lists the row unread again once read, Mark as unread here
+   * forgets the row's sends, and a reconnect forgets every send. A muted row
+   * never lists unread, so another device's Mark as unread on it, a dropped
+   * mark on it, or a dropped `mark_read`, stays remembered until the read
+   * gets old. */
   const unsent = (
     type: ReadIntent["type"],
     target: ActivityTarget,
@@ -1026,7 +1029,14 @@ export function createActivityUnread({
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
+  const sentMarks: SentMarks = new Map();
   const send: Send = (sent, captured) => {
+    // Mark as unread here makes the row's next reads go out again, a muted
+    // row's too, though it never lists unread.
+    for (const { type, target } of sent)
+      if (type === "mark_unread")
+        for (const kind of ["mark_through", "mark_read"])
+          sentMarks.delete(`${kind}:${scopeKeyOf(target)}`);
     if (sent.length) void store.send(sent, captured).catch(() => {});
   };
   const tagsYou = (id: string) => {
@@ -1038,7 +1048,15 @@ export function createActivityUnread({
     ...(display === "relay"
       ? rowViews(base, rows, store, event, projection)
       : {}),
-    reading: relayReading(base, rows, intents, send, tagsYou, connection),
+    reading: relayReading(
+      base,
+      rows,
+      intents,
+      send,
+      tagsYou,
+      connection,
+      sentMarks,
+    ),
     ...readMarks(base, intents, send),
     ...rowMarks(base, rows, store, event, display, intents, send),
   });

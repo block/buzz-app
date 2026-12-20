@@ -96,14 +96,15 @@ it("plays an agent's uploaded animation once in its preview each time it opens, 
     await waitFor(() => expect(playing()).toHaveProperty("src", plays[0]));
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    // Reopening plays its own copy again, from the start.
+    // Reopening plays its own copy again, from the start, read again through
+    // the community's media access: a closed preview keeps no bytes.
     trigger.blur();
     await user.tab();
     await screen.findByRole("dialog", { name: "Agent profile preview" });
     await waitFor(() => expect(playing()).toHaveProperty("src", plays[1]));
     expect(
       fetcher.mock.calls.filter(([url]) => url === media(loop)),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
   } finally {
     view.unmount();
     owner.dispose();

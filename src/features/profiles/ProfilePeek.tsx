@@ -25,10 +25,7 @@ import type { RelaySession } from "../relay/session";
 import { UserStatusDisplay } from "../user-status/StatusDisplay";
 import { ProfileBackdrop } from "./ProfileBackdrop";
 import { ProfileLocalTime } from "./ProfileLocalTime";
-import {
-  type AvatarAnimationPlay,
-  useAvatarAnimation,
-} from "./use-avatar-preview";
+import { useAvatarAnimation } from "./use-avatar-preview";
 import styles from "./ProfilePeek.module.css";
 import {
   otherVerifiedName,
@@ -101,7 +98,7 @@ function ProfilePeekContent({
   open,
   name,
   picture,
-  animation,
+  avatarSource,
   pubkey,
   agent,
   session,
@@ -117,7 +114,7 @@ function ProfilePeekContent({
   open: boolean;
   name: string;
   picture: string | undefined;
-  animation: AvatarAnimationPlay | undefined;
+  avatarSource: string | undefined;
   pubkey: string;
   agent: boolean;
   session: RelaySession | undefined;
@@ -133,6 +130,14 @@ function ProfilePeekContent({
   onClose: () => void;
   openingRef: RefObject<boolean>;
 }) {
+  // The avatar you hover stays still; an agent's preview plays it once as it
+  // opens, and again each time it reopens.
+  const animation = useAvatarAnimation(
+    agent ? avatarSource : undefined,
+    undefined,
+    session?.media,
+    open ? 0 : undefined,
+  );
   const [hoveredAction, setHoveredAction] = useState<"profile" | "message">();
   const [wasOpen, setWasOpen] = useState(open);
   if (open !== wasOpen) {
@@ -318,14 +323,6 @@ export function ProfilePeek({
   onFocusChange,
 }: ProfilePeekProps) {
   const [open, setOpen] = useState(false);
-  // The avatar you hover stays still; an agent's preview plays it once as it
-  // opens, and again each time it reopens.
-  const animation = useAvatarAnimation(
-    agent ? avatarSource : undefined,
-    undefined,
-    session?.media,
-    open ? 0 : undefined,
-  );
   const compact = useMessageDensity() === "compact";
   const [handedOff, setHandedOff] = useState(false);
   const profileButton = useRef<HTMLButtonElement>(null);
@@ -476,7 +473,7 @@ export function ProfilePeek({
         open={open}
         name={name}
         picture={picture}
-        animation={animation}
+        avatarSource={avatarSource}
         pubkey={pubkey}
         agent={agent}
         session={session}

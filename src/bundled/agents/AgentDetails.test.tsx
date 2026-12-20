@@ -811,9 +811,9 @@ it("plays an uploaded animation once behind the portrait as well as in it, when 
         messageAction={() => <Button>Message</Button>}
       />,
     );
-    // The portrait, and the backdrop artwork behind it, each on its own copy
-    // over the still.
-    await waitFor(() => expect(plays).toHaveLength(2));
+    // The portrait, and the backdrop artwork behind it, share one play over
+    // the still, so they start and fade together.
+    await waitFor(() => expect(plays).toHaveLength(1));
     await waitFor(() =>
       expect(
         container
@@ -823,9 +823,10 @@ it("plays an uploaded animation once behind the portrait as well as in it, when 
     );
     expect(
       [...container.querySelectorAll<HTMLElement>("[style]")].some((node) =>
-        node.style.backgroundImage.includes(plays[1] ?? "-"),
+        node.style.backgroundImage.includes(plays[0] ?? "-"),
       ),
     ).toBe(true);
+    expect(plays).toHaveLength(1);
   } finally {
     Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
   }

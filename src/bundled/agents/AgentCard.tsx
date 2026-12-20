@@ -14,6 +14,7 @@ import { agentAvatars } from "../../features/agents/avatar-packs";
 import { StarFilledIcon } from "../../shared/design-system/icons";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import {
+  type AvatarAnimationPlay,
   useAvatarAnimation,
   useAvatarPreview,
 } from "../../features/profiles/use-avatar-preview";
@@ -43,18 +44,23 @@ export function AgentPortrait({
   agent,
   community,
   play,
+  animation: shared,
 }: {
   agent: Portrayed;
   community?: string | undefined;
   play?: number | undefined;
+  /** A play its parent already runs, so the portrait and a backdrop behind
+   * it share one copy and start and fade together. */
+  animation?: AvatarAnimationPlay | undefined;
 }) {
   const { pack, src } = useAgentPortraitSource(agent, community);
-  const animation = useAvatarAnimation(
+  const own = useAvatarAnimation(
     pack ? undefined : agent.picture,
     community,
     undefined,
     play,
   );
+  const animation = shared ?? own;
   if (pack) return <PackedAgentAvatar avatar={pack} />;
   return (
     <Avatar

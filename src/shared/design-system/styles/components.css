@@ -1260,6 +1260,13 @@
     background: transparent;
   }
 
+  /* A cutout play hides the initials under it, and their fill with them. */
+  .buzz-avatar[data-artwork-surface="transparent"]:has(
+    > img[data-avatar-animation]:not([data-ending])
+  ) {
+    background: transparent;
+  }
+
   /* Matches reply-stack artwork inside its 24px slot and 1.5px ring. */
   .buzz-avatar[data-size="compact"] {
     @apply text-caption;
@@ -1323,20 +1330,26 @@
   }
 
   .buzz-avatar:has(> img[data-avatar-animation]:not([data-ending]))
-    > img[data-loaded="true"]:not([data-avatar-animation]) {
+    > img[data-loaded="true"]:not([data-avatar-animation]),
+  .buzz-avatar:has(> img[data-avatar-animation]:not([data-ending]))
+    > [data-avatar-fallback] {
     opacity: 0;
     transition: none;
   }
 
   .buzz-avatar:has(> img[data-avatar-animation][data-ending])
-    > img[data-loaded="true"]:not([data-avatar-animation]) {
+    > img[data-loaded="true"]:not([data-avatar-animation]),
+  .buzz-avatar:has(> img[data-avatar-animation][data-ending])
+    > [data-avatar-fallback] {
     transition: opacity var(--duration-settle) var(--easing-enter);
   }
 
   @media (prefers-reduced-motion: reduce) {
     .buzz-avatar img[data-avatar-animation],
     .buzz-avatar:has(> img[data-avatar-animation][data-ending])
-      > img[data-loaded="true"]:not([data-avatar-animation]) {
+      > img[data-loaded="true"]:not([data-avatar-animation]),
+    .buzz-avatar:has(> img[data-avatar-animation][data-ending])
+      > [data-avatar-fallback] {
       transition: none;
     }
   }

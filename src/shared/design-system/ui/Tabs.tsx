@@ -1,3 +1,4 @@
+import { useLingui } from "@lingui/react/macro";
 import { Tabs as BaseTabs } from "@base-ui/react/tabs";
 import { NavigationItem } from "./NavigationItem";
 import { IconButton } from "./IconButton";
@@ -133,6 +134,7 @@ export function Tabs<Value extends string>({
   /** Brief visual confirmation of a tab arriving after a completed move. */
   arrivalValue?: Value | undefined;
 }) {
+  const { t } = useLingui();
   const iconOnly = variant === "segmented-icons" || variant === "dock";
   const [renaming, setRenaming] = useState<Value>();
   if (renaming !== undefined && !items.some((item) => item.value === renaming))
@@ -159,6 +161,7 @@ export function Tabs<Value extends string>({
           />
         )}
         {items.map((item) => {
+          const tabName = item.label;
           const tab = (
             <BaseTabs.Tab
               value={item.value}
@@ -283,8 +286,9 @@ export function Tabs<Value extends string>({
               {item.onClose && (
                 <IconButton
                   size="xs"
-                  aria-label={`Close ${item.label} tab`}
-                  title="Close tab"
+                  data-tab-close=""
+                  aria-label={t`Close ${tabName} tab`}
+                  title={t`Close tab`}
                   onClick={item.onClose}
                   icon={<XIcon size="1rem" aria-hidden="true" />}
                 />
@@ -388,6 +392,7 @@ function TabMenu({
   closeOthers: (() => boolean) | undefined;
   children: ReactNode;
 }) {
+  const { t } = useLingui();
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLElement>(null);
   const [anchor, setAnchor] = useState<HTMLElement>();
@@ -450,7 +455,7 @@ function TabMenu({
         {children}
       </ContextMenuTrigger>
       <MenuPopup
-        aria-label={`Actions for ${label} tab`}
+        aria-label={t`Actions for ${label} tab`}
         size="compact"
         anchor={anchor}
         finalFocus={() =>
@@ -471,9 +476,9 @@ function TabMenu({
             {action.label}
           </MenuItem>
         ))}
-        {onRename && <MenuItem onClick={onRename}>Rename tab</MenuItem>}
+        {onRename && <MenuItem onClick={onRename}>{t`Rename tab`}</MenuItem>}
         {closeOthers && (
-          <MenuItem onClick={closeOthers}>Close other tabs</MenuItem>
+          <MenuItem onClick={closeOthers}>{t`Close other tabs`}</MenuItem>
         )}
         {closeAll && (
           <MenuItem
@@ -481,7 +486,7 @@ function TabMenu({
               closingAll.current = closeAll();
             }}
           >
-            Close all tabs
+            {t`Close all tabs`}
           </MenuItem>
         )}
       </MenuPopup>
@@ -497,6 +502,7 @@ function TabRename({
   label: string;
   onDone(name: string | undefined): void;
 }) {
+  const { t } = useLingui();
   const done = useRef(false);
   const initial = useRef(label);
   const finish = (input: HTMLInputElement, name: string | undefined) => {
@@ -513,7 +519,7 @@ function TabRename({
     <span className="buzz-tabs-rename">
       <Input
         controlSize="sm"
-        aria-label="Tab name"
+        aria-label={t`Tab name`}
         defaultValue={label}
         autoFocus
         // The field keeps its own text menu and middle-click paste rather than

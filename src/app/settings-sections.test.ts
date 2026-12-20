@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { isTauri } from "@tauri-apps/api/core";
+import { I18n } from "@lingui/core";
 import { expect, it, vi } from "vitest";
 import type { SettingsCard } from "../features/settings/service";
 import type { Contribution } from "../plugins/contributions";
@@ -38,11 +39,15 @@ const cards = [
   }),
 ];
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(() => false) }));
+// Without compiled messages, `_` returns the source text, so labels are
+// asserted in English.
+const i18n = new I18n({ locale: "en-US" });
 
 const primary = { id: "primary", name: "Primary" };
 const app = [
   "identity",
   "appearance",
+  "language",
   "notifications",
   "shortcuts",
   "agents",
@@ -99,7 +104,7 @@ it.each([
 ])(
   "orders Settings groups and defaults for %s",
   (_, community, initial, groups) => {
-    const model = settingsSections(cards, community);
+    const model = settingsSections(cards, community, i18n);
     expect(outline(model)).toEqual(groups);
     expect(model.defaultSection).toBe(initial);
     expect(model.sections.map((section) => section.id)).toEqual(
@@ -132,7 +137,7 @@ it("classifies built-in sections apart from plugin card keys", () => {
 
 it("lists Security after Identity only in the desktop app", () => {
   const ids = () =>
-    settingsSections([], undefined)
+    settingsSections([], undefined, i18n)
       .groups.find((group) => group.id === "app")
       ?.sections.map((section) => section.id)
       .slice(0, 2);

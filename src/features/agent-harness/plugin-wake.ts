@@ -11,6 +11,7 @@ import type {
 } from "../agents/service";
 import type { EventData } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
+import { inheritEditProvenance } from "../relay/edit-provenance";
 
 export type { ConversationWake } from "../agents/service";
 export type PluginTrigger = Extract<Trigger, { type: "plugin" }>;
@@ -37,16 +38,14 @@ export const wakeAnchor = (wake: ConversationWake): EventData => ({
 /** A mention placed in another message's thread: the same event, with that
  * thread as its own. Local only, like a wake's anchor: the signed mention is
  * what authority is checked on, before this. */
-export const placedAnchor = <E extends EventData>(
-  event: E,
-  root: string,
-): E => ({
-  ...event,
-  tags: [
-    ...event.tags.filter(([name]) => name !== "e"),
-    ["e", root, "", "reply"],
-  ],
-});
+export const placedAnchor = <E extends EventData>(event: E, root: string): E =>
+  inheritEditProvenance(event, {
+    ...event,
+    tags: [
+      ...event.tags.filter(([name]) => name !== "e"),
+      ["e", root, "", "reply"],
+    ],
+  });
 
 type Addressed = Extract<Trigger, { type: "mention" }> | ConversationWake;
 

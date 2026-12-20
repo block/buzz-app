@@ -79,6 +79,29 @@ it("marks edited history automated when the original carried buzz:via", async ()
   expect(JSON.stringify(record)).not.toContain("buzz:via");
 });
 
+it("does not mark an edited history message automated when its original was manual", async () => {
+  const alice = keypair();
+  const earlier = message(alice, "c", "Earlier", 10);
+  const edit = signed(alice, {
+    kind: 40003,
+    content: "Edited",
+    created_at: 15,
+    tags: [
+      ["h", "c"],
+      ["e", earlier.id],
+    ],
+  });
+  const history = await conversationHistory(
+    message(alice, "c", "Now", 20),
+    { channelId: "c", name: "c" },
+    async (filters) =>
+      filters[0]?.kinds?.includes(40003) ? [edit] : [earlier],
+  );
+  const record = JSON.parse(history.split("\n")[1] ?? "{}").messages[0];
+  expect(record).toMatchObject({ content: "Edited" });
+  expect(record.automated).toBeUndefined();
+});
+
 it("shows no files for an edited message whose edit cleared them", async () => {
   const alice = keypair();
   const earlier = message(alice, "c", "Earlier", 10, [

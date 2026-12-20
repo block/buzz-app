@@ -4,7 +4,7 @@
 import { CONTEXT_TAG } from "../relay/context-size";
 import type { EventData } from "../relay/events";
 import { relayedFromClaim } from "../relay/relayed-from";
-import { hasViaClaim } from "../relay/via";
+import { isAutomatedEvent } from "../relay/edit-provenance";
 
 /** JSON with `<` and `>` escaped, so no text in it opens or closes a section. */
 export const quoted = (value: unknown) =>
@@ -54,9 +54,10 @@ export const relayedField = (
   names?: (pubkey: string) => AuthorNames | undefined,
 ) => (agent ? { relayed_from: { pubkey: agent, ...names?.(agent) } } : {});
 
-/** Unverified sender declaration; never conveys authority or ownership. */
-export const automatedField = (tags: readonly (readonly string[])[]) =>
-  hasViaClaim(tags) ? { automated: true as const } : {};
+/** Declared automation or an unresolved edit; neither carries owner authority. */
+export const automatedField = (
+  event: Pick<EventData, "tags"> & Partial<Pick<EventData, "kind">>,
+) => (isAutomatedEvent(event) ? { automated: true as const } : {});
 
 /** A message with its author's names beside its pubkey. A protection plugin
  * checks them with the rest of the text; they are not part of the signed
@@ -175,7 +176,7 @@ export const eventBody = (
   return quoted({
     ...withNames(shown, names),
     ...relayedField(relayedSource(relay?.owner, event), relay?.names),
-    ...automatedField(event.tags ?? []),
+    ...automatedField(event),
   });
 };
 

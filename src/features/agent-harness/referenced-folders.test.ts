@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { saveRepositoriesFolder } from "../communities/repositories";
 import { messageTokenTags } from "../messages/message-tokens";
 import { referencedFolders, referencedSkills } from "./referenced-folders";
+import { resolveEditProvenance } from "../relay/edit-provenance";
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }));
 
@@ -204,3 +205,50 @@ it("names only skills the owner chose for this agent, quoted", () => {
   );
   expect(closing.match(/<\/referenced-skills>/g)).toHaveLength(1);
 });
+
+it.each([
+  ["manual", [], true],
+  ["automated", [["buzz:via", "Client"]], false],
+])(
+  "folder and skill chips on a resolved %s edit are handled conservatively",
+  async (_label, originalTags, allowed) => {
+    saveRepositoriesFolder("https://one.example", owner, "/example/repos");
+    const agent = "c".repeat(64);
+    const original = {
+      id: "1".repeat(64),
+      pubkey: owner,
+      kind: 9,
+      created_at: 1,
+      content: "",
+      tags: [["h", "chat"], ...originalTags],
+    };
+    const edit = {
+      id: "2".repeat(64),
+      pubkey: owner,
+      kind: 40003,
+      created_at: 2,
+      content: "",
+      tags: [
+        ["h", "chat"],
+        ["e", original.id],
+        ...messageTokenTags([
+          chip(listed.path),
+          {
+            kind: "skill" as const,
+            id: "/example/skills/review/SKILL.md",
+            label: "review",
+            target: agent,
+          },
+        ]),
+      ],
+    };
+    await resolveEditProvenance(edit, async () => [original], "chat");
+    const folders = await referencedFolders(edit, owner, scope, async () => [
+      listed,
+    ]);
+    const skills = referencedSkills(edit, owner, agent);
+    expect(folders.directories).toEqual(allowed ? [listed.path] : []);
+    if (allowed) expect(skills).toContain("review/SKILL.md");
+    else expect(skills).toBe("");
+  },
+);

@@ -148,6 +148,7 @@ import {
   unattributedNotice,
 } from "./gateway/route";
 import { turnContextFor } from "./gateway/turn";
+import { resolveEditProvenanceBatch } from "../relay/edit-provenance";
 
 /** Jobs waiting in each lane: mentions, and watch work (catch-up included),
  * so watches can never fill the room mentions need, as in Janet. */
@@ -5438,6 +5439,35 @@ export class AgentRunners {
             "Invocation routing is unavailable for this agent. Restore it and retry.",
           );
       }
+      // Resolve before placement can replace the edit's target. A catch-up
+      // may span channels; read only the referenced originals as this agent.
+      const triggeredEvents =
+        trigger.type === "mention" || trigger.type === "watch"
+          ? [trigger.event]
+          : trigger.type === "catch-up"
+            ? trigger.events.map(({ event }) => event)
+            : [];
+      const byChannel = new Map<string, RelayEvent[]>();
+      for (const event of triggeredEvents) {
+        if (event.kind !== 40003) continue;
+        const channel =
+          trigger.type === "catch-up"
+            ? channelOf(event)
+            : (job.channelId ?? channelOf(event));
+        if (!channel) continue;
+        const batch = byChannel.get(channel);
+        if (batch) batch.push(event);
+        else byChannel.set(channel, [event]);
+      }
+      for (const [channel, events] of byChannel) {
+        signal.throwIfAborted();
+        await resolveEditProvenanceBatch(
+          events,
+          (filters) => handle.query(filters),
+          channel,
+        );
+      }
+      signal.throwIfAborted();
       // Asked while the turn starts; the harness reads it on delivery. A
       // resumed mention keeps what its first turn was given, and a Solo
       // chat's turns are at its top level, wherever a plugin would put them.

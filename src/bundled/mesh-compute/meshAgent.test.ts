@@ -241,6 +241,46 @@ describe("Mesh agent runtime", () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["tagged original", OWNER, "chan", [["buzz:via", "Example Client"]], false],
+    ["manual original", OWNER, "chan", [], true],
+    ["missing original", undefined, undefined, [], false],
+    ["wrong signer", "d".repeat(64), "chan", [], false],
+    ["wrong channel", OWNER, "elsewhere", [], false],
+  ])(
+    "resolves edit provenance from a %s",
+    async (_label, author, channel, tags, allowed) => {
+      const { delivery, query, inline, publish, runtime } = setup();
+      const originalId = "d".repeat(64);
+      query.mockResolvedValue(
+        author
+          ? [
+              {
+                ...EVENT,
+                id: originalId,
+                pubkey: author,
+                tags: [["h", channel], ...tags],
+              },
+            ]
+          : [],
+      );
+      const edit = {
+        ...EVENT,
+        kind: 40003,
+        tags: [
+          ["h", "chan"],
+          ["e", originalId],
+        ],
+      };
+      await runtime.run(delivery(edit));
+      expect(query).toHaveBeenCalledWith([
+        { ids: [originalId], kinds: [9], "#h": ["chan"], limit: 1 },
+      ]);
+      expect(inline.run).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(publish).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
+
   it("ignores plugin wakes rather than granting owner-only admission", async () => {
     const { delivery, publish, query, inline, runtime } = setup();
     await runtime.run({

@@ -11,7 +11,7 @@ import {
 import { readMessageTokens } from "../messages/message-tokens";
 import type { EventData } from "../relay/events";
 import { relayedSource } from "./turn-records";
-import { hasViaClaim } from "../relay/via";
+import { isAutomatedEvent } from "../relay/edit-provenance";
 
 export type ReferencedFolders = Readonly<{
   /** The prompt section; empty when there are none. */
@@ -34,14 +34,14 @@ const quoted = (paths: readonly string[]) =>
     .join(", ");
 
 export async function referencedFolders(
-  event: Pick<EventData, "pubkey" | "tags">,
+  event: Pick<EventData, "pubkey" | "tags"> & Partial<Pick<EventData, "kind">>,
   owner: string | undefined,
   scope: string | undefined,
   list = (path: string) =>
     invoke<readonly RepositoryFolder[]>("repositories_folder_list", { path }),
 ): Promise<ReferencedFolders> {
   if (!owner || !scope || event.pubkey !== owner) return NONE;
-  if (relayedSource(owner, event) || hasViaClaim(event.tags)) return NONE;
+  if (relayedSource(owner, event) || isAutomatedEvent(event)) return NONE;
   let ids: string[];
   try {
     ids = readMessageTokens(event.tags)
@@ -77,7 +77,7 @@ export async function referencedFolders(
  * with `/` chips; empty when there are none. It names each SKILL.md; the
  * agent reads the file itself. */
 export function referencedSkills(
-  event: Pick<EventData, "pubkey" | "tags">,
+  event: Pick<EventData, "pubkey" | "tags"> & Partial<Pick<EventData, "kind">>,
   owner: string | undefined,
   agent: string,
 ) {
@@ -85,7 +85,7 @@ export function referencedSkills(
     !owner ||
     event.pubkey !== owner ||
     relayedSource(owner, event) ||
-    hasViaClaim(event.tags)
+    isAutomatedEvent(event)
   )
     return "";
   let paths: string[];

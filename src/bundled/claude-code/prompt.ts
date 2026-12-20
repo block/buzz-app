@@ -211,7 +211,7 @@ export function turnPrompt(input: TurnInput) {
                   relayedSource(input.owner, message),
                   input.names,
                 ),
-                ...automatedField(message.tags),
+                ...automatedField(message),
                 created_at: message.created_at,
                 ...contentFields(
                   message.content,

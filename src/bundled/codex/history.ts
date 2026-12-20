@@ -157,10 +157,13 @@ export async function conversationHistory(
             ),
             profiles?.authorNames?.bind(profiles),
           ),
-          ...automatedField([
-            ...(raw.get(message.id)?.tags ?? []),
-            ...(message.editId ? (raw.get(message.editId)?.tags ?? []) : []),
-          ]),
+          // Both revisions are already present here, unlike an isolated edit wake.
+          ...automatedField({
+            tags: [
+              ...(raw.get(message.id)?.tags ?? []),
+              ...(message.editId ? (raw.get(message.editId)?.tags ?? []) : []),
+            ],
+          }),
           created_at: message.createdAt,
           ...contentFields(
             message.sourceContent ?? message.content,

@@ -326,6 +326,42 @@ describe("an animated avatar", () => {
     }
   });
 
+  it("keeps no bytes once no avatar shows the animation: the next one reads it again", async () => {
+    preloads(() => Promise.resolve());
+    const { url, descriptor } = fresh();
+    const fetcher = vi.fn(serve);
+    vi.stubGlobal("fetch", fetcher);
+    const first = playing(descriptor);
+    await waitFor(() => expect(first.result.current?.ending).toBe(false));
+    first.unmount();
+    const next = playing(descriptor);
+    await waitFor(() => expect(next.result.current?.ending).toBe(false));
+    expect(downloads(fetcher, url)).toBe(2);
+  });
+
+  it("never shows the old picture's play over a new picture", async () => {
+    const decodes = [Promise.resolve(), new Promise<void>(() => {})];
+    preloads(() => decodes.shift() ?? Promise.resolve());
+    const first = fresh();
+    const second = fresh();
+    const { result, rerender } = renderHook(
+      ({ value }) => useAvatarAnimation(value, community, undefined, 0),
+      { initialProps: { value: first.descriptor } },
+    );
+    await waitFor(() =>
+      expect(result.current).toEqual({ src: opened[0], ending: false }),
+    );
+    const shown: unknown[] = [];
+    rerender({ value: second.descriptor });
+    shown.push(result.current);
+    // The new picture's file arrives while the old play would still fade.
+    await waitFor(() => expect(opened).toHaveLength(2));
+    shown.push(result.current);
+    await new Promise((done) => setTimeout(done, 300));
+    shown.push(result.current);
+    expect(shown).toEqual([undefined, undefined, undefined]);
+  });
+
   it("downloads nothing until asked to play, then plays each time from frame one and fades back when stopped", async () => {
     preloads(() => Promise.resolve());
     const fetcher = vi.fn(serve);

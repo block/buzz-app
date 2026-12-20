@@ -6,7 +6,6 @@ import {
 import {
   onImageRecovery,
   RETRY_DELAYS_MS,
-  rememberLoadedImage,
 } from "../../shared/design-system/useReadyImage";
 import { usePrefersReducedMotion } from "../agents/PackedAgentAvatar";
 import { useEffect, useState } from "react";
@@ -51,9 +50,12 @@ export function useAvatarPreview(
   return !destination || registered === destination ? source : undefined;
 }
 
-// Animation checks still waiting, by source, so one mount's success wakes the
-// rest.
-const waiting = new Map<string, Set<() => void>>();
+// Mounts whose animation check is still waiting, by source, so one mount's
+// success hands the rest its bytes.
+const waiting = new Map<
+  string,
+  Set<(playback: AvatarAnimationPlayback) => void>
+>();
 
 /** One play of an animated avatar, on its own copy so it starts at frame one
  * even while the same file plays elsewhere. `ending` is the fade back to the
@@ -112,7 +114,9 @@ export function useAvatarAnimation(
     // if it fails, as a mounted image's does.
     let pending = false;
     let recovered = false;
-    const peers = waiting.get(source) ?? new Set<() => void>();
+    const peers =
+      waiting.get(source) ??
+      new Set<(playback: AvatarAnimationPlayback) => void>();
     waiting.set(source, peers);
     const load = () => {
       if (!live) return;
@@ -132,7 +136,7 @@ export function useAvatarAnimation(
           if (!playback) return;
           setLoaded({ source, playback });
           // Other mounts still waiting on it can play it now.
-          for (const peer of [...peers]) peer();
+          for (const peer of [...peers]) peer(playback);
         },
         () => {
           // The still stays meanwhile.
@@ -143,11 +147,17 @@ export function useAvatarAnimation(
         },
       );
     };
+    const take = (playback: AvatarAnimationPlayback) => {
+      if (!live) return;
+      window.clearTimeout(timer);
+      stop();
+      setLoaded({ source, playback });
+    };
     const unsubscribe = onImageRecovery(load);
-    peers.add(load);
+    peers.add(take);
     const stop = () => {
       unsubscribe();
-      peers.delete(load);
+      peers.delete(take);
       if (!peers.size && waiting.get(source) === peers) waiting.delete(source);
     };
     load();
@@ -159,7 +169,12 @@ export function useAvatarAnimation(
     };
   }, [source, type]);
   const playback = loaded?.source === source ? loaded?.playback : undefined;
-  const [shown, setShown] = useState<AvatarAnimationPlay>();
+  // A play belongs to the file it opened: one still fading out after the
+  // picture changes never shows over the next picture.
+  const [shown, setShown] = useState<{
+    playback: AvatarAnimationPlayback;
+    play: AvatarAnimationPlay;
+  }>();
   useEffect(() => {
     if (!playback || play === undefined) return;
     const src = URL.createObjectURL(playback.blob);
@@ -176,10 +191,14 @@ export function useAvatarAnimation(
         return;
       }
       setShown((current) =>
-        current?.src === src ? { src, ending: true } : current,
+        current?.play.src === src
+          ? { playback, play: { src, ending: true } }
+          : current,
       );
       window.setTimeout(() => {
-        setShown((current) => (current?.src === src ? undefined : current));
+        setShown((current) =>
+          current?.play.src === src ? undefined : current,
+        );
         URL.revokeObjectURL(src);
       }, FADE_MS);
     };
@@ -195,8 +214,7 @@ export function useAvatarAnimation(
     ).then(() => {
       if (ended) return;
       showing = true;
-      rememberLoadedImage(src);
-      setShown({ src, ending: false });
+      setShown({ playback, play: { src, ending: false } });
       playing = window.setTimeout(end, playback.playMs);
     }, end);
     return () => {
@@ -207,5 +225,5 @@ export function useAvatarAnimation(
       end();
     };
   }, [playback, play]);
-  return playback ? shown : undefined;
+  return playback && shown?.playback === playback ? shown.play : undefined;
 }

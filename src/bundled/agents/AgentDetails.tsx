@@ -146,9 +146,9 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
-  // An uploaded animation plays once behind the portrait as well as in it,
-  // when the header first shows, not under a covering pane; scrolling never
-  // plays it again.
+  // An uploaded animation plays once behind the portrait as well as in it, as
+  // one play shared by both, when the header first shows, not under a
+  // covering pane; scrolling never plays it again.
   const [header, seen] = useSeenOnScreen<HTMLDivElement>();
   const play = seen ? 0 : undefined;
   const animatedBackdrop = useAvatarAnimation(
@@ -379,7 +379,7 @@ export function AgentDetails({
               <AgentPortrait
                 agent={agent}
                 community={agent.relay}
-                play={play}
+                animation={animatedBackdrop}
               />
             </motion.div>
             <motion.div

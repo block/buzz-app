@@ -40,7 +40,7 @@ export function ProfileBackdrop({
       >
         {children}
       </div>
-      {animation && (
+      {animation && !children && (
         <div
           key={animation.src}
           className={`${styles.avatarBackdropImage} ${styles.avatarBackdropPlay}`}

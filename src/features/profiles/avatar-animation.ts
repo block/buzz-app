@@ -163,7 +163,7 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
       } else if (block === 0x21) {
         if (at >= bytes.length) throw invalid();
         // Centiseconds, after the label, block size and packed byte.
-        if (bytes[at] === 0xf9 && at + 4 <= bytes.length)
+        if (bytes[at] === 0xf9 && at + 5 <= bytes.length)
           delay = v.getUint16(at + 3, true) * 10;
         at++;
       } else throw invalid();
@@ -229,29 +229,25 @@ export function playsAsAvatarAnimation(bytes: Uint8Array) {
   }
 }
 
-// Animations checked against the playback budget: settled verdicts by type
-// and source (the latest few, and the bytes of those that play up to a
-// budget), and checks in flight. A check nobody waits on any more is
-// cancelled.
+// Animations checked against the playback budget: the latest few that can't
+// play, by type and source, and checks in flight. A check nobody waits on any
+// more is cancelled. No bytes are kept here: each mounted avatar holds its own
+// for replays, and a new one reads the file again through the community's
+// media access, whose cache Clear Cache and leaving a community purge.
 type Verdict = AvatarAnimationPlayback | undefined;
-const VERDICTS_KEPT = 200;
-const PLAYBACK_BYTES_KEPT = 32 * 1024 * 1024;
-const verdicts = new Map<string, Verdict>();
+const STILLS_KEPT = 200;
+const stills = new Set<string>();
 const checking = new Map<
   string,
   { verdict: Promise<Verdict>; waiting: number; cancel: AbortController }
 >();
 
-function remember(key: string, verdict: Verdict) {
-  verdicts.delete(key);
-  verdicts.set(key, verdict);
-  let bytes = 0;
-  for (const kept of verdicts.values()) bytes += kept?.blob.size ?? 0;
-  for (const [oldest, kept] of verdicts) {
-    if (verdicts.size <= VERDICTS_KEPT && bytes <= PLAYBACK_BYTES_KEPT) break;
-    // Avatars showing it hold their own copy; the next one checks again.
-    bytes -= kept?.blob.size ?? 0;
-    verdicts.delete(oldest);
+function rememberStill(key: string) {
+  stills.delete(key);
+  stills.add(key);
+  for (const oldest of stills) {
+    if (stills.size <= STILLS_KEPT) break;
+    stills.delete(oldest);
   }
 }
 // Checks download at most this many files at once, so a page of animated
@@ -447,7 +443,7 @@ export function avatarAnimationPlayback(
   // The saved type decides how the bytes are read, so the same URL saved as
   // another type gets its own check.
   const key = `${type ?? ""} ${source}`;
-  if (verdicts.has(key)) return Promise.resolve(verdicts.get(key));
+  if (stills.has(key)) return Promise.resolve(undefined);
   let check = checking.get(key);
   if (!check) {
     const cancel = new AbortController();
@@ -456,7 +452,9 @@ export function avatarAnimationPlayback(
     checking.set(key, entry);
     void verdict
       .then(
-        (verdict) => remember(key, verdict),
+        (verdict) => {
+          if (!verdict) rememberStill(key);
+        },
         () => {
           // Not remembered: the next attempt asks again.
         },

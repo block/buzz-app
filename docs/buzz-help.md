@@ -564,10 +564,11 @@ if that desktop app is up and running.
   fades back to its still: when the agent's details page or Attention opens,
   when you point at or tab to the agent's card, and in the picker's preview. It
   keeps its transparent background, and Reduce Motion keeps it still. The still
-  stays visible while an animation loads or if it can't load. Animations can be up to 512 × 512 pixels, 3.5 MB and 64 frames at
-  full size (smaller ones can have more frames); a larger WebP, or GIF up to
-  10 MB, can be used as a still picture. GIF and WebP avatars saved earlier play
-  too, without uploading them again.
+  stays visible while an animation loads or if it can't load. Animations can be
+  up to 512 × 512 pixels, 3.5 MB and 64 frames at full size (smaller ones can
+  have more frames); a larger WebP, or GIF up to 10 MB, can be used as a still
+  picture. GIF and WebP avatars saved earlier play too, without uploading them
+  again.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose, Pi or approved external agent plugin starts with,
   such as API keys. They're kept in the OS credential store on this computer,

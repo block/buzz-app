@@ -70,6 +70,9 @@ export function isThreadTitleLine(
     // An agents-only title stays quiet; a details post keeps its brief.
     row.audience !== "details" &&
     !row.workflowOwnerId &&
+    // Keep public client disclosures in the full byline, without changing
+    // the separate presentation of agent-only messages or verified relays.
+    (!row.via || row.audience === "agents" || !!row.relayedFrom?.verified) &&
     !row.membership &&
     !row.huddle
   );

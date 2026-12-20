@@ -143,7 +143,7 @@ it("records automation presence without passing through its raw client label", (
 });
 
 it.each(["missing", "failed"])(
-  "records an unverifiable edit as automated when original is %s",
+  "restricts the edit until retry resolves its original after a %s lookup",
   async (problem) => {
     const original = { ...event, id: "1".repeat(64), tags: [["h", "chan"]] };
     const edit = {
@@ -154,12 +154,46 @@ it.each(["missing", "failed"])(
         ["e", original.id],
       ],
     };
-    const query = async () => {
-      if (problem === "failed") throw new Error("offline");
-      return [];
-    };
+    const query = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        if (problem === "failed") throw new Error("offline");
+        return [];
+      })
+      .mockResolvedValueOnce([original]);
     await resolveEditProvenance(edit, query, "chan");
     expect(JSON.parse(eventBody(edit)).automated).toBe(true);
+    await resolveEditProvenance(edit, query, "chan");
+    expect(JSON.parse(eventBody(edit)).automated).toBeUndefined();
+    expect(query).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each([false, true])(
+  "canonicalizes uppercase manual/automated ids (%s)",
+  async (automated) => {
+    const id = "a".repeat(64);
+    const original = {
+      ...event,
+      id,
+      tags: [
+        ["h", "chan"],
+        ...(automated ? [["buzz:via", "Example Client"]] : []),
+      ],
+    };
+    const edit = {
+      ...event,
+      kind: 40003,
+      tags: [
+        ["h", "chan"],
+        ["e", id.toUpperCase()],
+      ],
+    };
+    const query = vi.fn(async () => [original]);
+    expect(await resolveEditProvenance(edit, query, "chan")).toBe(automated);
+    expect(query).toHaveBeenCalledWith([
+      { ids: [id], kinds: [9], "#h": ["chan"], limit: 1 },
+    ]);
   },
 );
 

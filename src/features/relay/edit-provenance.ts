@@ -3,8 +3,14 @@ import { hasViaClaim } from "./via";
 
 // Signed events are immutable. Only a matching, untagged original clears the
 // restriction; a new event object (including a resumed turn) must resolve again.
-type Status = "untagged" | "automated" | "unknown";
-const provenance = new WeakMap<object, { channel: string; status: Status }>();
+type Resolution = {
+  channel: string;
+  status: "untagged" | "automated" | "unknown";
+  // The runner and Mesh share one signal; Retry supplies a fresh one even
+  // when it reuses the event. Only an unresolved read needs this distinction.
+  attempt?: AbortSignal;
+};
+const provenance = new WeakMap<object, Resolution>();
 
 const uniqueTag = (event: Pick<EventData, "tags">, name: string) => {
   const tags = event.tags.filter(([key]) => key === name);
@@ -35,10 +41,11 @@ export async function resolveEditProvenance(
   event: EventData,
   query: (filters: readonly object[]) => Promise<readonly EventData[]>,
   channelId: string,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   if (event.kind !== 40003) return hasViaClaim(event.tags);
   if (uniqueTag(event, "h") !== channelId) return true;
-  await resolveEditProvenanceBatch([event], query, channelId);
+  await resolveEditProvenanceBatch([event], query, channelId, signal);
   return isAutomatedEvent(event);
 }
 
@@ -46,25 +53,32 @@ export async function resolveEditProvenanceBatch(
   events: readonly EventData[],
   query: (filters: readonly object[]) => Promise<readonly EventData[]>,
   channelId: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const pending: { event: EventData; id: string }[] = [];
   for (const event of new Set(events)) {
-    if (event.kind !== 40003 || provenance.get(event)?.channel === channelId)
+    const cached = provenance.get(event);
+    if (
+      event.kind !== 40003 ||
+      (cached?.channel === channelId &&
+        (cached.status !== "unknown" ||
+          (!!signal && cached.attempt === signal)))
+    )
       continue;
     if (hasViaClaim(event.tags)) {
       provenance.set(event, { channel: channelId, status: "automated" });
       continue;
     }
-    const id = uniqueTag(event, "e");
+    const rawId = uniqueTag(event, "e");
     if (
-      !id ||
-      !/^[0-9a-f]{64}$/.test(id) ||
+      !rawId ||
+      !/^[0-9a-f]{64}$/i.test(rawId) ||
       uniqueTag(event, "h") !== channelId
     ) {
       provenance.set(event, { channel: channelId, status: "unknown" });
       continue;
     }
-    pending.push({ event, id });
+    pending.push({ event, id: rawId.toLowerCase() });
   }
   if (!pending.length) return;
   const ids = [...new Set(pending.map(({ id }) => id))];
@@ -88,10 +102,15 @@ export async function resolveEditProvenanceBatch(
           : hasViaClaim(original.tags)
             ? "automated"
             : "untagged",
+        ...(!original && signal ? { attempt: signal } : {}),
       });
     }
   } catch {
     for (const { event } of pending)
-      provenance.set(event, { channel: channelId, status: "unknown" });
+      provenance.set(event, {
+        channel: channelId,
+        status: "unknown",
+        ...(signal ? { attempt: signal } : {}),
+      });
   }
 }

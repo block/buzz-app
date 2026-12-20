@@ -5465,6 +5465,7 @@ export class AgentRunners {
           events,
           (filters) => handle.query(filters),
           channel,
+          signal,
         );
       }
       signal.throwIfAborted();

@@ -10,6 +10,7 @@ import {
   meshAgentConfig,
   type InlineTurn,
 } from "./meshAgent";
+import { resolveEditProvenanceBatch } from "../../features/relay/edit-provenance";
 
 const OWNER = "a".repeat(64);
 const AGENT = "b".repeat(64);
@@ -280,6 +281,37 @@ describe("Mesh agent runtime", () => {
       expect(publish).toHaveBeenCalledTimes(allowed ? 1 : 0);
     },
   );
+
+  it("denies an edit for the pre-resolved attempt, then retries on a new turn signal", async () => {
+    const { delivery, query, inline, runtime } = setup();
+    const first = delivery({
+      kind: 40003,
+      tags: [
+        ["h", "chan"],
+        ["e", "d".repeat(64)],
+      ],
+    });
+    if (first.trigger.type !== "mention") throw new Error("Expected message");
+    const edit = first.trigger.event;
+    query.mockResolvedValueOnce([]);
+    await resolveEditProvenanceBatch(
+      [edit],
+      (filters) => first.agent.query(filters),
+      "chan",
+      first.signal,
+    );
+    await runtime.run(first);
+    expect(inline.run).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(1);
+
+    query.mockResolvedValueOnce([
+      { ...EVENT, id: "d".repeat(64), tags: [["h", "chan"]] },
+    ]);
+    const retry = { ...first, signal: new AbortController().signal };
+    await runtime.run(retry);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(inline.run).toHaveBeenCalledTimes(1);
+  });
 
   it("ignores plugin wakes rather than granting owner-only admission", async () => {
     const { delivery, publish, query, inline, runtime } = setup();

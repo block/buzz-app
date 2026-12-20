@@ -279,6 +279,7 @@ export class MeshAgentRuntime {
               event,
               (filters) => agent.query(filters),
               channelId,
+              delivery.signal,
             )
           )
             return undefined;

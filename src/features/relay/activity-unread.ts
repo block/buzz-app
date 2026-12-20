@@ -387,11 +387,13 @@ class RelayRows {
     return this.store.isCarried;
   }
 
-  /** Whether the relay lists `target` read, in a list read this session (a
-   * cached one may be old) and after carryover. */
+  /** Whether the relay lists `target` read, in a list read within
+   * `ROW_TRUSTED_MS` and after carryover. */
   listsRead(target: ReadTarget) {
     return (
-      this.loaded() && this.store.isRefreshed && readOnRelay(this.row(target))
+      this.loaded() &&
+      this.store.readWithin(ROW_TRUSTED_MS) &&
+      readOnRelay(this.row(target))
     );
   }
 
@@ -406,6 +408,15 @@ class RelayRows {
     return [...this.store.snapshot().rows.values()];
   }
 }
+
+/** How long a list read is trusted to say a row is still read, so a repeated
+ * mark can be skipped. Another device's Mark as unread reaches this one only
+ * with the next read, so a reread after this long always writes. Focus reads
+ * the list again after the same span. */
+const ROW_TRUSTED_MS = 10_000;
+/** Rows, and messages per row, whose sent marks are remembered. */
+const SENT_ROWS = 256;
+const SENT_IDS = 128;
 
 /** Maximum `mark_through` anchors sent for one `markTimelineRead` batch:
  * covers ±15 min author clock skew (`1_800` s) without turning a 152-message
@@ -535,6 +546,8 @@ class ActivityIntents {
       return found && this.counts(target, found) ? [order(found)] : [];
     });
     const newest = counted.sort(compareMessages).at(-1)?.id;
+    // The relay's newest arrival, shown at the bottom, reads everything.
+    if (newest && newest === previewId) return [newest];
     const preview = counted.find(({ id }) => id === previewId)?.id;
     return [
       ...new Set([
@@ -683,14 +696,14 @@ function relayReading(
   connection: () => unknown,
 ) {
   /** The messages each kind of mark already went out for, per row. */
-  const sent = new Map<string, { connection: unknown; ids: Set<string> }>();
-  /** `ids` less those already sent as `type` for this row, recording the
-   * rest. A send is remembered only while the relay lists the row read on the
-   * same connection: a refused mark, a new message or Mark as unread lists the
-   * row unread again, and a reconnect forgets every send, since rows may be
-   * stale until the next list read. A muted row never lists read, so nothing
-   * is skipped there. A dropped `mark_read` leaves its row as it was, so it
-   * stays remembered until one of those happens. */
+  const sent = new Map<string, { connection: unknown; ids: string[] }>();
+  /** `ids` less those already sent as `type` for this row, recording them.
+   * A send is remembered only while a recent list read lists the row read on
+   * the same connection: a refused mark, a new message or Mark as unread on
+   * any device lists the row unread again once read, and a reconnect forgets
+   * every send. A muted row never lists read, so nothing is skipped there. A
+   * dropped `mark_read` leaves its row as it was, so it stays remembered
+   * until one of those happens or the read gets old. */
   const unsent = (
     type: ReadIntent["type"],
     target: ActivityTarget,
@@ -704,11 +717,15 @@ function relayReading(
         ? { kind: "thread", channelId: target.channelId, rootId: target.rootId }
         : { kind: "channel", channelId: target.channelId },
     );
-    const kept =
-      prior && read && prior.connection === now ? prior.ids : new Set<string>();
-    const fresh = ids.filter((id) => !kept.has(id));
-    if (fresh.length)
-      sent.set(key, { connection: now, ids: new Set([...kept, ...fresh]) });
+    const kept = prior && read && prior.connection === now ? prior.ids : [];
+    const fresh = ids.filter((id) => !kept.includes(id));
+    if (!fresh.length) return fresh;
+    sent.delete(key);
+    sent.set(key, {
+      connection: now,
+      ids: [...new Set([...kept, ...ids])].slice(-SENT_IDS),
+    });
+    if (sent.size > SENT_ROWS) sent.delete(sent.keys().next().value as string);
     return fresh;
   };
   return (

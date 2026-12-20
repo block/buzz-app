@@ -555,6 +555,13 @@ export class ActivityStore {
     return this.refreshed;
   }
 
+  /** Whether a list read succeeded within the last `ms`. */
+  readWithin(ms: number) {
+    return (
+      this.lastReadSuccessAt > 0 && this.now() - this.lastReadSuccessAt < ms
+    );
+  }
+
   /** Resolves after the first successful read this session, starting one if
    * none is running; a read in backoff resolves when its retry succeeds. */
   whenRefreshed(): Promise<void> {

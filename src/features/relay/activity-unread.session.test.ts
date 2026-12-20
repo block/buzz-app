@@ -943,6 +943,8 @@ async function arrivalSession(
     markUnreadElsewhere() {
       manual = true;
     },
+    /** What the relay holds, whatever this device last read of it. */
+    relayUnread: () => manual || through < arrived.length - 1,
     marks,
     receive,
     established,
@@ -1020,10 +1022,10 @@ it.each([
     // message is its newest top-level post.
     const bottom = kind === "post" ? next.id : h.first.id;
     await h.dwell(bottom, [h.first.id, next.id]);
-    await vi.advanceTimersByTimeAsync(30_000);
+    await vi.advanceTimersByTimeAsync(6_000);
     expect(h.row()?.preview?.id).toBe(next.id);
     expect(h.row()?.unread).toBe(false);
-    // Staying at the bottom sends no more marks.
+    // Staying at the bottom after a fresh list read sends no more marks.
     const sent = h.marks.length;
     await h.dwell(bottom, [h.first.id, next.id]);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -1044,14 +1046,20 @@ it("a message that arrives during catch-up and was never shown stays unread", as
   expect(h.row()?.unread).toBe(true);
 });
 
-it("rereading after a reconnect marks a channel marked unread elsewhere meanwhile", async () => {
-  const h = await readAtBottom();
-  h.state({ status: "retrying", routes: [] });
-  h.markUnreadElsewhere();
-  h.state({ status: "connected", routes: [] });
-  h.established(undefined, { route: "membership", continuous: true });
-  // Before the reconnect's list read, the row still lists read.
-  await h.dwell(h.first.id);
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(h.row()?.unread).toBe(false);
-});
+it.each(["after a reconnect", "on the same connection"] as const)(
+  "rereading marks a channel marked unread on another device %s",
+  async (when) => {
+    const h = await readAtBottom();
+    if (when === "after a reconnect")
+      h.state({ status: "retrying", routes: [] });
+    h.markUnreadElsewhere();
+    if (when === "after a reconnect") {
+      h.state({ status: "connected", routes: [] });
+      h.established(undefined, { route: "membership", continuous: true });
+    } else await vi.advanceTimersByTimeAsync(10_000);
+    // Before the next list read, the row still lists read.
+    await h.dwell(h.first.id);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.relayUnread()).toBe(false);
+  },
+);

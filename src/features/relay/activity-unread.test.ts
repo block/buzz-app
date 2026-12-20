@@ -487,7 +487,7 @@ test.each([
     },
     bottom: 0,
     shown: [0, 1],
-    anchors: [0, 1],
+    anchors: [1],
   },
   {
     name: "a deeper reply also sent to the channel",
@@ -508,7 +508,7 @@ test.each([
     bottom: 0,
     shown: [0, 1, 2],
     preview: 1,
-    anchors: [0, 1],
+    anchors: [1],
   },
   ...[undefined, ROOT].flatMap((root) => {
     const post = (content: string, created: number, tags: string[][] = []) =>

@@ -466,6 +466,33 @@ test("staying at the bottom marks through once while the relay row stays read", 
   ]);
 });
 
+test("rereading a muted channel sends its marks once", async () => {
+  const post = message(peer, CHANNEL, "post", 100);
+  const sent = message(peer, CHANNEL, "also sent", 200, [
+    ["e", post.id, "", "root"],
+    ["e", post.id, "", "reply"],
+    ["broadcast", "1"],
+  ]);
+  const h = await setup(
+    [post, sent],
+    [
+      conversationRow(CHANNEL, {
+        unread: false,
+        muted: true,
+        preview: sent.id,
+      }),
+    ],
+  );
+  await h.loaded();
+  for (let at = 0; at < 3; at++) {
+    const reading = h.unread.reading(CHANNEL);
+    reading.view([post.id, sent.id], () => true);
+    await reading.catchUp(post.id);
+    await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
+  }
+  expect(h.sent).toHaveLength(1);
+});
+
 const ROOT = hex("9");
 const reply = (content: string, created: number, tags: string[][] = []) =>
   message(peer, CHANNEL, content, created, [
@@ -487,7 +514,21 @@ test.each([
     },
     bottom: 0,
     shown: [0, 1],
-    anchors: [1],
+    anchors: [0, 1],
+  },
+  {
+    // The row still previews the reply: the post arrived later, replayed.
+    name: "a replayed post above an older Also send to channel reply",
+    root: undefined,
+    posts: () => [
+      message(peer, CHANNEL, "post", 100),
+      reply("also sent", 200, [["broadcast", "1"]]),
+      message(peer, CHANNEL, "replayed", 150),
+    ],
+    bottom: 2,
+    shown: [0, 1, 2],
+    preview: 1,
+    anchors: [2, 1],
   },
   {
     name: "a deeper reply also sent to the channel",
@@ -508,7 +549,7 @@ test.each([
     bottom: 0,
     shown: [0, 1, 2],
     preview: 1,
-    anchors: [1],
+    anchors: [0, 1],
   },
   ...[undefined, ROOT].flatMap((root) => {
     const post = (content: string, created: number, tags: string[][] = []) =>

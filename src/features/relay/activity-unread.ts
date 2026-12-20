@@ -387,13 +387,15 @@ class RelayRows {
     return this.store.isCarried;
   }
 
-  /** Whether the relay lists `target` read, in a list read within
-   * `ROW_TRUSTED_MS` and after carryover. */
+  /** Whether the relay lists `target` not unread, in a list read within
+   * `ROW_TRUSTED_MS` and after carryover. A muted row is never unread. */
   listsRead(target: ReadTarget) {
+    const row = this.row(target);
     return (
       this.loaded() &&
       this.store.readWithin(ROW_TRUSTED_MS) &&
-      readOnRelay(this.row(target))
+      !!row &&
+      !row.unread
     );
   }
 
@@ -546,8 +548,6 @@ class ActivityIntents {
       return found && this.counts(target, found) ? [order(found)] : [];
     });
     const newest = counted.sort(compareMessages).at(-1)?.id;
-    // The relay's newest arrival, shown at the bottom, reads everything.
-    if (newest && newest === previewId) return [newest];
     const preview = counted.find(({ id }) => id === previewId)?.id;
     return [
       ...new Set([
@@ -701,9 +701,9 @@ function relayReading(
    * A send is remembered only while a recent list read lists the row read on
    * the same connection: a refused mark, a new message or Mark as unread on
    * any device lists the row unread again once read, and a reconnect forgets
-   * every send. A muted row never lists read, so nothing is skipped there. A
-   * dropped `mark_read` leaves its row as it was, so it stays remembered
-   * until one of those happens or the read gets old. */
+   * every send. A dropped mark on a muted row, or a dropped `mark_read`,
+   * leaves the row as it was, so it stays remembered until one of those
+   * happens or the read gets old. */
   const unsent = (
     type: ReadIntent["type"],
     target: ActivityTarget,

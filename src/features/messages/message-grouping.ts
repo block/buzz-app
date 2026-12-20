@@ -20,6 +20,8 @@ export function continuesMessageGroup(
     // A relayed line is another agent's, never part of its signer's group.
     !previous.relayedFrom?.verified &&
     !current.relayedFrom?.verified &&
+    !previous.via &&
+    !current.via &&
     // A thread title is its own line, the way its thread is its own topic.
     !previous.threadTitle &&
     !current.threadTitle &&

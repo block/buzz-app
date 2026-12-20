@@ -5,6 +5,7 @@ import { validatedBlurhash } from "./blurhash";
 import { sentFromThread, threadReference } from "./thread-reference";
 import { messageAudience } from "./audience";
 import { relayedFromClaim, relayNotice } from "./relayed-from";
+import { viaLabel } from "./via";
 import { threadTitleSource } from "./thread-title";
 import { pluginRequestId } from "./plugin-request";
 import { emojiTags } from "./emoji";
@@ -582,6 +583,10 @@ export function foldMessages(
     });
     const audience = messageAudience(event);
     const relayed = relayedFromClaim(event);
+    const via =
+      event.kind === 9 && authorId === event.pubkey
+        ? (viaLabel(event.tags) ?? (edits[0] && viaLabel(edits[0].tags)))
+        : undefined;
     const thread = threadReference(event);
     rows.push(
       Object.freeze({
@@ -601,6 +606,7 @@ export function foldMessages(
         ...(forward ? { forward } : {}),
         ...(projected.content !== content ? { sourceContent: content } : {}),
         ...(event.kind === 40002 ? { agentEnvelope: true as const } : {}),
+        ...(via ? { via } : {}),
         ...(audience ? { audience } : {}),
         // Only the signer's own agent: an attributed author signed nothing here.
         ...(relayed && relayed.agent !== event.pubkey

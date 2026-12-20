@@ -82,6 +82,12 @@ it("keeps a verified relayed message out of its signer's group", () => {
   expect(continuesMessageGroup(first, relayed(false))).toBe(true);
 });
 
+it("keeps sender-declared client messages separate in either direction", () => {
+  const attributed = { ...first, via: "Example Client" };
+  expect(continuesMessageGroup(first, attributed)).toBe(false);
+  expect(continuesMessageGroup(attributed, first)).toBe(false);
+});
+
 it("keeps automation bylines on every row, even for a common signer and owner", () => {
   const workflow = { ...first, workflowOwnerId: "owner" };
   expect(continuesMessageGroup(first, workflow)).toBe(false);

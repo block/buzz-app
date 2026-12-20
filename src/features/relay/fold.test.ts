@@ -23,6 +23,32 @@ const relay = keypair(),
 const channel = "chan-1";
 
 describe("message fold", () => {
+  it("keeps a kind-9 via claim through an untagged edit without changing signer attribution", () => {
+    const root = message(bob, channel, "Question", 10);
+    const original = message(alice, channel, "Original reply", 11, [
+      ["e", root.id, "", "reply"],
+      ["buzz:via", "Example Client"],
+    ]);
+    const edit = signed(alice, {
+      kind: 40003,
+      content: "Edited reply",
+      created_at: 12,
+      tags: [
+        ["h", channel],
+        ["e", original.id],
+      ],
+    });
+    const row = foldMessages(channel, relay.pubkey, [root, original, edit], {
+      includeReplies: true,
+    }).find((item) => item.id === original.id);
+    expect(row).toMatchObject({
+      id: original.id,
+      authorId: alice.pubkey,
+      content: "Edited reply",
+      via: "Example Client",
+    });
+    expect(row?.relayedFrom).toBeUndefined();
+  });
   it("shows a broadcast failure notice in the channel and preserves its exact reply target", () => {
     const request = message(alice, channel, "Read this image", 1);
     const tags = [

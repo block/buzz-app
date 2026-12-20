@@ -2104,6 +2104,22 @@ function MessageRowContent({
                         authorName
                       )}
                     </strong>
+                    {row.via &&
+                      !agentAuthor &&
+                      !row.relayedFrom?.verified &&
+                      !row.workflowOwnerId && (
+                        <span
+                          className={styles.authorOwner}
+                          title="This client name was declared by the signer and is not verified."
+                        >
+                          <span aria-hidden="true"> · </span>
+                          via {row.via}
+                          <span className="sr-only">
+                            {" "}
+                            (declared by signer; unverified)
+                          </span>
+                        </span>
+                      )}
                     {session && !stackPrevious && (
                       <UserStatusDisplay
                         session={session}

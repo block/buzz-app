@@ -178,7 +178,91 @@ const readOnlyReactions = [
     events: reactionEvents("heart", readOnlyReactionAuthors),
   },
 ];
+// Synthetic event payloads, not an account or a connection to a relay.
+const sample = (
+  id: string,
+  content: string,
+  tags: string[][] = [],
+  kind = 9,
+) => ({
+  id: id.repeat(64),
+  pubkey: reader,
+  created_at: 1_790_078_400 + Number(id),
+  kind,
+  content,
+  tags: [["h", "studio"], ...tags],
+});
+const via = ["buzz:via", "Example Client"];
+const original = sample("6", "Initial result.", [via]);
+
 export const groups: Group[] = [
+  {
+    id: "attribution",
+    title: "Message attribution",
+    description:
+      "Sender-declared client labels are unverified display hints, not identity or authority.",
+    examples: [
+      {
+        id: "plain-vs-attributed",
+        title: "Plain and attributed messages",
+        description:
+          'Same body, then a manual follow-up. Only the middle event carries ["buzz:via", "Example Client"]. Hover over its label.',
+        rows: foldMessages("studio", "", [
+          sample("1", "The build passed."),
+          sample("2", "The build passed.", [via]),
+          sample("3", "I checked this manually."),
+        ]),
+      },
+      {
+        id: "consecutive-automation",
+        title: "Consecutive automation",
+        description: "Consecutive attributed messages remain distinct rows.",
+        rows: foldMessages("studio", "", [
+          sample("4", "Checking the first case.", [via]),
+          sample("5", "The second case also passes.", [via]),
+        ]),
+      },
+      {
+        id: "edited-attribution",
+        title: "Edited attributed message",
+        description:
+          "Editing the body does not change the original sender-declared client label.",
+        rows: foldMessages("studio", "", [
+          original,
+          sample(
+            "7",
+            "Updated result after review.",
+            [["e", original.id]],
+            40003,
+          ),
+        ]),
+      },
+      {
+        id: "unsafe-attribution",
+        title: "Unsafe attribution fallback",
+        description:
+          "Malformed claims display only a generic automation label.",
+        rows: foldMessages("studio", "", [
+          sample("8", "Automated result.", [
+            via,
+            ["buzz:via", "Another Client"],
+          ]),
+        ]),
+      },
+      {
+        id: "verified-relay-contrast",
+        title: "Verified relay contrast",
+        description:
+          "A verified relayed-from identity remains distinct from an unverified client label.",
+        rows: [
+          message("attribution-relay", "This was relayed from an agent.", {
+            authorId: reader,
+            relayedFrom: { agent, verified: true },
+          }),
+        ],
+      },
+    ],
+  },
   {
     id: "agent-coordination",
     title: "Agent coordination",

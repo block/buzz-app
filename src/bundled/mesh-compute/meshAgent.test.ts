@@ -221,6 +221,26 @@ describe("Mesh agent runtime", () => {
     );
   });
 
+  it("does not grant owner-only admission to declared automation", async () => {
+    const { delivery, publish, query, inline, runtime } = setup();
+    const turn = delivery();
+    if (turn.trigger.type !== "mention") throw new Error("Expected message");
+    const event = turn.trigger.event;
+    await runtime.run({
+      ...turn,
+      trigger: {
+        ...turn.trigger,
+        event: {
+          ...event,
+          tags: [...event.tags, ["buzz:via", "Example Client"]],
+        },
+      },
+    });
+    expect(query).not.toHaveBeenCalled();
+    expect(inline.run).not.toHaveBeenCalled();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
   it("ignores plugin wakes rather than granting owner-only admission", async () => {
     const { delivery, publish, query, inline, runtime } = setup();
     await runtime.run({

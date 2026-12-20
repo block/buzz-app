@@ -2,6 +2,7 @@ import { readSubthread } from "../../features/relay/subthread";
 import { readAuthorNames } from "../../features/agent-harness/author-names";
 import {
   CONTENT_LIMIT,
+  automatedField,
   contentFields,
   editedTags,
   quoted,
@@ -156,6 +157,10 @@ export async function conversationHistory(
             ),
             profiles?.authorNames?.bind(profiles),
           ),
+          ...automatedField([
+            ...(raw.get(message.id)?.tags ?? []),
+            ...(message.editId ? (raw.get(message.editId)?.tags ?? []) : []),
+          ]),
           created_at: message.createdAt,
           ...contentFields(
             message.sourceContent ?? message.content,

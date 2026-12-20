@@ -6,7 +6,7 @@
 import type { ClassifierOutcome } from "../agents/service";
 import type { EventData } from "../relay/events";
 import { unframed } from "./plugin-wake";
-import { relayedSource, TRANSPORT_TAGS } from "./turn-records";
+import { automatedField, relayedSource, TRANSPORT_TAGS } from "./turn-records";
 
 // Every body is text a turn takes as data, and none is the turn's event.
 const section = (tag: string, body: string, attributes = "") =>
@@ -222,6 +222,7 @@ function eventJson(event: EventData & { sig?: string }, owner?: string) {
     id,
     pubkey,
     ...(relayed ? { relayed_from: { pubkey: relayed } } : {}),
+    ...automatedField(tags ?? []),
     created_at,
     kind,
     tags: (tags ?? []).filter(([name]) => !TRANSPORT_TAGS.has(name ?? "")),

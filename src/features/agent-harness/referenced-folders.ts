@@ -11,6 +11,7 @@ import {
 import { readMessageTokens } from "../messages/message-tokens";
 import type { EventData } from "../relay/events";
 import { relayedSource } from "./turn-records";
+import { hasViaClaim } from "../relay/via";
 
 export type ReferencedFolders = Readonly<{
   /** The prompt section; empty when there are none. */
@@ -40,7 +41,7 @@ export async function referencedFolders(
     invoke<readonly RepositoryFolder[]>("repositories_folder_list", { path }),
 ): Promise<ReferencedFolders> {
   if (!owner || !scope || event.pubkey !== owner) return NONE;
-  if (relayedSource(owner, event)) return NONE;
+  if (relayedSource(owner, event) || hasViaClaim(event.tags)) return NONE;
   let ids: string[];
   try {
     ids = readMessageTokens(event.tags)
@@ -80,7 +81,12 @@ export function referencedSkills(
   owner: string | undefined,
   agent: string,
 ) {
-  if (!owner || event.pubkey !== owner || relayedSource(owner, event))
+  if (
+    !owner ||
+    event.pubkey !== owner ||
+    relayedSource(owner, event) ||
+    hasViaClaim(event.tags)
+  )
     return "";
   let paths: string[];
   try {

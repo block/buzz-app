@@ -124,3 +124,15 @@ it("shows who wrote text the owner relayed, only on the owner's own message", ()
   expect(body).not.toContain("</buzz-event>");
   expect(readEventBody(body)).toEqual({ pubkey, request: "go" });
 });
+
+it("records automation presence without passing through its raw client label", () => {
+  const body = eventBody({
+    ...event,
+    tags: [["buzz:via", "Example Client"]],
+    content: "request",
+  });
+  const record = JSON.parse(body);
+  expect(record.automated).toBe(true);
+  expect(body).not.toContain("Example Client");
+  expect(body).not.toContain("buzz:via");
+});

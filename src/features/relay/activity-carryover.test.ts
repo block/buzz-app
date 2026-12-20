@@ -508,7 +508,7 @@ it("sends mark_unread after carry_unread settles for hand-marked threads only", 
   // First carry POST leaves plainRoot unknown so carry_unread must retry
   // before any mark_unread closes carryover on the relay.
   relay.write({
-    outcomes: [{ status: "unknown", retryable: true }, { status: "applied" }],
+    outcomes: [{ status: "unknown", retryable: true }],
     rows: [],
   });
   relay.write(applied(1)); // retried carry_unread for plainRoot
@@ -521,10 +521,7 @@ it("sends mark_unread after carry_unread settles for hand-marked threads only", 
       channels: [{ id: CHANNEL, dm: false }],
       planCarryover: async () => ({
         kind: "ready",
-        targets: [
-          { channelId: CHANNEL, rootId: plainRoot },
-          { channelId: CHANNEL, rootId: manualRoot },
-        ],
+        targets: [{ channelId: CHANNEL, rootId: plainRoot }],
         manualThreads: [{ channelId: CHANNEL, rootId: manualRoot }],
       }),
     }),
@@ -539,10 +536,6 @@ it("sends mark_unread after carry_unread settles for hand-marked threads only", 
         {
           type: "carry_unread",
           target: { channel_id: CHANNEL, root_id: plainRoot },
-        },
-        {
-          type: "carry_unread",
-          target: { channel_id: CHANNEL, root_id: manualRoot },
         },
       ],
     },

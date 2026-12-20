@@ -317,12 +317,12 @@ type MoveOutcome = { kind: "done" } | { kind: "retry"; retryAfterMs: number };
 
 type PendingMove = {
   carries: readonly ReadIntent[] | undefined;
-  /** Whole-thread `mark_unread` intents to send after every `carry_unread`
-   * settles so hand-marked threads persist past the 30-day carried window. */
+  /** Whole-thread `mark_unread` intents sent after every `carry_unread`
+   * settles so hand-marked threads do not expire after 30 days. */
   manualMarks: readonly ReadIntent[] | undefined;
-  /** True once every `carry_unread` has settled and only `manualMarks` remain;
-   * `mark_unread` closes carryover on the relay, so a mute change afterwards
-   * must not rewind to re-planning `carry_unread`. */
+  /** Set once every `carry_unread` settles and only `manualMarks` remain.
+   * `mark_unread` closes carryover on the relay, so a later mute change must
+   * not rewind to re-planning `carry_unread`. */
   carriesSettled: boolean;
   /** The muted set the pending `carries` were planned with. */
   plannedMuted: ReadonlySet<string>;
@@ -335,6 +335,25 @@ type PendingMove = {
    * carried scopes while keeping reads made afterwards. */
   heldCursor: number;
 };
+
+async function finishCarryover(
+  store: ActivityStore,
+  pending: PendingMove,
+  isClosed: () => boolean,
+): Promise<MoveOutcome> {
+  if (pending.manualMarks?.length) {
+    const res = await settle(store, pending.manualMarks);
+    if (isClosed()) return { kind: "done" };
+    if (!res.done) {
+      pending.manualMarks = res.remaining;
+      return { kind: "retry", retryAfterMs: res.retryAfterMs };
+    }
+    pending.manualMarks = undefined;
+  }
+  pending.carriesSettled = false;
+  store.settleCarryover(pending.carriedScopes, pending.heldCursor);
+  return { kind: "done" };
+}
 
 async function move(
   source: CarryoverSource,
@@ -353,81 +372,68 @@ async function move(
     store.settleMutes();
   }
   if (isClosed() || !source.confirmed()) return { kind: "done" };
-  if (!pending.carriesSettled) {
-    // The plan read mutes as they were when it started: a mute change since
-    // re-runs it (the change itself triggers the next attempt). Carries already
-    // applied stay applied; the new plan sends its own.
-    const mutesChanged = () => !sameSet(pending.plannedMuted, mutes.muted());
-    if (pending.carries && mutesChanged()) {
-      pending.carries = undefined;
-      pending.manualMarks = undefined;
-    }
-    let carryBatch = pending.carries;
-    if (!carryBatch) {
-      const muted = mutes.muted();
-      if (!muted) return { kind: "done" };
-      let heldCursor = store.heldCursor;
-      const plan = await source
-        .planCarryover({
-          channels: source.channels(),
-          rows: store.snapshot().rows,
-          muted,
-          onPass: () => {
-            heldCursor = store.heldCursor;
-          },
-        })
-        .catch(() => ({ kind: "retry" as const }));
-      if (isClosed() || plan.kind === "wait") return { kind: "done" };
-      if (plan.kind === "retry") return { kind: "retry", retryAfterMs: 0 };
-      pending.plannedMuted = muted;
-      if (mutesChanged()) return { kind: "done" };
-      pending.heldCursor = heldCursor;
-      const targets = plan.targets.filter((target) =>
-        isValidActivityChannelId(target.channelId),
-      );
-      const manualThreads = (plan.manualThreads ?? []).filter(
-        (target) =>
-          isValidActivityChannelId(target.channelId) &&
-          target.rootId !== undefined,
-      );
-      carryBatch = targets.map(carryUnread);
-      pending.manualMarks = manualThreads.length
-        ? manualThreads.map(markUnread)
-        : undefined;
-      for (const target of targets)
-        pending.carriedScopes.add(`${target.channelId}/${target.rootId ?? ""}`);
-      for (const target of manualThreads)
-        pending.carriedScopes.add(`${target.channelId}/${target.rootId}`);
-    }
-    const res = await settle(store, carryBatch);
-    if (isClosed()) return { kind: "done" };
-    if (mutesChanged()) {
-      pending.carries = undefined;
-      pending.manualMarks = undefined;
-      // Keep a failed POST's backoff; the next attempt plans again.
-      return res.done
-        ? { kind: "done" }
-        : { kind: "retry", retryAfterMs: res.retryAfterMs };
-    }
-    if (!res.done) {
-      pending.carries = res.remaining;
-      return { kind: "retry", retryAfterMs: res.retryAfterMs };
-    }
+  if (pending.carriesSettled) return finishCarryover(store, pending, isClosed);
+  // The plan read mutes as they were when it started: a mute change since
+  // re-runs it (the change itself triggers the next attempt). Carries already
+  // applied stay applied; the new plan sends its own.
+  const mutesChanged = () => !sameSet(pending.plannedMuted, mutes.muted());
+  if (pending.carries && mutesChanged()) {
     pending.carries = undefined;
-    pending.carriesSettled = true;
-  }
-  if (pending.manualMarks?.length) {
-    const res = await settle(store, pending.manualMarks);
-    if (isClosed()) return { kind: "done" };
-    if (!res.done) {
-      pending.manualMarks = res.remaining;
-      return { kind: "retry", retryAfterMs: res.retryAfterMs };
-    }
     pending.manualMarks = undefined;
   }
-  pending.carriesSettled = false;
-  store.settleCarryover(pending.carriedScopes, pending.heldCursor);
-  return { kind: "done" };
+  let carryBatch = pending.carries;
+  if (!carryBatch) {
+    const muted = mutes.muted();
+    if (!muted) return { kind: "done" };
+    let heldCursor = store.heldCursor;
+    const plan = await source
+      .planCarryover({
+        channels: source.channels(),
+        rows: store.snapshot().rows,
+        muted,
+        onPass: () => {
+          heldCursor = store.heldCursor;
+        },
+      })
+      .catch(() => ({ kind: "retry" as const }));
+    if (isClosed() || plan.kind === "wait") return { kind: "done" };
+    if (plan.kind === "retry") return { kind: "retry", retryAfterMs: 0 };
+    pending.plannedMuted = muted;
+    if (mutesChanged()) return { kind: "done" };
+    pending.heldCursor = heldCursor;
+    const targets = plan.targets.filter((target) =>
+      isValidActivityChannelId(target.channelId),
+    );
+    const manualThreads = (plan.manualThreads ?? []).filter(
+      (target) =>
+        isValidActivityChannelId(target.channelId) && Boolean(target.rootId),
+    );
+    carryBatch = targets.map(carryUnread);
+    pending.manualMarks = manualThreads.length
+      ? manualThreads.map(markUnread)
+      : undefined;
+    for (const target of targets)
+      pending.carriedScopes.add(`${target.channelId}/${target.rootId ?? ""}`);
+    for (const target of manualThreads)
+      pending.carriedScopes.add(`${target.channelId}/${target.rootId}`);
+  }
+  const res = await settle(store, carryBatch);
+  if (isClosed()) return { kind: "done" };
+  if (mutesChanged()) {
+    pending.carries = undefined;
+    pending.manualMarks = undefined;
+    // Keep a failed POST's backoff; the next attempt plans again.
+    return res.done
+      ? { kind: "done" }
+      : { kind: "retry", retryAfterMs: res.retryAfterMs };
+  }
+  if (!res.done) {
+    pending.carries = res.remaining;
+    return { kind: "retry", retryAfterMs: res.retryAfterMs };
+  }
+  pending.carries = undefined;
+  pending.carriesSettled = true;
+  return finishCarryover(store, pending, isClosed);
 }
 
 /** Runs the one-time NIP-RS carryover once ready: mutes first (`set_state`),

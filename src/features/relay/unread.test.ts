@@ -9117,7 +9117,11 @@ it("planCarryover covers sharedRow mark-only exclusions, unfollowed thread menti
     expect(plan1.kind).toBe("ready");
     if (plan1.kind === "ready") {
       expect(plan1.targets).toContainEqual({ channelId: room });
-      expect(plan1.targets).toContainEqual({
+      expect(plan1.targets).not.toContainEqual({
+        channelId: room,
+        rootId: unfollowedRoot.id,
+      });
+      expect(plan1.manualThreads).toContainEqual({
         channelId: room,
         rootId: unfollowedRoot.id,
       });
@@ -10035,7 +10039,7 @@ it("planCarryover preserves local-only explicit marks with empty synced maps, sc
         channelId: chUnseenBroadcast,
         rootId: loadedRoot.id,
       });
-      expect(cutPlan4.targets).toContainEqual({
+      expect(cutPlan4.targets).not.toContainEqual({
         channelId: chUnseenBroadcast,
         rootId: manualRoot.id,
       });

@@ -1226,7 +1226,7 @@ export class ActivityStore {
       intent.type === "carry_unread" ||
       intent.type === "set_state" ||
       (intent.type === "mark_unread" &&
-        intent.target.rootId !== undefined &&
+        Boolean(intent.target.rootId) &&
         intent.messageId === undefined);
     if (!intents.every(early))
       throw new Error(

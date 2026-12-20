@@ -62,9 +62,8 @@ export type CarryoverChannel = Readonly<{ id: string; dm: boolean }>;
  *   while repair or thread lookups are still running;
  * - `retry`: transient relay read failed or an empty preview needs backoff;
  * - `ready`: exact `(channelId, rootId?)` targets to send as `carry_unread`,
- *   plus whole-thread manual marks (`manualThreads`) to follow with
- *   `mark_unread` once every carry settles so they persist past the 30-day
- *   carried-thread window. */
+ *   plus whole-thread manual marks (`manualThreads`) to send as `mark_unread`
+ *   after every carry settles so they do not expire after 30 days. */
 export type CarryoverPlanResult =
   | Readonly<{ kind: "wait" }>
   | Readonly<{ kind: "retry" }>
@@ -5888,19 +5887,15 @@ export function createUnread({
                 : found;
           }
           if (timeline === undefined) return { kind: "retry" };
-          // Carry only threads this device already loaded and shows as unread
-          // (plus explicit whole-thread manual marks): never fetch or carry
-          // older threads cut off from the loaded sample.
+          // Carry only loaded unread threads; hand-marked threads go as
+          // mark_unread after carries settle. Older threads outside the loaded
+          // sample are never fetched or carried.
           const manual = activeManualThreads(channelId, state);
-          const carriedThreads = new Set<string>([
-            ...[...sharedUnreadThreadsOf(channelId, state)].filter((rootId) =>
-              threadStoredIn(state, channelId, rootId),
-            ),
-            ...manual,
-          ]);
           if (timeline) targets.push({ channelId });
-          for (const rootId of carriedThreads)
-            targets.push({ channelId, rootId });
+          for (const rootId of sharedUnreadThreadsOf(channelId, state)) {
+            if (!manual.has(rootId) && threadStoredIn(state, channelId, rootId))
+              targets.push({ channelId, rootId });
+          }
           for (const rootId of manual)
             manualThreads.push({ channelId, rootId });
         }

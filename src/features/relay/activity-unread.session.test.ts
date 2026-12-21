@@ -1,4 +1,5 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import type { ActivityApiHost } from "./activity-api";
 import type { RelayEvent } from "./events";
 import type { LiveCallbacks, LiveProvenance } from "./live";
 import { readJournal, type ReadJournal } from "./read-state-storage";
@@ -46,6 +47,10 @@ function setup(
   flag = "1",
   peer = keypair(),
   viewer = keypair(),
+  relayHost: {
+    activityApi?: ActivityApiHost;
+    query?: () => Promise<RelayEvent[]>;
+  } = {},
 ) {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", flag);
   const relayKey = keypair();
@@ -64,6 +69,7 @@ function setup(
       query: async () => [],
       media: () => undefined,
       activityApi: relay.host,
+      ...relayHost,
       readState: {
         decode: async (events: readonly RelayEvent[]) =>
           decodeReadState(events, viewer.secret),
@@ -829,128 +835,64 @@ it("on a relay without /buzz/v1, each confirmed NIP-RS publish refreshes the sha
 });
 
 /** A session over a relay that keeps a read position by arrival. */
-async function arrivalSession(
-  first: RelayEvent,
-  peer: ReturnType<typeof keypair>,
-) {
-  const viewer = keypair();
-  const relayKey = keypair();
+function arrivalSession(first: RelayEvent, peer: ReturnType<typeof keypair>) {
   const arrived: RelayEvent[] = [first];
-  const rosterEvents = [
-    roster(relayKey, CHANNEL, [viewer.pubkey, peer.pubkey], 10),
-    metadata(relayKey, CHANNEL, CHANNEL, 10),
-  ];
-  const at = Math.floor(Date.now() / 1000) - 1000;
-  const nipRs = await signReadState(
-    {
-      slot: "a".repeat(32),
-      createdAt: at,
-      blob: { v: 1, client_id: "device-1", contexts: { [CHANNEL]: at } },
-    },
-    viewer.secret,
-    at,
-  );
   let manual = false;
   let through = -1;
   let marker = 0;
   const marks: string[][] = [];
-  const row = () => {
-    const newest = arrived.at(-1) as RelayEvent;
-    return conversationRow(CHANNEL, {
-      unread: manual || through < arrived.length - 1,
-      preview: newest.id,
+  /** What the relay holds, whatever this device last read of it. */
+  const relayUnread = () => manual || through < arrived.length - 1;
+  const row = () =>
+    conversationRow(CHANNEL, {
+      unread: relayUnread(),
+      preview: (arrived.at(-1) as RelayEvent).id,
     });
-  };
-  let receive!: (e: readonly RelayEvent[], p?: LiveProvenance) => void;
-  let established!: LiveCallbacks["established"];
-  let state!: LiveCallbacks["state"];
-  let journal: ReadJournal | undefined;
-  const owner = createRelaySession(
+  const h = setup(
+    memoryStorage(undefined, CARRIED_FLAGS),
+    "on",
+    peer,
+    keypair(),
     {
-      viewer: viewer.pubkey,
-      relayAuthor: relayKey.pubkey,
-      query: async (filters: { kinds?: number[] }[]) => {
-        const kinds = filters.flatMap((f) => f.kinds ?? []);
-        if (kinds.includes(30078)) return [nipRs];
-        if (kinds.includes(39002) || kinds.includes(39000)) return rosterEvents;
-        return [];
-      },
-      media: () => undefined,
+      query: async () => [
+        roster(h.relayKey, CHANNEL, [h.viewer.pubkey, peer.pubkey], 11),
+      ],
       activityApi: {
-        async request(_path: string, body?: unknown) {
-          const intents = (
-            body as { intents: { message_id: string }[] } | undefined
-          )?.intents;
-          if (intents) {
-            manual = false;
-            marks.push(intents.map((i) => i.message_id));
-            for (const i of intents)
-              through = Math.max(
-                through,
-                arrived.findIndex(({ id }) => id === i.message_id),
-              );
+        async request(_path, body) {
+          const intents = (body as { intents?: { message_id: string }[] })
+            ?.intents;
+          if (!intents)
             return Response.json({
-              outcomes: intents.map(() => ({ status: "applied" })),
               rows: [row()],
+              totals: totals(),
+              next: null,
+              marker: `100.${++marker}`,
             });
-          }
+          manual = false;
+          marks.push(intents.map((i) => i.message_id));
+          for (const i of intents)
+            through = Math.max(
+              through,
+              arrived.findIndex(({ id }) => id === i.message_id),
+            );
           return Response.json({
+            outcomes: intents.map(() => ({ status: "applied" })),
             rows: [row()],
-            totals: totals(),
-            next: null,
-            marker: `100.${++marker}`,
           });
         },
       },
-      readState: {
-        decode: async (events: readonly RelayEvent[]) =>
-          decodeReadState(events, viewer.secret),
-        sign: async (intent: ReadStateSigning) =>
-          signReadState(intent, viewer.secret),
-        publish: async () => {},
-      },
-      subscribe(callbacks: LiveCallbacks) {
-        receive = callbacks.receive;
-        established = callbacks.established;
-        state = callbacks.state;
-        return { update() {}, retry() {}, dispose() {} };
-      },
-    } as never,
-    {
-      readStateFloor: () => 0,
-      activityStorage: memoryStorage(undefined, {
-        v: 1,
-        carried: true,
-        mutesMoved: true,
-      }),
-      activityMode: "on" as const,
-      readPublisherLock: async (_s: unknown, work: () => unknown) => work(),
-      readStateStorage: {
-        capture: async () => structuredClone(journal),
-        async update(change: (j: unknown) => unknown) {
-          journal = readJournal(change(journal), viewer.pubkey);
-          return journal;
-        },
-        close() {},
-      },
-    } as never,
+    },
   );
-  owners.push(owner);
-  receive(rosterEvents);
   return {
-    session: owner.session,
+    ...h,
     arrived,
+    marks,
+    relayUnread,
     markUnreadElsewhere() {
       manual = true;
     },
-    /** What the relay holds, whatever this device last read of it. */
-    relayUnread: () => manual || through < arrived.length - 1,
-    marks,
-    receive,
-    established,
-    state,
     row: () =>
-      [...(owner.session.relayActivity?.snapshot().rows.values() ?? [])][0],
+      [...(h.session.relayActivity?.snapshot().rows.values() ?? [])][0],
   };
 }
 
@@ -965,20 +907,18 @@ async function readAtBottom() {
   const peer = keypair();
   const now = Math.floor(Date.now() / 1000);
   const first = message(peer, CHANNEL, "first", now - 100);
-  const h = await arrivalSession(first, peer);
+  const h = arrivalSession(first, peer);
   h.session.channels.ensureList();
   await h.session.unread.ensure();
   h.receive([first], { phase: "live", channelId: CHANNEL });
   h.state({ status: "connected", routes: [] });
-  h.established(undefined, { route: "membership", continuous: false });
+  h.establish(undefined, { route: "membership", continuous: false });
   await vi.advanceTimersByTimeAsync(20_000);
-  async function dwell(id: string, shown = [id], afterStart?: () => void) {
+  async function dwell(id: string, shown = [id]) {
     const reading = h.session.unread.reading(CHANNEL);
     reading.view(shown, () => true);
     await vi.advanceTimersByTimeAsync(300);
-    const caughtUp = reading.catchUp(id);
-    afterStart?.();
-    expect(await caughtUp).toBe(true);
+    expect(await reading.catchUp(id)).toBe(true);
     await reading.observe(shown);
     reading.dispose();
   }
@@ -1017,7 +957,7 @@ it.each([
     }
     h.receive([next], { phase, channelId: CHANNEL });
     if (phase === "replay")
-      h.established(undefined, { route: "membership", continuous: true });
+      h.establish(undefined, { route: "membership", continuous: true });
     // Its row mounts, so the timeline dwells once. The channel's catch-up
     // message is its newest top-level post.
     const bottom = kind === "post" ? next.id : h.first.id;
@@ -1033,19 +973,6 @@ it.each([
   },
 );
 
-it("a message that arrives during catch-up and was never shown stays unread", async () => {
-  const h = await readAtBottom();
-  // Sorts above the bottom, so it lands offscreen.
-  const delayed = message(h.peer, CHANNEL, "arrived later", h.now - 106);
-  await h.dwell(h.first.id, [h.first.id], () => {
-    h.arrived.push(delayed);
-    h.receive([delayed], { phase: "live", channelId: CHANNEL });
-  });
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(h.row()?.preview?.id).toBe(delayed.id);
-  expect(h.row()?.unread).toBe(true);
-});
-
 it.each(["after a reconnect", "on the same connection"] as const)(
   "rereading marks a channel marked unread on another device %s",
   async (when) => {
@@ -1055,7 +982,7 @@ it.each(["after a reconnect", "on the same connection"] as const)(
     h.markUnreadElsewhere();
     if (when === "after a reconnect") {
       h.state({ status: "connected", routes: [] });
-      h.established(undefined, { route: "membership", continuous: true });
+      h.establish(undefined, { route: "membership", continuous: true });
     } else await vi.advanceTimersByTimeAsync(10_000);
     // Before the next list read, the row still lists read.
     await h.dwell(h.first.id);

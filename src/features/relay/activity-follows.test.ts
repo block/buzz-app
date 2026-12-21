@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { bindRelayActivity } from "./activity-binding";
+import type { CarryoverSource } from "./activity-carryover";
 import { createFollowRelay } from "./activity-follows";
 import {
   CHANNEL,
@@ -12,6 +14,7 @@ import {
   scriptedRelay,
 } from "./activity-relay-fixture";
 import type { FollowEntry } from "./follow-sync";
+import type { UnreadCapability } from "./unread";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => {
@@ -153,6 +156,53 @@ it("sends a live choice once, and takes the newer one the relay kept", async () 
   expect(h.known()).toEqual({ [KEY]: { follow: false, at: 90 } });
 });
 
+it("sends an unfollow made in the same second as a follow already sent", async () => {
+  const h = harness({ [KEY]: { follow: true, at: 80 } });
+  h.relay.read(page([], 3));
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  await h.follows.read();
+  await h.settle();
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  h.choose(KEY, { follow: false, at: 80 });
+  await h.settle();
+  expect(h.sent()).toEqual([
+    [intent("followed", 80)],
+    [intent("unfollowed", 80)],
+  ]);
+});
+
+it("waits longer after each failed write, though the read before it works", async () => {
+  const h = harness({ [KEY]: { follow: true, at: 80 } });
+  h.relay.host.request = async (path, body) => {
+    h.relay.sent.push({ path, body });
+    return body === undefined
+      ? new Response(JSON.stringify(page([], 3)))
+      : new Response("{}", { status: 503 });
+  };
+  await h.follows.read();
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  // Doubling from 1 s: 0, 1, 3, 7, 15, 31, 63, 127, 255, 405, 555 s.
+  expect(h.sent()).toHaveLength(11);
+  expect(h.paths()).toHaveLength(11);
+});
+
+it("after a refusal for good sends nothing until a later trigger reads", async () => {
+  const h = harness({ [KEY]: { follow: true, at: 80 } });
+  h.relay.read(page([], 3));
+  h.relay.write({}, { status: 403 });
+  await h.follows.readIfStale();
+  await vi.advanceTimersByTimeAsync(59_000);
+  h.choose(KEY, { follow: false, at: 90 });
+  await h.follows.readIfStale();
+  expect(h.relay.sent).toHaveLength(2);
+  h.relay.read(page([], 3));
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  await vi.advanceTimersByTimeAsync(1_000);
+  await h.follows.readIfStale();
+  await h.settle();
+  expect(h.sent().at(-1)).toEqual([intent("unfollowed", 90)]);
+});
+
 it("retries an unknown outcome with the same time, after reading what changed", async () => {
   const h = harness({ [KEY]: { follow: true, at: 80 } });
   h.relay.read(page([], 3));
@@ -176,13 +226,13 @@ it("does not repeat a refused choice until the channel is joined again", async (
   h.relay.write({ outcomes: ["blocked"], rows: [] });
   await h.follows.read();
   await h.settle();
-  h.follows.roster(false);
+  h.follows.send();
   await h.settle();
   expect(h.sent()).toHaveLength(1);
   expect(h.known()).toEqual({});
   h.relay.read(page([], 3));
   h.relay.write({ outcomes: ["applied"], rows: [] });
-  h.follows.roster(true);
+  h.follows.joined();
   await h.settle();
   expect(h.paths().at(-1)).toBe("/me/follows?after=0&limit=500");
   expect(h.sent()).toHaveLength(2);
@@ -212,7 +262,7 @@ it("a join during a read is followed by one from the start", async () => {
   h.relay.read(page([], 5));
   h.relay.read(page([wire("followed", 1)], 5));
   const reading = h.follows.read();
-  h.follows.roster(true);
+  h.follows.joined();
   await reading;
   expect(h.paths()).toEqual(
     [0, 0].map((after) => `/me/follows?after=${after}&limit=500`),
@@ -224,7 +274,89 @@ it("sends nothing to a relay that does not sync follows", async () => {
   const h = harness({ [KEY]: { follow: true, at: 1 } }, {});
   h.relay.read(firstPage([]));
   await h.follows.read();
-  h.follows.roster(true);
+  h.follows.joined();
   await h.settle();
   expect(h.relay.sent).toEqual([]);
+});
+
+it("a follow time at the top of the range is not taken", async () => {
+  const h = harness();
+  h.relay.read(page([wire("unfollowed", 0xffffffff)], 5));
+  await h.follows.read();
+  expect(h.known()).toEqual({});
+});
+
+it("reads follows after a working list read, on each reconnect and join, and on focus at most once a minute", async () => {
+  const relay = scriptedRelay({ followSync: true });
+  let listDown = true;
+  relay.host.request = async (path, body) => {
+    relay.sent.push({ path, body });
+    if (path.startsWith("/me/follows"))
+      return new Response(JSON.stringify(page([], 3)));
+    return listDown
+      ? new Response("{}", { status: 503 })
+      : new Response(JSON.stringify(firstPage([])));
+  };
+  const store = createTestStore({ host: relay.host, storage: memoryStorage() });
+  const channels: { id: string; dm: boolean }[] = [];
+  let roster = () => {};
+  const never = () => () => {};
+  const target = new EventTarget();
+  const bound = bindRelayActivity({
+    store,
+    source: {
+      base: {
+        sync: () => ({
+          capability: "frontier-sync",
+          status: "loading",
+          completeness: "partial",
+        }),
+        subscribeSync: never,
+        ensure: async () => {},
+      } as unknown as UnreadCapability,
+      viewer: "a".repeat(64),
+      planCarryover: async () => ({ kind: "waiting" }),
+      subscribeEvidence: never,
+      channels: () => channels,
+      muted: () => undefined,
+    } as unknown as CarryoverSource,
+    follows: { entries: () => new Map(), setRelay: () => {}, subscribe: never },
+    sentHere: () => false,
+    subscribeRoster: (listener) => {
+      roster = listener;
+      return () => {};
+    },
+    subscribeMuted: never,
+    random: () => 0,
+    target: target as unknown as Window,
+  });
+  const reads = () =>
+    relay.sent
+      .map(({ path }) => path)
+      .filter((path) => path.startsWith("/me/follows"))
+      .map((path) => new URLSearchParams(path.split("?")[1]).get("after"));
+  const settle = () => vi.advanceTimersByTimeAsync(20);
+  await settle();
+  expect(reads()).toEqual([]);
+  listDown = false;
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reads()).toEqual(["0"]);
+  // The channel list loading is not a join.
+  channels.push({ id: CHANNEL, dm: false });
+  roster();
+  target.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(reads()).toEqual(["0"]);
+  bound.reconnect();
+  await settle();
+  expect(reads()).toEqual(["0", "3"]);
+  channels.push({ id: DM, dm: true });
+  roster();
+  await settle();
+  expect(reads()).toEqual(["0", "3", "0"]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  target.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(reads()).toEqual(["0", "3", "0", "3"]);
+  bound.dispose();
 });

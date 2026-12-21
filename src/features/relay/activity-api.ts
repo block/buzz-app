@@ -445,7 +445,8 @@ const MAX_AT = 0xffffffff;
 const FOLLOWS = new Set<unknown>(["followed", "unfollowed", "auto"]);
 function parseFollow(raw: unknown): RelayFollow | undefined {
   if (!record(raw) || !matches(raw.channel_id, CHANNEL)) return;
-  if (!matches(raw.root_id, HEX) || !whole(raw.at)) return;
+  // The top of the range, or past it, would outrank every real choice.
+  if (!matches(raw.root_id, HEX) || !whole(raw.at) || raw.at >= MAX_AT) return;
   if (!FOLLOWS.has(raw.follow)) return;
   return Object.freeze({
     channelId: raw.channel_id,

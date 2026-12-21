@@ -51,6 +51,8 @@ export type CarryResult = Readonly<{
   follows: readonly RelayFollow[];
   retryAfterMs: number;
   failed: boolean;
+  /** What failed it. */
+  error?: unknown;
   /** `sinceReadStarted` observed right when the write settled, before any
    * post-write `sync()` begins, so callers can require a read started *after*
    * the write to confirm an `"unknown"` outcome. */
@@ -1731,7 +1733,7 @@ export class ActivityStore {
         // Never treat an HTTP error (including request-level 400) as settled
         // carryover: the failed batch and the rest come back `unknown`, so
         // carryover retries instead of closing without carries.
-        const stop = (retryAfterMs: number): CarryResult => {
+        const stop = (retryAfterMs: number, error?: unknown): CarryResult => {
           outcomes.push(
             ...intents.slice(outcomes.length).map(() => "unknown" as const),
           );
@@ -1740,6 +1742,7 @@ export class ActivityStore {
             follows,
             retryAfterMs,
             failed: true,
+            error,
             sinceReadStarted: this.sinceStarted,
           };
         };
@@ -1769,7 +1772,7 @@ export class ActivityStore {
           if (echoed.length || stated) this.persist();
           this.emit();
           if (write.failed || write.retryAfterMs > 0)
-            return stop(write.retryAfterMs);
+            return stop(write.retryAfterMs, write.error);
           outcomes.push(...write.outcomes);
           follows.push(...write.follows);
         }

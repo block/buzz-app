@@ -23,9 +23,6 @@ export const RECONNECT_JITTER_MS = 10_000;
  * another `since` read, preventing rapid alt-tab bursts from spending shared
  * API quota. */
 export const FOCUS_SYNC_FLOOR_MS = 10_000;
-/** The same for the follows read. Longer: a follow made on another device
- * also arrives live, in its synced NIP-RS choices. */
-export const FOCUS_FOLLOWS_FLOOR_MS = 60_000;
 /** Live event ids remembered, so a repeated copy never makes a row unread
  * again after it was read. */
 const SEEN_LIMIT = 4096;
@@ -67,15 +64,20 @@ function liveObserver(
   };
 }
 
-/** Calls `joined` when the member channels gain one. */
-function joinWatcher(source: CarryoverSource, joined: () => void) {
+/** Calls `joined` when the member channels gain one, `first` when there were
+ * none: the list has loaded. */
+function joinWatcher(
+  source: CarryoverSource,
+  joined: (first: boolean) => void,
+) {
   const ids = () => new Set(source.channels().map((channel) => channel.id));
   let members = ids();
   return () => {
     const next = ids();
     const grew = [...next].some((id) => !members.has(id));
+    const first = !members.size;
     members = next;
-    if (grew) joined();
+    if (grew) joined(first);
   };
 }
 
@@ -106,8 +108,19 @@ export function bindRelayActivity({
   let carryScheduled = false;
   let closed = false;
   const sync = () => void store.sync();
-  /** The list, then what changed in the follows. */
-  const catchUp = () => void store.sync().then(followRelay.read);
+  let followsDue = false;
+  const readFollows = () => {
+    if (!followsDue || store.relayStatus !== "ready") return;
+    followsDue = false;
+    void followRelay.read();
+  };
+  /** The list, then what changed in the follows. When the list read fails,
+   * the store's own retry gets there. */
+  const catchUp = () =>
+    void store.sync().then(() => {
+      followsDue = true;
+      readFollows();
+    });
   /** Trigger `mutes.follow()` only on the transition into ready-after-move or when an
    * unsettled mute outcome gets a new post-write `since` read, avoiding a full
    * row scan on every unrelated live message or read emit. */
@@ -132,13 +145,14 @@ export function bindRelayActivity({
       void carryover.run().then(checkMutesReady);
     });
   };
-  let grew = false;
-  const joined = joinWatcher(source, () => {
-    grew = true;
+  const joined = joinWatcher(source, (first) => {
     sync();
+    if (first) void followRelay.send();
+    else followRelay.joined();
   });
   const stops = [
     store.subscribe(() => {
+      readFollows();
       if (!store.isCarried) carry();
       else checkMutesReady();
     }),
@@ -146,9 +160,7 @@ export function bindRelayActivity({
       if (!store.isCarried) carry();
     }),
     subscribeRoster(() => {
-      grew = false;
       joined();
-      followRelay.roster(grew);
       if (!store.isCarried) carry();
     }),
     subscribeMuted(() => {
@@ -161,7 +173,7 @@ export function bindRelayActivity({
   ];
   const onFocus = () => {
     void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
-    void followRelay.readIfStale(FOCUS_FOLLOWS_FLOOR_MS);
+    if (store.relayStatus === "ready") void followRelay.readIfStale();
   };
   target?.addEventListener("focus", onFocus);
   catchUp();

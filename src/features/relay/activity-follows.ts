@@ -19,6 +19,9 @@ import type { FollowEntry } from "./follow-sync";
 
 /** Pages one read takes at most; the next read continues from there. */
 const READ_PAGES = 20;
+/** A focus this soon after the last read only sends: a follow made on another
+ * device also arrives live, in its synced NIP-RS choices. */
+export const FOLLOWS_READ_FLOOR_MS = 60_000;
 
 export type FollowChoices = Readonly<{
   /** Synced choices by `channel:root`, without the relay's. */
@@ -41,6 +44,13 @@ const outdates = (entry: FollowEntry, relay: RelayFollow | undefined) =>
   entry.at > relay.at ||
   (entry.at === relay.at && !entry.follow && relay.follow !== "unfollowed");
 
+/** Whether a failure may clear by itself. The relay's other refusals won't. */
+const transient = (error: unknown) =>
+  !(error instanceof ActivityReadError) ||
+  error.status === 408 ||
+  error.status === 429 ||
+  error.status >= 500;
+
 export function createFollowRelay({
   store,
   choices,
@@ -56,10 +66,9 @@ export function createFollowRelay({
   now?: () => number;
 }) {
   const known = new Map<string, RelayFollow>();
-  /** The time of each choice the relay answered, applied or refused: not sent
-   * again this session. One an older replica refused mid-rollout goes out
-   * with the next session. */
-  const answered = new Map<string, number>();
+  /** The time of each choice the relay refused: not sent again this session.
+   * One an older replica refused mid-rollout goes out with the next. */
+  const refused = new Map<string, number>();
   let after = 0;
   let restart = false;
   let loaded = false;
@@ -82,9 +91,15 @@ export function createFollowRelay({
         ),
       ),
     );
-  /** One timer for both directions: a retry reads, then sends. */
-  const retry = (retryAfterMs: number) => {
+  /** One timer for both directions: a retry reads, then sends. A refusal for
+   * good sends nothing more until a later trigger reads. */
+  const retry = (retryAfterMs: number, error?: unknown) => {
     if (closed) return;
+    if (!transient(error)) {
+      loaded = false;
+      readAt = now();
+      return;
+    }
     clearTimeout(timer);
     timer = setTimeout(
       () => {
@@ -98,7 +113,7 @@ export function createFollowRelay({
   function due() {
     const candidates = [...choices.entries()].filter(
       ([key, entry]) =>
-        outdates(entry, known.get(key)) && answered.get(key) !== entry.at,
+        outdates(entry, known.get(key)) && refused.get(key) !== entry.at,
     );
     if (!candidates.length) return [];
     const member = new Map(channels().map((channel) => [channel.id, channel]));
@@ -122,6 +137,7 @@ export function createFollowRelay({
   async function send() {
     if (closed || !loaded || sending || timer) return;
     sending = true;
+    let sent = false;
     // One list read after the last batch, not one per batch.
     const deferred: { refresh?: () => void } = {};
     try {
@@ -132,29 +148,29 @@ export function createFollowRelay({
           deferred,
         );
         if (closed) return;
+        sent = true;
         let unknown = false;
         batch.forEach(({ key, intent }, index) => {
           const outcome = result.outcomes[index] ?? "unknown";
-          if (outcome === "unknown") {
-            unknown = true;
-            return;
-          }
-          answered.set(key, intent.at);
-          if (outcome === "applied")
+          if (outcome === "unknown") unknown = true;
+          else if (outcome === "applied")
             known.set(key, {
               ...intent.target,
               follow: intent.follow,
               at: intent.at,
             });
+          else refused.set(key, intent.at);
         });
         // A newer choice made elsewhere may have stood instead.
         for (const follow of result.follows) known.set(keyOf(follow), follow);
-        publish();
-        if (result.failed || unknown) return retry(result.retryAfterMs);
-        failures = 0;
+        if (result.failed || unknown)
+          return retry(result.retryAfterMs, result.error);
       }
+      // Only here: a read that works says nothing about a write that fails.
+      failures = 0;
     } finally {
       sending = false;
+      if (sent && !closed) publish();
       deferred.refresh?.();
     }
   }
@@ -170,7 +186,7 @@ export function createFollowRelay({
         if (after === 0) break;
         after = 0;
         known.clear();
-        answered.clear();
+        refused.clear();
         changed = true;
         continue;
       }
@@ -181,7 +197,6 @@ export function createFollowRelay({
     }
     loaded = true;
     readAt = now();
-    failures = 0;
     if (changed) publish();
   }
 
@@ -201,7 +216,10 @@ export function createFollowRelay({
         } while (again && !closed);
         void send();
       } catch (error) {
-        retry(error instanceof ActivityReadError ? error.retryAfterMs : 0);
+        retry(
+          error instanceof ActivityReadError ? error.retryAfterMs : 0,
+          error,
+        );
       }
     };
     reading = run().finally(() => {
@@ -213,14 +231,15 @@ export function createFollowRelay({
   const stop = choices.subscribe(() => void send());
   return {
     read,
-    readIfStale: (minAgeMs: number) =>
-      now() - readAt < minAgeMs ? Promise.resolve() : read(),
-    /** The viewer's channels changed. A new one's earlier choices are behind
-     * the position already read, so `joined` reads from the start. */
-    roster(joined: boolean) {
-      if (!joined) return void send();
+    send,
+    /** Reads, or only sends right after another read. */
+    readIfStale: () =>
+      now() - readAt < FOLLOWS_READ_FLOOR_MS ? send() : read(),
+    /** The viewer joined a channel. Its earlier choices are behind the
+     * position already read, so this reads from the start. */
+    joined() {
       restart = true;
-      answered.clear();
+      refused.clear();
       if (loaded || reading) void read();
     },
     dispose() {

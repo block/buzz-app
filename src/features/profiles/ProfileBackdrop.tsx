@@ -43,7 +43,8 @@ export function ProfileBackdrop({
             : { backgroundImage: `url(${JSON.stringify(src)})` }
         }
       >
-        {children ?? (stillFrame && <StillFrame key={src} src={src} />)}
+        {children ??
+          (stillFrame && <StillFrame key={src} src={src} loading="eager" />)}
       </div>
       {animation && !children && (
         <div

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { AvatarArtworkContext } from "../../shared/design-system/ui/Avatar";
-import { AvatarsStillContext } from "../../shared/design-system/ui/StillFrame";
+import { ShouldFreezeContext } from "../../shared/design-system/ui/StillFrame";
 import { agentAvatars } from "./avatar-packs";
 import { useAvatarsStill } from "./PackedAgentAvatar";
 
@@ -22,6 +22,12 @@ function renderArtwork(src: string) {
   ) : null;
 }
 
+/** Whether a picture may animate: one hosted elsewhere, or inline. The relay's
+ * own never match, since their URLs are rewritten to the host's media route
+ * before they reach an avatar, and small ones are served as stills. */
+const mayMove = (src: string) =>
+  /^(?:https:|data:image\/(?:gif|png|webp);)/.test(src);
+
 /** Shared avatars stay static; the Agents page opts into animated artwork directly. */
 export function AgentAvatarArtworkProvider({
   children,
@@ -30,9 +36,9 @@ export function AgentAvatarArtworkProvider({
 }) {
   return (
     <AvatarArtworkContext value={renderArtwork}>
-      <AvatarsStillContext value={useAvatarsStill()}>
+      <ShouldFreezeContext value={useAvatarsStill() ? mayMove : null}>
         {children}
-      </AvatarsStillContext>
+      </ShouldFreezeContext>
     </AvatarArtworkContext>
   );
 }

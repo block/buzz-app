@@ -145,7 +145,8 @@ function serialize(
       ? sourceTokenHtml(tokenSource)
       : text(tokenSource, format);
   if (tag === "BR") return format === "html" ? "<br>" : "\n";
-  if (tag === "IMG")
+  // A custom emoji that has not loaded yet is an empty box, not an image.
+  if (tag === "IMG" || node.hasAttribute("data-copy-emoji"))
     return text(node.getAttribute("data-copy-emoji") ?? "", format);
   // Blocks the composer has no node for stay semantic HTML for other
   // consumers; `copyDocument` reads them as Markdown source. A rule and a

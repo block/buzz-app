@@ -1418,7 +1418,9 @@ describe("Markdown inline extensions", () => {
         media: () => "https://media.test/emoji.png",
       });
       expect(html.match(/<button/g)).toHaveLength(3);
-      expect(html.match(/<img/g)).toHaveLength(name === "Agent2" ? 2 : 3);
+      expect(html.match(/data-copy-emoji/g)).toHaveLength(
+        name === "Agent2" ? 2 : 3,
+      );
     },
   );
 
@@ -1428,9 +1430,7 @@ describe("Markdown inline extensions", () => {
       extensions,
       media: () => "https://media.test/emoji.png",
     });
-    expect(html).toContain("<strong><img");
-    expect(html).toContain('src="https://media.test/emoji.png"');
-    expect(html).toContain('alt=":party_parrot:"');
+    expect(html).toMatch(/<strong><[^>]*data-copy-emoji=":party_parrot:"/);
     expect(html).toContain("<mark>PLUGIN</mark>");
     expect(html).toContain('aria-label="View Mic profile"');
   });
@@ -1539,8 +1539,8 @@ describe("Markdown inline extensions", () => {
       ...options,
       media: () => "https://media.test/emoji.png",
     });
-    expect(html).toContain(
-      `class="${styles.text}" data-single-emoji="true"><img`,
+    expect(html).toMatch(
+      /data-single-emoji="true"><[^>]*data-copy-emoji=":party_parrot:"/,
     );
     expect(html).not.toContain("<div");
     expect(render(":party_parrot:", options)).toContain(

@@ -141,7 +141,12 @@ import {
   writeView,
 } from "../../shared/view-state";
 import { clearDraft } from "../drafts-sent/drafts";
-import { followupDraft, withHumanMentionSelection } from "./mention-draft";
+import {
+  followupDraft,
+  hasDraftContent,
+  mentionDraft,
+  withHumanMentionSelection,
+} from "./mention-draft";
 import { emojiMatches, type CustomEmoji } from "../relay/emoji";
 import { CustomEmoji as CustomEmojiImage } from "../../bundled/emoji/CustomEmoji";
 import { EmojiCompletion } from "../../bundled/emoji/EmojiCompletion";
@@ -296,6 +301,7 @@ function ComposerCommit() {
 // StrictMode's simulated effect remount aborts a send made in that commit.
 let composerStrictMode = true;
 
+const hiddenDms = Object.freeze({ status: "idle", hidden: [] });
 function mount(
   options: Partial<MessageComposerProps> = {},
   control?: LocalAgents,
@@ -427,6 +433,11 @@ function mount(
     messages,
     // No DM additions unless a test grants them.
     directMessages: {},
+    channelLifecycle: {
+      snapshot: () => hiddenDms,
+      subscribe: () => () => {},
+      observeRemoval: () => () => {},
+    },
     typing: { snapshot: () => typing, subscribe: () => () => {} },
     profiles: {
       verifiedAuthority: () => undefined,
@@ -11226,6 +11237,74 @@ it("seeds an untouched thread composer from the viewer's latest message without 
   });
 });
 
+it("clearing a draft back to the agent Buzz tagged saves nothing, and undo saves the draft again", async () => {
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: editableMessage({ mentions: [first.pubkey] }),
+  });
+  h.setProfiles(honeyAgent);
+  const editor = h.input();
+  act(() => {
+    editor.focus();
+    editor.setSelectionRange(editor.value.length, editor.value.length);
+    h.commands().insertText("hi");
+  });
+  await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+  expect(h.input()).toHaveValue("@Honey ");
+  act(() => editor.blur());
+  expect(readView("scope", "draft:channel:thread:root", "")).toEqual(emptied);
+  act(() => {
+    editor.focus();
+    h.input().undo(false);
+  });
+  expect(h.input()).toHaveValue("@Honey hi");
+  act(() => editor.blur());
+  expect(readView("scope", "draft:channel:thread:root", "")).toMatchObject({
+    text: "@Honey hi",
+  });
+});
+
+it("clearing a draft back to a workspace's default agent saves nothing", async () => {
+  const h = mount({
+    threadRootId: "channel-id",
+    threadSeed: startedSeed([first.pubkey]),
+  });
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
+  h.setWorkspaceDefault(second.pubkey);
+  expect(h.input()).toHaveValue("@Bea ");
+  act(() => {
+    h.input().focus();
+    h.input().setSelectionRange(5, 5);
+    h.commands().insertText("hi");
+  });
+  await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+  expect(h.input()).toHaveValue("@Bea ");
+  act(() => h.input().blur());
+  expect(readView("scope", "draft:channel:thread:channel-id", emptied)).toEqual(
+    emptied,
+  );
+});
+
+it("clearing a draft keeps an agent Buzz didn't tag here as the saved draft", async () => {
+  const h = mount();
+  h.setProfiles(honeyAgent);
+  act(() => {
+    h.commands().insertMention(first);
+    h.commands().insertText("hello");
+  });
+  await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+  expect(h.input()).toHaveValue("@Honey ");
+  act(() => h.input().blur());
+  const saved = mentionDraft(readView("scope", "draft:channel", ""));
+  expect(saved.text).toBe("@Honey ");
+  expect(hasDraftContent(saved)).toBe(true);
+});
+
 it("keeps a saved thread draft over the viewer's latest mentions", () => {
   writeView("scope", "draft:channel:thread:root", "Already typed");
   const h = mount({
@@ -12668,6 +12747,18 @@ it("pastes more than 32 quiet links inside a code block as literal text, since c
   pasteText(h.input(), links);
   expect(h.input().querySelector("pre code")).toHaveTextContent(links);
   expect(screen.queryByText(QUIET_LIMIT)).toBeNull();
+});
+
+it("says why pasted @.names for the agents a Solo chat sends to stay text, in one sentence for both", async () => {
+  const { h, ada, bea, sendingTo } = mountSoloAgents();
+  act(() => h.commands().audience?.only([ada, bea]));
+  expect(sendingTo("Ada, Bea")).toBeInTheDocument();
+  pasteText(h.input(), "@.Ada @.Bea hi");
+  h.submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "@Ada, @Bea are already agents you're sending to, so you can't name them without notifying them. Remove them with Change agents first. Send again to send them as text.",
+  );
+  expect(h.messages.send).not.toHaveBeenCalled();
 });
 
 it("doesn't offer or settle a one-to-one DM's other member after @., since every message there notifies them, but holds someone outside the DM on Space", async () => {
@@ -23567,3 +23658,206 @@ it.each(["no history that way", "a rebound Back"])(
     expect(h.input()).toHaveValue(`@${second.name} `);
   },
 );
+
+describe("clearing a draft back to the agents Buzz tagged", () => {
+  const viewer = "e".repeat(64);
+  const own = (id: string) =>
+    editableMessage({
+      id: id.repeat(64),
+      authorId: viewer,
+      mentions: [first.pubkey],
+    });
+  const typeAfterTag = (h: ReturnType<typeof mount>, text: string) =>
+    act(() => {
+      h.input().focus();
+      h.input().setSelectionRange(7, 7);
+      h.commands().insertText(text);
+    });
+  /** A draft typed after a send, before the sent message lands. */
+  const sentThenTyped = () => {
+    const h = mount({}, undefined, viewer);
+    h.setProfiles(honeyAgent);
+    h.setRows([own("1")]);
+    typeAfterTag(h, "one");
+    h.submit();
+    typeAfterTag(h, "two");
+    h.setRows([own("1"), own("2")]);
+    return h;
+  };
+
+  it("undoes a clear of a saved draft reopened later", async () => {
+    const before = mount({}, undefined, viewer);
+    before.setProfiles(honeyAgent);
+    before.setRows([own("1")]);
+    typeAfterTag(before, "hi there");
+    act(() => before.input().blur());
+    before.unmount();
+    const h = mount({}, undefined, viewer);
+    h.setProfiles(honeyAgent);
+    h.setRows([own("1")]);
+    act(() => h.input().focus());
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+    expect(h.input()).toHaveValue("@Honey ");
+    act(() => h.input().undo(false));
+    expect(h.input()).toHaveValue("@Honey hi there");
+  });
+
+  it("undoes a clear of a draft typed before the last message landed", async () => {
+    const h = sentThenTyped();
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+    expect(h.input()).toHaveValue("@Honey ");
+    act(() => h.input().undo(false));
+    expect(h.input()).toHaveValue("@Honey two");
+  });
+
+  it("removes the kept agent with one Backspace after that clear", async () => {
+    const h = sentThenTyped();
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}{Backspace}");
+    expect(h.input()).toHaveValue("");
+  });
+
+  it.each([
+    ["handle", false],
+    ["identity link", true],
+  ])("tags a kept agent a pasted %s repeats once", async (_kind, link) => {
+    const h = mount();
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey", isAgent: true }],
+        [second.pubkey, { name: "Robin" }],
+      ]),
+    );
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertText("hello");
+    });
+    await h.user.keyboard("{Control>}a{/Control}");
+    const honey = `[@Honey](${profileTarget(first.pubkey)})`;
+    const robin = `[@Robin](${profileTarget(second.pubkey)})`;
+    pasteText(h.input(), link ? `${honey} ask ${robin}` : "@Honey ask @Robin");
+    await waitFor(() =>
+      expect(h.commands().recipients?.map((person) => person.name)).toEqual([
+        "Honey",
+        "Robin",
+      ]),
+    );
+    expect(h.input()).toHaveValue("@Honey ask @Robin");
+  });
+
+  it("adds a resource after the agents", async () => {
+    const h = mount();
+    h.setProfiles(honeyAgent);
+    act(() => {
+      h.commands().insertMention(first);
+      h.commands().insertText("hello");
+    });
+    await h.user.keyboard("{Control>}a{/Control}");
+    act(() => {
+      expect(h.commands().insertResource(resource)).toBe(true);
+    });
+    expect(h.commands().recipients?.map((person) => person.name)).toEqual([
+      "Honey",
+    ]);
+    expect(h.input()).toHaveTextContent("Resource: Fix login");
+  });
+
+  it.each(["saves nothing", "takes one Backspace"])(
+    "a redone clear %s",
+    async (kind) => {
+      const h = mount({
+        threadRootId: "root",
+        threadSeed: editableMessage({ mentions: [first.pubkey] }),
+      });
+      h.setProfiles(honeyAgent);
+      typeAfterTag(h, "hello");
+      await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+      act(() => h.input().undo(false));
+      act(() => h.input().undo(true));
+      expect(h.input()).toHaveValue("@Honey ");
+      if (kind === "saves nothing") {
+        act(() => h.input().blur());
+        expect(readView("scope", "draft:channel:thread:root", "")).toEqual(
+          emptied,
+        );
+      } else {
+        await h.user.keyboard("{Backspace}");
+        expect(h.input()).toHaveValue("");
+      }
+    },
+  );
+
+  const beaDefault = () => {
+    const h = mount({
+      threadRootId: "channel-id",
+      threadSeed: startedSeed([first.pubkey]),
+    });
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Honey", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+      ]),
+    );
+    h.setWorkspaceDefault(second.pubkey);
+    act(() => {
+      h.input().focus();
+      h.input().setSelectionRange(5, 5);
+      h.commands().insertText("hi");
+    });
+    return h;
+  };
+  const clearAndUndo = async (
+    h: ReturnType<typeof mount>,
+    key: string,
+    saved: string,
+  ) => {
+    act(() => h.input().focus());
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+    act(() => h.input().blur());
+    expect(h.input()).toHaveValue(saved || "@Bea ");
+    expect(mentionDraft(readView("scope", key, "")).text).toBe(saved);
+    act(() => {
+      h.input().focus();
+      h.input().undo(false);
+    });
+    expect(h.input().value).toMatch(/ hi$/);
+  };
+
+  it("keeps an agent as a draft once the workspace default moves on", async () => {
+    const h = beaDefault();
+    h.setWorkspaceDefault(first.pubkey);
+    expect(h.input()).toHaveValue("@Bea hi");
+    await clearAndUndo(h, "draft:channel:thread:channel-id", "@Bea ");
+  });
+
+  it("clears a reopened draft back to the workspace default", async () => {
+    const before = beaDefault();
+    act(() => before.input().blur());
+    before.remount();
+    expect(before.input()).toHaveValue("@Bea hi");
+    await clearAndUndo(before, "draft:channel:thread:channel-id", "");
+  });
+
+  it("keeps the agent as a draft once Remember is turned off", async () => {
+    const h = mount({
+      threadRootId: "root",
+      threadSeed: editableMessage({ mentions: [first.pubkey] }),
+    });
+    h.setProfiles(honeyAgent);
+    typeAfterTag(h, "hi");
+    setRememberAgentsPreference(false);
+    try {
+      await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+      act(() => h.input().blur());
+      expect(
+        mentionDraft(readView("scope", "draft:channel:thread:root", "")).text,
+      ).toBe("@Honey ");
+      act(() => {
+        h.input().focus();
+        h.input().undo(false);
+      });
+      expect(h.input()).toHaveValue("@Honey hi");
+    } finally {
+      setRememberAgentsPreference(true);
+    }
+  });
+});

@@ -1081,6 +1081,10 @@ export class ActivityStore {
       await this.hydrated;
       if (this.closed || epoch !== this.epoch) return;
     }
+    if (isCheck && this.writeActive) {
+      this.deferCheckForActiveWrite(epoch);
+      return;
+    }
     const writeSeqAtStart = this.writeSeq;
     try {
       const { list, sinceSeq, readSeq, page, dropped } = await this.readOnce(
@@ -1214,15 +1218,21 @@ export class ActivityStore {
     this.checkDueOnWriteFailure = false;
   }
 
+  private deferCheckForActiveWrite(epoch = this.epoch) {
+    if (this.closed || epoch !== this.epoch) return;
+    if (this.postWriteSyncDebounceMs > 0) {
+      const now = this.now();
+      this.checkSettleAt = Math.max(this.checkSettleAt, now);
+      this.armSyncTimer(epoch, now + this.postWriteSyncDebounceMs);
+    } else {
+      this.checkDueOnWriteFailure = true;
+    }
+  }
+
   private runCheck() {
     if (this.closed) return;
     if (this.writeActive) {
-      if (this.postWriteSyncDebounceMs > 0)
-        this.armSyncTimer(
-          this.epoch,
-          this.now() + this.postWriteSyncDebounceMs,
-        );
-      else this.checkDueOnWriteFailure = true;
+      this.deferCheckForActiveWrite();
       return;
     }
     void this.startSync(true);
@@ -1230,12 +1240,8 @@ export class ActivityStore {
 
   private rearmDroppedCheck(epoch: number) {
     if (this.closed || epoch !== this.epoch) return;
-    if (this.postWriteSyncDebounceMs > 0) {
-      const now = this.now();
-      this.checkSettleAt = Math.max(this.checkSettleAt, now);
-      this.armSyncTimer(epoch, now + this.postWriteSyncDebounceMs);
-    } else if (this.writeActive) {
-      this.checkDueOnWriteFailure = true;
+    if (this.postWriteSyncDebounceMs > 0 || this.writeActive) {
+      this.deferCheckForActiveWrite(epoch);
     } else {
       this.pendingCheckRead = true;
       this.again = true;

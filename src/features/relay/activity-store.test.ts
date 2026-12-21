@@ -1400,6 +1400,55 @@ test("a mute while a check is queued lets its refresh cover both, and a failed w
     expect(relay.reads().at(-1)?.path).toBe("/me/activity?since=100.5");
     expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
   }
+
+  // 3. A check queued behind an in-flight normal read is deferred if a mark
+  // starts before that read finishes, so it never races the mark.
+  {
+    const relay = scriptedRelay();
+    relay.read(firstPage([conversationRow(CHANNEL, { unread: true })]));
+    const store = createTestStore({
+      host: relay.host,
+      storage: memoryStorage(),
+      carried: true,
+      nipRsSettled: true,
+      postWriteSyncDebounceMs: 1_000,
+    });
+    await store.sync();
+    const readGate = holdReads(relay);
+    const writeGate = holdWrites(relay);
+    relay.read({ rows: [], totals: null, marker: "100.6" });
+    relay.write(applied(1));
+    relay.read({
+      rows: [
+        conversationRow(CHANNEL, {
+          unread: false,
+          preview: mine.id,
+          author: ME,
+        }),
+      ],
+      totals: totals(),
+      marker: "100.7",
+    });
+    const normalRead = store.sync();
+    await readGate.arrived();
+    // Queue the own-message check while the normal read is in flight.
+    store.observe(mine);
+    await vi.advanceTimersByTimeAsync(1_000);
+    // Start a mark before the normal read completes.
+    const marking = store.send([through(CHANNEL, mine.id)]);
+    await writeGate.arrived();
+    readGate.release();
+    await normalRead;
+    // Queued check must defer instead of dispatching while the mark is in flight.
+    expect(relay.reads()).toHaveLength(2);
+    writeGate.release();
+    await marking;
+    await vi.advanceTimersByTimeAsync(1_000);
+    await readGate.arrived();
+    readGate.release();
+    await vi.waitFor(() => expect(relay.reads()).toHaveLength(3));
+    expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  }
 });
 
 test("a since read returning a newer unread preview overrides a held mark_through", async () => {

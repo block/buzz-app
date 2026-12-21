@@ -165,6 +165,8 @@ export function useExplainedRefusal(
 export function issuerMayAnswerAgain(error: string | undefined) {
   return (
     !!error &&
+    // A recent sign-in fixes this one, not asking again.
+    error !== "fresh-authentication-required" &&
     (ISSUER_REFUSALS.has(error) ||
       error === "clock-skew" ||
       /authorization[-_]denied|binding[-_]mismatch/.test(error))

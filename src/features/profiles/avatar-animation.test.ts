@@ -401,6 +401,49 @@ it("frees a check slot from a relay that trickles bytes, after two minutes in al
   }
 });
 
+it("leaves the queue when a waiting check is cancelled, so it never takes a slot", async () => {
+  const gif = fixture("gif");
+  const relay = (name: string) =>
+    `https://relay.example/media/${name.repeat(64)}.gif`;
+  const held = new Map<string, () => void>();
+  const requested: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    (source: string) =>
+      new Promise<Response>((resolve) => {
+        requested.push(source);
+        held.set(source, () => resolve(new Response(gif)));
+      }),
+  );
+  const check = (source: string, signal = new AbortController().signal) =>
+    avatarAnimationFits(source, undefined, signal);
+  try {
+    const running = [check(relay("d")), check(relay("e"))];
+    await vi.waitFor(() => expect(requested).toHaveLength(2));
+    const cancel = new AbortController();
+    const queued = check(relay("f"), cancel.signal);
+    cancel.abort();
+    await expect(queued).rejects.toBeDefined();
+    for (const answer of held.values()) answer();
+    await Promise.all(running);
+    // Both slots are free again: two new checks start at once.
+    const next = [check(relay("1")), check(relay("2"))];
+    await vi.waitFor(() =>
+      expect(requested).toEqual([
+        relay("d"),
+        relay("e"),
+        relay("1"),
+        relay("2"),
+      ]),
+    );
+    held.get(relay("1"))?.();
+    held.get(relay("2"))?.();
+    expect(await Promise.all(next)).toEqual([true, true]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 /** How long a checked animation plays, from its own frame delays. */
 async function playMs(bytes: Uint8Array) {
   vi.stubGlobal("fetch", async () => new Response(bytes.slice()));

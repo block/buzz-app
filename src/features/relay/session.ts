@@ -2325,8 +2325,10 @@ export function createRelaySession(
     const index = indexRows(rows);
     const muted = new Set(index.muted);
     for (const id of preferred) if (!index.conversation.has(id)) muted.add(id);
-    for (const [id, state] of relayActivity.pendingMutes)
-      if (state === "muted") muted.add(id);
+    // A pending import is not a choice: the relay row decides it.
+    for (const [id, { state, origin }] of relayActivity.pendingMutes)
+      if (origin === "carry") continue;
+      else if (state === "muted") muted.add(id);
       else muted.delete(id);
     const ids = [...muted].sort();
     if (

@@ -333,7 +333,7 @@ it("ends a mute click that waits too long as saved here, and keeps retrying", as
   const click = h.mutes.request(CHANNEL, "muted");
   await vi.advanceTimersByTimeAsync(MUTE_CLICK_WAIT_MS);
   await expect(click).resolves.toBe("unknown");
-  expect(h.store.pendingMutes.get(CHANNEL)).toBe("muted");
+  expect(h.store.pendingMutes.get(CHANNEL)?.state).toBe("muted");
   h.mutes.dispose();
 });
 
@@ -560,4 +560,16 @@ it("bindRelayActivity sends a confirmed mute after a failed preferences refresh"
     intents: [setState(CHANNEL, "muted")],
   });
   binding.dispose();
+});
+
+it("records a mute click with set_state even when the row already shows it muted", async () => {
+  // The row may only show an import, which a later import could undo.
+  const h = await setup([mutedRow(CHANNEL, true)], [CHANNEL]);
+  h.relay.write(applied(1));
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  await expect(h.mutes.request(CHANNEL, "muted")).resolves.toBe("applied");
+  expect(h.relay.writes().map((w) => w.body)).toEqual([
+    { intents: [setState(CHANNEL, "muted")] },
+  ]);
+  h.mutes.dispose();
 });

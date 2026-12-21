@@ -478,10 +478,13 @@ class ActivityList {
     return next;
   }
 
-  /** Takes the text off rows that preview message `id`; whether any did. */
+  /** Takes the text off rows that preview message `id`; whether any did. A
+   * channel's text is never shown or saved, and every member holds its row:
+   * one deletion must not make them all read. */
   retract(id: string, channelId: string | undefined) {
     let changed = false;
     for (const [key, row] of this.rows) {
+      if (row.kind === "channel") continue;
       if (row.preview?.id !== id || row.preview.text === undefined) continue;
       if (channelId && channelId !== row.channelId) continue;
       const { text: _, ...preview } = row.preview;

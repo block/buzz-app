@@ -2658,6 +2658,21 @@ test.each([
   },
 );
 
+test("a message deleted from a channel sends no read and saves nothing", async () => {
+  const relay = scriptedRelay();
+  const storage = memoryStorage();
+  const saves = vi.spyOn(storage, "save");
+  const store = createTestStore({ host: relay.host, storage });
+  const row = conversationRow(CHANNEL, { preview: hex("1"), text: "deleted" });
+  relay.read({ rows: [row], totals: totals({ channel: 1 }), marker: "5" });
+  await store.sync();
+  const saved = saves.mock.calls.length;
+  store.retract(hex("1"), CHANNEL);
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(relay.reads()).toHaveLength(1);
+  expect(saves).toHaveBeenCalledTimes(saved);
+});
+
 test("a message deleted while the saved list loads is not shown or kept", async () => {
   const relay = scriptedRelay();
   const row = conversationRow(DM, {

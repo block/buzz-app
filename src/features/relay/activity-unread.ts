@@ -891,11 +891,14 @@ function readMarks(
       try {
         [run] = base.prepareReadThrough([step]);
       } catch (error) {
-        const { channelId, kind } = step.target;
+        const { target, messageId } = step;
+        const { channelId } = target;
+        // A held reply can't be read here while its thread's root is missing.
+        const held = event(messageId);
         if (
-          kind !== "thread" ||
-          event(step.messageId) ||
-          listed(step.target)?.channelId !== channelId
+          target.kind !== "thread" ||
+          (held && threadReference(held)?.rootId !== target.rootId) ||
+          listed(target)?.channelId !== channelId
         )
           throw error;
         return relayOnlyMark(base, rows, store, marked, channelId, sent);

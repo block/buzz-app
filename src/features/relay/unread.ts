@@ -2677,7 +2677,10 @@ export function createUnread({
     const groups = new Map<string, [ListedRow, ...ListedRow[]]>();
     for (const row of rows) {
       if (tombstones.has(row.preview.id) || (!dm && omitted(row))) continue;
-      const id = `${row.channelId}:${(!dm && listedRoot(row)) || row.channelId}`;
+      const root = dm ? undefined : listedRoot(row);
+      // A held reply whose root is missing has a row of its own.
+      if (root && known(`${row.channelId}:${row.preview.id}`)) continue;
+      const id = `${row.channelId}:${root || row.channelId}`;
       const group = groups.get(id);
       if (group) group.push(row);
       else groups.set(id, [row]);

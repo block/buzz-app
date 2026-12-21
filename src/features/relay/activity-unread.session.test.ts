@@ -1100,6 +1100,7 @@ const ROOT = hex("c");
 function unheld(
   rows: ReturnType<typeof conversationRow>[],
   quietAgents?: QuietAgentRegistry,
+  viewer = keypair(),
 ) {
   const query = vi.fn(async (_filters: readonly ReadFilter[]) => []);
   type Mark = {
@@ -1130,7 +1131,7 @@ function unheld(
     storage,
     "on",
     keypair(),
-    keypair(),
+    viewer,
     {
       query,
       activityApi,
@@ -1241,6 +1242,34 @@ it("Activity shows the relay's newer message on a conversation held only in part
   });
   expect(h.items()).toMatchObject([{ preview: "newer still", unreadCount: 2 }]);
 });
+
+it.each([
+  ["in a row of its own", true],
+  ["in the relay's row", false],
+])(
+  "Activity shows a held reply whose thread's first message is missing once, %s, and reads it",
+  async (_, tagged) => {
+    const viewer = keypair();
+    const reply = message(keypair(), CHANNEL, "answer", 20, [
+      ["e", ROOT, "", "reply"],
+      ...(tagged ? [["p", viewer.pubkey]] : []),
+    ]);
+    const row = threadRow(ROOT, CHANNEL, { preview: reply.id, text: "answer" });
+    const h = unheld([row], undefined, viewer);
+    h.receive([reply]);
+    await h.session.unread.ensure();
+    const [item, ...others] = h.items();
+    expect(item).toMatchObject({ preview: "answer", messageId: reply.id });
+    expect(others).toEqual([]);
+    await h.session.unread.markReadThrough(item?.readThrough ?? []);
+    await vi.waitFor(() =>
+      expect(h.marks).toMatchObject([
+        { target: { root_id: ROOT }, message_id: reply.id },
+      ]),
+    );
+    expect(h.items().map(hasUnread)).toEqual([false]);
+  },
+);
 
 it("Activity leaves out a relay thread the viewer unfollowed", async () => {
   const h = unheld([

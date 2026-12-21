@@ -79,6 +79,37 @@ test("your agent's latest details message opens in place; a taller one shows fro
     .toBeCloseTo(top, 0);
 });
 
+test("an agent-only message after your agent's tall details message doesn't keep it unread", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  await page.getByRole("textbox", { name: "Message #Alpha" }).focus();
+  const tall = post(
+    app,
+    `Tall brief\n\n${`${filler}\n\n`.repeat(24)}Tall ending`,
+  );
+  app.relay.publish(
+    "primary",
+    app.signOwnerAgent({
+      kind: 9,
+      content: "For other agents",
+      created_at: ++clock,
+      tags: [
+        ["h", "alpha"],
+        ["audience", "agents"],
+      ],
+    }),
+  );
+  await expect(
+    row(page, tall).getByText("Tall brief", { exact: true }),
+  ).toBeInViewport();
+  await expect(row(page, tall).getByText("Tall ending")).not.toBeInViewport();
+  await expect
+    .poll(async () => (await channelUnread(page, "alpha")).observedCount)
+    .toBe(0);
+});
+
 test("a details message that shows as text past a parse limit folds to its brief's lines", async ({
   page,
   app,

@@ -317,6 +317,10 @@ const CHECK_STALL_MS = 10_000;
 // 0.5 Mbit/s. A check waiting longer gives up its slot; the 1 MiB blocks Rust
 // already fetched stay cached, so the next attempt picks up from them.
 const NATIVE_ANSWER_MS = 60_000;
+// However steadily a file trickles in, a check gives up its slot after this
+// long, so slow relays can't hold both slots for every other community. Long
+// enough for a slow but working connection to finish.
+const CHECK_TOTAL_MS = 120_000;
 
 function couldBeSavedAnimation(header: Uint8Array, type: SavedAnimationType) {
   if (imageType(header) !== type) return false;
@@ -408,6 +412,7 @@ async function readAnimationPlayback(
 ): Promise<Verdict> {
   await checkSlot(signal);
   const timeout = new AbortController();
+  const deadline = setTimeout(() => timeout.abort(), CHECK_TOTAL_MS);
   let timer: ReturnType<typeof setTimeout> | undefined;
   // Release stalled checks without penalizing a download that keeps moving.
   const progress = () => {
@@ -455,6 +460,7 @@ async function readAnimationPlayback(
       : undefined;
   } finally {
     clearTimeout(timer);
+    clearTimeout(deadline);
     freeCheckSlot();
   }
 }

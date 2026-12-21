@@ -353,6 +353,54 @@ it("frees a desktop check slot whose response never arrives", async () => {
   }
 });
 
+it("frees a check slot from a relay that trickles bytes, after two minutes in all", async () => {
+  vi.useFakeTimers();
+  const gif = fixture("gif");
+  const relay = (name: string) =>
+    `https://relay.example/media/${name.repeat(64)}.gif`;
+  const slow = [relay("a"), relay("b")];
+  const healthy = relay("c");
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", (source: string, init: RequestInit) => {
+    requested.push(source);
+    if (source === healthy) return Promise.resolve(new Response(gif));
+    // One byte every 9 s: never a 10 s stall, never finished.
+    let sending: ReturnType<typeof setInterval> | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        sending = setInterval(() => stream.enqueue(new Uint8Array(1)), 9_000);
+        init.signal?.addEventListener(
+          "abort",
+          () => {
+            clearInterval(sending);
+            stream.error(init.signal?.reason);
+          },
+          { once: true },
+        );
+      },
+      cancel: () => clearInterval(sending),
+    });
+    return Promise.resolve(new Response(body));
+  });
+  try {
+    const checks = Promise.allSettled(
+      [...slow, healthy].map((source) =>
+        avatarAnimationFits(source, undefined, new AbortController().signal),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(110_000);
+    expect(requested).not.toContain(healthy);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const [first, second, third] = await checks;
+    expect(first?.status).toBe("rejected");
+    expect(second?.status).toBe("rejected");
+    expect(third).toEqual({ status: "fulfilled", value: true });
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 /** How long a checked animation plays, from its own frame delays. */
 async function playMs(bytes: Uint8Array) {
   vi.stubGlobal("fetch", async () => new Response(bytes.slice()));

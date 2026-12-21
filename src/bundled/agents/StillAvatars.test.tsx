@@ -8,7 +8,11 @@ import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AgentCard } from "./AgentCard";
 
-const inline = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
+// A GIF of two frames.
+const inline =
+  "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAACAkwBACwAAAAAAQABAAACAkwBADs=";
+const stillPng =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y79d4sAAAAASUVORK5CYII=";
 const relay = "https://relay.example.test";
 const stored = `${relay}/media/${"a".repeat(64)}.gif`;
 const external = "https://elsewhere.example/ada.gif";
@@ -109,6 +113,16 @@ it("draws nothing with Animate avatars on, or for a picture the relay stills", a
   expect(container.querySelector("canvas")).toBeNull();
   expect(drawImage).not.toHaveBeenCalled();
 });
+
+it.each([stillPng, "https://elsewhere.example/ada"])(
+  "leaves a picture not known to move as it is: %s",
+  (src) => {
+    animateAvatarsPreference.set(false);
+    const { container, live } = show(src);
+    expect(live()).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector("canvas")).toBeNull();
+  },
+);
 
 const fresh = () => `${external}?${++count}`;
 let count = 0;

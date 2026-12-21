@@ -382,7 +382,9 @@ class ActivityList {
    * unmuted row unread. True when a listed row changed. */
   observe(message: LiveActivityMessage, at: number) {
     const thread =
-      !!message.rootId && this.touch(`thread:${message.rootId}`, message, at);
+      !!message.rootId &&
+      !message.agents &&
+      this.touch(`thread:${message.rootId}`, message, at);
     const timeline = !message.rootId || message.broadcast;
     const conversation =
       timeline &&

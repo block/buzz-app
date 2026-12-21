@@ -1,0 +1,329 @@
+import {
+  Plugin,
+  PluginKey,
+  Selection,
+  TextSelection,
+  type EditorState,
+  type Transaction,
+} from "prosemirror-state";
+import { isHistoryTransaction } from "prosemirror-history";
+import type { Node as EditorNode } from "prosemirror-model";
+import { composerSchema } from "./composer-document";
+import type { MentionRecipient } from "./mention-draft";
+
+/** Whether a tagged key is an agent's. */
+export type KeepsAgent = (pubkey: string) => boolean;
+
+type KeptState = {
+  /** The draft holds only the agents a clear kept. */
+  cleared: boolean;
+  /** The last change was that clear, or its redo. */
+  fresh?: true;
+  /** Agents an edit of the text after them kept, until the next edit, so a
+   * pasted name that resolves to one of them is tagged once. */
+  kept?: readonly string[];
+  /** The draft the last clear left, which a redo restores. */
+  at?: EditorNode;
+};
+const key = new PluginKey<KeptState>("composer-kept-agents");
+/** Marks a paste's follow-up step that turns pasted handles into chips. */
+const pasteMeta = "composer-paste-promotes";
+/** Marks the host replacing the draft, which is not the person's edit. */
+const syncMeta = "composer-sync";
+
+/** Marks `tr` as part of the paste just made, not a new edit. */
+export function continuesPaste(tr: Transaction) {
+  return tr.setMeta(pasteMeta, true);
+}
+
+/** Marks `tr` as the host replacing the draft. */
+export function syncsDraft(tr: Transaction) {
+  return tr.setMeta(syncMeta, true);
+}
+
+/** Whether the selection runs from the draft's first position to its last. A
+ * Shift range stays a TextSelection, so this reads coverage, not the type. */
+function coversDraft({
+  selection,
+  doc,
+}: Pick<EditorState, "selection" | "doc">) {
+  return (
+    !selection.empty &&
+    selection.from <= Selection.atStart(doc).from &&
+    selection.to >= Selection.atEnd(doc).to
+  );
+}
+
+/** The draft's first textblock and its position, through any list, quote or
+ * other wrapper; none when a table or image comes first. */
+function firstTextblock(doc: EditorNode) {
+  let node: EditorNode | null = doc;
+  let pos = -1;
+  while (node && !node.isTextblock) {
+    if (node.isLeaf) return;
+    node = node.firstChild;
+    pos++;
+  }
+  return node ? { node, pos } : undefined;
+}
+
+/** An agent tagged at `child`: a chip, or in code, where a tag is text, the
+ * text its recipient mark covers. */
+function agentAt(child: EditorNode, agent: KeepsAgent) {
+  const recipient: MentionRecipient | null =
+    child.type === composerSchema.nodes.token
+      ? child.attrs.recipient
+      : ((composerSchema.marks.recipient.isInSet(child.marks)?.attrs as
+          | MentionRecipient
+          | undefined) ?? null);
+  if (!recipient || !(recipient.agent === true || agent(recipient.pubkey)))
+    return;
+  if (child.isText && child.text !== `@${recipient.name}`) return;
+  return recipient;
+}
+
+/** The unbroken run of agent tags the draft starts with, spaces between them
+ * allowed: the first text or other tag ends it. `after` is where what follows
+ * them starts. */
+function leadingAgents(doc: EditorNode, agent: KeepsAgent) {
+  const block = firstTextblock(doc);
+  if (!block) return;
+  const tokens: EditorNode[] = [];
+  let end = -1;
+  let pos = block.pos + 1;
+  for (let index = 0; index < block.node.childCount; index++) {
+    const child = block.node.child(index);
+    const recipient = agentAt(child, agent);
+    if (recipient) {
+      const { pubkey, name, explicit, agent: isAgent } = recipient;
+      tokens.push(
+        composerSchema.nodes.token.create({
+          source: `@${name}`,
+          recipient: {
+            pubkey,
+            name,
+            ...(explicit === true ? { explicit } : {}),
+            ...(isAgent === true ? { agent: isAgent } : {}),
+          },
+          editAsText: false,
+        }),
+      );
+      end = pos + child.nodeSize;
+    } else if (!child.isText) break;
+    else {
+      const space = /^\s*/.exec(child.text ?? "")?.[0].length ?? 0;
+      if (space < child.nodeSize) {
+        pos += space;
+        break;
+      }
+    }
+    pos += child.nodeSize;
+  }
+  if (!tokens.length) return;
+  return { tokens, end, after: pos };
+}
+
+/** Whether anything but space follows `end`. */
+function hasRest(doc: EditorNode, end: number) {
+  return /\S/.test(doc.textBetween(end, doc.content.size, "\n", "\ufffc"));
+}
+
+/** The agents a whole-draft selection leaves out: those the draft starts
+ * with, when something follows them. */
+function keptRun(doc: EditorNode, agent: KeepsAgent) {
+  const run = leadingAgents(doc, agent);
+  return run && hasRest(doc, run.end) ? run : undefined;
+}
+
+/** A selection covering the whole draft, narrowed to start after the agents
+ * it starts with, so every command acts on what is highlighted. Null when
+ * nothing narrows. */
+export function narrowedSelection(
+  state: Pick<EditorState, "selection" | "doc">,
+  agent: KeepsAgent | undefined,
+) {
+  if (!agent || !coversDraft(state)) return null;
+  const run = keptRun(state.doc, agent);
+  if (!run) return null;
+  const { anchor, head, from, to } = state.selection;
+  const end = Selection.atEnd(state.doc).to;
+  const $after = state.doc.resolve(run.after);
+  const $end = state.doc.resolve(Math.min(to, end));
+  // The endpoint at the start moves; the other keeps the range's direction.
+  return anchor === from && head !== from
+    ? TextSelection.between($after, $end)
+    : TextSelection.between($end, $after);
+}
+
+/** Whether `state`'s selection is a narrowed whole-draft selection: from just
+ * after the leading agents to the end. */
+function keptSelection(state: EditorState, agent: KeepsAgent) {
+  const { selection, doc } = state;
+  const run = keptRun(doc, agent);
+  return run &&
+    selection.from === run.after &&
+    selection.to >= Selection.atEnd(doc).to
+    ? run
+    : undefined;
+}
+
+/** The first chip after the leading agents that tags one of `kept` again,
+ * with the space after it. */
+function duplicateAgent(doc: EditorNode, kept: ReadonlySet<string>) {
+  const block = firstTextblock(doc);
+  if (!block) return;
+  const seen = new Set<string>();
+  let pos = block.pos + 1;
+  for (let index = 0; index < block.node.childCount; index++) {
+    const child = block.node.child(index);
+    const pubkey: string | undefined =
+      child.type === composerSchema.nodes.token
+        ? child.attrs.recipient?.pubkey
+        : undefined;
+    if (pubkey) {
+      if (seen.has(pubkey) && kept.has(pubkey)) {
+        const next = block.node.maybeChild(index + 1);
+        return {
+          from: pos,
+          to: pos + child.nodeSize + (next?.text?.startsWith(" ") ? 1 : 0),
+        };
+      }
+      seen.add(pubkey);
+    } else if (!child.isText || /\S/.test(child.text ?? "")) return;
+    pos += child.nodeSize;
+  }
+}
+
+/** Whether `next` is what a clear of `old`'s narrowed selection leaves: its
+ * leading agents and nothing after them. */
+function clears(
+  next: EditorNode,
+  run: { tokens: readonly EditorNode[] },
+  agent: KeepsAgent,
+) {
+  const left = leadingAgents(next, agent);
+  return (
+    !!left &&
+    left.tokens.length === run.tokens.length &&
+    !hasRest(next, left.end)
+  );
+}
+
+/** Keeps the agents a draft starts with when the person selects the whole
+ * draft: the selection narrows to start after them, so deleting, typing,
+ * pasting and formatting act on what is highlighted. A delete that leaves only
+ * them puts them in one plain paragraph with the caret after them, in the
+ * same undo step. `agent` is read per change; without one, nothing narrows.
+ * While `held()`, as during a mouse drag, the selection is left alone. */
+export function keptAgentsPlugin(
+  agent: () => KeepsAgent | undefined,
+  held: () => boolean,
+) {
+  return new Plugin<KeptState>({
+    key,
+    state: {
+      init: () => ({ cleared: false }),
+      apply(tr, value, _old, next) {
+        const set: KeptState | undefined = tr.getMeta(key);
+        if (set) return { ...(value.at ? { at: value.at } : {}), ...set };
+        if (!tr.docChanged) return value;
+        const at = value.at ? { at: value.at } : {};
+        // Redo of a clear restores its state as well as its text.
+        if (isHistoryTransaction(tr) && value.at && next.doc.eq(value.at))
+          return { cleared: true, fresh: true, at: value.at };
+        // A settle or the paste's own chips are not a new edit.
+        if (tr.getMeta("composer-normalized") || tr.getMeta(pasteMeta))
+          return {
+            cleared: value.cleared,
+            ...(value.kept ? { kept: value.kept } : {}),
+            ...at,
+          };
+        return { cleared: false, ...at };
+      },
+    },
+    appendTransaction(transactions, old, state) {
+      const isAgent = agent();
+      if (!isAgent) return null;
+      const tr = state.tr;
+      const edit = transactions.find((each) => each.docChanged);
+      // The person's edit, not what plugins appended to it, as normalizing does.
+      const root = transactions[0];
+      const own =
+        !!root?.docChanged &&
+        !isHistoryTransaction(root) &&
+        !root.getMeta("composer-normalized") &&
+        !root.getMeta(syncMeta) &&
+        root.getMeta("addToHistory") !== false;
+      const run = own ? keptSelection(old, isAgent) : undefined;
+      const kept = run
+        ? run.tokens.map((token) => token.attrs.recipient.pubkey as string)
+        : key.getState(state)?.kept;
+      if (run && clears(state.doc, run, isAgent)) {
+        const { paragraph } = composerSchema.nodes;
+        const cleared = paragraph.create(
+          null,
+          run.tokens.flatMap((token) => [token, composerSchema.text(" ")]),
+        );
+        if (!state.doc.eq(composerSchema.nodes.doc.create(null, cleared)))
+          tr.replaceWith(0, tr.doc.content.size, cleared);
+        tr.setSelection(Selection.atEnd(tr.doc));
+        return tr.setMeta(key, {
+          cleared: true,
+          fresh: true,
+          at: tr.doc,
+        } satisfies KeptState);
+      }
+      if (run && kept)
+        tr.setMeta(key, { cleared: false, kept } satisfies KeptState);
+      // A pasted name that resolved to an agent kept at the start is tagged once.
+      const duplicate =
+        edit && kept ? duplicateAgent(tr.doc, new Set(kept)) : undefined;
+      if (duplicate) {
+        tr.delete(duplicate.from, duplicate.to);
+        if (!run)
+          tr.setMeta("composer-normalized", true).setMeta(
+            "addToHistory",
+            false,
+          );
+      }
+      const narrowed = held() ? null : narrowedSelection(tr, isAgent);
+      if (narrowed) tr.setSelection(narrowed);
+      return tr.docChanged || narrowed || run ? tr : null;
+    },
+  });
+}
+
+/** Whether the change that made `state` cleared the draft to its kept agents,
+ * or redid that clear. */
+export function clearedToAgents(state: EditorState) {
+  return key.getState(state)?.fresh === true;
+}
+
+/** Backspace right after a clear removes the last kept agent and its space in
+ * one press, then the next. A draft otherwise keeps its two-press Backspace. */
+export function removeKeptAgent(state: EditorState) {
+  const { selection, doc } = state;
+  if (
+    !key.getState(state)?.cleared ||
+    !selection.empty ||
+    selection.head !== Selection.atEnd(doc).from
+  )
+    return null;
+  const block = doc.firstChild;
+  if (doc.childCount !== 1 || !block) return null;
+  let last = -1;
+  let tokens = 0;
+  let pos = 1;
+  for (let index = 0; index < block.childCount; index++) {
+    const child = block.child(index);
+    if (child.type === composerSchema.nodes.token && child.attrs.recipient) {
+      last = pos;
+      tokens++;
+    } else if (!child.isText || /\S/.test(child.text ?? "")) return null;
+    pos += child.nodeSize;
+  }
+  if (last < 0) return null;
+  return state.tr
+    .delete(last, pos)
+    .setMeta(key, { cleared: tokens > 1 } satisfies KeptState);
+}

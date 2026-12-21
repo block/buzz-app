@@ -101,6 +101,7 @@ function mount(
     acceptRecipient?: EditableInputProps["acceptRecipient"];
     onPastedMentions?: EditableInputProps["onPastedMentions"];
     onEditLink?: EditableInputProps["onEditLink"];
+    keepsAgent?: EditableInputProps["keepsAgent"];
   } = {},
 ) {
   const ref = createRef<ComposerInputElement>();
@@ -140,16 +141,19 @@ function mount(
           ? { acceptRecipient: options.acceptRecipient }
           : {})}
         {...(options.onEditLink ? { onEditLink: options.onEditLink } : {})}
+        keepsAgent={options.keepsAgent}
         onFormatsChange={(active) => {
           formats = active;
         }}
-        onDraftChange={(next) => {
+        onDraftChange={(next, kept) => {
           draft = next;
+          keptAgents = kept;
           setValue(next);
         }}
       />
     );
   }
+  let keptAgents: true | undefined;
   const rendered = render(<Editor inputRef={ref} />, { reactStrictMode: true });
   const input = ref.current;
   if (!input) throw new Error("Editor did not mount");
@@ -176,6 +180,8 @@ function mount(
     draft: () => draft,
     /** The formats last reported to the toolbar. */
     formats: () => formats,
+    /** Whether the last change was a clear that kept the leading agents. */
+    keptAgents: () => keptAgents,
   };
 }
 
@@ -6379,5 +6385,163 @@ describe("pasting while this device opts out of conversion", () => {
     paste(h.input, "https://example.com/spec");
     expect(h.input.querySelector("a")).toBeNull();
     expect(h.markdown()).toBe("read https://example.com/spec ");
+  });
+});
+
+describe("clearing a draft that starts with agents", () => {
+  const mic = { pubkey: "a".repeat(64), name: "Mic" };
+  const ada = { pubkey: "b".repeat(64), name: "Ada" };
+  const bob = { pubkey: "c".repeat(64), name: "Bob" };
+  const agents = new Set([mic.pubkey, ada.pubkey]);
+  const keepsAgent = (pubkey: string) => agents.has(pubkey);
+  /** `@Mic @Ada ` then `rest`, which may name Bob, a person. */
+  const tagged = (rest: string, people = [mic, ada]) => {
+    const draft = followupDraft(people);
+    const text = `${draft.text}${rest}`;
+    const at = text.indexOf("@Bob");
+    return mentionDraft({
+      text,
+      recipients: [
+        ...draft.recipients,
+        ...(at >= 0 ? [{ ...bob, start: at, end: at + 4 }] : []),
+      ],
+    });
+  };
+  const names = (draft: MentionDraft) =>
+    draft.recipients.map((person) => person.name);
+
+  it("keeps every agent at the start, with the caret after them, and one undo restores the draft", async () => {
+    const h = mount(tagged("hello @Bob"), { keepsAgent });
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+    expect(h.input).toHaveValue("@Mic @Ada ");
+    expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+    expect(h.keptAgents()).toBe(true);
+    await h.user.keyboard("next");
+    expect(h.markdown()).toMatch(/ next$/);
+    expect(h.input).toHaveValue("@Mic @Ada next");
+    act(() => h.input.undo(false));
+    act(() => h.input.undo(false));
+    expect(h.input).toHaveValue("@Mic @Ada hello @Bob");
+    expect(names(h.draft())).toEqual(["Mic", "Ada", "Bob"]);
+    expect(h.keptAgents()).toBeUndefined();
+  });
+
+  it("clears everything when the draft starts with text or a person", async () => {
+    for (const draft of [
+      mentionDraft({
+        text: "hi @Mic",
+        recipients: [{ ...mic, start: 3, end: 7 }],
+      }),
+      tagged("", [bob, mic]),
+    ]) {
+      const h = mount(draft, { keepsAgent });
+      await h.user.keyboard("{Control>}a{/Control}{Delete}");
+      expect(h.input).toHaveValue("");
+      cleanup();
+    }
+  });
+
+  it("removes the agents too when they are all the draft holds", async () => {
+    const h = mount(tagged(""), { keepsAgent });
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+    expect(h.input).toHaveValue("");
+  });
+
+  it("keeps an agent out of the list, quote or code block a clear removes", async () => {
+    for (const format of ["bullet_list", "blockquote", "code_block"] as const) {
+      const h = mount(tagged("item"), { keepsAgent });
+      act(() => h.input.toggleFormat(format));
+      expect(h.input.querySelector("ul, blockquote, pre")).not.toBeNull();
+      expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+      await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+      expect(h.input.querySelector("ul, blockquote, pre")).toBeNull();
+      expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+      expect(h.input).toHaveValue("@Mic @Ada ");
+      // Typing over the same selection edits inside the block instead.
+      act(() => h.input.undo(false));
+      await h.user.keyboard("{Control>}a{/Control}x");
+      expect(h.input.querySelector("ul, blockquote, pre")).not.toBeNull();
+      expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+      cleanup();
+    }
+  });
+
+  it("follows a selection that covers the draft, from Shift or a delete without a key", () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    act(() => h.input.setSelectionRange(0, h.input.value.length, "forward"));
+    act(() => {
+      fireEvent(
+        h.input,
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          inputType: "deleteContentBackward",
+        }),
+      );
+    });
+    expect(h.input).toHaveValue("@Mic @Ada ");
+  });
+
+  it("shows as selected, and copies, only what a delete would remove", async () => {
+    const h = mount(tagged("hello @Bob"), { keepsAgent });
+    const selected = () =>
+      [...h.input.querySelectorAll("[data-editor-selected]")].map(
+        (chip) => chip.textContent,
+      );
+    await h.user.keyboard("{Control>}a{/Control}");
+    expect(selected()).toEqual([expect.stringContaining("Bob")]);
+    expect(clipboard(h.input, "copy").text).toBe("hello @Bob");
+    // With only agents left, a delete removes them, so they show as selected.
+    await h.user.keyboard("{Backspace}{Control>}a{/Control}");
+    expect(selected()).toHaveLength(2);
+    await h.user.keyboard("x");
+    expect(h.input).toHaveValue("x");
+  });
+
+  it("cuts only what follows the agents", () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    act(() => h.input.setSelectionRange(0, h.input.value.length));
+    expect(clipboard(h.input, "cut").text).toBe("hello");
+    expect(h.input).toHaveValue("@Mic @Ada ");
+  });
+
+  it("puts typed text after the agents, with one undo for both", async () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    await h.user.keyboard("{Control>}a{/Control}x");
+    expect(h.input).toHaveValue("@Mic @Ada x");
+    expect(h.input.selectionStart).toBe(h.input.value.length);
+    act(() => h.input.undo(false));
+    expect(h.input).toHaveValue("@Mic @Ada hello");
+  });
+
+  it("pastes after the agents, keeping a pasted name that may be someone else's", () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    act(() => h.input.setSelectionRange(0, h.input.value.length));
+    paste(h.input, "@Mic Two please");
+    expect(h.input).toHaveValue("@Mic @Ada @Mic Two please");
+    expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+  });
+
+  it("formats and breaks lines only after the agents", async () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    await h.user.keyboard("{Control>}a{/Control}");
+    act(() => h.input.toggleFormat("code"));
+    expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+    expect(h.input.querySelector("code")).toHaveTextContent(/^hello$/);
+    await h.user.keyboard("{Control>}a{/Control}{Shift>}{Enter}{/Shift}");
+    expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+    expect(h.input.value).toMatch(/^@Mic @Ada \n?$/);
+  });
+
+  it("removes one kept agent per Backspace after a clear, and two presses otherwise", async () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}{Backspace}");
+    expect(h.input).toHaveValue("@Mic ");
+    await h.user.keyboard("{Backspace}");
+    expect(h.input).toHaveValue("");
+    cleanup();
+    const sent = mount(tagged(""), { keepsAgent });
+    await sent.user.keyboard("{Backspace}");
+    expect(sent.input).toHaveValue("@Mic @Ada");
   });
 });

@@ -97,7 +97,7 @@ import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
 import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
-import { knownAgentPubkeys } from "../agents/known";
+import { isKnownAgent, knownAgentPubkeys } from "../agents/known";
 import {
   latestOwnMessage,
   rememberedMentions,
@@ -713,6 +713,13 @@ function PersonalComposer(props: OwnedComposerProps) {
       <Composer {...props} />
     </DraftMentionRoster.Provider>
   );
+}
+
+/** Who a draft tags, in any order. */
+function taggedKey(recipients: readonly MentionRecipient[]) {
+  return [...new Set(recipients.map((person) => person.pubkey))]
+    .sort()
+    .join(",");
 }
 
 function routedKey(agents: readonly MentionRecipient[]) {
@@ -3748,6 +3755,41 @@ function Composer({
     // while unfocused: a retained editor keeps its caret when focused later.
     input.current?.setSelectionRange(seed.text.length, seed.text.length);
   });
+  // Whom a send's follow-up tagged, until the sent message lands in the
+  // window under `seed`, the latest message's key when it was sent.
+  const sentTags = useRef<{ tags: string; seed: string } | undefined>(
+    undefined,
+  );
+  /** Whom Buzz tags here itself, from the inputs the seed effects read: no
+   * one alone with agents; the plugin or workspace default if there is one;
+   * otherwise the latest message's agents, with Remember mentioned agents on.
+   * `latest` is that message, read from the window. */
+  const autoTags = (
+    latest: Pick<ChannelMessage, "id" | "mentions"> | undefined,
+  ) => {
+    if (routing) return;
+    if (seedMention) return taggedKey([seedMention]);
+    if (!rememberAgentsPreference()) return;
+    const sent = sentTags.current;
+    if (sent && sent.seed === (latest ? seedKey(latest) : "")) return sent.tags;
+    return latest && taggedKey(seedMentions(session, latest).recipients);
+  };
+  /** Whether a clear left only agents Buzz tags here itself: nothing the
+   * viewer picked, and nothing else in the draft. */
+  const keptPrefill = (
+    next: MentionDraft,
+    latest: Pick<ChannelMessage, "id" | "mentions"> | undefined,
+  ) => {
+    const { forward, chatCards, gifs } = valueRef.current;
+    return (
+      !forward &&
+      !chatCards?.length &&
+      !gifs?.length &&
+      !attachments.items.length &&
+      !next.recipients.some((person) => person.explicit) &&
+      taggedKey(next.recipients) === autoTags(latest)
+    );
+  };
   // Alone in a Solo chat, a send addresses agents; with people it is a conversation.
   const needsRecipient = (requireMention || solo) && !withPeople;
   const recipientHint = routing
@@ -4990,6 +5032,12 @@ function Composer({
       viewerEdited.current = undefined;
       const latest = threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
       if (latest) seedApplied.current = seedKey(latest);
+      sentTags.current = followUp.recipients.length
+        ? {
+            tags: taggedKey(followUp.recipients),
+            seed: latest ? seedKey(latest) : "",
+          }
+        : undefined;
       if (id) onSend?.(id);
       if (replaced) {
         // The edit never wrote the saved draft. The draft set aside for it
@@ -5722,7 +5770,18 @@ function Composer({
                 aria-describedby={
                   pasteTooLong ? `${inputId}-paste-error` : undefined
                 }
-                onDraftChange={(next) => {
+                // An edit keeps its own text: a clear there keeps no agents.
+                keepsAgent={
+                  editing.target || replacing
+                    ? undefined
+                    : (pubkey) =>
+                        isKnownAgent(
+                          session.profiles.snapshot(),
+                          session.agentChoices.snapshot(),
+                          pubkey,
+                        )
+                }
+                onDraftChange={(next, keptAgents) => {
                   // Remounting the editor can replay our own prefill as a change.
                   if (
                     automaticTag.current !== undefined &&
@@ -5730,6 +5789,37 @@ function Composer({
                   )
                     return;
                   setPasteTooLong(false);
+                  // A clear back to the agents Buzz tags here is this
+                  // composer's own prefill again, as after a send: nothing is
+                  // saved, and they come back when it is shown again.
+                  // The window is read here, as after a send: settled for
+                  // the message on screen, the seed effect leaves the cleared
+                  // editor and its undo alone.
+                  const latest =
+                    keptAgents && !editing.target
+                      ? (threadSeed ??
+                        (seedsFromWindow ? windowSeed() : undefined))
+                      : undefined;
+                  if (
+                    keptAgents &&
+                    !editing.target &&
+                    keptPrefill(next, latest)
+                  ) {
+                    saveDraft(mentionDraft(""), "editor");
+                    valueRef.current = next;
+                    updateDraft(next);
+                    automaticTag.current = JSON.stringify(next);
+                    // A default's prefill keeps following its answers.
+                    if (seedMention && pluginSeeds) {
+                      pluginTag.current = automaticTag.current;
+                      workspaceTag.current = !!workspaceDefaults;
+                    }
+                    if (latest) seedApplied.current = seedKey(latest);
+                    seedClosed.current = false;
+                    viewerEdited.current = undefined;
+                    completion.observe(true);
+                    return;
+                  }
                   const textChanged = next.text !== valueRef.current.text;
                   // The default tag's prefill shows without being saved.
                   if (seeding.current) {

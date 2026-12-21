@@ -79,6 +79,8 @@ it.each([
 it.each([
   ["cuts a long loop at 5 s", 20, 5_000],
   ["runs whole short loops for about 2.5 s", 1.2, 2_400],
+  ["plays a loop of unknown length for 5 s", Number.NaN, 5_000],
+  ["plays a loop that reports no length for 5 s", 0, 5_000],
 ])("plays once, then fades to its still: %s", (_, seconds, playMs) => {
   render(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
   // The still stays until there is a frame to show.

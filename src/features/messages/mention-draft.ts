@@ -218,6 +218,66 @@ export function mentionDraft(value: unknown): MentionDraft {
       : {}),
   };
 }
+/** `draft` as local storage keeps it. A build without teams reads the document's
+ * member chips, but refuses one past the length limit and reads the text and
+ * recipients instead. A draft its member chips take past the limit therefore
+ * spells each team out there too, so that build still tags every member. */
+export function savedDraft(draft: MentionDraft): MentionDraft {
+  const teams = new Map<
+    number,
+    { end: number; text: string; members: DraftRecipient[] }
+  >();
+  for (const { team, ...member } of draft.recipients) {
+    if (team === undefined) continue;
+    const span = teams.get(member.start) ?? {
+      end: member.end,
+      text: "",
+      members: [],
+    };
+    teams.set(member.start, span);
+    if (span.text) span.text += " ";
+    const start = member.start + span.text.length;
+    span.text += `@${member.name}`;
+    const end = member.start + span.text.length;
+    span.members.push({ ...member, start, end });
+  }
+  if (!teams.size) return draft;
+  const spans = [...teams].sort(([a], [b]) => a - b);
+  /** How far the teams before `offset` move it. */
+  const moved = (offset: number) =>
+    spans.reduce(
+      (by, [start, { end, text }]) =>
+        end <= offset ? by + text.length - (end - start) : by,
+      0,
+    );
+  if (draft.text.length + moved(draft.text.length) <= 16000) return draft;
+  const move = <T extends { start: number; end: number }>(item: T): T => {
+    const by = moved(item.start);
+    return { ...item, start: item.start + by, end: item.end + by };
+  };
+  let text = draft.text;
+  for (const [start, span] of [...spans].reverse())
+    text = text.slice(0, start) + span.text + text.slice(span.end);
+  return {
+    ...draft,
+    text,
+    recipients: [
+      ...draft.recipients.filter((item) => item.team === undefined).map(move),
+      ...spans.flatMap(([start, { members }]) => {
+        const by = moved(start);
+        return members.map((item) => ({
+          ...item,
+          start: item.start + by,
+          end: item.end + by,
+        }));
+      }),
+    ],
+    ...(draft.quiet ? { quiet: draft.quiet.map(move) } : {}),
+  };
+}
+/** The stored revision that saves `draft`. */
+export const draftRevision = (draft: MentionDraft) =>
+  JSON.stringify(savedDraft(draft));
 /** What counts as a draft everywhere: text, an attached chat or GIF, or `files`.
  * A typed tag is text the person put there; the composer no longer saves
  * tags of its own, and the ones earlier releases saved are not content. */

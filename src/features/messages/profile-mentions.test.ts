@@ -50,6 +50,25 @@ it("a tagged team's name binds as one span over a member name inside it, and an 
     { text: content },
   ]);
 });
+it("a person's qualified name binds ahead of a team whose name it is or starts with", () => {
+  const people = new Map([
+    [alice, { name: "Crew Lead" }],
+    [mic, { name: "Crew" }],
+  ]);
+  const team = { name: "Crew", members: [alice] };
+  const bound = (content: string) =>
+    profileMentionParts(
+      { ...row, content, teamMentions: [team] },
+      people,
+    ).filter((part) => part.target || part.team);
+  expect(
+    bound(`@Crew (${mic}) @Crew @Crew Lead (${alice}) @Crew (${other})`),
+  ).toEqual([
+    { text: `@Crew (${mic})`, target: profileTarget(mic) },
+    { text: "@Crew", team },
+    { text: `@Crew Lead (${alice})`, target: profileTarget(alice) },
+  ]);
+});
 it.each([
   "`https://example.test @Mic`",
   "`` a ` @Mic ``",

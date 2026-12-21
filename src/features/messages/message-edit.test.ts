@@ -323,6 +323,18 @@ describe("withTeamChips", () => {
     }
   });
 
+  it("leaves a person's qualified name that starts with the team's", () => {
+    const people = { ...names, [ada]: "Crew Lead" } as typeof names;
+    for (const name of ["Crew", "Crew Lead"]) {
+      const draft = messageEditDraft(`@${name} (${ada}) hi @Crew`, 16000);
+      const next = withTeamChips(draft, crew, (key) => people[key] ?? key);
+      expect(composerMarkdown(next)).toBe(composerMarkdown(draft));
+      expect(
+        new Set(next.recipients.filter((r) => r.team).map((r) => r.start)),
+      ).toEqual(new Set([next.text.lastIndexOf("@Crew")]));
+    }
+  });
+
   it("leaves a draft without the team's name as it was", () => {
     const draft = messageEditDraft("nobody tagged", 16000);
     expect(withTeamChips(draft, crew, (key) => key)).toBe(draft);

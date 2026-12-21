@@ -42,6 +42,7 @@ import {
   draftTeams,
   hasDraftContent,
   mentionDraft,
+  savedDraft,
   type MentionDraft,
 } from "../messages/mention-draft";
 import {
@@ -643,7 +644,7 @@ export function NewMessage({
                     key: recoveryKey,
                     value: JSON.stringify({
                       people: recipients.map(recipientView),
-                      draft,
+                      draft: savedDraft(draft),
                       ...(workspace ? { workspace } : {}),
                       ...(starred ? { starred } : {}),
                     }),

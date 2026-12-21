@@ -117,7 +117,9 @@ function withoutCodeBlockExits(doc: EditorNode): EditorNode {
 /** The timeline binds a bare `@Name` only when one tagged key carries the name.
  * Chips of different keys sharing a name, ignoring case, are therefore sent as
  * `@Name (<hex>)`, the form that names one key. A chip the timeline cannot bind,
- * inside code, a link, an image, a definition or HTML, stays as typed. */
+ * inside code, a link, an image, a definition or HTML, stays as typed. A
+ * tagged team's name binds as the team, so a person whose name starts with it,
+ * or it with theirs, is qualified too. */
 function qualifyNamesakes(
   doc: EditorNode,
   mode: "chat" | "document",
@@ -129,20 +131,32 @@ function qualifyNamesakes(
     node?.attrs.reference ??
     composerSchema.marks.recipient.isInSet(node?.marks ?? [])?.attrs;
   const keys = new Map<string, Set<string>>();
+  const teams = new Set<string>();
   doc.descendants((node) => {
     const single = person(node);
+    const team = node.attrs.team as ComposerTeam | null;
+    if (team) teams.add(team.name.toLowerCase());
     // Mobile readers match names case-insensitively, so case-only namesakes
     // collide too; each occurrence keeps its own spelling. A team tags its
     // members as well, so a name they share with someone else is ambiguous.
-    for (const found of single
-      ? [single]
-      : ((node.attrs.team as ComposerTeam | null)?.members ?? []))
+    for (const found of single ? [single] : (team?.members ?? []))
       keys.set(
         found.name.toLowerCase(),
         (keys.get(found.name.toLowerCase()) ?? new Set()).add(found.pubkey),
       );
   });
-  if (![...keys.values()].some((set) => set.size > 1)) return doc;
+  const starts = (text: string, name: string) =>
+    text.startsWith(name) && !/[\p{L}\p{N}_]/u.test(text[name.length] ?? "");
+  const ambiguous = new Set(
+    [...keys]
+      .filter(
+        ([name, set]) =>
+          set.size > 1 ||
+          [...teams].some((team) => starts(team, name) || starts(name, team)),
+      )
+      .map(([name]) => name),
+  );
+  if (!ambiguous.size) return doc;
   const { code, link } = composerSchema.marks;
   const visit = (
     node: EditorNode,
@@ -169,7 +183,7 @@ function qualifyNamesakes(
       const found = person(child);
       if (
         !found ||
-        (keys.get(found.name.toLowerCase())?.size ?? 0) < 2 ||
+        !ambiguous.has(found.name.toLowerCase()) ||
         code.isInSet(child.marks) ||
         link.isInSet(child.marks) ||
         authored?.().some((range) => from < range.end && start > range.start)

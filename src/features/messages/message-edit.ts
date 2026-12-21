@@ -236,6 +236,15 @@ export function withTeamChips(
           !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? ""),
       );
       if (!team) continue;
+      // A person's `@Name (<hex>)`, not the team their name starts with.
+      const person = /^@([^\n@]+?) \(([a-f0-9]{64})\)/i.exec(text.slice(i));
+      const named = person?.[1]?.toLowerCase();
+      if (
+        named &&
+        (named === team.name.toLowerCase() ||
+          named === name(person?.[2]?.toLowerCase() ?? "").toLowerCase())
+      )
+        continue;
       const end = i + 1 + team.name.length;
       const at = position - 1 + i;
       if (sourceLiteral.some((range) => range.start <= at && range.end > at))

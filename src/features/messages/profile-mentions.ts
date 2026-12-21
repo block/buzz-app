@@ -67,8 +67,9 @@ type Part = {
   team?: TeamMention | undefined;
 };
 /** Display only: signed recipients bound by an unedited body's exact known names.
- * A tagged team's exact `@name` binds first, so a member's name inside it
- * stays part of the team.
+ * A person's qualified `@Name (<hex>)` binds first, then a tagged team's exact
+ * `@name`, so a member's name inside it stays part of the team; sends qualify
+ * a person whose name could be read as a team's.
  * This does not infer notification intent or resolve a name against a directory. */
 export function profileMentionParts(
   row: Pick<
@@ -159,19 +160,6 @@ export function profileMentionParts(
       i++;
       continue;
     }
-    const team = teams.find(
-      ({ name }) =>
-        text.startsWith(name, i + 1) &&
-        !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
-        !spansSeam(i, i + 1 + name.length),
-    );
-    if (team) {
-      const end = i + 1 + team.name.length;
-      if (i > plain) parts.push({ text: text.slice(plain, i) });
-      parts.push({ text: text.slice(i, end), team });
-      plain = i = end;
-      continue;
-    }
     // A qualified span names its signed key, so its name may differ in case:
     // mobile keeps the spelling the author typed.
     let bound: { end: number; target: string } | undefined;
@@ -192,6 +180,20 @@ export function profileMentionParts(
       if (i > plain) parts.push({ text: text.slice(plain, i) });
       parts.push({ text: text.slice(i, bound.end), target: bound.target });
       plain = i = bound.end;
+      continue;
+    }
+    const team = teams.find(
+      ({ name }) =>
+        text.startsWith(name, i + 1) &&
+        !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
+        !QUALIFIER.test(text.slice(i + 1 + name.length)) &&
+        !spansSeam(i, i + 1 + name.length),
+    );
+    if (team) {
+      const end = i + 1 + team.name.length;
+      if (i > plain) parts.push({ text: text.slice(plain, i) });
+      parts.push({ text: text.slice(i, end), team });
+      plain = i = end;
       continue;
     }
     const fits = (name: string) =>

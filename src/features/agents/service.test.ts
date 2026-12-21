@@ -13,6 +13,7 @@ import { fakeSpawn } from "../../bundled/goose/goose-testing";
 import { bundledOwner, issuedOwner } from "../../plugins/provenance";
 import type { ModelRouteRequest } from "./model-routes";
 import { UnattestedProfile } from "../relay/identity-archives";
+import { ReadError } from "../relay/errors";
 import { createSidebarPreferencesStore } from "../relay/sidebar-preferences-store";
 import type {
   SidebarAssignmentIntent,
@@ -72,6 +73,7 @@ import {
   describe,
   expect,
   it,
+  type Mock,
   type MockInstance,
   onTestFinished,
   vi,
@@ -268,10 +270,40 @@ vi.mock("./community-config", async (original) => {
         : actual.communityConfig(...args),
   };
 });
+/** The relay's NIP-11, once a test gives one; until then discovery fails. */
+const relayInfo = vi.hoisted(() => ({
+  max: undefined as number | undefined,
+  /** When set, the NIP-11 read waits for it. */
+  gate: undefined as Promise<void> | undefined,
+  /** When set, the relay advertises no `head` mode. */
+  noHead: false,
+}));
+vi.mock("../relay/native", async (actual) => {
+  const native = await actual<typeof import("../relay/native")>();
+  return {
+    ...native,
+    nativeRelayInfo: (...args: Parameters<typeof native.nativeRelayInfo>) => {
+      // What the relay says when asked, even if it answers late.
+      const { max, gate, noHead } = relayInfo;
+      return max === undefined
+        ? native.nativeRelayInfo(...args)
+        : Promise.resolve(gate).then(() => ({
+            supported_extensions: ["nip-cl", "nip-ar"],
+            artifacts: {
+              version: 1,
+              revision_kind: 45010,
+              modes: noHead ? ["current"] : ["current", "head"],
+              sync: { version: 1, max_events: max },
+            },
+          }));
+    },
+  };
+});
 vi.mock("./relay-removal", async (actual) => ({
   // The real archive step, over the fake community's archives.
   archiveAgent: (await actual<typeof import("./relay-removal")>()).archiveAgent,
   removeAgentFromChannels: leaveChannels,
+  leaveAgentChannels: leaveChannels,
   publishAgentRecord: records.publish,
   deleteAgentRecord: records.remove,
   removeRelayAgent: records.removeAgent,
@@ -1296,6 +1328,21 @@ it("rejects a stale interest pause without overwriting a newer edit", async () =
     }),
   ).rejects.toThrow(/changed/);
   expect(service.find(bot)?.attention).toEqual(before);
+});
+
+it("refuses a stray watch's delete once its Interest is back", async () => {
+  const { service } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const watch = service.find(bot)?.attention["watch/channel"];
+  if (!watch) throw new Error("fixture");
+  // Shown stray, then its Interest was restored with the watch unchanged.
+  await expect(
+    service.save(bot, {
+      attentionExpected: { "watch/channel": watch, "interest/default": null },
+      attention: { "watch/channel": null },
+    }),
+  ).rejects.toThrow(/changed/);
+  expect(service.find(bot)?.attention["watch/channel"]).toEqual(watch);
 });
 
 it("rejects deleting a displayed interest when a new child was added without saving a partial deletion", async () => {
@@ -24056,6 +24103,13 @@ async function relayAttentionSetup(
      * now on the relay. */
     storage?: AgentStore;
     history?: RelayEvent[];
+    /** Listed as self-hosted instead: its server runs it, and this device
+     * keeps no record of it. */
+    selfHosted?: true;
+    /** Its relay's NIP-11 answers only once this settles. */
+    supportGate?: Promise<void>;
+    /** False: its relay's NIP-11 can't hold attention. */
+    held?: false;
   } = {},
 ) {
   const relayKey = generateSecretKey();
@@ -24065,6 +24119,7 @@ async function relayAttentionSetup(
   const views = new Set<() => void>();
   let synced = options.synced ?? true;
   let resynced = false;
+  let syncs = 0;
   const tag = (event: Pick<RelayEvent, "tags">, name: string) =>
     event.tags.find((t) => t[0] === name)?.[1];
   const current = () =>
@@ -24089,31 +24144,54 @@ async function relayAttentionSetup(
   let members = [viewer, bot];
   const followers = new Set<(events: readonly RelayEvent[]) => void>();
   const ownerWrites: RelayEvent[] = [];
+  // Its relay can hold attention, unless a test says it can't.
+  if (options.selfHosted) {
+    relayInfo.max = options.held === false ? 499 : 500;
+    relayInfo.gate = options.supportGate;
+    onTestFinished(() => {
+      relayInfo.max = undefined;
+      relayInfo.gate = undefined;
+    });
+  }
   const storage = options.storage ?? (memoryStorage() as AgentStore);
   const saved = await storage.get(`buzz.agent.v1:${bot}`);
-  await storage.set(
-    `buzz.agent.v1:${bot}`,
-    JSON.stringify({
-      ...(saved
-        ? JSON.parse(saved)
-        : { pubkey: bot, attention: {}, config: { reply: "ok" } }),
-      attentionStorage: "relay",
-      ...(options.enabled && { attentionEnabled: true }),
-    }),
-  );
+  if (!options.selfHosted)
+    await storage.set(
+      `buzz.agent.v1:${bot}`,
+      JSON.stringify({
+        ...(saved
+          ? JSON.parse(saved)
+          : { pubkey: bot, attention: {}, config: { reply: "ok" } }),
+        attentionStorage: "relay",
+        ...(options.enabled && { attentionEnabled: true }),
+      }),
+    );
   const f = await setup({
     storage,
     ...(options.history && { history: options.history }),
-    identities: [
-      {
-        pubkey: bot,
-        relay: "wss://relay.example.test",
-        owner: viewer,
-        type: "example/echo",
-        name: "Echo",
-        deleted: false,
-      },
-    ],
+    ...(options.selfHosted && {
+      listed: [
+        record(bot, {
+          tags: [
+            ["d", bot],
+            ["runtime", "example/echo"],
+            ["remote", "self-hosted"],
+          ],
+        }),
+      ],
+    }),
+    identities: options.selfHosted
+      ? []
+      : [
+          {
+            pubkey: bot,
+            relay: "wss://relay.example.test",
+            owner: viewer,
+            type: "example/echo",
+            name: "Echo",
+            deleted: false,
+          },
+        ],
     extend: ({ session, native }) => {
       Object.assign(session, {
         relayAuthor: getPublicKey(relayKey),
@@ -24144,6 +24222,7 @@ async function relayAttentionSetup(
             return () => followers.delete(listener);
           },
           sync: () => {
+            syncs++;
             const listeners = new Set<() => void>();
             const notify = () => {
               for (const listener of listeners) listener();
@@ -24225,6 +24304,8 @@ async function relayAttentionSetup(
       for (const follower of [...followers])
         follower([{ kind: 39002, tags: [["d", home]] } as RelayEvent]);
     },
+    /** Attention syncs opened so far. */
+    syncs: () => syncs,
     finds: () =>
       (f.session.channels.findLabeled as ReturnType<typeof vi.fn>).mock.calls
         .length,
@@ -24267,6 +24348,264 @@ async function relayAttentionSetup(
         .filter((template) => template.kind === 45010),
   };
 }
+
+it("shows a self-hosted agent's attention from the relay and saves its owner's edits there", async () => {
+  const f = await relayAttentionSetup({ selfHosted: true });
+  await f.seed("interest/default", {
+    type: "interest",
+    instructions: "Be brief.",
+  });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)).toMatchObject({
+      selfHosted: true,
+      attention: { "interest/default": expect.anything() },
+    }),
+  );
+  expect(f.service.find(bot)?.attentionProblem).toBeUndefined();
+  await f.service.save(bot, {
+    attention: {
+      "interest/other": { type: "interest", instructions: "Also." },
+    },
+  });
+  // Its owner signs it; nothing is published as the agent, whose key is on
+  // its server.
+  expect(
+    f.ownerWrites.map((event) => event.tags.find((t) => t[0] === "op")?.[1]),
+  ).toEqual(["create"]);
+  expect(f.native.publish).not.toHaveBeenCalled();
+  expect(f.service.find(bot)?.attention["interest/other"]).toBeDefined();
+  // Its server keeps its timers' run state, and this device runs nothing.
+  expect(f.service.find(bot)?.timers).toEqual({});
+  expect(f.service.snapshot().running).toEqual([]);
+  // An edit over a stale copy is refused.
+  const shown = f.service.find(bot)?.attention["interest/default"];
+  if (!shown) throw new Error("Its Interest isn't shown");
+  await expect(
+    f.service.save(bot, {
+      attention: { "interest/default": null },
+      attentionExpected: {
+        "interest/default": {
+          ...shown,
+          value: { type: "interest", instructions: "Old." },
+        },
+      },
+    }),
+  ).rejects.toThrow("Attention changed");
+});
+
+it.each([
+  [
+    "at 499",
+    () => {
+      relayInfo.max = 499;
+    },
+  ],
+  [
+    "without head",
+    () => {
+      relayInfo.noHead = true;
+    },
+  ],
+])(
+  "stops a self-hosted agent's relay attention when a later check finds its relay can't hold it (%s)",
+  async (_, downgrade) => {
+    onTestFinished(() => {
+      relayInfo.noHead = false;
+    });
+    fakeCoordinator();
+    onTestFinished(() => {
+      coordinators.make = undefined;
+    });
+    const f = await relayAttentionSetup({ selfHosted: true });
+    await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+    );
+    // A pairing on the same binding reads its relay's NIP-11 afresh.
+    downgrade();
+    await f.service
+      .addRemoteAgents([{ pubkey: bot, name: "Bot", tool: "buzz.goose/goose" }])
+      .catch(() => {});
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attentionProblem).toMatch(
+        /can't store attention/,
+      ),
+    );
+    await expect(
+      f.service.save(bot, {
+        attention: { "interest/x": { type: "interest", instructions: "X" } },
+      }),
+    ).rejects.toThrow();
+    expect(f.ownerWrites).toHaveLength(0);
+  },
+);
+
+it.each([
+  [
+    "at 499",
+    () => {
+      relayInfo.max = 499;
+    },
+  ],
+  [
+    "without head",
+    () => {
+      relayInfo.noHead = true;
+    },
+  ],
+] as const)(
+  "stops a self-hosted agent's relay attention when its owner session is replaced by one whose relay can't hold it (%s)",
+  async (_, downgrade) => {
+    onTestFinished(() => {
+      relayInfo.noHead = false;
+    });
+    const f = await relayAttentionSetup({ selfHosted: true });
+    await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+    );
+    // Same service and origin; only the owner session changes.
+    f.connect(false);
+    downgrade();
+    const syncs = f.syncs();
+    f.connect(true);
+    await vi.waitFor(() =>
+      expect(f.service.find(bot)?.attentionProblem).toMatch(
+        /can't store attention/,
+      ),
+    );
+    await expect(
+      f.service.save(bot, {
+        attention: { "interest/x": { type: "interest", instructions: "X" } },
+      }),
+    ).rejects.toThrow();
+    expect(f.ownerWrites).toHaveLength(0);
+    expect(f.syncs()).toBe(syncs);
+  },
+);
+
+it("lets owner edits through again once a replacement owner session finds its relay can hold attention", async () => {
+  const f = await relayAttentionSetup({ selfHosted: true, held: false });
+  await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toMatch(
+      /can't store attention/,
+    ),
+  );
+  // Same service and origin; only the owner session changes.
+  f.connect(false);
+  relayInfo.max = 500;
+  f.connect(true);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["interest/default"]).toBeDefined(),
+  );
+  await f.service.save(bot, {
+    attention: { "interest/x": { type: "interest", instructions: "X" } },
+  });
+  expect(f.ownerWrites).toHaveLength(1);
+});
+
+it("ignores a retired owner session's late support answer after its replacement finds the relay can't hold attention", async () => {
+  let open = () => {};
+  const supportGate = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  const f = await relayAttentionSetup({ selfHosted: true, supportGate });
+  await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+  await vi.waitFor(() => expect(f.service.find(bot)?.selfHosted).toBe(true));
+  // The first session's answer (500) is still on its way.
+  f.connect(false);
+  relayInfo.gate = undefined;
+  relayInfo.max = 499;
+  const syncs = f.syncs();
+  f.connect(true);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toMatch(
+      /can't store attention/,
+    ),
+  );
+  open();
+  await settle();
+  expect(f.service.find(bot)?.attentionProblem).toMatch(
+    /can't store attention/,
+  );
+  await expect(
+    f.service.save(bot, {
+      attention: { "interest/x": { type: "interest", instructions: "X" } },
+    }),
+  ).rejects.toThrow();
+  expect(f.ownerWrites).toHaveLength(0);
+  expect(f.syncs()).toBe(syncs);
+});
+
+it.each([
+  [true, 500],
+  [false, 499],
+])(
+  "holds a self-hosted agent's attention until its relay's support is known after its listing (supported: %s)",
+  async (supported, _max) => {
+    let open = () => {};
+    const supportGate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const f = await relayAttentionSetup({
+      selfHosted: true,
+      ...(!supported && { held: false as const }),
+      supportGate,
+    });
+    await f.seed("interest/default", { type: "interest", instructions: "Hi." });
+    await vi.waitFor(() => expect(f.service.find(bot)?.selfHosted).toBe(true));
+    // Listed before its relay answered: nothing read, no edit sent.
+    expect(f.service.find(bot)?.attention).toEqual({});
+    await expect(
+      f.service.save(bot, {
+        attention: { "interest/x": { type: "interest", instructions: "X" } },
+      }),
+    ).rejects.toThrow();
+    expect(f.ownerWrites).toHaveLength(0);
+    open();
+    if (supported) {
+      await vi.waitFor(() =>
+        expect(
+          f.service.find(bot)?.attention["interest/default"],
+        ).toBeDefined(),
+      );
+      await f.service.save(bot, {
+        attention: { "interest/x": { type: "interest", instructions: "X" } },
+      });
+      expect(f.ownerWrites).toHaveLength(1);
+    } else {
+      await vi.waitFor(() =>
+        expect(f.service.find(bot)?.attentionProblem).toMatch(
+          /can't store attention/,
+        ),
+      );
+      await expect(
+        f.service.save(bot, {
+          attention: { "interest/x": { type: "interest", instructions: "X" } },
+        }),
+      ).rejects.toThrow();
+      expect(f.ownerWrites).toHaveLength(0);
+    }
+  },
+);
+
+it("shows a self-hosted agent's attention as unstorable where its relay can't hold it, and saves none", async () => {
+  const f = await relayAttentionSetup({ selfHosted: true, held: false });
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attentionProblem).toMatch(
+      /can't store attention/,
+    ),
+  );
+  await expect(
+    f.service.save(bot, {
+      attention: {
+        "interest/other": { type: "interest", instructions: "No." },
+      },
+    }),
+  ).rejects.toThrow();
+  expect(f.ownerWrites).toHaveLength(0);
+});
 
 it("keeps a relay agent's paused Interest when another copy saved a stale mirror of it", async () => {
   vi.useFakeTimers({ now: 1_000_000_000 });
@@ -36127,6 +36466,546 @@ it("moves the progress of every stream of an agent with many watches on a tick w
     );
   } finally {
     vi.useRealTimers();
+  }
+});
+
+/** A config coordinator whose attach binds the agents it names unless
+ * `fail` lists them, and whose remove `removing` decides. */
+const fakeCoordinator = (
+  options: { fail?: string[]; removing?: () => Promise<void> } = {},
+) => {
+  const bound = new Set<string>();
+  const remove = vi.fn(options.removing ?? (async () => {}));
+  coordinators.make = () => ({
+    attach: vi.fn(async (agents: readonly { pubkey: string }[]) => {
+      for (const { pubkey } of agents)
+        if (!options.fail?.includes(pubkey)) bound.add(pubkey);
+    }),
+    binding: (pubkey: string) => (bound.has(pubkey) ? {} : undefined),
+    failure: () => undefined,
+    remove,
+    exclusive: vi.fn((_: string, work: () => Promise<unknown>) => work()),
+    save: vi.fn(),
+    history: () => [],
+    dispose: vi.fn(),
+  });
+  return { remove };
+};
+/** Its owner's attention channels on `session` (NIP-AP): with `there`, each
+ * agent's is there with it a member; without, none is until one is made. */
+function attentionChannelsOn(session: RelaySession, there = true) {
+  relayInfo.max = 500;
+  onTestFinished(() => {
+    relayInfo.max = undefined;
+  });
+  const made = new Set<string>();
+  const create = vi.fn(async ({ labels }: { labels: string[] }) => {
+    made.add(labels[1] ?? "");
+  });
+  Object.assign(session, {
+    relayAuthor: "c".repeat(64),
+    snapshotRead: async () => [],
+    channelCreation: { create },
+  });
+  Object.assign(session.channels, {
+    findLabeled: vi.fn(async ({ label }: { label: string }) =>
+      there || made.has(label)
+        ? [
+            {
+              id: `attention-${label}`,
+              name: "Attention",
+              channelType: "system",
+              visibility: "private",
+              creator: viewer,
+              labels: ["agent-attention", label],
+              members: there ? [viewer, label] : [viewer],
+            },
+          ]
+        : [],
+    ),
+  });
+  return create;
+}
+
+const selfHostedListing = () =>
+  record(sibling, {
+    tags: [
+      ["d", sibling],
+      ["runtime", "buzz.goose/goose"],
+      ["remote", "self-hosted"],
+    ],
+  });
+
+it("lists a self-hosted agent as running elsewhere, and its Delete takes it out of Buzz", async () => {
+  const { remove } = fakeCoordinator();
+  try {
+    const { service } = await setup({
+      listed: [
+        record(sibling, {
+          tags: [
+            ["d", sibling],
+            ["runtime", "buzz.goose/goose"],
+            ["remote", "self-hosted"],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() =>
+      expect(service.find(sibling)).toMatchObject({
+        name: "Far",
+        place: "elsewhere",
+        selfHosted: true,
+      }),
+    );
+    await service.remove(sibling);
+    // Its config is archived before its record goes, so a failure between
+    // them leaves it listed for Remove to run again.
+    expect(remove).toHaveBeenCalledWith(sibling, expect.any(AbortSignal));
+    expect(records.remove).toHaveBeenCalledWith(
+      expect.anything(),
+      viewer,
+      sibling,
+      expect.any(AbortSignal),
+    );
+    expect(remove.mock.invocationCallOrder[0]).toBeLessThan(
+      records.remove.mock.invocationCallOrder.at(-1) ?? 0,
+    );
+    expect(service.find(sibling)).toBeUndefined();
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("keeps a self-hosted agent's record when its config isn't archived", async () => {
+  fakeCoordinator({ removing: () => Promise.reject(new Error("offline")) });
+  try {
+    const { service } = await setup({ listed: [selfHostedListing()] });
+    await vi.waitFor(() =>
+      expect(service.find(sibling)?.selfHosted).toBe(true),
+    );
+    records.remove.mockClear();
+    await expect(service.remove(sibling)).rejects.toThrow(
+      "its config wasn't archived: offline. Try again.",
+    );
+    expect(records.remove).not.toHaveBeenCalled();
+    expect(service.find(sibling)?.selfHosted).toBe(true);
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("keeps a self-hosted agent listed when its record isn't deleted", async () => {
+  fakeCoordinator();
+  try {
+    const { service } = await setup({ listed: [selfHostedListing()] });
+    await vi.waitFor(() =>
+      expect(service.find(sibling)?.selfHosted).toBe(true),
+    );
+    records.remove.mockRejectedValueOnce(new Error("offline"));
+    leaveChannels.mockClear();
+    await expect(service.remove(sibling)).rejects.toThrow("offline");
+    expect(service.find(sibling)?.selfHosted).toBe(true);
+    expect(leaveChannels).not.toHaveBeenCalled();
+    await service.remove(sibling);
+    expect(leaveChannels).toHaveBeenCalledWith(
+      expect.anything(),
+      sibling,
+      expect.any(AbortSignal),
+    );
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("lists agents a server took over pairing with the self-hosted tag", async () => {
+  fakeCoordinator();
+  try {
+    const { service, session } = await setup();
+    attentionChannelsOn(session);
+    await service.addRemoteAgents([
+      { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+    ]);
+    expect(records.publish).toHaveBeenCalledWith(
+      session,
+      expect.objectContaining({
+        pubkey: sibling,
+        name: "Scout",
+        runtime: "buzz.goose/goose",
+        prior: expect.objectContaining({
+          tags: expect.arrayContaining([["remote", "self-hosted"]]),
+        }),
+      }),
+      expect.any(AbortSignal),
+    );
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("adds a batch a few at a time, waiting out the relay's rate limit", async () => {
+  const pubkeys = Array.from({ length: 10 }, (_, at) =>
+    (at + 1).toString(16).padStart(64, "0"),
+  );
+  const bound = new Set<string>();
+  const failed = new Map<string, unknown>();
+  let busiest = 0;
+  const attempts = new Map<string, number>();
+  coordinators.make = () => ({
+    attach: vi.fn(async (agents: readonly { pubkey: string }[]) => {
+      const fresh = agents.filter(({ pubkey }) => !bound.has(pubkey));
+      busiest = Math.max(busiest, fresh.length);
+      for (const { pubkey } of fresh) {
+        // The first agent stays limited past the attaches its group's listing
+        // writes and its relay check start, into the batch's own retry.
+        const tries = (attempts.get(pubkey) ?? 0) + 1;
+        attempts.set(pubkey, tries);
+        if (pubkey === pubkeys[0] && tries <= 5)
+          failed.set(
+            pubkey,
+            tries === 1
+              ? new ReadError("unavailable", "quota", 429, 5)
+              : new Error("rate-limited: quota exceeded; retry in 1.5s"),
+          );
+        else {
+          bound.add(pubkey);
+          failed.delete(pubkey);
+        }
+      }
+    }),
+    binding: (pubkey: string) => (bound.has(pubkey) ? {} : undefined),
+    failure: (pubkey: string) => failed.get(pubkey),
+    remove: vi.fn(),
+    exclusive: vi.fn((_: string, work: () => Promise<unknown>) => work()),
+    save: vi.fn(),
+    history: () => [],
+    dispose: vi.fn(),
+  });
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const { service, session } = await setup();
+    attentionChannelsOn(session);
+    await service.addRemoteAgents(
+      pubkeys.map((pubkey, at) => ({
+        pubkey,
+        name: `Agent ${at}`,
+        tool: "buzz.goose/goose",
+      })),
+    );
+    expect(bound.size).toBe(10);
+    // The write's stated 1.5 s, not the 1 s first backoff.
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 1500);
+    expect(busiest).toBeLessThanOrEqual(3);
+  } finally {
+    coordinators.make = undefined;
+    timer.mockRestore();
+  }
+});
+
+it("waits out a relay pause between two listing writes in a group", async () => {
+  const pubkeys = [sibling, bot];
+  const bound = new Set<string>();
+  coordinators.make = () => ({
+    attach: vi.fn(async (agents: readonly { pubkey: string }[]) => {
+      for (const { pubkey } of agents) bound.add(pubkey);
+    }),
+    binding: (pubkey: string) => (bound.has(pubkey) ? {} : undefined),
+    failure: () => undefined,
+    remove: vi.fn(),
+    exclusive: vi.fn((_: string, work: () => Promise<unknown>) => work()),
+    save: vi.fn(),
+    history: () => [],
+    dispose: vi.fn(),
+  });
+  const timer = vi.spyOn(globalThis, "setTimeout");
+  try {
+    const { service, session } = await setup();
+    attentionChannelsOn(session);
+    records.publish
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(new Error("Relay requests paused; retry in 2s"));
+    await service.addRemoteAgents(
+      pubkeys.map((pubkey, at) => ({
+        pubkey,
+        name: `Agent ${at}`,
+        tool: "buzz.goose/goose",
+      })),
+    );
+    expect(bound).toEqual(new Set(pubkeys));
+    expect(records.publish).toHaveBeenCalledTimes(3);
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 2000);
+  } finally {
+    coordinators.make = undefined;
+    timer.mockRestore();
+  }
+});
+
+it("makes a remote agent's attention channel when it has none, adding only an agent its owner proves", async () => {
+  fakeCoordinator();
+  try {
+    const { service, session } = await setup();
+    const create = attentionChannelsOn(session, false);
+    // Its profile here carries no owner's auth tag, so it isn't added.
+    await expect(
+      service.addRemoteAgents([
+        { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+      ]),
+    ).rejects.toThrow("Scout couldn't join an attention channel.");
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "Scout attention",
+        visibility: "private",
+        labels: ["agent-attention", sibling],
+        system: true,
+      }),
+    );
+    // Retry finds the channel it made rather than making another.
+    await expect(
+      service.addRemoteAgents([
+        { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+      ]),
+    ).rejects.toThrow("Scout couldn't join an attention channel.");
+    expect(create).toHaveBeenCalledTimes(1);
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("keeps pairing past an agent whose attention join keeps failing, naming it for Retry", async () => {
+  const pubkeys = Array.from({ length: 4 }, (_, at) =>
+    (at + 1).toString(16).padStart(64, "0"),
+  );
+  fakeCoordinator();
+  try {
+    const { service, session } = await setup();
+    attentionChannelsOn(session);
+    const find = session.channels.findLabeled as unknown as Mock<
+      (query: { label: string }) => Promise<unknown>
+    >;
+    const found = find.getMockImplementation();
+    const tried = new Set<string>();
+    find.mockImplementation(async (query: { label: string }) => {
+      tried.add(query.label);
+      if (query.label === pubkeys[0]) throw new Error("refused");
+      return found?.(query);
+    });
+    await expect(
+      service.addRemoteAgents(
+        pubkeys.map((pubkey, at) => ({
+          pubkey,
+          name: `Agent ${at}`,
+          tool: "buzz.goose/goose",
+        })),
+      ),
+    ).rejects.toThrow("Agent 0 couldn't join an attention channel.");
+    expect(tried).toEqual(new Set(pubkeys));
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("leaves a remote agent's attention on its server when the relay can't hold it", async () => {
+  fakeCoordinator();
+  try {
+    const { service, session } = await setup();
+    const create = attentionChannelsOn(session, false);
+    relayInfo.max = 499;
+    await service.addRemoteAgents([
+      { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+    ]);
+    expect(create).not.toHaveBeenCalled();
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("takes a removed self-hosted agent out of its attention channel before its record goes", async () => {
+  fakeCoordinator();
+  try {
+    const { service, session } = await setup({ listed: [selfHostedListing()] });
+    await vi.waitFor(() =>
+      expect(service.find(sibling)?.selfHosted).toBe(true),
+    );
+    attentionChannelsOn(session);
+    const run = vi.fn(async () => {
+      throw new Error("offline");
+    });
+    Object.assign(session, {
+      memberAdministration: {
+        refresh: async () => {},
+        snapshot: () => ({
+          status: "ready",
+          authority: { roles: { [sibling]: "member", [viewer]: "owner" } },
+        }),
+        run,
+      },
+    });
+    records.remove.mockClear();
+    await expect(service.remove(sibling)).rejects.toThrow();
+    expect(run).toHaveBeenCalledWith(`attention-${sibling}`, {
+      pubkey: sibling,
+      expectedRole: "member",
+      role: "remove",
+    });
+    // Still listed, with its record, for Remove to run again.
+    expect(records.remove).not.toHaveBeenCalled();
+    expect(service.find(sibling)?.selfHosted).toBe(true);
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("fails adding remote agents until each has its config channel", async () => {
+  fakeCoordinator({ fail: [sibling] });
+  try {
+    const { service } = await setup();
+    await expect(
+      service.addRemoteAgents([
+        { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+      ]),
+    ).rejects.toThrow("Scout couldn't get a config channel.");
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("refuses remote agents and their removal while config isn't up", async () => {
+  coordinators.make = () => new Promise(() => {});
+  try {
+    const { service } = await setup({ listed: [selfHostedListing()] });
+    await vi.waitFor(() =>
+      expect(service.find(sibling)?.selfHosted).toBe(true),
+    );
+    await expect(
+      service.addRemoteAgents([
+        { pubkey: sibling, name: "Scout", tool: "buzz.goose/goose" },
+      ]),
+    ).rejects.toThrow("agent config isn't ready yet");
+    await expect(service.remove(sibling)).rejects.toThrow(
+      "config coordinator isn't up",
+    );
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("refuses a self-hosted config edit before its config arrives", async () => {
+  fakeCoordinator();
+  try {
+    const { service } = await setup({ listed: [selfHostedListing()] });
+    await vi.waitFor(() =>
+      expect(service.find(sibling)?.selfHosted).toBe(true),
+    );
+    await expect(
+      service.save(sibling, { config: { instructions: "Ship small." } }),
+    ).rejects.toThrow("hasn't arrived from the relay yet");
+  } finally {
+    coordinators.make = undefined;
+  }
+});
+
+it("refuses an empty name for a self-hosted agent", async () => {
+  const { service } = await setup({ listed: [selfHostedListing()] });
+  await vi.waitFor(() => expect(service.find(sibling)?.selfHosted).toBe(true));
+  await expect(service.save(sibling, { name: "  " })).rejects.toThrow(
+    "Name the agent",
+  );
+});
+
+it("renames a self-hosted agent through its listing", async () => {
+  const { service } = await setup({
+    listed: [
+      record(sibling, {
+        tags: [
+          ["d", sibling],
+          ["runtime", "buzz.goose/goose"],
+          ["remote", "self-hosted"],
+        ],
+      }),
+    ],
+  });
+  await vi.waitFor(() => expect(service.find(sibling)?.selfHosted).toBe(true));
+  records.publish.mockClear();
+  await service.save(sibling, { name: "New" });
+  // Its listing is its profile's source; its server mirrors it.
+  expect(records.publish).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      pubkey: sibling,
+      name: "New",
+      runtime: "buzz.goose/goose",
+      prior: expect.objectContaining({
+        tags: expect.arrayContaining([["remote", "self-hosted"]]),
+      }),
+    }),
+    expect.any(AbortSignal),
+  );
+  expect(service.find(sibling)).toMatchObject({
+    name: "New",
+    selfHosted: true,
+  });
+});
+
+it("binds a self-hosted agent from its listing alone, and saves its config", async () => {
+  const attached: string[] = [];
+  const save = vi.fn(async () => ({
+    instructions: { status: "saved", head: { id: "head" } },
+  }));
+  coordinators.make = (community, store) => {
+    const subject: Subject = {
+      owner: viewer,
+      community,
+      subject: sibling,
+      channel: "9b353519-f4fe-4757-aef4-bec6cc0ae54c",
+      type: "buzz.agent.instructions",
+    };
+    return {
+      attach: vi.fn(async (agents: readonly { pubkey: string }[]) => {
+        for (const { pubkey } of agents) {
+          attached.push(pubkey);
+          store.markBound(subject);
+          if (!store.state(subject).head)
+            store.applyRead(subject, store.capture(subject), {
+              kind: "head",
+              event: finalizeEvent(
+                {
+                  kind: 45010,
+                  created_at: 1,
+                  content: JSON.stringify({ version: 1, text: "Synced." }),
+                  tags: [["op", "create"]],
+                },
+                generateSecretKey(),
+              ) as RelayEvent,
+            });
+        }
+      }),
+      binding: (pubkey: string) =>
+        attached.includes(pubkey)
+          ? { instructions: { mode: "synced", subject } }
+          : undefined,
+      remove: vi.fn(async () => {}),
+      exclusive: vi.fn((_: string, work: () => Promise<unknown>) => work()),
+      save,
+      history: () => [],
+      dispose: vi.fn(),
+    };
+  };
+  try {
+    const { service } = await setup({
+      listed: [
+        record(sibling, {
+          tags: [
+            ["d", sibling],
+            ["runtime", "buzz.goose/goose"],
+            ["remote", "self-hosted"],
+          ],
+        }),
+      ],
+    });
+    await vi.waitFor(() => expect(attached).toContain(sibling));
+    await service.save(sibling, { config: { instructions: "Ship small." } });
+    expect(save).toHaveBeenCalled();
+  } finally {
+    coordinators.make = undefined;
   }
 });
 

@@ -244,6 +244,13 @@ function optimistic(intent: ReadIntent, row: ActivityRow): ActivityRow {
   }
 }
 
+type AppliedState = {
+  intent: ReadIntent;
+  readSeq: number;
+  /** The marker the list went back to, once a read conflicted. */
+  rewound?: { marker: string | null };
+};
+
 /** The rows and totals in memory, and every local change to them. Totals
  * move with a row's unread between relay reads; the next read's totals
  * replace the estimate. */
@@ -462,11 +469,8 @@ export class ActivityStore {
   private emitQueued = false;
   /** Applied `set_state`s per channel, with `readSeq` when they were
    * answered: a read started by then can predate the write, so its rows
-   * get the state back. */
-  private readonly appliedStates = new Map<
-    string,
-    { intent: ReadIntent; readSeq: number }
-  >();
+   * get the state back, and the list keeps any marker it went back to. */
+  private readonly appliedStates = new Map<string, AppliedState>();
   private flagsOwed = false;
   private flagsQueued = false;
   private nipRsSettled: boolean;
@@ -924,7 +928,7 @@ export class ActivityStore {
       this.list = list;
       for (const [channelId, applied] of this.appliedStates)
         if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
-        else this.restate(applied.intent, before);
+        else this.restate(applied, before);
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -1328,11 +1332,9 @@ export class ActivityStore {
         write.outcomes.forEach((outcome, index) => {
           const intent = intents[at + index];
           if (outcome !== "applied" || intent?.type !== "set_state") return;
-          this.appliedStates.set(intent.target.channelId, {
-            intent,
-            readSeq: this.readSeq,
-          });
-          stated = this.restate(intent, markerAtDispatch) || stated;
+          const applied: AppliedState = { intent, readSeq: this.readSeq };
+          this.appliedStates.set(intent.target.channelId, applied);
+          stated = this.restate(applied, markerAtDispatch) || stated;
         });
         const echoed = this.applyEchoedRows(write.rows, readSeqAtDispatch);
         this.list.trim();
@@ -1364,14 +1366,16 @@ export class ActivityStore {
 
   /** Shows an applied `set_state` on its listed row. A read that showed the
    * row otherwise may hold a newer change made elsewhere, so the list goes
-   * back to `marker`, from before that read, and the next read brings it
-   * again. */
-  private restate(intent: ReadIntent, marker: string | null) {
+   * back to `marker`, from before that read, and stays there through every
+   * read that started before the answer, so the next one brings it again. */
+  private restate(applied: AppliedState, marker: string | null) {
+    const { intent } = applied;
     if (intent.type !== "set_state") return false;
     const previous = this.list.intend(intent);
     if (!previous) return false;
-    if (previous.muted !== (intent.state === "muted"))
-      this.list.marker = marker;
+    if (previous.muted !== (intent.state === "muted") && !applied.rewound)
+      applied.rewound = { marker };
+    if (applied.rewound) this.list.marker = applied.rewound.marker;
     return true;
   }
 

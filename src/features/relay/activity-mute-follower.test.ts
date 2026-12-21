@@ -163,8 +163,12 @@ it("sends a mute the preferences already show when the relay row disagrees, and 
   h.mutes.dispose();
 });
 
-it.each(["the read", "the mute reply"] as const)(
-  "a later unmute from another device survives this device's mute when %s lands first",
+it.each([
+  "the read lands first",
+  "the mute reply lands first",
+  "a second read runs at the reply",
+] as const)(
+  "a later unmute from another device survives this device's mute when %s",
   async (first) => {
     const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
     const muted = () =>
@@ -184,7 +188,8 @@ it.each(["the read", "the mute reply"] as const)(
         await writeHeld;
         return Response.json(applied(1));
       }
-      if (++reads === 1) await readHeld;
+      if (++reads === (first === "a second read runs at the reply" ? 2 : 1))
+        await readHeld;
       // Nothing changed after 42.
       const rows = path.includes("since=42") ? [] : [mutedRow(CHANNEL, false)];
       return Response.json({ rows, totals: null, marker: "42" });
@@ -193,7 +198,15 @@ it.each(["the read", "the mute reply"] as const)(
       { type: "set_state", target: { channelId: CHANNEL }, state: "muted" },
     ]);
     const read = h.store.sync();
-    if (first === "the read") {
+    if (first === "a second read runs at the reply") {
+      await read;
+      // The second read starts from 42 and answers after the mute reply.
+      const second = h.store.sync();
+      releaseWrite();
+      await mute;
+      releaseRead();
+      await second;
+    } else if (first === "the read lands first") {
       releaseRead();
       await read;
       releaseWrite();

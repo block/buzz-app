@@ -319,32 +319,23 @@ function Explanation({
         then try again.
       </p>
     );
-  // The server wants a recent sign-in, which retrying can't give it. Signing
-  // in again where Buzz still holds the session signs out of this server
-  // first, as a switch does.
-  if (refusal === "fresh-authentication-required" && state.authority) {
-    const authority = state.authority;
+  // The server wants a recent sign-in, which asking again can't give it. The
+  // session stays usable meanwhile, so a held one is renewed in place (no
+  // sign-out): canceling leaves this server's other communities signed in.
+  if (refusal === "fresh-authentication-required" && state.authority)
     return (
       <>
         <p role="alert" className="text-body-sm text-danger">
-          {`${serverName(authority)} needs you to sign in again to continue.`}
+          {`${serverName(state.authority)} needs you to sign in again to continue.`}
         </p>
-        {state.status === "signed-in" ? (
-          <Button
-            onClick={() =>
-              setSwitching(
-                runSwitch(identity, authority, "sign-out", setSwitching, retry),
-              )
-            }
-          >
-            Sign in again
-          </Button>
-        ) : (
-          <SignInButton identity={identity} state={state} retry={retry} />
-        )}
+        <SignInButton
+          identity={identity}
+          state={state}
+          retry={retry}
+          renew={state.status === "signed-in"}
+        />
       </>
     );
-  }
   if (ISSUER_REFUSALS.has(refusal))
     return (
       <p role="alert" className="text-body-sm text-danger">
@@ -371,10 +362,15 @@ function SignInButton({
   identity,
   state,
   retry,
+  renew = false,
 }: {
   identity: FederatedIdentity;
   state: SessionSnapshot;
   retry: () => void;
+  /** Sign in again over the held session (`forceLogin`), which native keeps
+   * until a new one is installed. A canceled renewal still answers
+   * signed-in, so only a new revision retries. */
+  renew?: boolean;
 }) {
   const [failure, setFailure] = useState("");
   if (!state.authority) return null;
@@ -384,12 +380,19 @@ function SignInButton({
       <Button
         onClick={() => {
           setFailure("");
+          const before = state.revision;
           const operation =
             state.status === "signing-in"
               ? identity.cancelSignIn()
-              : identity.signIn().then((next) => {
-                  if (next.status === "signed-in") retry();
-                });
+              : identity
+                  .signIn(renew ? { forceLogin: true } : undefined)
+                  .then((next) => {
+                    if (
+                      next.status === "signed-in" &&
+                      (!renew || next.revision !== before)
+                    )
+                      retry();
+                  });
           void operation.catch((error: unknown) =>
             setFailure(
               error instanceof Error ? error.message : "Sign-in unavailable",
@@ -399,7 +402,9 @@ function SignInButton({
       >
         {state.status === "signing-in"
           ? "Cancel sign-in"
-          : `Sign in with ${server}`}
+          : renew
+            ? "Sign in again"
+            : `Sign in with ${server}`}
       </Button>
       {(failure || state.failure) && (
         <p role="alert" className="text-body-sm text-danger">

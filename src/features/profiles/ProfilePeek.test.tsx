@@ -213,12 +213,12 @@ it.each([
   [
     "an animation hosted elsewhere",
     {
-      avatarSource: `${still}#buzz-anim=${encodeURIComponent("https://elsewhere.test/loop.gif")}`,
+      avatarSource: animated.replaceAll("community.test", "elsewhere.test"),
     },
   ],
   [
     "a GIF picture hosted elsewhere",
-    { avatarSource: "https://elsewhere.test/agent.gif" },
+    { avatarSource: loop.replace("community.test", "elsewhere.test") },
   ],
 ])("downloads nothing and stays still in %s", async (_, options) => {
   const peek = animatedPeek(options);

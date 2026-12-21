@@ -20,7 +20,10 @@ import {
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { AgentAvatar } from "../agents/AgentAvatar";
 import { agentAvatars } from "../agents/avatar-packs";
-import { PackedAgentAvatar } from "../agents/PackedAgentAvatar";
+import {
+  PackedAgentAvatar,
+  PackedAvatarsTogether,
+} from "../agents/PackedAgentAvatar";
 import { AvatarArtworkContext } from "../../shared/design-system/ui/Avatar";
 import { usePlayWhilePointedAt } from "./use-pointed-play";
 import { usePresenceStatus } from "../presence/react";
@@ -197,26 +200,28 @@ function ProfilePeekContent({
   return (
     <div className={styles.content} {...focusRegion}>
       <div className={styles.lockup} data-no-picture={!picture || undefined}>
-        <div className={styles.backdrop}>
-          <ProfileBackdrop src={picture} animation={animation}>
-            {pack && (
-              <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
-            )}
-          </ProfileBackdrop>
-        </div>
-        <div className={styles.artwork}>
-          <div className={styles.portrait} {...point}>
-            {pack ? (
-              <AvatarArtworkContext
-                value={() => <PackedAgentAvatar avatar={pack} play={play} />}
-              >
-                {portrait}
-              </AvatarArtworkContext>
-            ) : (
-              portrait
-            )}
+        <PackedAvatarsTogether>
+          <div className={styles.backdrop}>
+            <ProfileBackdrop src={picture} animation={animation}>
+              {pack && (
+                <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
+              )}
+            </ProfileBackdrop>
           </div>
-        </div>
+          <div className={styles.artwork}>
+            <div className={styles.portrait} {...point}>
+              {pack ? (
+                <AvatarArtworkContext
+                  value={() => <PackedAgentAvatar avatar={pack} play={play} />}
+                >
+                  {portrait}
+                </AvatarArtworkContext>
+              ) : (
+                portrait
+              )}
+            </div>
+          </div>
+        </PackedAvatarsTogether>
         <div className={styles.identity}>
           <div className={`${styles.name} text-label-sm`}>
             {agent && <RobotIcon aria-label="Agent" size={14} />}

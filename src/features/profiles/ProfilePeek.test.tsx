@@ -184,6 +184,14 @@ it("plays an agent's built-in avatar once when its preview opens, and again when
     fireEvent.pointerOver(portrait);
     expect(videos()).toHaveLength(2);
     expect(play).toHaveBeenCalledTimes(4);
+    // They start together, once both have a frame.
+    const phases = () => [...videos()].map((video) => video.dataset.phase);
+    const [backdrop, front] = videos();
+    if (!backdrop || !front) throw new Error("Missing replay");
+    fireEvent.playing(backdrop);
+    expect(phases()).toEqual(["loading", "loading"]);
+    fireEvent.playing(front);
+    expect(phases()).toEqual(["playing", "playing"]);
   } finally {
     peek.dispose();
   }

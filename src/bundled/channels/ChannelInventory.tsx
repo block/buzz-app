@@ -1712,6 +1712,23 @@ export function ChannelInventory({
   );
   const chatToolRow = useUntilFocusReturns(chatTool?.channel.id);
   const creatingForRow = useUntilFocusReturns(creatingFor?.channel.id);
+  const sectionWantsHide = (section: (typeof filteredSections)[number]) =>
+    sidebarSectionHidden(rowContributions, {
+      key: section.key,
+      title: section.title,
+      rows: section.rows.map((channel) =>
+        sidebarRow(
+          channel,
+          pluginRowSectionKey(channel, section.key),
+          sectionUnread.get(channel.id) ??
+            queries.unread.snapshot({
+              kind: "channel",
+              channelId: channel.id,
+            }),
+          channel.id === shownSelected,
+        ),
+      ),
+    });
   const shownSections =
     !hidesSections && !dragHidden
       ? filteredSections
@@ -1737,22 +1754,7 @@ export function ChannelInventory({
                     id === creatingForRow ||
                     id === lifecycleDialog?.channel.id,
                 ) ||
-                !sidebarSectionHidden(rowContributions, {
-                  key: section.key,
-                  title: section.title,
-                  rows: section.rows.map((channel) =>
-                    sidebarRow(
-                      channel,
-                      pluginRowSectionKey(channel, section.key),
-                      sectionUnread.get(channel.id) ??
-                        queries.unread.snapshot({
-                          kind: "channel",
-                          channelId: channel.id,
-                        }),
-                      channel.id === shownSelected,
-                    ),
-                  ),
-                }))
+                !sectionWantsHide(section))
           )
             return section;
           return { ...section, rows: [], hidden: true as const };
@@ -3029,6 +3031,17 @@ export function ChannelInventory({
       section,
       session: queries,
       hold: holdSection,
+      // A held card's focus can fall to document.body when a plugin hides its
+      // focused row without changing the card's section props. While a
+      // contribution wants to hide this held card, pass a fresh token so
+      // SidebarSection re-runs its post-commit body-focus check.
+      holdRecheck:
+        hidesSections &&
+        !dragHidden &&
+        heldSections.has(key) &&
+        sectionWantsHide(section)
+          ? {}
+          : undefined,
       scope,
       navigator,
       groupIndex: topLevelGroupIds.indexOf(key),
@@ -4036,6 +4049,9 @@ const TeamSectionCard = memo(function TeamSectionCard({
   section: TeamCardSection;
   session: RelaySession;
   hold: (key: string) => () => void;
+  /** Fresh token while a contribution wants to hide this held card, so
+   * memoization doesn't skip SidebarSection's body-focus check. */
+  holdRecheck: object | undefined;
   scope: string;
   navigator: Navigation;
   groupIndex: number;

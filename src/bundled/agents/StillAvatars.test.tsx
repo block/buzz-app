@@ -5,15 +5,25 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentAvatarArtworkProvider } from "../../features/agents/AgentAvatarArtworkProvider";
 import { animateAvatarsPreference } from "../../features/profiles/animate-avatars-preference";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { AgentCard } from "./AgentCard";
 
 const inline = "data:image/gif;base64,R0lGODlhAQABAAAAACw=";
 const relay = "https://relay.example.test";
 const stored = `${relay}/media/${"a".repeat(64)}.gif`;
+const external = "https://elsewhere.example/ada.gif";
 const drawImage = vi.fn();
+/** Every element's box: jsdom lays nothing out. */
+let box = 32;
 
 beforeEach(() => {
   drawImage.mockReset();
+  box = 32;
+  vi.stubGlobal("devicePixelRatio", 2);
+  for (const side of ["clientWidth", "clientHeight"] as const)
+    vi.spyOn(HTMLElement.prototype, side, "get").mockImplementation(() => box);
+  for (const side of ["naturalWidth", "naturalHeight"] as const)
+    vi.spyOn(HTMLImageElement.prototype, side, "get").mockReturnValue(4096);
   vi.stubGlobal("matchMedia", () =>
     Object.assign(new EventTarget(), { matches: false }),
   );
@@ -98,4 +108,91 @@ it("draws nothing with Animate avatars on, or for a picture the relay stills", a
   );
   expect(container.querySelector("canvas")).toBeNull();
   expect(drawImage).not.toHaveBeenCalled();
+});
+
+const fresh = () => `${external}?${++count}`;
+let count = 0;
+const avatar = (loading?: "lazy") => (
+  <AgentAvatarArtworkProvider>
+    <Avatar
+      // Its own source: one that loaded or failed before is remembered.
+      src={fresh()}
+      alt="Ada"
+      fallback="Ada"
+      {...(loading && { loading })}
+    />
+  </AgentAvatarArtworkProvider>
+);
+const picture = (container: HTMLElement) => {
+  const image = container.querySelector("img");
+  if (!image) throw new Error("Missing picture");
+  return image;
+};
+
+it("draws a frame no larger than it is shown, again when that changes, and frees it", () => {
+  let resize = () => {};
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(changed: () => void) {
+        resize = changed;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  animateAvatarsPreference.set(false);
+  const { container, unmount } = render(avatar());
+  fireEvent.load(picture(container));
+  const canvas = container.querySelector("canvas");
+  if (!canvas) throw new Error("Missing frame");
+  expect([canvas.width, canvas.height]).toEqual([64, 64]);
+  // A pixel or two of change isn't worth another draw.
+  box = 34;
+  act(() => resize());
+  expect(drawImage).toHaveBeenCalledOnce();
+  box = 100;
+  act(() => resize());
+  expect([canvas.width, canvas.height]).toEqual([200, 200]);
+  unmount();
+  expect(canvas.width).toBe(0);
+});
+
+it("leaves a lazy picture to the browser, drawing nothing until it loads", () => {
+  animateAvatarsPreference.set(false);
+  const { container } = render(avatar("lazy"));
+  // The browser defers it only while it is lazy and laid out.
+  expect(picture(container)).toHaveAttribute("loading", "lazy");
+  expect(picture(container)).not.toHaveAttribute("hidden");
+  expect(drawImage).not.toHaveBeenCalled();
+  fireEvent.load(picture(container));
+  expect(drawImage).toHaveBeenCalledOnce();
+});
+
+it("shows initials when an external picture can't load", () => {
+  animateAvatarsPreference.set(false);
+  const { container } = render(avatar());
+  fireEvent.error(picture(container));
+  expect(container.querySelector("[data-avatar-fallback]")).toHaveTextContent(
+    "A",
+  );
+  expect(picture.bind(null, container)).toThrow();
+  expect(drawImage).not.toHaveBeenCalled();
+});
+
+it("waits as long as any avatar before showing initials", () => {
+  vi.useFakeTimers();
+  try {
+    animateAvatarsPreference.set(false);
+    const { container } = render(avatar());
+    const initials = () => container.querySelector("[data-avatar-fallback]");
+    act(() => vi.advanceTimersByTime(149));
+    expect(initials()).toBeNull();
+    act(() => vi.advanceTimersByTime(1));
+    expect(initials()).toHaveTextContent("A");
+    fireEvent.load(picture(container));
+    expect(initials()).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });

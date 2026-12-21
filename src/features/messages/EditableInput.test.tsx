@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { createRef, useState } from "react";
+import { createRef, type RefObject, useState } from "react";
 import {
   afterEach,
   beforeEach,
@@ -29,6 +29,7 @@ import {
 import type { ComposerFormat, ComposerInputElement } from "./composer-dom";
 import { composerDOMFixture } from "./composer-testing";
 import { composerMarkdown } from "./composer-markdown";
+import { composerSchema, projectComposerDocument } from "./composer-document";
 import { EMOTICONS } from "./composer-emoticons";
 import {
   followupDraft,
@@ -47,6 +48,7 @@ import {
 } from "./selection-copy";
 import { profileKey, profileTarget } from "../profiles/target";
 import { scanMarkdown } from "../relay/message-content";
+import { ProfileMention } from "./ReferenceText";
 
 composerDOMFixture();
 afterEach(cleanup);
@@ -105,11 +107,15 @@ function mount(
   let draft: MentionDraft = mentionDraft(initial);
   let formats: readonly ComposerFormat[] = [];
   const text = draft.text;
-  function Editor() {
+  function Editor({
+    inputRef,
+  }: {
+    inputRef: RefObject<ComposerInputElement | null>;
+  }) {
     const [value, setValue] = useState(draft);
     return (
       <EditableInput
-        ref={ref}
+        ref={inputRef}
         draft={value}
         value={value.text}
         disabled={false}
@@ -144,7 +150,7 @@ function mount(
       />
     );
   }
-  render(<Editor />, { reactStrictMode: true });
+  const rendered = render(<Editor inputRef={ref} />, { reactStrictMode: true });
   const input = ref.current;
   if (!input) throw new Error("Editor did not mount");
   act(() => {
@@ -159,6 +165,12 @@ function mount(
   });
   return {
     input,
+    unmount: rendered.unmount,
+    replaceInputRef() {
+      const next = createRef<ComposerInputElement>();
+      rendered.rerender(<Editor inputRef={next} />);
+      return next.current;
+    },
     user: userEvent.setup(),
     markdown: () => composerMarkdown(draft),
     draft: () => draft,
@@ -4057,6 +4069,57 @@ it("holds a settle that lands during a composition until the composition ends", 
   expect(h.draft().recipients).toEqual([{ ...example, start: 3, end: 17 }]);
   expect(pendingChip(h)).toBeNull();
 });
+it("rejects pending edits when it releases a focused editor", async () => {
+  const h = mount("@example");
+  let id = "";
+  act(() => {
+    id = h.input.insertPendingMention("example", { start: 0, end: 8 }) || "";
+  });
+  expect(id).toBeTruthy();
+  fireEvent.compositionStart(h.input);
+  const held = h.input.settlePendingMention(id, example);
+  expect(held).toBeInstanceOf(Promise);
+  h.unmount();
+  expect(h.input).not.toBeInTheDocument();
+  expect(h.input).toHaveAttribute("contenteditable", "true");
+  expect(h.input.settlePendingMention(id, example)).toBe(false);
+  await expect(held).resolves.toBe(false);
+  expect(h.input).not.toHaveAttribute("contenteditable");
+  expect(h.draft().recipients).toEqual([]);
+});
+
+it("keeps the replacement editor editable when it reuses the same node", async () => {
+  const h = mount("@example");
+  let id = "";
+  act(() => {
+    id = h.input.insertPendingMention("example", { start: 0, end: 8 }) || "";
+  });
+  expect(id).toBeTruthy();
+  fireEvent.compositionStart(h.input);
+  const held = h.input.settlePendingMention(id, example);
+  expect(held).toBeInstanceOf(Promise);
+  const replacement = h.replaceInputRef();
+  expect(replacement).toBe(h.input);
+  await expect(held).resolves.toBe(false);
+  expect(h.input.settlePendingMention(id, example)).toBe(false);
+  expect(h.input).toHaveValue("@example ");
+  act(() => {
+    h.input.focus();
+    h.input.setSelectionRange(h.input.value.length, h.input.value.length);
+  });
+  await h.user.type(h.input, "@example", { skipClick: true });
+  act(() => {
+    const fresh = h.input.insertPendingMention("example", {
+      start: 9,
+      end: 17,
+    });
+    if (!fresh)
+      throw new Error("The replacement editor did not accept a mention");
+    expect(h.input.settlePendingMention(fresh, example)).toBe(true);
+  });
+  expect(h.input).toHaveValue("@example @Example Agent ");
+});
+
 it("applies a held settle after the composition's final text has been read", async () => {
   const h = mount("hi @example");
   let id = "";
@@ -6179,6 +6242,66 @@ describe("pasting while this device opts out of conversion", () => {
     paste(target.input, copied.text ?? "", copied.html);
     expect(target.draft().recipients).toMatchObject([{ pubkey: mic }]);
     expect(target.markdown()).toBe(h.markdown());
+    // A quiet name's source is a plain handle, so its copy keeps the chip
+    // instead of pasting a handle the paste would turn into a recipient.
+    const quiet = mount(
+      projectComposerDocument(
+        composerSchema.nodes.doc.create(
+          null,
+          composerSchema.nodes.paragraph.create(null, [
+            composerSchema.text("Ask "),
+            composerSchema.nodes.token.create({
+              source: "@Mic Fixture",
+              reference: { pubkey: mic, name: "Mic Fixture", quiet: true },
+            }),
+          ]),
+        ),
+      ).draft,
+    );
+    act(() => quiet.input.setSelectionRange(0, quiet.input.value.length));
+    const named = clipboard(quiet.input, "copy");
+    const pasted = mount("", {
+      links: true,
+      acceptRecipient: accept,
+      onPastedMentions: vi.fn(),
+    });
+    paste(pasted.input, named.text ?? "", named.html);
+    expect(pasted.draft()).toMatchObject({
+      text: "Ask @Mic Fixture",
+      recipients: [],
+      quiet: [{ pubkey: mic, start: 4, end: 16 }],
+    });
+    // So does a name a sent message only referenced, copied from the
+    // timeline as it draws that name.
+    const sent = render(
+      <p>
+        Ask{" "}
+        <ProfileMention
+          text="@Mic Fixture"
+          target={`${profileTarget(mic)}`}
+          reference
+          profiles={new Map()}
+          agents={[]}
+          viewer={undefined}
+          resolveName={(_key, fallback) => fallback}
+        />
+      </p>,
+    ).container;
+    const fromTimeline = mount("", {
+      links: true,
+      acceptRecipient: accept,
+      onPastedMentions: vi.fn(),
+    });
+    paste(
+      fromTimeline.input,
+      serializeNode(sent, "text"),
+      `<div data-buzz-copy="timeline">${serializeNode(sent, "html")}</div>`,
+    );
+    expect(fromTimeline.draft()).toMatchObject({
+      text: "Ask @Mic Fixture",
+      recipients: [],
+      quiet: [{ pubkey: mic, start: 4, end: 16 }],
+    });
   });
 
   it("keeps handles copied from code or a quote literal, even mid-line", () => {

@@ -38,6 +38,8 @@ async function setup(
 ) {
   // A relay that serves `/buzz/v1`, in a build that takes unread from it.
   if (activity) vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", "on");
+  // Before the session, so its clock is the test's too.
+  vi.useFakeTimers();
   const scripted = scriptedRelay();
   const viewer = keypair(),
     relay = keypair(),
@@ -98,7 +100,6 @@ async function setup(
   const { session } = owner;
   await session.unread.ensure();
 
-  vi.useFakeTimers();
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   vi.stubGlobal(
     "ResizeObserver",
@@ -200,17 +201,22 @@ it.each([
   { order: "its start, then its end", places: [40, -300, -500] },
   { order: "its end, then further up", places: [-500, -300, 40] },
 ])(
-  "reading a tall message at $order sends one mark, and keeps an unread mark made since until its end",
+  "reading a tall message at $order sends one mark, and its end reads again for an unread mark made since",
   async ({ places }) => {
     const h = await setup((post) => [post("tall", 12)], { activity: true });
     const [tall] = h.events as [RelayEvent];
-    for (let i = 0; i < 3; i++) h.relay.write(applied(1));
+    // Each write echoes the channel's row: read, except for Mark as unread.
+    for (const unread of [false, true, false, false])
+      h.relay.write(
+        applied(1, [conversationRow("room", { unread, preview: tall.id })]),
+      );
     const pause = async (top: number) => {
       h.show([[tall, top, 1000]], top === -500);
       await h.dwell();
     };
     h.read(tall);
     for (const top of places) await pause(top);
+    // The relay skips a read it was just told of.
     await vi.waitFor(() => expect(h.sent()).toEqual(["mark_through"]));
     await h.session.unread.markUnreadLocal({
       kind: "channel",
@@ -223,6 +229,21 @@ it.each([
     await pause(-500);
     await vi.waitFor(() =>
       expect(h.sent()).toEqual(["mark_through", "mark_unread", "mark_through"]),
+    );
+    // Marked unread on another device, which this one doesn't know yet: once
+    // the last read is old, the end reads again.
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(h.unread(tall)).toBe(false);
+    await pause(-300);
+    expect(h.sent()).toHaveLength(3);
+    await pause(-500);
+    await vi.waitFor(() =>
+      expect(h.sent()).toEqual([
+        "mark_through",
+        "mark_unread",
+        "mark_through",
+        "mark_through",
+      ]),
     );
   },
 );

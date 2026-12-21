@@ -371,16 +371,11 @@ export function useReading({
         : undefined;
     }
     /** Whether this visit already caught up to the start message, so pausing
-     * there again, or reaching its end, saves nothing new. Reaching the end
-     * still ends an unread mark made since; pausing part way leaves it. */
+     * part way down it again saves nothing, and leaves an unread mark made
+     * since. Reaching the end always catches up: this device may not know of
+     * a mark made on another, and the relay skips a read it already has. */
     function caughtUpTo(id: string | undefined, atBottom: boolean) {
-      if (!startRead || startRead.id !== id) return false;
-      if (startRead.saving || !atBottom) return true;
-      const { observedCount, manual } = session.unread.snapshot({
-        kind: "channel",
-        channelId,
-      });
-      return !observedCount && manual === "none";
+      return !atBottom && startRead?.id === id;
     }
     // A discrete action (focus, pointer, key, visibility, settling) starts
     // dwell at once. Scroll, list mutations and resizes arrive many times per

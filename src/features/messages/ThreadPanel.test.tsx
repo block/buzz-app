@@ -2305,6 +2305,28 @@ it("seeds with the viewer's own agent in a thread that agent started, keyed by i
   h.render();
   expect(composer).toHaveAttribute("data-seed-id", row.id);
 });
+it("seeds no one while the reply targets another author's message, and the agent again once it doesn't", () => {
+  const h = messagesHarness();
+  h.agents.snapshot = readyAgentChoices([
+    { pubkey: row.authorId, name: "Agent" },
+  ]);
+  h.snapshot.replies = [
+    {
+      ...row,
+      id: "bob",
+      content: "bob asks",
+      createdAt: 2,
+      authorId: "e".repeat(64),
+    },
+    { ...row, id: "agent", content: "agent adds", createdAt: 3 },
+  ];
+  h.render();
+  expect(composerSeed()).toBe(row.authorId);
+  fireEvent.click(screen.getByRole("button", { name: "Reply to bob asks" }));
+  expect(composerSeed()).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "Reply to agent adds" }));
+  expect(composerSeed()).toBe(row.authorId);
+});
 it.each([
   { case: "another author", author: "e".repeat(64) },
   { case: "the viewer", author: viewer },

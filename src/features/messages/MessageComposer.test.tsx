@@ -10825,6 +10825,19 @@ it("follows a plugin's later answers in its own untouched prefill", () => {
   expect(h.input()).toHaveValue("@Bea thanks");
 });
 
+it("withdraws an untouched thread prefill when the thread's seed changes to one that tags no one", () => {
+  const h = mount({
+    threadRootId: "channel-id",
+    threadSeed: startedSeed([first.pubkey]),
+  });
+  h.setProfiles(new Map([[first.pubkey, { name: "Honey", isAgent: true }]]));
+  expect(h.input()).toHaveValue("@Honey ");
+  h.retarget({ threadSeed: { id: "channel-id:other", mentions: [] } });
+  expect(h.input()).toHaveValue("");
+  h.retarget({ threadSeed: startedSeed([first.pubkey]) });
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
 it("starts a workspace's thread composer addressed to its composerDefault, whoever the viewer's latest reply tagged", () => {
   const h = mount({
     threadRootId: "channel-id",

@@ -1089,7 +1089,9 @@ function ThreadMessages({
   // Before the viewer writes, a level one of their own agents started is
   // addressed to that agent, whoever else has replied. Rows resumed from a
   // closed view, or missing older pages, may hide the viewer's own message,
-  // so they never seed it. Keyed by the root, so the agent's next
+  // so they never seed it. A reply aimed at another author's message answers
+  // that author, not the agent: it seeds no one, under its own key, so the
+  // untouched tag is withdrawn and comes back when the target is dropped. Keyed by the root, so the agent's next
   // reply doesn't bring back a tag the viewer removed. Undefined until the
   // first page lands: the seeded root is not yet the thread.
   const threadSeed = useMemo(() => {
@@ -1106,17 +1108,26 @@ function ThreadMessages({
       snapshot.resumed
     )
       return own;
-    return agentChoices.identities.some(
-      (choice) => choice.pubkey === root.authorId && !choice.deleting,
+    if (
+      !agentChoices.identities.some(
+        (choice) => choice.pubkey === root.authorId && !choice.deleting,
+      )
     )
+      return undefined;
+    const target = replyParent
+      ? snapshot.replies.find((row) => row.id === replyParent)
+      : root;
+    return target?.authorId === root.authorId
       ? { id: root.id, mentions: [root.authorId] }
-      : undefined;
+      : { id: `${root.id}:${replyParent}`, mentions: [] };
   }, [
     snapshot.status,
     snapshot.root,
     snapshot.canLoadMore,
     snapshot.limited,
     snapshot.resumed,
+    snapshot.replies,
+    replyParent,
     levelRows,
     session.viewer,
     agentChoices,

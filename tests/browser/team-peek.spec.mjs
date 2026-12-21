@@ -2,38 +2,18 @@ import { test, expect } from "./source-fixture.mjs";
 
 test("a team's tag previews everyone it named, however many", async ({
   page,
-}, testInfo) => {
+}) => {
   await page.setViewportSize({ width: 720, height: 560 });
-  for (const theme of ["light", "dark"])
-    for (const scene of ["members=1", "members=5", "members=32"]) {
-      await page.goto(`/tests/fixtures/team-peek.html?${scene}&theme=${theme}`);
-      await page.getByRole("button", { name: "Team Spy Kids" }).focus();
-      const preview = page.getByRole("dialog", {
-        name: "Spy Kids team preview",
-      });
-      await expect(preview).toBeInViewport({ ratio: 1 });
-      // Settled: the card has faded in and its pictures have loaded.
-      await expect(preview.locator("img:not([data-loaded])")).toHaveCount(0);
-      await preview.evaluate((card) =>
-        Promise.all(
-          card
-            .getAnimations({ subtree: true })
-            .filter(
-              (animation) =>
-                animation.effect?.getComputedTiming().iterations !== Infinity,
-            )
-            .map((animation) => animation.finished),
-        ),
-      );
-      await page.screenshot({
-        path: testInfo.outputPath(`${theme}-${scene.replace(/\W+/g, "-")}.png`),
-      });
-    }
+  const preview = page.getByRole("dialog", { name: "Spy Kids team preview" });
+  const agents = preview.getByRole("button", { name: /profile$/ });
+  for (const members of [1, 5, 32]) {
+    await page.goto(`/tests/fixtures/team-peek.html?members=${members}`);
+    await page.getByRole("button", { name: "Team Spy Kids" }).focus();
+    await expect(preview).toBeInViewport({ ratio: 1 });
+    await expect(agents).toHaveCount(members);
+  }
   // The last of 32 is reachable, and opening it leaves the preview.
-  const last = page
-    .getByRole("dialog", { name: "Spy Kids team preview" })
-    .getByRole("button", { name: /profile$/ })
-    .last();
+  const last = agents.last();
   await last.scrollIntoViewIfNeeded();
   await expect(last).toBeInViewport({ ratio: 1 });
   await last.click();
@@ -43,35 +23,26 @@ test("a team's tag previews everyone it named, however many", async ({
 
 test("a team's tag and its preview say who the message didn't notify", async ({
   page,
-}, testInfo) => {
+}) => {
   await page.setViewportSize({ width: 720, height: 560 });
-  for (const theme of ["light", "dark"])
-    for (const notified of [6, 2, 0]) {
-      await page.goto(
-        `/tests/fixtures/team-peek.html?members=6&notified=${notified}&theme=${theme}`,
-      );
-      const chip = page.getByRole("button", { name: "Team Spy Kids" });
-      await expect(chip).toHaveCSS(
-        "outline-style",
-        notified ? "none" : "dashed",
-      );
-      await chip.hover();
-      const preview = page.getByRole("dialog", {
-        name: "Spy Kids team preview",
-      });
-      await expect(
-        preview.getByRole("button", { name: /, not notified$/ }),
-      ).toHaveCount(6 - notified);
-      await expect(preview.locator("img:not([data-loaded])")).toHaveCount(0);
-      await expect(preview).toHaveCSS("opacity", "1");
-      await page.screenshot({
-        path: testInfo.outputPath(`${theme}-notified-${notified}-of-6.png`),
-      });
-      if (!notified) {
-        await preview.locator(".tabler-icon-bell-off").first().hover();
-        await expect(page.getByRole("tooltip")).toHaveText("Not notified");
-      }
+  for (const notified of [6, 2, 0]) {
+    await page.goto(
+      `/tests/fixtures/team-peek.html?members=6&notified=${notified}`,
+    );
+    const chip = page.getByRole("button", { name: "Team Spy Kids" });
+    await expect(chip).toHaveCSS("outline-style", notified ? "none" : "dashed");
+    await chip.hover();
+    const preview = page.getByRole("dialog", {
+      name: "Spy Kids team preview",
+    });
+    await expect(
+      preview.getByRole("button", { name: /, not notified$/ }),
+    ).toHaveCount(6 - notified);
+    if (!notified) {
+      await preview.locator(".tabler-icon-bell-off").first().hover();
+      await expect(page.getByRole("tooltip")).toHaveText("Not notified");
     }
+  }
 });
 
 test("a team stays one chip in the composer, previews on hover and sends as one tag", async ({

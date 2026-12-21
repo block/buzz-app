@@ -92,6 +92,9 @@ export const POST_WRITE_SYNC_DEBOUNCE_MS = 1_000;
 /** Longest wait before an own-message-from-elsewhere check fires during a
  * stream, as a multiple of `postWriteSyncDebounceMs`. */
 const CHECK_MAX_WAIT_FACTOR = 1.5;
+/** Signals of this client's latest writes it remembers, so it can tell them
+ * from another device's; forgetting one costs one extra read. */
+const OWN_SIGNALS_MAX = 16;
 const CONVERSATIONS = new Set(["channel", "dm", "solo"]);
 
 export const activityRowKey = (row: Pick<ActivityRow, "kind" | "id">) =>
@@ -579,6 +582,7 @@ export class ActivityStore {
   // Only the reading handle retains the marks whose outcomes it needs.
   private readonly appliedThrough = new WeakSet<ReadIntent>();
 
+  private ownSignals: readonly string[] = [];
   private readonly inFlight = new Set<ReadIntent>();
   /** Intents already counted once toward `writeOutcomes.unknown` so backoff
    * retries during an outage never multiply `unknown` counts. */
@@ -720,6 +724,17 @@ export class ActivityStore {
   /** Sends follows beside the mark queue, so neither waits for the other. The
    * rows they change are left to the caller's next `refresh()`. */
   sendFollows = (intents: readonly ReadIntent[]) => this.write(intents);
+
+  /** Whether the relay advertised `buzz-v1-read-state-signal` in NIP-11. */
+  get supportsReadStateSignal() {
+    return this.host.readStateSignal === true;
+  }
+
+  /** Whether this client's own write sent the read-state signal with this
+   * content. The read after every write already covers it. */
+  sentSignal(content: string) {
+    return this.ownSignals.includes(content);
+  }
 
   /** Whether a `carry_state` import was already saved, here or by another
    * window; if so, the carried mutes still pending in shared storage become the
@@ -1469,6 +1484,10 @@ export class ActivityStore {
         }),
         intents.length,
       );
+      if (parsed.signal !== undefined)
+        this.ownSignals = [...this.ownSignals, parsed.signal].slice(
+          -OWN_SIGNALS_MAX,
+        );
       parsed.outcomes.forEach((outcome, at) => {
         if (outcome === "unknown") countUnknown(intents[at]);
         else this.writeOutcomes[outcome]++;

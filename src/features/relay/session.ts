@@ -5685,6 +5685,7 @@ export function createRelaySession(
         channels.queries.subscribeList(listener, { traffic: false }),
       subscribeMuted: (listener) =>
         sidebarPreferences.queries.subscribe(listener),
+      follow: (filters, sink) => traffic?.followOwn?.(filters, sink),
     });
   const isBadgeReady = () => {
     const list = channels.queries.list();

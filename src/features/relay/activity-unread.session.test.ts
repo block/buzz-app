@@ -1,7 +1,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ActivityApiHost } from "./activity-api";
 import type { ReadFilter, RelayEvent } from "./events";
-import type { LiveCallbacks, LiveProvenance } from "./live";
+import type { LiveCallbacks, LiveProvenance, OwnFilter, OwnSink } from "./live";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
 import { hasUnread } from "./inbox";
@@ -64,6 +64,7 @@ function setup(
   let state: LiveCallbacks["state"] = () => {};
   let journal: ReadJournal | undefined;
   const published: RelayEvent[] = [];
+  const follows: { filters: readonly OwnFilter[]; sink: OwnSink }[] = [];
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
@@ -99,7 +100,15 @@ function setup(
         receive = callbacks.receive;
         established = callbacks.established;
         state = callbacks.state;
-        return { update() {}, retry() {}, dispose() {} };
+        return {
+          update() {},
+          retry() {},
+          dispose() {},
+          followOwn(filters, sink) {
+            follows.push({ filters, sink });
+            return () => {};
+          },
+        };
       },
     },
     {
@@ -132,6 +141,7 @@ function setup(
     viewer,
     relayKey,
     published,
+    follows,
     receive,
     snapshot,
     establish: (...args: Parameters<LiveCallbacks["established"]>) =>
@@ -1472,4 +1482,123 @@ it("a tag makes later untagged replies count once the relay's list is read, exce
   expect(lookups.some((filter) => filter["#e"]?.includes(activeRoot.id))).toBe(
     false,
   );
+});
+
+/** A connected session whose relay lists the read-state signal, after its
+ * reconnect read. */
+async function signalled() {
+  vi.useFakeTimers();
+  const relay = scriptedRelay({ readStateSignal: true });
+  for (let at = 0; at < 20; at++)
+    relay.read({ rows: [], totals: null, marker: `100.${at + 6}` });
+  const h = setup(
+    memoryStorage(saved(true), CARRIED_FLAGS),
+    "1",
+    keypair(),
+    keypair(),
+    { activityApi: relay.host },
+  );
+  const connect = async () => {
+    h.state({ status: "connected", routes: [] });
+    h.establish(undefined, { route: "membership", continuous: true });
+    await vi.advanceTimersByTimeAsync(0);
+  };
+  await connect();
+  h.follows[0]?.sink.eose();
+  await vi.advanceTimersByTimeAsync(10_000);
+  return {
+    ...h,
+    relay,
+    connect,
+    signal: (content: string) =>
+      h.follows.at(-1)?.sink.event(
+        signed(h.relayKey, {
+          kind: 24260,
+          created_at: 1,
+          tags: [["p", h.viewer.pubkey]],
+          content,
+        }),
+      ),
+  };
+}
+
+it("a read-state signal reads the list within two seconds, once for a burst", async () => {
+  const h = await signalled();
+  expect(h.follows.map(({ filters }) => filters)).toEqual([
+    [{ kinds: [24260], "#p": [h.viewer.pubkey], limit: 0 }],
+  ]);
+  const before = h.relay.reads().length;
+  h.signal("elsewhere-1");
+  h.signal("elsewhere-2");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.relay.reads()).toHaveLength(before + 1);
+  h.signal("elsewhere-3");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.relay.reads()).toHaveLength(before + 2);
+});
+
+it("a reconnect asks for the signal again and reads after the relay has it", async () => {
+  const h = await signalled();
+  h.state({ status: "retrying", routes: [] });
+  h.follows[0]?.sink.closed("disconnected: live connection lost");
+  await h.connect();
+  expect(h.follows).toHaveLength(2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  const before = h.relay.reads().length;
+  // A slow answer: the reconnect read ran before the signal was live.
+  h.follows[1]?.sink.eose();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.relay.reads()).toHaveLength(before + 1);
+});
+
+it("a renewal, which replaces the socket without a reconnect, asks again", async () => {
+  const h = await signalled();
+  h.follows[0]?.sink.closed("disconnected: live connection lost");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.follows).toHaveLength(2);
+});
+
+it("the signal of this client's own mark adds no read, even before the answer", async () => {
+  const h = await signalled();
+  await h.session.unread.ensure();
+  let answer = () => {};
+  const { request } = h.relay.host;
+  h.relay.host.request = async (path, body, signal) => {
+    if (body !== undefined)
+      await new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+    return request(path, body, signal);
+  };
+  h.relay.write({ outcomes: ["applied"], rows: [], signal: "mine" });
+  // The empty roster read on connect dropped the channel; joining it reads.
+  h.receive([
+    roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 20),
+    metadata(h.relayKey, CHANNEL, CHANNEL, 20),
+  ]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  const before = h.relay.reads().length;
+  h.receive([message(h.peer, CHANNEL, "newer", 30)], {
+    phase: "live",
+    channelId: CHANNEL,
+  });
+  await h.session.unread.markChannelRead(CHANNEL);
+  await vi.advanceTimersByTimeAsync(0);
+  h.signal("mine");
+  await vi.advanceTimersByTimeAsync(3_000);
+  expect(h.relay.reads()).toHaveLength(before);
+  answer();
+  // Only the read that follows every write.
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.relay.writes()).toHaveLength(1);
+  expect(h.relay.reads()).toHaveLength(before + 1);
+});
+
+it("does not ask for the signal on a relay that does not list it", async () => {
+  vi.useFakeTimers();
+  const h = setup();
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.follows).toEqual([]);
 });

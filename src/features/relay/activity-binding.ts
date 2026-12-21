@@ -1,8 +1,9 @@
 /**
  * When a session's relay activity list reads `since`, per
  * `docs/buzz-v1-activity.md` "What a client does": on start, on reconnect
- * after a random 0–10 s, when the window gains focus, and after joining a
- * channel. Live messages change rows in between, and the NIP-RS carryover runs
+ * after a random 0–10 s, when the window gains focus, after joining a
+ * channel, and when the relay signals that another device changed read state.
+ * Live messages change rows in between, and the NIP-RS carryover runs
  * as soon as it can.
  */
 
@@ -12,14 +13,19 @@ import {
   type CarryoverSource,
 } from "./activity-carryover";
 import { createFollowRelay, type FollowChoices } from "./activity-follows";
+import { READ_STATE_SIGNAL_KIND } from "./activity-api";
 import type { ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
 import type { CarryoverChannel } from "./unread";
+import type { OwnFilter, OwnSink } from "./live";
 
 /** The longest a reconnect waits before its `since` read, so clients that
  * reconnect together after a relay restart spread their reads. */
 export const RECONNECT_JITTER_MS = 10_000;
+/** The longest a read-state signal waits before its `since` read. Signals
+ * that arrive meanwhile share that read. */
+export const SIGNAL_JITTER_MS = 2_000;
 /** Minimum gap after a successful read before a window `focus` event triggers
  * another `since` read, preventing rapid alt-tab bursts from spending shared
  * API quota. */
@@ -40,6 +46,11 @@ export type RelayActivityBinding = Readonly<{
   followerMuted?: () => ReadonlySet<string> | undefined;
   subscribeRoster(listener: () => void): () => void;
   subscribeMuted(listener: () => void): () => void;
+  /** A live-only REQ on the current connection; undefined without one. */
+  follow?: (
+    filters: readonly OwnFilter[],
+    sink: OwnSink,
+  ) => (() => void) | undefined;
   random?: () => number;
   target?: Pick<EventTarget, "addEventListener" | "removeEventListener">;
 }>;
@@ -79,6 +90,54 @@ function joinWatcher(
   };
 }
 
+/** Reads `since` when the relay signals a change this client did not make. */
+function signalFollower(
+  store: ActivityStore,
+  viewer: string,
+  follow: NonNullable<RelayActivityBinding["follow"]>,
+  random: () => number,
+  /** The REQ is live: a read from now on misses nothing. */
+  established: () => void,
+) {
+  let stop: (() => void) | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let waiting: string[] = [];
+  const read = async () => {
+    // A signal can arrive before the answer to the write that sent it.
+    await store.whenFlushed();
+    timer = undefined;
+    const signals = waiting;
+    waiting = [];
+    if (!signals.every((signal) => store.sentSignal(signal)))
+      await store.sync();
+  };
+  const connected = () => {
+    stop ??= follow(
+      [{ kinds: [READ_STATE_SIGNAL_KIND], "#p": [viewer], limit: 0 }],
+      {
+        event(event) {
+          waiting.push(event.content);
+          timer ??= setTimeout(() => void read(), random() * SIGNAL_JITTER_MS);
+        },
+        eose: established,
+        closed(reason) {
+          stop = undefined;
+          // A renewal replaces the socket without a reconnect.
+          if (reason.startsWith("disconnected:")) queueMicrotask(connected);
+        },
+      },
+    );
+  };
+  return {
+    /** Subscribes, unless the REQ is already open or waiting for a socket. */
+    connected,
+    dispose() {
+      clearTimeout(timer);
+      stop?.();
+    },
+  };
+}
+
 /** Starts the list's reads and the one-time carryover from NIP-RS. `dispose`
  * also disposes the store. */
 export function bindRelayActivity({
@@ -89,6 +148,7 @@ export function bindRelayActivity({
   followerMuted,
   subscribeRoster,
   subscribeMuted,
+  follow,
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
 }: RelayActivityBinding) {
@@ -130,6 +190,14 @@ export function bindRelayActivity({
       readFollows();
     });
   };
+  const syncSoon = () => {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(catchUp, random() * RECONNECT_JITTER_MS);
+  };
+  const signals =
+    follow && store.supportsReadStateSignal
+      ? signalFollower(store, source.viewer, follow, random, syncSoon)
+      : undefined;
   /** Trigger `mutes.follow()` only on the transition into ready-after-move or when an
    * unsettled mute outcome gets a new post-write `since` read, avoiding a full
    * row scan on every unrelated live message or read emit. */
@@ -197,11 +265,12 @@ export function bindRelayActivity({
     mute: (channelId: string, muted: boolean) =>
       mutes.request(channelId, muted ? "muted" : "default"),
     reconnect() {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(catchUp, random() * RECONNECT_JITTER_MS);
+      signals?.connected();
+      syncSoon();
     },
     dispose() {
       closed = true;
+      signals?.dispose();
       clearTimeout(reconnectTimer);
       target?.removeEventListener("focus", onFocus);
       for (const stop of stops) stop();

@@ -751,6 +751,7 @@ export async function connectBrokerTransport(
     activityApi?: boolean;
     activityCarryState?: boolean;
     activityFollowSync?: boolean;
+    activityReadStateSignal?: boolean;
     liveLag?: unknown;
     scheduledSends?: unknown;
   };
@@ -1225,6 +1226,9 @@ export async function connectBrokerTransport(
               : {}),
             ...(session.activityFollowSync === true
               ? { followSync: true }
+              : {}),
+            ...(session.activityReadStateSignal === true
+              ? { readStateSignal: true }
               : {}),
             request: async (path: string, body: unknown, signal: AbortSignal) =>
               fetch(brokerActivityPath(endpoint, path), {

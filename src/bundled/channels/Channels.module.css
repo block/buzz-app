@@ -559,10 +559,13 @@ details:not([open]) > summary .sectionChevron {
 .timelinePlaceholder {
   flex: 1;
 }
-/* The loading mark fills the timeline's slot, so it sits centered in it. */
+/* The slot the loading placeholders fill, edge to edge: their waiting area
+   (.timelineWaiting in Messages.module.css) brings the timeline's own side
+   insets, so they sit where its rows will. */
 .timelineLoading {
   display: flex;
   flex-direction: column;
+  padding-inline: 0;
 }
 .panelStack {
   /* A saved width is in pixels; the conversation's minimum follows the interface size. */

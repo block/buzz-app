@@ -113,18 +113,45 @@ const MODEL_FILTER = "DATABRICKS_MODEL_FILTER";
  * without patterns every model is. It only hides models from pickers:
  * Databricks still decides access, and `offers()` checks the unfiltered list. */
 export function modelFilter(value: unknown): (id: string) => boolean {
-  const patterns = String(value ?? "")
+  const patterns = modelPatterns(value);
+  return (id) => !patterns.length || patterns.some((matches) => matches(id));
+}
+
+/** `databricks_v2`'s listed models. Several patterns also say which to
+ * prefer: models sort by the first pattern they match, in goose's order
+ * within one, and of models with the same name after the last `.`, only the
+ * most preferred is listed. */
+function preferredModels(ids: readonly string[], value: unknown): string[] {
+  const patterns = modelPatterns(value);
+  if (patterns.length < 2) return ids.filter(modelFilter(value));
+  const ranked = ids
+    .map((id) => ({ id, rank: patterns.findIndex((matches) => matches(id)) }))
+    .filter(({ rank }) => rank >= 0)
+    .sort((a, b) => a.rank - b.rank);
+  const names = new Set<string>();
+  return ranked
+    .map(({ id }) => id)
+    .filter((id) => {
+      const name = id.slice(id.lastIndexOf(".") + 1);
+      if (names.has(name)) return false;
+      names.add(name);
+      return true;
+    });
+}
+
+function modelPatterns(value: unknown): ((id: string) => boolean)[] {
+  return String(value ?? "")
     .split(",")
     .map((pattern) => pattern.trim())
-    .filter(Boolean);
-  if (!patterns.length) return () => true;
-  const glob = (pattern: string) =>
-    pattern
-      .replace(/[\\^$.+()[\]{}|/]/g, "\\$&")
-      .replace(/\*/g, ".*")
-      .replace(/\?/g, ".");
-  const matcher = new RegExp(`^(?:${patterns.map(glob).join("|")})$`, "s");
-  return (id) => matcher.test(id);
+    .filter(Boolean)
+    .map((pattern) => {
+      const glob = pattern
+        .replace(/[\\^$.+()[\]{}|/]/g, "\\$&")
+        .replace(/\*/g, ".*")
+        .replace(/\?/g, ".");
+      const matcher = new RegExp(`^(?:${glob})$`, "s");
+      return (id: string) => matcher.test(id);
+    });
 }
 
 /** Providers Goose reviews refuse: contained agents can write Copilot's sign-in
@@ -301,7 +328,7 @@ export class GooseSetup {
       routeOf(current) ||
       offered.some((model) => model.id === current)
         ? offered
-        : [{ id: current, label: current }, ...offered];
+        : [{ id: current, label: current, unlisted: true }, ...offered];
     const prefixes = id?.startsWith("databricks")
       ? DATABRICKS_LABEL_PREFIXES
       : undefined;
@@ -344,7 +371,10 @@ export class GooseSetup {
         const found = served.find((item) => item.id === wanted);
         if (!found) return undefined;
         // Labelled beside the listed models, so it reads apart from them.
-        const label = formatModelChoices([...named, found], prefixes).at(-1);
+        const label = formatModelChoices(
+          [...named, { ...found, unlisted: true }],
+          prefixes,
+        ).at(-1);
         const [offers] = await read([found.id]);
         return pick(label ?? found, offers);
       },
@@ -513,7 +543,7 @@ export class GooseSetup {
       include && !shown.some((model) => model.id === include)
         ? kept(models.all).find((model) => model.id === include)
         : undefined;
-    return extra ? [extra, ...shown] : shown;
+    return extra ? [{ ...extra, unlisted: true }, ...shown] : shown;
   }
 
   private supported(id: string): Promise<SupportedModels> {
@@ -545,14 +575,14 @@ export class GooseSetup {
           id === "databricks_v2"
             ? import.meta.env.VITE_BUZZ_DATABRICKS_MODEL_FILTER
             : undefined;
-        const listed = modelFilter(
-          configuredFilter != null ? configuredFilter : defaultFilter,
-        );
-        const all = models.map((model) => ({ id: model, label: model }));
-        return {
-          all,
-          listed: all.filter((model) => listed(model.id)),
-        };
+        const filterValue =
+          configuredFilter != null ? configuredFilter : defaultFilter;
+        const listed =
+          id === "databricks_v2"
+            ? preferredModels(models, filterValue)
+            : models.filter(modelFilter(filterValue));
+        const choice = (model: string) => ({ id: model, label: model });
+        return { all: models.map(choice), listed: listed.map(choice) };
       });
       models.catch(() => this.live.delete(id));
       this.live.set(id, models);

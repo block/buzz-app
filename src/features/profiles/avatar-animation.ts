@@ -208,9 +208,9 @@ const PLAY_MS = 2500;
 const PLAY_MAX_MS = 5000;
 
 /** How long one play of an animation lasts: whole loops for about 2.5 s, or
- * 5 s of a longer loop. */
+ * 5 s of a longer loop, or of one that doesn't say how long it is. */
 export function avatarPlayMs(loopMs: number) {
-  if (loopMs >= PLAY_MAX_MS) return PLAY_MAX_MS;
+  if (!(loopMs > 0 && loopMs < PLAY_MAX_MS)) return PLAY_MAX_MS;
   const loops = Math.min(
     Math.max(1, Math.round(PLAY_MS / loopMs)),
     Math.floor(PLAY_MAX_MS / loopMs),

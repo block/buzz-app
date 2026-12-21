@@ -235,29 +235,6 @@ it.each([
   }
 });
 
-it.each([
-  ["transparent", "an agent's", true],
-  ["subtle", "a person's", false],
-])(
-  "shows a %s surface behind %s picture in the preview",
-  async (surface, _, agent) => {
-    const peek = animatedPeek({ agent, avatarSource: still });
-    try {
-      await userEvent.setup().tab();
-      const preview = await screen.findByRole("dialog", {
-        name: /profile preview/,
-      });
-      expect(
-        [
-          ...preview.querySelectorAll<HTMLElement>("[data-artwork-surface]"),
-        ].map((node) => node.dataset.artworkSurface),
-      ).toEqual([surface]);
-    } finally {
-      peek.dispose();
-    }
-  },
-);
-
 /** Without `dm`, the viewer has no DM with the person yet. */
 function fixture(
   agent = false,

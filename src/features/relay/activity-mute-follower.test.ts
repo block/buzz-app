@@ -134,6 +134,8 @@ it("sends a mute the preferences already show when the relay row disagrees", asy
     { intents: [setState(CHANNEL, "muted")] },
   ]);
   expect(h.store.pendingMutes.size).toBe(0);
+  // Applied without an echoed row: the listed row shows it anyway.
+  expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.muted).toBe(true);
   h.mutes.dispose();
 });
 

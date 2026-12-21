@@ -51,6 +51,7 @@ function setup(
     activityApi?: ActivityApiHost;
     query?: () => Promise<RelayEvent[]>;
   } = {},
+  preferredMutes?: string[],
 ) {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", flag);
   const relayKey = keypair();
@@ -69,6 +70,16 @@ function setup(
       query: async () => [],
       media: () => undefined,
       activityApi: relay.host,
+      ...(preferredMutes
+        ? {
+            decodeSidebarPreferences: async () => ({
+              sections: [],
+              assignments: {},
+              starred: [],
+              muted: preferredMutes,
+            }),
+          }
+        : {}),
       ...relayHost,
       readState: {
         decode: async (events: readonly RelayEvent[]) =>
@@ -130,13 +141,24 @@ it("a cold start shows the saved relay row before any read", () => {
 
 it("the relay's mutes decide once read this session, and not before carryover or in shadow mode", async () => {
   vi.useFakeTimers();
+  const listed = "a5f83450-f4a9-41a6-8190-73d99d534a8e";
   const list = {
     ...saved(false),
-    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
+    rows: [conversationRow(listed, { unread: false, muted: false })],
   };
   const muted = (h: ReturnType<typeof setup>) =>
     h.session.relayActivity?.muted();
-  const h = setup(memoryStorage(list, CARRIED_FLAGS));
+  // Both muted in preferences; the relay unmuted `listed` elsewhere and does
+  // not list CHANNEL.
+  const h = setup(
+    memoryStorage(list, CARRIED_FLAGS),
+    "1",
+    keypair(),
+    keypair(),
+    {},
+    [listed, CHANNEL],
+  );
+  await h.session.sidebarPreferences.ensure();
   // Saved rows can predate an unmute made elsewhere while the app was closed.
   expect(muted(h)).toBeUndefined();
   for (let read = 0; read < 8; read++)
@@ -145,6 +167,11 @@ it("the relay's mutes decide once read this session, and not before carryover or
   h.establish(undefined, { route: "membership", continuous: false });
   await vi.advanceTimersByTimeAsync(10_000);
   expect(muted(h)).toEqual([CHANNEL]);
+  // A mute counts before the relay answers.
+  h.relay.write({ outcomes: ["unknown"], rows: [] });
+  void h.session.relayActivity?.mute(listed, true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(muted(h)).toEqual([listed, CHANNEL]);
   expect(muted(setup(memoryStorage(list)))).toBeUndefined();
   expect(
     muted(setup(memoryStorage(list, CARRIED_FLAGS), "shadow")),

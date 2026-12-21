@@ -30,7 +30,16 @@ export function useRelayMutes({ relayActivity }: RelaySession) {
 
 /** Observe only confirmed mutes; optimistic menu intents do not quiet unread. */
 export function useConfirmedMute(session: RelaySession, channelId: string) {
-  const relay = useRelayMutes(session);
+  const { relayActivity } = session;
+  const getRelay = useCallback(
+    () => relayActivity?.muted()?.includes(channelId),
+    [relayActivity, channelId],
+  );
+  const relay = useSyncExternalStore(
+    relayActivity?.subscribeMuted ?? noSubscribe,
+    getRelay,
+    getRelay,
+  );
   const get = useCallback(() => {
     const snapshot = session.sidebarPreferences.snapshot();
     return !snapshot.cached && !!snapshot.data?.muted.includes(channelId);
@@ -40,7 +49,7 @@ export function useConfirmedMute(session: RelaySession, channelId: string) {
     get,
     get,
   );
-  return relay ? relay.includes(channelId) : preferred;
+  return relay ?? preferred;
 }
 
 /**

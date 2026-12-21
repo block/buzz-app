@@ -97,7 +97,7 @@ import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
 import { createUnread } from "./unread";
 import { activityV1Mode, type ActivityV1Mode } from "./activity-flag";
-import { createActivityStore, type ActivityState } from "./activity-store";
+import { createActivityStore } from "./activity-store";
 import {
   browserActivityStorage,
   type ActivityStorage,
@@ -2295,11 +2295,12 @@ export function createRelaySession(
     : unread.capability;
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
-  let relayMuteRows: ActivityState["rows"] | undefined;
+  let relayMuteInputs: readonly unknown[] = [];
   let relayMuteIds: readonly string[] = [];
-  /** The relay's muted conversations once carried and read this session
-   * (saved rows can predate a change made elsewhere): the same array until
-   * it changes. */
+  /** Muted conversations once the relay is carried and read this session
+   * (saved rows can predate a change made elsewhere): a mute not yet
+   * confirmed, else the relay's row, else, for a conversation the list does
+   * not hold, the confirmed preference. The same array until it changes. */
   const relayMutes = (): readonly string[] | undefined => {
     if (
       activityMode !== "on" ||
@@ -2309,18 +2310,29 @@ export function createRelaySession(
       return;
     const { status, rows } = relayActivity.snapshot();
     if (status !== "ready" && status !== "stale") return;
-    if (rows !== relayMuteRows) {
-      relayMuteRows = rows;
-      const ids = [...rows.values()]
-        .filter((row) => row.kind !== "thread" && row.muted)
-        .map((row) => row.channelId)
-        .sort();
-      if (
-        ids.length !== relayMuteIds.length ||
-        ids.some((id, index) => id !== relayMuteIds[index])
-      )
-        relayMuteIds = ids;
-    }
+    const preferences = sidebarPreferences.queries.snapshot();
+    const preferred =
+      preferences.status === "unsupported"
+        ? []
+        : preferences.cached
+          ? undefined
+          : preferences.data?.muted;
+    if (!preferred) return;
+    const inputs = [rows, relayActivity.pendingMutesVersion, preferred];
+    if (inputs.every((input, index) => input === relayMuteInputs[index]))
+      return relayMuteIds;
+    relayMuteInputs = inputs;
+    const muted = new Map(preferred.map((id) => [id, true]));
+    for (const row of rows.values())
+      if (row.kind !== "thread") muted.set(row.channelId, row.muted);
+    for (const [id, state] of relayActivity.pendingMutes)
+      muted.set(id, state === "muted");
+    const ids = [...muted.keys()].filter((id) => muted.get(id)).sort();
+    if (
+      ids.length !== relayMuteIds.length ||
+      ids.some((id, index) => id !== relayMuteIds[index])
+    )
+      relayMuteIds = ids;
     return relayMuteIds;
   };
   const inboxFeed = createInboxFeed({
@@ -4236,19 +4248,26 @@ export function createRelaySession(
             },
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
-            /** The relay's confirmed mutes while its rows are on screen
-             * (`on` mode, carried, read this session), when they decide over sidebar
-             * preferences; undefined otherwise. */
+            /** Muted conversations while the relay decides (`on` mode,
+             * carried, read this session); undefined otherwise, when sidebar
+             * preferences decide. */
             muted: relayMutes,
             /** Notifies when `muted()` changes. */
             subscribeMuted(listener: () => void) {
               let last = relayMutes();
-              return relayActivity.subscribe(() => {
+              const changed = () => {
                 const next = relayMutes();
                 if (next === last) return;
                 last = next;
                 listener();
-              });
+              };
+              const stops = [
+                relayActivity.subscribe(changed),
+                sidebarPreferences.queries.subscribe(changed),
+              ];
+              return () => {
+                for (const stop of stops) stop();
+              };
             },
             /** Sends a mute the sidebar preferences already show, and
              * answers the relay's outcome. */

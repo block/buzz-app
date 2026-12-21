@@ -235,6 +235,10 @@ function optimistic(intent: ReadIntent, row: ActivityRow): ActivityRow {
     case "mark_unread":
       // A muted row is never unread; the flag shows once it is unmuted.
       return { ...row, unread: !row.muted };
+    case "set_state":
+      return intent.state === "muted"
+        ? { ...row, muted: true, unread: false }
+        : { ...row, muted: false };
     default:
       return row;
   }
@@ -454,6 +458,8 @@ export class ActivityStore {
   private mutesMoved: boolean;
   private readonly _pendingMutes: Map<string, "muted" | "default">;
   private readonly clearedPendingMutes = new Set<string>();
+  private pendingVersion = 0;
+  private emitQueued = false;
   private flagsOwed = false;
   private flagsQueued = false;
   private nipRsSettled: boolean;
@@ -603,12 +609,28 @@ export class ActivityStore {
     return this._pendingMutes;
   }
 
+  /** Changes whenever `pendingMutes` does; subscribers hear of it. */
+  get pendingMutesVersion() {
+    return this.pendingVersion;
+  }
+
+  private pendingMutesChanged() {
+    this.pendingVersion++;
+    this.persistFlagsSoon();
+    if (this.emitQueued) return;
+    this.emitQueued = true;
+    queueMicrotask(() => {
+      this.emitQueued = false;
+      this.emit();
+    });
+  }
+
   setPendingMute(channelId: string, state: "muted" | "default") {
     if (this.closed || !isValidActivityChannelId(channelId)) return;
     this.clearedPendingMutes.delete(channelId);
     if (this._pendingMutes.get(channelId) === state) return;
     this._pendingMutes.set(channelId, state);
-    this.persistFlagsSoon();
+    this.pendingMutesChanged();
   }
 
   clearPendingMute(channelId: string, expectedState?: "muted" | "default") {
@@ -620,7 +642,7 @@ export class ActivityStore {
       return;
     if (!this._pendingMutes.delete(channelId)) return;
     this.clearedPendingMutes.add(channelId);
-    this.persistFlagsSoon();
+    this.pendingMutesChanged();
   }
 
   get writesOpen() {
@@ -1290,9 +1312,22 @@ export class ActivityStore {
           intents.slice(at, at + ACTIVITY_MAX_INTENTS),
         );
         if (gone()) return stop(write.retryAfterMs);
+        // An applied `set_state` can come back without its row: show it on
+        // the listed row until a newer read says otherwise.
+        let muted = false;
+        write.outcomes.forEach((outcome, index) => {
+          const intent = intents[at + index];
+          if (outcome !== "applied" || intent?.type !== "set_state") return;
+          const row = this.list.rowFor(intent);
+          if (
+            row &&
+            (this.rowReadSeq.get(activityRowKey(row)) ?? 0) <= readSeqAtDispatch
+          )
+            muted = !!this.list.intend(intent) || muted;
+        });
         const echoed = this.applyEchoedRows(write.rows, readSeqAtDispatch);
         this.list.trim();
-        if (echoed.length) this.persist();
+        if (echoed.length || muted) this.persist();
         this.emit();
         if (write.failed || write.retryAfterMs > 0)
           return stop(write.retryAfterMs);

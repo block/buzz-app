@@ -117,6 +117,8 @@ it("renews a held sign-in when the server needs a recent one, without signing ou
   const block = federatedFixture("block");
   block.publish({ status: "signed-in" });
   const pub = publicServer();
+  // Native keeps the session and records the refusal as its failure.
+  pub.publish({ failure: "fresh-authentication-required" });
   const retry = vi.fn();
   render(
     <CommunitySignIn
@@ -127,6 +129,8 @@ it("renews a held sign-in when the server needs a recent one, without signing ou
       memberships={memberships}
     />,
   );
+  // One explanation, not a second "Sign-in did not finish" alert.
+  expect(screen.getAllByRole("alert")).toHaveLength(1);
   expect(screen.getByRole("alert")).toHaveTextContent(
     "Builderlab needs you to sign in again to continue.",
   );

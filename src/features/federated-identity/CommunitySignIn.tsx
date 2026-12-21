@@ -408,7 +408,9 @@ function SignInButton({
             ? "Sign in again"
             : `Sign in with ${server}`}
       </Button>
-      {(failure || state.failure) && (
+      {/* A renewal that fails rejects signIn, so `failure` covers it; the held
+          session's own failure is the refusal already explained above. */}
+      {(failure || (!renew && state.failure)) && (
         <p role="alert" className="text-body-sm text-danger">
           {recoveryMessage(failure || state.failure || "")}
         </p>

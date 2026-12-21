@@ -204,8 +204,9 @@ export const inActivity = (row: ActivityRow) =>
   row.unread && row.kind !== "channel" && !!row.preview;
 
 /** A row back in its wire shape, so a list kept across restarts is parsed
- * again by `parseActivityPage`, exactly as the relay's own pages are. */
-export function activityRowWire(row: ActivityRow) {
+ * again by `parseActivityPage`, exactly as the relay's own pages are. `text`
+ * keeps the text Activity needs. */
+export function activityRowWire(row: ActivityRow, text = true) {
   return {
     kind: row.kind,
     id: row.id,
@@ -216,7 +217,7 @@ export function activityRowWire(row: ActivityRow) {
       id: row.preview.id,
       pubkey: row.preview.pubkey,
       created_at: row.preview.createdAt,
-      ...(inActivity(row) && row.preview.text !== undefined
+      ...(text && inActivity(row) && row.preview.text !== undefined
         ? { text: row.preview.text }
         : {}),
     },

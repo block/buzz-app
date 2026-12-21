@@ -62,6 +62,19 @@ function liveObserver(
   };
 }
 
+/** Takes deleted messages' text off the rows that preview them. The relay
+ * checked who may delete. */
+function deletionObserver(store: ActivityStore) {
+  return (events: readonly RelayEvent[]) => {
+    for (const { kind, tags } of events) {
+      if (kind !== 5 && kind !== 9005) continue;
+      const channelId = tags.find(([name]) => name === "h")?.[1];
+      for (const [name, id] of tags)
+        if (name === "e" && id) store.retract(id, channelId);
+    }
+  };
+}
+
 /** Calls `joined` when the member channels gain one. */
 function joinWatcher(source: CarryoverSource, joined: () => void) {
   const ids = () => new Set(source.channels().map((channel) => channel.id));
@@ -145,6 +158,9 @@ export function bindRelayActivity({
   return {
     /** New live events only, never replay or history. */
     live: liveObserver(store, source.viewer, sentHere),
+    /** Deletions as they arrive: `live` leaves out one whose message is not
+     * held here. */
+    deleted: deletionObserver(store),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>
       mutes.request(channelId, muted ? "muted" : "default"),

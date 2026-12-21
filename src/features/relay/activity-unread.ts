@@ -826,19 +826,37 @@ function relayReading(
   };
 }
 
+/** Counts Mark as unread per scope, so a read prepared before one can tell. */
+class UnreadMarks {
+  private readonly counts = new Map<string, number>();
+  add(target: ActivityTarget) {
+    const key = scopeKeyOf(target);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+  of(target: ActivityTarget) {
+    return this.counts.get(scopeKeyOf(target)) ?? 0;
+  }
+}
+
 /** Saves a mark on the relay alone, for a row it lists whose messages this
- * device does not hold: they have no local read state. Throws at the call when
- * the viewer may no longer read the channel. */
+ * device does not hold: they have no local read state. Throws when prepared,
+ * and refuses when run, if the viewer may no longer read the channel; also
+ * refuses after a newer Mark as unread. */
 function relayOnlyMark(
   base: UnreadCapability,
   rows: RelayRows,
   store: ActivityStore,
+  marked: UnreadMarks,
   channelId: string,
   sent: readonly ReadIntent[],
 ) {
   base.prepareChannelRead?.(channelId);
   const captured = captureRowPreviews(rows, sent);
+  const before = sent.map(({ target }) => marked.of(target));
   return async (): Promise<ReadMutationResult> => {
+    base.prepareChannelRead?.(channelId);
+    if (sent.some(({ target }, at) => marked.of(target) !== before[at]))
+      throw new Error("Marked unread since this read was prepared");
     await store.send(sent, captured);
     return {
       operationId: `relay-only:${channelId}:${Date.now()}`,
@@ -857,6 +875,7 @@ function readMarks(
   display: "local" | "relay",
   intents: ActivityIntents,
   send: Send,
+  marked: UnreadMarks,
 ) {
   const captured = base.markCapturedMessagesRead?.bind(base);
   const listed = (target: ReadTarget) =>
@@ -869,8 +888,14 @@ function readMarks(
       try {
         [run] = base.prepareReadThrough([step]);
       } catch (error) {
-        if (step.target.kind !== "thread" || !listed(step.target)) throw error;
-        return relayOnlyMark(base, rows, store, step.target.channelId, sent);
+        const { channelId, kind } = step.target;
+        if (
+          kind !== "thread" ||
+          event(step.messageId) ||
+          listed(step.target)?.channelId !== channelId
+        )
+          throw error;
+        return relayOnlyMark(base, rows, store, marked, channelId, sent);
       }
       return async () => {
         const result = await (run as NonNullable<typeof run>)();
@@ -900,7 +925,7 @@ function readMarks(
         : messageIds;
       const relayOnly =
         unheld &&
-        relayOnlyMark(base, rows, store, channelId, [
+        relayOnlyMark(base, rows, store, marked, channelId, [
           { type: "mark_through", target: { channelId }, messageId: unheld },
         ]);
       if (relayOnly && !held.length) return relayOnly();
@@ -958,6 +983,7 @@ function rowMarks(
   display: "local" | "relay",
   intents: ActivityIntents,
   send: Send,
+  marked: UnreadMarks,
 ) {
   const versions = new Map<string, number>();
   const touchScope = (target: ActivityTarget) => {
@@ -1013,7 +1039,7 @@ function rowMarks(
       } catch (error) {
         if (!relayOnlyThread(channelId, rootId) || sent.length === 0)
           throw error;
-        const save = relayOnlyMark(base, rows, store, channelId, sent);
+        const save = relayOnlyMark(base, rows, store, marked, channelId, sent);
         return () => {
           for (const intent of sent) touchScope(intent.target);
           return save();
@@ -1056,7 +1082,10 @@ function rowMarks(
       return result;
     },
     async markUnreadLocal(target: ReadTarget) {
-      if (target.kind !== "message") touchScope(activityTarget(target));
+      if (target.kind !== "message") {
+        touchScope(activityTarget(target));
+        marked.add(activityTarget(target));
+      }
       try {
         const result = await base.markUnreadLocal(target);
         // A message-level mark has no relay equivalent, so it stays here.
@@ -1072,7 +1101,8 @@ function rowMarks(
               !relayOnlySolo(channelId, target.messageId)
         )
           throw error;
-        return relayOnlyMark(base, rows, store, channelId, [
+        if (target.kind === "message") marked.add(activityTarget(target));
+        return relayOnlyMark(base, rows, store, marked, channelId, [
           { type: "mark_unread", target: activityTarget(target) },
         ])();
       }
@@ -1101,6 +1131,7 @@ export function createActivityUnread({
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
+  const marked = new UnreadMarks();
   const send: Send = (sent, captured) => {
     if (sent.length) void store.send(sent, captured).catch(() => {});
   };
@@ -1122,7 +1153,7 @@ export function createActivityUnread({
       tagsYou,
       connection,
     ),
-    ...readMarks(base, rows, store, event, display, intents, send),
-    ...rowMarks(base, rows, store, event, display, intents, send),
+    ...readMarks(base, rows, store, event, display, intents, send, marked),
+    ...rowMarks(base, rows, store, event, display, intents, send, marked),
   });
 }

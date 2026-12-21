@@ -2577,3 +2577,51 @@ test("a failed IndexedDB open keeps the legacy list and retries, and a purge rem
   );
   expect(ls.has(`buzz-activity-flags-v1:${scope}`)).toBe(false);
 });
+
+test("drops a lost channel's rows from memory and disk, even one a running read brings back, then reads in full", async () => {
+  const relay = scriptedRelay();
+  const rows = [
+    conversationRow(CHANNEL),
+    threadRow(ROOT, DM, { text: "lost" }),
+    conversationRow(DM, { kind: "dm", text: "lost" }),
+  ];
+  const storage = memoryStorage({
+    v: 1,
+    marker: "5",
+    rows,
+    totals: totals({ dm: 1 }),
+  });
+  const store = createTestStore({ host: relay.host, storage });
+  // Answered before the relay knew of the loss.
+  relay.read({ rows: rows.slice(2), totals: null, marker: "6" });
+  relay.read({ rows: rows.slice(0, 1), totals: totals(), marker: "7" });
+  relay.read({ rows: rows.slice(0, 1), totals: totals(), marker: "8" });
+  const reading = store.sync();
+  store.revoke((id) => id !== DM);
+  expect([...store.snapshot().rows.keys()]).toEqual([`channel:${CHANNEL}`]);
+  expect(storage.value).toBeUndefined();
+  await reading;
+  await vi.waitFor(() =>
+    expect(storage.value).toMatchObject({ marker: "8", rows: [{}] }),
+  );
+  expect([...store.snapshot().rows.keys()]).toEqual([`channel:${CHANNEL}`]);
+  expect(JSON.stringify(storage.value)).not.toContain("lost");
+  expect(relay.reads().at(-1)?.path).not.toContain("since");
+});
+
+test("neither saves the text nor reads in full for it when told not to", async () => {
+  const relay = scriptedRelay();
+  const row = conversationRow(DM, { kind: "dm", text: "private" });
+  const storage = memoryStorage({
+    v: 1,
+    marker: "5",
+    rows: [conversationRow(CHANNEL)],
+    totals: totals(),
+  });
+  const store = createTestStore({ host: relay.host, storage, saveText: false });
+  relay.read({ rows: [row], totals: totals({ dm: 1 }), marker: "6" });
+  await store.sync();
+  expect(relay.reads()[0]?.path).toContain("since=5");
+  expect(storage.value).toMatchObject({ marker: "6", rows: [{}, {}] });
+  expect(JSON.stringify(storage.value)).not.toContain("private");
+});

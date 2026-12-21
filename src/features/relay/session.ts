@@ -927,6 +927,7 @@ export function createRelaySession(
       unread.purge();
       localEpoch++;
       inboxFeed.purge();
+      revokeListed?.();
     });
   }
   function abandonAccess(commit: () => void) {
@@ -1434,7 +1435,10 @@ export function createRelaySession(
               runtimePerformance.end(unreadFrame);
             }
             localEpoch++;
-            if (incomingPhase === "live") relayBinding?.live(visible);
+            if (incomingPhase === "live") {
+              relayBinding?.live(visible);
+              if (activityMode === "on") relayBinding?.deleted(events);
+            }
             const writesFrame = runtimePerformance.begin(
               "events.reconcile.acceptors.writes",
             );
@@ -2237,6 +2241,7 @@ export function createRelaySession(
   void reads.ready.then(() => threadFollows.refresh());
   /** The relay rows Activity shows. Set once the relay's list exists, below. */
   let listedRows: (() => readonly ActivityRow[]) | undefined;
+  let revokeListed: (() => void) | undefined;
   const noListedRows: readonly ActivityRow[] = [];
   const unread = createUnread({
     profiles: profiles.queries,
@@ -2292,6 +2297,8 @@ export function createRelaySession(
       ? createActivityStore({
           host: transport.activityApi,
           storage: options.activityStorage ?? browserActivityStorage(readScope),
+          // Only Activity's relay rows show it.
+          saveText: activityMode === "on",
         })
       : undefined;
   if (relayActivity) {
@@ -2313,7 +2320,8 @@ export function createRelaySession(
         connection: () => liveGeneration,
       })
     : unread.capability;
-  if (relayActivity && activityMode === "on")
+  if (relayActivity && activityMode === "on") {
+    revokeListed = () => relayActivity.revoke(canAccess);
     listedRows = () => {
       const { status, rows } = relayActivity.snapshot();
       return relayActivity.isCarried &&
@@ -2321,6 +2329,7 @@ export function createRelaySession(
         ? indexRows(rows).listed
         : noListedRows;
     };
+  }
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
   let relayMuteInputs: readonly unknown[] = [];

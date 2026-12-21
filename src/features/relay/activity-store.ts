@@ -118,8 +118,11 @@ function retryAfter(response: Response, now: number) {
 /** Parse a loaded storage record as a relay page, or undefined when missing or
  * unreadable (the next start reads page one). A list saved before
  * Activity's text was still shows, but loses its marker, so page one replaces
- * it. */
-function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
+ * it when `needsText`. */
+function parseSavedPage(
+  rawValue: unknown,
+  needsText: boolean,
+): ActivityPage | undefined {
   try {
     const raw = rawValue as Record<string, unknown> | undefined;
     if (raw?.v !== 1 || typeof raw.marker !== "string") return;
@@ -131,9 +134,10 @@ function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
       },
       LIST_MAX_ROWS,
     );
-    return page.rows.some(
-      (row) => inActivity(row) && row.preview?.text === undefined,
-    )
+    return needsText &&
+      page.rows.some(
+        (row) => inActivity(row) && row.preview?.text === undefined,
+      )
       ? { ...page, marker: null }
       : page;
   } catch {
@@ -212,6 +216,8 @@ export type ActivityStoreOptions = Readonly<{
   /** Debounce delay before the post-write `since` read refreshes totals
    * (default `POST_WRITE_SYNC_DEBOUNCE_MS`; 0 reads immediately). */
   postWriteSyncDebounceMs?: number;
+  /** Whether the saved list keeps the text Activity shows (default `true`). */
+  saveText?: boolean;
 }>;
 
 /** A live message as the contract's client rule reads it. */
@@ -472,8 +478,21 @@ class ActivityList {
     return next;
   }
 
-  wire() {
-    return [...this.rows.values()].map(activityRowWire);
+  /** Takes the text off rows that preview message `id`; whether any did. */
+  retract(id: string, channelId: string | undefined) {
+    let changed = false;
+    for (const [key, row] of this.rows) {
+      if (row.preview?.id !== id || row.preview.text === undefined) continue;
+      if (channelId && channelId !== row.channelId) continue;
+      const { text: _, ...preview } = row.preview;
+      this.rows.set(key, { ...row, preview });
+      changed = true;
+    }
+    return changed;
+  }
+
+  wire(text: boolean) {
+    return [...this.rows.values()].map((row) => activityRowWire(row, text));
   }
 }
 
@@ -517,6 +536,7 @@ export class ActivityStore {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly postWriteSyncDebounceMs: number;
+  private readonly saveText: boolean;
   private list: ActivityList;
   private status: ActivityStatus;
   private failures = 0;
@@ -629,12 +649,14 @@ export class ActivityStore {
     carried,
     nipRsSettled = false,
     postWriteSyncDebounceMs = POST_WRITE_SYNC_DEBOUNCE_MS,
+    saveText = true,
   }: ActivityStoreOptions) {
     this.host = host;
     this.storage = storage;
     this.now = now ?? Date.now;
     this.random = random ?? Math.random;
     this.postWriteSyncDebounceMs = Math.max(0, postWriteSyncDebounceMs);
+    this.saveText = saveText;
     const flags = loadFlags(storage.flags);
     this.carried = carried ?? flags.carried;
     this.mutesMoved = flags.mutesMoved;
@@ -654,7 +676,7 @@ export class ActivityStore {
       this.hydrated = Promise.resolve(rawSaved)
         .then((loaded) => {
           if (this.closed || epoch !== this.epoch || this.refreshed) return;
-          const saved = parseSavedPage(loaded);
+          const saved = parseSavedPage(loaded, saveText);
           if (!saved || this.list.marker !== null) return;
           this.list = new ActivityList(saved);
           this.status = "ready";
@@ -665,7 +687,7 @@ export class ActivityStore {
           this.hydrated = undefined;
         });
     } else {
-      const saved = parseSavedPage(rawSaved);
+      const saved = parseSavedPage(rawSaved, saveText);
       this.list = new ActivityList(saved);
       this.status = saved ? "ready" : "empty";
     }
@@ -998,7 +1020,7 @@ export class ActivityStore {
       this.storage.save({
         v: 1,
         marker: this.list.marker,
-        rows: this.list.wire(),
+        rows: this.list.wire(this.saveText),
         totals: this.list.totals,
       }),
     ).catch(() => false);
@@ -1872,6 +1894,39 @@ export class ActivityStore {
     const shown = this.snapshot().rows;
     if (rows.some((row) => shown.get(activityRowKey(row))?.unread))
       this.scheduleCheck();
+  }
+
+  /** Drops the text of a listed message the relay deleted, here and on disk,
+   * then asks what its row shows now. */
+  retract(id: string, channelId: string | undefined) {
+    if (this.closed || !this.list.retract(id, channelId)) return;
+    this.persist();
+    this.emit();
+    void this.sync();
+  }
+
+  /** Drops the rows of channels the viewer can no longer read, here and on
+   * disk, then reads page one: `since` would leave out a channel whose access
+   * came back. A saved list still loading, or a read still running, can bring
+   * them back, so it is checked again after. */
+  revoke(canRead: (channelId: string) => boolean) {
+    if (this.closed) return;
+    const loading = this.hydrated ?? this.reading;
+    if (loading) void loading.then(() => this.revoke(canRead));
+    const all = [...this.list.rows.values()];
+    const rows = all.filter((row) => canRead(row.channelId));
+    if (rows.length === all.length) return;
+    this.list = new ActivityList({
+      rows,
+      totals: this.list.totals,
+      removed: [],
+      next: null,
+      marker: null,
+      reset: false,
+    });
+    void Promise.resolve(this.storage.clear()).catch(() => {});
+    this.emit();
+    void this.sync();
   }
 
   private stopTimers() {

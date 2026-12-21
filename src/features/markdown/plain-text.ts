@@ -116,6 +116,8 @@ export type PlainTextOptions = Readonly<{
   gfm?: boolean;
   /** The most characters kept; 200 unless given. */
   limit?: number;
+  /** `content` was cut already, so its last spoiler may be missing its close. */
+  truncated?: boolean;
 }>;
 
 export const PREVIEW_SOURCE_LIMIT = 4_096;
@@ -204,7 +206,8 @@ export function plainText(content: string, options: PlainTextOptions = {}) {
   return flattenSource(bounded, {
     limit,
     gfm,
-    truncated: content.length > end && bounded.includes("||"),
+    truncated:
+      (options.truncated || content.length > end) && bounded.includes("||"),
   });
 }
 

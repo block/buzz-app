@@ -560,18 +560,18 @@ if that desktop app is up and running.
   If settings change elsewhere while you’re reviewing a switch, choose
   **Reload settings**, then pick the harness again to review the updated preview.
 - **Animated picture**: a built-in animated avatar, or one you add: in an
-  agent's avatar picker choose **Upload image** and pick an animated GIF or
-  WebP. It plays once, for a few seconds, then fades back to its still: when
+  agent's avatar picker choose **Upload image** and pick an animated GIF, WebP
+  or PNG. It plays once, for a few seconds, then fades back to its still: when
   the agent's details page or Attention opens, and in the picker's preview.
   After that, point at the avatar in details or Attention to play it again. An
   agent's card plays while you point at it or tab to it. Shared agents play the
   same way. It keeps its transparent background, and the still stays visible
   while an animation loads or if it can't load. An uploaded animation can be up
   to 512 × 512 pixels, 3.5 MB and 64 frames at full size (smaller ones can have
-  up to 300 frames); a larger WebP, or GIF up to 10 MB, can be used as a still
-  picture. GIF and WebP avatars saved earlier play too, without uploading them
-  again. Turning off **Settings → Appearance → Animate avatars** keeps every
-  avatar still, and so does Reduce motion.
+  up to 300 frames); a larger WebP or PNG, or a GIF up to 10 MB, can be used as
+  a still picture. GIF and WebP avatars saved earlier play too, without
+  uploading them again. Turning off **Settings → Appearance → Animate avatars**
+  keeps every avatar still, and so does Reduce motion.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose, Pi or approved external agent plugin starts with,
   such as API keys. They're kept in the OS credential store on this computer,

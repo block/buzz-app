@@ -89,8 +89,10 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
     const controls = chunks.filter((c) => c.kind === "acTL");
     if (controls.length !== 1 || controls[0]?.payload.length !== 8)
       throw invalid();
-    // Also budget a fallback poster, even when it is the first animation frame.
-    poster = 1;
+    // A default image before the first frame's control is a poster of its own,
+    // so budget it too.
+    const kinds = chunks.map(({ kind }) => kind);
+    if (kinds.indexOf("IDAT") < kinds.indexOf("fcTL")) poster = 1;
     for (const { kind, payload } of chunks) {
       if (kind !== "fcTL") continue;
       if (payload.length !== 26) throw invalid();
@@ -106,6 +108,9 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
     if (head?.kind !== "VP8X" || head.payload.length !== 10) throw invalid();
     if (!((head.payload[0] ?? 0) & 2)) throw invalid();
     canvas(u24(head.payload, 4) + 1, u24(head.payload, 7) + 1);
+    // Chunks inside frames count too. Encoders write some, such as a color
+    // profile, that a player skips.
+    let parts = chunks.length;
     for (const { kind, payload } of chunks) {
       if (kind !== "ANMF") continue;
       if (payload.length < 16) throw invalid();
@@ -117,6 +122,7 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
       // a larger VP8/VP8L image from the decoder.
       let images = 0;
       for (let at = 16; at < payload.length; ) {
+        if (++parts > PARTS_MAX) throw overBudget();
         if (at + 8 > payload.length) throw invalid();
         const length = view(payload).getUint32(at + 4, true);
         const end = at + 8 + length;

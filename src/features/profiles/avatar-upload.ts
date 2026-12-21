@@ -1,5 +1,6 @@
 import { prepareAttachment } from "../messages/prepare-attachment";
 import {
+  cleanPng,
   cleanWebp,
   headerDimensions,
   pngChunks,
@@ -109,25 +110,35 @@ export async function readAnimatedAvatarImage(
   // The bytes decide the type, so a mislabelled animation meets the same
   // limits as any other.
   const type = imageType(new Uint8Array(await file.slice(0, 32).arrayBuffer()));
-  if (type !== "image/gif" && type !== "image/webp") return;
+  if (type !== "image/gif" && type !== "image/webp" && type !== "image/png")
+    return;
   if (!file.size || file.size > mediaByteLimit(type))
     throw new UploadError("size");
   const bytes = new Uint8Array(await file.arrayBuffer());
   signal.throwIfAborted();
   const gif = type === "image/gif" ? readGif(bytes) : undefined;
   // One frame is a still, and uploads as one.
-  if (
-    gif
-      ? gif.frames < 2
-      : webpChunks(bytes).filter(({ kind }) => kind === "ANMF").length < 2
-  )
-    return;
-  const clean = gif ? gif.toBlob() : cleanWebp(bytes, true);
+  const frames = gif
+    ? gif.frames
+    : type === "image/png"
+      ? pngFrames(bytes)
+      : webpChunks(bytes).filter(({ kind }) => kind === "ANMF").length;
+  if (frames < 2) return;
+  const clean = gif
+    ? gif.toBlob()
+    : type === "image/png"
+      ? cleanPng(bytes, undefined, true)
+      : cleanWebp(bytes, true);
   // What's uploaded must pass the check it meets again before it plays. Only
-  // a readable animation over the budget is offered as a still.
-  const fit = avatarAnimationFit(new Uint8Array(await clean.arrayBuffer()));
+  // a readable animation over the budget is offered as a still, and only if
+  // its still can be made.
+  const cleaned = new Uint8Array(await clean.arrayBuffer());
+  const fit = avatarAnimationFit(cleaned);
   if (fit === "malformed") throw malformed();
-  if (fit === "too-large") return "still-only";
+  if (fit === "too-large") {
+    assertStillSize(cleaned);
+    return "still-only";
+  }
   signal.throwIfAborted();
   const poster = await prepareAvatarStill(clean, signal);
   return { poster, animation: new File([clean], file.name, { type }) };
@@ -140,11 +151,8 @@ export async function prepareAvatarStill(
 ): Promise<File> {
   signal.throwIfAborted();
   // Checked from the header before decoding, as any image upload is.
-  const size = stillSize(new Uint8Array(await source.arrayBuffer()));
+  assertStillSize(new Uint8Array(await source.arrayBuffer()));
   signal.throwIfAborted();
-  if (!size?.width || !size.height) throw malformed();
-  if (size.width * size.height > IMAGE_MAX_PIXELS)
-    throw new UploadError("dimensions");
   const image = await createImageBitmap(source).catch(() => {
     throw malformed();
   });
@@ -175,14 +183,42 @@ export async function prepareAvatarStill(
   }
 }
 
-/** An image's canvas from its container, including a GIF frame that grows
- * it; undefined for a type this can't read. */
+/** How many frames an animated PNG holds; 0 for a still one. */
+function pngFrames(bytes: Uint8Array) {
+  const chunks = pngChunks(bytes);
+  return chunks.some(({ kind }) => kind === "acTL")
+    ? chunks.filter(({ kind }) => kind === "fcTL").length
+    : 0;
+}
+
+function assertStillSize(bytes: Uint8Array) {
+  const size = stillSize(bytes);
+  if (!size?.width || !size.height) throw malformed();
+  if (size.width * size.height > IMAGE_MAX_PIXELS)
+    throw new UploadError("dimensions");
+}
+
+/** An image's canvas from its container, including a GIF or WebP frame larger
+ * than it; undefined for a type this can't read. */
 function stillSize(bytes: Uint8Array) {
   const type = imageType(bytes);
   if (type === "image/gif") return readGif(bytes);
   if (type === "image/png") return headerDimensions(type, pngChunks(bytes));
-  if (type === "image/webp") return headerDimensions(type, webpChunks(bytes));
-  return undefined;
+  if (type !== "image/webp") return undefined;
+  const chunks = webpChunks(bytes);
+  const size = headerDimensions(type, chunks);
+  if (!size) return undefined;
+  for (const { kind, payload } of chunks) {
+    if (kind !== "ANMF" || payload.length < 16) continue;
+    // Each side is 24 bits, less one, at bytes 6 and 9.
+    const frame = new DataView(payload.buffer, payload.byteOffset);
+    size.width = Math.max(
+      size.width,
+      (frame.getUint32(6, true) & 0xffffff) + 1,
+    );
+    size.height = Math.max(size.height, (frame.getUint32(8, true) >>> 8) + 1);
+  }
+  return size;
 }
 
 /** Upload both parts using the existing owner-signed picker upload. */

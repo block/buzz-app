@@ -323,8 +323,7 @@ const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string> | undefined) =>
 type MoveOutcome = { kind: "done" } | { kind: "retry"; retryAfterMs: number };
 
 type PendingMove = {
-  /** One refresh for all successful writes in this attempt, even if the
-   * second phase backs off or a mute change forces a new plan. */
+  /** Successful writes share one refresh across a relay Retry-After pause. */
   refresh?: () => void;
   carries: readonly ReadIntent[] | undefined;
   /** Whole-thread `mark_unread` intents sent after every `carry_unread`
@@ -440,7 +439,7 @@ async function move(
   const res = await settle(
     store,
     carryBatch,
-    pending.manualMarks ? pending : undefined,
+    pending.manualMarks || pending.refresh ? pending : undefined,
   );
   if (isClosed()) return { kind: "done" };
   if (mutesChanged()) {
@@ -485,12 +484,17 @@ export function createCarryover(
     heldCursor: 0,
   };
   async function attempt() {
-    if (store.isCarried || !readyMutes(source, store, mutes)) return;
     let moved: MoveOutcome;
+    let refreshDelay = 0;
     try {
+      if (store.isCarried || !readyMutes(source, store, mutes)) return;
       moved = await move(source, store, mutes, pending, () => closed);
+      // Keep the refresh for the next attempt. Shared API admission adds
+      // one second to Retry-After (activity-api.ts, rateLimitPauseMs).
+      if (pending.refresh && moved.kind === "retry" && moved.retryAfterMs > 0)
+        refreshDelay = moved.retryAfterMs + 1_000;
     } finally {
-      if (!closed) flushRefresh(pending);
+      if (!closed && !refreshDelay) flushRefresh(pending);
     }
     if (moved.kind === "done" || closed) {
       failures = 0;
@@ -501,7 +505,11 @@ export function createCarryover(
         waiting = undefined;
         void carryover.run();
       },
-      Math.max(moved.retryAfterMs, carryBackoff(failures++, random)),
+      Math.max(
+        refreshDelay,
+        moved.retryAfterMs,
+        carryBackoff(failures++, random),
+      ),
     );
   }
   const carryover = {

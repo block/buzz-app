@@ -540,7 +540,7 @@ it("plans again when mutes change before a failed carry batch is resent", async 
   c.dispose();
 });
 
-it.each(["success", "unknown carry", "manual backoff"])(
+it.each(["success", "unknown carry", "manual backoff", 429, 503])(
   "refreshes once after ordered carry and manual writes (%s)",
   async (scenario) => {
     vi.useFakeTimers();
@@ -558,7 +558,15 @@ it.each(["success", "unknown carry", "manual backoff"])(
         rows: [],
       });
     relay.write(applied(1));
-    if (backoff) relay.write({}, { status: 503 });
+    const paused = typeof scenario === "number";
+    if (paused) {
+      const code = scenario === 429 ? "rate_limited" : "unavailable";
+      relay.write(
+        { error: { code, request_id: "manual" } },
+        { status: scenario, headers: { "retry-after": "60" } },
+      );
+      relay.write(applied(1));
+    } else if (backoff) relay.write({}, { status: 503 });
     else relay.write(applied(1));
     relay.read({ rows: [], totals: null, marker: "100.6" });
 
@@ -576,6 +584,13 @@ it.each(["success", "unknown carry", "manual backoff"])(
     store.settleMutes();
     await c.run();
     await vi.advanceTimersByTimeAsync(0);
+    if (paused) {
+      await vi.advanceTimersByTimeAsync(60_999);
+      expect(relay.reads()).toHaveLength(1);
+      expect(relay.writes()).toHaveLength(2);
+      expect(store.isCarried).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+    }
     expect(store.isCarried).toBe(!backoff);
     const carry = {
       intents: [
@@ -597,6 +612,7 @@ it.each(["success", "unknown carry", "manual backoff"])(
       carry,
       ...(retry ? [carry] : []),
       mark,
+      ...(paused ? [mark] : []),
       "/me/activity?since=100.5",
     ]);
     if (backoff) {

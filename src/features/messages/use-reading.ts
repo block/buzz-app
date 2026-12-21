@@ -45,8 +45,9 @@ type Reading = {
    * row (a channel's newest top-level post), or null when none is loaded.
    * Defaults to the bottom row. */
   catchUpMessageId?: string | null | undefined;
-  /** The latest message people see: agent-only rows can follow it. Defaults to
-   * the bottom row. */
+  /** The latest message people see: agent-only rows can follow it. While it
+   * is too tall to fit, filling most of the view reads it. Defaults to the
+   * bottom row. */
   publicMessageId?: string | undefined;
   /** That message, when the list shows it from its start if it is too tall to
    * fit: filling most of the view then catches up as the bottom does. */
@@ -120,11 +121,9 @@ export function useReading({
   const forAgents = useEffectEvent((id: string) => !!agentsOnly?.(id));
   // Refs, not effect events: unread attention asks whether a row is shown
   // while it renders.
-  const publicRow = useRef(publicMessageId ?? latestMessageId);
   const trailingEdge = useRef(trailing);
   const covering = useRef(covers);
   useLayoutEffect(() => {
-    publicRow.current = publicMessageId ?? latestMessageId;
     trailingEdge.current = trailing;
     covering.current = covers;
   });
@@ -299,26 +298,25 @@ export function useReading({
         yield* item.querySelectorAll<HTMLElement>("[data-message-id]");
       }
     }
-    /** The rows in full view, and apart from them the row of the latest message
-     * people see, while it is too tall to fit and fills most of the view: it is
-     * viewed there too. */
+    /** The rows in full view, and apart from them a row too tall to fit that
+     * fills most of the view: it is viewed there too, and read there only if
+     * it is the latest message people see. */
     function measure() {
       const viewport = element.getBoundingClientRect();
       const covers = covering.current();
-      const latest = publicId();
       const ids: string[] = [];
       let tall: HTMLElement | undefined;
       for (const row of candidates(viewport)) {
         const id = row.dataset.messageId;
         if (!id) continue;
-        if (id === latest && fills(row, viewport, covers)) tall = row;
+        if (fills(row, viewport, covers)) tall = row;
         else if (ids.length < 127 && shown(row, viewport, covers)) ids.push(id);
       }
       const tallId = tall?.dataset.messageId;
       return {
         ids,
         viewed: tallId ? [...ids, tallId] : ids,
-        filling: tall,
+        filling: tallId === publicId() ? tall : undefined,
       };
     }
     function fills(
@@ -393,10 +391,7 @@ export function useReading({
       ].find((row) => row.dataset.messageId === id);
       if (!row) return false;
       const viewport = element.getBoundingClientRect();
-      return (
-        shown(row, viewport) ||
-        (id === publicRow.current && fills(row, viewport, covering.current()))
-      );
+      return shown(row, viewport) || fills(row, viewport, covering.current());
     };
     function bottomId() {
       const latest = latestId();

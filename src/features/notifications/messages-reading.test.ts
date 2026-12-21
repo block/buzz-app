@@ -78,16 +78,29 @@ function mountList(
       };
     },
   };
-  renderHook(useReading, {
-    initialProps: {
-      latestMessageId: tall ? ids.at(-1) : undefined,
-      startMessageId: tall ? ids.at(-1) : undefined,
-      session: { unread } as unknown as RelaySession,
-      channelId: "room",
-      scroller: { current: list },
-      settled: { current: true },
-    },
-  });
+  const props = {
+    latestMessageId: tall ? ids.at(-1) : undefined,
+    startMessageId: tall ? ids.at(-1) : undefined,
+    session: { unread } as unknown as RelaySession,
+    channelId: "room",
+    scroller: { current: list },
+    settled: { current: true },
+  };
+  const hook = renderHook(useReading, { initialProps: props });
+  /** A reply arrives below the rows, out of view: it is now the latest. */
+  const replyBelow = () => {
+    const item = document.createElement("div");
+    item.dataset.messageId = "reply below";
+    vi.spyOn(item, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 1100, 400, 100),
+    );
+    list.append(item);
+    hook.rerender({
+      ...props,
+      latestMessageId: "reply below",
+      startMessageId: undefined,
+    });
+  };
   /** Moves a row out of the viewport, as a user scroll does. */
   const scrollAway = (index: number) => {
     rows[index]?.mockReturnValue(new DOMRect(0, 600, 400, 100));
@@ -103,7 +116,7 @@ function mountList(
     items[index]?.append("edited");
     await Promise.resolve(); // MutationObserver delivery
   };
-  return { leases, scrollAway, scrollInto, mutate };
+  return { leases, scrollAway, scrollInto, mutate, replyBelow };
 }
 /** Queues animation frames without running them, and counts them. */
 function holdFrames() {
@@ -134,6 +147,7 @@ it.each([
   "scroll away",
   "row mutation",
   "tall mutation",
+  "tall, reply below",
 ] as const)(
   "Notify while viewing: after the list's own dwell read, the alert follows the view (%s)",
   async (state) => {
@@ -144,7 +158,8 @@ it.each([
     try {
       h.emit([row], "live");
       await vi.waitFor(() => expect(delivery.held()).toBe(true));
-      const list = mountList(h, [row.id], { tall: state === "tall mutation" });
+      const tall = state.startsWith("tall");
+      const list = mountList(h, [row.id], { tall });
       const attention = () => h.owner.session.unread.attention("room", row.id);
       // Dwell completes, and its write lease is released after the read.
       await vi.waitFor(() => expect(list.leases[0]?.disposed).toBe(true));
@@ -153,13 +168,16 @@ it.each([
       const frames = holdFrames();
       if (state === "window blur") window.dispatchEvent(new Event("blur"));
       if (state === "scroll away") list.scrollAway(0);
-      if (state.endsWith("mutation")) await list.mutate(0);
-      if (state === "scroll away" || state.endsWith("mutation"))
+      // Still filling the view, it is viewed though no longer the latest.
+      if (state === "tall, reply below") list.replyBelow();
+      if (state.endsWith("mutation") || state === "tall, reply below")
+        await list.mutate(0);
+      if (state !== "in view" && state !== "window blur")
         expect(frames).toHaveLength(1);
       delivery.present();
       await flush();
       expect(h.show).toHaveBeenCalledTimes(
-        state === "in view" || state.endsWith("mutation") ? 1 : 0,
+        state === "window blur" || state === "scroll away" ? 0 : 1,
       );
     } finally {
       delivery.present();

@@ -16,6 +16,7 @@ import { createAgentChoices } from "../agents/choices";
 import { createAgentLibrary } from "../agents/library";
 import { localAgentsFixture } from "../agents/local-testing";
 import { createRelaySession, type RelaySession } from "../relay/session";
+import { mediaUrl } from "../relay/transport";
 import { PREVIEW_REST_MS } from "../../shared/design-system/ui/hoverIntent";
 import { newMessageLink } from "../direct-messages/message-person";
 import { readFileSync } from "node:fs";
@@ -42,16 +43,32 @@ afterEach(() => {
 });
 const person = "a".repeat(64);
 const viewer = "b".repeat(64);
-it("plays an agent's uploaded animation once in its preview each time it opens, while the avatar stays still", async () => {
+const community = "https://community.test";
+const still = `${community}/media/${"1".repeat(64)}.png`;
+const loop = `${community}/media/${"2".repeat(64)}.gif`;
+const animated = `${still}#buzz-anim=${encodeURIComponent(loop)}`;
+/** Signs a read the way the session's real media access does: only the
+ * community's own media, never another origin's. */
+const proxied = (url: string) => `/relay-media?url=${encodeURIComponent(url)}`;
+const media = (url: string) => mediaUrl(url, proxied, community);
+/** A preview opened from an avatar, with downloads of the uploaded animation
+ * counted. */
+function animatedPeek({
+  avatarSource = animated,
+  agent = true,
+  session = true,
+}: {
+  avatarSource?: string;
+  agent?: boolean;
+  session?: boolean;
+} = {}) {
   const owner = createRelaySession(null);
-  const still = `https://community.test/media/${"1".repeat(64)}.png`;
-  const loop = `https://community.test/media/${"2".repeat(64)}.webp`;
-  const media = (url: string) => `protected:${url}`;
-  const webp = readFileSync("tests/fixtures/attachment-media/animated.webp");
+  const gif = readFileSync("tests/fixtures/attachment-media/animated.gif");
   const fetcher = vi.fn(async (url: string) =>
-    url === media(loop) ? new Response(webp.slice()) : Response.json({}),
+    url === proxied(loop) ? new Response(gif.slice()) : Response.json({}),
   );
   vi.stubGlobal("fetch", fetcher);
+  // jsdom decodes nothing; the fixture decodes in real browsers.
   HTMLImageElement.prototype.decode = () => Promise.resolve();
   vi.stubGlobal(
     "Image",
@@ -71,44 +88,95 @@ it("plays an agent's uploaded animation once in its preview each time it opens, 
       }
       name="Agent"
       picture="still"
-      avatarSource={`${still}#buzz-anim=${encodeURIComponent(loop)}`}
+      avatarSource={avatarSource}
       pubkey={person}
-      agent
-      session={{ ...owner.session, media }}
+      agent={agent}
+      session={session ? { ...owner.session, media } : undefined}
       viewer={viewer}
       channelId="channel"
       target="profile"
       onOpen={() => true}
     />,
   );
+  const trigger = screen.getByRole("button", { name: "Avatar" });
+  vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(100, 100, 40, 40),
+  );
+  return {
+    trigger,
+    plays,
+    downloads: () => fetcher.mock.calls.filter(([url]) => url !== "").length,
+    loops: () =>
+      fetcher.mock.calls.filter(([url]) => url === proxied(loop)).length,
+    dispose() {
+      view.unmount();
+      owner.dispose();
+      Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+    },
+  };
+}
+/** The portrait's and the backdrop's play layers. */
+const portraitPlay = () => document.querySelector("img[data-avatar-animation]");
+const backdropPlay = (src: string) =>
+  [...document.querySelectorAll<HTMLElement>("[style]")].find((element) =>
+    element.style.backgroundImage.includes(src),
+  );
+
+it("plays an agent's uploaded animation once in its preview each time it opens, while the avatar stays still", async () => {
+  const peek = animatedPeek();
   try {
-    const trigger = screen.getByRole("button", { name: "Avatar" });
-    vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(
-      new DOMRect(100, 100, 40, 40),
-    );
-    const playing = () => document.querySelector("img[data-avatar-animation]");
     // Nothing downloads for the avatar itself.
     await act(() => new Promise((settled) => setTimeout(settled, 20)));
-    expect(fetcher.mock.calls.some(([url]) => url === media(loop))).toBe(false);
+    expect(peek.loops()).toBe(0);
     const user = userEvent.setup();
     await user.tab();
     await screen.findByRole("dialog", { name: "Agent profile preview" });
-    await waitFor(() => expect(playing()).toHaveProperty("src", plays[0]));
+    await waitFor(() =>
+      expect(portraitPlay()).toHaveProperty("src", peek.plays[0]),
+    );
+    // The backdrop plays the same copy.
+    expect(backdropPlay(peek.plays[0] ?? "")).toBeDefined();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // Reopening plays its own copy again, from the start, read again through
     // the community's media access: a closed preview keeps no bytes.
-    trigger.blur();
+    peek.trigger.blur();
     await user.tab();
     await screen.findByRole("dialog", { name: "Agent profile preview" });
-    await waitFor(() => expect(playing()).toHaveProperty("src", plays[1]));
-    expect(
-      fetcher.mock.calls.filter(([url]) => url === media(loop)),
-    ).toHaveLength(2);
+    await waitFor(() =>
+      expect(portraitPlay()).toHaveProperty("src", peek.plays[1]),
+    );
+    expect(backdropPlay(peek.plays[1] ?? "")).toBeDefined();
+    expect(peek.loops()).toBe(2);
   } finally {
-    view.unmount();
-    owner.dispose();
-    Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
+    peek.dispose();
+  }
+});
+
+it.each([
+  ["a person's preview", { agent: false }],
+  ["a preview without a session", { session: false }],
+  [
+    "an animation hosted elsewhere",
+    {
+      avatarSource: `${still}#buzz-anim=${encodeURIComponent("https://elsewhere.test/loop.gif")}`,
+    },
+  ],
+  [
+    "a GIF picture hosted elsewhere",
+    { avatarSource: "https://elsewhere.test/agent.gif" },
+  ],
+])("downloads nothing and stays still in %s", async (_, options) => {
+  const peek = animatedPeek(options);
+  try {
+    await userEvent.setup().tab();
+    await screen.findByRole("dialog", { name: /profile preview/ });
+    await act(() => new Promise((settled) => setTimeout(settled, 20)));
+    expect(peek.downloads()).toBe(0);
+    expect(portraitPlay()).toBeNull();
+    expect(peek.plays).toEqual([]);
+  } finally {
+    peek.dispose();
   }
 });
 

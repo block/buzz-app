@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { open, wheel } from "./timeline.mjs";
+import { edge, end, open } from "./timeline.mjs";
 import {
   openSettings,
   closeSettings,
@@ -46,15 +46,14 @@ test("Up Arrow editing follows the saved preference in channels and threads", as
   await editor.press("Escape");
 
   // A channel scrolled away from its newest row keeps the edit fallback.
-  const history = page.getByRole("region", { name: "Channel message history" });
   await expect(input).toBeFocused();
-  await history.hover();
-  await wheel(page, -3000, history);
+  // One wheel gesture can leave the newest row inside the buffer on WebKit.
+  await edge(page, -1);
   await expect(row).toHaveCount(0);
   await input.press("ArrowUp");
   await expect(editor).toHaveJSProperty("value", "Channel shortcut message");
   await editor.press("Escape");
-  await wheel(page, 6000, history);
+  await end(page);
   await expect(row).toBeInViewport();
 
   await openSettings(page);

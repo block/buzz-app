@@ -351,6 +351,100 @@ it("offers no Archive once the next authority demotes the viewer, though a repli
   expect(publish).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["a relay serving only the current list", false],
+  ["a relay that keeps the older list too", true],
+])(
+  "decides nothing from an older list than the read returned, after a missed A to B to A handoff, on %s",
+  async (_name, keepsOld) => {
+    const next = keypair();
+    const stream = (created_at: number) =>
+      metadata(relay, id, "decided", created_at, [
+        ["private"],
+        ["t", "stream"],
+        ["membership_authority", authority.pubkey],
+      ]);
+    const roster = (
+      signer: ReturnType<typeof keypair>,
+      created_at: number,
+      role: string,
+      extra: readonly string[][] = [],
+    ) =>
+      signed(signer, {
+        kind: 39002,
+        content: "",
+        created_at,
+        tags: [
+          ["d", id],
+          ["t", "stream"],
+          ["P", authority.pubkey],
+          ["p", authority.pubkey, "", "owner"],
+          ["p", viewer.pubkey, "", role],
+          ...extra,
+        ],
+      });
+    const admins = signed(relay, {
+      kind: 39001,
+      content: "",
+      tags: [
+        ["d", id],
+        ["p", authority.pubkey, "owner"],
+        ["p", viewer.pubkey, "admin"],
+      ],
+    });
+    // The session settles on the first authority, whose list names the viewer
+    // an admin. The channel then goes to a second authority and back, unseen:
+    // the list the relay now serves as current is the second authority's
+    // handoff back, which demotes the viewer. The first authority hasn't
+    // published again, and discovery does not take a list its chain never
+    // reached.
+    const first = roster(authority, 1_700_000_100, "admin");
+    let served: RelayEvent[] = [stream(1_700_000_050), admins, first];
+    const second = roster(next, 1_700_000_400, "member", [
+      ["membership_authority", authority.pubkey],
+    ]);
+    const sign = vi.fn(async (template: Parameters<typeof signed>[1]) =>
+      signed(viewer, template),
+    );
+    const publish = vi.fn(async () => {});
+    const owner = createRelaySession({
+      viewer: viewer.pubkey,
+      relayAuthor: relay.pubkey,
+      membershipAuthority: true,
+      media: () => undefined,
+      channelLifecycle: { sign, publish },
+      query: async (filters) =>
+        filters.flatMap((filter) =>
+          served
+            .filter((event) => matchesEvent(event, filter))
+            .slice(0, filter.limit),
+        ),
+    });
+    const channels = owner.session.channels;
+    const lifecycle = owner.session.channelLifecycle;
+    try {
+      channels.ensureList();
+      await vi.waitFor(() => expect(channels.list().channels).toHaveLength(1));
+      served = [
+        stream(1_700_000_300),
+        admins,
+        ...(keepsOld ? [second, first] : [second]),
+      ];
+      // Discovery holds the first list; the read returned a newer one it did not
+      // take. Nothing is decided from the older list.
+      await expect(lifecycle?.load(id)).rejects.toBeInstanceOf(
+        ChannelLifecycleStale,
+      );
+      await expect(lifecycle?.run("archive", id)).rejects.toBeInstanceOf(
+        ChannelLifecycleStale,
+      );
+      expect(publish).not.toHaveBeenCalled();
+    } finally {
+      owner.dispose();
+    }
+  },
+);
+
 it("fails an action as stale, so Refresh channels is offered, while a handoff is unresolved", async () => {
   const sign = vi.fn(async (template: Parameters<typeof signed>[1]) =>
     signed(viewer, template),

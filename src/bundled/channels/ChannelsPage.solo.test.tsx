@@ -326,7 +326,7 @@ function fixture({
         channelId: id,
         channelType: "stream" as const,
         canArchive: !viewOnly,
-        canUnarchive: false,
+        canUnarchive: !viewOnly,
         canDelete: !viewOnly,
         canLeave: canLeave ?? viewOnly,
         canHide: false,

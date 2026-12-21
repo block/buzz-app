@@ -71,7 +71,8 @@ export function settledRoster(
 
 /** Applies a response's metadata and roster, then returns its events with the
  * roster replaced by the one that counts, with that roster's signer, or
- * throws if the answer isn't final. Without `held` (nothing to ask) the
+ * throws if the answer isn't final or the one that counts is not the newest
+ * list the response returned. Without `held` (nothing to ask) the
  * response stands: its newest roster, from one of `authors`. */
 export function decidedFrom(
   held: HeldAnswer | undefined,
@@ -91,6 +92,15 @@ export function decidedFrom(
   }
   apply(events.filter((event) => event.kind === 39000 || event.kind === 39002));
   const roster = settledRoster(held, id);
-  if (!roster) throw new Error(MEMBERSHIP_UNCONFIRMED);
+  // Discovery may not take the newest list the read returned (a handoff chain
+  // this session missed, such as A to B and back to A), and then keeps an
+  // older one. That older list is not what the writer just answered: decide
+  // only when the settled roster is the newest returned, never from an older
+  // list than the read found.
+  const returned = events
+    .filter((event) => event.kind === 39002)
+    .reduce<RelayEvent | undefined>(newer, undefined);
+  if (!roster || roster.id !== returned?.id)
+    throw new Error(MEMBERSHIP_UNCONFIRMED);
   return { events: [...others, roster], signer: roster.pubkey };
 }

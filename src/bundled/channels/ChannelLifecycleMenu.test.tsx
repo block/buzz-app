@@ -35,10 +35,20 @@ function deferred<T>() {
   });
   return { promise, resolve };
 }
+/** What the channel's current list allows: everything the held state offers. */
+const allowed = (channelId: string) => ({
+  channelId,
+  channelType: "stream" as const,
+  canArchive: true,
+  canUnarchive: true,
+  canDelete: true,
+  canLeave: true,
+  canHide: false,
+});
 function capability() {
   return {
     available: true,
-    load: vi.fn<ChannelLifecycleCapability["load"]>(),
+    load: vi.fn<ChannelLifecycleCapability["load"]>(async (id) => allowed(id)),
     run: vi.fn<ChannelLifecycleCapability["run"]>(async () => {}),
     snapshot: () => ({ status: "ready", hidden: [] }),
     subscribe: () => () => {},
@@ -126,13 +136,23 @@ function menu(
   );
   return { choose, host };
 }
-it("offers permitted actions on first render, without a relay read, and keeps the last-owner boundary", async () => {
+it("offers permitted actions on first render, enables them once the current roster agrees, and keeps the last-owner boundary", async () => {
   const user = userEvent.setup();
   const lifecycle = capability();
   const { choose } = menu(summary(), session(lifecycle));
   expect(
     screen.getAllByRole("menuitem").map((item) => item.textContent),
   ).toEqual(["Archive channel", "Delete channel"]);
+  // One read, for this channel, when the menu opens.
+  expect(lifecycle.load).toHaveBeenCalledExactlyOnceWith(
+    summary().id,
+    expect.any(AbortSignal),
+  );
+  await waitFor(() =>
+    expect(
+      screen.getByRole("menuitem", { name: "Delete channel" }),
+    ).toBeEnabled(),
+  );
   expect(screen.getAllByRole("separator")).toHaveLength(1);
   expect(
     screen.queryByText("Transfer ownership before leaving the channel."),
@@ -141,7 +161,6 @@ it("offers permitted actions on first render, without a relay read, and keeps th
     expect(
       item.querySelector('.buzz-menu-icon[aria-hidden="true"] svg'),
     ).not.toBeNull();
-  expect(lifecycle.load).not.toHaveBeenCalled();
   await user.click(screen.getByRole("menuitem", { name: "Delete channel" }));
   expect(choose).toHaveBeenCalledWith("delete");
   expect(lifecycle.run).not.toHaveBeenCalled();

@@ -1516,6 +1516,44 @@ it("opens an Activity mention at its message, with no thread root", async () => 
   );
 });
 
+it("reads a channel's current roster only when its row menu opens, never while the sidebar renders", async () => {
+  const first = "11111111-1111-4111-8111-111111111111";
+  const second = "22222222-2222-4222-8222-222222222222";
+  const h = fixture(
+    undefined,
+    "ready",
+    [first, second].map((id) => ({
+      id,
+      name: id === first ? "alpha" : "beta",
+      channelType: "stream" as const,
+      viewerRole: "owner" as const,
+      owners: ["a".repeat(64)],
+      members: ["a".repeat(64)],
+    })),
+  );
+  const load = vi.fn(async (channelId: string) => ({
+    channelId,
+    channelType: "stream" as const,
+    canArchive: true,
+    canUnarchive: false,
+    canDelete: true,
+    canLeave: true,
+    canHide: false,
+  }));
+  h.session.channelLifecycle = {
+    ...h.session.channelLifecycle,
+    available: true,
+    load,
+  };
+  render(h.view(first));
+  const row = await screen.findByRole("button", { name: "beta" });
+  for (let tick = 0; tick < 5; tick++) await Promise.resolve();
+  expect(load).not.toHaveBeenCalled();
+  fireEvent.keyDown(row, { key: "ContextMenu" });
+  await screen.findByRole("menuitem", { name: "Archive channel" });
+  expect(load).toHaveBeenCalledOnce();
+  expect(load).toHaveBeenCalledWith(second, expect.any(AbortSignal));
+});
 it("copies a channel link that opens the same channel", async () => {
   const writeText = vi
     .fn()

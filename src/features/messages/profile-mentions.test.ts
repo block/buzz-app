@@ -36,6 +36,20 @@ it("binds only tagged exact names, longest first, and preserves every byte", () 
   ]);
   expect(result.map((part) => part.text).join("")).toBe(content);
 });
+it("a tagged team's name binds as one span over a member name inside it, and an edit binds none", () => {
+  const team = { name: "Mic Crew", members: [mic] };
+  const content = "@Mic Crew, @Mic and @Mic Crews";
+  const result = parts(content, { teamMentions: [team] });
+  expect(result.filter((part) => part.target || part.team)).toEqual([
+    { text: "@Mic Crew", team },
+    { text: "@Mic", target: profileTarget(mic) },
+    { text: "@Mic", target: profileTarget(mic) },
+  ]);
+  expect(result.map((part) => part.text).join("")).toBe(content);
+  expect(parts(content, { teamMentions: [team], edited: true })).toEqual([
+    { text: content },
+  ]);
+});
 it.each([
   "`https://example.test @Mic`",
   "`` a ` @Mic ``",
@@ -229,7 +243,7 @@ it("uses normalized Markdown offsets and suppresses bindings across stale seams"
   ).toBe(false);
 });
 it("does not freeze bindings when Markdown falls back to plain text", () => {
-  const content = "> ".repeat(20000) + "@Mic";
+  const content = `${"> ".repeat(20000)}@Mic`;
   expect(renderedProfileMentionParts({ ...row, content }, profiles)).toEqual([
     { text: content },
   ]);

@@ -612,6 +612,14 @@ A kind 9 channel message (or its reply) carries:
 - one `["p", key]` tag per recipient; and
 - one `["mention", key]` tag per reference.
 
+A message that tags a saved team also carries one
+`["buzz:team", name, key, …]` tag per team, naming the team and each member the
+chip tagged, and its text holds `@name`. It is display only: the `p` and
+`mention` tags above still decide who is notified. A reader keeps only the keys
+the same message also names in a `p` or `mention` tag, drops a team left with
+none, and shows `@name` as one team chip ahead of any member's name inside it.
+A reader that does not know the tag shows the text.
+
 Each list MUST have unique, valid, lowercase keys, at most 32 per list. Every
 recipient MUST be a member when the message is written. A writer MUST reject the
 message instead of dropping or converting a bad key.

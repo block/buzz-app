@@ -44,6 +44,8 @@ function chatTitle(
   for (const recipient of [...draft.recipients].sort(
     (a, b) => a.start - b.start,
   )) {
+    // A team chip is not one agent's name.
+    if (recipient.team !== undefined) break;
     if (
       recipient.start < draftStart ||
       draft.text.slice(draftStart, recipient.start).trim()

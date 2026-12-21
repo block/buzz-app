@@ -4,6 +4,7 @@ import {
 } from "./markdown-preparation";
 import type { AgentLibrary } from "../agents/library";
 import type { ChannelMessage, Profile } from "../relay/contracts";
+import type { TeamMention } from "../relay/team-mentions";
 import { profileTarget } from "../profiles/target";
 
 /** The username the relay verified for `profile` on a completed check. A
@@ -59,8 +60,15 @@ export const bindsProfileMentions = (
   !row.edited &&
   (row.mentions.length > 0 || (row.mentionReferences?.length ?? 0) > 0);
 
-type Part = { text: string; target?: string | undefined };
+type Part = {
+  text: string;
+  target?: string | undefined;
+  /** A saved team's `@name`, tagged as one chip. */
+  team?: TeamMention | undefined;
+};
 /** Display only: signed recipients bound by an unedited body's exact known names.
+ * A tagged team's exact `@name` binds first, so a member's name inside it
+ * stays part of the team.
  * This does not infer notification intent or resolve a name against a directory. */
 export function profileMentionParts(
   row: Pick<
@@ -71,7 +79,8 @@ export function profileMentionParts(
     | "mentions"
     | "mentionReferences"
     | "mentionLabels"
-  >,
+  > &
+    Partial<Pick<ChannelMessage, "teamMentions">>,
   profiles: ReadonlyMap<string, Profile> | undefined,
   agents: AgentLibrary["identities"] = [],
 ): Part[] {
@@ -131,6 +140,9 @@ export function profileMentionParts(
   }
   // Ambiguous long names must still consume their span, never fall back to a prefix.
   const candidates = [...names].sort(([a], [b]) => b.length - a.length);
+  const teams = [...(row.teamMentions ?? [])].sort(
+    (a, b) => b.name.length - a.name.length,
+  );
   const parts: Part[] = [];
   const linkEnd = linkEnds(text);
   let plain = 0;
@@ -145,6 +157,19 @@ export function profileMentionParts(
       (i > 0 && /[\p{L}\p{N}_@/\\]/u.test(text[i - 1] ?? ""))
     ) {
       i++;
+      continue;
+    }
+    const team = teams.find(
+      ({ name }) =>
+        text.startsWith(name, i + 1) &&
+        !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
+        !spansSeam(i, i + 1 + name.length),
+    );
+    if (team) {
+      const end = i + 1 + team.name.length;
+      if (i > plain) parts.push({ text: text.slice(plain, i) });
+      parts.push({ text: text.slice(i, end), team });
+      plain = i = end;
       continue;
     }
     // A qualified span names its signed key, so its name may differ in case:
@@ -270,7 +295,7 @@ export function renderedProfileMentionParts(
     offset += part.text.length;
     while ((prepared.literalRanges[rangeIndex]?.end ?? Infinity) <= start)
       rangeIndex++;
-    return part.target &&
+    return (part.target || part.team) &&
       (prepared.literalRanges[rangeIndex]?.start ?? Infinity) < offset
       ? { text: part.text }
       : part;

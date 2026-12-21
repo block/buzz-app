@@ -6,7 +6,9 @@ import {
   messageEditDraft,
   messageEditText,
   validateMessageEdit,
+  withTeamChips,
 } from "./message-edit";
+import { mentionDraft, draftTeams } from "./mention-draft";
 import { composerMarkdown } from "./composer-markdown";
 import { readComposerDocument } from "./composer-document";
 import type { EventData } from "../relay/events";
@@ -291,5 +293,38 @@ describe("messageEditDraft", () => {
 
   it("opens as typed source when the composer's form would not fit", () => {
     expect(messageEditDraft("intro\n- one", 11).document).toBeUndefined();
+  });
+});
+
+describe("withTeamChips", () => {
+  const mic = "d".repeat(64),
+    ada = "e".repeat(64);
+  const names: Record<string, string> = { [mic]: "Mic", [ada]: "Ada" };
+  const crew = [{ name: "Crew", members: [mic, ada] }];
+
+  it("turns a scheduled message's tagged team back into its chip, so editing it tags every member again", () => {
+    for (const draft of [
+      messageEditDraft("Hi **@Crew**, see `@Crew` and @Crews", 16000),
+      mentionDraft("Hi **@Crew**, see `@Crew` and @Crews"),
+    ]) {
+      const next = withTeamChips(draft, crew, (key) => names[key] ?? key);
+      expect(composerMarkdown(next)).toBe(composerMarkdown(draft));
+      expect(draftTeams(next)).toEqual(crew);
+      expect(
+        next.recipients.map(({ pubkey, team, explicit }) => [
+          pubkey,
+          team,
+          explicit,
+        ]),
+      ).toEqual([
+        [mic, "Crew", true],
+        [ada, "Crew", true],
+      ]);
+    }
+  });
+
+  it("leaves a draft without the team's name as it was", () => {
+    const draft = messageEditDraft("nobody tagged", 16000);
+    expect(withTeamChips(draft, crew, (key) => key)).toBe(draft);
   });
 });

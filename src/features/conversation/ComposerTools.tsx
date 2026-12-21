@@ -1,3 +1,4 @@
+import { isBundledContribution } from "../../plugins/provenance";
 import {
   memo,
   useLayoutEffect,
@@ -136,12 +137,16 @@ const OwnedTool = memo(function OwnedTool({
         active() ? current.current.insertText(text) : false,
       insertMention: (recipient) =>
         active() ? current.current.insertMention(notifying(recipient)) : false,
-      insertMentions: (recipients) =>
+      insertMentions: (recipients, team) =>
         active()
           ? current.current.insertMentions(
               Array.isArray(recipients)
                 ? recipients.map(notifying)
                 : recipients,
+              // Only a bundled tool's team becomes one team chip.
+              ...(typeof team === "string" && isBundledContribution(tool)
+                ? [team]
+                : []),
             )
           : false,
       replaceRecipients: (recipients) =>

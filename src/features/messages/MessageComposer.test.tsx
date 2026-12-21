@@ -5,6 +5,7 @@ import { createShortcutBindings } from "../shortcuts/preferences";
 import { ShortcutsService } from "../shortcuts/service";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
+import { TEAM_MENTION_TAG } from "../relay/team-mentions";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "../conversation/service";
@@ -302,6 +303,72 @@ function ComposerCommit() {
 let composerStrictMode = true;
 
 const hiddenDms = Object.freeze({ status: "idle", hidden: [] });
+
+it("a team pick is one chip even when a member's name starts it, and the sent message tags the team", async () => {
+  const publishes: ComposerCompletionProps["publish"][] = [];
+  function Completion({ publish }: ComposerCompletionProps) {
+    useLayoutEffect(() => {
+      publishes.push(publish);
+    }, [publish]);
+    return null;
+  }
+  const provider: Contribution<ComposerCompletion> = {
+    id: "people",
+    key: "buzz.mentions/people",
+    pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
+    style: "mention",
+    revision: "bundled",
+    title: "People",
+    match: ({ text, start }) => mentionQuery(text, start),
+    component: Completion,
+  };
+  bundledContribution(provider);
+  const providers = [provider];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: { snapshot: () => providers, subscribe: () => () => {} },
+    },
+  });
+  h.fill("Hi @Hon");
+  act(() => {
+    publishes.at(-1)?.({
+      items: [
+        {
+          id: "team",
+          label: "Honey Crew",
+          edit: { mentions: [first, second], team: "Honey Crew" },
+        },
+      ],
+    });
+  });
+  fireEvent.keyDown(h.input(), { key: "Enter" });
+  expect(h.input()).toHaveValue("Hi @Honey Crew ");
+  expect(
+    within(h.input()).getByRole("img", { name: /^Team Honey Crew, includes/ }),
+  ).toHaveTextContent(/^@Honey Crew$/);
+  let signed: string[][] = [];
+  h.messages.send.mockImplementation(() => {
+    signed = signedMessageTokenTags();
+    return "channel-id";
+  });
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey Crew ");
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([
+    first.pubkey,
+    second.pubkey,
+  ]);
+  expect(signed).toEqual([
+    [TEAM_MENTION_TAG, "Honey Crew", first.pubkey, second.pubkey],
+  ]);
+});
+
 function mount(
   options: Partial<MessageComposerProps> = {},
   control?: LocalAgents,
@@ -694,7 +761,7 @@ function mount(
      * `seeking` mounts it while the reader still looks for the target. */
     remount(seeking = false) {
       known = !seeking;
-      view.rerender(<></>);
+      view.rerender(null);
       view.rerender(tree());
     },
     setRows(next: readonly ChannelMessage[]) {

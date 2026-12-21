@@ -2,13 +2,20 @@ import { isStableArray, publishStable } from "../../shared/freeze-array.ts";
 import { channelAt } from "../relay/list-index";
 import { checkedHandle } from "./profile-mentions";
 import { useChannelIdentityNames } from "../identity-names/react";
-import { Fragment, useMemo, useSyncExternalStore, type ReactNode } from "react";
+import {
+  Fragment,
+  useMemo,
+  useSyncExternalStore,
+  type ComponentPropsWithRef,
+  type ReactNode,
+} from "react";
 import { AtIcon, RobotIcon } from "../../shared/design-system/icons/index";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { avatarMedia } from "../../shared/avatar-source";
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "./composer-session";
 import type { ChannelList, ChannelSummary, Profile } from "../relay/contracts";
+import type { TeamMention } from "../relay/team-mentions";
 import { mentionedChannels, messageReferences } from "./message-references";
 import { MessageLink } from "../conversation/MessageLink";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -179,6 +186,37 @@ export function ProfileMention({
     >
       <MentionLabel agent={agent} label={label} avatar={avatar} />
     </Mention>
+  );
+}
+/** A tagged team's chip, as messages show it: the team's name as sent, with
+ * an agent mention's look. `team.members` are the keys the message tagged,
+ * in tag order. A button with no action of its own, so a peek can take it as
+ * its trigger: extra props and `ref` go to the button. Inert previews draw a
+ * span. */
+export function TeamMentionChip({
+  text,
+  team,
+  interactive = true,
+  ...rest
+}: {
+  text: string;
+  team: TeamMention;
+  interactive?: boolean;
+} & Omit<ComponentPropsWithRef<"button">, "children">) {
+  const chip = {
+    className: styles.link,
+    "data-mention-kind": "agent",
+    "data-team-mention": team.name,
+    // Selection copy reads the label as the text it shows.
+    "data-mention-name": team.name,
+  };
+  const label = <MentionLabel agent label={text.slice(1)} />;
+  return interactive ? (
+    <button type="button" aria-label={`Team ${team.name}`} {...rest} {...chip}>
+      {label}
+    </button>
+  ) : (
+    <span {...chip}>{label}</span>
   );
 }
 /** The only channel fields a reference may read; the rest can be out of date. */

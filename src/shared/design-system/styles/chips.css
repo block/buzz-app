@@ -32,11 +32,13 @@
   }
 
   .inline-chip[data-kind="person"],
-  .inline-chip[data-kind="agent"] {
+  .inline-chip[data-kind="agent"],
+  .inline-chip[data-kind="team"] {
     border-radius: var(--mention-radius, var(--radius-pill));
   }
 
   .inline-chip[data-kind="agent"],
+  .inline-chip[data-kind="team"],
   [data-mention-kind="agent"] {
     --mention-radius: 0.4em;
     @supports (corner-shape: squircle) {
@@ -46,7 +48,11 @@
   }
 
   :where(html[data-message-density="compact"])
-    .inline-chip:is([data-kind="person"], [data-kind="agent"]) {
+    .inline-chip:is(
+      [data-kind="person"],
+      [data-kind="agent"],
+      [data-kind="team"]
+    ) {
     padding-inline-start: var(--space-half);
   }
 

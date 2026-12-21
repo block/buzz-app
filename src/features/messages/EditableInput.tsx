@@ -60,6 +60,11 @@ import {
   composerResource,
   brokenResources,
   resourceBlockingMarks,
+  composerTeam,
+  teamKeeping,
+  teamMark,
+  tokenRecipients,
+  type ComposerTeam,
 } from "./composer-document";
 import { scanMarkdown } from "../relay/message-content";
 import { pastedMentionRanges } from "./pasted-mentions";
@@ -153,6 +158,7 @@ import {
 import {
   mentionBoundary,
   mentionDraft,
+  type DraftRecipient,
   type MentionDraft,
   type MentionRecipient,
 } from "./mention-draft";
@@ -1055,6 +1061,7 @@ export function EditableInput({
             if (
               attrs.editAsText !== !!item.editAsText &&
               !attrs.recipient &&
+              !attrs.team &&
               !attrs.reference &&
               !attrs.resource &&
               !attrs.semantic &&
@@ -1084,12 +1091,11 @@ export function EditableInput({
               {
                 source: safe.text.slice(item.start, item.end),
                 editAsText: !!item.editAsText,
-                recipient:
-                  safe.recipients.find(
-                    (recipient) =>
-                      recipient.start === item.start &&
-                      recipient.end === item.end,
-                  ) ?? null,
+                ...tokenRecipients(
+                  safe.recipients,
+                  safe.text.slice(item.start, item.end),
+                  item,
+                ),
               },
               null,
               state.doc.resolve(from).marks(),
@@ -1102,7 +1108,9 @@ export function EditableInput({
         // recipient provenance, and return a pending mention to its typed query.
         for (const token of next.tokens) {
           if (
-            token.node.attrs.recipient || token.node.attrs.reference
+            token.node.attrs.recipient ||
+            token.node.attrs.team ||
+            token.node.attrs.reference
               ? (token.node.attrs.reference
                   ? (safe.quiet ?? [])
                   : safe.recipients
@@ -1295,10 +1303,12 @@ export function EditableInput({
     };
     const openTokens = (start: number, end: number) => {
       const source = projection();
+      // A team chip is one atom: an edit beside it never opens it.
       const inside = source.tokens.filter(
         (token) =>
-          (start > token.start && start < token.end) ||
-          (end > token.start && end < token.end),
+          !token.node.attrs.team &&
+          ((start > token.start && start < token.end) ||
+            (end > token.start && end < token.end)),
       );
       if (!inside.length) return;
       const tr = editor.state.tr;
@@ -1326,13 +1336,18 @@ export function EditableInput({
     };
     const insert = (
       text: string,
-      recipient?: MentionRecipient | readonly MentionRecipient[],
+      recipient?: MentionRecipient | readonly MentionRecipient[] | ComposerTeam,
       range?: { start: number; end: number },
       terminator?: string,
       focus = true,
       onTooLong?: () => void,
     ) => {
       if (!editable() || composing.current || editor.composing) return false;
+      const team =
+        recipient && "members" in recipient
+          ? composerTeam(recipient, `@${recipient.name}`)
+          : undefined;
+      if (team === null) return false;
       flushTokens();
       // The key that ended a name follows its mention in place of the space;
       // only text records its terminator before converting.
@@ -1380,7 +1395,28 @@ export function EditableInput({
             .filter((mark) => mark.type !== composerSchema.marks.recipient);
       text = text.replace(/\r\n?/g, "\n");
       const tr = closeHistory(editor.state.tr);
-      if (recipient) {
+      if (team) {
+        const source = `@${team.name}`;
+        tr.replaceWith(
+          from,
+          to,
+          Fragment.fromArray([
+            // In code a team is its `@name`, still notifying each member.
+            $from.parent.type.spec.code
+              ? composerSchema.text(source, [teamMark(team)])
+              : composerSchema.nodes.token.create(
+                  { source, team, editAsText: false },
+                  null,
+                  marks.filter(
+                    (mark) =>
+                      mark.type !== composerSchema.marks.link &&
+                      mark.type !== composerSchema.marks.literal,
+                  ),
+                ),
+            composerSchema.text(after, marks),
+          ]),
+        );
+      } else if (recipient) {
         const recipients: readonly MentionRecipient[] = Array.isArray(recipient)
           ? recipient
           : [recipient as MentionRecipient];
@@ -1426,7 +1462,7 @@ export function EditableInput({
           : editor.state.selection.map(tr.doc, tr.mapping),
       );
       if (
-        Array.isArray(recipient) &&
+        (Array.isArray(recipient) || team) &&
         projectComposerDocument(tr.doc).draft.recipients.length > 32
       )
         return false;
@@ -1469,10 +1505,26 @@ export function EditableInput({
     };
     /** A quiet name's source is a plain `@Name`, which a paste would resolve
      * to a recipient, so a copy that has one keeps its nodes. */
+    /** A pasted team keeps the members a pasted identity link of each would
+     * keep as a recipient; an edit, which adds no recipients, keeps none. */
+    const pastedTeam = (team: ComposerTeam) => {
+      const accept = current.current.acceptRecipient;
+      if (!accept || current.current.quietAsLinks) return null;
+      return composerTeam(
+        {
+          name: team.name,
+          members: team.members.flatMap((member) => {
+            const recipient = accept(member.pubkey);
+            return recipient ? [recipient] : [];
+          }),
+        },
+        `@${team.name}`,
+      );
+    };
     const hasQuietName = (copy: EditorNode) => {
       let found = false;
       copy.descendants((node) => {
-        found ||= !!node.attrs.reference;
+        found ||= !!node.attrs.reference || !!node.attrs.team;
         return !found;
       });
       return found;
@@ -1647,14 +1699,52 @@ export function EditableInput({
       return true;
     };
     /** Deletes each mention of a matching recipient with one space after it,
-     * last first so earlier positions hold. */
+     * last first so earlier positions hold. A team keeps its other members,
+     * and goes when none is left; with `teams` false it is left alone. */
     const deleteMentions = (
       tr: Transaction,
       source: ReturnType<typeof projection>,
       remove: (pubkey: string) => boolean,
+      teams = true,
     ) => {
-      for (const person of [...source.draft.recipients].reverse())
-        if (remove(person.pubkey)) deleteSpan(tr, source, person);
+      const spans = new Map<string, DraftRecipient[]>();
+      for (const person of source.draft.recipients) {
+        const key = `${person.start}:${person.end}`;
+        spans.set(key, [...(spans.get(key) ?? []), person]);
+      }
+      for (const on of [...spans.values()].reverse()) {
+        const [first] = on;
+        if (!first) continue;
+        if (first.team === undefined) {
+          if (remove(first.pubkey)) deleteSpan(tr, source, first);
+          continue;
+        }
+        if (!teams || !on.some((person) => remove(person.pubkey))) continue;
+        const from = source.position(first.start),
+          to = source.position(first.end, -1);
+        const token = source.tokens.find((item) => item.start === first.start);
+        const team = token
+          ? composerTeam(token.node.attrs.team, token.node.attrs.source)
+          : composerTeam(
+              composerSchema.marks.recipient.isInSet(
+                tr.doc.nodeAt(from)?.marks ?? [],
+              )?.attrs.team,
+              `@${first.team}`,
+            );
+        const kept = team && teamKeeping(team, (pubkey) => !remove(pubkey));
+        if (!kept) deleteSpan(tr, source, first);
+        else if (kept !== team && token)
+          tr.setNodeMarkup(token.from, undefined, {
+            ...token.node.attrs,
+            team: kept,
+          });
+        else if (kept !== team)
+          tr.removeMark(from, to, composerSchema.marks.recipient).addMark(
+            from,
+            to,
+            teamMark(kept),
+          );
+      }
     };
     /** A mention's text and the space after it. */
     const deleteSpan = (
@@ -1680,12 +1770,25 @@ export function EditableInput({
       separateHistory = true;
       return true;
     };
-    /** The chip's X: the mention leaves the draft, not just its tag. */
+    /** The chip's X: the mention leaves the draft, not just its tag. A team
+     * that also names them keeps them. */
     const removeRecipient = (pubkey: string) => {
       if (!editable() || composing.current || editor.composing) return;
       const tr = closeHistory(editor.state.tr);
-      deleteMentions(tr, projection(), (key) => key === pubkey);
+      deleteMentions(tr, projection(), (key) => key === pubkey, false);
       if (tr.docChanged) commitMentions(tr);
+    };
+    /** A team chip's X: the whole team leaves the draft. */
+    const removeTeam = (start: number) => {
+      if (!editable() || composing.current || editor.composing) return;
+      const source = projection();
+      const token = source.tokens.find(
+        (item) => item.start === start && item.node.attrs.team,
+      );
+      if (!token) return;
+      const tr = closeHistory(editor.state.tr);
+      deleteSpan(tr, source, token);
+      commitMentions(tr);
     };
     /** A quiet chip's X: that name leaves the draft, and whoever the draft
      * notifies, even the same person, stays. */
@@ -2116,14 +2219,20 @@ export function EditableInput({
         const tr = editor.state.tr;
         for (const token of [...source.tokens].reverse()) {
           if (token.from < from || token.to > to) continue;
-          const marks = token.node.attrs.recipient
-            ? [
-                ...token.node.marks,
-                composerSchema.marks.recipient.create(
-                  token.node.attrs.recipient,
-                ),
-              ]
-            : token.node.marks;
+          const team = composerTeam(
+            token.node.attrs.team,
+            token.node.attrs.source,
+          );
+          const marks = team
+            ? [...token.node.marks, teamMark(team)]
+            : token.node.attrs.recipient
+              ? [
+                  ...token.node.marks,
+                  composerSchema.marks.recipient.create(
+                    token.node.attrs.recipient,
+                  ),
+                ]
+              : token.node.marks;
           tr.replaceWith(
             token.from,
             token.to,
@@ -2261,6 +2370,7 @@ export function EditableInput({
         source.tokens.some(
           (token) =>
             (token.node.attrs.recipient ||
+              token.node.attrs.team ||
               token.node.attrs.reference ||
               token.node.attrs.pending) &&
             token.from < to &&
@@ -2315,6 +2425,7 @@ export function EditableInput({
           tr.doc.nodesBetween(from, end, (node, position) => {
             if (
               node.attrs.recipient ||
+              node.attrs.team ||
               node.attrs.reference ||
               node.attrs.pending
             )
@@ -2372,6 +2483,7 @@ export function EditableInput({
         if (
           (node.type === composerSchema.nodes.token &&
             (node.attrs.recipient ||
+              node.attrs.team ||
               node.attrs.reference ||
               node.attrs.pending)) ||
           (node.isText && composerSchema.marks.recipient.isInSet(node.marks))
@@ -2491,6 +2603,7 @@ export function EditableInput({
           token.end > end ||
           !token.editAsText ||
           token.node.attrs.recipient ||
+          token.node.attrs.team ||
           token.node.attrs.reference
         )
           continue;
@@ -3578,6 +3691,7 @@ export function EditableInput({
                   current.current.markdownMode,
                   !!current.current.images,
                   !current.current.quietAsLinks,
+                  pastedTeam,
                 );
             // Unformatted prose takes the text path: it inherits the caret's
             // marks and the link spacing below. Structure pastes as nodes.
@@ -3942,6 +4056,7 @@ export function EditableInput({
       insertQuote: { configurable: true, value: insertQuote },
       removeRecipient: { configurable: true, value: removeRecipient },
       removeQuiet: { configurable: true, value: removeQuiet },
+      removeTeam: { configurable: true, value: removeTeam },
       undo: { configurable: true, value: historyCommand },
       checkpoint: {
         configurable: true,

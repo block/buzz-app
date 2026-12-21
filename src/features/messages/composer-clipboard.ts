@@ -11,8 +11,10 @@ import { pastedHandles } from "./pasted-handles";
 import { unmentionableRanges } from "./pasted-mentions";
 import {
   composerSchema,
+  composerTeam,
   projectComposerDocument,
   readComposerSnapshot,
+  type ComposerTeam,
 } from "./composer-document";
 import {
   composerMarkdown,
@@ -114,6 +116,23 @@ const serializer = new DOMSerializer(
     list_item: () => ["li", 0],
     hard_break: () => ["br"],
     token: (node) => {
+      // A team keeps its members for this app's paste, which vets each one
+      // as it does a pasted identity link.
+      const team = composerTeam(node.attrs.team, node.attrs.source);
+      if (team)
+        return [
+          "span",
+          {
+            "data-buzz-team": JSON.stringify({
+              name: team.name,
+              members: team.members.map(({ pubkey, name }) => ({
+                pubkey,
+                name,
+              })),
+            }),
+          },
+          node.attrs.source,
+        ];
       // A quiet name keeps its identity for this app's paste, which restores
       // it as a quiet name rather than promoting the link to a recipient.
       const quiet = node.attrs.reference;
@@ -261,6 +280,9 @@ export function buzzCopyDocument(
   mode: ComposerMarkdownMode = "chat",
   renderImages = false,
   quiet = true,
+  /** The team a copied team chip pastes as, its members vetted; without it,
+   * or when it returns null, the chip pastes as its `@name` text. */
+  acceptTeam?: (team: ComposerTeam) => ComposerTeam | null,
 ): EditorNode | undefined {
   if (!html.includes("data-buzz-copy")) return;
   const copy = new DOMParser()
@@ -272,6 +294,7 @@ export function buzzCopyDocument(
         copyDocument(copy, undefined, mode, quiet),
         mode,
         renderImages,
+        acceptTeam,
       )) ??
     undefined
   );
@@ -281,6 +304,7 @@ function sourced(
   node: EditorNode,
   mode: ComposerMarkdownMode,
   renderImages: boolean,
+  acceptTeam?: (team: ComposerTeam) => ComposerTeam | null,
 ): EditorNode | null {
   if (node.isText || (mode === "document" && node.type.name === "hard_break"))
     return node;
@@ -321,6 +345,13 @@ function sourced(
       return parsed.firstChild;
   }
   if (node.attrs.reference) return node;
+  if (node.type === composerSchema.nodes.token && node.attrs.team) {
+    const team = composerTeam(node.attrs.team, node.attrs.source);
+    const kept = team && acceptTeam?.(team);
+    return kept
+      ? node.type.create({ ...node.attrs, team: kept }, null, node.marks)
+      : composerSchema.text(node.attrs.source, node.marks);
+  }
   // The schema refuses empty text nodes; a leaf without text contributes none.
   if (node.isLeaf)
     return node.textContent
@@ -329,7 +360,7 @@ function sourced(
   return node.copy(
     Fragment.fromArray(
       node.content.content.flatMap(
-        (child) => sourced(child, mode, renderImages) ?? [],
+        (child) => sourced(child, mode, renderImages, acceptTeam) ?? [],
       ),
     ),
   );

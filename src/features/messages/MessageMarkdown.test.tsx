@@ -1382,12 +1382,12 @@ describe("Markdown profile mentions", () => {
   it("preserves authored punctuation markers without creating extra profile controls", () => {
     const literal = "\uFFFC0\uE0010\uFFFC";
     const encoded = "&#65532;1&#57345;0&#65532;";
-    const html = render(literal + " " + encoded + " then @Mic");
+    const html = render(`${literal} ${encoded} then @Mic`);
     expect(html.match(/<button/g)).toHaveLength(1);
     expect(html).toContain(
       "\uFFFC0\uE0010\uFFFC \uFFFC1\uE0010\uFFFC then <button",
     );
-    expect(render(literal + " " + encoded)).not.toContain("<button");
+    expect(render(`${literal} ${encoded}`)).not.toContain("<button");
   });
 
   it("cannot fabricate profile controls with literal, entity-encoded or legacy markers", () => {
@@ -1664,6 +1664,40 @@ it("renders tagged agent library names and profile names with the same agent ico
       patch: { mentions: [mic, other] },
     }),
   ).not.toContain("data-mention-kind=");
+});
+
+it("renders a tagged team as one agent chip with its name, holding a member's name inside it", () => {
+  const directory = {
+    profiles: new Map([[mic, { name: "Fizz" }]]),
+    channels: [],
+    named: [],
+    agents: [],
+  };
+  const options = {
+    directory,
+    participantProfiles: directory.profiles,
+    patch: {
+      mentions: [mic],
+      teamMentions: [{ name: "Fizz Crew", members: [mic] }],
+    },
+  };
+  const view = renderDom(
+    <MessageMarkdown {...props("Hi **@Fizz Crew** and @Fizz", options)} />,
+  );
+  const team = view.container.querySelector("[data-team-mention]");
+  expect(team).toHaveAttribute("data-mention-kind", "agent");
+  expect(team?.textContent).toBe("Fizz Crew");
+  expect(team?.closest("strong")).not.toBeNull();
+  expect(view.container.querySelectorAll("[data-profile-target]")).toHaveLength(
+    1,
+  );
+  // An edited body binds no one, so its team is text too.
+  expect(
+    render("@Fizz Crew", {
+      ...options,
+      patch: { ...options.patch, edited: true },
+    }),
+  ).not.toContain("data-team-mention");
 });
 
 it.each(["@Mic", `[@Mic](${profileTarget(mic)})`])(

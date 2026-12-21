@@ -6663,3 +6663,84 @@ describe("clearing a draft that starts with agents", () => {
     expect(sent.input).toHaveValue("@Mic @Ada");
   });
 });
+
+describe("team chips", () => {
+  const mic = { pubkey: "a".repeat(64), name: "Mic", explicit: true as const };
+  const ada = { pubkey: "b".repeat(64), name: "Ada", explicit: true as const };
+  const crew = { name: "Crew", members: [mic, ada] };
+  const teamed = (draft: MentionDraft) =>
+    draft.recipients.map(({ name, team, start, end }) => ({
+      name,
+      team,
+      start,
+      end,
+    }));
+  const whole = [
+    { name: "Mic", team: "Crew", start: 0, end: 5 },
+    { name: "Ada", team: "Crew", start: 0, end: 5 },
+  ];
+
+  it("inserts one chip that tags every member, and its X removes the whole team", () => {
+    const h = mount();
+    act(() => {
+      h.input.insertText("", crew);
+      h.input.insertText("hi");
+    });
+    expect(h.input).toHaveValue("@Crew hi");
+    expect(teamed(h.draft())).toEqual(whole);
+    act(() => h.input.removeTeam(0));
+    expect(h.draft().recipients).toEqual([]);
+    expect(h.input.value).not.toContain("@Crew");
+  });
+
+  it("copies as one team chip that pastes back whole, and as plain text without a recipient check", () => {
+    const h = mount();
+    act(() => {
+      h.input.insertText("", crew);
+      h.input.insertText("hi");
+      h.input.setSelectionRange(0, h.input.value.length);
+    });
+    const copied = clipboard(h.input, "copy");
+    expect(copied.text).toBe("@Crew hi");
+    expect(copied.html).toContain("data-buzz-team");
+    cleanup();
+    const accepted = new Map([mic, ada].map((m) => [m.pubkey, m]));
+    const pasted = mount("", {
+      acceptRecipient: (pubkey) => accepted.get(pubkey) ?? null,
+    });
+    paste(pasted.input, copied.text ?? "", copied.html);
+    expect(pasted.input.value).toMatch(/^@Crew hi/);
+    expect(teamed(pasted.draft())).toEqual(whole);
+    cleanup();
+    const plain = mount();
+    paste(plain.input, copied.text ?? "", copied.html);
+    expect(plain.input.value).toMatch(/^@Crew hi/);
+    expect(plain.draft().recipients).toEqual([]);
+  });
+
+  it("keeps a leading team of agents through select all and delete, as single agents are kept", async () => {
+    const h = mount("", {
+      keepsAgent: (pubkey) => pubkey === mic.pubkey || pubkey === ada.pubkey,
+    });
+    act(() => {
+      h.input.insertText("", crew);
+      h.input.insertText("hello");
+    });
+    await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+    expect(h.input).toHaveValue("@Crew ");
+    expect(teamed(h.draft())).toEqual(whole);
+    expect(h.keptAgents()).toBe(true);
+  });
+
+  it("keeps every member tagged when the chip is formatted as code, as a person's chip stays tagged", () => {
+    const h = mount();
+    act(() => {
+      h.input.insertText("", crew);
+      h.input.setSelectionRange(0, 5);
+      h.input.toggleFormat("code");
+    });
+    expect(h.markdown()).toBe("`@Crew` ");
+    expect(h.input.querySelector("code")).toHaveTextContent("@Crew");
+    expect(teamed(h.draft())).toEqual(whole);
+  });
+});

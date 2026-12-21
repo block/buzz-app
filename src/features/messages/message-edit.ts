@@ -15,6 +15,16 @@ import { parseGfm, type GfmParse } from "../markdown/parse-cache";
 import { composerMarkdown } from "./composer-markdown";
 import { documentEditorDraft } from "./document-editor-markdown";
 import { mentionDraft, type MentionDraft } from "./mention-draft";
+import type { TeamMention } from "../relay/team-mentions";
+import {
+  composerSchema,
+  composerTeam,
+  markdownRanges,
+  projectComposerDocument,
+  readComposerDocument,
+  type ComposerTeam,
+} from "./composer-document";
+import { Fragment, Slice, type Node as EditorNode } from "prosemirror-model";
 
 /** Display-only identity link: literal one-line label, exact profile target, no
  * recipient. CommonMark unescapes every ASCII punctuation mark, so escaping all
@@ -159,4 +169,105 @@ function renderedShape({ tree, tooDeep }: GfmParse): string | undefined {
     return { ...rest, children };
   };
   return JSON.stringify(shape(tree));
+}
+
+/** `draft` with each `@name` of a team the message tagged a team chip again,
+ * as the reader drew it: outside code and links, where a word ends. Editing a
+ * scheduled message then sends the team's tag again, and every member is
+ * still notified. `name` names a member. */
+export function withTeamChips(
+  draft: MentionDraft,
+  teams: readonly TeamMention[],
+  name: (pubkey: string) => string,
+): MentionDraft {
+  const chips = [...teams]
+    .flatMap((item) => {
+      const team = composerTeam(
+        {
+          name: item.name,
+          members: item.members.map((pubkey) => ({
+            pubkey,
+            name: name(pubkey),
+            explicit: true as const,
+          })),
+        },
+        `@${item.name}`,
+      );
+      return team ? [team] : [];
+    })
+    .sort((a, b) => b.name.length - a.name.length);
+  if (!chips.length) return draft;
+  const doc = readComposerDocument(draft, [
+    ...new Map(
+      draft.recipients.map(({ start, end }) => [
+        `${start}:${end}`,
+        { start, end },
+      ]),
+    ).values(),
+  ]);
+  const { code, link, literal, recipient } = composerSchema.marks;
+  // A source draft is one paragraph of Markdown: its code spans are text.
+  const sourceLiteral = draft.document
+    ? []
+    : markdownRanges(draft.text).literal;
+  const found: {
+    from: number;
+    to: number;
+    team: ComposerTeam;
+    node: EditorNode;
+  }[] = [];
+  doc.descendants((node, position) => {
+    if (node.type.spec.code) return false;
+    const text = node.text;
+    if (
+      !text ||
+      [code, link, literal, recipient].some((type) => type.isInSet(node.marks))
+    )
+      return;
+    for (let i = 0; i < text.length; i++) {
+      if (
+        text[i] !== "@" ||
+        (i > 0 && /[\p{L}\p{N}_@/\\]/u.test(text[i - 1] ?? ""))
+      )
+        continue;
+      const team = chips.find(
+        ({ name }) =>
+          text.startsWith(name, i + 1) &&
+          !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? ""),
+      );
+      if (!team) continue;
+      const end = i + 1 + team.name.length;
+      const at = position - 1 + i;
+      if (sourceLiteral.some((range) => range.start <= at && range.end > at))
+        continue;
+      found.push({ from: position + i, to: position + end, team, node });
+      i = end - 1;
+    }
+  });
+  if (!found.length) return draft;
+  let edited = doc;
+  for (const { from, to, team, node } of found.reverse())
+    edited = edited.replace(
+      from,
+      to,
+      new Slice(
+        Fragment.from(
+          composerSchema.nodes.token.create(
+            { source: `@${team.name}`, team, editAsText: false },
+            null,
+            node.marks,
+          ),
+        ),
+        0,
+        0,
+      ),
+    );
+  const next = projectComposerDocument(edited).draft;
+  return mentionDraft({
+    ...draft,
+    text: next.text,
+    recipients: next.recipients,
+    quiet: next.quiet,
+    ...(draft.document ? { document: next.document } : {}),
+  });
 }

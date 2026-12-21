@@ -1,5 +1,9 @@
 import type { MentionRecipient } from "../messages/mention-draft";
-import { composerToken, type ComposerToken } from "../messages/composer-token";
+import {
+  chipLabel,
+  composerToken,
+  type ComposerToken,
+} from "../messages/composer-token";
 import type { Contribution } from "../../plugins/contributions";
 import { isBundledContribution } from "../../plugins/provenance";
 import type {
@@ -238,6 +242,12 @@ export function completionResult(
                           }),
                         ),
                       ),
+                      // A saved team's chip is the bundled picker's alone.
+                      ...(chipLabel(edit.team) &&
+                      provider &&
+                      isBundledContribution(provider)
+                        ? { team: edit.team }
+                        : {}),
                     }
                   : "mention" in edit
                     ? { mention: Object.freeze(mentionEdit(edit.mention)) }

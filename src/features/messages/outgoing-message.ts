@@ -4,6 +4,7 @@ import type { MentionPicks } from "../relay/messages";
 import type { RelaySession } from "../relay/session";
 import { composerToken, foreignToken } from "./composer-token";
 import { signMessageTokens } from "./message-tokens";
+import type { TeamMention } from "../relay/team-mentions";
 
 /** A message the composer is about to publish, after its prompts and uploads.
  * Plain JSON, so a send gate can save it and hand it to `publish` later.
@@ -24,6 +25,8 @@ export type OutgoingMessage = Readonly<{
   picks: MentionPicks;
   mediaTarget?: string;
   tokens?: readonly unknown[];
+  /** The saved teams it tags as one chip each. */
+  teams?: readonly TeamMention[];
 }>;
 
 const freeze = <T extends object>(item: T) => {
@@ -100,5 +103,7 @@ export async function publishOutgoing(
           message.references,
           message.picks,
         );
-  return tokens.length ? signMessageTokens(tokens, publish) : publish();
+  return tokens.length || message.teams?.length
+    ? signMessageTokens(tokens, publish, message.teams)
+    : publish();
 }

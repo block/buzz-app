@@ -63,13 +63,16 @@ export type ComposerToolProps = Readonly<{
   insertMention(
     recipient: Readonly<{ pubkey: string; name: string; agent?: true }>,
   ): boolean;
-  /** All-or-nothing insertion of a saved selection as individual mentions. */
+  /** All-or-nothing insertion of a saved selection as individual mentions.
+   * Bundled tools may pass a saved team's name as `team`: then the selection
+   * is one chip for that team. Ignored for other tools. */
   insertMentions(
     recipients: readonly Readonly<{
       pubkey: string;
       name: string;
       agent?: true;
     }>[],
+    team?: string,
   ): boolean;
   /** Replace all selected mentions in one undoable edit, preserving prose and focus.
    * An empty selection clears mentions. Rejected while editing a sent message. */
@@ -812,6 +815,9 @@ export type CompletionEdit =
     }>
   | Readonly<{
       mentions: readonly Readonly<{ pubkey: string; name: string }>[];
+      /** Bundled providers only: the saved team `mentions` are. They go in as
+       * one `@team` chip that notifies each of them. Ignored for others. */
+      team?: string;
       text?: never;
       mention?: never;
       pending?: never;

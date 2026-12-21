@@ -9,7 +9,11 @@ import { formatItemTimestamp } from "../../shared/datetime";
 import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl } from "../relay/message-content";
-import { composerSchema, projectComposerDocument } from "./composer-document";
+import {
+  composerSchema,
+  composerTeam,
+  projectComposerDocument,
+} from "./composer-document";
 import {
   composerMarkdown,
   type ComposerMarkdownMode,
@@ -191,6 +195,18 @@ function serialize(
     return format === "html"
       ? `<span data-spoiler="">${spoilerDelimiter}${inner}${spoilerDelimiter}</span>`
       : `||${inner}||`;
+  // The composer's own team chip keeps its members for this app's paste.
+  const copied = node.getAttribute("data-buzz-team");
+  if (copied !== null)
+    return whole(node, range)
+      ? format === "html"
+        ? `<span data-buzz-team="${escapeHtml(copied)}">${escapeHtml(node.textContent ?? "")}</span>`
+        : text(node.textContent ?? "", format)
+      : inner;
+  // A team chip copies as the `@name` it was sent as; it pastes as text.
+  const team = node.getAttribute("data-team-mention");
+  if (team !== null)
+    return whole(node, range) ? text(`@${team}`, format) : inner;
   const target = node.getAttribute("data-profile-target");
   if (target !== null)
     return whole(node, range) && profileKey(target)
@@ -490,6 +506,23 @@ export function copyDocument(
       : [];
   const parser = new EditorDOMParser(composerSchema, [
     ...listRules,
+    {
+      // The composer's own team chip: its members, vetted again on paste.
+      tag: "span[data-buzz-team]",
+      node: "token",
+      getAttrs: (element) => {
+        try {
+          const source = element.textContent ?? "";
+          const team = composerTeam(
+            JSON.parse(element.getAttribute("data-buzz-team") ?? ""),
+            source,
+          );
+          return team ? { source, team } : false;
+        } catch {
+          return false;
+        }
+      },
+    },
     {
       tag: "a",
       node: "token",

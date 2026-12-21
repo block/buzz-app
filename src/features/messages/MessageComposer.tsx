@@ -81,6 +81,7 @@ import {
   editMentionText,
   messageEditDraft,
   messageEditText,
+  withTeamChips,
 } from "./message-edit";
 import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
 import { useListedChannel } from "../relay/listed-channel";
@@ -183,6 +184,8 @@ import {
   messageTokenTags,
   signMessageTokens,
 } from "./message-tokens";
+import { chipLabel } from "./composer-token";
+import { teamMentionTags } from "../relay/team-mentions";
 import type { RelaySession } from "../relay/session";
 import {
   conflictDraftKey,
@@ -202,6 +205,7 @@ import styles from "./Messages.module.css";
 import { messageViewKey } from "./view-key";
 import { isEmojiOnly, usesLargeEmojiPresentation } from "./emoji-size";
 import {
+  draftTeams,
   legacyFollowupDraft,
   MAX_DRAFT_GIFS,
   mentionBoundary,
@@ -2780,7 +2784,16 @@ function Composer({
         : text.endsWith(`\n\n${links}`)
           ? text.slice(0, -links.length - 2)
           : undefined;
-    const next = editDraft(caption ?? text);
+    // A team chip it was sent with is one again, so the send tags the team.
+    const profiles = session.profiles.snapshot();
+    const next = withTeamChips(
+      editDraft(caption ?? text),
+      row?.teamMentions ?? [],
+      (pubkey) =>
+        profiles.get(pubkey)?.name ||
+        row?.mentionLabels?.find((label) => label.id === pubkey)?.names[0] ||
+        pubkey.slice(0, 8),
+    );
     const at = item.sendAt ?? Math.floor(Date.now() / 1000);
     const kept = (name: string, marker?: string) =>
       item.message?.tags.find(
@@ -3217,6 +3230,8 @@ function Composer({
     for (const tag of [...before.recipients].sort(
       (a, b) => a.start - b.start,
     )) {
+      // A team's members share its span.
+      if (tag.end === start && tag.team !== undefined) continue;
       if (tag.start !== start || !/[ \t]/.test(before.text[tag.end] ?? ""))
         break;
       start = tag.end;
@@ -3236,6 +3251,8 @@ function Composer({
   function insertMentions(
     recipients: readonly MentionRecipient[],
     range?: CompletionQuery,
+    /** A saved team's name: the members go in as one chip for it. */
+    team?: string,
   ) {
     if (
       !Array.isArray(recipients) ||
@@ -3282,14 +3299,20 @@ function Composer({
       );
       return false;
     }
-    const text = unique.map((person) => `@${person.name} `).join("");
+    // A name no chip can hold leaves one chip per member.
+    const name = chipLabel(team) ? team : undefined;
+    const text =
+      name === undefined
+        ? unique.map((person) => `@${person.name} `).join("")
+        : `@${name} `;
+    const chips = name === undefined ? unique : { name, members: unique };
     if (
       !(solo && !range
         ? keepProseCaret(
             (at) =>
-              !!input.current?.insertText(text, unique, at, undefined, false),
+              !!input.current?.insertText(text, chips, at, undefined, false),
           )
-        : input.current.insertText(text, unique, range))
+        : input.current.insertText(text, chips, range))
     ) {
       setError(
         "The team would exceed the message length or 32-recipient limit. Nothing was added.",
@@ -3415,7 +3438,7 @@ function Composer({
       return true;
     }
     if ("mentions" in edit && edit.mentions)
-      return insertMentions(edit.mentions, query);
+      return insertMentions(edit.mentions, query, edit.team);
     if ("mention" in edit && edit.mention)
       return insert(`@${edit.mention.name} `, edit.mention, query, typed);
     if ("token" in edit && edit.token) {
@@ -4221,6 +4244,8 @@ function Composer({
     try {
       const tokens = draftTokens(captured);
       messageTokenTags(tokens);
+      const teams = draftTeams(captured);
+      teamMentionTags(teams);
       if (command && onCommand) {
         const handled = onCommand(command, attempt.signal);
         if (handled !== false) {
@@ -4567,11 +4592,14 @@ function Composer({
               ? { anchorId: threadRootId, threadId: sourceRootId }
               : undefined,
           );
-        if (!tokens.length) return publish();
-        // A detached window's relay connection would drop the chips.
+        if (!tokens.length && !teams.length) return publish();
+        // A detached window's relay connection would drop the chips. A team
+        // chip there goes out as its text, still tagging every member.
         const main = fullSession(sender);
-        if (!main) throw new Error("Send chips from the main window.");
-        return signMessageTokens(tokens, publish);
+        if (!main && tokens.length)
+          throw new Error("Send chips from the main window.");
+        if (!main) return publish();
+        return signMessageTokens(tokens, publish, teams);
       }
       function publishMessage(
         uploaded: readonly UploadedAttachment[],
@@ -4799,6 +4827,7 @@ function Composer({
                   ? { mediaTarget: mediaTargetUrl }
                   : {}),
                 ...(tokens.length ? { tokens } : {}),
+                ...(teams.length ? { teams } : {}),
               },
               host,
             );
@@ -4816,6 +4845,7 @@ function Composer({
           picks: sentPicks,
           ...(explicitRecipientIds ? { explicitRecipientIds } : {}),
           ...(tokens.length ? { tokens } : {}),
+          ...(teams.length ? { teams } : {}),
         };
         const send = followUpMessage(
           host,
@@ -5123,7 +5153,8 @@ function Composer({
   const toolCommands = useLatestCallbacks({
     insertText: insertToolText,
     insertMention,
-    insertMentions,
+    insertMentions: (recipients: readonly MentionRecipient[], team?: string) =>
+      insertMentions(recipients, undefined, team),
     replaceRecipients,
     replaceRecipientsIfEmpty,
     insertResource,
@@ -5150,6 +5181,11 @@ function Composer({
     },
     removeQuiet: (start: number) => {
       input.current?.removeQuiet(start);
+      input.current?.focus();
+    },
+    /** A team chip's X removes the whole team. */
+    removeTeam: (start: number) => {
+      input.current?.removeTeam(start);
       input.current?.focus();
     },
     attach: (files: File[]) => {
@@ -5753,6 +5789,7 @@ function Composer({
                 notified={notified}
                 onRemoveMention={leadingCommands.removeMention}
                 onRemoveQuiet={leadingCommands.removeQuiet}
+                onRemoveTeam={leadingCommands.removeTeam}
                 onQuietLimit={() => setError(QUIET_LIMIT)}
                 quietAsLinks={!!editing.target}
                 onSemanticPaste={(data) => {

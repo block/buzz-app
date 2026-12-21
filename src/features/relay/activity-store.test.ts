@@ -409,6 +409,7 @@ const message = {
   id: hex("c"),
   pubkey: OTHER,
   createdAt: 1796742900,
+  text: "",
   broadcast: false,
   agents: false,
   own: false,
@@ -554,6 +555,36 @@ test("a corrupt saved list starts empty and reads page one", async () => {
   await store.sync();
   expect(relay.reads().map((request) => request.path)).toEqual([
     "/me/activity?limit=500",
+  ]);
+});
+
+test("a list saved without an unread conversation's text shows, then is read again in full once", async () => {
+  const row = conversationRow(DM, { kind: "dm", text: "hello" });
+  const { text: _, ...preview } = row.preview as Record<string, unknown>;
+  const storage = memoryStorage({
+    v: 1,
+    marker: "100.5",
+    rows: [conversationRow(CHANNEL), { ...row, preview }],
+    totals: totals(),
+  });
+  const relay = scriptedRelay();
+  const store = createTestStore({ host: relay.host, storage });
+  expect(store.snapshot().rows.size).toBe(2);
+  relay.read(firstPage([conversationRow(CHANNEL, { text: "long" }), row]));
+  await store.sync();
+  // Only what Activity needs is saved.
+  expect(storage.value).toMatchObject({
+    rows: [
+      { preview: expect.not.objectContaining({ text: "long" }) },
+      { preview: { text: "hello" } },
+    ],
+  });
+  const restarted = createTestStore({ host: relay.host, storage });
+  relay.read({ rows: [], totals: null, marker: "100.6" });
+  await restarted.sync();
+  expect(relay.reads().map((request) => request.path)).toEqual([
+    "/me/activity?limit=500",
+    "/me/activity?since=100.5",
   ]);
 });
 
@@ -1906,6 +1937,7 @@ test("suppresses a held mark_unread once a later mark_through clears it even aft
     id: hex("b"),
     pubkey: "viewer",
     createdAt: 200,
+    text: "",
     own: true,
     broadcast: false,
     agents: false,
@@ -1929,6 +1961,7 @@ test("suppresses a held mark_unread once a later mark_through clears it even aft
     id: hex("e"),
     pubkey: "viewer",
     createdAt: 201,
+    text: "",
     own: true,
     broadcast: false,
     agents: false,

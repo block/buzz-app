@@ -14,6 +14,7 @@
 
 import {
   ACTIVITY_ELIGIBLE_KINDS,
+  previewChars,
   type ActivityRow,
   type ActivityTarget,
   type ReadIntent,
@@ -69,6 +70,7 @@ export function liveMessage(event: RelayEvent, viewer: string) {
     id: event.id,
     pubkey: event.pubkey,
     createdAt: event.created_at,
+    text: previewChars(event.content),
     rootId: threadReference(event)?.rootId,
     broadcast: isBroadcast(event),
     agents: agentAudience(event),
@@ -95,6 +97,9 @@ type RowIndex = Readonly<{
   thread: ReadonlyMap<string, ActivityRow>;
   /** Conversations whose row is muted. */
   muted: readonly string[];
+  /** The rows Activity can show by their preview, unread first and then the
+   * latest arrival. A channel's row is no conversation there. */
+  listed: readonly ActivityRow[];
 }>;
 const rowIndexes = new WeakMap<ReadonlyMap<string, ActivityRow>, RowIndex>();
 /** The index of `rows`, built once per rows map for every reader. */
@@ -116,7 +121,10 @@ export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
     list.push(row);
     threads.set(row.channelId, list);
   }
-  const index = { conversation, threads, thread, muted };
+  const listed = [...rows.values()]
+    .filter((row) => row.kind !== "channel" && row.preview?.text !== undefined)
+    .sort((a, b) => Number(b.unread) - Number(a.unread) || b.at - a.at);
+  const index = { conversation, threads, thread, muted, listed };
   rowIndexes.set(rows, index);
   return index;
 }
@@ -818,13 +826,58 @@ function relayReading(
   };
 }
 
+/** Saves a mark on the relay alone, for a row it lists whose messages this
+ * device does not hold: they have no local read state. Throws at the call when
+ * the viewer may no longer read the channel. */
+function relayOnlyMark(
+  base: UnreadCapability,
+  rows: RelayRows,
+  store: ActivityStore,
+  channelId: string,
+  sent: readonly ReadIntent[],
+) {
+  base.prepareChannelRead?.(channelId);
+  const captured = captureRowPreviews(rows, sent);
+  return async (): Promise<ReadMutationResult> => {
+    await store.send(sent, captured);
+    return {
+      operationId: `relay-only:${channelId}:${Date.now()}`,
+      durability: "saved",
+      sync: "pending",
+    };
+  };
+}
+
 /** Prefix and single-message reads: saved locally first, then sent. */
 function readMarks(
   base: UnreadCapability,
+  rows: RelayRows,
+  store: ActivityStore,
+  event: EventLookup,
+  display: "local" | "relay",
   intents: ActivityIntents,
   send: Send,
 ) {
   const captured = base.markCapturedMessagesRead?.bind(base);
+  const listed = (target: ReadTarget) =>
+    display === "relay" && rows.loaded() ? rows.row(target) : undefined;
+  type Steps = Parameters<UnreadCapability["prepareReadThrough"]>[0];
+  const prepareReadThrough = (steps: Steps) =>
+    steps.map((step) => {
+      const sent = intents.through(step.target, step.messageId);
+      let run: (() => Promise<ReadMutationResult>) | undefined;
+      try {
+        [run] = base.prepareReadThrough([step]);
+      } catch (error) {
+        if (step.target.kind !== "thread" || !listed(step.target)) throw error;
+        return relayOnlyMark(base, rows, store, step.target.channelId, sent);
+      }
+      return async () => {
+        const result = await (run as NonNullable<typeof run>)();
+        send(sent);
+        return result;
+      };
+    });
   return {
     async markThrough(target: ReadTarget, messageId: string) {
       const result = await base.markThrough(target, messageId);
@@ -834,26 +887,26 @@ function readMarks(
     async markReadThrough(
       steps: Parameters<UnreadCapability["markReadThrough"]>[0],
     ) {
-      const results = await base.markReadThrough(steps);
-      const done = steps.slice(0, results.length);
-      send(
-        done.flatMap((step) => intents.through(step.target, step.messageId)),
-      );
+      const results: ReadMutationResult[] = [];
+      for (const save of prepareReadThrough(steps)) results.push(await save());
       return results;
     },
-    prepareReadThrough(
-      steps: Parameters<UnreadCapability["prepareReadThrough"]>[0],
-    ) {
-      const runs = base.prepareReadThrough(steps);
-      return steps.slice(0, runs.length).map((step, at) => async () => {
-        const result = await (runs[at] as (typeof runs)[number])();
-        send(intents.through(step.target, step.messageId));
-        return result;
-      });
-    },
+    prepareReadThrough,
     async markTimelineRead(channelId: string, messageIds: readonly string[]) {
-      const result = await base.markTimelineRead(channelId, messageIds);
-      send(intents.timeline(channelId, messageIds));
+      const preview = listed({ kind: "channel", channelId })?.preview?.id;
+      const unheld = messageIds.find((id) => id === preview && !event(id));
+      const held = unheld
+        ? messageIds.filter((id) => id !== unheld)
+        : messageIds;
+      const relayOnly =
+        unheld &&
+        relayOnlyMark(base, rows, store, channelId, [
+          { type: "mark_through", target: { channelId }, messageId: unheld },
+        ]);
+      if (relayOnly && !held.length) return relayOnly();
+      const result = await base.markTimelineRead(channelId, held);
+      send(intents.timeline(channelId, held));
+      if (relayOnly) await relayOnly();
       return result;
     },
     async markMessageRead(channelId: string, messageId: string) {
@@ -929,11 +982,15 @@ function rowMarks(
   };
   const relayOnlyThread = (channelId: string, rootId: string) => {
     if (display !== "relay" || !rows.loaded() || event(rootId)) return;
-    const target: ReadTarget = { kind: "thread", channelId, rootId };
-    if (base.snapshot(target).coverage !== "unknown") return;
-    const row = rows.row(target);
+    const row = rows.row({ kind: "thread", channelId, rootId });
     if (!row || row.channelId !== channelId) return;
     return row;
+  };
+  /** Activity's item for a Solo chat targets the message it shows. */
+  const relayOnlySolo = (channelId: string, messageId: string) => {
+    if (display !== "relay" || !rows.loaded() || event(messageId)) return false;
+    const row = rows.row({ kind: "channel", channelId });
+    return row?.kind === "solo" && row.preview?.id === messageId;
   };
   return {
     markChannelRead: (channelId: string) =>
@@ -956,18 +1013,10 @@ function rowMarks(
       } catch (error) {
         if (!relayOnlyThread(channelId, rootId) || sent.length === 0)
           throw error;
-        // Verify channel access before sending a relay-only thread read when
-        // the thread root has not been loaded into local evidence yet.
-        base.prepareChannelRead?.(channelId);
-        const captured = captureRowPreviews(rows, sent);
-        return async () => {
+        const save = relayOnlyMark(base, rows, store, channelId, sent);
+        return () => {
           for (const intent of sent) touchScope(intent.target);
-          await store.send(sent, captured);
-          return {
-            operationId: `relay-thread:${channelId}:${rootId}:${Date.now()}`,
-            durability: "saved" as const,
-            sync: "pending" as const,
-          };
+          return save();
         };
       }
     },
@@ -1015,20 +1064,17 @@ function rowMarks(
           send([{ type: "mark_unread", target: activityTarget(target) }]);
         return result;
       } catch (error) {
+        const { channelId } = target;
         if (
-          target.kind !== "thread" ||
-          !relayOnlyThread(target.channelId, target.rootId)
+          target.kind === "thread"
+            ? !relayOnlyThread(channelId, target.rootId)
+            : target.kind !== "message" ||
+              !relayOnlySolo(channelId, target.messageId)
         )
           throw error;
-        base.prepareChannelRead?.(target.channelId);
-        await store.send([
+        return relayOnlyMark(base, rows, store, channelId, [
           { type: "mark_unread", target: activityTarget(target) },
-        ]);
-        return {
-          operationId: `relay-thread-unread:${target.channelId}:${target.rootId}:${Date.now()}`,
-          durability: "saved" as const,
-          sync: "pending" as const,
-        };
+        ])();
       }
     },
     async clearUnreadLocal(target: ReadTarget) {
@@ -1076,7 +1122,7 @@ export function createActivityUnread({
       tagsYou,
       connection,
     ),
-    ...readMarks(base, intents, send),
+    ...readMarks(base, rows, store, event, display, intents, send),
     ...rowMarks(base, rows, store, event, display, intents, send),
   });
 }

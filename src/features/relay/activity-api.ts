@@ -63,7 +63,14 @@ export type ActivityRow = Readonly<{
   channelId: string;
   rootId?: string;
   at: number;
-  preview: Readonly<{ id: string; pubkey: string; createdAt: number }> | null;
+  preview: Readonly<{
+    id: string;
+    pubkey: string;
+    createdAt: number;
+    /** The message's first `PREVIEW_CHARS` characters. Saved only for
+     * `inActivity` rows, so a restored row can lack it. */
+    text?: string;
+  }> | null;
   unread: boolean;
   muted: boolean;
 }>;
@@ -85,6 +92,14 @@ export type ActivityPage = Readonly<{
   marker: string | null;
   reset: boolean;
 }>;
+
+/** How much of a message the relay puts in its row. */
+export const PREVIEW_CHARS = 256;
+/** `content` cut as the relay cuts a preview, by code point. */
+export const previewChars = (content: string) =>
+  Array.from(content.slice(0, PREVIEW_CHARS * 2))
+    .slice(0, PREVIEW_CHARS)
+    .join("");
 
 const HEX = /^[0-9a-f]{64}$/;
 const CHANNEL = /^[a-zA-Z0-9_-]{1,128}$/;
@@ -121,6 +136,7 @@ function parsePreview(raw: unknown): Preview | null | undefined {
     id: raw.id,
     pubkey: raw.pubkey,
     createdAt: raw.created_at,
+    ...(typeof raw.text === "string" ? { text: previewChars(raw.text) } : {}),
   });
 }
 
@@ -182,6 +198,11 @@ export function parseActivityRow(raw: unknown): ActivityRow | undefined {
   return Object.freeze({ ...identity, at: raw.at, preview, ...status });
 }
 
+/** Whether Activity needs the row's text: an unread conversation that may not
+ * be held on this device. */
+export const inActivity = (row: ActivityRow) =>
+  row.unread && row.kind !== "channel" && !!row.preview;
+
 /** A row back in its wire shape, so a list kept across restarts is parsed
  * again by `parseActivityPage`, exactly as the relay's own pages are. */
 export function activityRowWire(row: ActivityRow) {
@@ -195,6 +216,9 @@ export function activityRowWire(row: ActivityRow) {
       id: row.preview.id,
       pubkey: row.preview.pubkey,
       created_at: row.preview.createdAt,
+      ...(inActivity(row) && row.preview.text !== undefined
+        ? { text: row.preview.text }
+        : {}),
     },
     unread: row.unread,
     state: row.muted ? "muted" : "default",

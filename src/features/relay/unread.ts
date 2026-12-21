@@ -1,11 +1,13 @@
 import {
   isValidActivityChannelId,
+  PREVIEW_CHARS,
   type ActivityRow,
   type ActivityTarget,
 } from "./activity-api";
 import { cachedByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
+import type { ChannelSummary } from "./contracts";
 import { workflowOwner } from "./workflow-attribution";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
 import {
@@ -600,6 +602,16 @@ function channelOwnership(find: (id: string) => RelayEvent | undefined) {
 const FOLLOWS_INCOMPLETE =
   "Some follow choices from your other devices can't be read here, so their replies may not count as unread";
 
+const noRows: readonly ActivityRow[] = Object.freeze([]);
+/** A relay preview's text. One the relay cut inside a spoiler hides the rest,
+ * which without its closing `||` would show. */
+function listedText(text: string) {
+  if (Array.from(text).length < PREVIEW_CHARS) return text;
+  return text.split("||").length % 2
+    ? text
+    : `${text.slice(0, text.lastIndexOf("||"))}[Spoiler]`;
+}
+
 /** Bounded verified evidence and one projection; no sidebar counters, sockets or implicit reads. */
 export function createUnread({
   reads,
@@ -615,6 +627,7 @@ export function createUnread({
   follows = memoryThreadFollows(),
   incrementalInbox = true,
   foldTiming,
+  listed = () => noRows,
 }: {
   reads: ReturnType<typeof createReadState>;
   channels: ChannelQueries;
@@ -632,6 +645,9 @@ export function createUnread({
   incrementalInbox?: boolean;
   /** Durations of uncached channel folds, for shadow diagnostics. */
   foldTiming?: TimingSamples | undefined;
+  /** The relay's rows the Inbox shows, unread first and then newest (see
+   * `indexRows`). The same array until they change. */
+  listed?: () => readonly ActivityRow[];
 }) {
   let closed = false,
     epoch = 0;
@@ -670,6 +686,9 @@ export function createUnread({
   const inboxListeners = new Set<() => void>();
   let inboxSnapshot: InboxSnapshot | undefined;
   let inboxDirty = true;
+  /** The relay rows the last projection read, and the items it made of them. */
+  let inboxRows: readonly ActivityRow[] = noRows;
+  let listedItems: ReadonlyMap<string, InboxItem> = new Map();
   // Pending coalesced recompute for live evidence; see publish().
   let inboxTimer: ReturnType<typeof setTimeout> | undefined;
   // Snapshot listeners last saw: a direct inbox() read must not hide the change.
@@ -2549,9 +2568,154 @@ export function createUnread({
     }
     return changed;
   }
+  const inInbox = (channel: ChannelSummary) =>
+    !channel.huddle &&
+    !channel.metadataPending &&
+    !channel.cached &&
+    !channel.archived &&
+    viewerMember(channel, viewer);
+  /** Adds the relay's rows to `items`. Local evidence is a sample, so it can
+   * lack an unread conversation, or its newest message; the relay's preview
+   * then stands in until the conversation is opened. A row stays once it is
+   * read, as other read conversations do. */
+  function addListed(items: InboxItem[]) {
+    const before = listedItems;
+    const made = new Map<string, InboxItem>();
+    listedItems = made;
+    if (!inboxRows.length) return;
+    const open = new Map(
+      channels
+        .list()
+        .channels.filter(inInbox)
+        .map((channel) => [channel.id, channel]),
+    );
+    const places = new Map(items.map((item, index) => [item.id, index]));
+    for (const row of inboxRows) {
+      const { preview } = row;
+      const channel = open.get(row.channelId);
+      if (!channel || preview?.text === undefined) continue;
+      const dm = channel.channelType === "dm";
+      const rootId = row.kind === "thread" ? row.id : undefined;
+      const id = `${channel.id}:${dm || !rootId ? channel.id : rootId}`;
+      // A DM is one item, whichever of its rows comes first.
+      if (made.has(id) || tombstones.has(preview.id)) continue;
+      const place = places.get(id);
+      const known = place === undefined ? undefined : items[place];
+      const entry = byId.get(preview.id);
+      if (
+        known
+          ? entry ||
+            preview.pubkey === viewer ||
+            preview.createdAt < known.createdAt
+          : !row.unread && !before.has(id)
+      )
+        continue;
+      if (
+        !dm &&
+        ((rootId &&
+          choices().get(conversationKey(channel.id, rootId)) === false) ||
+          (entry
+            ? entry.quiet || quietAgentRow(preview.id)
+            : quietAgents?.match(channel.id, rootId ?? preview.id) &&
+              profiles?.snapshot().get(preview.pubkey)?.isAgent))
+      )
+        continue;
+      const target: ReadTarget = dm
+        ? { kind: "channel", channelId: channel.id }
+        : rootId
+          ? { kind: "thread", channelId: channel.id, rootId }
+          : {
+              kind: "message",
+              channelId: channel.id,
+              messageId: preview.id,
+            };
+      const {
+        rootId: knownRoot,
+        rootUnknown,
+        threadOnly,
+        moreUnread,
+        ...rest
+      } = known ?? {};
+      const resumes = !!known && (known.unreadCount > 0 || known.manual);
+      const sender: InboxSender = entry
+        ? inboxSender(entry.event)
+        : { authorId: preview.pubkey };
+      const alone =
+        dm &&
+        !!rootId &&
+        (resumes
+          ? !!threadOnly && knownRoot === rootId
+          : !inboxRows.some(
+              (other) =>
+                other !== row && other.unread && other.channelId === channel.id,
+            ));
+      const senders = new Map(
+        (known && resumes ? [known, ...(moreUnread?.senders ?? [])] : []).map(
+          ({ authorId, workflowOwnerId }) => {
+            const sender = { authorId, workflowOwnerId };
+            return [senderKey(sender), Object.freeze(sender)];
+          },
+        ),
+      );
+      const root = resumes ? knownRoot : rootId;
+      const item: InboxItem = Object.freeze({
+        mentioned: false,
+        messages: freezeArray([]),
+        manual: false,
+        ...(!dm && !rootId ? { timeline: true as const } : {}),
+        ...rest,
+        id,
+        channelId: channel.id,
+        // A Solo timeline's own message can also be marked on this device.
+        target: Object.freeze(known && !dm && !rootId ? known.target : target),
+        messageId: known && resumes ? known.messageId : preview.id,
+        latestMessageId: preview.id,
+        messageIds: freezeArray([...(known?.messageIds ?? []), preview.id]),
+        ...(root ? { rootId: root } : {}),
+        ...(resumes && rootUnknown ? { rootUnknown } : {}),
+        ...(alone ? { threadOnly: true as const } : {}),
+        authorId: sender.authorId,
+        workflowOwnerId: sender.workflowOwnerId,
+        preview: listedText(preview.text),
+        previewMessageId: preview.id,
+        previewMentions: noMentions,
+        createdAt: preview.createdAt,
+        ...(known && resumes && row.unread
+          ? {
+              moreUnread: Object.freeze({
+                count: Math.max(1, known.unreadCount),
+                senders: freezeArray([...senders.values()]),
+              }),
+            }
+          : {}),
+        thread: !!rootId || !!known?.thread,
+        unreadCount: (known?.unreadCount ?? 0) + (row.unread ? 1 : 0),
+        readThrough: freezeArray([
+          ...(known?.readThrough ?? []),
+          ...(!dm && rootId
+            ? [
+                Object.freeze({
+                  target: Object.freeze(target),
+                  messageId: preview.id,
+                }),
+              ]
+            : []),
+        ]),
+      });
+      const old = before.get(id);
+      const stable =
+        old && inboxJson(old) === JSON.stringify(item) ? old : item;
+      made.set(id, stable);
+      if (place === undefined) items.push(stable);
+      else items[place] = stable;
+    }
+  }
   function inbox(): InboxSnapshot {
-    if (inboxSnapshot && !inboxDirty) return inboxSnapshot;
+    const rows = closed ? noRows : listed();
+    if (inboxSnapshot && !inboxDirty && inboxRows === rows)
+      return inboxSnapshot;
     inboxDirty = false;
+    inboxRows = rows;
     indexEvidence();
     const state = reads.state();
     const stale = inboxStale;
@@ -2564,14 +2728,7 @@ export function createUnread({
     const items: InboxItem[] = [];
     if (!closed)
       for (const channel of channels.list().channels) {
-        if (
-          channel.huddle ||
-          channel.metadataPending ||
-          channel.cached ||
-          channel.archived ||
-          !viewerMember(channel, viewer)
-        )
-          continue;
+        if (!inInbox(channel)) continue;
         const channelEvidence = byChannel.get(channel.id);
         if (!channelEvidence?.length) continue;
         visited.add(channel.id);
@@ -2844,6 +3001,7 @@ export function createUnread({
       }
     for (const id of inboxChannels.keys())
       if (!visited.has(id)) inboxChannels.delete(id);
+    addListed(items);
     items.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     const next: InboxSnapshot = Object.freeze({
       status: error
@@ -3088,7 +3246,11 @@ export function createUnread({
         }
       }
     }
-    if (changed.size) publish(changed);
+    if (
+      changed.size ||
+      listed().some((row) => quietAgents.names(row.channelId))
+    )
+      publish(changed);
   }
   const stopQuietAgents = quietAgents?.subscribe(() =>
     reclassifyQuietAgents(true),

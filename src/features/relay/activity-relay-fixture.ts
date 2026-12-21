@@ -28,6 +28,7 @@ export function conversationRow(
     /** The preview message's author and time. */
     author: string;
     createdAt: number;
+    text: string;
   }> = {},
 ): WireRow {
   return {
@@ -39,6 +40,7 @@ export function conversationRow(
       id: fields.preview ?? hex("a"),
       pubkey: fields.author ?? OTHER,
       created_at: fields.createdAt ?? 1796742805,
+      text: fields.text ?? "",
     },
     unread: fields.unread ?? true,
     state: fields.muted ? "muted" : "default",
@@ -48,7 +50,7 @@ export function conversationRow(
 export function threadRow(
   root: string,
   channel: string,
-  fields: Partial<{ unread: boolean; preview: string }> = {},
+  fields: Partial<{ unread: boolean; preview: string; text: string }> = {},
 ): WireRow {
   return {
     kind: "thread",
@@ -60,6 +62,7 @@ export function threadRow(
       id: fields.preview ?? hex("b"),
       pubkey: OTHER,
       created_at: 1796742805,
+      text: fields.text ?? "",
     },
     unread: fields.unread ?? true,
     state: "default",

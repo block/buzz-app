@@ -102,6 +102,7 @@ import {
   browserActivityStorage,
   type ActivityStorage,
 } from "./activity-storage";
+import type { ActivityRow } from "./activity-api";
 import { createActivityUnread, indexRows } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { nipRsSettled } from "./activity-carryover";
@@ -2234,6 +2235,9 @@ export function createRelaySession(
       : undefined,
   });
   void reads.ready.then(() => threadFollows.refresh());
+  /** The relay rows Activity shows. Set once the relay's list exists, below. */
+  let listedRows: (() => readonly ActivityRow[]) | undefined;
+  const noListedRows: readonly ActivityRow[] = [];
   const unread = createUnread({
     profiles: profiles.queries,
     ...(quietAgents ? { quietAgents } : {}),
@@ -2251,6 +2255,7 @@ export function createRelaySession(
     notify,
     follows: threadFollows,
     foldTiming,
+    listed: () => listedRows?.() ?? noListedRows,
   });
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
@@ -2308,6 +2313,14 @@ export function createRelaySession(
         connection: () => liveGeneration,
       })
     : unread.capability;
+  if (relayActivity && activityMode === "on")
+    listedRows = () => {
+      const { status, rows } = relayActivity.snapshot();
+      return relayActivity.isCarried &&
+        (status === "ready" || status === "stale")
+        ? indexRows(rows).listed
+        : noListedRows;
+    };
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
   let relayMuteInputs: readonly unknown[] = [];

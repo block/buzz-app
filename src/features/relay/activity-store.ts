@@ -12,6 +12,7 @@ import {
   ACTIVITY_PAGE_LIMIT,
   activityQuery,
   activityRowWire,
+  inActivity,
   intentWire,
   isActivityChannelUuid,
   parseActivityPage,
@@ -115,12 +116,14 @@ function retryAfter(response: Response, now: number) {
 }
 
 /** Parse a loaded storage record as a relay page, or undefined when missing or
- * unreadable (the next start reads page one). */
+ * unreadable (the next start reads page one). A list saved before
+ * Activity's text was still shows, but loses its marker, so page one replaces
+ * it. */
 function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
   try {
     const raw = rawValue as Record<string, unknown> | undefined;
     if (raw?.v !== 1 || typeof raw.marker !== "string") return;
-    return parseActivityPage(
+    const page = parseActivityPage(
       {
         rows: raw.rows,
         totals: raw.totals,
@@ -128,6 +131,11 @@ function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
       },
       LIST_MAX_ROWS,
     );
+    return page.rows.some(
+      (row) => inActivity(row) && row.preview?.text === undefined,
+    )
+      ? { ...page, marker: null }
+      : page;
   } catch {
     return;
   }
@@ -212,6 +220,8 @@ export type LiveActivityMessage = Readonly<{
   id: string;
   pubkey: string;
   createdAt: number;
+  /** Its preview text, cut as the relay cuts it. */
+  text: string;
   rootId?: string | undefined;
   broadcast: boolean;
   agents: boolean;
@@ -452,11 +462,12 @@ class ActivityList {
   touch(key: string | undefined, message: LiveActivityMessage, at: number) {
     const row = key ? this.rows.get(key) : undefined;
     if (!row || row.channelId !== message.channelId) return;
-    const { id, pubkey, createdAt } = message;
+    const { id, pubkey, createdAt, text } = message;
     const unread = message.own
       ? row.unread && !message.sentHere
       : row.unread || !row.muted;
-    const next = { ...row, at, preview: { id, pubkey, createdAt }, unread };
+    const preview = { id, pubkey, createdAt, text };
+    const next = { ...row, at, preview, unread };
     this.put(next, true);
     return next;
   }
@@ -489,6 +500,7 @@ type LiveRowUpdate = {
     id: string;
     pubkey: string;
     createdAt: number;
+    text: string;
     at: number;
   }>;
   /** Latest definite read/unread live message (`sentHere` -> `"read"`, someone
@@ -1028,7 +1040,7 @@ export class ActivityStore {
 
   private mergeRow(pageRow: ActivityRow, update: LiveRowUpdate): ActivityRow {
     if (pageRow.preview?.id === update.preview.id) return pageRow;
-    const { id, pubkey, createdAt, at } = update.preview;
+    const { at, ...preview } = update.preview;
     let unread = pageRow.muted ? false : pageRow.unread;
     if (update.definite?.state === "read") {
       unread = false;
@@ -1038,7 +1050,7 @@ export class ActivityStore {
     ) {
       unread = !pageRow.muted;
     }
-    return { ...pageRow, preview: { id, pubkey, createdAt }, at, unread };
+    return { ...pageRow, preview, at, unread };
   }
 
   /** Applies a `since` page beneath any fixed-size per-row live updates
@@ -1833,6 +1845,7 @@ export class ActivityStore {
         id: message.id,
         pubkey: message.pubkey,
         createdAt: message.createdAt,
+        text: message.text,
         at,
       };
       for (const key of this.list.targets(message)) {

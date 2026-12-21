@@ -221,6 +221,81 @@ it.each([
   },
 );
 
+it("keeps the marker from before a two-conversation mute when the second conflict shows on a later read, across a restart", async () => {
+  const storage = movedStorage();
+  const h = await setup(
+    [mutedRow(CHANNEL, false), mutedRow(DM, false, "dm")],
+    [CHANNEL, DM],
+    storage,
+  );
+  // The relay mutes CHANNEL at 41 and DM at 42; the phone unmutes CHANNEL at
+  // 43 and DM at 44.
+  const changes: Record<string, unknown[]> = {
+    "100.5": [mutedRow(CHANNEL, false), mutedRow(DM, false, "dm")],
+    "43": [mutedRow(DM, false, "dm")],
+  };
+  const relayRead = (path: string) => {
+    const since = /since=([^&]+)/.exec(path)?.[1] ?? "";
+    return Response.json({
+      rows: changes[since] ?? [],
+      totals: null,
+      marker: "44",
+    });
+  };
+  let releaseRead!: () => void;
+  let releaseWrite!: () => void;
+  const readHeld = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  const writeHeld = new Promise<void>((resolve) => {
+    releaseWrite = resolve;
+  });
+  let reads = 0;
+  h.relay.host.request = async (path, body) => {
+    if (body !== undefined) {
+      await writeHeld;
+      return Response.json(applied(2));
+    }
+    reads++;
+    if (reads === 1)
+      return Response.json({
+        rows: [mutedRow(CHANNEL, false), mutedRow(DM, true, "dm")],
+        totals: null,
+        marker: "43",
+      });
+    if (reads === 2) {
+      await readHeld;
+      return relayRead(path);
+    }
+    // The follow-up read fails, so what the second read saved stands.
+    return new Response("{}", { status: 503 });
+  };
+  const mute = h.store.carry([
+    { type: "set_state", target: { channelId: CHANNEL }, state: "muted" },
+    { type: "set_state", target: { channelId: DM }, state: "muted" },
+  ]);
+  await h.store.sync();
+  const second = h.store.sync();
+  releaseWrite();
+  await mute;
+  releaseRead();
+  await second;
+  await vi.waitFor(() => expect(reads).toBe(3));
+
+  const relay = scriptedRelay();
+  relay.host.request = async (path) => relayRead(path);
+  const store = createActivityStore({
+    host: relay.host,
+    storage,
+    nipRsSettled: true,
+  });
+  stores.push(store);
+  await store.sync();
+  const { rows } = store.snapshot();
+  expect(rows.get(`channel:${CHANNEL}`)?.muted).toBe(false);
+  expect(rows.get(`dm:${DM}`)?.muted).toBe(false);
+});
+
 it("answers an unknown mute at once and keeps retrying it", async () => {
   vi.useFakeTimers();
   const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);

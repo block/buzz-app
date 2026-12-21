@@ -16,7 +16,7 @@ import {
   avatarAnimationPlayback,
   type AvatarAnimationPlayback,
 } from "./avatar-animation";
-import { avatarPlay } from "./avatar-play";
+import { avatarPlay, type AvatarPlayRequest } from "./avatar-play";
 
 /** A protected image must not mount before its destination is registered. */
 export function useAvatarPreview(
@@ -77,7 +77,7 @@ export function useAvatarAnimation(
   picture: string | undefined,
   community: string | undefined,
   media: ((url: string) => string | undefined) | undefined,
-  play: number | undefined,
+  play: AvatarPlayRequest | undefined,
 ): AvatarAnimationPlay | undefined {
   const still = useAvatarsStill();
   // Reduced motion, or animation turned off, never fetches the animation.
@@ -96,11 +96,17 @@ export function useAvatarAnimation(
     source: string;
     playback: AvatarAnimationPlayback;
   }>();
+  // A play asked for while avatars stay still is over, not put off.
+  useEffect(() => {
+    if (!still) return;
+    if (play) play.over = true;
+    setLoaded(undefined);
+  }, [still, play]);
   // Nothing downloads before a play is asked for, and a play cleared before
   // its file arrives cancels the download and its retries. A loaded file is
   // kept for the next play.
   const source =
-    resolved && (play !== undefined || loaded?.source === resolved)
+    resolved && ((play && !play.over) || loaded?.source === resolved)
       ? resolved
       : undefined;
   useEffect(() => {
@@ -176,10 +182,10 @@ export function useAvatarAnimation(
     play: AvatarAnimationPlay;
   }>();
   useEffect(() => {
-    if (!playback || play === undefined) return;
+    if (!playback || !play || play.over) return;
     const src = URL.createObjectURL(playback.blob);
     const image = new Image();
-    const { start, end } = avatarPlay((phase) => {
+    const { start, end, cancel } = avatarPlay(play, (phase) => {
       if (phase === "playing")
         setShown({ playback, play: { src, ending: false } });
       else {
@@ -203,7 +209,7 @@ export function useAvatarAnimation(
       image.onload = null;
       image.onerror = null;
       image.removeAttribute("src");
-      end();
+      cancel();
     };
   }, [playback, play]);
   return playback && shown?.playback === playback ? shown.play : undefined;

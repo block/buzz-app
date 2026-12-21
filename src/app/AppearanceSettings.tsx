@@ -377,7 +377,7 @@ export function AppearanceSettings({
           />
           <SwitchPreferenceRow
             label="Animate avatars"
-            description="An agent’s animated picture plays once, then returns to its still. Off keeps every avatar still, and Reduce motion does too."
+            description="Agents’ animated pictures play once when they open or you point at them. Off keeps every avatar still, and so does Reduce motion."
             checked={animateAvatars}
             onCheckedChange={animateAvatarsPreference.set}
           />

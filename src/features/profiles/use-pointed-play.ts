@@ -1,5 +1,6 @@
 import { useRef, useState, type FocusEvent, type PointerEvent } from "react";
 import { useSeenOnScreen } from "../agents/PackedAgentAvatar";
+import { newAvatarPlay, type AvatarPlayRequest } from "./avatar-play";
 
 type PointedHandlers = {
   onPointerEnter?: ((event: PointerEvent<never>) => void) | undefined;
@@ -8,35 +9,48 @@ type PointedHandlers = {
   onBlur?: ((event: FocusEvent<never>) => void) | undefined;
 };
 
+type LastPlay = {
+  opening: string | undefined;
+  /** Whether it is the opening play, not one from being pointed at. */
+  byItself: boolean;
+  play: AvatarPlayRequest | undefined;
+};
+const opened = (opening: string | undefined): LastPlay => ({
+  opening,
+  byItself: true,
+  play: opening === undefined ? undefined : newAvatarPlay(),
+});
+
 /** When an avatar plays: once each time a pointer arrives, or keyboard focus
  * does, fading back as soon as both have left. Focus from a click isn't a
  * visit, so hovering again after one still plays. Touch has no hover, so it
  * never plays one. Pass `opening` where the avatar also plays once by itself:
- * each new value plays it, and undefined doesn't. Spread the returned handlers
+ * each new value plays it, and undefined doesn't. That play always finishes:
+ * pointing or leaving meanwhile changes nothing. Spread the returned handlers
  * on the element, after the props they were given. */
 export function usePlayWhilePointedAt<Props extends PointedHandlers>(
   props: Props,
   opening?: string,
 ) {
-  const [visits, setVisits] = useState({ opening, count: 0, pointed: false });
-  if (visits.opening !== opening)
-    setVisits({ opening, count: 0, pointed: false });
+  const [last, setLast] = useState(() => opened(opening));
+  if (last.opening !== opening) setLast(opened(opening));
   const hovered = useRef(false);
   const focused = useRef(false);
   // Every arrival is a new play, from frame one.
-  const arrive = () =>
-    setVisits((last) => ({ ...last, count: last.count + 1, pointed: true }));
+  const arrive = () => {
+    const play = newAvatarPlay();
+    setLast((last) =>
+      last.byItself && last.play && !last.play.over
+        ? last
+        : { opening: last.opening, byItself: false, play },
+    );
+  };
   const leave = () => {
     if (!hovered.current && !focused.current)
-      setVisits((last) => ({ ...last, pointed: false }));
+      setLast((last) => (last.byItself ? last : { ...last, play: undefined }));
   };
-  const play = visits.pointed
-    ? visits.count
-    : opening !== undefined && !visits.count
-      ? 0
-      : undefined;
   return [
-    play,
+    last.play,
     {
       onPointerEnter(event: PointerEvent<HTMLElement>) {
         props.onPointerEnter?.(event as PointerEvent<never>);
@@ -71,7 +85,7 @@ export function usePlayWhilePointedAt<Props extends PointedHandlers>(
 
 /** When a large portrait on its own page or panel plays: once when it first
  * shows, not below the fold or under a covering pane, and again each time it
- * is pointed at. A new picture counts as opening again. Put the ref and the
+ * is pointed at after that. A new picture counts as opening again. Put the ref and the
  * handlers on the portrait. */
 export function usePlayOnOpen<T extends HTMLElement>(
   picture: string | undefined,

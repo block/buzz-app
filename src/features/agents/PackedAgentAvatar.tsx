@@ -13,6 +13,7 @@ import { avatarPlayMs } from "../profiles/avatar-animation";
 import {
   avatarPlayTogether,
   type AvatarPlayPhase,
+  type AvatarPlayRequest,
 } from "../profiles/avatar-play";
 import { avatarAnimation, type agentAvatars } from "./avatar-packs";
 import styles from "./PackedAgentAvatar.module.css";
@@ -131,7 +132,7 @@ export function PackedAgentAvatar({
 }: {
   avatar: PackAvatar;
   fit?: "contain" | "cover";
-  play?: number | undefined;
+  play?: AvatarPlayRequest | undefined;
 }) {
   const still = useAvatarsStill();
   const shared = useContext(Together);
@@ -141,13 +142,15 @@ export function PackedAgentAvatar({
   const [runs, setRuns] = useState<readonly Run[]>([]);
   useEffect(() => {
     if (still) {
-      // Dropped, not faded, so turning avatars back on can't bring one back.
+      // Dropped, not faded, and over, so turning avatars back on can't bring
+      // one back.
       setRuns([]);
+      if (play) play.over = true;
       return;
     }
-    if (play === undefined) return;
+    if (!play || play.over) return;
     const id = ++lastRun;
-    const { start, end } = join(`${avatar.id} ${play}`, (phase) =>
+    const { start, end, cancel } = join(play, (phase) =>
       setRuns((current) =>
         phase
           ? current.map((run) => (run.id === id ? { ...run, phase } : run))
@@ -158,7 +161,7 @@ export function PackedAgentAvatar({
       ...current,
       { id, avatar: avatar.id, phase: "loading", start, end },
     ]);
-    return end;
+    return cancel;
   }, [avatar.id, join, still, play]);
   // Turning avatars still, or changing the picture, returns to the still at once.
   const shown = still ? [] : runs.filter((run) => run.avatar === avatar.id);

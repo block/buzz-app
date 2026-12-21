@@ -563,16 +563,17 @@ if that desktop app is up and running.
   agent's avatar picker choose **Upload image** and pick an animated GIF or
   WebP. It plays once, for a few seconds, then fades back to its still: when
   the agent's details page or Attention opens, when its profile preview opens
-  from a conversation, and in the picker's preview. Point at the avatar in
-  details, Attention or the profile preview, or point at or tab to an agent's
-  card, to play it again. Shared agents play the same way. Avatars beside
-  messages stay still. It keeps its transparent background, and the still stays
-  visible while an animation loads or if it can't load. An uploaded animation
-  can be up to 512 × 512 pixels, 3.5 MB and 64 frames at full size (smaller
-  ones can have up to 300 frames); a larger WebP, or GIF up to 10 MB, can be
-  used as a still picture. GIF and WebP avatars saved earlier play too, without
-  uploading them again. Reduce Motion keeps every avatar still, and so does
-  turning off **Settings → Appearance → Animate avatars**.
+  from a conversation, and in the picker's preview. After that, point at the
+  avatar in details, Attention or the profile preview to play it again. An
+  agent's card plays while you point at it or tab to it. Shared agents play the
+  same way. Avatars beside messages stay still. It keeps its transparent
+  background, and the still stays visible while an animation loads or if it
+  can't load. An uploaded animation can be up to 512 × 512 pixels, 3.5 MB and
+  64 frames at full size (smaller ones can have up to 300 frames); a larger
+  WebP, or GIF up to 10 MB, can be used as a still picture. GIF and WebP
+  avatars saved earlier play too, without uploading them again. Turning off
+  **Settings → Appearance → Animate avatars** keeps every avatar still, and so
+  does Reduce motion.
 - **Settings → Agent details → Environment variables** sets variables one local
   Claude Code, Codex, Goose, Pi or approved external agent plugin starts with,
   such as API keys. They're kept in the OS credential store on this computer,

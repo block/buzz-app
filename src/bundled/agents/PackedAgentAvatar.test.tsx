@@ -10,6 +10,10 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { animateAvatarsPreference } from "../../features/profiles/animate-avatars-preference";
+import {
+  newAvatarPlay,
+  type AvatarPlayRequest,
+} from "../../features/profiles/avatar-play";
 import { PackedAgentAvatar, PackedAvatarsTogether } from "./PackedAgentAvatar";
 const motion = new EventTarget() as EventTarget & { matches: boolean };
 const [avatar, next] = agentAvatars;
@@ -59,7 +63,7 @@ it.each([
   (platform, userAgent, codec) => {
     vi.spyOn(navigator, "platform", "get").mockReturnValue(platform);
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
-    render(<PackedAgentAvatar avatar={avatar} play={0} />);
+    render(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
     const sources = [...document.querySelectorAll("source")];
     const other = codec === "hevc" ? "webm" : "hevc";
     expect(sources.map((source) => source.src)).toEqual([
@@ -76,7 +80,7 @@ it.each([
   ["cuts a long loop at 5 s", 20, 5_000],
   ["runs whole short loops for about 2.5 s", 1.2, 2_400],
 ])("plays once, then fades to its still: %s", (_, seconds, playMs) => {
-  render(<PackedAgentAvatar avatar={avatar} play={0} />);
+  render(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
   // The still stays until there is a frame to show.
   wait(1_000);
   expect(still()).not.toHaveAttribute("data-under-play");
@@ -98,11 +102,11 @@ it.each([
 it("downloads nothing until asked, plays again for each new play, and fades early when it is cleared", () => {
   const view = render(<PackedAgentAvatar avatar={avatar} />);
   expect(videos()).toHaveLength(0);
-  view.rerender(<PackedAgentAvatar avatar={avatar} play={1} />);
+  view.rerender(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
   const first = showFrame();
   view.rerender(<PackedAgentAvatar avatar={avatar} />);
   expect(first).toHaveAttribute("data-phase", "ending");
-  view.rerender(<PackedAgentAvatar avatar={avatar} play={2} />);
+  view.rerender(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
   wait(220);
   expect(videos()).not.toContain(first);
   expect(videos()).toHaveLength(1);
@@ -112,7 +116,7 @@ it("downloads nothing until asked, plays again for each new play, and fades earl
 });
 
 /** A portrait and its backdrop, which play together. */
-const pair = (play?: number) => (
+const pair = (play?: AvatarPlayRequest) => (
   <PackedAvatarsTogether>
     <PackedAgentAvatar avatar={avatar} fit="cover" play={play} />
     <PackedAgentAvatar avatar={avatar} play={play} />
@@ -121,7 +125,7 @@ const pair = (play?: number) => (
 const phases = () => videos().map((video) => video.dataset.phase);
 
 it("starts and fades a portrait and its backdrop together, once both have a frame", () => {
-  const view = render(pair(0));
+  const view = render(pair(newAvatarPlay()));
   const [backdrop] = videos();
   if (!backdrop) throw new Error("Missing backdrop video");
   Object.defineProperty(backdrop, "duration", { value: 10 });
@@ -141,7 +145,7 @@ it("starts and fades a portrait and its backdrop together, once both have a fram
   wait(1);
   expect(phases()).toEqual(["ending", "ending"]);
   // A replay during the fade is a play of its own.
-  view.rerender(pair(1));
+  view.rerender(pair(newAvatarPlay()));
   expect(phases()).toEqual(["ending", "loading", "ending", "loading"]);
   wait(220);
   expect(phases()).toEqual(["loading", "loading"]);
@@ -150,7 +154,7 @@ it("starts and fades a portrait and its backdrop together, once both have a fram
 it.each([0, 1])(
   "keeps a portrait and its backdrop still when copy %i can't play",
   (broken) => {
-    render(pair(0));
+    render(pair(newAvatarPlay()));
     const all = videos();
     const [bad, good] = broken ? [all[1], all[0]] : [all[0], all[1]];
     fireEvent.playing(good as HTMLElement);
@@ -161,9 +165,11 @@ it.each([0, 1])(
 );
 
 it("never shows a play over the next picture", () => {
-  const view = render(<PackedAgentAvatar avatar={avatar} play={0} />);
+  const view = render(
+    <PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />,
+  );
   const first = showFrame();
-  view.rerender(<PackedAgentAvatar avatar={next} play={0} />);
+  view.rerender(<PackedAgentAvatar avatar={next} play={newAvatarPlay()} />);
   expect(videos()).not.toContain(first);
   expect(still(next.label)).not.toHaveAttribute("data-under-play");
   expect(videos()).toHaveLength(1);
@@ -181,24 +187,31 @@ it.each([
 ])(
   "%s stops a play at once, and nothing downloads while it lasts",
   (_, setStill) => {
-    const view = render(<PackedAgentAvatar avatar={avatar} play={0} />);
+    const view = render(
+      <PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />,
+    );
     showFrame();
     act(() => setStill(true));
     expect(videos()).toHaveLength(0);
     expect(still()).not.toHaveAttribute("data-under-play");
-    view.rerender(<PackedAgentAvatar avatar={avatar} play={1} />);
+    view.rerender(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
     expect(videos()).toHaveLength(0);
+    // Allowing it again isn't an opening; only the next play downloads.
     act(() => setStill(false));
+    expect(videos()).toHaveLength(0);
+    view.rerender(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
     expect(videos()).toHaveLength(1);
   },
 );
 
 it("keeps the still when autoplay is blocked, and tries again on the next play", async () => {
   started.mockRejectedValueOnce(new DOMException("Blocked", "NotAllowedError"));
-  const view = render(<PackedAgentAvatar avatar={avatar} play={0} />);
+  const view = render(
+    <PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />,
+  );
   await act(async () => {});
   expect(videos()).toHaveLength(0);
-  view.rerender(<PackedAgentAvatar avatar={avatar} play={1} />);
+  view.rerender(<PackedAgentAvatar avatar={avatar} play={newAvatarPlay()} />);
   showFrame();
   expect(still()).toHaveAttribute("data-under-play", "playing");
 });

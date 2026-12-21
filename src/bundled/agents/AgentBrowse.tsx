@@ -1,6 +1,7 @@
 // Browse: the agents this community's members have shared, each importable
 // as a new agent, and searchable by name, sharer, model and instructions. The
 // catalog is read a page at a time, and to its end while searching.
+import type { AvatarPlayRequest } from "../../features/profiles/avatar-play";
 import {
   type ComponentProps,
   type ReactNode,
@@ -501,7 +502,7 @@ export function SharedAgentCardContent({
   /** Who shared it, when known. */
   sharer?: string | undefined;
   /** Each new value plays an animated portrait once. */
-  play?: number | undefined;
+  play?: AvatarPlayRequest | undefined;
 }) {
   return (
     <>

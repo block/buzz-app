@@ -11,6 +11,7 @@ import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
+import { newAvatarPlay } from "../../features/profiles/avatar-play";
 import { AgentCard, AgentPortrait } from "./AgentCard";
 
 const relay = "https://relay.example.test";
@@ -54,7 +55,7 @@ const playing = (container: HTMLElement) =>
 it("plays an uploaded animation once over its still when asked", async () => {
   const { plays } = setup(animation);
   const { container } = render(
-    <AgentPortrait agent={agent} community={relay} play={0} />,
+    <AgentPortrait agent={agent} community={relay} play={newAvatarPlay()} />,
   );
   await waitFor(() =>
     expect(playing(container)).toHaveProperty("src", plays[0]),

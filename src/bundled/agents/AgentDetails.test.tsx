@@ -829,10 +829,21 @@ it("plays an uploaded animation once behind the portrait as well as in it, when 
       ),
     ).toBe(true);
     expect(plays).toHaveLength(1);
-    // Pointing at the portrait plays it again, once.
+    // Pointing at it meanwhile, then leaving, neither restarts it nor cuts it
+    // short: it runs its course.
     const portrait = container.querySelector("img[data-avatar-animation]");
-    if (!portrait) throw new Error("Missing play");
+    const place = portrait?.parentElement;
+    if (!portrait || !place) throw new Error("Missing play");
     await userEvent.hover(portrait);
+    await userEvent.unhover(portrait);
+    expect(portrait).toBeInTheDocument();
+    expect(portrait).not.toHaveAttribute("data-ending");
+    expect(plays).toHaveLength(1);
+    await waitFor(() => expect(portrait).not.toBeInTheDocument(), {
+      timeout: 6_000,
+    });
+    // After that, pointing at the portrait plays it again, once.
+    await userEvent.hover(place);
     await waitFor(() =>
       expect(
         container.querySelector(

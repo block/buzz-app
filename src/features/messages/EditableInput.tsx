@@ -93,6 +93,7 @@ import {
   continuesPaste,
   deletesSelection,
   keptAgentsPlugin,
+  keptAgentsSpacePlugin,
   narrowedSelection,
   removeKeptAgent,
   type KeepsAgent,
@@ -1229,6 +1230,7 @@ export function EditableInput({
         ...(selection ? { selection } : {}),
         plugins: [
           history(),
+          keptAgentsSpacePlugin(() => current.current.keepsAgent),
           normalize,
           annotations,
           keptAgentsPlugin(

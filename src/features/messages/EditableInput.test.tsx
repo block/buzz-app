@@ -6522,6 +6522,41 @@ describe("clearing a draft that starts with agents", () => {
     expect(names(h.draft())).toEqual(["Mic", "Ada"]);
   });
 
+  it.each([
+    ["a comma", ", hello"],
+    ["a list", "{Shift>}{Enter}{/Shift}- hello"],
+  ])(
+    "keeps the tag when %s right after it is replaced",
+    async (_kind, rest) => {
+      const h = mount(
+        mentionDraft({
+          text: "@Mic",
+          recipients: [{ ...mic, start: 0, end: 4 }],
+        }),
+        { keepsAgent },
+      );
+      act(() => h.input.setSelectionRange(4, 4));
+      await h.user.keyboard(rest);
+      const before = h.input.value;
+      await h.user.keyboard("{Control>}a{/Control}next");
+      expect(h.input).toHaveValue("@Mic next");
+      expect(names(h.draft())).toEqual(["Mic"]);
+      act(() => h.input.undo(false));
+      expect(h.input).toHaveValue(before);
+      await h.user.keyboard("{Control>}a{/Control}");
+      paste(h.input, "pasted");
+      expect(h.input).toHaveValue("@Mic pasted");
+      expect(names(h.draft())).toEqual(["Mic"]);
+      act(() => h.input.undo(false));
+      // Punctuation ends a tag by itself.
+      await h.user.keyboard("{Control>}a{/Control}, hi");
+      expect(h.input).toHaveValue("@Mic, hi");
+      await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+      expect(h.input).toHaveValue("@Mic ");
+      expect(h.keptAgents()).toBe(true);
+    },
+  );
+
   it("formats and breaks lines only after the agents", async () => {
     const h = mount(tagged("hello"), { keepsAgent });
     await h.user.keyboard("{Control>}a{/Control}");

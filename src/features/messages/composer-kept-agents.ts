@@ -8,8 +8,8 @@ import {
 } from "prosemirror-state";
 import { isHistoryTransaction, undoDepth } from "prosemirror-history";
 import type { Node as EditorNode } from "prosemirror-model";
-import { composerSchema } from "./composer-document";
-import type { MentionRecipient } from "./mention-draft";
+import { composerSchema, projectComposerDocument } from "./composer-document";
+import { mentionBoundary, type MentionRecipient } from "./mention-draft";
 
 /** Whether a tagged key is an agent's. */
 export type KeepsAgent = (pubkey: string) => boolean;
@@ -212,6 +212,39 @@ function clears(
   );
 }
 
+/** The person's edit in `transactions`, not what plugins appended to it. */
+function ownEdit(transactions: readonly Transaction[]) {
+  const root = transactions[0];
+  return root?.docChanged &&
+    !isHistoryTransaction(root) &&
+    !root.getMeta("appendedTransaction") &&
+    !root.getMeta("composer-normalized") &&
+    root.getMeta("addToHistory") !== false
+    ? root
+    : undefined;
+}
+
+/** Adds the space a replacement needs after the agents it follows. In
+ * `@Mic, hello` the comma is selected too, so typing over it would join the
+ * new word to the tag and end it. List this before the plugin that turns a
+ * joined tag into text; the space joins the edit's undo step. */
+export function keptAgentsSpacePlugin(agent: () => KeepsAgent | undefined) {
+  return new Plugin({
+    appendTransaction(transactions, old, state) {
+      const isAgent = agent();
+      if (!isAgent || !ownEdit(transactions)) return null;
+      const run = keptSelection(old, isAgent);
+      if (!run || run.after !== run.end) return null;
+      let pos = run.end;
+      for (const tr of transactions) pos = tr.mapping.map(pos, -1);
+      const { draft, source } = projectComposerDocument(state.doc);
+      return mentionBoundary(draft.text, source(pos))
+        ? null
+        : state.tr.replaceWith(pos, pos, composerSchema.text(" "));
+    },
+  });
+}
+
 /** Keeps the agents a draft starts with when the person selects the whole
  * draft: the selection narrows to start after them, so deleting, typing,
  * pasting and formatting act on what is highlighted. A delete that leaves only
@@ -258,14 +291,8 @@ export function keptAgentsPlugin(
       if (!isAgent) return null;
       const tr = state.tr;
       const edit = transactions.find((each) => each.docChanged);
-      // The person's edit, not what plugins appended to it, as normalizing does.
-      const root = transactions[0];
-      const own =
-        !!root?.docChanged &&
-        !isHistoryTransaction(root) &&
-        !root.getMeta("composer-normalized") &&
-        root.getMeta("addToHistory") !== false;
-      const run = own ? keptSelection(old, isAgent) : undefined;
+      const root = ownEdit(transactions);
+      const run = root ? keptSelection(old, isAgent) : undefined;
       const kept = run
         ? run.tokens.map((token) => token.attrs.recipient.pubkey as string)
         : key.getState(state)?.kept;

@@ -360,6 +360,7 @@ import {
   ownerSender,
   pendingSet,
   compareAttention,
+  relayZones,
   stagingWrites,
   publishChanges,
   readOnce,
@@ -9979,6 +9980,9 @@ export class AgentsService extends Service implements Agents {
     );
     const channel = found.id;
     const attention = saved.attention;
+    // What it stages: each calendar timer in the zone spelling the relay
+    // takes, so the community's copy runs at the same times.
+    const moving = relayZones(attention);
     const readSet = () =>
       readOnce((filter) => session.artifacts.sync(filter), channel);
     const sender = { read, send: ownerSender(artifacts, controller.signal) };
@@ -10084,14 +10088,14 @@ export class AgentsService extends Service implements Agents {
         throw new Error(
           `its community holds attention this device didn't write: ${others.join(", ")}`,
         );
-      const writes = stagingWrites(attention, back);
+      const writes = stagingWrites(moving, back);
       if (writes.length) {
         await publish(back, writes);
         back = await readSet();
       }
       // Another writer changed the set meanwhile: nothing switches, and the
       // next try writes it again.
-      if (foreign(back).length || !compareAttention(attention, back).migrated)
+      if (foreign(back).length || !compareAttention(moving, back).migrated)
         throw new Error("its community's copy changed during the move");
       // Saved before the add: from now until the switch, its attention takes
       // no edits here, so an add that lands with its answer lost costs none.
@@ -10172,7 +10176,7 @@ export class AgentsService extends Service implements Agents {
     }
     // What the switch keeps from the community and drops from here.
     const result: AttentionMigration = {
-      ...compareAttention(attention, back),
+      ...compareAttention(moving, back),
       migrated: true,
     };
     await this.changeNow(key, async (current) => {

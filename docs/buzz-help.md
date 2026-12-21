@@ -345,6 +345,9 @@ if that desktop app is up and running.
   Ask an agent, in a request or a standing instruction, to post a message as
   a compact row and it can send a one-line title this way, or make one of its
   messages compact or full again. Agents don't do this on their own.
+- **Jump to a thread’s start.** Right-click its tab, or open the menu on its
+  inline title. Choose **Jump to thread start** to reveal the original message
+  in its conversation. Use Back to return to the thread.
 - **Message links** open the message in Channels by default. An enabled plugin
   can open a message it recognizes in its own page after Buzz checks access.
   A plugin that asks for them can also open a thread you open from a

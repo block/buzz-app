@@ -4275,11 +4275,12 @@ function Composer({
   /** Whether a clear left only agents Buzz tags here itself: nothing the
    * viewer picked, and nothing else in the draft. */
   const keptPrefill = (next: MentionDraft) => {
-    const { forward, chatCards, gifs } = valueRef.current;
+    const { forward, chatCards, gifs, chips } = valueRef.current;
     return (
       !forward &&
       !chatCards?.length &&
       !gifs?.length &&
+      !chips?.length &&
       !attachments.items.length &&
       !next.quiet?.length &&
       !next.recipients.some((person) => person.explicit) &&

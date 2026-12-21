@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
 import styles from "./Messages.module.css";
 import loading from "./MessageLoading.module.css";
@@ -27,15 +27,24 @@ export function MessageLoading({
   label = "Loading messages…",
   placeholders = true,
   timelineAt,
+  onShown,
 }: {
   label?: string;
   placeholders?: boolean;
   /** The head read and the opening fill share one quiet period. */
   timelineAt?: number;
+  /** Keep visible feedback through measurement without starting it there. */
+  onShown?: (shown: true) => void;
 }) {
   const inTimeline = timelineAt !== undefined;
   const [delayMs] = useState(() =>
     inTimeline ? timelineAt - performance.now() : undefined,
+  );
+  const mounted = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (node) onShown?.(true);
+    },
+    [onShown],
   );
   return (
     <div
@@ -52,6 +61,7 @@ export function MessageLoading({
           placeholders &&
           (!inTimeline || shown) && (
             <div
+              ref={mounted}
               className={loading.messages}
               aria-hidden="true"
               data-message-loading=""

@@ -37,10 +37,17 @@
 .feed[aria-busy="true"] {
   visibility: hidden;
 }
-/* A sibling so positioning the hidden list never scrolls the placeholders. */
+/* Anchor the overlay to the chat column even in a split workspace. Keep it
+   outside the scroller and leave its entire height for measurement. */
+.openingFrame {
+  position: relative;
+  flex: none;
+  height: 0;
+}
 .openingMessages {
   position: absolute;
-  width: 100%;
+  inset-inline: 0;
+  top: 0;
   padding: var(--space-8) var(--space-4);
   pointer-events: none;
 }

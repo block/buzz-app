@@ -1781,7 +1781,7 @@ it.each([
   }
 });
 
-it.each([undefined, 120])(
+it.each([undefined, 120, 300])(
   "keeps measurement quiet and announces a requested page immediately at %s ms",
   (latencyMs) => {
     const h = fillFixture({ latencyMs, measure: false });
@@ -1798,6 +1798,21 @@ it.each([undefined, 120])(
   },
 );
 
+it("shows a short head immediately when the relay is slower than the fill budget", () => {
+  const h = fillFixture({ latencyMs: 301 });
+  try {
+    expect(screen.getByText("Latest public message")).toBeVisible();
+    expect(
+      screen.getByRole("region", { name: "Channel message history" }),
+    ).toHaveAttribute("aria-busy", "false");
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    h.deliverRequestedPage();
+    expect(screen.getByText("Older 1")).toBeVisible();
+  } finally {
+    h.dispose();
+  }
+});
+
 it("keeps a full opening quiet on a slow relay", () => {
   const h = fillFixture({
     latencyMs: 200,
@@ -1805,7 +1820,8 @@ it("keeps a full opening quiet on a slow relay", () => {
     measure: false,
   });
   try {
-    viewport.scrollHeight = 4500;
+    // A little over one screen already covers the 600 px viewport.
+    viewport.scrollHeight = 756;
     expect(screen.queryByText(/Loading messages/)).toBeNull();
     h.flush();
     expect(screen.queryByText(/Loading messages/)).toBeNull();
@@ -1923,6 +1939,22 @@ it("fills past a pending intro and shows it only when verified history reaches i
   }
 });
 
+it("does not start feedback when a fast read ends before the deadline and measurement runs past it", () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const h = fillFixture({ latencyMs: 40 });
+  try {
+    act(() => vi.advanceTimersByTime(140));
+    h.land({}, false);
+    act(() => vi.advanceTimersByTime(20));
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    h.flush();
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+  } finally {
+    h.dispose();
+    vi.useRealTimers();
+  }
+});
+
 it("filling reads at most five pages a visit", () => {
   const h = fillFixture();
   try {
@@ -1931,12 +1963,13 @@ it("filling reads at most five pages a visit", () => {
     });
     expect(screen.getByText(/Loading messages/)).toHaveRole("status");
     h.land({}, false);
-    expect(screen.queryByText(/Loading messages/)).toBeNull();
+    expect(screen.getByText(/Loading messages/)).toHaveRole("status");
     h.flush();
     expect(history).toHaveAttribute("aria-busy", "true");
     expect(screen.getByText(/Loading messages/)).toHaveRole("status");
     h.deliverRequestedPage();
     expect(history).toHaveAttribute("aria-busy", "false");
+    expect(screen.queryByText(/Loading messages/)).toBeNull();
     for (let page = 2; page < 6; page++) h.deliverRequestedPage();
     expect(screen.getByText("Older 5")).toBeVisible();
     expect(screen.queryByText("Older 6")).toBeNull();

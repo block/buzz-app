@@ -494,6 +494,15 @@ it("opens the timeline at its usual place when an older page fails", async () =>
   expect(timeline("alpha")).not.toBeNull();
 });
 
+it("announces an empty channel while the cached session connects", async () => {
+  const h = await channelsPage({ cached: true });
+  h.go(h.visit(h.target("beta"), "connecting"));
+  expect(screen.getByText(/Loading messages/)).toHaveRole("status");
+  h.go(h.visit(h.target("alpha"), "saved"));
+  await vi.waitFor(() => expect(timeline("alpha")).not.toBeNull());
+  expect(screen.queryByText(/Loading messages/)).toBeNull();
+});
+
 it("shows a cached session's rows, then seeks beside them once it connects", async () => {
   const h = await channelsPage({ cached: true });
   const first = h.visit(h.inChannel(), "visit");

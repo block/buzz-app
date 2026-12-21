@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import {
   ConversationTimeline,
@@ -82,12 +83,16 @@ export const ChannelBody = memo(function ChannelBody({
   const continuityKey = useId();
   const window = useChannelWindow(queries.channels, channelId);
   const waiting = holding || (window.status !== "ready" && !window.rows.length);
-  // Start feedback only on a read. Keep its deadline through the gaps
-  // between seek pages and into the timeline's first render.
+  // A cached session without saved rows waits for the connection before
+  // it can even start the head read.
   const headLoadingAt = useRef<number>(undefined);
+  const [loadingShown, setLoadingShown] = useState(false);
   const reading =
     waiting &&
-    (window.status === "loading" || window.loadingOlder || window.refreshing);
+    (window.status === "idle" ||
+      window.status === "loading" ||
+      window.loadingOlder ||
+      window.refreshing);
   const loadingAt = reading
     ? timelineLoadingAt(
         queries.channels.windowLatencyMs?.(),
@@ -96,6 +101,7 @@ export const ChannelBody = memo(function ChannelBody({
     : headLoadingAt.current;
   useLayoutEffect(() => {
     headLoadingAt.current = waiting ? loadingAt : undefined;
+    if (!waiting) setLoadingShown(false);
   }, [waiting, loadingAt]);
   useLayoutEffect(() => {
     clientMetrics.channelMounted(channelId);
@@ -173,8 +179,8 @@ export const ChannelBody = memo(function ChannelBody({
         aria-busy="true"
         data-buzz-launch-pending={!cached ? "required" : undefined}
       >
-        {reading && loadingAt !== undefined && (
-          <MessageLoading timelineAt={loadingAt} />
+        {(reading || loadingShown) && loadingAt !== undefined && (
+          <MessageLoading timelineAt={loadingAt} onShown={setLoadingShown} />
         )}
       </div>
     );
@@ -182,6 +188,7 @@ export const ChannelBody = memo(function ChannelBody({
     <ConversationTimeline
       continuityKey={continuityKey}
       loadingAt={loadingAt}
+      loadingShown={loadingShown}
       intro={intro}
       trailing={trailing}
       latestRequest={latestRequest}

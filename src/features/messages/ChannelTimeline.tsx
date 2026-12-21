@@ -254,7 +254,7 @@ const FILL_PAGES = 5;
 const OPEN_FILL_PAGES = 2;
 const OPEN_FILL_ROWS = 80;
 const OPEN_FILL_MS = 300;
-const OPEN_FILL_SCREENS = 1.5;
+const OPEN_FILL_SCREENS = 1.1;
 const READ_AHEAD_SCREENS = 6;
 
 function measuredEnough(cache: VirtualizerHandle["cache"], height: number) {
@@ -405,6 +405,8 @@ export type ChannelTimelineProps = {
   launchPending?: boolean | undefined;
   /** The cold head’s feedback deadline, shared with the opening fill. */
   loadingAt?: number | undefined;
+  /** The head already showed placeholders before the list mounted. */
+  loadingShown?: boolean | undefined;
   /** An inactive timeline can show its rows but cannot replace its workspace. */
   offerMessageLinks?: boolean | undefined;
   /** Solo chats page history on scroll; retain an explicit button for errors. */
@@ -467,6 +469,7 @@ function Timeline({
   window,
   launchPending,
   loadingAt,
+  loadingShown = false,
   intro,
   trailing,
   historyControl = "button",
@@ -1289,10 +1292,13 @@ function Timeline({
     !window.historyLimited &&
     !window.error;
   const [fillLoadingAt, setFillLoadingAt] = useState(loadingAt);
+  const [fillShown, setFillShown] = useState(loadingShown);
   const [openingPending, setOpeningPending] = useState(
     () =>
       canFill &&
       window.hasMore &&
+      // Read ahead normally when a page is unlikely to beat the deadline.
+      (queries.channels.windowLatencyMs?.() ?? 0) <= OPEN_FILL_MS &&
       !window.loadingOlder &&
       !transient &&
       initialPosition?.bottom !== false,
@@ -3774,14 +3780,19 @@ function Timeline({
   );
   return (
     <>
-      <MessageContextMenus>{feed}</MessageContextMenus>
       {opening &&
-        (awaitingHead || window.loadingOlder) &&
+        (awaitingHead || window.loadingOlder || fillShown) &&
         fillLoadingAt !== undefined && (
-          <div className={styles.openingMessages}>
-            <MessageLoading timelineAt={fillLoadingAt} />
+          <div className={styles.openingFrame}>
+            <div className={styles.openingMessages}>
+              <MessageLoading
+                timelineAt={fillLoadingAt}
+                onShown={setFillShown}
+              />
+            </div>
           </div>
         )}
+      <MessageContextMenus>{feed}</MessageContextMenus>
       {/* After the history, so keyboard order follows the card's place
           between the history and the composer. */}
       {sheet && (

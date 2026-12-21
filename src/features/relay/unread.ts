@@ -459,6 +459,7 @@ const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
   ...(row.edited ? { edited: true as const } : {}),
   ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
   ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
+  ...(row.emoji?.length && !row.diff ? { emoji: row.emoji } : {}),
 });
 const sameList = (a?: readonly unknown[], b?: readonly unknown[]) =>
   a === b ||
@@ -472,7 +473,12 @@ const samePreviewMentions = (a?: PreviewMentions, b?: PreviewMentions) =>
     a.sentFromThread === b.sentFromThread &&
     sameList(a.mentions, b.mentions) &&
     sameList(a.mentionReferences, b.mentionReferences) &&
-    sameList(a.attachmentSeams, b.attachmentSeams));
+    sameList(a.attachmentSeams, b.attachmentSeams) &&
+    // Each fold builds new entries, so compare what they map.
+    sameList(
+      a.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
+      b.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
+    ));
 
 /** Folded Inbox preview and verified thread root for one retained message. */
 export type InboxMessageProjection = Readonly<{

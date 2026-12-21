@@ -1581,13 +1581,15 @@ it.each([
   },
 );
 
-it("Inbox rows carry their preview message's signed mentions and edit state", () => {
+it("Inbox rows carry their preview message's signed mentions, custom emoji and edit state", () => {
   const h = setup();
   h.grant("room");
-  const mention = message(h.alice, "room", "@viewer look", 12, [
+  const party = { shortcode: "party", url: "https://example.org/party.png" };
+  const mention = message(h.alice, "room", "@viewer look :party:", 12, [
     ["p", h.viewer.pubkey],
     ["p", "not-a-pubkey"],
     ["mention", h.alice.pubkey],
+    ["emoji", party.shortcode, party.url],
   ]);
   h.emit([mention]);
   const preview = () =>
@@ -1598,6 +1600,7 @@ it("Inbox rows carry their preview message's signed mentions and edit state", ()
   expect(preview()).toMatchObject({
     mentions: [h.viewer.pubkey],
     mentionReferences: [h.alice.pubkey],
+    emoji: [party],
   });
   expect(preview()?.edited).toBeUndefined();
   const activity = () =>
@@ -1605,13 +1608,14 @@ it("Inbox rows carry their preview message's signed mentions and edit state", ()
   expect(activity()).toMatchObject({
     mentions: [h.viewer.pubkey],
     mentionReferences: [h.alice.pubkey],
+    emoji: [party],
   });
   // An edited body no longer binds its original recipients, as in a message,
   // even when its text is unchanged.
   h.emit([
     signed(h.alice, {
       kind: 40003,
-      content: "@viewer look",
+      content: "@viewer look :party:",
       tags: [["e", mention.id]],
     }),
   ]);

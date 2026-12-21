@@ -29,6 +29,7 @@ import { useAvatarAnimation, useAvatarPreview } from "./use-avatar-preview";
 import { avatarAnimationPlayback } from "./avatar-animation";
 import { animateAvatarsPreference } from "./animate-avatars-preference";
 import { newAvatarPlay, type AvatarPlayRequest } from "./avatar-play";
+import { usePlayWhilePointedAt } from "./use-pointed-play";
 
 const community = "https://unjoined.example";
 const picture = `${community}/media/${"a".repeat(64)}.png`;
@@ -782,6 +783,39 @@ describe("an animated avatar", () => {
       expect(attempts).toHaveLength(2);
       await act(async () => attempts[1]?.resolve());
       await waitFor(() => expect(result.current?.ending).toBe(false));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a play whose retries run out, so the next one downloads again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      preloads(() => Promise.resolve());
+      const { url, descriptor } = fresh();
+      const attempts = answeredDownloads(url);
+      const { result: portrait } = renderHook(() => {
+        const [play, point] = usePlayWhilePointedAt({}, "opening");
+        return {
+          point,
+          shown: useAvatarAnimation(descriptor, community, undefined, play),
+        };
+      });
+      const hover = () =>
+        act(() =>
+          portrait.current.point.onPointerEnter({
+            pointerType: "mouse",
+          } as never),
+        );
+      for (const [index, delay] of [0, 2_000, 10_000, 30_000].entries()) {
+        await act(() => vi.advanceTimersByTimeAsync(delay));
+        await waitFor(() => expect(attempts).toHaveLength(index + 1));
+        await act(async () => attempts[index]?.reject(new Error("Offline")));
+      }
+      hover();
+      await waitFor(() => expect(attempts).toHaveLength(5));
+      await act(async () => attempts[4]?.resolve());
+      await waitFor(() => expect(portrait.current.shown?.ending).toBe(false));
     } finally {
       vi.useRealTimers();
     }

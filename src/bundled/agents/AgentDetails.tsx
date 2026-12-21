@@ -75,6 +75,7 @@ import {
   formatPublicKey,
 } from "../../shared/identity/public-key";
 import { useAvatarAnimation } from "../../features/profiles/use-avatar-preview";
+import { usePlayOnOpen } from "../../features/profiles/use-pointed-play";
 import { AgentPortrait, useAgentPortraitSource } from "./AgentCard";
 import { AgentIdentityDialog } from "./AgentIdentityDialog";
 import { useNamePrompt, useShake } from "./useNamePrompt";
@@ -85,7 +86,7 @@ import { useAgentSettingsHost } from "./AgentSettingsHost";
 import { AgentEnvironment } from "./AgentEnvironment";
 import { AgentMcpServers } from "./AgentMcpServers";
 import styles from "./AgentsPage.module.css";
-import { PackedAgentAvatar, useSeenOnScreen } from "./PackedAgentAvatar";
+import { PackedAgentAvatar } from "./PackedAgentAvatar";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import hero from "../../features/profiles/ProfileHero.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -146,11 +147,11 @@ export function AgentDetails({
 }) {
   const ProfileActions = type?.ProfileActions ?? Fragment;
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
-  // An uploaded animation plays once behind the portrait as well as in it, as
-  // one play shared by both, when the header first shows, not under a
-  // covering pane; scrolling never plays it again.
-  const [header, seen] = useSeenOnScreen<HTMLDivElement>();
-  const play = seen ? 0 : undefined;
+  // An animated picture plays once behind the portrait as well as in it, when
+  // the header first shows, not under a covering pane, and again when the
+  // portrait is pointed at; scrolling never plays it. Both share an uploaded
+  // one's play.
+  const [header, play, point] = usePlayOnOpen<HTMLDivElement>(agent.picture);
   const animatedBackdrop = useAvatarAnimation(
     pack ? undefined : agent.picture,
     agent.relay,
@@ -363,11 +364,12 @@ export function AgentDetails({
               panelArtwork
             >
               {pack ? (
-                <PackedAgentAvatar avatar={pack} fit="cover" />
+                <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
               ) : undefined}
             </ProfileBackdrop>
             <motion.div
               ref={header}
+              {...point}
               className={styles.identityPortrait}
               initial={false}
               animate={{
@@ -380,6 +382,7 @@ export function AgentDetails({
                 agent={agent}
                 community={agent.relay}
                 animation={animatedBackdrop}
+                play={pack ? play : undefined}
               />
             </motion.div>
             <motion.div

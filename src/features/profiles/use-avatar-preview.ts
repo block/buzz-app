@@ -7,8 +7,7 @@ import {
   onImageRecovery,
   RETRY_DELAYS_MS,
 } from "../../shared/design-system/useReadyImage";
-import { usePrefersReducedMotion } from "../agents/PackedAgentAvatar";
-import { animateAvatarsPreference } from "./animate-avatars-preference";
+import { useAvatarsStill } from "../agents/PackedAgentAvatar";
 import { useEffect, useState } from "react";
 import { communityDestination } from "../communities/destination";
 import { registerBrokerCommunity } from "../relay/transport";
@@ -17,6 +16,7 @@ import {
   avatarAnimationPlayback,
   type AvatarAnimationPlayback,
 } from "./avatar-animation";
+import { avatarPlay } from "./avatar-play";
 
 /** A protected image must not mount before its destination is registered. */
 export function useAvatarPreview(
@@ -63,9 +63,6 @@ const waiting = new Map<
  * still, which shows underneath throughout. */
 export type AvatarAnimationPlay = Readonly<{ src: string; ending: boolean }>;
 
-// The fade back to the still: --time-settle.
-const FADE_MS = 220;
-
 /** Plays an animated avatar's full-size animation once per `play`: whole
  * loops for about 2.5 s, at most 5 s, then a fade back to the still. Nothing
  * is fetched until `play` is set, and clearing it before the file arrives
@@ -82,9 +79,7 @@ export function useAvatarAnimation(
   media: ((url: string) => string | undefined) | undefined,
   play: number | undefined,
 ): AvatarAnimationPlay | undefined {
-  const reduced = usePrefersReducedMotion();
-  const animate = animateAvatarsPreference.usePreference();
-  const still = reduced || !animate;
+  const still = useAvatarsStill();
   // Reduced motion, or animation turned off, never fetches the animation.
   const parts = still ? undefined : animatedAvatar(picture);
   const saved = still || parts ? undefined : savedAnimation(picture);
@@ -184,29 +179,15 @@ export function useAvatarAnimation(
     if (!playback || play === undefined) return;
     const src = URL.createObjectURL(playback.blob);
     const image = new Image();
-    let showing = false;
-    let ended = false;
-    let playing = 0;
-    const end = () => {
-      if (ended) return;
-      ended = true;
-      window.clearTimeout(playing);
-      if (!showing) {
-        URL.revokeObjectURL(src);
-        return;
+    const { start, end } = avatarPlay((phase) => {
+      if (phase === "playing")
+        setShown({ playback, play: { src, ending: false } });
+      else {
+        const next = phase && { playback, play: { src, ending: true } };
+        setShown((current) => (current?.play.src === src ? next : current));
       }
-      setShown((current) =>
-        current?.play.src === src
-          ? { playback, play: { src, ending: true } }
-          : current,
-      );
-      window.setTimeout(() => {
-        setShown((current) =>
-          current?.play.src === src ? undefined : current,
-        );
-        URL.revokeObjectURL(src);
-      }, FADE_MS);
-    };
+      if (!phase) URL.revokeObjectURL(src);
+    });
     // Decoded before it shows, so the still never gives way to a blank frame.
     image.src = src;
     void (
@@ -216,12 +197,7 @@ export function useAvatarAnimation(
             image.onload = done;
             image.onerror = fail;
           })
-    ).then(() => {
-      if (ended) return;
-      showing = true;
-      setShown({ playback, play: { src, ending: false } });
-      playing = window.setTimeout(end, playback.playMs);
-    }, end);
+    ).then(() => start(playback.playMs), end);
     return () => {
       // Leaving early fades back at once, and lets go of the decoder.
       image.onload = null;

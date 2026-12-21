@@ -8,14 +8,12 @@ import {
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { RobotIcon } from "../../shared/design-system/icons";
 import { agentAvatars } from "../../features/agents/avatar-packs";
-import {
-  PackedAgentAvatar,
-  useSeenOnScreen,
-} from "../../features/agents/PackedAgentAvatar";
+import { PackedAgentAvatar } from "../../features/agents/PackedAgentAvatar";
 import {
   useAvatarAnimation,
   useAvatarPreview,
 } from "../../features/profiles/use-avatar-preview";
+import { usePlayOnOpen } from "../../features/profiles/use-pointed-play";
 import "./sonar.css";
 
 export const sonarDefaults = {
@@ -133,13 +131,14 @@ export function AttentionSonar({
     community,
     "small",
   );
-  // Plays once when it first shows, not under a covering pane.
-  const [portrait, seen] = useSeenOnScreen<HTMLSpanElement>();
+  // Plays once when it first shows, not under a covering pane, and again when
+  // pointed at.
+  const [portrait, play, point] = usePlayOnOpen<HTMLSpanElement>(picture);
   const animation = useAvatarAnimation(
     avatar ? undefined : picture,
     community,
     undefined,
-    seen ? 0 : undefined,
+    play,
   );
   return (
     <div
@@ -194,9 +193,9 @@ export function AttentionSonar({
         ),
       )}
       <div className="attention-sonar-agent">
-        <span ref={portrait} className="attention-sonar-portrait">
+        <span ref={portrait} {...point} className="attention-sonar-portrait">
           {avatar ? (
-            <PackedAgentAvatar avatar={avatar} />
+            <PackedAgentAvatar avatar={avatar} play={play} />
           ) : (
             <Avatar
               src={poster}

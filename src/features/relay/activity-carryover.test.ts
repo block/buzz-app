@@ -456,6 +456,7 @@ it("plans again when mutes change while the plan awaits I/O", async () => {
 
 it("plans again when mutes change before a failed carry batch is resent", async () => {
   vi.useFakeTimers();
+  const readThread = hex("a");
   const { relay, store } = makeStore([
     conversationRow(CHANNEL, { unread: true }),
     conversationRow(DM, { kind: "dm", unread: true }),
@@ -464,37 +465,76 @@ it("plans again when mutes change before a failed carry batch is resent", async 
   relay.write({}, { status: 503 }); // first carry batch fails
   relay.write(applied(2)); // the replanned batch
   relay.read({ rows: [], totals: null, marker: "100.6" });
+  relay.write(applied(1)); // held mark_through for readThread flushes after replan
+  relay.read({ rows: [], totals: null, marker: "100.7" });
 
   let muted = new Set<string>([DM]);
+  let threadRead = false;
   const plannedWith: string[][] = [];
   const source = {
     ...makeSource(),
     muted: () => new Set(muted),
     planCarryover: async ({
       muted: planned,
+      onPass,
     }: {
       muted: ReadonlySet<string>;
+      onPass?: () => void;
     }) => {
+      onPass?.();
       plannedWith.push([...planned]);
       const targets: ActivityTarget[] = [{ channelId: CHANNEL }];
       if (!planned.has(DM)) targets.push({ channelId: DM });
-      return { kind: "ready" as const, targets };
+      return threadRead
+        ? { kind: "ready" as const, targets }
+        : {
+            kind: "ready" as const,
+            targets,
+            manualThreads: [{ channelId: CHANNEL, rootId: readThread }],
+          };
     },
   } satisfies CarryoverSource;
   const { carryover: c } = start(source, store);
   store.settleMutes();
   await c.run();
   expect(store.isCarried).toBe(false);
+  // Reading readThread before the replan drops it from the second plan; its
+  // held mark_through must still flush instead of being dropped by stale scopes.
+  threadRead = true;
+  await store.send([
+    {
+      type: "mark_through",
+      target: { channelId: CHANNEL, rootId: readThread },
+      messageId: hex("b"),
+    },
+  ]);
   muted = new Set();
   await vi.advanceTimersByTimeAsync(60_000);
   await vi.waitFor(() => expect(store.isCarried).toBe(true));
+  await store.whenFlushed();
   expect(plannedWith).toEqual([[DM], []]);
-  expect(relay.writes().at(-1)?.body).toEqual({
-    intents: [
-      { type: "carry_unread", target: { channel_id: CHANNEL } },
-      { type: "carry_unread", target: { channel_id: DM } },
-    ],
-  });
+  expect(
+    relay
+      .writes()
+      .slice(1)
+      .map((w) => w.body),
+  ).toEqual([
+    {
+      intents: [
+        { type: "carry_unread", target: { channel_id: CHANNEL } },
+        { type: "carry_unread", target: { channel_id: DM } },
+      ],
+    },
+    {
+      intents: [
+        {
+          type: "mark_through",
+          target: { channel_id: CHANNEL, root_id: readThread },
+          message_id: hex("b"),
+        },
+      ],
+    },
+  ]);
   c.dispose();
 });
 

@@ -412,6 +412,7 @@ async function move(
     pending.manualMarks = manualThreads.length
       ? manualThreads.map(markUnread)
       : undefined;
+    pending.carriedScopes.clear();
     for (const target of targets)
       pending.carriedScopes.add(`${target.channelId}/${target.rootId ?? ""}`);
     for (const target of manualThreads)

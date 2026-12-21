@@ -1,4 +1,8 @@
 import type { ReactNode } from "react";
+import {
+  StillFrame,
+  useStillFrame,
+} from "../../shared/design-system/ui/StillFrame";
 import styles from "./ProfileHero.module.css";
 
 /** Decorative artwork; callers resolve images through their existing media owner. */
@@ -15,6 +19,7 @@ export function ProfileBackdrop({
    * `ending` crossfades back to `src`. */
   animation?: { src: string; ending: boolean } | undefined;
 }) {
+  const stillFrame = useStillFrame(src);
   if (!src) return null;
   return (
     <div
@@ -33,12 +38,12 @@ export function ProfileBackdrop({
             : undefined
         }
         style={
-          children
+          children || stillFrame
             ? undefined
             : { backgroundImage: `url(${JSON.stringify(src)})` }
         }
       >
-        {children}
+        {children ?? (stillFrame && <StillFrame key={src} src={src} />)}
       </div>
       {animation && !children && (
         <div

@@ -930,11 +930,13 @@ ctx.conversation.registerGutterMark?.({
 ```
 
 Among active matching contributions, the lowest contribution key
-(`pluginId/id`) wins, regardless of activation order. Contributions apply only when
-**Minimized messages** is set to **Gutter marks** (the default) in the channel
-menu. They do not make other messages eligible.
-Single marks, each hover row and the message's thread-title line (in the
-expanded tray and in the Rows presentation) show the kind badge. A plain click or Enter
+(`pluginId/id`) wins, regardless of activation order. Contributions do not
+make other messages eligible. Thread-title lines show the badge and use the
+kind title in their accessible label in both **Compact rows** and the expanded gutter tray.
+
+Marks and `open` are available only when **Minimized messages** is set to
+**Gutter marks** (the default) in the channel menu. Single marks and each
+hover row also show the kind badge. A plain click or Enter
 on any mark, single or not, expands it. `open` runs when the viewer clicks a
 hover row, clicks a title line in the expanded tray, or Command/Control-clicks
 a single mark. Return `true` after opening the destination. Other results, or

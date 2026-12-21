@@ -588,7 +588,7 @@ export function AgentAvatarPicker({
     return () => surface.removeEventListener("wheel", wheel);
   }, []);
   const preview = useAvatarPreview(selected ? "" : picture, community, "small");
-  // An uploaded animation plays once when it shows, as it will elsewhere.
+  // An uploaded animation plays once when it shows, as a built-in one does.
   const animation = useAvatarAnimation(
     selected ? undefined : picture,
     community,
@@ -1173,7 +1173,7 @@ export function AgentAvatarPicker({
                   </PopoverPopup>
                 </PopoverRoot>
               ) : selected ? (
-                <PackedAgentAvatar avatar={selected} />
+                <PackedAgentAvatar avatar={selected} play={0} />
               ) : cropping ? (
                 <AvatarCropFrame
                   src={cropping}

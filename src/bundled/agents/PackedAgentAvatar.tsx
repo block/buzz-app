@@ -1,4 +1,1 @@
-export {
-  PackedAgentAvatar,
-  useSeenOnScreen,
-} from "../../features/agents/PackedAgentAvatar";
+export { PackedAgentAvatar } from "../../features/agents/PackedAgentAvatar";

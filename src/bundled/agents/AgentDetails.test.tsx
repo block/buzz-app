@@ -753,7 +753,7 @@ it("shows every affected community with unsaved shared settings and submits the 
   expect(listeners.size).toBe(0);
 });
 
-it("plays an uploaded animation once behind the portrait as well as in it, when it opens", async () => {
+it("plays an uploaded animation once behind the portrait as well as in it, when it opens, and again when pointed at", async () => {
   const plays = stubAnimationPlays();
   // The relay serves the animation as a fitting APNG.
   const apng = readFileSync("tests/fixtures/attachment-media/animated.png");
@@ -827,6 +827,18 @@ it("plays an uploaded animation once behind the portrait as well as in it, when 
       ),
     ).toBe(true);
     expect(plays).toHaveLength(1);
+    // Pointing at the portrait plays it again, once.
+    const portrait = container.querySelector("img[data-avatar-animation]");
+    if (!portrait) throw new Error("Missing play");
+    await userEvent.hover(portrait);
+    await waitFor(() =>
+      expect(
+        container.querySelector(
+          `img[data-avatar-animation][src="${plays[1]}"]`,
+        ),
+      ).not.toBeNull(),
+    );
+    expect(plays).toHaveLength(2);
   } finally {
     Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
   }

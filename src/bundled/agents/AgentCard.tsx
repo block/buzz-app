@@ -1,15 +1,7 @@
 // An agent as a card: its portrait large, its name, and one line about it.
-// Pack avatars play their animation, and an uploaded animated GIF or WebP
-// plays once in the large portrait while the card is pointed at; any other
-// picture shows still.
-import {
-  useRef,
-  useState,
-  type ComponentProps,
-  type FocusEvent,
-  type PointerEvent,
-  type ReactNode,
-} from "react";
+// An animated picture, built-in or uploaded, plays once in the large portrait
+// while the card is pointed at; any other shows still.
+import type { ComponentProps, ReactNode } from "react";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { StarFilledIcon } from "../../shared/design-system/icons";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
@@ -18,6 +10,7 @@ import {
   useAvatarAnimation,
   useAvatarPreview,
 } from "../../features/profiles/use-avatar-preview";
+import { usePlayWhilePointedAt } from "../../features/profiles/use-pointed-play";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
 import styles from "./AgentCard.module.css";
@@ -36,10 +29,10 @@ export function useAgentPortraitSource(agent: Portrayed, community?: string) {
   return { pack, src: pack?.preview ?? src };
 }
 
-/** An agent's picture: a pack avatar animates; any other shows through its
- * community's media access. An uploaded animated avatar plays once for each
- * `play` (large portraits, not lists or icons, since it is fetched full size),
- * and never when motion is reduced. */
+/** An agent's picture, through its community's media access. An animated one,
+ * built-in or uploaded, plays once for each `play` (large portraits, not lists
+ * or icons, since it is fetched full size), and never while avatars stay
+ * still. */
 export function AgentPortrait({
   agent,
   community,
@@ -49,7 +42,7 @@ export function AgentPortrait({
   agent: Portrayed;
   community?: string | undefined;
   play?: number | undefined;
-  /** A play its parent already runs, so the portrait and a backdrop behind
+  /** An uploaded picture's play its parent already runs, so the portrait and a backdrop behind
    * it share one copy and start and fade together. */
   animation?: AvatarAnimationPlay | undefined;
 }) {
@@ -61,7 +54,7 @@ export function AgentPortrait({
     play,
   );
   const animation = shared ?? own;
-  if (pack) return <PackedAgentAvatar avatar={pack} />;
+  if (pack) return <PackedAgentAvatar avatar={pack} play={play} />;
   return (
     <Avatar
       src={src}
@@ -204,58 +197,6 @@ export function AgentCard({
       </span>
     </div>
   );
-}
-
-/** A card's portrait plays once each time a pointer arrives, or keyboard
- * focus does, and fades back as soon as both have left. Focus from a click
- * isn't a visit, so hovering again after one still plays. Touch has no hover,
- * so it never plays a card. */
-function usePlayWhilePointedAt(
-  props: Pick<
-    ComponentProps<"div">,
-    "onPointerEnter" | "onPointerLeave" | "onFocus" | "onBlur"
-  >,
-) {
-  const [play, setPlay] = useState<number>();
-  const hovered = useRef(false);
-  const focused = useRef(false);
-  // Every arrival is a new play, from frame one.
-  const arrive = () => setPlay((visits) => (visits ?? 0) + 1);
-  const leave = () => {
-    if (!hovered.current && !focused.current) setPlay(undefined);
-  };
-  return [
-    play,
-    {
-      onPointerEnter(event: PointerEvent<HTMLDivElement>) {
-        props.onPointerEnter?.(event);
-        // Removing a finished play from under a resting pointer makes WebKit
-        // report a fresh enter; only a real arrival plays again.
-        if (event.pointerType === "touch" || hovered.current) return;
-        hovered.current = true;
-        arrive();
-      },
-      onPointerLeave(event: PointerEvent<HTMLDivElement>) {
-        props.onPointerLeave?.(event);
-        hovered.current = false;
-        leave();
-      },
-      onFocus(event: FocusEvent<HTMLDivElement>) {
-        props.onFocus?.(event);
-        const visible = event.target.matches(":focus-visible");
-        if (visible === focused.current) return;
-        focused.current = visible;
-        if (visible) arrive();
-        else leave();
-      },
-      onBlur(event: FocusEvent<HTMLDivElement>) {
-        props.onBlur?.(event);
-        if (event.currentTarget.contains(event.relatedTarget)) return;
-        focused.current = false;
-        leave();
-      },
-    },
-  ] as const;
 }
 
 /** A team as a card: its first members' portraits overlapped, its name, and

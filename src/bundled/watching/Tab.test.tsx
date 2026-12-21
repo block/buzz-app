@@ -11,6 +11,7 @@ import {
   within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { agentAvatars } from "../../features/agents/avatar-packs";
 import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
 import { AgentSaveState } from "../../features/agents/AgentSaveButton";
 import type { Context } from "../../plugins/author";
@@ -1891,6 +1892,28 @@ it("plays an uploaded animation once over its still when it shows, through its c
     Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
     vi.unstubAllGlobals();
   }
+});
+
+it("plays a built-in avatar once when it shows, and again when pointed at", () => {
+  const load = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const pause = vi
+    .spyOn(HTMLMediaElement.prototype, "pause")
+    .mockImplementation(() => {});
+  const { container } = render(
+    <AttentionSonar name="Ada" picture={agentAvatars[0]?.url} />,
+  );
+  const portrait = container.querySelector(".attention-sonar-portrait");
+  const opening = container.querySelector("video");
+  if (!portrait || !opening) throw new Error("Missing opening play");
+  // It couldn't play, so only a new play brings one back.
+  fireEvent.error(opening);
+  expect(container.querySelector("video")).toBeNull();
+  fireEvent.pointerEnter(portrait);
+  expect(container.querySelectorAll("video")).toHaveLength(1);
+  fireEvent.pointerLeave(portrait);
+  expect(container.querySelector("video")).toBeNull();
+  load.mockRestore();
+  pause.mockRestore();
 });
 
 it("confirms deleting an Interest whose only watch was skipped", () => {

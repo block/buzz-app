@@ -1,10 +1,10 @@
 import type { DeviceSetting } from "../../shared/device-settings";
 import { devicePreference } from "../messages/device-preference";
 
-/** Whether uploaded avatar animations play when nobody has chosen. */
+/** Whether animated avatars play when nobody has chosen. */
 export const ANIMATE_AVATARS_BY_DEFAULT = true;
 
-/** Device-local choice to play uploaded avatar animations. Off keeps every
+/** Device-local choice to play animated avatars, built-in or uploaded. Off keeps every
  * avatar still and downloads no animation; Reduce Motion keeps them still
  * either way. */
 export const animateAvatarsPreference = devicePreference(
@@ -13,13 +13,14 @@ export const animateAvatarsPreference = devicePreference(
   ANIMATE_AVATARS_BY_DEFAULT,
 );
 
-/** Playing uploaded avatar animations, as a device setting. */
+/** Playing animated avatars, as a device setting. */
 export const animateAvatarsSetting = {
   key: "appearance.animate_avatars",
   description:
-    "Plays an agent's uploaded animated picture once, then returns to its still. Off keeps every avatar still; on, Reduce motion still keeps them still.",
+    "Plays an agent's animated picture once, then returns to its still. Off keeps every avatar still; on, Reduce motion still keeps them still.",
   schema: { type: "boolean" },
-  applies: "Uploaded animated pictures only; Reduce motion keeps them still.",
+  applies:
+    "Built-in and uploaded animated pictures; Reduce motion keeps them still.",
   read: () => ({
     value: animateAvatarsPreference.read(),
     unsaved: animateAvatarsPreference.unsaved(),

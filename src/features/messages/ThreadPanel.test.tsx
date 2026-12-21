@@ -2279,11 +2279,20 @@ it.each([
     expect(composerSeed()).toBeNull();
   },
 );
-it("seeds with the viewer's own agent in a thread only that agent wrote in, keyed by its root", () => {
+it("seeds with the viewer's own agent in a thread that agent started, keyed by its root", () => {
   const agent = row.authorId;
   const h = messagesHarness();
   h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
-  h.snapshot.replies = [{ ...row, id: "r1", createdAt: 2 }];
+  // Other authors' replies, and who they tag, don't change who is answered.
+  h.snapshot.replies = [
+    {
+      ...row,
+      id: "r1",
+      createdAt: 2,
+      authorId: "e".repeat(64),
+      mentions: ["f".repeat(64)],
+    },
+  ];
   h.render();
   const composer = screen.getByRole("region", { name: "Composer" });
   expect(composerSeed()).toBe(agent);
@@ -2351,7 +2360,6 @@ it("never seeds from the viewer's nested reply, even before its parent loads", (
   expect(composerSeed()).toBeNull();
 });
 it.each([
-  { case: "another author has replied", other: "e".repeat(64), mine: true },
   { case: "the agent is someone else's", mine: false },
   { case: "older replies are not loaded", mine: true, more: true },
   { case: "the thread hit its page cap", mine: true, limited: true },
@@ -2360,24 +2368,19 @@ it.each([
     mine: true,
     resumed: true,
   },
-])(
-  "passes no agent seed when $case",
-  ({ other, mine, more, limited, resumed }) => {
-    const h = messagesHarness();
-    if (mine)
-      h.agents.snapshot = readyAgentChoices([
-        { pubkey: row.authorId, name: "Agent" },
-      ]);
-    h.snapshot.canLoadMore = !!more;
-    h.snapshot.limited = !!limited;
-    if (resumed) h.snapshot.resumed = true;
-    h.snapshot.replies = [
-      { ...row, id: "r1", createdAt: 2, authorId: other ?? row.authorId },
-    ];
-    h.render();
-    expect(composerSeed()).toBeNull();
-  },
-);
+])("passes no agent seed when $case", ({ mine, more, limited, resumed }) => {
+  const h = messagesHarness();
+  if (mine)
+    h.agents.snapshot = readyAgentChoices([
+      { pubkey: row.authorId, name: "Agent" },
+    ]);
+  h.snapshot.canLoadMore = !!more;
+  h.snapshot.limited = !!limited;
+  if (resumed) h.snapshot.resumed = true;
+  h.snapshot.replies = [{ ...row, id: "r1", createdAt: 2 }];
+  h.render();
+  expect(composerSeed()).toBeNull();
+});
 it("passes no seed until the first page lands", () => {
   const h = messagesHarness();
   h.snapshot.status = "loading";

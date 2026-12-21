@@ -291,6 +291,10 @@ if that desktop app is up and running.
   them, and a copied name that wasn't notified pastes back as `@.Name`.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
+  A reply box can start with agents already mentioned: the ones your last
+  message there mentioned, or, before you've written in a thread one of your
+  agents started, that agent. Remove the mention to drop it, or turn this off
+  with **Remember mentioned agents** in Settings.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
   italics, code and links. Its header cells are bold. Larger tables, and Paste

@@ -5590,6 +5590,7 @@ export function createRelaySession(
     relayActivity &&
     bindRelayActivity({
       store: relayActivity,
+      follows: threadFollows,
       sentHere: (id) => localEvidence().has(id),
       followerMuted: followerMutedPreference,
       source: {

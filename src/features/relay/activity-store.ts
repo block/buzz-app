@@ -12,9 +12,11 @@ import {
   ACTIVITY_PAGE_LIMIT,
   activityQuery,
   activityRowWire,
+  followsQuery,
   intentWire,
   isActivityChannelUuid,
   parseActivityPage,
+  parseFollowPage,
   parseIntentResponse,
   type ActivityApiHost,
   type ActivityPage,
@@ -23,6 +25,7 @@ import {
   type ActivityTotals,
   type IntentOutcome,
   type ReadIntent,
+  type RelayFollow,
 } from "./activity-api";
 import type { ActivityFlagStorage, ActivityStorage } from "./activity-storage";
 
@@ -45,6 +48,7 @@ const SETTLE_SAMPLES_MAX = 200;
 
 export type CarryResult = Readonly<{
   outcomes: readonly IntentOutcome[];
+  follows: readonly RelayFollow[];
   retryAfterMs: number;
   failed: boolean;
   /** `sinceReadStarted` observed right when the write settled, before any
@@ -95,7 +99,7 @@ const CONVERSATIONS = new Set(["channel", "dm", "solo"]);
 export const activityRowKey = (row: Pick<ActivityRow, "kind" | "id">) =>
   `${row.kind}:${row.id}`;
 
-class ActivityReadError extends Error {
+export class ActivityReadError extends Error {
   constructor(
     readonly status: number,
     readonly retryAfterMs: number,
@@ -706,6 +710,14 @@ export class ActivityStore {
   get supportsCarryState() {
     return this.host.carryState === true;
   }
+
+  get supportsFollowSync() {
+    return this.host.followSync === true;
+  }
+
+  /** The viewer's thread follows that changed after `after`. */
+  readFollows = async (after: number) =>
+    parseFollowPage(await this.request(followsQuery(after)));
 
   /** Whether a `carry_state` import was already saved, here or by another
    * window; if so, the carried mutes still pending in shared storage become the
@@ -1465,6 +1477,7 @@ export class ActivityStore {
           invalid ? ("invalid" as const) : ("unknown" as const),
         ),
         rows: [],
+        follows: [],
         retryAfterMs: terminal ? 0 : Math.min(RETRY_AFTER_MAX_MS, asked),
         failed: true,
         terminal,
@@ -1678,7 +1691,7 @@ export class ActivityStore {
     await this.writing;
   };
 
-  /** `carry_unread`, `carry_state`, `set_state`, and whole-thread
+  /** `carry_unread`, `carry_state`, `set_state`, `set_follow`, and whole-thread
    * `mark_unread` (sent by carryover after `carry_unread` settles) only: never
    * held by the carryover gate, and returns each intent's outcome plus any
    * `Retry-After` wait so callers stop immediately on rate-limit/error
@@ -1690,6 +1703,7 @@ export class ActivityStore {
     if (this.closed || !intents.length)
       return {
         outcomes: [],
+        follows: [],
         retryAfterMs: 0,
         failed: false,
         sinceReadStarted: this.sinceStarted,
@@ -1698,12 +1712,13 @@ export class ActivityStore {
       intent.type === "carry_unread" ||
       intent.type === "carry_state" ||
       intent.type === "set_state" ||
+      intent.type === "set_follow" ||
       (intent.type === "mark_unread" &&
         Boolean(intent.target.rootId) &&
         intent.messageId === undefined);
     if (!intents.every(early))
       throw new Error(
-        "Only carryover, mute, and manual thread unread intents skip the hold",
+        "Only carryover, mute, follow, and manual thread unread intents skip the hold",
       );
     const epoch = this.epoch;
     this.carrying++;
@@ -1711,6 +1726,7 @@ export class ActivityStore {
     const job = async (): Promise<CarryResult> => {
       try {
         const outcomes: IntentOutcome[] = [];
+        const follows: RelayFollow[] = [];
         const gone = () => this.closed || epoch !== this.epoch;
         // Never treat an HTTP error (including request-level 400) as settled
         // carryover: the failed batch and the rest come back `unknown`, so
@@ -1721,6 +1737,7 @@ export class ActivityStore {
           );
           return {
             outcomes,
+            follows,
             retryAfterMs,
             failed: true,
             sinceReadStarted: this.sinceStarted,
@@ -1754,9 +1771,11 @@ export class ActivityStore {
           if (write.failed || write.retryAfterMs > 0)
             return stop(write.retryAfterMs);
           outcomes.push(...write.outcomes);
+          follows.push(...write.follows);
         }
         return {
           outcomes,
+          follows,
           retryAfterMs: 0,
           failed: false,
           sinceReadStarted: this.sinceStarted,

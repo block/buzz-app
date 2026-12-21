@@ -11,6 +11,7 @@ import {
   MuteSync,
   type CarryoverSource,
 } from "./activity-carryover";
+import { createFollowRelay, type FollowChoices } from "./activity-follows";
 import type { ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
@@ -22,6 +23,9 @@ export const RECONNECT_JITTER_MS = 10_000;
  * another `since` read, preventing rapid alt-tab bursts from spending shared
  * API quota. */
 export const FOCUS_SYNC_FLOOR_MS = 10_000;
+/** The same for the follows read. Longer: a follow made on another device
+ * also arrives live, in its synced NIP-RS choices. */
+export const FOCUS_FOLLOWS_FLOOR_MS = 60_000;
 /** Live event ids remembered, so a repeated copy never makes a row unread
  * again after it was read. */
 const SEEN_LIMIT = 4096;
@@ -29,6 +33,7 @@ const SEEN_LIMIT = 4096;
 export type RelayActivityBinding = Readonly<{
   store: ActivityStore;
   source: CarryoverSource;
+  follows: FollowChoices;
   /** Whether this client sent the message with this id. */
   sentHere(id: string): boolean;
   /** Confirmed mute preferences for the mute sync: continues reporting
@@ -79,6 +84,7 @@ function joinWatcher(source: CarryoverSource, joined: () => void) {
 export function bindRelayActivity({
   store,
   source,
+  follows,
   sentHere,
   followerMuted,
   subscribeRoster,
@@ -88,12 +94,20 @@ export function bindRelayActivity({
 }: RelayActivityBinding) {
   const mutes = new MuteSync(store, followerMuted ?? source.muted, random);
   const carryover = createCarryover(source, store, mutes, random);
+  const followRelay = createFollowRelay({
+    store,
+    choices: follows,
+    channels: source.channels,
+    random,
+  });
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let mutesReady = false;
   let lastSinceSeq = store.sinceReadCompleted;
   let carryScheduled = false;
   let closed = false;
   const sync = () => void store.sync();
+  /** The list, then what changed in the follows. */
+  const catchUp = () => void store.sync().then(followRelay.read);
   /** Trigger `mutes.follow()` only on the transition into ready-after-move or when an
    * unsettled mute outcome gets a new post-write `since` read, avoiding a full
    * row scan on every unrelated live message or read emit. */
@@ -118,7 +132,11 @@ export function bindRelayActivity({
       void carryover.run().then(checkMutesReady);
     });
   };
-  const joined = joinWatcher(source, sync);
+  let grew = false;
+  const joined = joinWatcher(source, () => {
+    grew = true;
+    sync();
+  });
   const stops = [
     store.subscribe(() => {
       if (!store.isCarried) carry();
@@ -128,7 +146,9 @@ export function bindRelayActivity({
       if (!store.isCarried) carry();
     }),
     subscribeRoster(() => {
+      grew = false;
       joined();
+      followRelay.roster(grew);
       if (!store.isCarried) carry();
     }),
     subscribeMuted(() => {
@@ -139,9 +159,12 @@ export function bindRelayActivity({
       if (!store.isCarried) carry();
     }),
   ];
-  const onFocus = () => void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+  const onFocus = () => {
+    void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
+    void followRelay.readIfStale(FOCUS_FOLLOWS_FLOOR_MS);
+  };
   target?.addEventListener("focus", onFocus);
-  sync();
+  catchUp();
   return {
     /** New live events only, never replay or history. */
     live: liveObserver(store, source.viewer, sentHere),
@@ -150,7 +173,7 @@ export function bindRelayActivity({
       mutes.request(channelId, muted ? "muted" : "default"),
     reconnect() {
       clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(sync, random() * RECONNECT_JITTER_MS);
+      reconnectTimer = setTimeout(catchUp, random() * RECONNECT_JITTER_MS);
     },
     dispose() {
       closed = true;
@@ -158,6 +181,7 @@ export function bindRelayActivity({
       target?.removeEventListener("focus", onFocus);
       for (const stop of stops) stop();
       carryover.dispose();
+      followRelay.dispose();
       mutes.dispose();
       store.dispose();
     },

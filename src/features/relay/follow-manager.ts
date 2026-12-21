@@ -7,6 +7,7 @@ import {
   FOLLOW_SLOTS,
   hydrate,
   journal as journalPacket,
+  mergeEntries,
   mergeFollows,
   observe,
   outranks,
@@ -257,6 +258,8 @@ export function createThreadFollowSync({
   // choices still display.
   let ready = false;
   let merged: ThreadFollows | undefined;
+  /** The relay's own copy of the choices (`/buzz/v1`), when it keeps one. */
+  let relayEntries: ReadonlyMap<string, FollowEntry> = new Map();
   let snapshot: FollowSyncSnapshot = { status: "loading", complete: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sending: Promise<void> | undefined;
@@ -429,18 +432,16 @@ export function createThreadFollowSync({
   const NOT_READY = "Follow choices are not ready. Connect and try again.";
   const INCOMPLETE =
     "Follow choices can't sync without a complete read of this account";
-  /** Merged choices of every coordinate (rules: greater `at`, unfollow ties). */
-  function choices(): ThreadFollows {
-    if (merged) return merged;
-    // Each owned slot is its own source, so slots merge by the protocol
-    // rule, never by iteration order.
-    const sources: ReadonlyMap<string, FollowEntry>[] = stored.slots.map(
+  /** Every coordinate's choices. Each owned slot is its own source, so slots
+   * merge by the protocol rule, never by iteration order. */
+  function coordinates(current: StoredFollows = stored) {
+    const sources: ReadonlyMap<string, FollowEntry>[] = current.slots.map(
       (slot) =>
         new Map(
-          Object.entries(slotPayload(stored.state, slot, clientId).threads),
+          Object.entries(slotPayload(current.state, slot, clientId).threads),
         ) as ReadonlyMap<string, FollowEntry>,
     );
-    for (const head of peers())
+    for (const head of Object.values(current.peers ?? {}))
       if (head.payload)
         sources.push(
           new Map(Object.entries(head.payload.threads)) as ReadonlyMap<
@@ -448,7 +449,13 @@ export function createThreadFollowSync({
             FollowEntry
           >,
         );
-    const out = mergeFollows(sources);
+    return sources;
+  }
+  /** Merged choices of every coordinate and the relay (rules: greater `at`,
+   * unfollow ties). */
+  function choices(): ThreadFollows {
+    if (merged) return merged;
+    const out = mergeFollows([...coordinates(), relayEntries]);
     // Before the first complete load, device-local choices still apply.
     if (!stored.imported)
       for (const [key, follow] of legacy.read())
@@ -792,6 +799,13 @@ export function createThreadFollowSync({
     };
   return {
     read: choices,
+    /** The synced choices with their times, for the relay's copy. */
+    entries: () => mergeEntries(coordinates()),
+    /** Replaces what is known of the relay's copy. */
+    setRelay(entries: ReadonlyMap<string, FollowEntry>) {
+      relayEntries = entries;
+      emit();
+    },
     /** Legacy whole-map write: unsupported once synced. */
     write(next: ThreadFollows) {
       if (synced) throw new Error("Use set for synced follow choices");
@@ -817,9 +831,25 @@ export function createThreadFollowSync({
         await save((current, journal) => {
           if (ownUnreadable(current)) throw new Error(UNREADABLE);
           const placed = place(shared(current, journal), key, follow);
+          // Later than the choice it replaces, even one from a faster clock
+          // or this same second, so it wins the merge everywhere.
+          const replaced = mergeEntries([
+            ...coordinates(current),
+            relayEntries,
+          ]).get(key);
+          const at = now();
           return {
             ...placed.current,
-            state: tap(placed.current.state, placed.slot, key, follow, now()),
+            state: tap(
+              placed.current.state,
+              placed.slot,
+              key,
+              follow,
+              at,
+              "explicit",
+              undefined,
+              Math.min(MAX_AT, Math.max(at, (replaced?.at ?? -1) + 1)),
+            ),
           };
         });
         settled();

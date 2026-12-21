@@ -94,7 +94,10 @@ pub(crate) fn parse_origin(value: &str) -> Result<Url> {
 fn request_url(community: &str, path: &str, method: &str) -> Result<Url> {
     let allowed = match method {
         "GET" => {
-            matches!(path, "/" | "/api/join-policy") || invite_list(path) || activity_read(path)
+            matches!(path, "/" | "/api/join-policy")
+                || invite_list(path)
+                || activity_read(path)
+                || follows_read(path)
         }
         "POST" => matches!(
             path,
@@ -154,6 +157,18 @@ fn activity_read(path: &str) -> bool {
     !seen.is_empty() && since_alone
 }
 
+/// `GET /buzz/v1/me/follows?after=<position>&limit=<1-500>`, the one form this
+/// client sends.
+fn follows_read(path: &str) -> bool {
+    path.strip_prefix("/buzz/v1/me/follows?after=")
+        .and_then(|query| query.split_once("&limit="))
+        .is_some_and(|(after, limit)| {
+            (1..=16).contains(&after.len())
+                && after.bytes().all(|b| b.is_ascii_digit())
+                && activity_param("limit", limit)
+        })
+}
+
 /// One list-read parameter: a page size, an opaque base64url cursor, or a
 /// `since` marker of digits and dots.
 fn activity_param(name: &str, value: &str) -> bool {
@@ -174,7 +189,7 @@ fn activity_param(name: &str, value: &str) -> bool {
 /// Whether `relay_http` signs a request: every write, the invite list,
 /// which is an owner/admin-only read, and the viewer's own read state.
 fn signed_http(method: &str, path: &str) -> bool {
-    method == "POST" || invite_list(path) || activity_read(path)
+    method == "POST" || invite_list(path) || activity_read(path) || follows_read(path)
 }
 
 fn workflow_uuid(value: &str) -> bool {
@@ -689,7 +704,7 @@ const CANCELLED_READ: u16 = 499;
 fn cancellable_read(method: &str, path: &str) -> bool {
     match method {
         "POST" => matches!(path, "/query" | "/profiles/search" | "/gifs/search"),
-        "GET" => activity_read(path),
+        "GET" => activity_read(path) || follows_read(path),
         _ => false,
     }
 }

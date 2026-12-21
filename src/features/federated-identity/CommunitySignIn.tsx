@@ -375,24 +375,26 @@ function SignInButton({
   const [failure, setFailure] = useState("");
   if (!state.authority) return null;
   const server = serverName(state.authority);
+  // A renewal keeps `signed-in` while the browser is open; it cancels like a
+  // sign-in, and canceling keeps the held session.
+  const pending = state.status === "signing-in" || state.renewing === true;
   return (
     <>
       <Button
         onClick={() => {
           setFailure("");
           const before = state.revision;
-          const operation =
-            state.status === "signing-in"
-              ? identity.cancelSignIn()
-              : identity
-                  .signIn(renew ? { forceLogin: true } : undefined)
-                  .then((next) => {
-                    if (
-                      next.status === "signed-in" &&
-                      (!renew || next.revision !== before)
-                    )
-                      retry();
-                  });
+          const operation = pending
+            ? identity.cancelSignIn()
+            : identity
+                .signIn(renew ? { forceLogin: true } : undefined)
+                .then((next) => {
+                  if (
+                    next.status === "signed-in" &&
+                    (!renew || next.revision !== before)
+                  )
+                    retry();
+                });
           void operation.catch((error: unknown) =>
             setFailure(
               error instanceof Error ? error.message : "Sign-in unavailable",
@@ -400,7 +402,7 @@ function SignInButton({
           );
         }}
       >
-        {state.status === "signing-in"
+        {pending
           ? "Cancel sign-in"
           : renew
             ? "Sign in again"

@@ -164,6 +164,26 @@ it("keeps the held sign-in and does not retry when a renewal is canceled", async
   expect(pub.service.snapshot().status).toBe("signed-in");
 });
 
+it("cancels a pending renewal from the same button, keeping the held sign-in", async () => {
+  const pub = publicServer();
+  pub.publish({ renewing: true });
+  const retry = vi.fn();
+  render(
+    <CommunitySignIn
+      identity={pub.service}
+      error="fresh-authentication-required"
+      retry={retry}
+    />,
+  );
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Cancel sign-in" }));
+  expect(pub.service.cancelSignIn).toHaveBeenCalledOnce();
+  expect(pub.service.signIn).not.toHaveBeenCalled();
+  expect(pub.service.signOut).not.toHaveBeenCalled();
+  expect(retry).not.toHaveBeenCalled();
+});
+
 it("offers sign-in without a sign-out when the server needs a recent sign-in and none is held", async () => {
   const pub = publicServer();
   pub.publish({ status: "signed-out" });

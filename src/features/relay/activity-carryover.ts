@@ -78,6 +78,9 @@ const markUnread = (target: ActivityTarget): ReadIntent => ({
 });
 
 type SetState = Extract<ReadIntent, { type: "set_state" }>;
+/** A `MuteSync.request()` answer: the relay's outcome, or `"superseded"` when
+ * a later change replaced the state asked for before it settled. */
+export type MuteOutcome = IntentOutcome | "superseded";
 
 const CARRY_BACKOFF_MS = 2_000;
 const CARRY_BACKOFF_MAX_MS = 5 * 60_000;
@@ -143,7 +146,7 @@ export class MuteSync {
   /** `request()` callers waiting for each channel's outcome. */
   private readonly waiters = new Map<
     string,
-    { state: SetState["state"]; answer: (outcome: IntentOutcome) => void }[]
+    { state: SetState["state"]; answer: (outcome: MuteOutcome) => void }[]
   >();
   private seeded = false;
   private running = false;
@@ -207,9 +210,10 @@ export class MuteSync {
    * they must by now, and answers the relay's outcome. A relay row already at
    * `state` settles it as applied without a write. */
   request(id: string, state: SetState["state"]) {
-    if (this.closed || !isValidActivityChannelId(id))
-      return Promise.resolve<IntentOutcome>("invalid");
-    const outcome = new Promise<IntentOutcome>((answer) =>
+    if (this.closed) return Promise.resolve<MuteOutcome>("superseded");
+    if (!isValidActivityChannelId(id))
+      return Promise.resolve<MuteOutcome>("invalid");
+    const outcome = new Promise<MuteOutcome>((answer) =>
       this.waiters.set(id, [
         ...(this.waiters.get(id) ?? []),
         { state, answer },
@@ -292,12 +296,9 @@ export class MuteSync {
     state: SetState["state"],
     outcome: IntentOutcome = "applied",
   ) {
-    const waiting = this.waiters.get(id) ?? [];
-    const left = waiting.filter((waiter) => waiter.state !== state);
-    if (left.length) this.waiters.set(id, left);
-    else this.waiters.delete(id);
-    for (const waiter of waiting)
-      if (waiter.state === state) waiter.answer(outcome);
+    for (const waiter of this.waiters.get(id) ?? [])
+      waiter.answer(waiter.state === state ? outcome : "superseded");
+    this.waiters.delete(id);
     this.check.delete(id);
     this.intents.delete(id);
     this.store.clearPendingMute(id, state);
@@ -334,6 +335,9 @@ export class MuteSync {
   dispose() {
     this.closed = true;
     clearTimeout(this.waiting);
+    for (const waiting of this.waiters.values())
+      for (const waiter of waiting) waiter.answer("superseded");
+    this.waiters.clear();
   }
 }
 

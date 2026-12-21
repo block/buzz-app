@@ -243,8 +243,13 @@ export function ChannelNavigationProvider({
       // preferences already show it.
       const relay = relayActivity?.muted() !== undefined;
       await sidebarPreferences.setMute(channelId, muted);
-      if (relay && (await relayActivity?.mute(channelId, muted)) !== "applied")
+      if (!relay) return true;
+      const outcome = await relayActivity?.mute(channelId, muted);
+      // A later change replaced this one: neither saved nor failed.
+      if (outcome === "superseded") return false;
+      if (outcome !== "applied")
         throw new Error("The relay didn’t save this change.");
+      return true;
     },
     [connection.session],
   );

@@ -10,6 +10,7 @@ type MuteIntent = Readonly<{
 
 /** Presentation only: notifications continue to use confirmed session mutes. */
 export function useOptimisticMute(
+  /** Resolves `false` when a later change replaced this one. */
   write: (channelId: string, muted: boolean) => Promise<unknown>,
 ) {
   const [intents, setIntents] = useState<ReadonlyMap<string, MuteIntent>>(
@@ -29,7 +30,8 @@ export function useOptimisticMute(
     };
   }, [write]);
 
-  /** `onSaved` runs once this change is saved, and never when it fails. */
+  /** `onSaved` runs once this change is saved, and never when it fails or is
+   * replaced. */
   const change = useCallback(function change(
     channelId: string,
     name: string,
@@ -53,15 +55,16 @@ export function useOptimisticMute(
       });
     };
     void (async () => {
+      let saved: unknown;
       try {
         // The session owns saving; leaving Messages must not cancel the intent.
-        await active.write(channelId, muted);
+        saved = await active.write(channelId, muted);
       } catch (error) {
         finish(error instanceof Error ? error.message : String(error));
         return;
       }
       finish();
-      onSaved?.();
+      if (saved !== false) onSaved?.();
     })();
   }, []);
   const dismiss = useCallback((channelId: string) => {

@@ -137,6 +137,21 @@ it("sends a mute the preferences already show when the relay row disagrees", asy
   h.mutes.dispose();
 });
 
+it("answers a mute request that a later preference change replaced", async () => {
+  vi.useFakeTimers();
+  const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
+  h.relay.write({ outcomes: ["unknown"], rows: [] });
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  const outcome = h.mutes.request(CHANNEL, "muted");
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  // Unmuted on another device before the retry.
+  h.setMuted([]);
+  await vi.advanceTimersByTimeAsync(60_000);
+  await expect(outcome).resolves.toBe("superseded");
+  expect(h.store.pendingMutes.size).toBe(0);
+  h.mutes.dispose();
+});
+
 it("does not resend an unknown mute that a later since read confirms", async () => {
   vi.useFakeTimers();
   const h = await setup();

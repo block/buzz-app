@@ -128,14 +128,23 @@ it("a cold start shows the saved relay row before any read", () => {
   expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
 });
 
-it("the relay's mutes decide once its rows show, and not before carryover or in shadow mode", () => {
+it("the relay's mutes decide once read this session, and not before carryover or in shadow mode", async () => {
+  vi.useFakeTimers();
   const list = {
     ...saved(false),
     rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
   };
   const muted = (h: ReturnType<typeof setup>) =>
     h.session.relayActivity?.muted();
-  expect(muted(setup(memoryStorage(list, CARRIED_FLAGS)))).toEqual([CHANNEL]);
+  const h = setup(memoryStorage(list, CARRIED_FLAGS));
+  // Saved rows can predate an unmute made elsewhere while the app was closed.
+  expect(muted(h)).toBeUndefined();
+  for (let read = 0; read < 8; read++)
+    h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: false });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(muted(h)).toEqual([CHANNEL]);
   expect(muted(setup(memoryStorage(list)))).toBeUndefined();
   expect(
     muted(setup(memoryStorage(list, CARRIED_FLAGS), "shadow")),

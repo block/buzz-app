@@ -2297,10 +2297,16 @@ export function createRelaySession(
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
   let relayMuteRows: ActivityState["rows"] | undefined;
   let relayMuteIds: readonly string[] = [];
-  /** The relay's muted conversations while its list is on screen (as
-   * `createActivityUnread` shows its rows): the same array until it changes. */
+  /** The relay's muted conversations once carried and read this session
+   * (saved rows can predate a change made elsewhere): the same array until
+   * it changes. */
   const relayMutes = (): readonly string[] | undefined => {
-    if (activityMode !== "on" || !relayActivity?.isCarried) return;
+    if (
+      activityMode !== "on" ||
+      !relayActivity?.isCarried ||
+      !relayActivity.isRefreshed
+    )
+      return;
     const { status, rows } = relayActivity.snapshot();
     if (status !== "ready" && status !== "stale") return;
     if (rows !== relayMuteRows) {
@@ -4231,7 +4237,7 @@ export function createRelaySession(
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
             /** The relay's confirmed mutes while its rows are on screen
-             * (`on` mode, carried, loaded), when they decide over sidebar
+             * (`on` mode, carried, read this session), when they decide over sidebar
              * preferences; undefined otherwise. */
             muted: relayMutes,
             /** Notifies when `muted()` changes. */

@@ -361,6 +361,9 @@ export function bindMessageNotifications(
       askAhead(owned);
     };
     const stopSidebar = owned.sidebarPreferences.subscribe(preferencesChanged);
+    const stopRelayMutes =
+      owned.relayActivity?.subscribeMuted(() => notifications.revalidate()) ??
+      (() => {});
     // A sender's profile or verified owner arriving releases or drops the
     // alerts waiting on it.
     const stopProfiles = owned.profiles.subscribe(() =>
@@ -391,6 +394,7 @@ export function bindMessageNotifications(
       stopIncoming();
       stopSync();
       stopSidebar();
+      stopRelayMutes();
       stopProfiles();
       stopQuietAgents();
       stopAccess();

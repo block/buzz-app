@@ -6732,15 +6732,64 @@ describe("team chips", () => {
     expect(h.keptAgents()).toBe(true);
   });
 
-  it("keeps every member tagged when the chip is formatted as code, as a person's chip stays tagged", () => {
+  it("becomes plain text that tags no one in code, while a person's chip stays tagged", async () => {
+    const formats: ((h: ReturnType<typeof mount>) => void)[] = [
+      (h) => {
+        h.input.setSelectionRange(0, h.input.value.length);
+        h.input.toggleFormat("code");
+      },
+      (h) => h.input.toggleFormat("code_block"),
+    ];
+    for (const format of formats) {
+      const h = mount();
+      act(() => {
+        h.input.insertText("", crew);
+        h.input.insertText("", mic);
+        format(h);
+      });
+      const code = [...h.input.querySelectorAll("code")];
+      expect(code.map((item) => item.textContent).join("")).toMatch(
+        /^@Crew @Mic/,
+      );
+      expect(teamed(h.draft())).toEqual([
+        { name: "Mic", team: undefined, start: 6, end: 10 },
+      ]);
+      // What an older build reads from the saved draft notifies no one else.
+      expect(JSON.stringify(h.draft().document)).not.toContain(ada.pubkey);
+      act(() => h.input.undo(false));
+      expect(teamed(h.draft())).toHaveLength(3);
+      cleanup();
+    }
+    const typed = mount();
+    act(() => {
+      typed.input.insertText("`");
+      typed.input.insertText("", crew);
+    });
+    await typed.user.keyboard("{Backspace}`");
+    expect(typed.input.querySelector("code")).toHaveTextContent("@Crew");
+    expect(typed.draft().recipients).toEqual([]);
+  });
+
+  it("picked inside code is plain text that tags no one", () => {
+    for (const format of ["code", "code_block"] as const) {
+      const h = mount();
+      act(() => {
+        h.input.toggleFormat(format);
+        h.input.insertText("", crew);
+      });
+      expect(h.input.value).toMatch(/^@Crew/);
+      expect(h.draft().recipients).toEqual([]);
+      cleanup();
+    }
+  });
+
+  it("in italics writes the delimiter a reader still binds the team beside", () => {
     const h = mount();
     act(() => {
       h.input.insertText("", crew);
       h.input.setSelectionRange(0, 5);
-      h.input.toggleFormat("code");
+      h.input.toggleFormat("italic");
     });
-    expect(h.markdown()).toBe("`@Crew` ");
-    expect(h.input.querySelector("code")).toHaveTextContent("@Crew");
-    expect(teamed(h.draft())).toEqual(whole);
+    expect(h.markdown()).toBe("*@Crew* ");
   });
 });

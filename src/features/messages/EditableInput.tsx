@@ -62,7 +62,6 @@ import {
   resourceBlockingMarks,
   composerTeam,
   teamKeeping,
-  teamMark,
   tokenRecipients,
   type ComposerTeam,
 } from "./composer-document";
@@ -1401,9 +1400,11 @@ export function EditableInput({
           from,
           to,
           Fragment.fromArray([
-            // In code a team is its `@name`, still notifying each member.
-            $from.parent.type.spec.code
-              ? composerSchema.text(source, [teamMark(team)])
+            // Code can't hold a chip, and a recipient mark names one person:
+            // there a team is only its `@name`, and notifies no one.
+            $from.parent.type.spec.code ||
+            marks.some((mark) => mark.type === composerSchema.marks.code)
+              ? composerSchema.text(source, marks)
               : composerSchema.nodes.token.create(
                   { source, team, editAsText: false },
                   null,
@@ -1503,8 +1504,6 @@ export function EditableInput({
         pastingUnmarked = false;
       }
     };
-    /** A quiet name's source is a plain `@Name`, which a paste would resolve
-     * to a recipient, so a copy that has one keeps its nodes. */
     /** A pasted team keeps the members a pasted identity link of each would
      * keep as a recipient; an edit, which adds no recipients, keeps none. */
     const pastedTeam = (team: ComposerTeam) => {
@@ -1521,6 +1520,8 @@ export function EditableInput({
         `@${team.name}`,
       );
     };
+    /** A quiet name's source is a plain `@Name`, which a paste would resolve
+     * to a recipient, so a copy that has one, or a team, keeps its nodes. */
     const hasQuietName = (copy: EditorNode) => {
       let found = false;
       copy.descendants((node) => {
@@ -1720,30 +1721,16 @@ export function EditableInput({
           continue;
         }
         if (!teams || !on.some((person) => remove(person.pubkey))) continue;
-        const from = source.position(first.start),
-          to = source.position(first.end, -1);
         const token = source.tokens.find((item) => item.start === first.start);
-        const team = token
-          ? composerTeam(token.node.attrs.team, token.node.attrs.source)
-          : composerTeam(
-              composerSchema.marks.recipient.isInSet(
-                tr.doc.nodeAt(from)?.marks ?? [],
-              )?.attrs.team,
-              `@${first.team}`,
-            );
+        const team =
+          token && composerTeam(token.node.attrs.team, token.node.attrs.source);
         const kept = team && teamKeeping(team, (pubkey) => !remove(pubkey));
         if (!kept) deleteSpan(tr, source, first);
-        else if (kept !== team && token)
+        else
           tr.setNodeMarkup(token.from, undefined, {
             ...token.node.attrs,
             team: kept,
           });
-        else if (kept !== team)
-          tr.removeMark(from, to, composerSchema.marks.recipient).addMark(
-            from,
-            to,
-            teamMark(kept),
-          );
       }
     };
     /** A mention's text and the space after it. */
@@ -2216,23 +2203,18 @@ export function EditableInput({
       if (format === "code" && !editor.state.selection.empty) {
         // A source token becomes literal editable text inside code. Preserve
         // explicit mention provenance, and put conversion + mark in one undo step.
+        // A team keeps none: a mark names one person, so it becomes plain text.
         const tr = editor.state.tr;
         for (const token of [...source.tokens].reverse()) {
           if (token.from < from || token.to > to) continue;
-          const team = composerTeam(
-            token.node.attrs.team,
-            token.node.attrs.source,
-          );
-          const marks = team
-            ? [...token.node.marks, teamMark(team)]
-            : token.node.attrs.recipient
-              ? [
-                  ...token.node.marks,
-                  composerSchema.marks.recipient.create(
-                    token.node.attrs.recipient,
-                  ),
-                ]
-              : token.node.marks;
+          const marks = token.node.attrs.recipient
+            ? [
+                ...token.node.marks,
+                composerSchema.marks.recipient.create(
+                  token.node.attrs.recipient,
+                ),
+              ]
+            : token.node.marks;
           tr.replaceWith(
             token.from,
             token.to,

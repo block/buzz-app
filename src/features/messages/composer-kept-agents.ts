@@ -78,17 +78,11 @@ const isAgent = (recipient: MentionRecipient, agent: KeepsAgent) =>
   recipient.agent === true || agent(recipient.pubkey);
 
 /** The agents tagged at `child`, as the chip that keeps them: one agent's
- * chip, or a team's when every member is an agent. In code, where a tag is
- * text, it is the text its recipient mark covers. */
+ * chip, or a team's when every member is an agent. In code, where one agent's
+ * tag is text, it is the text its recipient mark covers. */
 function agentsAt(child: EditorNode, agent: KeepsAgent) {
   const token = child.type === composerSchema.nodes.token;
-  const mark = token
-    ? undefined
-    : composerSchema.marks.recipient.isInSet(child.marks);
-  const team = composerTeam(
-    token ? child.attrs.team : mark?.attrs.team,
-    token ? child.attrs.source : child.text,
-  );
+  const team = token && composerTeam(child.attrs.team, child.attrs.source);
   if (team) {
     if (!team.members.every((member) => isAgent(member, agent))) return;
     return {
@@ -103,7 +97,9 @@ function agentsAt(child: EditorNode, agent: KeepsAgent) {
   }
   const recipient: MentionRecipient | null = token
     ? child.attrs.recipient
-    : ((mark?.attrs as MentionRecipient | undefined) ?? null);
+    : ((composerSchema.marks.recipient.isInSet(child.marks)?.attrs as
+        | MentionRecipient
+        | undefined) ?? null);
   if (!recipient || !isAgent(recipient, agent)) return;
   if (child.isText && child.text !== `@${recipient.name}`) return;
   const { pubkey, name, explicit, agent: chosen } = recipient;

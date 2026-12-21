@@ -217,10 +217,6 @@ export const composerSchema = new Schema<
         name: {},
         explicit: { default: null },
         agent: { default: null },
-        /** `{ name, members }` when the text is a team's `@name` in code: it
-         * notifies every member. `pubkey` and `name` are its first member's,
-         * so a build without teams still reads a mention. */
-        team: { default: null },
       },
       inclusive: false,
       toDOM: () => ["span", { spellcheck: "false" }, 0],
@@ -343,15 +339,6 @@ export function teamKeeping(
   const members = team.members.filter((member) => keep(member.pubkey));
   if (members.length === team.members.length) return team;
   return members.length ? { name: team.name, members } : null;
-}
-/** The recipient mark a team's `@name` takes in code. */
-export function teamMark(team: ComposerTeam) {
-  const [first] = team.members;
-  return composerSchema.marks.recipient.create({
-    pubkey: first?.pubkey,
-    name: first?.name,
-    team,
-  });
 }
 /** A member chip's mark in a saved draft: which team it is one of, and how
  * many members that team has, so the list is stored once, not per member. */
@@ -546,12 +533,10 @@ export function readComposerDocument(
           ? team
           : null;
       };
-      const marks = node.marks.filter((mark) =>
-        mark.type !== composerSchema.marks.recipient
-          ? true
-          : mark.attrs.team
-            ? !!validTeam(mark.attrs.team, `@${mark.attrs.team?.name}`)
-            : valid(mark.attrs as { pubkey: string; name: string }),
+      const marks = node.marks.filter(
+        (mark) =>
+          mark.type !== composerSchema.marks.recipient ||
+          valid(mark.attrs as { pubkey: string; name: string }),
       );
       if (node.isText) return node.mark(marks);
       if (node.type.name === "token") {
@@ -815,37 +800,7 @@ function project(doc: EditorNode) {
       carets.push(position, position + node.nodeSize);
     }
     const identity = composerSchema.marks.recipient.isInSet(node.marks);
-    const inCode =
-      identity &&
-      composerTeam(identity.attrs.team, `@${identity.attrs.team?.name}`);
-    if (inCode) {
-      // A team's `@name` in code: one span per member, which a split text
-      // node continues.
-      const { name, members } = inCode;
-      const open = recipients.filter(
-        (item) => item.end === start && item.team === name,
-      );
-      if (open.length === members.length)
-        for (
-          let i = recipients.length - open.length;
-          i < recipients.length;
-          i++
-        ) {
-          const item = recipients[i];
-          if (item) recipients[i] = { ...item, end: text.length };
-        }
-      else
-        for (const { pubkey, name: member, explicit, agent } of members)
-          recipients.push({
-            pubkey,
-            name: member,
-            team: name,
-            ...(explicit === true ? { explicit: true as const } : {}),
-            ...(agent === true ? { agent: true as const } : {}),
-            start,
-            end: text.length,
-          });
-    } else if (identity) {
+    if (identity) {
       const previous = recipients.at(-1);
       if (
         previous?.end === start &&

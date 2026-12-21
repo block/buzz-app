@@ -339,7 +339,10 @@ function authoredLiteralRanges(doc: EditorNode, mode: ComposerMarkdownMode) {
           ? "\n"
           : node.attrs.source;
       context.source +=
-        node.marks.length || node.attrs.recipient || node.attrs.reference
+        node.marks.length ||
+        node.attrs.recipient ||
+        node.attrs.team ||
+        node.attrs.reference
           ? value.replace(/\S/g, "a")
           : value;
     });
@@ -436,6 +439,7 @@ function paragraphMarkdown(
       literals.push({ start, end: text.length });
     if (
       node.attrs.recipient ||
+      node.attrs.team ||
       node.attrs.reference ||
       composerSchema.marks.recipient.isInSet(node.marks)
     )

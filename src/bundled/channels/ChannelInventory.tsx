@@ -42,6 +42,7 @@ import {
   type Ref,
   type RefObject,
 } from "react";
+import { createPortal } from "react-dom";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
 import { visibilityNeedsRetry } from "../../features/relay/channel-lifecycle";
@@ -3182,12 +3183,16 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
-        {!cached && visibilityFailed && (
-          // Says it once; HiddenConversationsNotice shows it, with Retry.
-          <p role="alert" className="sr-only">
-            Hidden conversations could not be refreshed.
-          </p>
-        )}
+        {/* Says once what HiddenConversationsNotice shows; in the body, so a
+              closed sidebar does not hide it. */}
+        {!cached &&
+          visibilityFailed &&
+          createPortal(
+            <p role="alert" className="sr-only">
+              Hidden conversations could not be refreshed.
+            </p>,
+            document.body,
+          )}
       </>
     ),
     team: (children) => (

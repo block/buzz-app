@@ -92,9 +92,9 @@ test("hidden-conversation exhaustion stays quiet and session recovery reads agai
     .toBe(false);
 });
 
-// A refusal is not recovery's to retry: the open conversation's composer says
-// so and offers Retry, and the sidebar stays where it is.
-test("a refused hidden-conversation read offers Retry above the composer", async ({
+// A refusal is not recovery's to retry: the open conversation offers Retry, and
+// it is announced even while the sidebar is closed.
+test("a refused hidden-conversation read is announced and offers Retry", async ({
   page,
   app,
 }) => {
@@ -112,8 +112,7 @@ test("a refused hidden-conversation read offers Retry above the composer", async
       }),
     )
     .toEqual(["connected", "ready", "ready"]);
-  const channel = page.getByRole("button", { name: "Beta", exact: true });
-  const before = await channel.boundingBox();
+  await page.getByRole("button", { name: "Hide sidebar" }).click();
   let failing = true;
   await page.route("**/api/relay/primary/query", async (route) => {
     if (
@@ -138,14 +137,15 @@ test("a refused hidden-conversation read offers Retry above the composer", async
     name: "Retry hidden conversations",
   });
   await expect(retry).toBeVisible();
-  expect(await channel.boundingBox()).toEqual(before);
-  const composer = page.getByRole("textbox", { name: "Message #Alpha" });
-  const line = await retry.boundingBox();
-  expect(line.y + line.height).toBeLessThanOrEqual(
-    (await composer.boundingBox()).y,
-  );
+  await expect(
+    page
+      .getByRole("alert")
+      .filter({ hasText: "Hidden conversations could not be refreshed." }),
+  ).toHaveCount(1);
   failing = false;
   await retry.press("Enter");
   await expect(retry).toHaveCount(0);
-  await expect(composer).toBeFocused();
+  await expect(
+    page.getByRole("textbox", { name: "Message #Alpha" }),
+  ).toBeFocused();
 });

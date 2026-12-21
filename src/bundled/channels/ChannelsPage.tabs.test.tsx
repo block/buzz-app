@@ -821,6 +821,39 @@ it("restores a panel moved beside the conversation in the channel and thread it 
   expect(shown()).toEqual(moved);
 });
 
+it("opens a linked panel beside an app tab in the main pane", async () => {
+  let asked = 0;
+  const { h, alpha, visit } = await linkPanels({
+    ...linkPanel,
+    // Reopening it forever would hang the test rather than fail it.
+    matches: (target) => {
+      if (++asked > 500) throw new Error("The panel kept reopening");
+      return !!linkPanel.matches?.(target);
+    },
+  });
+  const list: RegisteredPanel = {
+    id: "list",
+    key: "fixture:list",
+    pluginId: "fixture",
+    revision: "1",
+    title: "List",
+    keepOpen: true,
+    matches: (target: string) => target === "list:mine",
+    component: () => <p>List content</p>,
+  };
+  (h.panels.snapshot() as RegisteredPanel[]).push(list);
+  const tabs = renderHook(() => useChannelTabState(h.session, "alpha"));
+  act(() => {
+    expect(
+      h.panels.requestOpen({ channelId: "alpha", target: "list:mine" }),
+    ).toBe(true);
+  });
+  act(() => tabs.result.current.moveEntry("fixture:list:list:mine", "main"));
+  visit({ ...alpha, detail: { target: first } });
+  expect(await screen.findByText(`${first} in alpha/undefined`)).toBeVisible();
+  expect(screen.getByRole("tab", { name: "List" })).toBeVisible();
+});
+
 it("keeps a panel's tab open when a link selects the tab that already shows its thread", async () => {
   const { h, root, present, shown, acts } = await linkPanels();
   act(() => {

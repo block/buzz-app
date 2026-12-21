@@ -1088,11 +1088,18 @@ export function useChannelTabState(
       update((s) => {
         // A closed panel tab forgets its pane.
         const ids = new Set(entries.map(panelTabId));
-        const mainEntries = s.mainEntries?.filter((id) => ids.has(id));
+        const kept = s.mainEntries?.filter((id) => ids.has(id));
         return {
           ...s,
           entries,
-          mainEntries: mainEntries?.length ? mainEntries : undefined,
+          // Pages open tabs from effects that follow this list, so one that
+          // loses nothing stays the same list: a new one would run them again.
+          mainEntries:
+            kept?.length === s.mainEntries?.length
+              ? s.mainEntries
+              : kept?.length
+                ? kept
+                : undefined,
         };
       }),
     [update],

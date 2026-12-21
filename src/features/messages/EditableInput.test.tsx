@@ -6533,6 +6533,56 @@ describe("clearing a draft that starts with agents", () => {
     expect(h.input.value).toMatch(/^@Mic @Ada \n?$/);
   });
 
+  it("keeps the line a break adds over the selection", async () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    await h.user.keyboard("{Control>}a{/Control}{Shift>}{Enter}{/Shift}x");
+    expect(h.input).toHaveValue("@Mic @Ada \nx");
+  });
+
+  it("keeps the agents when a key follows a drag's release at once", () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    fireEvent.pointerDown(h.input);
+    act(() => h.input.setSelectionRange(0, h.input.value.length, "backward"));
+    expect(h.input.selectionStart).toBe(0);
+    fireEvent.pointerUp(h.input);
+    fireEvent.keyDown(h.input, { key: "Backspace" });
+    expect(h.input).toHaveValue("@Mic @Ada ");
+  });
+
+  it("restores each clear on redo, and not an edit that reads the same", async () => {
+    const h = mount(tagged("hello"), { keepsAgent });
+    // Clear to both, remove Ada, then clear to Mic alone.
+    await h.user.keyboard(
+      "{Control>}a{/Control}{Backspace}{Backspace}two{Control>}a{/Control}{Backspace}",
+    );
+    expect(h.input).toHaveValue("@Mic ");
+    while (h.input.value !== "@Mic @Ada hello") act(() => h.input.undo(false));
+    act(() => h.input.undo(true));
+    expect(h.input).toHaveValue("@Mic @Ada ");
+    expect(h.keptAgents()).toBe(true);
+    await h.user.keyboard("{Backspace}");
+    expect(h.input).toHaveValue("@Mic ");
+    cleanup();
+    // Undo past a clear to the draft it was typed after, which reads the same.
+    const typed = mount(tagged(""), { keepsAgent });
+    act(() => typed.input.setSelectionRange(10, 10));
+    await typed.user.keyboard("hi{Control>}a{/Control}{Backspace}");
+    act(() => typed.input.undo(false));
+    act(() => typed.input.undo(false));
+    expect(typed.input).toHaveValue("@Mic @Ada ");
+    expect(typed.keptAgents()).toBeUndefined();
+  });
+
+  it("leaves the quote when a chip is removed over the selection", async () => {
+    const h = mount(tagged("@Bob"), { keepsAgent });
+    act(() => h.input.toggleFormat("blockquote"));
+    await h.user.keyboard("{Control>}a{/Control}");
+    act(() => h.input.removeRecipient(bob.pubkey));
+    expect(names(h.draft())).toEqual(["Mic", "Ada"]);
+    expect(h.input.querySelector("blockquote")).not.toBeNull();
+    expect(h.keptAgents()).toBeUndefined();
+  });
+
   it("removes one kept agent per Backspace after a clear, and two presses otherwise", async () => {
     const h = mount(tagged("hello"), { keepsAgent });
     await h.user.keyboard("{Control>}a{/Control}{Backspace}{Backspace}");

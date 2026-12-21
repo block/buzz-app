@@ -91,10 +91,10 @@ import { composerLinkLabel } from "./composer-link-label";
 import {
   clearedToAgents,
   continuesPaste,
+  deletesSelection,
   keptAgentsPlugin,
   narrowedSelection,
   removeKeptAgent,
-  syncsDraft,
   type KeepsAgent,
 } from "./composer-kept-agents";
 import {
@@ -707,13 +707,13 @@ export function EditableInput({
       if (!root.hasAttribute("data-pointer-selecting")) return;
       root.removeAttribute("data-pointer-selecting");
       // A drag over the whole draft leaves out its leading agents once it ends.
-      setTimeout(() => {
-        const editor = view.current;
-        const narrowed =
-          editor && narrowedSelection(editor.state, current.current.keepsAgent);
-        if (editor && narrowed)
-          editor.dispatch(editor.state.tr.setSelection(narrowed));
-      });
+      // At once, so an edit right after the release can't take them; a
+      // selection the editor adopts later narrows as it arrives.
+      const editor = view.current;
+      const narrowed =
+        editor && narrowedSelection(editor.state, current.current.keepsAgent);
+      if (editor && narrowed)
+        editor.dispatch(editor.state.tr.setSelection(narrowed));
     };
     root.addEventListener("pointerdown", select);
     document.addEventListener("mousemove", move);
@@ -3030,7 +3030,7 @@ export function EditableInput({
             scrollAfterTokens.current ||=
               tr.scrolledIntoView && hosts.current.size > 0;
             emitted.current = projection().draft;
-            if (clearedToAgents(next))
+            if (clearedToAgents(applied.transactions, next))
               current.current.onDraftChange(emitted.current, true);
             else current.current.onDraftChange(emitted.current);
             tokenViews();
@@ -3307,7 +3307,7 @@ export function EditableInput({
             }
             if (
               deleteSelection(editor.state, (tr) =>
-                editor.dispatch(closeHistory(tr)),
+                editor.dispatch(closeHistory(deletesSelection(tr))),
               )
             )
               return true;
@@ -3491,7 +3491,7 @@ export function EditableInput({
                 !composing.current &&
                 editable() &&
                 (deleteSelection(editor.state, (tr) =>
-                  editor.dispatch(closeHistory(tr)),
+                  editor.dispatch(closeHistory(deletesSelection(tr))),
                 ) ||
                   selectAdjacentTable(event.inputType.endsWith("Backward")))
               ) {
@@ -3528,7 +3528,11 @@ export function EditableInput({
             flushTokens();
             copySelection(event);
             if (editable())
-              editor.dispatch(closeHistory(editor.state.tr.deleteSelection()));
+              editor.dispatch(
+                closeHistory(
+                  deletesSelection(editor.state.tr.deleteSelection()),
+                ),
+              );
             return true;
           },
           paste(_view, event) {
@@ -4113,13 +4117,11 @@ export function EditableInput({
           editor.updateState(state(doc));
         } else
           editor.dispatch(
-            syncsDraft(
-              closeHistory(
-                editor.state.tr.replaceWith(
-                  0,
-                  editor.state.doc.content.size,
-                  doc.content,
-                ),
+            closeHistory(
+              editor.state.tr.replaceWith(
+                0,
+                editor.state.doc.content.size,
+                doc.content,
               ),
             ),
           );

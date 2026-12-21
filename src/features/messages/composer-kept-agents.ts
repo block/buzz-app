@@ -6,7 +6,7 @@ import {
   type EditorState,
   type Transaction,
 } from "prosemirror-state";
-import { isHistoryTransaction } from "prosemirror-history";
+import { isHistoryTransaction, undoDepth } from "prosemirror-history";
 import type { Node as EditorNode } from "prosemirror-model";
 import { composerSchema } from "./composer-document";
 import type { MentionRecipient } from "./mention-draft";
@@ -17,28 +17,31 @@ export type KeepsAgent = (pubkey: string) => boolean;
 type KeptState = {
   /** The draft holds only the agents a clear kept. */
   cleared: boolean;
-  /** The last change was that clear, or its redo. */
-  fresh?: true;
   /** Agents an edit of the text after them kept, until the next edit, so a
    * pasted name that resolves to one of them is tagged once. */
   kept?: readonly string[];
-  /** The draft the last clear left, which a redo restores. */
-  at?: EditorNode;
+  /** The draft each clear left, by its place in the undo history, so undo and
+   * redo restore a clear and nothing that only reads the same. */
+  clears: ReadonlyMap<number, EditorNode>;
+};
+type KeptChange = Pick<KeptState, "cleared" | "kept"> & {
+  /** This transaction is the clear itself. */
+  clears?: true;
 };
 const key = new PluginKey<KeptState>("composer-kept-agents");
 /** Marks a paste's follow-up step that turns pasted handles into chips. */
 const pasteMeta = "composer-paste-promotes";
-/** Marks the host replacing the draft, which is not the person's edit. */
-const syncMeta = "composer-sync";
+/** Marks a delete or cut of the selection, the edits that can clear. */
+const deleteMeta = "composer-deletes-selection";
 
 /** Marks `tr` as part of the paste just made, not a new edit. */
 export function continuesPaste(tr: Transaction) {
   return tr.setMeta(pasteMeta, true);
 }
 
-/** Marks `tr` as the host replacing the draft. */
-export function syncsDraft(tr: Transaction) {
-  return tr.setMeta(syncMeta, true);
+/** Marks `tr` as the person deleting or cutting the selection. */
+export function deletesSelection(tr: Transaction) {
+  return tr.setMeta(deleteMeta, true);
 }
 
 /** Whether the selection runs from the draft's first position to its last. A
@@ -222,23 +225,32 @@ export function keptAgentsPlugin(
   return new Plugin<KeptState>({
     key,
     state: {
-      init: () => ({ cleared: false }),
+      init: () => ({ cleared: false, clears: new Map() }),
+      // history() comes first in the plugin list, so `next` has its new depth.
       apply(tr, value, _old, next) {
-        const set: KeptState | undefined = tr.getMeta(key);
-        if (set) return { ...(value.at ? { at: value.at } : {}), ...set };
-        if (!tr.docChanged) return value;
-        const at = value.at ? { at: value.at } : {};
-        // Redo of a clear restores its state as well as its text.
-        if (isHistoryTransaction(tr) && value.at && next.doc.eq(value.at))
-          return { cleared: true, fresh: true, at: value.at };
+        const set: KeptChange | undefined = tr.getMeta(key);
+        if (!tr.docChanged && !set) return value;
+        const depth = undoDepth(next);
+        if (isHistoryTransaction(tr))
+          return {
+            cleared: !!value.clears.get(depth)?.eq(next.doc),
+            clears: value.clears,
+          };
+        let { clears } = value;
+        // A new edit ends the clears that could have been redone here.
+        if (tr.docChanged && tr.getMeta("addToHistory") !== false)
+          clears = new Map([...clears].filter(([at]) => at < depth));
+        if (set?.clears) clears = new Map(clears).set(depth, next.doc);
+        if (set)
+          return {
+            cleared: set.cleared,
+            ...(set.kept ? { kept: set.kept } : {}),
+            clears,
+          };
         // A settle or the paste's own chips are not a new edit.
         if (tr.getMeta("composer-normalized") || tr.getMeta(pasteMeta))
-          return {
-            cleared: value.cleared,
-            ...(value.kept ? { kept: value.kept } : {}),
-            ...at,
-          };
-        return { cleared: false, ...at };
+          return { ...value, clears };
+        return { cleared: false, clears };
       },
     },
     appendTransaction(transactions, old, state) {
@@ -252,13 +264,12 @@ export function keptAgentsPlugin(
         !!root?.docChanged &&
         !isHistoryTransaction(root) &&
         !root.getMeta("composer-normalized") &&
-        !root.getMeta(syncMeta) &&
         root.getMeta("addToHistory") !== false;
       const run = own ? keptSelection(old, isAgent) : undefined;
       const kept = run
         ? run.tokens.map((token) => token.attrs.recipient.pubkey as string)
         : key.getState(state)?.kept;
-      if (run && clears(state.doc, run, isAgent)) {
+      if (run && root?.getMeta(deleteMeta) && clears(state.doc, run, isAgent)) {
         const { paragraph } = composerSchema.nodes;
         const cleared = paragraph.create(
           null,
@@ -269,12 +280,11 @@ export function keptAgentsPlugin(
         tr.setSelection(Selection.atEnd(tr.doc));
         return tr.setMeta(key, {
           cleared: true,
-          fresh: true,
-          at: tr.doc,
-        } satisfies KeptState);
+          clears: true,
+        } satisfies KeptChange);
       }
       if (run && kept)
-        tr.setMeta(key, { cleared: false, kept } satisfies KeptState);
+        tr.setMeta(key, { cleared: false, kept } satisfies KeptChange);
       // A pasted name that resolved to an agent kept at the start is tagged once.
       const duplicate =
         edit && kept ? duplicateAgent(tr.doc, new Set(kept)) : undefined;
@@ -293,10 +303,20 @@ export function keptAgentsPlugin(
   });
 }
 
-/** Whether the change that made `state` cleared the draft to its kept agents,
- * or redid that clear. */
-export function clearedToAgents(state: EditorState) {
-  return key.getState(state)?.fresh === true;
+/** Whether `transactions`, which made `state`, cleared the draft to its kept
+ * agents, or undid or redid back to such a clear. */
+export function clearedToAgents(
+  transactions: readonly Transaction[],
+  state: EditorState,
+) {
+  return (
+    !!key.getState(state)?.cleared &&
+    transactions.some(
+      (tr) =>
+        isHistoryTransaction(tr) ||
+        (tr.getMeta(key) as KeptChange | undefined)?.clears,
+    )
+  );
 }
 
 /** Backspace right after a clear removes the last kept agent and its space in
@@ -325,5 +345,5 @@ export function removeKeptAgent(state: EditorState) {
   if (last < 0) return null;
   return state.tr
     .delete(last, pos)
-    .setMeta(key, { cleared: tokens > 1 } satisfies KeptState);
+    .setMeta(key, { cleared: tokens > 1 } satisfies KeptChange);
 }

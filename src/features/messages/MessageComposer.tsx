@@ -1121,6 +1121,11 @@ function Composer({
   // until the composer is shown again.
   const seedApplied = useRef<string | undefined>(initial.applied);
   const seedClosed = useRef(false);
+  // Whom a send's follow-up tagged, until the sent message lands in the
+  // window under `seed`, the latest message's key when it was sent.
+  const sentTags = useRef<{ tags: string; seed: string } | undefined>(
+    undefined,
+  );
   // The draft as this composer last prefilled it; the user's edits clear it.
   const automaticTag = useRef<string | undefined>(
     initial.automatic ? JSON.stringify(initial.value) : undefined,
@@ -3696,6 +3701,7 @@ function Composer({
     if (!presented) {
       seedApplied.current = undefined;
       seedClosed.current = false;
+      sentTags.current = undefined;
       return;
     }
     if (conflict || editing.target || completion.composing.current) return;
@@ -3755,11 +3761,6 @@ function Composer({
     // while unfocused: a retained editor keeps its caret when focused later.
     input.current?.setSelectionRange(seed.text.length, seed.text.length);
   });
-  // Whom a send's follow-up tagged, until the sent message lands in the
-  // window under `seed`, the latest message's key when it was sent.
-  const sentTags = useRef<{ tags: string; seed: string } | undefined>(
-    undefined,
-  );
   /** Whom Buzz tags here itself, from the inputs the seed effects read: no
    * one alone with agents; the plugin or workspace default if there is one;
    * otherwise the latest message's agents, with Remember mentioned agents on.
@@ -5032,12 +5033,14 @@ function Composer({
       viewerEdited.current = undefined;
       const latest = threadSeed ?? (seedsFromWindow ? windowSeed() : undefined);
       if (latest) seedApplied.current = seedKey(latest);
-      sentTags.current = followUp.recipients.length
-        ? {
-            tags: taggedKey(followUp.recipients),
-            seed: latest ? seedKey(latest) : "",
-          }
-        : undefined;
+      // A scheduled message lands later, so it isn't the next seed.
+      sentTags.current =
+        followUp.recipients.length && at === undefined && !replaced
+          ? {
+              tags: taggedKey(followUp.recipients),
+              seed: latest ? seedKey(latest) : "",
+            }
+          : undefined;
       if (id) onSend?.(id);
       if (replaced) {
         // The edit never wrote the saved draft. The draft set aside for it

@@ -32,6 +32,8 @@ type TeamPeekProps = {
   name: string;
   /** Who the tag named when it was written, in the team's order. */
   members: readonly string[];
+  /** The members its message doesn't notify, marked so in their rows. */
+  unnotified?: readonly string[] | undefined;
   session: RelaySession | undefined;
   channelId: string;
   /** The team's own page, only for a viewer who can open it. */
@@ -47,6 +49,7 @@ const noSubscribe = () => () => {};
  * subscribes to presence. */
 function Member({
   pubkey,
+  notified,
   session,
   channelId,
   resolveName,
@@ -54,6 +57,7 @@ function Member({
   onOpen,
 }: {
   pubkey: string;
+  notified: boolean;
   session: RelaySession | undefined;
   channelId: string;
   resolveName: TeamPeekProps["resolveName"];
@@ -82,7 +86,8 @@ function Member({
       <NavigationItem
         ref={first}
         label={name}
-        aria-label={`View ${name} profile`}
+        aria-label={`View ${name} profile${notified ? "" : ", not notified"}`}
+        trailing={notified ? undefined : "Not notified"}
         disabled={!target}
         onClick={() => target && onOpen(target)}
         icon={
@@ -107,6 +112,7 @@ function Member({
 function TeamPeekContent({
   name,
   members,
+  unnotified,
   session,
   channelId,
   teamTarget,
@@ -130,6 +136,7 @@ function TeamPeekContent({
           <Member
             key={pubkey}
             pubkey={pubkey}
+            notified={!unnotified?.includes(pubkey)}
             session={session}
             channelId={channelId}
             resolveName={resolveName}
@@ -167,6 +174,7 @@ export function TeamPeek({
   hoverOnly = false,
   name,
   members,
+  unnotified,
   session,
   channelId,
   teamTarget,
@@ -227,6 +235,7 @@ export function TeamPeek({
       <TeamPeekContent
         name={name}
         members={held.members}
+        unnotified={unnotified}
         session={session}
         channelId={channelId}
         teamTarget={teamTarget}

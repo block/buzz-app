@@ -1,3 +1,5 @@
+import { chipLabel } from "../messages/composer-token";
+
 /** One chip that tags a saved team: the body says `@name`, and the message
  * tags each member as usual. Teams are private to their owner, so the tag
  * carries the name and who was tagged at send time, never a team id. */
@@ -9,31 +11,31 @@ export type TeamMention = Readonly<{
 }>;
 
 const HEX64 = /^[0-9a-f]{64}$/;
-/** One line, at most 256 characters, with no control or bidirectional
- * override characters: the same rule as a composer chip's label. */
-const teamName = (name: unknown): name is string =>
-  typeof name === "string" &&
-  !!name.trim() &&
-  name.length <= 256 &&
-  !/[\p{Cc}\u202a-\u202e\u2066-\u2069]/u.test(name);
+
+/** A team every reader keeps: a name a chip can hold and 1 to 32 members. */
+export function isTeamMention(value: unknown): value is TeamMention {
+  const { name, members } = (value ?? {}) as Partial<TeamMention>;
+  if (!chipLabel(name) || !Array.isArray(members)) return false;
+  const unique = new Set<unknown>(members);
+  return (
+    !!unique.size &&
+    unique.size <= 32 &&
+    [...unique].every((key) => typeof key === "string" && HEX64.test(key))
+  );
+}
 
 /** `["buzz:team", name, ...members]` for each team, one per name. Throws on a
  * team no reader would keep, so a send never carries a tag that says less
  * than the composer showed. */
 export function teamMentionTags(teams: readonly TeamMention[]): string[][] {
   const seen = new Set<string>();
-  return teams.flatMap(({ name, members }) => {
+  return teams.flatMap((team) => {
+    const { name, members } = team;
     if (seen.has(name)) return [];
     seen.add(name);
-    const unique = [...new Set(members)];
-    if (
-      !teamName(name) ||
-      !unique.length ||
-      unique.length > 32 ||
-      unique.some((key) => !HEX64.test(key))
-    )
+    if (!isTeamMention(team))
       throw new Error(`The team @${name} can't be tagged. Pick it again.`);
-    return [[TEAM_MENTION_TAG, name, ...unique]];
+    return [[TEAM_MENTION_TAG, name, ...new Set(members)]];
   });
 }
 
@@ -52,7 +54,7 @@ export function readTeamMentions(
   );
   const teams = new Map<string, TeamMention>();
   for (const [kind, name, ...members] of tags) {
-    if (kind !== TEAM_MENTION_TAG || !teamName(name) || teams.has(name))
+    if (kind !== TEAM_MENTION_TAG || !chipLabel(name) || teams.has(name))
       continue;
     const kept = [...new Set(members)].filter((key) => tagged.has(key));
     if (kept.length && kept.length <= 32)

@@ -7,6 +7,7 @@ import { parseBuzzLink } from "../navigation/buzz-links";
 import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl, scanMarkdown } from "../relay/message-content";
 import { foldName } from "../search/person-match";
+import type { MentionRecipient } from "./mention-draft";
 import { pastedHandles } from "./pasted-handles";
 import { unmentionableRanges } from "./pasted-mentions";
 import {
@@ -280,9 +281,7 @@ export function buzzCopyDocument(
   mode: ComposerMarkdownMode = "chat",
   renderImages = false,
   quiet = true,
-  /** The team a copied team chip pastes as, its members vetted; without it,
-   * or when it returns null, the chip pastes as its `@name` text. */
-  acceptTeam?: (team: ComposerTeam) => ComposerTeam | null,
+  acceptTeam?: AcceptTeam,
 ): EditorNode | undefined {
   if (!html.includes("data-buzz-copy")) return;
   const copy = new DOMParser()
@@ -300,11 +299,32 @@ export function buzzCopyDocument(
   );
 }
 
+/** What a copied team chip pastes as: the team, when the clipboard's names
+ * and keys can be trusted to be it; else the members to tag, one chip each.
+ * Without it, or with no members, the chip pastes as its `@name` text. */
+type AcceptTeam = (
+  team: ComposerTeam,
+) => ComposerTeam | readonly MentionRecipient[];
+
+function pastedTeam(node: EditorNode, accept?: AcceptTeam) {
+  if (node.type !== composerSchema.nodes.token || !node.attrs.team) return;
+  const team = composerTeam(node.attrs.team, node.attrs.source);
+  const kept = (team && accept?.(team)) ?? [];
+  const chip = (attrs: object) =>
+    node.type.create({ ...attrs, editAsText: false }, null, node.marks);
+  if ("members" in kept) return [chip({ source: `@${kept.name}`, team: kept })];
+  if (!kept.length) return [composerSchema.text(node.attrs.source, node.marks)];
+  return kept.flatMap((recipient, index) => [
+    ...(index ? [composerSchema.text(" ", node.marks)] : []),
+    chip({ source: `@${recipient.name}`, recipient }),
+  ]);
+}
+
 function sourced(
   node: EditorNode,
   mode: ComposerMarkdownMode,
   renderImages: boolean,
-  acceptTeam?: (team: ComposerTeam) => ComposerTeam | null,
+  acceptTeam?: AcceptTeam,
 ): EditorNode | null {
   if (node.isText || (mode === "document" && node.type.name === "hard_break"))
     return node;
@@ -345,13 +365,6 @@ function sourced(
       return parsed.firstChild;
   }
   if (node.attrs.reference) return node;
-  if (node.type === composerSchema.nodes.token && node.attrs.team) {
-    const team = composerTeam(node.attrs.team, node.attrs.source);
-    const kept = team && acceptTeam?.(team);
-    return kept
-      ? node.type.create({ ...node.attrs, team: kept }, null, node.marks)
-      : composerSchema.text(node.attrs.source, node.marks);
-  }
   // The schema refuses empty text nodes; a leaf without text contributes none.
   if (node.isLeaf)
     return node.textContent
@@ -360,7 +373,10 @@ function sourced(
   return node.copy(
     Fragment.fromArray(
       node.content.content.flatMap(
-        (child) => sourced(child, mode, renderImages, acceptTeam) ?? [],
+        (child) =>
+          pastedTeam(child, acceptTeam) ??
+          sourced(child, mode, renderImages, acceptTeam) ??
+          [],
       ),
     ),
   );

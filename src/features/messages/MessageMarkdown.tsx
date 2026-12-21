@@ -882,13 +882,24 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           typeof teamName === "string"
             ? row.teamMentions?.find((item) => item.name === teamName)
             : undefined;
-        if (team && typeof text === "string")
+        if (team && typeof text === "string") {
+          const unnotified = team.members.filter((key) =>
+            namedWithoutNotifying(row, key),
+          );
+          const reference = unnotified.length === team.members.length;
           return interactive && !previewLink ? (
             <TeamPeek
               key={`${scope}:${session?.viewer}`}
-              trigger={<TeamMentionChip text={text} team={team} />}
+              trigger={
+                <TeamMentionChip
+                  text={text}
+                  team={team}
+                  reference={reference}
+                />
+              }
               name={team.name}
               members={team.members}
+              unnotified={unnotified}
               session={session && fullSession(session)}
               channelId={row.channelId}
               resolveName={(pubkey, fallback) => {
@@ -898,8 +909,14 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
               onOpen={onOpenLink}
             />
           ) : (
-            <TeamMentionChip text={text} team={team} interactive={false} />
+            <TeamMentionChip
+              text={text}
+              team={team}
+              reference={reference}
+              interactive={false}
+            />
           );
+        }
         const profile = renderProfile(text, target, true);
         if (profile) return profile;
         return typeof text === "string" ? (

@@ -458,6 +458,11 @@ export type EditableInputProps = Omit<
   /** Vet a pasted identity link as a notification recipient: the recipient under
    * its current name, or null to keep the display-only chip. */
   acceptRecipient?(pubkey: string): MentionRecipient | null;
+  /** Whether the viewer has a team with this name and exactly these members
+   * now. Without it, a pasted team is its members' chips. */
+  currentTeam?:
+    | ((name: string, members: readonly string[]) => boolean)
+    | undefined;
   /** Register resolvers for plain handles held in the paste's own undo step. */
   onPastedMentions?: ((chips: readonly PendingChip[]) => void) | undefined;
   /** Right-click or Mod+. on a shown annotation. Without it, marks are inert. */
@@ -534,6 +539,7 @@ export function EditableInput({
   quietAsLinks,
   onSemanticPaste,
   acceptRecipient,
+  currentTeam,
   onPastedMentions,
   onAnnotationMenu,
   keepsAgent,
@@ -568,6 +574,7 @@ export function EditableInput({
     quietAsLinks,
     onSemanticPaste,
     acceptRecipient,
+    currentTeam,
     onAnnotationMenu,
     onPastedMentions,
     keepsAgent,
@@ -595,6 +602,7 @@ export function EditableInput({
     quietAsLinks,
     onSemanticPaste,
     acceptRecipient,
+    currentTeam,
     onAnnotationMenu,
     onPastedMentions,
     keepsAgent,
@@ -1504,28 +1512,32 @@ export function EditableInput({
         pastingUnmarked = false;
       }
     };
-    /** A pasted team keeps the members a pasted identity link of each would
-     * keep as a recipient; an edit, which adds no recipients, keeps none. */
-    const pastedTeam = (team: ComposerTeam) => {
-      const accept = current.current.acceptRecipient;
-      if (!accept || current.current.quietAsLinks) return null;
-      return composerTeam(
-        {
-          name: team.name,
-          members: team.members.flatMap((member) => {
-            const recipient = accept(member.pubkey);
-            return recipient ? [recipient] : [];
-          }),
-        },
-        `@${team.name}`,
+    /** The clipboard can name anyone, so a pasted team stays one chip only
+     * when it is a current team and every member may be tagged. Otherwise each
+     * member who may be gets their own chip, so the draft shows who it tags.
+     * An edit, which adds no recipients, keeps none. */
+    const pastedTeam = ({ name, members }: ComposerTeam) => {
+      const { acceptRecipient, currentTeam, quietAsLinks } = current.current;
+      if (!acceptRecipient || quietAsLinks) return [];
+      const accepted = members.flatMap(
+        ({ pubkey }) => acceptRecipient(pubkey) ?? [],
       );
+      return accepted.length === members.length &&
+        currentTeam?.(
+          name,
+          members.map((member) => member.pubkey),
+        )
+        ? { name, members: accepted }
+        : accepted;
     };
     /** A quiet name's source is a plain `@Name`, which a paste would resolve
-     * to a recipient, so a copy that has one, or a team, keeps its nodes. */
-    const hasQuietName = (copy: EditorNode) => {
+     * to a recipient, so a copy that has one, or a team's chips, keeps its
+     * nodes. */
+    const hasTags = (copy: EditorNode) => {
       let found = false;
       copy.descendants((node) => {
-        found ||= !!node.attrs.reference || !!node.attrs.team;
+        found ||=
+          !!node.attrs.reference || !!node.attrs.recipient || !!node.attrs.team;
         return !found;
       });
       return found;
@@ -3684,7 +3696,7 @@ export function EditableInput({
               (paragraph.firstChild?.isText ?? true) &&
               !paragraph.firstChild?.marks.length
                 ? paragraph.textContent
-                : copy && markdownAsTyped() && !hasQuietName(copy)
+                : copy && markdownAsTyped() && !hasTags(copy)
                   ? flattenedSource(copy)
                   : undefined;
             const { $from, $to } = editor.state.selection;

@@ -172,6 +172,12 @@
     background-color: var(--affordance-mention);
   }
 
+  /* A team never has a picture to bring them, so it takes a pictured
+     mention's fill and weight itself, to read like the agents beside it. */
+  .inline-chip[data-kind="team"]:where(:not([data-muted])) {
+    background-color: var(--affordance-mention);
+  }
+
   /* Use the same font box for artwork in the composer and in messages. */
   .inline-chip .inline-chip-avatar,
   [data-mention-kind] .inline-chip-avatar {
@@ -192,6 +198,11 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .inline-chip[data-kind="team"] .inline-chip-label {
+    letter-spacing: var(--text-message--letter-spacing);
+    font-weight: var(--type-weight-medium);
   }
 
   .inline-chip:has(.inline-chip-avatar) .inline-chip-label {

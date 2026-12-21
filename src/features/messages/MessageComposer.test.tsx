@@ -6,6 +6,7 @@ import { ShortcutsService } from "../shortcuts/service";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
 import { TEAM_MENTION_TAG } from "../relay/team-mentions";
+import type { HostCompletionResult } from "../conversation/completion";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "../conversation/service";
@@ -337,7 +338,7 @@ it("a team pick is one chip even when a member's name starts it, and the sent me
   });
   h.fill("Hi @Hon");
   act(() => {
-    publishes.at(-1)?.({
+    const result: HostCompletionResult = {
       items: [
         {
           id: "team",
@@ -345,7 +346,8 @@ it("a team pick is one chip even when a member's name starts it, and the sent me
           edit: { mentions: [first, second], team: "Honey Crew" },
         },
       ],
-    });
+    };
+    publishes.at(-1)?.(result as CompletionResult);
   });
   fireEvent.keyDown(h.input(), { key: "Enter" });
   expect(h.input()).toHaveValue("Hi @Honey Crew ");
@@ -19956,6 +19958,25 @@ it("guards automatic recipient changes using the current draft prose", () => {
   expect(h.input().value).toContain("Written draft");
   h.fill(" \n ");
   act(() => expect(replace?.([second])).toBe(true));
+});
+
+it("counts a team chip once when deciding whether a draft has prose to keep", () => {
+  const text = "@Honey Crew hello";
+  writeView("scope", "draft:channel", {
+    text,
+    recipients: [first, second].map((person) => ({
+      ...person,
+      team: "Honey Crew",
+      start: 0,
+      end: 11,
+    })),
+  });
+  const h = mount();
+  expect(h.input()).toHaveValue(text);
+  act(() =>
+    expect(h.commands().replaceRecipientsIfEmpty?.([second])).toBe(false),
+  );
+  expect(h.input()).toHaveValue(text);
 });
 
 function folderChips() {

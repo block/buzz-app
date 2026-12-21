@@ -1,11 +1,14 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
+import { stubAvatarBrowserApis } from "../agents/avatar-testing";
+stubAvatarBrowserApis();
 import {
   act,
   cleanup,
   fireEvent,
   render as renderDom,
   screen,
+  within,
   waitFor,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1699,6 +1702,46 @@ it("renders a tagged team as one agent chip with its name, holding a member's na
     }),
   ).not.toContain("data-team-mention");
 });
+
+it.each([
+  { notified: "none", mentions: [], rows: ["not notified", "not notified"] },
+  { notified: "some", mentions: [mic], rows: ["notified", "not notified"] },
+  { notified: "all", mentions: [mic, other], rows: ["notified", "notified"] },
+])(
+  "says a sent team wasn't notified when $notified of its members were",
+  async ({ notified, mentions, rows }) => {
+    HTMLElement.prototype.showPopover ??= () => {};
+    const members = [mic, other];
+    renderDom(
+      <MessageMarkdown
+        {...props("Hi @Crew", {
+          patch: {
+            mentions,
+            mentionReferences: members.filter((key) => !mentions.includes(key)),
+            teamMentions: [{ name: "Crew", members }],
+          },
+        })}
+      />,
+    );
+    const chip = screen.getByRole("button", { name: "Team Crew" });
+    expect(chip.hasAttribute("data-mention-reference")).toBe(
+      notified === "none",
+    );
+    if (notified === "none")
+      expect(chip).toHaveAccessibleDescription("Crew wasn't notified");
+    fireEvent.click(chip);
+    const preview = await screen.findByRole("dialog", { hidden: true });
+    expect(
+      within(preview)
+        .getAllByRole("button", { name: /profile/, hidden: true })
+        .map((row) =>
+          row.textContent?.endsWith("Not notified")
+            ? "not notified"
+            : "notified",
+        ),
+    ).toEqual(rows);
+  },
+);
 
 it.each(["@Mic", `[@Mic](${profileTarget(mic)})`])(
   "keeps the %s chip icon on the line with the first character",

@@ -24,6 +24,7 @@ import {
 import {
   composerSchema,
   readComposerDocument,
+  type ComposerTeam,
   type SourceRange,
 } from "./composer-document";
 
@@ -129,10 +130,13 @@ function qualifyNamesakes(
     composerSchema.marks.recipient.isInSet(node?.marks ?? [])?.attrs;
   const keys = new Map<string, Set<string>>();
   doc.descendants((node) => {
-    const found = person(node);
+    const single = person(node);
     // Mobile readers match names case-insensitively, so case-only namesakes
-    // collide too; each occurrence keeps its own spelling.
-    if (found)
+    // collide too; each occurrence keeps its own spelling. A team tags its
+    // members as well, so a name they share with someone else is ambiguous.
+    for (const found of single
+      ? [single]
+      : ((node.attrs.team as ComposerTeam | null)?.members ?? []))
       keys.set(
         found.name.toLowerCase(),
         (keys.get(found.name.toLowerCase()) ?? new Set()).add(found.pubkey),

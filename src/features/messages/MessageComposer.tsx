@@ -206,6 +206,7 @@ import { messageViewKey } from "./view-key";
 import { isEmojiOnly, usesLargeEmojiPresentation } from "./emoji-size";
 import {
   draftTeams,
+  withoutSpans,
   legacyFollowupDraft,
   MAX_DRAFT_GIFS,
   mentionBoundary,
@@ -226,6 +227,8 @@ import { ComposerLinkMenu } from "./ComposerLinkMenu";
 import { ComposerFormattingTools } from "./ComposerFormattingTools";
 import { useMarkdownAsTypedPreference } from "./markdown-input-preference";
 import { AgentsContext, useSessionState } from "../agents/react";
+import { currentTeam } from "../agents/current-team";
+import { visibleTeams } from "../agents/visible-teams";
 import { ComposerModels, type DraftPicks } from "./ComposerModels";
 import type { MentionPicks } from "../relay/messages";
 import type {
@@ -3359,12 +3362,7 @@ function Composer({
   }
   function replaceRecipientsIfEmpty(recipients: readonly MentionRecipient[]) {
     const current = valueRef.current;
-    const prose = [...current.recipients]
-      .sort((a, b) => b.start - a.start)
-      .reduce(
-        (text, tag) => text.slice(0, tag.start) + text.slice(tag.end),
-        current.text,
-      );
+    const prose = withoutSpans(current.text, current.recipients);
     return !prose.trim() && replaceRecipients(recipients);
   }
   function insertResource(resource: ComposerResource): true | string {
@@ -5153,7 +5151,9 @@ function Composer({
   const toolCommands = useLatestCallbacks({
     insertText: insertToolText,
     insertMention,
-    insertMentions: (recipients: readonly MentionRecipient[], team?: string) =>
+    insertMentions: (recipients: readonly MentionRecipient[]) =>
+      insertMentions(recipients),
+    insertTeam: (recipients: readonly MentionRecipient[], team: string) =>
       insertMentions(recipients, undefined, team),
     replaceRecipients,
     replaceRecipientsIfEmpty,
@@ -5887,6 +5887,18 @@ function Composer({
                         agentChoices,
                         mentionRoster,
                       )
+                }
+                currentTeam={(name, members) =>
+                  !!agents &&
+                  !!currentTeam(
+                    name,
+                    members,
+                    visibleTeams(
+                      agents,
+                      (scope && splitPartition(scope)?.communityOrigin) ||
+                        undefined,
+                    ),
+                  )
                 }
                 onPastedMentions={
                   editing.target

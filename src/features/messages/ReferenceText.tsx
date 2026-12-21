@@ -192,21 +192,25 @@ export function ProfileMention({
  * an agent mention's look. `team.members` are the keys the message tagged,
  * in tag order. A button with no action of its own, so a peek can take it as
  * its trigger: extra props and `ref` go to the button. Inert previews draw a
- * span. */
+ * span. A `reference` is a team whose message notified none of its members. */
 export function TeamMentionChip({
   text,
   team,
+  reference = false,
   interactive = true,
   ...rest
 }: {
   text: string;
   team: TeamMention;
+  reference?: boolean;
   interactive?: boolean;
 } & Omit<ComponentPropsWithRef<"button">, "children">) {
   const chip = {
     className: styles.link,
     "data-mention-kind": "agent",
     "data-team-mention": team.name,
+    "data-mention-reference": reference ? "" : undefined,
+    title: reference ? `${team.name} wasn't notified` : undefined,
     // Selection copy reads the label as the text it shows.
     "data-mention-name": team.name,
   };

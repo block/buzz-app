@@ -284,8 +284,11 @@ if that desktop app is up and running.
   A dashed outline means the person won't be notified, in the draft and in
   the sent message.
   Mentioning a team adds one tag with the team's name and notifies each member.
-  Hover the tag to see which agents it tagged; that list stays as it was when the
-  message was sent, and everyone who can read the message can see it. Pasted `@handles` become mention chips
+  Inside code, a team's name is plain text and notifies no one.
+  Hover the tag to see which agents it tagged, and any it didn't notify; that list
+  stays as it was when the message was sent, and everyone who can read the message
+  can see it. A copied team tag pastes as one tag only while it matches one of your
+  teams; otherwise each agent it can tag gets their own. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
   handles; if one cannot be resolved, that send keeps the draft for you to check.

@@ -1,6 +1,7 @@
 // A sent message's team tag, over made-up agents. Nothing is read from
 // a relay: the session below serves fixed profiles and presence.
 //   ?members=1..32  how many agents the tag named (default 5)
+//   ?notified=0..32 how many of them the message notified (default all)
 //   ?theme=dark
 import { createRoot } from "react-dom/client";
 import { MessageMarkdown } from "../../src/features/messages/MessageMarkdown";
@@ -13,6 +14,7 @@ document.documentElement.classList.toggle(
   params.get("theme") === "dark",
 );
 const count = Math.max(1, Math.min(32, Number(params.get("members")) || 5));
+const notified = Number(params.get("notified") ?? count);
 const names = [
   "Juni",
   "Carmen",
@@ -99,7 +101,8 @@ if (root)
             createdAt: 0,
             channelId: "fixture",
             content: "Could @Spy Kids take a look at the launch plan?",
-            mentions: members,
+            mentions: members.slice(0, notified),
+            mentionReferences: members.slice(notified),
             teamMentions: [{ name: "Spy Kids", members }],
             emoji: [],
             participants: [],

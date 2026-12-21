@@ -41,6 +41,35 @@ test("a team's tag previews everyone it named, however many", async ({
   expect(await page.evaluate(() => window.teamPeekOpened)).toHaveLength(1);
 });
 
+test("a team's tag and its preview say who the message didn't notify", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 720, height: 560 });
+  for (const theme of ["light", "dark"])
+    for (const notified of [5, 2, 0]) {
+      await page.goto(
+        `/tests/fixtures/team-peek.html?members=5&notified=${notified}&theme=${theme}`,
+      );
+      const chip = page.getByRole("button", { name: "Team Spy Kids" });
+      await expect(chip).toHaveCSS(
+        "outline-style",
+        notified ? "none" : "dashed",
+      );
+      await chip.hover();
+      const preview = page.getByRole("dialog", {
+        name: "Spy Kids team preview",
+      });
+      await expect(
+        preview.getByRole("button", { name: /, not notified$/ }),
+      ).toHaveCount(5 - notified);
+      await expect(preview.locator("img:not([data-loaded])")).toHaveCount(0);
+      await expect(preview).toHaveCSS("opacity", "1");
+      await page.screenshot({
+        path: testInfo.outputPath(`${theme}-notified-${notified}-of-5.png`),
+      });
+    }
+});
+
 test("a team stays one chip in the composer, previews on hover and sends as one tag", async ({
   page,
 }, testInfo) => {
@@ -84,4 +113,27 @@ test("a team stays one chip in the composer, previews on hover and sends as one 
     ["buzz:team", "The Honey Team", ...event.members],
   ]);
   expect(event.notified).toBe(2);
+});
+
+test("a team's chip looks like the agent's beside it while typing", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/tests/fixtures/mentions.html?teams&identity-names");
+  const input = page.getByRole("textbox", { name: "Message #General" });
+  await input.pressSequentially("@the honey");
+  await page.getByRole("option", { name: /The Honey Team/ }).click();
+  await input.pressSequentially("and @other");
+  await page.getByRole("option", { name: /Other Honey/ }).click();
+  const look = (chip) =>
+    chip.evaluate((element) => ({
+      fill: getComputedStyle(element).backgroundColor,
+      weight: getComputedStyle(element.querySelector(".inline-chip-label"))
+        .fontWeight,
+    }));
+  const team = input.locator('[data-kind="team"]');
+  const agent = input.locator('[data-kind="agent"]');
+  await expect(agent.locator(".inline-chip-avatar")).toHaveCount(1);
+  await page.mouse.move(2, 2);
+  await page.screenshot({ path: testInfo.outputPath("composer-beside.png") });
+  expect(await look(team)).toEqual(await look(agent));
 });

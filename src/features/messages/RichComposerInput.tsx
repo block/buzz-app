@@ -129,8 +129,10 @@ const TokenChip = memo(function TokenChip({
 
 type TeamChipProps = {
   name: string;
-  /** Named as the draft's other chips name them. */
-  members: readonly { pubkey: string; name: string }[];
+  /** Named as the draft's other chips name them; `muted` ones won't be
+   * notified. */
+  members: readonly { pubkey: string; name: string; muted: boolean }[];
+  /** Why the chip is muted, when none of its members will be notified. */
   muted: string | undefined;
   session: ComposerSession;
   channelId: string;
@@ -151,7 +153,8 @@ const sameTeamChip = (a: TeamChipProps, b: TeamChipProps) =>
   a.members.every(
     (member, index) =>
       member.pubkey === b.members[index]?.pubkey &&
-      member.name === b.members[index]?.name,
+      member.name === b.members[index]?.name &&
+      member.muted === b.members[index]?.muted,
   );
 /** A saved team's one chip; hovering it peeks at the agents it tags. */
 const TeamChip = memo(function TeamChip({
@@ -185,6 +188,9 @@ const TeamChip = memo(function TeamChip({
       }
       name={name}
       members={members.map((member) => member.pubkey)}
+      unnotified={members.flatMap((member) =>
+        member.muted ? [member.pubkey] : [],
+      )}
       session={fullSession(session)}
       channelId={channelId}
       resolveName={(pubkey, fallback) =>
@@ -504,7 +510,12 @@ export function RichComposerInput({
           draft.text.slice(start, end),
           { start, end },
         );
-        if (team)
+        if (team) {
+          const members = team.members.map((item) => ({
+            pubkey: item.pubkey,
+            name: labels.get(item.pubkey) ?? item.name,
+            muted: !!muted?.includes(item.pubkey),
+          }));
           return {
             start,
             end,
@@ -512,15 +523,11 @@ export function RichComposerInput({
             content: (
               <TeamChip
                 name={team.name}
-                members={team.members.map((item) => ({
-                  pubkey: item.pubkey,
-                  name: labels.get(item.pubkey) ?? item.name,
-                }))}
+                members={members}
                 session={session}
                 channelId={channelId}
                 muted={
-                  muted &&
-                  team.members.every((item) => muted.includes(item.pubkey))
+                  members.every((member) => member.muted)
                     ? `not in this ${mutedPlace}, won't be notified`
                     : undefined
                 }
@@ -529,6 +536,7 @@ export function RichComposerInput({
               />
             ),
           };
+        }
         const profile = mention ? undefined : profileLinks.get(start);
         const identity = mention ?? profile?.pubkey;
         const label = profile?.label ?? draft.text.slice(start + 1, end);

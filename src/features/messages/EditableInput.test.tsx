@@ -102,6 +102,7 @@ function mount(
     onPastedMentions?: EditableInputProps["onPastedMentions"];
     onEditLink?: EditableInputProps["onEditLink"];
     keepsAgent?: EditableInputProps["keepsAgent"];
+    currentTeam?: EditableInputProps["currentTeam"];
   } = {},
 ) {
   const ref = createRef<ComposerInputElement>();
@@ -142,6 +143,7 @@ function mount(
           : {})}
         {...(options.onEditLink ? { onEditLink: options.onEditLink } : {})}
         keepsAgent={options.keepsAgent}
+        currentTeam={options.currentTeam}
         onFormatsChange={(active) => {
           formats = active;
         }}
@@ -6693,7 +6695,20 @@ describe("team chips", () => {
     expect(h.input.value).not.toContain("@Crew");
   });
 
-  it("copies as one team chip that pastes back whole, and as plain text without a recipient check", () => {
+  it("sends someone else with a member's name by their key, since the team tags both", () => {
+    const h = mount();
+    const otherMic = { pubkey: "d".repeat(64), name: "Mic" };
+    act(() => {
+      h.input.insertText("", crew);
+      h.input.insertText("", otherMic);
+    });
+    expect(composerMarkdown(h.draft()).trim()).toBe(
+      `@Crew @Mic (${otherMic.pubkey})`,
+    );
+  });
+
+  const other = { pubkey: "c".repeat(64), name: "Other" };
+  const copiedCrew = () => {
     const h = mount();
     act(() => {
       h.input.insertText("", crew);
@@ -6701,21 +6716,97 @@ describe("team chips", () => {
       h.input.setSelectionRange(0, h.input.value.length);
     });
     const copied = clipboard(h.input, "copy");
-    expect(copied.text).toBe("@Crew hi");
-    expect(copied.html).toContain("data-buzz-team");
     cleanup();
-    const accepted = new Map([mic, ada].map((m) => [m.pubkey, m]));
-    const pasted = mount("", {
-      acceptRecipient: (pubkey) => accepted.get(pubkey) ?? null,
+    return { text: copied.text ?? "", html: copied.html ?? "" };
+  };
+  /** An editor that may tag `people`, whose saved team `Crew` is Mic and Ada. */
+  const receiver = (people: readonly { pubkey: string; name: string }[]) =>
+    mount("", {
+      acceptRecipient: (pubkey) =>
+        people.find((person) => person.pubkey === pubkey) ?? null,
+      currentTeam: (name, members) =>
+        name === "Crew" &&
+        [...members].sort().join() === [mic.pubkey, ada.pubkey].join(),
     });
-    paste(pasted.input, copied.text ?? "", copied.html);
-    expect(pasted.input.value).toMatch(/^@Crew hi/);
-    expect(teamed(pasted.draft())).toEqual(whole);
-    cleanup();
-    const plain = mount();
-    paste(plain.input, copied.text ?? "", copied.html);
-    expect(plain.input.value).toMatch(/^@Crew hi/);
-    expect(plain.draft().recipients).toEqual([]);
+
+  it("copies as one team chip that pastes back whole", () => {
+    const copied = copiedCrew();
+    expect(copied.text).toBe("@Crew hi");
+    const h = receiver([mic, ada, other]);
+    paste(h.input, copied.text, copied.html);
+    expect(h.input.value).toMatch(/^@Crew hi/);
+    expect(teamed(h.draft())).toEqual(whole);
+  });
+
+  it("pastes a team that isn't exactly a current one as the chips of whoever it tags, through undo and redo", () => {
+    const { text, html } = copiedCrew();
+    const solo = (name: string, start: number) => ({
+      name,
+      team: undefined,
+      start,
+      end: start + name.length + 1,
+    });
+    const cases = [
+      // Ada's key swapped for someone else the viewer may tag.
+      {
+        html: html.replaceAll(ada.pubkey, other.pubkey),
+        people: [mic, ada, other],
+        value: "@Mic @Other hi",
+        tags: [solo("Mic", 0), solo("Other", 5)],
+      },
+      // Ada may not be tagged here.
+      {
+        html,
+        people: [mic],
+        value: "@Mic hi",
+        tags: [solo("Mic", 0)],
+      },
+      // The same people under a name that isn't their team's.
+      {
+        html: html.replaceAll("Crew", "Boss"),
+        people: [mic, ada],
+        value: "@Mic @Ada hi",
+        tags: [solo("Mic", 0), solo("Ada", 5)],
+      },
+      { html, people: [], value: "@Crew hi", tags: [] },
+    ];
+    for (const { html, people, value, tags } of cases) {
+      const h = receiver(people);
+      paste(h.input, text, html);
+      const pasted = () => {
+        expect(h.input.value.trimEnd()).toBe(value);
+        expect(teamed(h.draft())).toEqual(tags);
+      };
+      pasted();
+      act(() => h.input.undo(false));
+      expect(h.input).toHaveValue("");
+      expect(h.draft().recipients).toEqual([]);
+      act(() => h.input.undo(true));
+      pasted();
+      cleanup();
+    }
+  });
+
+  it("pastes as plain text where nothing can be tagged", () => {
+    const { text, html } = copiedCrew();
+    const h = mount();
+    paste(h.input, text, html);
+    expect(h.input.value).toMatch(/^@Crew hi/);
+    expect(h.draft().recipients).toEqual([]);
+  });
+
+  it("turns back into text when typing extends its name, so no chip stays that tags no one", async () => {
+    const h = mount();
+    act(() => {
+      h.input.insertText("", crew);
+    });
+    await h.user.keyboard("{Backspace}_next");
+    expect(h.input.querySelector("[data-source], [data-mention]")).toBeNull();
+    expect(h.input).toHaveValue("@Crew_next");
+    expect(h.draft().recipients).toEqual([]);
+    act(() => h.input.undo(false));
+    expect(h.input.querySelector("[data-source]")).not.toBeNull();
+    expect(teamed(h.draft())).toEqual(whole);
   });
 
   it("keeps a leading team of agents through select all and delete, as single agents are kept", async () => {

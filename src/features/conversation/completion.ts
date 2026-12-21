@@ -17,10 +17,13 @@ import type {
 } from "./contracts";
 import { chosenWorkspace } from "./workspace-completion";
 
-/** Host-internal edits, outside the plugin contract: a semantic chip is
- * accepted only from a provider a bundled plugin registered. */
+type MentionsEdit = Extract<CompletionEdit, { mentions: readonly unknown[] }>;
+/** Host-internal edits, outside the plugin contract: a semantic chip, or the
+ * saved team `mentions` are, which go in as one `@team` chip notifying each,
+ * is accepted only from a provider a bundled plugin registered. */
 export type HostCompletionEdit =
-  | CompletionEdit
+  | Exclude<CompletionEdit, MentionsEdit>
+  | (MentionsEdit & Readonly<{ team?: string }>)
   | Readonly<{
       token: ComposerToken;
       text?: never;

@@ -102,7 +102,7 @@ import {
   browserActivityStorage,
   type ActivityStorage,
 } from "./activity-storage";
-import { createActivityUnread } from "./activity-unread";
+import { createActivityUnread, indexRows } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { nipRsSettled } from "./activity-carryover";
 import {
@@ -2322,12 +2322,13 @@ export function createRelaySession(
     if (inputs.every((input, index) => input === relayMuteInputs[index]))
       return relayMuteIds;
     relayMuteInputs = inputs;
-    const muted = new Map(preferred.map((id) => [id, true]));
-    for (const row of rows.values())
-      if (row.kind !== "thread") muted.set(row.channelId, row.muted);
+    const index = indexRows(rows);
+    const muted = new Set(index.muted);
+    for (const id of preferred) if (!index.conversation.has(id)) muted.add(id);
     for (const [id, state] of relayActivity.pendingMutes)
-      muted.set(id, state === "muted");
-    const ids = [...muted.keys()].filter((id) => muted.get(id)).sort();
+      if (state === "muted") muted.add(id);
+      else muted.delete(id);
+    const ids = [...muted].sort();
     if (
       ids.length !== relayMuteIds.length ||
       ids.some((id, index) => id !== relayMuteIds[index])

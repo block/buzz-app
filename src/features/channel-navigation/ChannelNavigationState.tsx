@@ -247,7 +247,8 @@ export function ChannelNavigationProvider({
       const outcome = await relayActivity?.mute(channelId, muted);
       // A later change replaced this one: neither saved nor failed.
       if (outcome === "superseded") return false;
-      if (outcome !== "applied")
+      // "unknown" is saved here; the relay sync keeps retrying it.
+      if (outcome === "blocked" || outcome === "invalid")
         throw new Error("The relay didn’t save this change.");
       return true;
     },

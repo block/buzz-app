@@ -460,6 +460,13 @@ export class ActivityStore {
   private readonly clearedPendingMutes = new Set<string>();
   private pendingVersion = 0;
   private emitQueued = false;
+  /** Applied `set_state`s per channel, with `readSeq` when they were
+   * answered: a read started by then can predate the write, so its rows
+   * get the state back. */
+  private readonly appliedStates = new Map<
+    string,
+    { intent: ReadIntent; readSeq: number }
+  >();
   private flagsOwed = false;
   private flagsQueued = false;
   private nipRsSettled: boolean;
@@ -914,6 +921,9 @@ export class ActivityStore {
       if (this.closed || epoch !== this.epoch) return;
       this.firstReadyKind ??= page ? "since" : "fill";
       this.list = list;
+      for (const [channelId, applied] of this.appliedStates)
+        if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
+        else this.list.intend(applied.intent);
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -1312,22 +1322,19 @@ export class ActivityStore {
           intents.slice(at, at + ACTIVITY_MAX_INTENTS),
         );
         if (gone()) return stop(write.retryAfterMs);
-        // An applied `set_state` can come back without its row: show it on
-        // the listed row until a newer read says otherwise.
-        let muted = false;
+        let stated = false;
         write.outcomes.forEach((outcome, index) => {
           const intent = intents[at + index];
           if (outcome !== "applied" || intent?.type !== "set_state") return;
-          const row = this.list.rowFor(intent);
-          if (
-            row &&
-            (this.rowReadSeq.get(activityRowKey(row)) ?? 0) <= readSeqAtDispatch
-          )
-            muted = !!this.list.intend(intent) || muted;
+          this.appliedStates.set(intent.target.channelId, {
+            intent,
+            readSeq: this.readSeq,
+          });
+          stated = !!this.list.intend(intent) || stated;
         });
         const echoed = this.applyEchoedRows(write.rows, readSeqAtDispatch);
         this.list.trim();
-        if (echoed.length || muted) this.persist();
+        if (echoed.length || stated) this.persist();
         this.emit();
         if (write.failed || write.retryAfterMs > 0)
           return stop(write.retryAfterMs);
@@ -1380,6 +1387,7 @@ export class ActivityStore {
   clear() {
     this.epoch++;
     this.stopTimers();
+    this.appliedStates.clear();
     this.refreshed = false;
     this.lastReadSuccessAt = 0;
     this.echoedAt.clear();

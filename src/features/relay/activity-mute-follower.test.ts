@@ -124,33 +124,51 @@ it("sends each change once, for unlisted channels too, and never touches a mute 
   h.mutes.dispose();
 });
 
-it("sends a mute the preferences already show when the relay row disagrees", async () => {
+it("sends a mute the preferences already show when the relay row disagrees, and an older read can't undo it", async () => {
   // Preferences say muted, the relay says unmuted (unmuted on another device).
   const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
+  const muted = () => h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.muted;
+  // A read that starts before the write and answers after it.
+  const realRequest = h.relay.host.request;
+  let releaseSince: (() => void) | undefined;
+  h.relay.host.request = async (path, body, signal) => {
+    if (body === undefined && !releaseSince)
+      await new Promise<void>((resolve) => {
+        releaseSince = resolve;
+      });
+    return realRequest(path, body, signal);
+  };
+  h.relay.read({
+    rows: [mutedRow(CHANNEL, false)],
+    totals: null,
+    marker: "100.6",
+  });
+  h.relay.read({ rows: [], totals: null, marker: "100.7" });
+  const older = h.store.sync();
+  await vi.waitFor(() => expect(releaseSince).toBeDefined());
+  // Applied without an echoed row: the listed row shows it anyway.
   h.relay.write(applied(1));
-  h.relay.read({ rows: [], totals: null, marker: "100.6" });
   await expect(h.mutes.request(CHANNEL, "muted")).resolves.toBe("applied");
   expect(h.relay.writes().map((w) => w.body)).toEqual([
     { intents: [setState(CHANNEL, "muted")] },
   ]);
-  expect(h.store.pendingMutes.size).toBe(0);
-  // Applied without an echoed row: the listed row shows it anyway.
-  expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.muted).toBe(true);
+  expect(muted()).toBe(true);
+  releaseSince?.();
+  await older;
+  expect(muted()).toBe(true);
   h.mutes.dispose();
 });
 
-it("answers a mute request that a later preference change replaced", async () => {
+it("answers an unknown mute at once and keeps retrying it", async () => {
   vi.useFakeTimers();
   const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
   h.relay.write({ outcomes: ["unknown"], rows: [] });
   h.relay.read({ rows: [], totals: null, marker: "100.6" });
-  const outcome = h.mutes.request(CHANNEL, "muted");
-  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
-  // Unmuted on another device before the retry.
-  h.setMuted([]);
+  await expect(h.mutes.request(CHANNEL, "muted")).resolves.toBe("unknown");
+  h.relay.write(applied(1));
+  h.relay.read({ rows: [], totals: null, marker: "100.7" });
   await vi.advanceTimersByTimeAsync(60_000);
-  await expect(outcome).resolves.toBe("superseded");
-  expect(h.store.pendingMutes.size).toBe(0);
+  expect(h.relay.writes()).toHaveLength(2);
   h.mutes.dispose();
 });
 

@@ -78,8 +78,8 @@ const markUnread = (target: ActivityTarget): ReadIntent => ({
 });
 
 type SetState = Extract<ReadIntent, { type: "set_state" }>;
-/** A `MuteSync.request()` answer: the relay's outcome, or `"superseded"` when
- * a later change replaced the state asked for before it settled. */
+/** A `MuteSync.request()` answer: the relay's first answer, or
+ * `"superseded"` when a later request for the conversation replaced it. */
 export type MuteOutcome = IntentOutcome | "superseded";
 
 const CARRY_BACKOFF_MS = 2_000;
@@ -143,10 +143,10 @@ export class MuteSync {
   /** Intents reused per channel until settled or reversed, so an unresolved
    * mute counts once in write health across retries. */
   private readonly intents = new Map<string, SetState>();
-  /** `request()` callers waiting for each channel's outcome. */
-  private readonly waiters = new Map<
+  /** The latest `request()` per channel, answered by its first relay answer. */
+  private readonly callers = new Map<
     string,
-    { state: SetState["state"]; answer: (outcome: MuteOutcome) => void }[]
+    { state: SetState["state"]; answer: (outcome: MuteOutcome) => void }
   >();
   private seeded = false;
   private running = false;
@@ -207,22 +207,27 @@ export class MuteSync {
   }
 
   /** Sends `state` for `id` even when the preferences already show it, as
-   * they must by now, and answers the relay's outcome. A relay row already at
-   * `state` settles it as applied without a write. */
+   * they must by now, and answers the relay's first answer: `"unknown"`
+   * means saved here, with retries left to `follow()`. */
   request(id: string, state: SetState["state"]) {
     if (this.closed) return Promise.resolve<MuteOutcome>("superseded");
     if (!isValidActivityChannelId(id))
       return Promise.resolve<MuteOutcome>("invalid");
+    this.callers.get(id)?.answer("superseded");
     const outcome = new Promise<MuteOutcome>((answer) =>
-      this.waiters.set(id, [
-        ...(this.waiters.get(id) ?? []),
-        { state, answer },
-      ]),
+      this.callers.set(id, { state, answer }),
     );
     this.store.setPendingMute(id, state);
     if (!this.check.has(id)) this.check.set(id, -1);
     this.follow();
     return outcome;
+  }
+
+  private answer(id: string, state: SetState["state"], outcome: MuteOutcome) {
+    const caller = this.callers.get(id);
+    if (caller?.state !== state) return;
+    this.callers.delete(id);
+    caller.answer(outcome);
   }
 
   /** Sends pending mutes until none is left to send or one has no known
@@ -250,12 +255,14 @@ export class MuteSync {
       if (this.closed) return "unready";
       let lost = false;
       batch.forEach(({ target, state }, index) => {
-        const outcome = result.outcomes[index];
-        if (outcome && outcome !== "unknown") {
-          this.settle(target.channelId, state, outcome);
+        const id = target.channelId;
+        const outcome = result.outcomes[index] ?? "unknown";
+        this.answer(id, state, outcome);
+        if (outcome !== "unknown") {
+          this.settle(id, state);
         } else {
           lost = true;
-          this.check.set(target.channelId, result.sinceReadStarted);
+          this.check.set(id, result.sinceReadStarted);
         }
       });
       if (lost) return { retryAfterMs: result.retryAfterMs };
@@ -277,6 +284,7 @@ export class MuteSync {
         store.sinceReadCompleted > after &&
         row.muted === (state === "muted")
       ) {
+        this.answer(id, state, "applied");
         this.settle(id, state);
         continue;
       }
@@ -291,28 +299,10 @@ export class MuteSync {
     return batch;
   }
 
-  private settle(
-    id: string,
-    state: SetState["state"],
-    outcome: IntentOutcome = "applied",
-  ) {
+  private settle(id: string, state: SetState["state"]) {
     this.check.delete(id);
     this.intents.delete(id);
     this.store.clearPendingMute(id, state);
-    // A newer state still pending replaces the rest and keeps its own
-    // callers for its own outcome.
-    const pending = this.store.pendingMutes.get(id);
-    const waiting = (this.waiters.get(id) ?? []).filter((waiter) => {
-      if (waiter.state === pending) return true;
-      waiter.answer(
-        pending === undefined && waiter.state === state
-          ? outcome
-          : "superseded",
-      );
-      return false;
-    });
-    if (waiting.length) this.waiters.set(id, waiting);
-    else this.waiters.delete(id);
     if (state === "muted") this.baseline?.add(id);
     else this.baseline?.delete(id);
   }
@@ -346,9 +336,8 @@ export class MuteSync {
   dispose() {
     this.closed = true;
     clearTimeout(this.waiting);
-    for (const waiting of this.waiters.values())
-      for (const waiter of waiting) waiter.answer("superseded");
-    this.waiters.clear();
+    for (const caller of this.callers.values()) caller.answer("superseded");
+    this.callers.clear();
   }
 }
 

@@ -1068,11 +1068,16 @@ export type PageTabsProps = {
   scope: string;
   label: string;
   icon?: ReactNode;
-  /** The page's own first tab. `open` shows a joined conversation in a host tab. */
+  /** The page's own first tab. `open` shows a joined conversation in a host tab.
+   * `openPanel`, absent from older hosts, shows the panel that claims a
+   * target as a side tab beside no conversation, so the panel's context has
+   * an empty `channelId`; false when no panel claims it or the page isn't
+   * showing. */
   children(
     open: (target: PageTabTarget, options?: PageTabOptions) => boolean,
     close: (target: PageTabTarget) => boolean,
     isOpen: (target: PageTabTarget) => boolean,
+    openPanel?: (target: string) => boolean,
   ): ReactNode;
   /** `false` keeps showing a tab out of its channel visit, so the page decides
    * what is read; tabs visit as Channels tabs do by default. */

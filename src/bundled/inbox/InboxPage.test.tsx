@@ -32,7 +32,13 @@ import type { RelaySnapshot, RelayData } from "../../features/relay/service";
 import type { Navigation } from "../../features/navigation/controller";
 import type { PageNavigation } from "../../features/navigation/service";
 import { threadClaims } from "../../features/pages/message-link";
+import {
+  ActivityTabsService,
+  type ActivityTabs,
+} from "../../features/pages/activity-tabs";
+import { Context } from "@deepseek-ai/cordis";
 import type { PagesReader, RegisteredPage } from "../../features/pages/service";
+import type { RegisteredPanel } from "../../features/panels/service";
 import { inboxRouteTarget, inboxTarget, type InboxRoute } from "./route";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { matchesEvent } from "../../features/relay/projection";
@@ -696,6 +702,7 @@ it("counts unread conversations on the sidebar Activity row until they are read"
     relay: h.relay,
     navigation: { open: h.open },
     shortcuts: { register: vi.fn() },
+    reflect: { get: () => undefined },
   } as unknown as Parameters<typeof apply>[0]);
   const Badge = pages.register.mock.calls[0]?.[0].badge;
   expect(Badge).toBeTypeOf("function");
@@ -1310,6 +1317,10 @@ function fixture(
     missingRoot?: boolean;
     /** No host tab workspace, so rows open through navigation. */
     noTabs?: boolean;
+    /** Plugin tabs after Activity's own type tabs. */
+    pluginTabs?: ActivityTabs;
+    /** Plugin panels the tab workspace can open. */
+    panels?: readonly RegisteredPanel[];
   } = {},
 ) {
   const viewer = keypair(),
@@ -1746,8 +1757,9 @@ function fixture(
     },
     panels: {
       subscribe: () => () => {},
-      snapshot: () => emptyPanels,
-      resolve: () => undefined,
+      snapshot: () => options.panels ?? emptyPanels,
+      resolve: (target: string) =>
+        options.panels?.find((panel) => panel.matches(target)),
     },
   } as unknown as ConversationHostServices;
   return {
@@ -1927,6 +1939,7 @@ function fixture(
           relay={relay}
           navigator={navigator}
           threads={options.pages && threadClaims(options.pages, navigator)}
+          pluginTabs={options.pluginTabs}
         />
       </StrictMode>
     ),
@@ -6447,4 +6460,237 @@ it("offers Forward message in Activity message menus and opens the dialog in pla
     ).not.toBeInTheDocument(),
   );
   expect(h.open).not.toHaveBeenCalled();
+});
+
+function activityTabs() {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  const tabs = new ActivityTabsService(root);
+  const plugin = (id: string, apply: (ctx: Context) => void) =>
+    root.extend({ pluginOwner: { id, revision: "one" } }).plugin(apply);
+  onTestFinished(() => root.fiber.dispose());
+  return { tabs, plugin };
+}
+
+it("shows plugin tabs after Activity's type tabs, in place of the list", async () => {
+  const user = userEvent.setup();
+  const { tabs, plugin } = activityTabs();
+  const opened: string[] = [];
+  const now = Math.floor(Date.now() / 1000);
+  const ticketListeners = new Set<() => void>();
+  const ticketRows = [
+    {
+      id: "t1",
+      sender: "Sam Lee",
+      preview: "Printer is down",
+      time: now,
+      unread: true,
+    },
+    {
+      id: "t2",
+      sender: "Ana Ruiz",
+      preview: "Thanks, fixed",
+      time: now - 60,
+      unread: false,
+    },
+    // A bigint time is left out, not fatal.
+    {
+      id: "t4",
+      sender: "Dev Rao",
+      preview: "Big clock",
+      time: BigInt(now) as unknown as number,
+      unread: true,
+    },
+    // A time Date can't hold (nanoseconds) is left out, not fatal.
+    {
+      id: "t3",
+      sender: "Dev Rao",
+      preview: "Bad clock",
+      time: now * 1e9,
+      unread: true,
+    },
+  ];
+  let published = ticketRows;
+  /** Publishes a new array holding the same row objects, as a plugin might. */
+  const publish = async () => {
+    published = [...ticketRows];
+    await act(async () => {
+      for (const listener of ticketListeners) listener();
+    });
+  };
+  const tickets = plugin("example.tickets", (ctx) => {
+    ctx.activityTabs?.register({
+      id: "queue",
+      title: "Tickets",
+      badge: () => <span>3 open</span>,
+      component: () => <p>Ticket queue</p>,
+      // Decorative: its own label never joins the tab's name.
+      icon: <svg aria-label="ticket icon" />,
+      rows: {
+        snapshot: () => published,
+        subscribe: (listener) => {
+          ticketListeners.add(listener);
+          return () => ticketListeners.delete(listener);
+        },
+      },
+      openRow: (id) => {
+        opened.push(id);
+      },
+    });
+  });
+  const Broken = () => {
+    throw new Error("icon");
+  };
+  const crm = plugin("example.crm", (ctx) => {
+    ctx.activityTabs?.register({
+      id: "accounts",
+      title: "Accounts",
+      // A throwing icon draws nothing and leaves the tab row usable.
+      icon: <Broken />,
+      component: () => {
+        throw new Error("content");
+      },
+    });
+  });
+  await Promise.all([tickets.await(), crm.await()]);
+  const h = fixture({ pluginTabs: tabs });
+  const view = render(viewAt(h, visit()));
+  // A tab's rows join All among Activity's own two.
+  await waitFor(() => expect(rows()).toHaveLength(4));
+  const types = screen.getByRole("tablist", { name: "Activity type" });
+  expect(
+    within(types)
+      .getAllByRole("tab")
+      .map((tab) => tab.textContent),
+  ).toEqual([
+    "All",
+    "Threads",
+    "Mentions",
+    "DMs",
+    "Reactions",
+    "Accounts",
+    "Tickets3 open",
+  ]);
+  expect(
+    within(types).getByRole("tab", { name: /Tickets/ }),
+  ).not.toHaveAccessibleName(/ticket icon/);
+
+  // A row the plugin changes in place shows the change once it publishes.
+  Object.assign(ticketRows[0] as object, { preview: "Printer is back" });
+  await publish();
+  expect(
+    screen.getByRole("button", { name: "Open Sam Lee in Tickets" }),
+  ).toHaveAccessibleDescription("Printer is back");
+  Object.assign(ticketRows[0] as object, { preview: "Printer is down" });
+  await publish();
+
+  // Unread keeps only the unread one.
+  expect(
+    screen.getByRole("button", { name: "Open Sam Lee in Tickets" }),
+  ).toHaveAccessibleDescription("Printer is down");
+  await user.click(screen.getByRole("switch", { name: "Unread" }));
+  expect(
+    screen.getByRole("button", { name: "Open Sam Lee in Tickets" }),
+  ).toBeVisible();
+  expect(
+    screen.queryByRole("button", { name: "Open Ana Ruiz in Tickets" }),
+  ).toBeNull();
+  await user.click(screen.getByRole("switch", { name: "Unread" }));
+  await user.click(within(types).getByRole("tab", { name: "Mentions" }));
+  expect(screen.queryByRole("button", { name: /in Tickets/ })).toBeNull();
+  await user.click(within(types).getByRole("tab", { name: "All" }));
+
+  // Opening a row shows it in its tab.
+  await user.click(
+    screen.getByRole("button", { name: "Open Sam Lee in Tickets" }),
+  );
+  expect(opened).toEqual(["t1"]);
+  expect(screen.getByText("Ticket queue")).toBeVisible();
+  // Focus moves to the tab it opened, not off the hidden list.
+  expect(screen.getByRole("region", { name: "Tickets" })).toHaveFocus();
+  // Only once: choosing the tab again later leaves focus on the tab row.
+  await user.click(within(types).getByRole("tab", { name: "All" }));
+  const ticketsTab = within(types).getByRole("tab", { name: /Tickets/ });
+  await user.click(ticketsTab);
+  expect(ticketsTab).toHaveFocus();
+  await user.click(within(types).getByRole("tab", { name: "All" }));
+
+  await user.click(within(types).getByRole("tab", { name: /Tickets/ }));
+  expect(screen.getByText("Ticket queue")).toBeVisible();
+  expect(screen.queryByRole("list", { name: "Activity" })).toBeNull();
+  // From and Unread filter Activity's own list, not a plugin's.
+  expect(screen.queryByRole("switch", { name: "Unread" })).toBeNull();
+
+  // A failing tab is contained, and Activity's tabs still work.
+  await user.click(within(types).getByRole("tab", { name: "Accounts" }));
+  expect(screen.getByRole("alert")).toBeVisible();
+  await user.click(within(types).getByRole("tab", { name: "Mentions" }));
+  expect(screen.queryByText("Ticket queue")).toBeNull();
+  expect(screen.getByRole("switch", { name: "Unread" })).toBeVisible();
+
+  // An open with filters, such as a shortcut's, shows Activity's own list.
+  await user.click(within(types).getByRole("tab", { name: /Tickets/ }));
+  view.rerender(viewAt(h, visit({ activity: "mentions" })));
+  expect(screen.queryByText("Ticket queue")).toBeNull();
+  expect(within(types).getByRole("tab", { name: "Mentions" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+
+  // A shown tab whose plugin stops falls back to Activity's list.
+  await user.click(within(types).getByRole("tab", { name: /Tickets/ }));
+  await act(() => tickets.dispose());
+  expect(within(types).queryByRole("tab", { name: /Tickets/ })).toBeNull();
+  expect(screen.queryByText("Ticket queue")).toBeNull();
+  expect(screen.getByRole("switch", { name: "Unread" })).toBeVisible();
+});
+
+it("opens a plugin row in the panel it names, beside Activity's list", async () => {
+  const user = userEvent.setup();
+  const { tabs, plugin } = activityTabs();
+  const now = Math.floor(Date.now() / 1000);
+  const tickets = plugin("example.tickets", (ctx) => {
+    ctx.activityTabs?.register({
+      id: "queue",
+      title: "Tickets",
+      component: () => <p>Ticket queue</p>,
+      rows: {
+        snapshot: () => [
+          {
+            id: "t1",
+            sender: "Sam Lee",
+            preview: "Printer is down",
+            time: now,
+            unread: true,
+          },
+        ],
+        subscribe: () => () => {},
+      },
+      openRow: (id) => `example-ticket:${id}`,
+    });
+  });
+  await tickets.await();
+  const panel = {
+    id: "ticket",
+    title: "Ticket",
+    key: "example.tickets/ticket",
+    pluginId: "example.tickets",
+    revision: "one",
+    matches: (target: string) => target.startsWith("example-ticket:"),
+    component: ({ target }: { target: string }) => <p>Showing {target}</p>,
+  } as unknown as RegisteredPanel;
+  const h = fixture({ pluginTabs: tabs, panels: [panel] });
+  render(h.view);
+  // The app session remembers the plugin tab last shown.
+  await user.click(await screen.findByRole("tab", { name: "All" }));
+  await user.click(
+    await screen.findByRole("button", { name: "Open Sam Lee in Tickets" }),
+  );
+  expect(await screen.findByText("Showing example-ticket:t1")).toBeVisible();
+  // The list stays in view; the tab isn't selected.
+  expect(screen.getByRole("list", { name: "Activity" })).toBeVisible();
+  expect(screen.queryByText("Ticket queue")).toBeNull();
 });

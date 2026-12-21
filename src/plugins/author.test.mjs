@@ -35,6 +35,7 @@ test("generated author package exposes shared messages, captured-read Undo, host
 import { createElement } from "react";
 import type { ChannelCreationErrorCode, ChannelCreationNames, Context, DocumentEditorProps, DocumentEditorHandle, DocumentEditorSelection, ChannelMembersDialogProps, ChannelGeneralAccessProps, GeneralAccessPolicy, MemberChange, Delivery, HarnessConversation, McpHandler, StandaloneTurn, TurnResult, DecisionResult, Host, HostRequestOnceOptions, AddedTool, AddedToolContext, AddedToolReply, BuzzClient, Media, HostByteUpload, HostByteRequest, HostByteResponse, HostBytePostRequest, HostBytePostResponse, HostSavedBytes, HostRetrieveFileRequest, HostRetrievedFile, WebhookGatewayError, PluginManifest, NamingPolicy, PageNavigation, PageReloadHandler, PagePreviewProps, PageSidebarProps, SidebarCardBodyProps, SidebarCardContribution, SidebarSectionContribution, SidebarSections, SidebarRowContribution, SidebarRowMenuGroup, SidebarRowMenuItem, SidebarRows, SoloNavigation, SoloRegionBinding, ReadMutationResult, UnreadCapability, Backdrops, PluginUi, OutgoingMessage, SendGate, ComposerDefault, DetailsPolicy, DetailsPolicyContext, ConversationKind, Seen, Notices, NotificationDockBadge, DeviceSettings, SettingState } from "@buzz/author";
 import type { NavigationToolbar } from "@buzz/author";
+import type { ActivityTabs } from "@buzz/author";
 export const manifest: PluginManifest = {
   id: "example.plugin", name: "Example", apiVersion: 1,
   host: {
@@ -348,6 +349,22 @@ export function apply(ctx: Context) {
     icon: createElement("svg"),
     content: ({ close }) => createElement("button", { onClick: close }, "Done"),
   });
+  const activityTabs: ActivityTabs | undefined = ctx.reflect.get("activityTabs");
+  const removeTab = activityTabs?.register({
+    id: "incidents",
+    title: "Incidents",
+    icon: createElement("svg"),
+    badge: () => null,
+    component: () => createElement("p", null, "No open incidents"),
+    rows: {
+      snapshot: () => [{ id: "i1", sender: "Pager", preview: "Disk full", time: 1, unread: true }],
+      subscribe: () => () => {},
+    },
+    openRow: (id: string) => void id,
+  });
+  removeTab?.();
+  // @ts-expect-error An Activity tab needs content.
+  activityTabs?.register({ id: "empty", title: "Empty" });
   // @ts-expect-error The host can predate the toolbar contribution point.
   ctx.navigationToolbar.register({ id: "history", title: "History", icon: createElement("svg"), content: () => null });
   // @ts-expect-error A backdrop must be a React component.

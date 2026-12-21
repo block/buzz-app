@@ -82,6 +82,9 @@ type SetState = Extract<ReadIntent, { type: "set_state" }>;
  * `"superseded"` when a later request for the conversation replaced it. */
 export type MuteOutcome = IntentOutcome | "superseded";
 
+/** The longest a click waits for the relay before it answers `"unknown"`:
+ * saved here, with retries left to `follow()`. */
+export const MUTE_CLICK_WAIT_MS = 10_000;
 const CARRY_BACKOFF_MS = 2_000;
 const CARRY_BACKOFF_MAX_MS = 5 * 60_000;
 
@@ -143,7 +146,8 @@ export class MuteSync {
   /** Intents reused per channel until settled or reversed, so an unresolved
    * mute counts once in write health across retries. */
   private readonly intents = new Map<string, SetState>();
-  /** The latest `request()` per channel, answered by its first relay answer. */
+  /** The latest `request()` per channel, answered by its first relay answer
+   * or, after `MUTE_CLICK_WAIT_MS`, `"unknown"`. */
   private readonly callers = new Map<
     string,
     { state: SetState["state"]; answer: (outcome: MuteOutcome) => void }
@@ -213,16 +217,29 @@ export class MuteSync {
   }
 
   /** Sends `state` for `id` even when the preferences already show it, as
-   * they must by now, and answers the relay's first answer: `"unknown"`
-   * means saved here, with retries left to `follow()`. */
+   * they must by now, and answers the relay's first answer, or `"unknown"`
+   * (saved here, with retries left to `follow()`) after
+   * `MUTE_CLICK_WAIT_MS`. */
   request(id: string, state: SetState["state"]) {
     if (this.closed) return Promise.resolve<MuteOutcome>("superseded");
     if (!isValidActivityChannelId(id))
       return Promise.resolve<MuteOutcome>("invalid");
     this.callers.get(id)?.answer("superseded");
-    const outcome = new Promise<MuteOutcome>((answer) =>
-      this.callers.set(id, { state, answer }),
-    );
+    const outcome = new Promise<MuteOutcome>((resolve) => {
+      const caller = {
+        state,
+        answer(outcome: MuteOutcome) {
+          clearTimeout(timer);
+          resolve(outcome);
+        },
+      };
+      const timer = setTimeout(() => {
+        if (this.callers.get(id) !== caller) return;
+        this.callers.delete(id);
+        resolve("unknown");
+      }, MUTE_CLICK_WAIT_MS);
+      this.callers.set(id, caller);
+    });
     this.store.setPendingMute(id, state);
     if (!this.check.has(id)) this.check.set(id, -1);
     this.follow();

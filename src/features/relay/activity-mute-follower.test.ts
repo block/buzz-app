@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { bindRelayActivity } from "./activity-binding";
-import { MuteSync, type CarryoverSource } from "./activity-carryover";
+import {
+  MUTE_CLICK_WAIT_MS,
+  MuteSync,
+  type CarryoverSource,
+} from "./activity-carryover";
 import {
   applied,
   CHANNEL,
@@ -159,6 +163,51 @@ it("sends a mute the preferences already show when the relay row disagrees, and 
   h.mutes.dispose();
 });
 
+it.each(["the read", "the mute reply"] as const)(
+  "a later unmute from another device survives this device's mute when %s lands first",
+  async (first) => {
+    const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
+    const muted = () =>
+      h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.muted;
+    // The relay applies this mute at change 41 and the phone's unmute at 42.
+    let releaseRead!: () => void;
+    let releaseWrite!: () => void;
+    const readHeld = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const writeHeld = new Promise<void>((resolve) => {
+      releaseWrite = resolve;
+    });
+    let reads = 0;
+    h.relay.host.request = async (path, body) => {
+      if (body !== undefined) {
+        await writeHeld;
+        return Response.json(applied(1));
+      }
+      if (++reads === 1) await readHeld;
+      // Nothing changed after 42.
+      const rows = path.includes("since=42") ? [] : [mutedRow(CHANNEL, false)];
+      return Response.json({ rows, totals: null, marker: "42" });
+    };
+    const mute = h.store.carry([
+      { type: "set_state", target: { channelId: CHANNEL }, state: "muted" },
+    ]);
+    const read = h.store.sync();
+    if (first === "the read") {
+      releaseRead();
+      await read;
+      releaseWrite();
+      await mute;
+    } else {
+      releaseWrite();
+      await mute;
+      releaseRead();
+      await read;
+    }
+    await vi.waitFor(() => expect(muted()).toBe(false));
+  },
+);
+
 it("answers an unknown mute at once and keeps retrying it", async () => {
   vi.useFakeTimers();
   const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
@@ -184,6 +233,19 @@ it("keeps a reversal made while the mute is in flight waiting for its own outcom
   const unmute = h.mutes.request(CHANNEL, "default");
   await expect(mute).resolves.toBe("superseded");
   await expect(unmute).resolves.toBe("blocked");
+  h.mutes.dispose();
+});
+
+it("ends a mute click that waits too long as saved here, and keeps retrying", async () => {
+  vi.useFakeTimers();
+  const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
+  // The list goes stale, so nothing can be sent.
+  h.relay.read({}, { status: 503 });
+  await h.store.sync();
+  const click = h.mutes.request(CHANNEL, "muted");
+  await vi.advanceTimersByTimeAsync(MUTE_CLICK_WAIT_MS);
+  await expect(click).resolves.toBe("unknown");
+  expect(h.store.pendingMutes.get(CHANNEL)).toBe("muted");
   h.mutes.dispose();
 });
 

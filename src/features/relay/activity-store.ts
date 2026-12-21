@@ -916,6 +916,7 @@ export class ActivityStore {
       if (this.closed || epoch !== this.epoch) return;
     }
     try {
+      const before = this.list.marker;
       const { list, sinceSeq, readSeq, page } = await this.readOnce(this.list);
       // Cleared or closed meanwhile: this read was for what came before.
       if (this.closed || epoch !== this.epoch) return;
@@ -923,7 +924,7 @@ export class ActivityStore {
       this.list = list;
       for (const [channelId, applied] of this.appliedStates)
         if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
-        else this.list.intend(applied.intent);
+        else this.restate(applied.intent, before);
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -1318,6 +1319,7 @@ export class ActivityStore {
       for (let at = 0; at < intents.length; at += ACTIVITY_MAX_INTENTS) {
         if (gone()) return stop(0);
         const readSeqAtDispatch = this.readSeq;
+        const markerAtDispatch = this.list.marker;
         const write = await this.write(
           intents.slice(at, at + ACTIVITY_MAX_INTENTS),
         );
@@ -1330,7 +1332,7 @@ export class ActivityStore {
             intent,
             readSeq: this.readSeq,
           });
-          stated = !!this.list.intend(intent) || stated;
+          stated = this.restate(intent, markerAtDispatch) || stated;
         });
         const echoed = this.applyEchoedRows(write.rows, readSeqAtDispatch);
         this.list.trim();
@@ -1359,6 +1361,19 @@ export class ActivityStore {
     }
     return settled;
   };
+
+  /** Shows an applied `set_state` on its listed row. A read that showed the
+   * row otherwise may hold a newer change made elsewhere, so the list goes
+   * back to `marker`, from before that read, and the next read brings it
+   * again. */
+  private restate(intent: ReadIntent, marker: string | null) {
+    if (intent.type !== "set_state") return false;
+    const previous = this.list.intend(intent);
+    if (!previous) return false;
+    if (previous.muted !== (intent.state === "muted"))
+      this.list.marker = marker;
+    return true;
+  }
 
   /** Applies a live message to its rows (the contract's rule), until the
    * next `since` read corrects them. */

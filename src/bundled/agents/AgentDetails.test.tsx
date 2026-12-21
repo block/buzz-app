@@ -17,6 +17,7 @@ import {
 import userEvent from "@testing-library/user-event";
 import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
+import { agentAvatars } from "../../features/agents/avatar-packs";
 import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
 import { useId, useState, useSyncExternalStore, type ReactNode } from "react";
 import type {
@@ -799,18 +800,19 @@ it("plays an uploaded animation once behind the portrait as well as in it, when 
       addedTabs: () => [],
       memberships: () => [],
     } as unknown as Agents;
-    const { container } = render(
+    const details = (picture: string) => (
       <AgentDetails
         agents={agents}
-        agent={agent}
+        agent={{ ...agent, picture }}
         type={type}
         types={[type]}
         channels={[]}
         memories={undefined}
         onRemoved={vi.fn()}
         messageAction={() => <Button>Message</Button>}
-      />,
+      />
     );
+    const { container, rerender } = render(details(agent.picture));
     // The portrait, and the backdrop artwork behind it, share one play over
     // the still, so they start and fade together.
     await waitFor(() => expect(plays).toHaveLength(1));
@@ -839,7 +841,19 @@ it("plays an uploaded animation once behind the portrait as well as in it, when 
       ).not.toBeNull(),
     );
     expect(plays).toHaveLength(2);
+    // A built-in one is a video in each place; they start together too.
+    vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+    vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+    rerender(details(agentAvatars[0]?.url ?? ""));
+    const [backdrop, front] = container.querySelectorAll("video");
+    if (!backdrop || !front) throw new Error("Missing built-in play");
+    fireEvent.playing(backdrop);
+    expect(backdrop).toHaveAttribute("data-phase", "loading");
+    fireEvent.playing(front);
+    expect(backdrop).toHaveAttribute("data-phase", "playing");
+    expect(front).toHaveAttribute("data-phase", "playing");
   } finally {
+    vi.restoreAllMocks();
     Reflect.deleteProperty(HTMLImageElement.prototype, "decode");
   }
 });

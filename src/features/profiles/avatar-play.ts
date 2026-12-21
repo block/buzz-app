@@ -30,3 +30,41 @@ export function avatarPlay(onPhase: (phase: AvatarPlayPhase) => void) {
   };
   return { start, end };
 }
+
+/** One play shared by several copies of the same avatar, such as a portrait
+ * and the backdrop behind it. Copies that join with the same `key` before it
+ * starts wait for each other's first frame, then share one timer and fade; if
+ * one can't play, none does. `start` says whether the play has started. */
+export function avatarPlayTogether() {
+  let forming:
+    | {
+        key: string;
+        copies: Set<(phase: AvatarPlayPhase) => void>;
+        waiting: Set<(phase: AvatarPlayPhase) => void>;
+        play: ReturnType<typeof avatarPlay>;
+      }
+    | undefined;
+  return (key: string, onPhase: (phase: AvatarPlayPhase) => void) => {
+    if (forming?.key !== key) {
+      const copies = new Set<(phase: AvatarPlayPhase) => void>();
+      const play = avatarPlay((phase) => {
+        // Started or dropped: the next copy to join begins another play.
+        if (forming?.copies === copies) forming = undefined;
+        for (const copy of copies) copy(phase);
+      });
+      forming = { key, copies, waiting: new Set(), play };
+    }
+    const { copies, waiting, play } = forming;
+    copies.add(onPhase);
+    waiting.add(onPhase);
+    return {
+      start(playMs: number) {
+        waiting.delete(onPhase);
+        if (waiting.size) return false;
+        play.start(playMs);
+        return true;
+      },
+      end: play.end,
+    };
+  };
+}

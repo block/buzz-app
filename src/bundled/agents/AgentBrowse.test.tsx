@@ -183,8 +183,15 @@ it("plays a shared agent's animated picture when its card is pointed at, and whe
     const details = await screen.findByRole("region", {
       name: "Shared helper identity",
     });
-    // The portrait and the backdrop behind it.
-    expect(details.querySelectorAll("video")).toHaveLength(2);
+    // The portrait and the backdrop behind it, which start together.
+    const [backdrop, portrait, ...rest] = details.querySelectorAll("video");
+    if (!backdrop || !portrait) throw new Error("Missing opening play");
+    expect(rest).toEqual([]);
+    fireEvent.playing(backdrop);
+    expect(backdrop).toHaveAttribute("data-phase", "loading");
+    fireEvent.playing(portrait);
+    expect(backdrop).toHaveAttribute("data-phase", "playing");
+    expect(portrait).toHaveAttribute("data-phase", "playing");
   } finally {
     load.mockRestore();
     pause.mockRestore();

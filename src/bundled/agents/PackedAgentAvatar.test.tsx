@@ -10,7 +10,7 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { animateAvatarsPreference } from "../../features/profiles/animate-avatars-preference";
-import { PackedAgentAvatar } from "./PackedAgentAvatar";
+import { PackedAgentAvatar, PackedAvatarsTogether } from "./PackedAgentAvatar";
 const motion = new EventTarget() as EventTarget & { matches: boolean };
 const [avatar, next] = agentAvatars;
 if (!avatar || !next) throw new Error("Missing fixture avatars");
@@ -110,6 +110,55 @@ it("downloads nothing until asked, plays again for each new play, and fades earl
   view.rerender(<PackedAgentAvatar avatar={avatar} />);
   expect(videos()).toHaveLength(0);
 });
+
+/** A portrait and its backdrop, which play together. */
+const pair = (play?: number) => (
+  <PackedAvatarsTogether>
+    <PackedAgentAvatar avatar={avatar} fit="cover" play={play} />
+    <PackedAgentAvatar avatar={avatar} play={play} />
+  </PackedAvatarsTogether>
+);
+const phases = () => videos().map((video) => video.dataset.phase);
+
+it("starts and fades a portrait and its backdrop together, once both have a frame", () => {
+  const view = render(pair(0));
+  const [backdrop] = videos();
+  if (!backdrop) throw new Error("Missing backdrop video");
+  Object.defineProperty(backdrop, "duration", { value: 10 });
+  fireEvent.playing(backdrop);
+  // Held on its first frame while the portrait still loads.
+  expect(backdrop.pause).toHaveBeenCalled();
+  wait(1_400);
+  expect(phases()).toEqual(["loading", "loading"]);
+  showFrame();
+  expect(phases()).toEqual(["playing", "playing"]);
+  // Only the held one needed starting again.
+  expect(started).toHaveBeenCalledTimes(3);
+  expect(started.mock.contexts[2]).toBe(backdrop);
+  // One timer, from when both started.
+  wait(4_999);
+  expect(phases()).toEqual(["playing", "playing"]);
+  wait(1);
+  expect(phases()).toEqual(["ending", "ending"]);
+  // A replay during the fade is a play of its own.
+  view.rerender(pair(1));
+  expect(phases()).toEqual(["ending", "loading", "ending", "loading"]);
+  wait(220);
+  expect(phases()).toEqual(["loading", "loading"]);
+});
+
+it.each([0, 1])(
+  "keeps a portrait and its backdrop still when copy %i can't play",
+  (broken) => {
+    render(pair(0));
+    const all = videos();
+    const [bad, good] = broken ? [all[1], all[0]] : [all[0], all[1]];
+    fireEvent.playing(good as HTMLElement);
+    fireEvent.error(bad as HTMLElement);
+    expect(videos()).toHaveLength(0);
+    expect(document.querySelector("[data-under-play]")).toBeNull();
+  },
+);
 
 it("never shows a play over the next picture", () => {
   const view = render(<PackedAgentAvatar avatar={avatar} play={0} />);

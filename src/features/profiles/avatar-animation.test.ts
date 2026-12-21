@@ -152,6 +152,33 @@ it("counts GIF image descriptors and rejects truncated sub-blocks", () => {
   ).toBe(true);
 });
 
+it("caps frames at 300 however small the canvas, and stops reading at too many chunks", () => {
+  expect(playsAsAvatarAnimation(webpFrames(300, 1))).toBe(true);
+  expect(playsAsAvatarAnimation(webpFrames(301, 1))).toBe(false);
+  const head = new Uint8Array([71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 0, 0, 0]);
+  const frame = new Uint8Array([44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0]);
+  const gif = (count: number) =>
+    join(
+      head,
+      ...Array.from({ length: count }, () => frame),
+      new Uint8Array([59]),
+    );
+  expect(playsAsAvatarAnimation(gif(300))).toBe(true);
+  expect(playsAsAvatarAnimation(gif(301))).toBe(false);
+  // Thousands of empty chunks between two frames.
+  const junk = (count: number) => {
+    const frames = webpFrames(2);
+    const output = join(
+      frames,
+      ...Array.from({ length: count }, () => riff("JUNK", new Uint8Array())),
+    );
+    view(output).setUint32(4, output.length - 8, true);
+    return output;
+  };
+  expect(playsAsAvatarAnimation(junk(100))).toBe(true);
+  expect(playsAsAvatarAnimation(junk(5000))).toBe(false);
+});
+
 it("uses the first range to skip still WebPs and oversized avatars", async () => {
   const still = new Uint8Array(
     readFileSync(

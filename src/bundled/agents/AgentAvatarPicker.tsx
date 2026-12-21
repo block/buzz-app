@@ -1374,8 +1374,8 @@ export function AgentAvatarPicker({
             <div className="flex flex-wrap items-center gap-2">
               <p role="status" className="m-0 text-body-sm text-secondary">
                 Too large to animate. Animations can be up to 512 × 512 pixels,
-                3.5 MB and 64 frames at full size; smaller ones can have more
-                frames.
+                3.5 MB and 64 frames at full size; smaller ones can have up to
+                300 frames.
               </p>
               <Button
                 size="sm"

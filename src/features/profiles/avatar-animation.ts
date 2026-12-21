@@ -22,6 +22,12 @@ export function fitsAvatarAnimation(
   );
 }
 
+/** Most frames an avatar animation may have, however small its canvas: each
+ * play decodes them all on the main thread. */
+export const AVATAR_ANIMATION_FRAMES_MAX = 300;
+// Chunks or blocks read before giving up: a few per frame, plus metadata.
+const PARTS_MAX = 4096;
+
 const invalid = () =>
   new Error("Avatar animation exceeds playback limits or is malformed.");
 const view = (b: Uint8Array) =>
@@ -59,12 +65,12 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
       width = Math.max(width, x + w);
       height = Math.max(height, y + h);
     } else if (x + w > width || y + h > height) throw invalid();
-    frames++;
+    if (++frames > AVATAR_ANIMATION_FRAMES_MAX) throw invalid();
     if (!fitsAvatarAnimation(width, height, frames + poster, bytes.length))
       throw invalid();
   }
   if (type === "image/png") {
-    const chunks = pngChunks(bytes);
+    const chunks = pngChunks(bytes, PARTS_MAX);
     const head = chunks[0];
     if (head?.kind !== "IHDR" || head.payload.length !== 13) throw invalid();
     canvas(view(head.payload).getUint32(0), view(head.payload).getUint32(4));
@@ -83,7 +89,7 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
     }
     if (view(controls[0].payload).getUint32(0) !== frames) throw invalid();
   } else if (type === "image/webp") {
-    const chunks = webpChunks(bytes);
+    const chunks = webpChunks(bytes, PARTS_MAX);
     const head = chunks[0];
     if (head?.kind !== "VP8X" || head.payload.length !== 10) throw invalid();
     if (!((head.payload[0] ?? 0) & 2)) throw invalid();
@@ -139,7 +145,9 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
     let ended = false;
     // A Graphic Control Extension sets the delay of the image after it.
     let delay = 0;
+    let blocks = 0;
     while (at < bytes.length) {
+      if (++blocks > PARTS_MAX) throw invalid();
       const block = bytes[at++];
       if (block === 0x3b) {
         ended = true;

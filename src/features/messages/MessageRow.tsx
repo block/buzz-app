@@ -389,15 +389,18 @@ function useCompletedMessageWork(
 }
 
 const FullMessageRow = memo(function MessageRow(props: MessageContentProps) {
-  return props.session && props.scope && props.extensions?.accessories ? (
+  const own = !!(props.session && props.scope && props.extensions?.accessories);
+  // One tree with or without a session: a row that gains or loses it, as a
+  // plugin's row does while it rechecks, keeps its content mounted, with its
+  // photos, focus and playing media.
+  return (
     <TypingPresentation
-      active
-      key={`${props.scope}:${props.row.channelId}:${props.row.id}`}
+      active={own}
+      inherit={!own}
+      key={`${props.row.channelId}:${props.row.id}`}
     >
       <MessageRowContent {...props} />
     </TypingPresentation>
-  ) : (
-    <MessageRowContent {...props} />
   );
 });
 type AvatarLook = {
@@ -853,8 +856,10 @@ function MessageRowContent({
   const agentAuthor = !row.workflowOwnerId && avatarShape === "squircle";
   const presenceSource = agentAuthor ? session?.presence : undefined;
   const latestDetails = latest && row.audience === "details";
+  // The owner is a name, so a row shown without its session reads it from
+  // `references` and keeps the same byline.
   const owner = useProfileOwner(
-    session,
+    references,
     // The latest details message asks even when stacked: the viewer's own
     // agent's opens whole.
     agentAuthor && (!stackPrevious || latestDetails) ? row.authorId : undefined,
@@ -863,7 +868,7 @@ function MessageRowContent({
   const ownerLabel =
     owner &&
     !stackPrevious &&
-    owner.id !== viewer &&
+    owner.id !== (viewer ?? references?.viewer) &&
     owner.profile &&
     !owner.profile.nameIsFallback
       ? `${resolveName(owner.id, owner.profile.name)}’s agent`
@@ -1228,14 +1233,17 @@ function MessageRowContent({
       return false;
     }
   };
+  // A row that has laid its photos out as a gallery keeps that layout while
+  // it briefly can't open one, as a plugin's row does while it rechecks:
+  // another layout would mount every photo again and move the rows below.
+  const [galleryShown, setGalleryShown] = useState(false);
+  if (onOpenMediaReview && !galleryShown) setGalleryShown(true);
+  const gallery = !!onOpenMediaReview || galleryShown;
   const {
     groups: attachmentGroups,
     copiedUrls,
     drawn,
-  } = useAttachmentGroups(row, extensions, {
-    claimed,
-    gallery: !!onOpenMediaReview,
-  });
+  } = useAttachmentGroups(row, extensions, { claimed, gallery });
   const seekGroup = mediaSeek
     ? attachmentGroups.find((group) =>
         group.some((item) => item.kind === "video"),
@@ -1254,6 +1262,7 @@ function MessageRowContent({
     cached,
     keepMounted: keepRowMounted,
     onOpenMediaReview,
+    gallery,
   };
   const copiedGroups = (copied: boolean) =>
     attachmentGroups.filter(
@@ -1939,7 +1948,7 @@ function MessageRowContent({
     fallbackReactions.length > 0 && (
       // biome-ignore lint/a11y/useSemanticElements: This groups reactions, not form fields.
       <div
-        className={`${styles.reactions} ${styles.reactionFallback}`}
+        className={`${styles.reactions} ${styles.reactionFallback} buzz-compact-controls`}
         data-message-reactions
         role="group"
         aria-label="Reactions"

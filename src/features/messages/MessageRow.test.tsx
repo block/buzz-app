@@ -4091,6 +4091,46 @@ it.each([1, 3, 4, 5])(
   },
 );
 
+it("keeps a covered tile inert while its gallery is away", () => {
+  const attachments = Array.from({ length: 5 }, (_, i) => ({
+    kind: "image" as const,
+    url: `https://image.test/${i}.png`,
+  }));
+  const open = vi.fn();
+  const openLink = vi.fn(() => true);
+  const render = (opens: boolean) => (
+    <MessageAttachments
+      row={{ ...row, attachments }}
+      groups={[attachments]}
+      drawn={() => false}
+      media={(url) => url}
+      canOpenLink={() => true}
+      onOpenLink={openLink}
+      gallery
+      {...(opens ? { onOpenMediaReview: open } : {})}
+    />
+  );
+  try {
+    const view = renderDom(render(false));
+    const tile = () => screen.getByRole("link", { name: /^View all/ });
+    expect(tile()).toHaveTextContent("+2");
+    expect(fireEvent.click(tile())).toBe(false);
+    expect(openLink).not.toHaveBeenCalled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    view.rerender(render(true));
+    fireEvent.click(tile());
+    expect(open).toHaveBeenCalledWith(
+      row.id,
+      attachments[3],
+      0,
+      true,
+      attachments,
+    );
+  } finally {
+    cleanup();
+  }
+});
+
 it.each([true, false])(
   "keeps every image reachable in a masonry, gallery support: %s",
   (gallery) => {
@@ -4100,18 +4140,44 @@ it.each([true, false])(
       url: `https://image.test/${i}.png`,
     }));
     const open = vi.fn();
+    const subscribe = () => () => {};
+    const none: never[] = [];
+    const registry = { snapshot: () => none, subscribe };
+    const catalog = { entries: [] };
+    const profiles = new Map();
+    const library = { identities: [] };
+    const session = {
+      channels: { list: () => listed, subscribeList: subscribe },
+      messages: {},
+      emoji: { snapshot: () => catalog, subscribe },
+      profiles: { snapshot: () => profiles, subscribe },
+      agentChoices: { snapshot: () => library, subscribe },
+      typing: { snapshot: () => none, subscribe },
+      directMessages: { available: false },
+      presence: { subscribe, status: () => "online", limited: () => false },
+    } as unknown as RelaySession;
+    // A plugin's row opens the gallery with its session, and withdraws both
+    // while it rechecks.
+    const render = (opens: boolean) => (
+      <MessageRow
+        row={{ ...row, attachments }}
+        profile={undefined}
+        media={(url) => (url.endsWith("3.png") && gallery ? undefined : url)}
+        onOpenLink={() => false}
+        {...(opens ? { onOpenMediaReview: open, session, scope: "test" } : {})}
+        extensions={{
+          inline: registry,
+          links: registry,
+          messages: registry,
+          tools: registry,
+          accessories: registry,
+        }}
+        day={false}
+        retry={undefined}
+      />
+    );
     try {
-      renderDom(
-        <MessageRow
-          row={{ ...row, attachments }}
-          profile={undefined}
-          media={(url) => (url.endsWith("3.png") && gallery ? undefined : url)}
-          onOpenLink={() => false}
-          {...(gallery ? { onOpenMediaReview: open } : {})}
-          day={false}
-          retry={undefined}
-        />,
-      );
+      const view = renderDom(render(gallery));
       const group = screen.getByRole("group", { name: "6 images" });
       expect(group.querySelectorAll("a")).toHaveLength(gallery ? 5 : 6);
       expect(screen.queryByText("+3")).toBeNull();
@@ -4126,6 +4192,12 @@ it.each([true, false])(
           true,
           attachments,
         );
+        // A row that briefly loses its session and gallery keeps its layout
+        // and its mounted photos.
+        const shown = group.querySelector("img");
+        view.rerender(render(false));
+        expect(document.querySelector("[data-photo-masonry]")).not.toBeNull();
+        expect(group.querySelector("img")).toBe(shown);
       }
       expect(attachments).toHaveLength(6);
     } finally {
@@ -7533,12 +7605,20 @@ it.each([
     viewer: undefined,
     label: "Logan’s agent",
   },
+  // A row shown without its session keeps the owner attribution.
+  {
+    case: "read-only row",
+    forged: false,
+    viewer: undefined,
+    label: "Logan’s agent",
+    readOnly: true,
+  },
   // The viewer's own agent omits the owner attribution.
   { case: "viewer's agent", forged: false, viewer: "owner", label: undefined },
   { case: "forged owner", forged: true, viewer: undefined, label: undefined },
 ])(
   "names an agent's owner from its signed profile ($case)",
-  async ({ forged, viewer, label }) => {
+  async ({ forged, viewer, label, readOnly }) => {
     const agent = keypair();
     const owner = keypair();
     const signer = forged ? keypair() : owner;
@@ -7586,7 +7666,7 @@ it.each([
       profile: quinn,
       // Timelines pass row-selected profiles, which never include the owner.
       participantProfiles: new Map([[agent.pubkey, quinn]]),
-      session,
+      ...(readOnly ? { references: session } : { session }),
       viewer: viewer === "owner" ? owner.pubkey : row.authorId,
     });
     try {

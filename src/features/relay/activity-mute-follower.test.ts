@@ -187,6 +187,21 @@ it("keeps a reversal made while the mute is in flight waiting for its own outcom
   h.mutes.dispose();
 });
 
+it("answers a waiting mute click that a change from another device replaced", async () => {
+  vi.useFakeTimers();
+  const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
+  h.relay.write({}, { status: 429, headers: { "retry-after": "60" } });
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  const first = h.mutes.request(CHANNEL, "muted");
+  await vi.waitFor(() => expect(h.relay.writes()).toHaveLength(1));
+  await expect(first).resolves.toBe("unknown");
+  // Mute again while the retry waits; another device unmutes before it sends.
+  const click = h.mutes.request(CHANNEL, "muted");
+  h.setMuted([]);
+  await expect(click).resolves.toBe("superseded");
+  h.mutes.dispose();
+});
+
 it("does not resend an unknown mute that a later since read confirms", async () => {
   vi.useFakeTimers();
   const h = await setup();

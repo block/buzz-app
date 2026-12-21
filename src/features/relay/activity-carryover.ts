@@ -189,6 +189,12 @@ export class MuteSync {
         store.setPendingMute(id, muted.has(id) ? "muted" : "default");
       else store.clearPendingMute(id);
     }
+    // A change made elsewhere replaced the state a click is waiting for.
+    for (const [id, caller] of this.callers)
+      if (store.pendingMutes.get(id) !== caller.state) {
+        this.callers.delete(id);
+        caller.answer("superseded");
+      }
   }
 
   /** The move: a pending mute for every sidebar-muted channel, settled

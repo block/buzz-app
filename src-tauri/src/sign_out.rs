@@ -1426,6 +1426,8 @@ pub(crate) async fn sign_out<R: tauri::Runtime>(
         .clone();
     // Close the signer and any pairing that already holds a copy of the key.
     let close = || {
+        // Media read as the signed-out account.
+        crate::relay::media_blocks::clear(None);
         backup.close();
         app.state::<crate::federated_identity::FederatedIdentity>()
             .close();

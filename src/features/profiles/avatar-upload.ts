@@ -1,5 +1,11 @@
 import { prepareAttachment } from "../messages/prepare-attachment";
-import { cleanWebp, readGif, webpChunks } from "../messages/image-metadata";
+import {
+  cleanWebp,
+  headerDimensions,
+  pngChunks,
+  readGif,
+  webpChunks,
+} from "../messages/image-metadata";
 import { mediaUrl } from "../relay/transport";
 import { UploadError, type UploadProgress } from "../relay/attachments";
 import { nativeIdentityEnabled } from "../identity/service";
@@ -14,8 +20,14 @@ import {
   avatarSource,
   legacyEmojiPicture,
 } from "../../shared/avatar-source";
-import { imageType, mediaByteLimit } from "../relay/attachment-limits";
-import { playsAsAvatarAnimation } from "./avatar-animation";
+import {
+  IMAGE_MAX_PIXELS,
+  imageType,
+  mediaByteLimit,
+} from "../relay/attachment-limits";
+import { avatarAnimationFit } from "./avatar-animation";
+
+const malformed = () => new Error("Image container is malformed.");
 
 /** Shared save policy; display-only inherited artwork may still fail validation. */
 export function avatarPictureError(value: string): string | undefined {
@@ -94,24 +106,28 @@ export async function readAnimatedAvatarImage(
   file: File,
   signal: AbortSignal,
 ): Promise<AnimatedAvatarFiles | "still-only" | undefined> {
-  if (file.type !== "image/gif" && file.type !== "image/webp") return;
-  if (!file.size || file.size > mediaByteLimit(file.type))
+  // The bytes decide the type, so a mislabelled animation meets the same
+  // limits as any other.
+  const type = imageType(new Uint8Array(await file.slice(0, 32).arrayBuffer()));
+  if (type !== "image/gif" && type !== "image/webp") return;
+  if (!file.size || file.size > mediaByteLimit(type))
     throw new UploadError("size");
   const bytes = new Uint8Array(await file.arrayBuffer());
   signal.throwIfAborted();
-  const type = imageType(bytes);
-  if (type !== file.type) return;
   const gif = type === "image/gif" ? readGif(bytes) : undefined;
+  // One frame is a still, and uploads as one.
   if (
     gif
       ? gif.frames < 2
-      : !webpChunks(bytes).some(({ kind }) => kind === "ANMF")
+      : webpChunks(bytes).filter(({ kind }) => kind === "ANMF").length < 2
   )
     return;
   const clean = gif ? gif.toBlob() : cleanWebp(bytes, true);
-  // What's uploaded must pass the check it meets again before it plays.
-  if (!playsAsAvatarAnimation(new Uint8Array(await clean.arrayBuffer())))
-    return "still-only";
+  // What's uploaded must pass the check it meets again before it plays. Only
+  // a readable animation over the budget is offered as a still.
+  const fit = avatarAnimationFit(new Uint8Array(await clean.arrayBuffer()));
+  if (fit === "malformed") throw malformed();
+  if (fit === "too-large") return "still-only";
   signal.throwIfAborted();
   const poster = await prepareAvatarStill(clean, signal);
   return { poster, animation: new File([clean], file.name, { type }) };
@@ -123,7 +139,15 @@ export async function prepareAvatarStill(
   signal: AbortSignal,
 ): Promise<File> {
   signal.throwIfAborted();
-  const image = await createImageBitmap(source);
+  // Checked from the header before decoding, as any image upload is.
+  const size = stillSize(new Uint8Array(await source.arrayBuffer()));
+  signal.throwIfAborted();
+  if (!size?.width || !size.height) throw malformed();
+  if (size.width * size.height > IMAGE_MAX_PIXELS)
+    throw new UploadError("dimensions");
+  const image = await createImageBitmap(source).catch(() => {
+    throw malformed();
+  });
   const canvas = document.createElement("canvas");
   try {
     signal.throwIfAborted();
@@ -149,6 +173,16 @@ export async function prepareAvatarStill(
     canvas.width = 0;
     canvas.height = 0;
   }
+}
+
+/** An image's canvas from its container, including a GIF frame that grows
+ * it; undefined for a type this can't read. */
+function stillSize(bytes: Uint8Array) {
+  const type = imageType(bytes);
+  if (type === "image/gif") return readGif(bytes);
+  if (type === "image/png") return headerDimensions(type, pngChunks(bytes));
+  if (type === "image/webp") return headerDimensions(type, webpChunks(bytes));
+  return undefined;
 }
 
 /** Upload both parts using the existing owner-signed picker upload. */

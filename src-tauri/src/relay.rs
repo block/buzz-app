@@ -31,7 +31,7 @@ pub(crate) use channel_writes::{
     relay_kit_prepare,
 };
 pub(crate) use kit::relay_kit_sign;
-mod media_blocks;
+pub(crate) mod media_blocks;
 mod media_cache;
 pub(crate) use media_cache::MediaCache;
 pub(crate) use media_cache::DIR as MEDIA_CACHE_DIR;
@@ -1881,6 +1881,22 @@ fn image_kind(response: &tauri::http::Response<Vec<u8>>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Forgets a community's saved images, from some channels or all of them,
+/// along with the blocks ranged reads share: those carry no channel, so all of
+/// the community's go. Nothing read before then is served, or saved again,
+/// without asking the relay.
+fn forget_media(
+    cache: &MediaCache,
+    origin: &Url,
+    channels: Option<media_cache::Channels>,
+) -> std::io::Result<()> {
+    media_blocks::clear(Some(origin));
+    match channels {
+        Some(channels) => cache.forget(origin, channels),
+        None => cache.clear(origin),
+    }
+}
+
 /// Forgets the images this device saved from some of a community's channels.
 #[tauri::command]
 pub(crate) async fn media_cache_forget(
@@ -1890,7 +1906,7 @@ pub(crate) async fn media_cache_forget(
 ) -> Result<()> {
     let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
     let cache = cache.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || cache.forget(&origin, channels))
+    tauri::async_runtime::spawn_blocking(move || forget_media(&cache, &origin, Some(channels)))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("Couldn't forget saved media: {error}"))
@@ -1904,7 +1920,7 @@ pub(crate) async fn media_cache_clear(
 ) -> Result<()> {
     let origin = Url::parse(&community).map_err(|_| "Invalid community URL")?;
     let cache = cache.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || cache.clear(&origin))
+    tauri::async_runtime::spawn_blocking(move || forget_media(&cache, &origin, None))
         .await
         .map_err(|error| error.to_string())?
         .map_err(|error| format!("Couldn't clear saved media: {error}"))

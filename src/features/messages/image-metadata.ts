@@ -7,9 +7,18 @@ const view = (b: Uint8Array) =>
 const invalid = () => new Error("Image container is malformed.");
 type Chunk = { kind: string; payload: Uint8Array; raw: Uint8Array };
 
-export function pngChunks(bytes: Uint8Array): Chunk[] {
+/** A file with more chunks than a reader allows. */
+export class TooManyChunks extends Error {
+  constructor() {
+    super("Image has too many chunks.");
+  }
+}
+const tooManyChunks = () => new TooManyChunks();
+/** `limit` stops reading as soon as there are more chunks than it. */
+export function pngChunks(bytes: Uint8Array, limit = Infinity): Chunk[] {
   const chunks: Chunk[] = [];
   for (let offset = 8; offset + 12 <= bytes.length; ) {
+    if (chunks.length >= limit) throw tooManyChunks();
     const length = view(bytes).getUint32(offset);
     const end = offset + length + 12;
     if (end > bytes.length) throw invalid();
@@ -144,9 +153,15 @@ export function cleanPng(
   }
   return new Blob(parts, { type: "image/png" });
 }
-function riffChunks(bytes: Uint8Array, start: number, end: number): Chunk[] {
+function riffChunks(
+  bytes: Uint8Array,
+  start: number,
+  end: number,
+  limit = Infinity,
+): Chunk[] {
   const result: Chunk[] = [];
   for (let offset = start; offset < end; ) {
+    if (result.length >= limit) throw tooManyChunks();
     if (offset + 8 > end) throw invalid();
     const length = view(bytes).getUint32(offset + 4, true);
     const next = offset + 8 + length + (length & 1);
@@ -160,11 +175,12 @@ function riffChunks(bytes: Uint8Array, start: number, end: number): Chunk[] {
   }
   return result;
 }
-export function webpChunks(bytes: Uint8Array): Chunk[] {
+/** `limit` stops reading as soon as there are more chunks than it. */
+export function webpChunks(bytes: Uint8Array, limit = Infinity): Chunk[] {
   if (bytes.length < 12) throw invalid();
   const end = view(bytes).getUint32(4, true) + 8;
   if (end < 12 || end > bytes.length) throw invalid();
-  return riffChunks(bytes, 12, end);
+  return riffChunks(bytes, 12, end, limit);
 }
 function riffChunk(kind: string, payload: Uint8Array): Uint8Array<ArrayBuffer> {
   const result = new Uint8Array(8 + payload.length + (payload.length & 1));

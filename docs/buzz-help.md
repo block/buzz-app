@@ -567,8 +567,8 @@ if that desktop app is up and running.
   stay still. It keeps its transparent background, and Reduce Motion keeps it
   still. The still stays visible while an animation loads or if it can't load.
   Animations can be up to 512 × 512 pixels, 3.5 MB and 64 frames at full size
-  (smaller ones can have more frames); a larger WebP, or GIF up to 10 MB, can
-  be used as a still picture. GIF and WebP avatars saved earlier play too,
+  (smaller ones can have up to 300 frames); a larger WebP, or GIF up to 10 MB,
+  can be used as a still picture. GIF and WebP avatars saved earlier play too,
   without uploading them again. To keep every uploaded avatar still, turn off
   **Settings → Appearance → Animate avatars**.
 - **Settings → Agent details → Environment variables** sets variables one local

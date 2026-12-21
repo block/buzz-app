@@ -152,6 +152,33 @@ it("counts GIF image descriptors and rejects truncated sub-blocks", () => {
   ).toBe(true);
 });
 
+it("caps frames at 300 however small the canvas, and stops reading at too many chunks", () => {
+  expect(playsAsAvatarAnimation(webpFrames(300, 1))).toBe(true);
+  expect(playsAsAvatarAnimation(webpFrames(301, 1))).toBe(false);
+  const head = new Uint8Array([71, 73, 70, 56, 57, 97, 1, 0, 1, 0, 0, 0, 0]);
+  const frame = new Uint8Array([44, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2, 68, 1, 0]);
+  const gif = (count: number) =>
+    join(
+      head,
+      ...Array.from({ length: count }, () => frame),
+      new Uint8Array([59]),
+    );
+  expect(playsAsAvatarAnimation(gif(300))).toBe(true);
+  expect(playsAsAvatarAnimation(gif(301))).toBe(false);
+  // Thousands of empty chunks between two frames.
+  const junk = (count: number) => {
+    const frames = webpFrames(2);
+    const output = join(
+      frames,
+      ...Array.from({ length: count }, () => riff("JUNK", new Uint8Array())),
+    );
+    view(output).setUint32(4, output.length - 8, true);
+    return output;
+  };
+  expect(playsAsAvatarAnimation(junk(100))).toBe(true);
+  expect(playsAsAvatarAnimation(junk(5000))).toBe(false);
+});
+
 it("uses the first range to skip still WebPs and oversized avatars", async () => {
   const still = new Uint8Array(
     readFileSync(
@@ -323,6 +350,97 @@ it("frees a desktop check slot whose response never arrives", async () => {
   } finally {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  }
+});
+
+it("frees a check slot from a relay that trickles bytes, after two minutes in all", async () => {
+  vi.useFakeTimers();
+  const gif = fixture("gif");
+  const relay = (name: string) =>
+    `https://relay.example/media/${name.repeat(64)}.gif`;
+  const slow = [relay("a"), relay("b")];
+  const healthy = relay("c");
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", (source: string, init: RequestInit) => {
+    requested.push(source);
+    if (source === healthy) return Promise.resolve(new Response(gif));
+    // One byte every 9 s: never a 10 s stall, never finished.
+    let sending: ReturnType<typeof setInterval> | undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        sending = setInterval(() => stream.enqueue(new Uint8Array(1)), 9_000);
+        init.signal?.addEventListener(
+          "abort",
+          () => {
+            clearInterval(sending);
+            stream.error(init.signal?.reason);
+          },
+          { once: true },
+        );
+      },
+      cancel: () => clearInterval(sending),
+    });
+    return Promise.resolve(new Response(body));
+  });
+  try {
+    const checks = Promise.allSettled(
+      [...slow, healthy].map((source) =>
+        avatarAnimationFits(source, undefined, new AbortController().signal),
+      ),
+    );
+    await vi.advanceTimersByTimeAsync(110_000);
+    expect(requested).not.toContain(healthy);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const [first, second, third] = await checks;
+    expect(first?.status).toBe("rejected");
+    expect(second?.status).toBe("rejected");
+    expect(third).toEqual({ status: "fulfilled", value: true });
+  } finally {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
+it("leaves the queue when a waiting check is cancelled, so it never takes a slot", async () => {
+  const gif = fixture("gif");
+  const relay = (name: string) =>
+    `https://relay.example/media/${name.repeat(64)}.gif`;
+  const held = new Map<string, () => void>();
+  const requested: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    (source: string) =>
+      new Promise<Response>((resolve) => {
+        requested.push(source);
+        held.set(source, () => resolve(new Response(gif)));
+      }),
+  );
+  const check = (source: string, signal = new AbortController().signal) =>
+    avatarAnimationFits(source, undefined, signal);
+  try {
+    const running = [check(relay("d")), check(relay("e"))];
+    await vi.waitFor(() => expect(requested).toHaveLength(2));
+    const cancel = new AbortController();
+    const queued = check(relay("f"), cancel.signal);
+    cancel.abort();
+    await expect(queued).rejects.toBeDefined();
+    for (const answer of held.values()) answer();
+    await Promise.all(running);
+    // Both slots are free again: two new checks start at once.
+    const next = [check(relay("1")), check(relay("2"))];
+    await vi.waitFor(() =>
+      expect(requested).toEqual([
+        relay("d"),
+        relay("e"),
+        relay("1"),
+        relay("2"),
+      ]),
+    );
+    held.get(relay("1"))?.();
+    held.get(relay("2"))?.();
+    expect(await Promise.all(next)).toEqual([true, true]);
+  } finally {
+    vi.unstubAllGlobals();
   }
 });
 

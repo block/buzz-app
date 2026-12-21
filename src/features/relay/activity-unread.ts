@@ -387,15 +387,17 @@ class RelayRows {
     return this.store.isCarried;
   }
 
-  /** Whether the relay lists `target` not unread, in a list read within
-   * `ROW_TRUSTED_MS` and after carryover. A muted row is never unread. */
+  /** Whether the relay lists `target` read, in a list read or write echo
+   * within `ROW_TRUSTED_MS` and after carryover. A muted row never does: it
+   * is never unread, so Mark as unread on another device would not show. */
   listsRead(target: ReadTarget) {
     const row = this.row(target);
     return (
       this.loaded() &&
-      this.store.readWithin(ROW_TRUSTED_MS) &&
       !!row &&
-      !row.unread
+      !row.unread &&
+      !row.muted &&
+      this.store.rowWithin(row, ROW_TRUSTED_MS)
     );
   }
 
@@ -411,10 +413,10 @@ class RelayRows {
   }
 }
 
-/** How long a list read is trusted to say a row is still read, so a repeated
- * mark can be skipped. Another device's Mark as unread reaches this one only
- * with the next read, so a reread after this long always writes. Focus reads
- * the list again after the same span. */
+/** How long a list read or write echo is trusted to say a row is still read,
+ * so a repeated mark can be skipped. Another device's Mark as unread reaches
+ * this one only with the next read, so a reread after this long always
+ * writes. Focus reads the list again after the same span. */
 const ROW_TRUSTED_MS = 10_000;
 /** Rows, and messages per row, whose sent marks are remembered. */
 const SENT_ROWS = 256;
@@ -580,9 +582,6 @@ class ActivityIntents {
   }
 }
 
-/** The messages each kind of mark already went out for, per row. */
-type SentMarks = Map<string, { connection: unknown; ids: string[] }>;
-
 type Send = (
   intents: readonly ReadIntent[],
   captured?: ReadonlyMap<ReadIntent, CapturedRowPreview>,
@@ -697,16 +696,16 @@ function relayReading(
   send: Send,
   tagsYou: (id: string) => boolean,
   connection: () => unknown,
-  sent: SentMarks,
 ) {
+  /** The messages each kind of mark already went out for, per row. */
+  const sent = new Map<string, { connection: unknown; ids: string[] }>();
   /** `ids` less those already sent as `type` for this row, recording them.
-   * A send is remembered only while a recent list read lists the row read on
-   * the same connection: a refused mark, a new message or Mark as unread on
-   * another device lists the row unread again once read, Mark as unread here
-   * forgets the row's sends, and a reconnect forgets every send. A muted row
-   * never lists unread, so another device's Mark as unread on it, a dropped
-   * mark on it, or a dropped `mark_read`, stays remembered until the read
-   * gets old. */
+   * A send is remembered only while a recent list read or write echo lists
+   * the row read on the same connection: a refused mark, a new message or
+   * Mark as unread on any device lists the row unread again once read, and a
+   * reconnect forgets every send. A dropped `mark_read` leaves the row as it
+   * was, so it stays remembered until one of those happens or the read gets
+   * old. */
   const unsent = (
     type: ReadIntent["type"],
     target: ActivityTarget,
@@ -1029,14 +1028,7 @@ export function createActivityUnread({
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
-  const sentMarks: SentMarks = new Map();
   const send: Send = (sent, captured) => {
-    // Mark as unread here makes the row's next reads go out again, a muted
-    // row's too, though it never lists unread.
-    for (const { type, target } of sent)
-      if (type === "mark_unread")
-        for (const kind of ["mark_through", "mark_read"])
-          sentMarks.delete(`${kind}:${scopeKeyOf(target)}`);
     if (sent.length) void store.send(sent, captured).catch(() => {});
   };
   const tagsYou = (id: string) => {
@@ -1048,15 +1040,7 @@ export function createActivityUnread({
     ...(display === "relay"
       ? rowViews(base, rows, store, event, projection)
       : {}),
-    reading: relayReading(
-      base,
-      rows,
-      intents,
-      send,
-      tagsYou,
-      connection,
-      sentMarks,
-    ),
+    reading: relayReading(base, rows, intents, send, tagsYou, connection),
     ...readMarks(base, intents, send),
     ...rowMarks(base, rows, store, event, display, intents, send),
   });

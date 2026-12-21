@@ -970,6 +970,9 @@ it.each([
     await h.dwell(bottom, [h.first.id, next.id]);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(h.marks).toHaveLength(sent);
+    // Once that read is old, rereading writes once, not on every dwell.
+    for (let at = 0; at < 5; at++) await h.dwell(bottom, [h.first.id, next.id]);
+    expect(h.marks).toHaveLength(sent + 1);
   },
 );
 

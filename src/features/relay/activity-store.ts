@@ -432,6 +432,8 @@ export class ActivityStore {
   private failures = 0;
   private retryAt = 0;
   private lastReadSuccessAt = 0;
+  /** When a write echo last refreshed each row, since the last list read. */
+  private echoedAt = new Map<string, number>();
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private reading: Promise<void> | undefined;
   private again = false;
@@ -555,11 +557,14 @@ export class ActivityStore {
     return this.refreshed;
   }
 
-  /** Whether a list read succeeded within the last `ms`. */
-  readWithin(ms: number) {
-    return (
-      this.lastReadSuccessAt > 0 && this.now() - this.lastReadSuccessAt < ms
+  /** Whether a list read, or a write echo of `row`, landed within the last
+   * `ms`. */
+  rowWithin(row: ActivityRow, ms: number) {
+    const at = Math.max(
+      this.lastReadSuccessAt,
+      this.echoedAt.get(activityRowKey(row)) ?? 0,
     );
+    return at > 0 && this.now() - at < ms;
   }
 
   /** Resolves after the first successful read this session, starting one if
@@ -895,6 +900,7 @@ export class ActivityStore {
       this.failures = 0;
       this.retryAt = 0;
       this.lastReadSuccessAt = this.now();
+      this.echoedAt.clear();
       this.status = "ready";
       this.persist(
         !page ||
@@ -1044,6 +1050,7 @@ export class ActivityStore {
       const lastSeq = this.rowReadSeq.get(activityRowKey(row)) ?? 0;
       if (lastSeq > readSeqAtDispatch) continue;
       this.list.put(row, true);
+      this.echoedAt.set(activityRowKey(row), this.now());
       applied.push(row);
     }
     return applied;
@@ -1308,6 +1315,7 @@ export class ActivityStore {
     this.stopTimers();
     this.refreshed = false;
     this.lastReadSuccessAt = 0;
+    this.echoedAt.clear();
     if (this.held.length || this.heldInFlight.length) this.healthSeq++;
     this.held = [];
     this.heldInFlight = [];

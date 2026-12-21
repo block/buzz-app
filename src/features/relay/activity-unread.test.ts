@@ -466,42 +466,28 @@ test("staying at the bottom marks through once while the relay row stays read", 
   ]);
 });
 
-test("rereading a muted channel sends its marks once", async () => {
+test("rereading a muted channel marks it every time", async () => {
+  // A muted row never lists unread, so Mark as unread on another device
+  // would not show: every reread must clear it.
   const post = message(peer, CHANNEL, "post", 100);
-  const sent = message(peer, CHANNEL, "also sent", 200, [
-    ["e", post.id, "", "root"],
-    ["e", post.id, "", "reply"],
-    ["broadcast", "1"],
-  ]);
   const h = await setup(
-    [post, sent],
+    [post],
     [
       conversationRow(CHANNEL, {
         unread: false,
         muted: true,
-        preview: sent.id,
+        preview: post.id,
       }),
     ],
   );
   await h.loaded();
-  for (let at = 0; at < 3; at++) {
+  for (let at = 0; at < 2; at++) {
     const reading = h.unread.reading(CHANNEL);
-    reading.view([post.id, sent.id], () => true);
+    reading.view([post.id], () => true);
     await reading.catchUp(post.id);
     await vi.waitFor(() => expect(h.store.heldCount).toBe(0));
   }
-  expect(h.sent).toHaveLength(1);
-  // Marked unread here, the next reread marks it again: the muted row still
-  // lists not unread.
-  await h.unread.markUnreadLocal({ kind: "channel", channelId: CHANNEL });
-  const reading = h.unread.reading(CHANNEL);
-  reading.view([post.id, sent.id], () => true);
-  await reading.catchUp(post.id);
-  await h.written(3);
-  expect(h.sent.at(-1)?.map(({ type }) => type)).toEqual([
-    "mark_through",
-    "mark_through",
-  ]);
+  expect(h.sent).toHaveLength(2);
 });
 
 const ROOT = hex("9");

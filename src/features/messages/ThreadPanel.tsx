@@ -122,6 +122,9 @@ import { JumpToLatestButton } from "./JumpToLatestButton";
 import { correctScrollTop } from "./scroll-correction";
 import { contentSelector } from "./useFloatingActionBar";
 import { markThreadRoot } from "./missing-thread-roots";
+import { splitPartition } from "../relay/partition";
+import { telemetryEmitter } from "../telemetry/emitter";
+import type { ThreadOpenMode } from "../telemetry/thread-events";
 
 export type ThreadPanelProps = {
   intro?: ReactNode;
@@ -797,6 +800,30 @@ function OwnedThreadPanel({
     <MessageLoading label="Loading thread…" placeholders={false} />
   );
 }
+
+function startThreadOpen(scope: string, signal?: AbortSignal) {
+  const community = splitPartition(scope)?.communityOrigin;
+  if (!community || document.hidden) return null;
+  const emit = telemetryEmitter.capture("thread", community, {
+    requireCommunities: true,
+  });
+  if (!emit) return null;
+  const start = performance.now();
+  return (snapshot: ThreadSnapshot, openMode: ThreadOpenMode) => {
+    if (document.hidden || signal?.aborted) return;
+    emit({
+      version: 1,
+      type: "threadOpen",
+      community,
+      renderer: "full",
+      openMode,
+      resumed: !!snapshot.resumed,
+      loadedReplies: snapshot.replies.length,
+      mountToPositionedMs: Math.round(performance.now() - start),
+    });
+  };
+}
+
 function ThreadMessages({
   localOnly,
   intro,
@@ -888,6 +915,16 @@ function ThreadMessages({
   onOpenMediaReview?: ThreadPanelProps["onOpenMediaReview"];
   canOpenLink?: ((target: string) => boolean) | undefined;
 }) {
+  // Start before rendering cached rows. A late subscriber can't inherit an open.
+  const timing = useRef<ReturnType<typeof startThreadOpen> | undefined>(
+    undefined,
+  );
+  if (timing.current === undefined) {
+    timing.current = startThreadOpen(
+      scope,
+      navigation?.signal ?? presented?.signal,
+    );
+  }
   const channelAccess = useListedChannel(
     session.channels,
     channelId,
@@ -1498,8 +1535,12 @@ function ThreadMessages({
     captureResizePosition();
     readingSettled.current = true;
     readingPositioned(scroller.current);
+    // Earlier input may have already set initialPositioned. Only the reveal
+    // knows when this specific row has reached the viewport.
+    timing.current?.(view.snapshot(), "exact");
+    timing.current = null;
     navigation?.complete({ status: "opened" });
-  }, [captureResizePosition, navigation, selectedOffset]);
+  }, [captureResizePosition, navigation, selectedOffset, view]);
   const bumpIntent = useCallback(() => {
     intent.current++;
   }, []);
@@ -3410,6 +3451,48 @@ function ThreadMessages({
     (snapshot.canLoadMore ||
       snapshot.limited ||
       (snapshot.targetStatus !== undefined && firstRead));
+  // Input can dismiss positioning while only the loader is mounted. Wait for
+  // the unread decision and a row we can show. Exact reveals finish above.
+  useLayoutEffect(() => {
+    const pending = timing.current;
+    if (!pending) return;
+    const discard = () => {
+      timing.current = null;
+    };
+    if (
+      active === false ||
+      composerShown === false ||
+      body ||
+      document.hidden ||
+      routePending ||
+      selectionFailure ||
+      failure ||
+      snapshot.status === "error" ||
+      snapshot.recovering
+    ) {
+      discard();
+      return;
+    }
+    if (
+      initialPositioned &&
+      !revealSelected &&
+      (!navigation || positionedVisit) &&
+      unreadBoundary !== undefined &&
+      (snapshot.status === "ready" ||
+        snapshot.resumed ||
+        showOlderPageStatus) &&
+      (snapshot.replies.length || (snapshot.root && !rootHeld))
+    ) {
+      discard();
+      pending(
+        snapshot,
+        returning ? "restored" : unreadBoundary ? "unread" : "latest",
+      );
+      return;
+    }
+    document.addEventListener("visibilitychange", discard, { once: true });
+    return () => document.removeEventListener("visibilitychange", discard);
+  });
   const focusArchivedHistory = useCallback(() => {
     const history = scroller.current;
     if (

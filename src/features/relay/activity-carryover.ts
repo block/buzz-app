@@ -346,6 +346,12 @@ type PendingMove = {
   heldCursor: number;
 };
 
+function flushRefresh(pending: PendingMove) {
+  const refresh = pending.refresh;
+  delete pending.refresh;
+  refresh?.();
+}
+
 async function finishCarryover(
   store: ActivityStore,
   pending: PendingMove,
@@ -361,6 +367,9 @@ async function finishCarryover(
     pending.manualMarks = undefined;
   }
   pending.carriesSettled = false;
+  // Start the read before held writes capture the store's read sequence.
+  // Otherwise its stale snapshot can suppress their acknowledgements.
+  flushRefresh(pending);
   store.settleCarryover(pending.carriedScopes, pending.heldCursor);
   return { kind: "done" };
 }
@@ -481,8 +490,7 @@ export function createCarryover(
     try {
       moved = await move(source, store, mutes, pending, () => closed);
     } finally {
-      if (!closed) pending.refresh?.();
-      delete pending.refresh;
+      if (!closed) flushRefresh(pending);
     }
     if (moved.kind === "done" || closed) {
       failures = 0;

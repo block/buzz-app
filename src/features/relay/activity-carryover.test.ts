@@ -16,10 +16,12 @@ import {
   DM,
   firstPage,
   hex,
+  holdWrites,
   ME,
   memoryStorage,
   ROOT,
   scriptedRelay,
+  threadRow,
   totals,
 } from "./activity-relay-fixture";
 import type { ReadSyncSnapshot } from "./read-state";
@@ -609,3 +611,53 @@ it.each(["success", "unknown carry", "manual backoff"])(
     c.dispose();
   },
 );
+
+it("keeps a held thread read acknowledged before the debounced refresh", async () => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  const unread = threadRow(ROOT, CHANNEL);
+  relay.read(firstPage([unread]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    nipRsSettled: true,
+    postWriteSyncDebounceMs: 1000,
+  });
+  stores.push(store);
+  await store.sync();
+  store.settleMutes();
+  const target = { channelId: CHANNEL, rootId: ROOT };
+  const { carryover: c } = start(
+    makeSource({
+      planCarryover: async () => ({
+        kind: "ready",
+        targets: [],
+        manualThreads: [target],
+      }),
+    }),
+    store,
+  );
+  const gate = holdWrites(relay);
+  relay.write(applied(1));
+  relay.read({ rows: [unread], totals: null, marker: "100.6" });
+  relay.write(applied(1, [threadRow(ROOT, CHANNEL, { unread: false })]));
+  const run = c.run();
+  await gate.arrived();
+  await store.send([{ type: "mark_through", target, messageId: hex("b") }]);
+  gate.release();
+  await run;
+  await gate.arrived();
+  try {
+    // Return the still-unread snapshot before acknowledging the held read.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.sinceReadCompleted).toBe(1);
+  } finally {
+    gate.release();
+  }
+  await store.whenFlushed();
+  expect(relay.reads()).toHaveLength(2);
+  expect(store.snapshot().rows.get(`thread:${ROOT}`)).toMatchObject({
+    unread: false,
+  });
+  c.dispose();
+});

@@ -135,9 +135,10 @@ for (const [index, [name, direction]] of legs.entries())
           timeoutMs: 60_000,
           work: { distance: DISTANCE, scrollTopBefore: top },
         });
-        await rest();
+        // Before the rest: frames after the gesture would only dilute it.
         const seen = await unfilled.evaluate((stop) => stop());
         await unfilled.dispose();
+        await rest();
         const times = sample.recording.frames.map(({ t }) => t);
         Object.assign(sample.metrics, scrollCadence(sample.recording), {
           lateMs: times

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { queueLoad, scrolling } from "../../shared/design-system/image-queue";
 import {
   imageOutcome,
@@ -33,20 +33,23 @@ type EmojiImageProps = { src: string; literal: string; fallback: ReactNode };
 
 /** Hundreds can mount at once, so each waits its turn in an empty box: an
  * `<img>` without a source would lay out its alt text. One whose outcome is
- * known starts at once unless scrolling, to paint in a remounted row's first
- * frame. */
+ * known starts at once unless the reader is scrolling it, to paint in a
+ * remounted row's first frame. */
 function QueuedEmoji(props: EmojiImageProps) {
   const { src, literal } = props;
-  const [atOnce] = useState(
-    () => imageOutcome(src) !== undefined && !scrolling(),
+  const [start, setStart] = useState<"atOnce" | "queued" | undefined>(() =>
+    imageOutcome(src) !== undefined && !scrolling() ? "atOnce" : undefined,
   );
-  const [started, setStarted] = useState(atOnce);
   const box = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!started && box.current)
-      return queueLoad(box.current, () => setStarted(true));
-  }, [started]);
-  if (started) return <EmojiImage {...props} queued={!atOnce} />;
+  useLayoutEffect(() => {
+    if (start || !box.current) return;
+    // Something is scrolling; before the first paint, see whether it is what
+    // holds this emoji.
+    if (imageOutcome(src) !== undefined && !scrolling(box.current))
+      return setStart("atOnce");
+    return queueLoad(box.current, () => setStart("queued"));
+  }, [start, src]);
+  if (start) return <EmojiImage {...props} queued={start === "queued"} />;
   return (
     <span
       ref={box}

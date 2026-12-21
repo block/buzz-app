@@ -46,9 +46,9 @@ test("a team's tag and its preview say who the message didn't notify", async ({
 }, testInfo) => {
   await page.setViewportSize({ width: 720, height: 560 });
   for (const theme of ["light", "dark"])
-    for (const notified of [5, 2, 0]) {
+    for (const notified of [6, 2, 0]) {
       await page.goto(
-        `/tests/fixtures/team-peek.html?members=5&notified=${notified}&theme=${theme}`,
+        `/tests/fixtures/team-peek.html?members=6&notified=${notified}&theme=${theme}`,
       );
       const chip = page.getByRole("button", { name: "Team Spy Kids" });
       await expect(chip).toHaveCSS(
@@ -61,12 +61,16 @@ test("a team's tag and its preview say who the message didn't notify", async ({
       });
       await expect(
         preview.getByRole("button", { name: /, not notified$/ }),
-      ).toHaveCount(5 - notified);
+      ).toHaveCount(6 - notified);
       await expect(preview.locator("img:not([data-loaded])")).toHaveCount(0);
       await expect(preview).toHaveCSS("opacity", "1");
       await page.screenshot({
-        path: testInfo.outputPath(`${theme}-notified-${notified}-of-5.png`),
+        path: testInfo.outputPath(`${theme}-notified-${notified}-of-6.png`),
       });
+      if (!notified) {
+        await preview.locator(".tabler-icon-bell-off").first().hover();
+        await expect(page.getByRole("tooltip")).toHaveText("Not notified");
+      }
     }
 });
 

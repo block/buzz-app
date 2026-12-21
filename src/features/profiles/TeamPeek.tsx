@@ -9,10 +9,11 @@ import {
   type ReactElement,
   type RefObject,
 } from "react";
-import { UsersIcon } from "../../shared/design-system/icons";
+import { BellSlashIcon, UsersIcon } from "../../shared/design-system/icons";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { NavigationItem } from "../../shared/design-system/ui/NavigationItem";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import { avatarMedia } from "../../shared/avatar-source";
 import { formatPublicKey } from "../../shared/identity/public-key";
 import { AgentAvatar } from "../agents/AgentAvatar";
@@ -87,7 +88,16 @@ function Member({
         ref={first}
         label={name}
         aria-label={`View ${name} profile${notified ? "" : ", not notified"}`}
-        trailing={notified ? undefined : "Not notified"}
+        // An icon, so the name keeps the row's width; the label above says it.
+        trailing={
+          notified ? undefined : (
+            <Tooltip content="Not notified">
+              <span className={styles.unnotified} aria-hidden="true">
+                <BellSlashIcon size={16} />
+              </span>
+            </Tooltip>
+          )
+        }
         disabled={!target}
         onClick={() => target && onOpen(target)}
         icon={

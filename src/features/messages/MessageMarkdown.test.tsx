@@ -1735,7 +1735,7 @@ it.each([
       within(preview)
         .getAllByRole("button", { name: /profile/, hidden: true })
         .map((row) =>
-          row.textContent?.endsWith("Not notified")
+          row.getAttribute("aria-label")?.endsWith(", not notified")
             ? "not notified"
             : "notified",
         ),

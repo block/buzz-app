@@ -31,6 +31,9 @@
   flex: none;
   min-width: 0;
 }
+.unnotified {
+  display: flex;
+}
 /* With no actions below, the last row keeps the name's distance from the edge. */
 .members:last-child {
   padding-bottom: var(--space-2);

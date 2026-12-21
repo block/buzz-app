@@ -1214,7 +1214,10 @@ export class ActivityStore {
    * gate, and returns each intent's outcome plus any `Retry-After` wait so
    * callers stop immediately on rate-limit/error responses and back off
    * cleanly. */
-  carry = async (intents: readonly ReadIntent[]): Promise<CarryResult> => {
+  carry = async (
+    intents: readonly ReadIntent[],
+    deferred?: { refresh?: () => void },
+  ): Promise<CarryResult> => {
     if (this.closed || !intents.length)
       return {
         outcomes: [],
@@ -1275,8 +1278,13 @@ export class ActivityStore {
     const result = this.writing.then(job);
     this.writing = result.catch(() => {});
     const settled = await result;
-    if (!this.closed && epoch === this.epoch && !settled.failed)
-      void this.sync();
+    if (!settled.failed) {
+      const refresh = () => {
+        if (!this.closed && epoch === this.epoch) void this.sync();
+      };
+      if (deferred) deferred.refresh = refresh;
+      else refresh();
+    }
     return settled;
   };
 

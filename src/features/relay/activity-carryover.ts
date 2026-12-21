@@ -93,10 +93,17 @@ export function carryBackoff(failures: number, random: () => number) {
  * a 200 response, and stopping immediately on any failed HTTP request or
  * `Retry-After` wait so the caller honours backoff and rate limits without
  * replaying already-applied batches. */
-async function settle(store: ActivityStore, intents: readonly ReadIntent[]) {
+async function settle(
+  store: ActivityStore,
+  intents: readonly ReadIntent[],
+  deferred?: { refresh?: () => void },
+) {
   let left = intents;
   for (let attempt = 0; attempt < ATTEMPTS && left.length; attempt++) {
-    const { outcomes, retryAfterMs, failed } = await store.carry(left);
+    const { outcomes, retryAfterMs, failed } = await store.carry(
+      left,
+      deferred,
+    );
     left = left.filter((_, index) => {
       const outcome = outcomes[index];
       return !outcome || outcome === "unknown";
@@ -316,6 +323,9 @@ const sameSet = (a: ReadonlySet<string>, b: ReadonlySet<string> | undefined) =>
 type MoveOutcome = { kind: "done" } | { kind: "retry"; retryAfterMs: number };
 
 type PendingMove = {
+  /** One refresh for all successful writes in this attempt, even if the
+   * second phase backs off or a mute change forces a new plan. */
+  refresh?: () => void;
   carries: readonly ReadIntent[] | undefined;
   /** Whole-thread `mark_unread` intents sent after every `carry_unread`
    * settles so hand-marked threads do not expire after 30 days. */
@@ -342,7 +352,7 @@ async function finishCarryover(
   isClosed: () => boolean,
 ): Promise<MoveOutcome> {
   if (pending.manualMarks?.length) {
-    const res = await settle(store, pending.manualMarks);
+    const res = await settle(store, pending.manualMarks, pending);
     if (isClosed()) return { kind: "done" };
     if (!res.done) {
       pending.manualMarks = res.remaining;
@@ -418,7 +428,11 @@ async function move(
     for (const target of manualThreads)
       pending.carriedScopes.add(`${target.channelId}/${target.rootId}`);
   }
-  const res = await settle(store, carryBatch);
+  const res = await settle(
+    store,
+    carryBatch,
+    pending.manualMarks ? pending : undefined,
+  );
   if (isClosed()) return { kind: "done" };
   if (mutesChanged()) {
     pending.carries = undefined;
@@ -463,7 +477,13 @@ export function createCarryover(
   };
   async function attempt() {
     if (store.isCarried || !readyMutes(source, store, mutes)) return;
-    const moved = await move(source, store, mutes, pending, () => closed);
+    let moved: MoveOutcome;
+    try {
+      moved = await move(source, store, mutes, pending, () => closed);
+    } finally {
+      if (!closed) pending.refresh?.();
+      delete pending.refresh;
+    }
     if (moved.kind === "done" || closed) {
       failures = 0;
       return;

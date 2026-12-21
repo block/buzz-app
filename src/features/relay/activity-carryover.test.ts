@@ -538,63 +538,74 @@ it("plans again when mutes change before a failed carry batch is resent", async 
   c.dispose();
 });
 
-it("sends mark_unread after carry_unread settles for hand-marked threads only", async () => {
-  const plainRoot = hex("1");
-  const manualRoot = hex("2");
-  const { relay, store } = makeStore([
-    conversationRow(CHANNEL, { unread: true }),
-  ]);
-  await store.sync();
-  // First carry POST leaves plainRoot unknown so carry_unread must retry
-  // before any mark_unread closes carryover on the relay.
-  relay.write({
-    outcomes: [{ status: "unknown", retryable: true }],
-    rows: [],
-  });
-  relay.write(applied(1)); // retried carry_unread for plainRoot
-  relay.read({ rows: [], totals: null, marker: "100.6" });
-  relay.write(applied(1)); // mark_unread for manualRoot only
-  relay.read({ rows: [], totals: null, marker: "100.7" });
+it.each(["success", "unknown carry", "manual backoff"])(
+  "refreshes once after ordered carry and manual writes (%s)",
+  async (scenario) => {
+    vi.useFakeTimers();
+    const plainRoot = hex("1");
+    const manualRoot = hex("2");
+    const { relay, store } = makeStore([
+      conversationRow(CHANNEL, { unread: true }),
+    ]);
+    await store.sync();
+    const retry = scenario === "unknown carry";
+    const backoff = scenario === "manual backoff";
+    if (retry)
+      relay.write({
+        outcomes: [{ status: "unknown", retryable: true }],
+        rows: [],
+      });
+    relay.write(applied(1));
+    if (backoff) relay.write({}, { status: 503 });
+    else relay.write(applied(1));
+    relay.read({ rows: [], totals: null, marker: "100.6" });
 
-  const { carryover: c } = start(
-    makeSource({
-      channels: [{ id: CHANNEL, dm: false }],
-      planCarryover: async () => ({
-        kind: "ready",
-        targets: [{ channelId: CHANNEL, rootId: plainRoot }],
-        manualThreads: [{ channelId: CHANNEL, rootId: manualRoot }],
+    const { carryover: c } = start(
+      makeSource({
+        channels: [{ id: CHANNEL, dm: false }],
+        planCarryover: async () => ({
+          kind: "ready",
+          targets: [{ channelId: CHANNEL, rootId: plainRoot }],
+          manualThreads: [{ channelId: CHANNEL, rootId: manualRoot }],
+        }),
       }),
-    }),
-    store,
-  );
-  store.settleMutes();
-  await c.run();
-  expect(store.isCarried).toBe(true);
-  expect(relay.writes().map((w) => w.body)).toEqual([
-    {
+      store,
+    );
+    store.settleMutes();
+    await c.run();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.isCarried).toBe(!backoff);
+    const carry = {
       intents: [
         {
           type: "carry_unread",
           target: { channel_id: CHANNEL, root_id: plainRoot },
         },
       ],
-    },
-    {
-      intents: [
-        {
-          type: "carry_unread",
-          target: { channel_id: CHANNEL, root_id: plainRoot },
-        },
-      ],
-    },
-    {
+    };
+    const mark = {
       intents: [
         {
           type: "mark_unread",
           target: { channel_id: CHANNEL, root_id: manualRoot },
         },
       ],
-    },
-  ]);
-  c.dispose();
-});
+    };
+    expect(relay.sent.slice(1).map(({ body, path }) => body ?? path)).toEqual([
+      carry,
+      ...(retry ? [carry] : []),
+      mark,
+      "/me/activity?since=100.5",
+    ]);
+    if (backoff) {
+      relay.write(applied(1));
+      relay.read({ rows: [], totals: null, marker: "100.7" });
+      await vi.advanceTimersByTimeAsync(carryBackoff(0, () => 0));
+      expect(store.isCarried).toBe(true);
+      expect(relay.sent.slice(4).map(({ body, path }) => body ?? path)).toEqual(
+        [mark, "/me/activity?since=100.6"],
+      );
+    }
+    c.dispose();
+  },
+);

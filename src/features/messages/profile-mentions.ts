@@ -67,9 +67,9 @@ type Part = {
   team?: TeamMention | undefined;
 };
 /** Display only: signed recipients bound by an unedited body's exact known names.
- * A person's qualified `@Name (<hex>)` binds first, then a tagged team's exact
- * `@name`, so a member's name inside it stays part of the team; sends qualify
- * a person whose name could be read as a team's.
+ * A person's qualified `@Name (<hex>)` binds first, then the longest name of a
+ * tagged team or person. A team wins a tie: sends qualify a person who shares
+ * its name.
  * This does not infer notification intent or resolve a name against a directory. */
 export function profileMentionParts(
   row: Pick<
@@ -189,13 +189,6 @@ export function profileMentionParts(
         !QUALIFIER.test(text.slice(i + 1 + name.length)) &&
         !spansSeam(i, i + 1 + name.length),
     );
-    if (team) {
-      const end = i + 1 + team.name.length;
-      if (i > plain) parts.push({ text: text.slice(plain, i) });
-      parts.push({ text: text.slice(i, end), team });
-      plain = i = end;
-      continue;
-    }
     const fits = (name: string) =>
       !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
       !(
@@ -250,6 +243,14 @@ export function profileMentionParts(
             handles.get(handle) as ReadonlySet<string>,
           ]
         : named;
+    // The longest name wins across teams and people, and a team wins a tie.
+    if (team && (candidate?.[0].length ?? 0) <= team.name.length) {
+      const end = i + 1 + team.name.length;
+      if (i > plain) parts.push({ text: text.slice(plain, i) });
+      parts.push({ text: text.slice(i, end), team });
+      plain = i = end;
+      continue;
+    }
     if (!candidate) {
       i++;
       continue;

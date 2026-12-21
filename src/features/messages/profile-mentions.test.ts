@@ -50,23 +50,28 @@ it("a tagged team's name binds as one span over a member name inside it, and an 
     { text: content },
   ]);
 });
-it("a person's qualified name binds ahead of a team whose name it is or starts with", () => {
+it("the longest name wins across teams and people, a team wins a tie, and a qualified name beats a team", () => {
   const people = new Map([
-    [alice, { name: "Crew Lead" }],
-    [mic, { name: "Crew" }],
+    [alice, { name: "Ops Lead" }],
+    [mic, { name: "Ops" }],
   ]);
-  const team = { name: "Crew", members: [alice] };
+  const team = { name: "Ops", members: [alice] };
+  const longTeam = { name: "Ops Lead Crew", members: [alice] };
   const bound = (content: string) =>
     profileMentionParts(
-      { ...row, content, teamMentions: [team] },
+      { ...row, content, teamMentions: [team, longTeam] },
       people,
     ).filter((part) => part.target || part.team);
   expect(
-    bound(`@Crew (${mic}) @Crew @Crew Lead (${alice}) @Crew (${other})`),
+    bound(
+      `@Ops Lead @Ops @Ops Lead Crew @Ops (${mic}) @Ops Lead (${alice}) @Ops (${other})`,
+    ),
   ).toEqual([
-    { text: `@Crew (${mic})`, target: profileTarget(mic) },
-    { text: "@Crew", team },
-    { text: `@Crew Lead (${alice})`, target: profileTarget(alice) },
+    { text: "@Ops Lead", target: profileTarget(alice) },
+    { text: "@Ops", team },
+    { text: "@Ops Lead Crew", team: longTeam },
+    { text: `@Ops (${mic})`, target: profileTarget(mic) },
+    { text: `@Ops Lead (${alice})`, target: profileTarget(alice) },
   ]);
 });
 it.each([

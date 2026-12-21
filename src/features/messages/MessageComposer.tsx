@@ -81,7 +81,6 @@ import {
   editMentionText,
   messageEditDraft,
   messageEditText,
-  withTeamChips,
 } from "./message-edit";
 import { MEDIA_TARGET_TAG, type ChannelMessage } from "../relay/contracts";
 import { useListedChannel } from "../relay/listed-channel";
@@ -2789,16 +2788,7 @@ function Composer({
         : text.endsWith(`\n\n${links}`)
           ? text.slice(0, -links.length - 2)
           : undefined;
-    // A team chip it was sent with is one again, so the send tags the team.
-    const profiles = session.profiles.snapshot();
-    const next = withTeamChips(
-      editDraft(caption ?? text),
-      row?.teamMentions ?? [],
-      (pubkey) =>
-        profiles.get(pubkey)?.name ||
-        row?.mentionLabels?.find((label) => label.id === pubkey)?.names[0] ||
-        pubkey.slice(0, 8),
-    );
+    const next = editDraft(caption ?? text);
     const at = item.sendAt ?? Math.floor(Date.now() / 1000);
     const kept = (name: string, marker?: string) =>
       item.message?.tags.find(

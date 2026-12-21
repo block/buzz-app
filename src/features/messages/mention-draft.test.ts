@@ -362,21 +362,17 @@ it("a team draft its member chips take past the limit keeps every member in an o
   );
 });
 
-it("qualifies a person whose name could be read as a tagged team's", () => {
+it("qualifies a person who shares a tagged team's name, in any case, and nobody else", () => {
   const mic = "d".repeat(64),
     crew = "e".repeat(64),
     lead = "f".repeat(64);
-  const text = "@Crew @Crew @Crew Lead @Crewman";
   const draft = typedDraft({
-    text,
+    text: "@Crew @crew @Crew Lead",
     recipients: [
       { pubkey: mic, name: "Mic", team: "Crew", start: 0, end: 5 },
-      { pubkey: crew, name: "Crew", start: 6, end: 11 },
+      { pubkey: crew, name: "crew", start: 6, end: 11 },
       { pubkey: lead, name: "Crew Lead", start: 12, end: 22 },
-      { pubkey: mic, name: "Crewman", start: 23, end: 31 },
     ],
   });
-  expect(composerMarkdown(draft)).toBe(
-    `@Crew @Crew (${crew}) @Crew Lead (${lead}) @Crewman`,
-  );
+  expect(composerMarkdown(draft)).toBe(`@Crew @crew (${crew}) @Crew Lead`);
 });

@@ -106,6 +106,7 @@ import { READ_STATE_TIMESTAMP_REFUSAL } from "../src/features/relay/read-state-h
 import {
   activityApiSupported,
   activityFailure,
+  carryStateSupported,
 } from "../src/features/relay/activity-api.ts";
 import {
   ActivityResponseTooLarge,
@@ -453,6 +454,11 @@ async function relayAuthority(fetch, relay, signal) {
     channelIdentity:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("nip-cl"),
+    // NIP-MA: channels may name a membership authority that signs their
+    // kind:39002, and membership requests may be stored as pending.
+    membershipAuthority:
+      Array.isArray(nip11.supported_extensions) &&
+      nip11.supported_extensions.includes("buzz-membership-authority"),
     soloMemberRoleUpdates:
       Array.isArray(nip11.supported_extensions) &&
       nip11.supported_extensions.includes("buzz-solo-member-role"),
@@ -484,6 +490,7 @@ async function relayAuthority(fetch, relay, signal) {
       : {}),
     // `/buzz/v1` read state, version 2, at the one prefix the hosts allow.
     activityApi: activityApiSupported(nip11),
+    activityCarryState: carryStateSupported(nip11),
     // NIP-IA snapshots require the explicit relay signing identity. The NIP-11
     // contact-key fallback used by older channel reads cannot grant this authority.
     ...(nip11.self === author ? { archiveAuthority: author } : {}),
@@ -2156,9 +2163,11 @@ export function relayBrokerPlugin({
               sidebarMuteWrites: true,
               channelKit: true,
               channelIdentity: currentAuthority.channelIdentity,
+              membershipAuthority: currentAuthority.membershipAuthority,
               directMessageAgents: currentAuthority.directMessageAgents,
               readState: true,
               activityApi: currentAuthority.activityApi === true,
+              activityCarryState: currentAuthority.activityCarryState === true,
               sidebarPreferenceWrites: true,
               sidebarSectionRemoval: true,
               sidebarSectionOrder: true,

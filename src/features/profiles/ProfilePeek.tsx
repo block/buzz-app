@@ -15,12 +15,20 @@ import {
 } from "react";
 import { PreviewCard } from "../../shared/design-system/ui/PreviewCard";
 import { AgentAvatar } from "../agents/AgentAvatar";
+import { agentAvatars } from "../agents/avatar-packs";
+import {
+  PackedAgentAvatar,
+  PackedAvatarsTogether,
+} from "../agents/PackedAgentAvatar";
+import { AvatarArtworkContext } from "../../shared/design-system/ui/Avatar";
+import { usePlayWhilePointedAt } from "./use-pointed-play";
 import { usePresenceStatus } from "../presence/react";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import type { RelaySession } from "../relay/session";
 import { ProfileStatusBubble } from "./ProfileStatusBubble";
 import { ProfileBackdrop } from "./ProfileBackdrop";
 import { ProfileHeaderTime } from "./ProfileHeaderTime";
+import { useAvatarAnimation } from "./use-avatar-preview";
 import {
   otherVerifiedName,
   useNamePreference,
@@ -31,6 +39,10 @@ type ProfilePeekProps = {
   trigger: ReactElement;
   name: string;
   picture: string | undefined;
+  /** The profile's picture as published, which may be a built-in animated
+   * avatar or name an uploaded animation. An agent's plays once each time the
+   * preview opens, and again when pointed at there. */
+  avatarSource?: string | undefined;
   pubkey: string;
   agent: boolean;
   session: RelaySession | undefined;
@@ -69,6 +81,7 @@ function ProfilePeekContent({
   open,
   name,
   picture,
+  avatarSource,
   pubkey,
   agent,
   session,
@@ -84,6 +97,7 @@ function ProfilePeekContent({
   open: boolean;
   name: string;
   picture: string | undefined;
+  avatarSource: string | undefined;
   pubkey: string;
   agent: boolean;
   session: RelaySession | undefined;
@@ -101,6 +115,21 @@ function ProfilePeekContent({
 }) {
   const statusId = useId();
   const identityId = useId();
+  // The avatar beside the message stays still; an agent's preview plays it once
+  // each time it opens, and again when the portrait there is pointed at.
+  const [play, point] = usePlayWhilePointedAt(
+    {},
+    open ? (avatarSource ?? "") : undefined,
+  );
+  const pack = agent
+    ? agentAvatars.find((avatar) => avatar.url === avatarSource)
+    : undefined;
+  const animation = useAvatarAnimation(
+    agent ? avatarSource : undefined,
+    undefined,
+    session?.media,
+    play,
+  );
   const presence = usePresenceStatus(
     open ? session?.presence : undefined,
     pubkey,
@@ -125,6 +154,22 @@ function ProfilePeekContent({
     },
     [openingRef],
   );
+  const portrait = (
+    <AgentAvatar
+      session={session}
+      agentPubkey={pubkey}
+      channelId={channelId}
+      src={picture}
+      animation={animation}
+      alt=""
+      fallback={name}
+      size="fill"
+      shape={agent ? "squircle" : "circle"}
+      artworkSurface={agent ? "transparent" : "subtle"}
+      statusBadgeSize="compact"
+      statusBadge={presence === "unknown" ? undefined : presence}
+    />
+  );
   return (
     <div className={styles.content} {...focusRegion}>
       <div className={styles.lockup} data-no-picture={!picture || undefined}>
@@ -141,25 +186,30 @@ function ProfilePeekContent({
           aria-describedby={`${identityId} ${statusId}`}
           onClick={openProfile}
         >
-          <div className={styles.backdrop}>
-            <ProfileBackdrop src={picture} />
-          </div>
-          <div className={styles.artwork}>
-            <div className={styles.portrait}>
-              <AgentAvatar
-                session={session}
-                agentPubkey={pubkey}
-                channelId={channelId}
-                src={picture}
-                alt=""
-                fallback={name}
-                size="fill"
-                shape={agent ? "squircle" : "circle"}
-                statusBadgeSize="compact"
-                statusBadge={presence === "unknown" ? undefined : presence}
-              />
+          <PackedAvatarsTogether>
+            <div className={styles.backdrop}>
+              <ProfileBackdrop src={picture} animation={animation}>
+                {pack && (
+                  <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
+                )}
+              </ProfileBackdrop>
             </div>
-          </div>
+            <div className={styles.artwork}>
+              <div className={styles.portrait} {...point}>
+                {pack ? (
+                  <AvatarArtworkContext
+                    value={() => (
+                      <PackedAgentAvatar avatar={pack} play={play} />
+                    )}
+                  >
+                    {portrait}
+                  </AvatarArtworkContext>
+                ) : (
+                  portrait
+                )}
+              </div>
+            </div>
+          </PackedAvatarsTogether>
           <div id={identityId} className={styles.identity}>
             <div className={`${styles.name} text-label-sm`}>
               {agent && <RobotIcon aria-label="Agent" size={14} />}
@@ -246,6 +296,7 @@ export function ProfilePeek({
   onOpen,
   name,
   picture,
+  avatarSource,
   pubkey,
   agent,
   session,
@@ -404,6 +455,7 @@ export function ProfilePeek({
         open={open}
         name={name}
         picture={picture}
+        avatarSource={avatarSource}
         pubkey={pubkey}
         agent={agent}
         session={session}

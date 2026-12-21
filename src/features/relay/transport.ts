@@ -224,6 +224,11 @@ export interface ReadTransport {
   /** The relay advertises NIP-CL (`nip-cl` in NIP-11 `supported_extensions`):
    * it keeps channel labels and answers label lookups. */
   readonly channelIdentity?: true;
+  /** The relay advertises NIP-MA (`buzz-membership-authority`): a channel
+   * whose kind:39000 names a `membership_authority` has a kind:39002 signed
+   * by that key, not the relay, and membership requests may be answered
+   * `OK true "pending: ..."`. */
+  readonly membershipAuthority?: true;
   /** The relay advertises `buzz-search-sort`: bridge search accepts
    * `search_sort: "newest"`. Older relays silently rank by relevance. */
   readonly searchSort?: true;
@@ -723,6 +728,7 @@ export async function connectBrokerTransport(
     sidebarMuteWrites?: boolean;
     channelKit?: boolean;
     channelIdentity?: boolean;
+    membershipAuthority?: boolean;
     soloMemberRoleUpdates?: boolean;
     searchSort?: boolean;
     directMessageAgents?: boolean;
@@ -743,6 +749,7 @@ export async function connectBrokerTransport(
     readState?: boolean;
     readStateCommunity?: string;
     activityApi?: boolean;
+    activityCarryState?: boolean;
     liveLag?: unknown;
     scheduledSends?: unknown;
   };
@@ -1144,6 +1151,9 @@ export async function connectBrokerTransport(
     ...(session.channelIdentity === true
       ? { channelIdentity: true as const }
       : {}),
+    ...(session.membershipAuthority === true
+      ? { membershipAuthority: true as const }
+      : {}),
     ...(session.sidebarWorkspaceMigration
       ? { workspaceMigration: true as const }
       : {}),
@@ -1209,6 +1219,9 @@ export async function connectBrokerTransport(
     ...(session.activityApi === true
       ? {
           activityApi: {
+            ...(session.activityCarryState === true
+              ? { carryState: true }
+              : {}),
             request: async (path: string, body: unknown, signal: AbortSignal) =>
               fetch(brokerActivityPath(endpoint, path), {
                 method: body === undefined ? "GET" : "POST",

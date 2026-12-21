@@ -18,15 +18,17 @@ import {
   type ActivityTarget,
   type ReadIntent,
 } from "./activity-api";
-import type {
-  ActivityState,
-  ActivityStore,
-  CapturedRowPreview,
+import {
+  capturePreview,
+  scopeKeyOf,
+  type ActivityState,
+  type ActivityStore,
+  type CapturedRowPreview,
 } from "./activity-store";
 import { agentAudience } from "./audience";
 import type { RelayEvent } from "./events";
 import type { InboxItem, InboxSnapshot } from "./inbox";
-import { compareIds } from "./message-order";
+import { compareMessages, eventMs } from "./message-order";
 import type { ReadMutationResult } from "./read-state";
 import type { ReadTarget } from "./read-state-model";
 import { threadReference } from "./thread-reference";
@@ -49,6 +51,9 @@ const tag = (event: RelayEvent, name: string) =>
 const channelOf = (event: RelayEvent) => tag(event, "h");
 const tagsViewer = (event: RelayEvent, viewer: string) =>
   event.tags.some(([name, value]) => name === "p" && value === viewer);
+/** Also sent to the channel: an "Also send to channel" reply. */
+const isBroadcast = (event: RelayEvent) =>
+  event.tags.some(([name, value]) => name === "broadcast" && value === "1");
 /** The relay's rule, so a live message changes a row only when the relay's
  * own list would. */
 const isContent = (event: RelayEvent) =>
@@ -65,9 +70,7 @@ export function liveMessage(event: RelayEvent, viewer: string) {
     pubkey: event.pubkey,
     createdAt: event.created_at,
     rootId: threadReference(event)?.rootId,
-    broadcast: event.tags.some(
-      ([name, value]) => name === "broadcast" && value === "1",
-    ),
+    broadcast: isBroadcast(event),
     agents: agentAudience(event),
     own: event.pubkey === viewer,
   };
@@ -90,14 +93,22 @@ type RowIndex = Readonly<{
   conversation: ReadonlyMap<string, ActivityRow>;
   threads: ReadonlyMap<string, readonly ActivityRow[]>;
   thread: ReadonlyMap<string, ActivityRow>;
+  /** Conversations whose row is muted. */
+  muted: readonly string[];
 }>;
-function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
+const rowIndexes = new WeakMap<ReadonlyMap<string, ActivityRow>, RowIndex>();
+/** The index of `rows`, built once per rows map for every reader. */
+export function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
+  const cached = rowIndexes.get(rows);
+  if (cached) return cached;
   const conversation = new Map<string, ActivityRow>();
   const threads = new Map<string, ActivityRow[]>();
   const thread = new Map<string, ActivityRow>();
+  const muted: string[] = [];
   for (const row of rows.values()) {
     if (row.kind !== "thread") {
       conversation.set(row.channelId, row);
+      if (row.muted) muted.push(row.channelId);
       continue;
     }
     thread.set(row.id, row);
@@ -105,7 +116,9 @@ function indexRows(rows: ReadonlyMap<string, ActivityRow>): RowIndex {
     list.push(row);
     threads.set(row.channelId, list);
   }
-  return { conversation, threads, thread };
+  const index = { conversation, threads, thread, muted };
+  rowIndexes.set(rows, index);
+  return index;
 }
 
 /** A channel's unread from its relay row, in its top-level fields and its
@@ -350,6 +363,9 @@ export type ActivityUnreadOptions = Readonly<{
   /** `"relay"` (default) shows relay row state in the UI; `"local"` keeps
    * NIP-RS row state while still forwarding marks to the relay store. */
   display?: "local" | "relay";
+  /** Changes when the relay connection does, so a repeated read is sent
+   * again once rows may be stale. */
+  connection?: () => unknown;
 }>;
 
 /** The store's rows, indexed per channel once per change. */
@@ -365,9 +381,34 @@ class RelayRows {
   }
 
   /** The list has loaded at least once; a stale one still answers. */
-  loaded() {
+  hasList() {
     const { status } = this.store.snapshot();
     return status === "ready" || status === "stale";
+  }
+
+  /** Safe to display relay row state in the UI (`on` mode): the list has
+   * loaded AND one-time NIP-RS carryover has finished, so pre-migration
+   * unreads never flash as read before `carry_unread` lands. */
+  loaded() {
+    return this.carried() && this.hasList();
+  }
+
+  carried() {
+    return this.store.isCarried;
+  }
+
+  /** Whether the relay lists `target` read, in a list read or write echo
+   * within `ROW_TRUSTED_MS` and after carryover. A muted row never does: it
+   * is never unread, so Mark as unread on another device would not show. */
+  listsRead(target: ReadTarget) {
+    const row = this.row(target);
+    return (
+      this.loaded() &&
+      !!row &&
+      !row.unread &&
+      !row.muted &&
+      this.store.rowWithin(row, ROW_TRUSTED_MS)
+    );
   }
 
   row(target: ReadTarget) {
@@ -382,6 +423,21 @@ class RelayRows {
   }
 }
 
+/** How long a list read or write echo is trusted to say a row is still read,
+ * so a repeated mark can be skipped. Another device's Mark as unread reaches
+ * this one only with the next read, so a reread after this long always
+ * writes. Focus reads the list again after the same span. */
+const ROW_TRUSTED_MS = 10_000;
+/** Rows, and messages per row, whose sent marks are remembered. */
+const SENT_ROWS = 256;
+const SENT_IDS = 128;
+
+/** Maximum `mark_through` anchors sent for one `markTimelineRead` batch:
+ * covers ±15 min author clock skew (`1_800` s) without turning a 152-message
+ * Solo Inbox item into 152 relay transactions. */
+const MAX_TIMELINE_ANCHORS = 4;
+const TIMELINE_SKEW_SECS = 1_800;
+
 /** Which intents each local mark becomes. */
 class ActivityIntents {
   constructor(
@@ -390,13 +446,34 @@ class ActivityIntents {
     private readonly event: EventLookup,
   ) {}
 
-  /** The newest of these messages by their own time, for a prefix mark. */
-  newest(ids: readonly string[]) {
-    return ids
-      .map((id) => this.event(id))
-      .filter((found): found is RelayEvent => !!found)
-      .sort((a, b) => b.created_at - a.created_at || compareIds(b.id, a.id))[0]
+  /** Anchors for a timeline batch mark: the relay row's preview when `ids`
+   * holds it (so the true latest arrival is never dropped behind fast-clock
+   * messages), then the newest message and up to `MAX_TIMELINE_ANCHORS`
+   * newest ones within the author clock skew window. */
+  timeline(channelId: string, ids: readonly string[]): ReadIntent[] {
+    const known = [...new Set(ids)]
+      .flatMap((id) => {
+        const found = this.event(id);
+        return found ? [{ id, createdAt: found.created_at }] : [];
+      })
+      .sort((a, b) => b.createdAt - a.createdAt);
+    const newest = known[0];
+    if (!newest) return [];
+    const previewId = this.rows.row({ kind: "channel", channelId })?.preview
       ?.id;
+    const preview = known.find(({ id }) => id === previewId);
+    const recent = known.filter(
+      (entry) => newest.createdAt - entry.createdAt <= TIMELINE_SKEW_SECS,
+    );
+    return (
+      preview ? [preview, ...recent.filter((e) => e !== preview)] : recent
+    )
+      .slice(0, MAX_TIMELINE_ANCHORS)
+      .map(({ id }) => ({
+        type: "mark_through",
+        target: { channelId },
+        messageId: id,
+      }));
   }
 
   /** A row read through what it shows: the relay's preview, otherwise the
@@ -410,25 +487,39 @@ class ActivityIntents {
       : [];
   }
 
-  /** A whole channel: its timeline and each of its threads that are unread,
-   * as the local channel read covers its replies. */
+  /** Whether a read sweeps this row: unread on the relay, or, before
+   * carryover lands, unread in NIP-RS (the pending `carry_unread` may make it
+   * unread, and the mark queues after it). */
+  private sweeps(row: ActivityRow) {
+    if (row.unread) return true;
+    if (this.rows.carried()) return false;
+    const local = this.base.snapshot(rowTarget(row));
+    return local.manual !== "none" || (local.observedCount ?? 0) > 0;
+  }
+
+  /** A whole channel: its timeline and each of its threads a read sweeps, as
+   * the local channel read covers its replies. */
   channel(channelId: string): ReadIntent[] {
     const threads = this.rows.index().threads.get(channelId) ?? [];
     return [
       ...this.throughRow({ kind: "channel", channelId }),
       ...threads
-        .filter((row) => row.unread)
+        .filter((row) => this.sweeps(row))
         .flatMap((row) => this.throughRow(rowTarget(row))),
     ];
   }
 
   /** Every unread row Mark all as read clears, read through its preview:
-   * those in `channelIds` when given, otherwise the whole community. */
-  all(channelIds?: ReadonlySet<string>): ReadIntent[] {
+   * those in `channelIds` when given, otherwise the whole community. With
+   * `beforeSec` (a cold load after the click), only rows that arrived before
+   * the click's second: one from that second may be newer than anything shown,
+   * so it stays unread. */
+  all(channelIds?: ReadonlySet<string>, beforeSec?: number): ReadIntent[] {
     return this.rows
       .all()
       .filter((row) => !channelIds || channelIds.has(row.channelId))
-      .filter((row) => row.unread)
+      .filter((row) => this.sweeps(row))
+      .filter((row) => beforeSec === undefined || row.at < beforeSec)
       .flatMap((row) => this.throughRow(rowTarget(row)));
   }
 
@@ -442,11 +533,56 @@ class ActivityIntents {
   }
 
   /** Messages read on their own, each in its scope. */
-  messages(ids: readonly string[]): ReadIntent[] {
+  messages(
+    ids: readonly string[],
+  ): Extract<ReadIntent, { type: "mark_read" }>[] {
     return ids.flatMap((messageId) => {
       const target = this.scope(messageId);
       return target ? [{ type: "mark_read" as const, target, messageId }] : [];
     });
+  }
+
+  /** The messages a bottom catch-up reads through: `messageId`, the newest
+   * shown message the relay counts in `target`, and the relay row's preview
+   * when the reader was shown it. The relay orders by arrival, not by the
+   * timeline's order, and counts an "Also send to channel" reply in the
+   * channel, so the timeline's bottom may not be the relay's newest message,
+   * and a row listed before a replayed message still previews an older one.
+   * A message the reader was not shown is never read through. */
+  catchUpAnchors(
+    target: ReadTarget,
+    messageId: string,
+    shown: ReadonlySet<string>,
+  ): string[] {
+    const previewId = this.rows.row(target)?.preview?.id;
+    const counted = [...shown].flatMap((id) => {
+      const found = this.event(id);
+      return found && this.counts(target, found) ? [order(found)] : [];
+    });
+    const newest = counted.sort(compareMessages).at(-1)?.id;
+    const preview = counted.find(({ id }) => id === previewId)?.id;
+    return [
+      ...new Set([
+        messageId,
+        ...(newest ? [newest] : []),
+        ...(preview ? [preview] : []),
+      ]),
+    ];
+  }
+
+  /** Whether the relay counts `event` in `target`'s row: a thread's replies,
+   * or a channel's top-level messages and "Also send to channel" replies to
+   * a top-level message. */
+  private counts(target: ReadTarget, event: RelayEvent) {
+    if (
+      target.kind === "message" ||
+      !isContent(event) ||
+      channelOf(event) !== target.channelId
+    )
+      return false;
+    const ref = threadReference(event);
+    if (target.kind === "thread") return ref?.rootId === target.rootId;
+    return !ref || (ref.parentId === ref.rootId && isBroadcast(event));
   }
 
   through(target: ReadTarget, messageId: string): ReadIntent[] {
@@ -554,38 +690,128 @@ function rowViews(
   };
 }
 
+/** The row `target` belongs to. */
+const readTarget = (target: ActivityTarget): ReadTarget =>
+  target.rootId
+    ? { kind: "thread", channelId: target.channelId, rootId: target.rootId }
+    : { kind: "channel", channelId: target.channelId };
+
+/** A message's place in the timeline's order. */
+const order = (event: RelayEvent) => ({
+  id: event.id,
+  createdAt: event.created_at,
+  createdAtMs: eventMs(event),
+});
+
 /** Dwell reads a mention, or a reply that tags you; bottom dwell reads its
  * scope through the message. */
 function relayReading(
+  store: ActivityStore,
   base: UnreadCapability,
+  rows: RelayRows,
   intents: ActivityIntents,
   send: Send,
   tagsYou: (id: string) => boolean,
+  connection: () => unknown,
 ) {
+  type Mark = Extract<ReadIntent, { type: "mark_read" | "mark_through" }>;
+  // Retain the exact intent so a partial response only covers the mark it applied.
+  type History = { connection: unknown; marks: Map<string, Mark> };
+  const sent = new Map<string, History>();
+  const unsent = (
+    type: Mark["type"],
+    target: ActivityTarget,
+    ids: readonly string[],
+    shown?: ReadonlySet<string>,
+  ) => {
+    const key = `${type}:${scopeKeyOf(target)}`;
+    const now = connection();
+    const prior = sent.get(key);
+    const marks =
+      prior && prior.connection === now ? prior.marks : new Map<string, Mark>();
+    const scope = readTarget(target);
+    const read = rows.listsRead(scope);
+    const row = shown && rows.row(scope);
+    const preview = row?.preview?.id;
+    const fresh: Mark[] = [];
+    for (const [index, messageId] of ids.entries()) {
+      const previous = marks.get(messageId);
+      if (previous && read) continue;
+      // The first anchor is the original cutoff. A delayed unseen preview
+      // can keep the row unread even after an extra anchor was applied.
+      if (
+        previous &&
+        shown &&
+        index > 0 &&
+        (!row?.unread ||
+          (preview && !shown.has(preview) && store.throughApplied(previous)))
+      )
+        continue;
+      fresh.push({ type, target, messageId });
+    }
+    if (!fresh.length) return fresh;
+    for (const mark of fresh) {
+      marks.set(mark.messageId, mark);
+      if (marks.size > SENT_IDS)
+        marks.delete(marks.keys().next().value as string);
+    }
+    sent.delete(key);
+    sent.set(key, { connection: now, marks });
+    if (sent.size > SENT_ROWS) sent.delete(sent.keys().next().value as string);
+    return fresh;
+  };
   return (
     channelId: string,
     rootId?: string,
     visit?: object,
   ): ReadingHandle => {
     const handle = base.reading(channelId, rootId, visit);
+    // Every message this lease was shown.
+    const shown = new Set<string>();
     return Object.freeze({
-      view: handle.view,
+      view(ids, viewing) {
+        for (const id of ids) shown.add(id);
+        handle.view(ids, viewing);
+      },
       dispose: handle.dispose,
       // Only what the lease read goes to the relay: a dwell a newer Mark as
       // unread invalidated must not clear it on every device.
       async observe(messageIds: readonly string[]) {
-        const read = (await handle.observe(messageIds)) ?? messageIds;
-        send(intents.messages(read.filter(tagsYou)));
+        const read = (await handle.observe(messageIds)) ?? [];
+        // One check per row, so a batch keeps every message it sends.
+        const scopes = new Map<
+          string,
+          { target: ActivityTarget; ids: string[] }
+        >();
+        for (const { target, messageId } of intents.messages(
+          read.filter(tagsYou),
+        )) {
+          const scope = scopes.get(scopeKeyOf(target)) ?? { target, ids: [] };
+          scope.ids.push(messageId);
+          scopes.set(scopeKeyOf(target), scope);
+        }
+        send(
+          [...scopes.values()].flatMap(({ target, ids }) =>
+            unsent("mark_read", target, ids),
+          ),
+        );
         return read;
       },
       async catchUp(messageId: string, replyRoot?: string) {
-        const read = (await handle.catchUp(messageId, replyRoot)) ?? true;
+        const read = (await handle.catchUp(messageId, replyRoot)) ?? false;
         if (!read) return false;
         const root = replyRoot ?? rootId;
         const target: ReadTarget = root
           ? { kind: "thread", channelId, rootId: root }
           : { kind: "channel", channelId };
-        send(intents.through(target, messageId));
+        send(
+          unsent(
+            "mark_through",
+            activityTarget(target),
+            intents.catchUpAnchors(target, messageId, shown),
+            shown,
+          ),
+        );
         return true;
       },
     });
@@ -627,9 +853,7 @@ function readMarks(
     },
     async markTimelineRead(channelId: string, messageIds: readonly string[]) {
       const result = await base.markTimelineRead(channelId, messageIds);
-      const messageId = intents.newest(messageIds);
-      if (messageId)
-        send([{ type: "mark_through", target: { channelId }, messageId }]);
+      send(intents.timeline(channelId, messageIds));
       return result;
     },
     async markMessageRead(channelId: string, messageId: string) {
@@ -647,26 +871,26 @@ function readMarks(
   };
 }
 
-const intentScopeKey = (target: ActivityTarget) =>
-  `${target.channelId}/${target.rootId ?? ""}`;
-
 function captureRowPreviews(
   rows: RelayRows,
   intents: readonly ReadIntent[],
 ): ReadonlyMap<ReadIntent, CapturedRowPreview> {
-  const captured = new Map<ReadIntent, CapturedRowPreview>();
-  if (!intents.length) return captured;
-  const index = rows.index();
-  for (const intent of intents) {
-    const row = intent.target.rootId
-      ? index.thread.get(intent.target.rootId)
-      : index.conversation.get(intent.target.channelId);
-    captured.set(intent, {
-      at: row?.at,
-      previewId: row ? (row.preview?.id ?? null) : undefined,
-    });
-  }
-  return captured;
+  return new Map(
+    intents.map((intent) => [
+      intent,
+      capturePreview(
+        rows.row(
+          intent.target.rootId
+            ? {
+                kind: "thread",
+                channelId: intent.target.channelId,
+                rootId: intent.target.rootId,
+              }
+            : { kind: "channel", channelId: intent.target.channelId },
+        ),
+      ),
+    ]),
+  );
 }
 
 /** Whole-row reads and unread marks. A channel's intents and row previews are
@@ -681,9 +905,16 @@ function rowMarks(
   display: "local" | "relay",
   intents: ActivityIntents,
   send: Send,
-  touchScope: (target: ActivityTarget) => void,
-  scopeVersion: (target: ActivityTarget) => number,
 ) {
+  const versions = new Map<string, number>();
+  const touchScope = (target: ActivityTarget) => {
+    const key = scopeKeyOf(target);
+    versions.set(key, (versions.get(key) ?? 0) + 1);
+  };
+  const plan = (all: readonly ReadIntent[]) => ({
+    all,
+    captured: captureRowPreviews(rows, all),
+  });
   const after = (
     run: () => Promise<ReadMutationResult>,
     sent: readonly ReadIntent[],
@@ -741,24 +972,39 @@ function rowMarks(
       }
     },
     async markAllChannelsRead(channelIds?: ReadonlySet<string>) {
-      const all = intents.all(channelIds);
-      const captured = captureRowPreviews(rows, all);
-      const clickedVersions = new Map(
-        all.map((intent) => [
-          intentScopeKey(intent.target),
-          scopeVersion(intent.target),
-        ]),
-      );
-      try {
-        return await base.markAllChannelsRead(channelIds);
-      } finally {
-        const remaining = all.filter(
-          (intent) =>
-            scopeVersion(intent.target) ===
-            clickedVersions.get(intentScopeKey(intent.target)),
+      // The sweep is what the list holds at the click. On a cold list the local
+      // sweep returns at once, so a confirmation never waits on the network,
+      // and the relay marks go out detached after a fresh read (a hydrated
+      // list may be old), leaving rows that arrived after the click unread.
+      const clicked = new Map(versions);
+      const clickedAtSec = Math.floor(Date.now() / 1000);
+      // A list only hydrated from cache may be old: treat it as cold.
+      const warm =
+        rows.hasList() && store.isRefreshed
+          ? plan(intents.all(channelIds))
+          : undefined;
+      const sendUntouched = ({ all, captured }: ReturnType<typeof plan>) =>
+        send(
+          all.filter(
+            ({ target }) =>
+              (versions.get(scopeKeyOf(target)) ?? 0) ===
+              (clicked.get(scopeKeyOf(target)) ?? 0),
+          ),
+          captured,
         );
-        send(remaining, captured);
-      }
+      const result = await base.markAllChannelsRead(channelIds);
+      if (warm) sendUntouched(warm);
+      else
+        void (async () => {
+          await store.whenHydrated();
+          // Waits out a read in backoff: the sweep holds the click's cutoff
+          // and scope versions until the first successful read.
+          if (store.isRefreshed) await store.sync();
+          else await store.whenRefreshed();
+          if (rows.hasList())
+            sendUntouched(plan(intents.all(channelIds, clickedAtSec)));
+        })().catch(() => {});
+      return result;
     },
     async markUnreadLocal(target: ReadTarget) {
       if (target.kind !== "message") touchScope(activityTarget(target));
@@ -805,16 +1051,10 @@ export function createActivityUnread({
   event,
   projection,
   display = "relay",
+  connection = () => 0,
 }: ActivityUnreadOptions): UnreadCapability {
   const rows = new RelayRows(store);
   const intents = new ActivityIntents(rows, base, event);
-  const versions = new Map<string, number>();
-  const touchScope = (target: ActivityTarget) => {
-    const key = intentScopeKey(target);
-    versions.set(key, (versions.get(key) ?? 0) + 1);
-  };
-  const scopeVersion = (target: ActivityTarget) =>
-    versions.get(intentScopeKey(target)) ?? 0;
   const send: Send = (sent, captured) => {
     if (sent.length) void store.send(sent, captured).catch(() => {});
   };
@@ -827,18 +1067,16 @@ export function createActivityUnread({
     ...(display === "relay"
       ? rowViews(base, rows, store, event, projection)
       : {}),
-    reading: relayReading(base, intents, send, tagsYou),
-    ...readMarks(base, intents, send),
-    ...rowMarks(
+    reading: relayReading(
+      store,
       base,
       rows,
-      store,
-      event,
-      display,
       intents,
       send,
-      touchScope,
-      scopeVersion,
+      tagsYou,
+      connection,
     ),
+    ...readMarks(base, intents, send),
+    ...rowMarks(base, rows, store, event, display, intents, send),
   });
 }

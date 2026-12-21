@@ -14,12 +14,22 @@ export const ACTIVITY_API_VERSION = 2;
 export const ACTIVITY_API_BASE = "/buzz/v1";
 export const ACTIVITY_PAGE_LIMIT = 500;
 export const ACTIVITY_MAX_INTENTS = 100;
+/** The most rows, or removed entries, one relay page carries: a list page
+ * asks for at most `ACTIVITY_PAGE_LIMIT` rows, and a `since` read that
+ * changed more than this resets instead. */
+export const ACTIVITY_PAGE_MAX_CHANGES = 1_000;
 
 /** Host I/O for the API: NIP-98 signing stays with the host. A GET has no
  * body; the query is part of `path`. */
 export interface ActivityApiHost {
   request(path: string, body: unknown, signal: AbortSignal): Promise<Response>;
+  /** The relay advertised `buzz-v1-carry-state` in NIP-11
+   * `supported_extensions`, so protected mute imports can send `carry_state`. */
+  readonly carryState?: boolean;
 }
+
+/** NIP-11 `supported_extensions` entry advertising `/buzz/v1` `carry_state`. */
+export const CARRY_STATE_EXTENSION = "buzz-v1-carry-state";
 
 /** The message kinds the relay counts as activity (NIP-11 `buzz_v1`
  * `eligible_kinds` at this version). */
@@ -34,6 +44,16 @@ export function activityApiSupported(info: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const { version, base_path } = value as Record<string, unknown>;
   return version === ACTIVITY_API_VERSION && base_path === ACTIVITY_API_BASE;
+}
+
+/** NIP-11 `buzz-v1-carry-state`: present when the relay handles `carry_state`. */
+export function carryStateSupported(info: unknown): boolean {
+  if (!info || typeof info !== "object") return false;
+  const extensions = (info as { supported_extensions?: unknown })
+    .supported_extensions;
+  return (
+    Array.isArray(extensions) && extensions.includes(CARRY_STATE_EXTENSION)
+  );
 }
 
 export type ActivityRowKind = "channel" | "dm" | "solo" | "thread";
@@ -68,6 +88,13 @@ export type ActivityPage = Readonly<{
 
 const HEX = /^[0-9a-f]{64}$/;
 const CHANNEL = /^[a-zA-Z0-9_-]{1,128}$/;
+const CHANNEL_UUID =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Whether `id` matches the relay `/buzz/v1` activity channel ID grammar
+ * enforced by both the broker and native host. */
+export const isValidActivityChannelId = (id: string) => CHANNEL.test(id);
+/** Whether `id` is a UUID accepted by the relay's `/buzz/v1` `ReadTarget`. */
+export const isActivityChannelUuid = (id: string) => CHANNEL_UUID.test(id);
 /** A list cursor and a `since` marker, as the relay sends them. The broker
  * checks the query it signs with these same patterns; native `activity_param`
  * (src-tauri/src/relay.rs) keeps its own copy, which must change with them. */
@@ -228,7 +255,8 @@ function parseTotals(raw: unknown): ActivityTotals | null {
  * fails the read, and so does a known kind's malformed id, like a row. */
 function parseRemoved(raw: unknown): ActivityPage["removed"] {
   if (raw === undefined || raw === null) return freezeArray([]);
-  if (!Array.isArray(raw)) throw malformed();
+  if (!Array.isArray(raw) || raw.length > ACTIVITY_PAGE_MAX_CHANGES)
+    throw malformed();
   return freezeArray(raw.flatMap(removedEntry));
 }
 
@@ -243,8 +271,13 @@ function removedEntry(value: unknown): { kind: ActivityRowKind; id: string }[] {
   return [{ kind, id }];
 }
 
-export function parseActivityPage(raw: unknown): ActivityPage {
+/** A relay page, or a saved list read back as one with `maxRows` its cap. */
+export function parseActivityPage(
+  raw: unknown,
+  maxRows = ACTIVITY_PAGE_MAX_CHANGES,
+): ActivityPage {
   if (!record(raw) || !Array.isArray(raw.rows)) throw malformed();
+  if (raw.rows.length > maxRows) throw malformed();
   return Object.freeze({
     rows: parseRows(raw.rows, "fail"),
     totals: parseTotals(raw.totals),
@@ -270,6 +303,11 @@ export type ReadIntent =
     }>
   | Readonly<{ type: "carry_unread"; target: ActivityTarget }>
   | Readonly<{
+      type: "carry_state";
+      target: ActivityTarget;
+      state: "default" | "muted";
+    }>
+  | Readonly<{
       type: "set_state";
       target: ActivityTarget;
       state: "default" | "muted";
@@ -286,8 +324,12 @@ function wireTarget(raw: unknown): ActivityTarget | undefined {
 type WireIntent = Readonly<{ messageId: unknown; state: unknown }>;
 const messageId = (value: unknown) => matches(value, HEX);
 const absent = (value: unknown) => value === undefined;
+const muteState = (intent: WireIntent) =>
+  absent(intent.messageId) &&
+  (intent.state === "default" || intent.state === "muted");
 /** Each intent type's fields beyond the target: a message id it needs, may
- * carry or must not carry, and a state only `set_state` has. */
+ * carry or must not carry, and a state only `carry_state` and `set_state`
+ * have. */
 const INTENT_SHAPES: Readonly<
   Record<ReadIntent["type"], (intent: WireIntent) => boolean>
 > = {
@@ -297,9 +339,8 @@ const INTENT_SHAPES: Readonly<
     (absent(intent.messageId) || messageId(intent.messageId)) &&
     absent(intent.state),
   carry_unread: (intent) => absent(intent.messageId) && absent(intent.state),
-  set_state: (intent) =>
-    absent(intent.messageId) &&
-    (intent.state === "default" || intent.state === "muted"),
+  carry_state: muteState,
+  set_state: muteState,
 };
 
 /** One wire intent back as a typed one, or undefined when it is not exactly
@@ -374,7 +415,10 @@ export function parseIntentResponse(
     outcomes: Object.freeze(
       Array.from({ length: count }, (_, index) => outcomeOf(values[index])),
     ),
-    rows: parseRows(body.rows, "skip"),
+    rows: parseRows(
+      list(body.rows).slice(0, ACTIVITY_PAGE_MAX_CHANGES),
+      "skip",
+    ),
   });
 }
 

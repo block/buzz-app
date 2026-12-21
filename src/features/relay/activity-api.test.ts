@@ -281,10 +281,20 @@ test("hosts accept only exact version 2 intents, without extra fields", () => {
   };
   const muted = parseIntentWire(mute);
   expect(muted && intentWire(muted)).toEqual(mute);
+  const carryMute = {
+    type: "carry_state",
+    target: { channel_id: channel },
+    state: "muted",
+  };
+  const carriedMute = parseIntentWire(carryMute);
+  expect(carriedMute && intentWire(carriedMute)).toEqual(carryMute);
   for (const rejected of [
     { type: "mark_read", target },
     { type: "mark_through", target, message_id: "short" },
     { type: "set_state", target, state: "loud" },
+    { type: "carry_state", target, state: "loud" },
+    { type: "carry_state", target },
+    { type: "carry_state", target, state: "muted", message_id: root },
     { type: "carry_unread", target, message_id: root },
     { type: "mark_unread", target: { channel_id: channel, root_id: "x" } },
     { type: "mark_everything", target },
@@ -297,4 +307,28 @@ test("hosts accept only exact version 2 intents, without extra fields", () => {
   expect(
     parseIntentResponse({ outcomes: ["applied", "applied"] }, 1).outcomes,
   ).toEqual(["unknown"]);
+});
+
+test("parseActivityPage and parseIntentResponse enforce per-page change bounds", () => {
+  const row = {
+    kind: "channel",
+    id: "ch",
+    channel_id: "ch",
+    at: 1,
+    preview: null,
+    unread: false,
+    state: "default",
+  };
+  const tooManyRows = Array.from({ length: 1_001 }, () => row);
+  expect(() => parseActivityPage({ rows: tooManyRows })).toThrow();
+  const tooManyRemoved = Array.from({ length: 1_001 }, () => ({
+    kind: "channel",
+    id: "ch",
+  }));
+  expect(() =>
+    parseActivityPage({ rows: [], removed: tooManyRemoved }),
+  ).toThrow();
+  expect(
+    parseIntentResponse({ outcomes: ["applied"], rows: tooManyRows }, 1).rows,
+  ).toHaveLength(1_000);
 });

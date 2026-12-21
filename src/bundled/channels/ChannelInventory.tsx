@@ -847,6 +847,7 @@ export function ChannelInventory({
   );
   const hiddenDms = useHiddenDms(scope, queries, list);
   const promotedDm = useBestieConversation(queries);
+  const listedDm = useBestieConversation(queries, true);
   // Promotion is presentation, not hiding. Clear an earlier local removal so
   // releasing this destination restores the ordinary DM row.
   const showDm = hiddenDms.show;
@@ -3112,6 +3113,12 @@ export function ChannelInventory({
                         move={sectionMove(section.key)}
                         sectionKey={section.key}
                         title={section.title}
+                        session={queries}
+                        unreadRows={
+                          listedDm
+                            ? [{ id: listedDm, channelType: "dm" }]
+                            : undefined
+                        }
                         hideMoreActions={!orderWritable}
                         open={!sidebar.collapsed.includes(section.key)}
                         onToggle={(open) => sidebar.toggle(section.key, open)}
@@ -3187,6 +3194,7 @@ export function ChannelInventory({
                           )
                         }
                         channelCount={section.allRows.length}
+                        unreadRows={section.allRows}
                         onRemove={
                           preferences.removeSectionWritable &&
                           section.key.startsWith("group:")

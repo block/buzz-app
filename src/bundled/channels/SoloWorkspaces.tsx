@@ -42,6 +42,7 @@ import {
   isValidElement,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -82,6 +83,7 @@ import type { Navigation } from "../../features/navigation/controller";
 import { SoloChatMenuItems } from "./SoloChatMenu";
 import { MarkAllReadItem } from "../../features/communities/CommunityPickerItem";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
+import { SidebarUnreadCue } from "./SidebarUnreadCue";
 import { NewWorkspace } from "../../features/solo/NewWorkspace";
 import styles from "./SoloWorkspaces.module.css";
 import channelStyles from "./Channels.module.css";
@@ -583,7 +585,9 @@ export function SoloWorkspaces({
     snapshot.moves?.filter((move) =>
       chats.some((item) => item.id === move.channelId),
     ) ?? [];
+  const workspaceId = useId();
   const entries = visible.map((project) => {
+    const unreadDescription = `${workspaceId}-unread-${project.id}`;
     const sharedFrame = !!workspaceComposition && !!project.id;
     const projectKey = sharedFrame
       ? workspaceSectionKey(project.id)
@@ -763,6 +767,12 @@ export function SoloWorkspaces({
             >
               {primary}
             </WorkspaceDragHandle>
+            <SidebarUnreadCue
+              id={unreadDescription}
+              session={session}
+              rows={project.rows}
+              countNeedsYou={!!project.id && !open}
+            />
           </NavigationSectionHeading>
         )}
       </ChatActionsMenu>
@@ -910,6 +920,7 @@ export function SoloWorkspaces({
           <Collapsible.Trigger
             type="button"
             className={styles.projectHeading}
+            aria-describedby={unreadDescription}
             aria-expanded={
               !collapsed.includes(project.id) || renamingProject === project.id
             }
@@ -934,6 +945,7 @@ export function SoloWorkspaces({
       id: project.id,
       name: project.name,
       open,
+      unreadDescription,
       toggle: changeOpen,
       frame,
       header,

@@ -547,6 +547,7 @@ it("honors the promoted DM's mute and unread state through reads and Bestie repl
   const view = render(tree());
   // Bestie is a row in the sidebar's Plugins card.
   const row = () => screen.getByRole("button", { name: /^Pollen/ });
+  const user = userEvent.setup();
   const dmRow = () => document.querySelector(`[data-channel-id="${first}"]`);
   expect(row().querySelector("[data-channel-needs-you]")).toBeNull();
   await waitFor(() =>
@@ -579,6 +580,13 @@ it("honors the promoted DM's mute and unread state through reads and Bestie repl
   expect(
     within(row()).getByRole("img", { name: "1 unread" }),
   ).toBeInTheDocument();
+  const heading = await screen.findByLabelText("Plugins", {
+    selector: "summary",
+  });
+  await user.click(heading);
+  expect(screen.queryByRole("button", { name: /^Pollen/ })).toBeNull();
+  expect(heading).toHaveAccessibleDescription("Unread conversations");
+  await user.click(heading);
   await act(async () => {
     muted = true;
     await preferences.queries.refresh();
@@ -588,9 +596,12 @@ it("honors the promoted DM's mute and unread state through reads and Bestie repl
   expect(dmRow()).toBeNull();
   view.rerender(tree());
   expect(dmRow()).toBeNull();
+  await user.click(heading);
   await act(async () => {
     await session.unread.markChannelRead(first);
   });
+  expect(heading).not.toHaveAccessibleDescription();
+  await user.click(heading);
   expect(row().querySelector("[data-channel-needs-you]")).toBeNull();
   await act(async () => {
     await session.unread.markUnreadLocal({ kind: "channel", channelId: first });

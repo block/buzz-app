@@ -7,16 +7,16 @@ test.use({
   productionBroker: true,
   readState: true,
   savedSidebar: true,
+  video: "on",
   pluginFixtures: true,
   historyCounts: { alpha: 2, beta: 2 },
 });
 
-// Browser-only contract: :has() projects real unread markers through hidden
-// section content into computed paint for workspaces and built-in headings.
+// Follow the heading cue to unread conversations without opening every card.
 test("collapsed headings follow unread, confirmed mute and read changes", async ({
   page,
   app,
-}) => {
+}, info) => {
   // The broker signs against wall time. Put the later fixture arrival just
   // beyond the click cutoff while keeping publication time valid.
   const now = Math.floor(Date.now() / 1000);
@@ -25,6 +25,7 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   await open(page, app);
   const section = page.locator('[data-sidebar-section="group:work"]');
   const summary = section.locator("summary");
+  const cue = summary.getByRole("img", { name: "Unread conversations" });
   const beta = section.locator('button[data-channel-id="beta"]');
   const badge = beta.locator("[data-channel-unread]");
   const menu = page.getByRole("menu", { name: "Actions for Beta" });
@@ -42,22 +43,31 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   };
   await expect(badge).toHaveCount(1);
   await disclose(false);
-  await expect(badge).toHaveCount(1);
-  await disclose(true);
+  await expect(cue).toBeVisible();
+  await expect(summary).toHaveAccessibleDescription("Unread conversations");
+  await section.screenshot({
+    path: info.outputPath("collapsed-workspace.png"),
+  });
+  await summary.press("Enter");
+  await expect(beta).toBeVisible();
   await action("Mute");
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toBeVisible();
   await expect(badge).toHaveCount(0);
+  await disclose(false);
+  await expect(cue).toHaveCount(0);
+  await disclose(true);
   await action("Unmute");
   await expect(
     beta.getByRole("img", { name: "Muted", exact: true }),
   ).toHaveCount(0);
-  await expect(badge).toHaveCount(1);
+  await expect(cue).toBeVisible();
   await action("Mark as read");
   await expect(badge).toHaveCount(0);
   await disclose(false);
-  // New evidence must reach the row without reopening the collapsed section.
+  await expect(cue).toHaveCount(0);
+  // New evidence must update the heading without reopening its hidden rows.
   await expect.poll(() => app.relay.hasRoute("primary", "beta")).toBe(true);
   app.append(
     "primary",
@@ -70,8 +80,31 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
     [],
     now + 1,
   );
-  await expect(badge).toHaveCount(1);
+  await expect(cue).toBeVisible();
   await expect(beta).toBeHidden();
+  // Multiple mentions in one conversation replace the dot with a single count.
+  for (const text of [
+    "First mention while collapsed",
+    "Second mention while collapsed",
+  ])
+    app.append(
+      "primary",
+      "beta",
+      text,
+      true,
+      false,
+      undefined,
+      undefined,
+      [["p", app.viewer]],
+      now + 1,
+    );
+  const count = summary.getByRole("img", { name: "1 conversation needs you" });
+  await expect(count).toHaveText("1");
+  await expect(summary).toHaveAccessibleDescription("1 conversation needs you");
+  await expect(cue).toHaveCount(0);
+  await section.screenshot({
+    path: info.outputPath("collapsed-workspace-count.png"),
+  });
   // The conversation keeps its unread when it moves to a built-in section.
   await summary.press("Enter");
   await beta.click({ button: "right" });
@@ -86,7 +119,15 @@ test("collapsed headings follow unread, confirmed mute and read changes", async 
   const unfiled = team.locator('button[data-channel-id="beta"]');
   await expect(unfiled).toBeVisible();
   await expect(beta).toHaveCount(0);
-  await expect(unfiled.locator("[data-channel-unread]")).toHaveCount(1);
+  await expect(cue).toHaveCount(0);
+  const teamSummary = team.locator("summary");
+  await teamSummary.click();
+  await expect(unfiled).toBeHidden();
+  await expect(
+    teamSummary.getByRole("img", { name: "Unread conversations" }),
+  ).toBeVisible();
+  await teamSummary.press("Enter");
+  await expect(unfiled).toBeVisible();
 });
 
 test.describe("thread activity", () => {
@@ -142,7 +183,9 @@ test.describe("thread activity", () => {
     await expect(alpha.locator("[data-channel-unread-title]")).toHaveCount(0);
     await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(1);
     const summary = section.locator("summary");
+    const cue = summary.getByRole("img", { name: "Unread conversations" });
     await summary.click();
+    await expect(cue).toBeVisible();
     await expect(alpha).toBeHidden();
     await summary.click();
     await alpha.click({ button: "right" });
@@ -151,6 +194,11 @@ test.describe("thread activity", () => {
       alpha.getByRole("img", { name: "Muted", exact: true }),
     ).toBeVisible();
     await expect(alpha.locator("[data-channel-needs-you]")).toHaveCount(0);
+    await expect(
+      alpha.getByRole("img", { name: /observed unread messages/ }),
+    ).toBeVisible();
+    await summary.click();
+    await expect(cue).toBeVisible();
   });
 
   test("a broadcast reply in a peer's thread bolds the row without a dot", async ({

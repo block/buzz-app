@@ -128,6 +128,20 @@ it("a cold start shows the saved relay row before any read", () => {
   expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
 });
 
+it("the relay's mutes decide once its rows show, and not before carryover or in shadow mode", () => {
+  const list = {
+    ...saved(false),
+    rows: [conversationRow(CHANNEL, { unread: false, muted: true })],
+  };
+  const muted = (h: ReturnType<typeof setup>) =>
+    h.session.relayActivity?.muted();
+  expect(muted(setup(memoryStorage(list, CARRIED_FLAGS)))).toEqual([CHANNEL]);
+  expect(muted(setup(memoryStorage(list)))).toBeUndefined();
+  expect(
+    muted(setup(memoryStorage(list, CARRIED_FLAGS), "shadow")),
+  ).toBeUndefined();
+});
+
 it("a saved read row stays read whatever local evidence says", () => {
   const h = setup(memoryStorage(saved(false), CARRIED_FLAGS));
   expect(h.snapshot().row?.observedCount).toBe(0);

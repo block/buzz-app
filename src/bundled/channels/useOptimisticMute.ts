@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { RelaySession } from "../../features/relay/session";
 
 type MuteIntent = Readonly<{
   channelId: string;
@@ -9,9 +8,9 @@ type MuteIntent = Readonly<{
   error?: string;
 }>;
 
-/** Presentation only: notifications continue to use confirmed session preferences. */
+/** Presentation only: notifications continue to use confirmed session mutes. */
 export function useOptimisticMute(
-  write: RelaySession["sidebarPreferences"]["setMute"],
+  write: (channelId: string, muted: boolean) => Promise<unknown>,
 ) {
   const [intents, setIntents] = useState<ReadonlyMap<string, MuteIntent>>(
     new Map(),

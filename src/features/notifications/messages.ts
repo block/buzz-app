@@ -293,7 +293,10 @@ export function bindMessageNotifications(
             // including p-tagged messages in DM channels, whose category is
             // "direct". Unknown preferences must not briefly release ordinary
             // alerts at startup; a display-only saved copy cannot cancel them.
-            if (!attention.mentioned) {
+            const relayMutes = owned.relayActivity?.muted();
+            if (!attention.mentioned && relayMutes) {
+              if (relayMutes.includes(message.channelId)) return false;
+            } else if (!attention.mentioned) {
               const preferences = owned.sidebarPreferences.snapshot();
               if (
                 !preferences.cached &&

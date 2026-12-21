@@ -124,6 +124,19 @@ it("sends each change once, for unlisted channels too, and never touches a mute 
   h.mutes.dispose();
 });
 
+it("sends a mute the preferences already show when the relay row disagrees", async () => {
+  // Preferences say muted, the relay says unmuted (unmuted on another device).
+  const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
+  h.relay.write(applied(1));
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  await expect(h.mutes.request(CHANNEL, "muted")).resolves.toBe("applied");
+  expect(h.relay.writes().map((w) => w.body)).toEqual([
+    { intents: [setState(CHANNEL, "muted")] },
+  ]);
+  expect(h.store.pendingMutes.size).toBe(0);
+  h.mutes.dispose();
+});
+
 it("does not resend an unknown mute that a later since read confirms", async () => {
   vi.useFakeTimers();
   const h = await setup();

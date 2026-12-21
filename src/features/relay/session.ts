@@ -97,7 +97,7 @@ import { validTypingTemplate } from "./typing-protocol";
 import { workflowOwner } from "./workflow-attribution";
 import { createUnread } from "./unread";
 import { activityV1Mode, type ActivityV1Mode } from "./activity-flag";
-import { createActivityStore } from "./activity-store";
+import { createActivityStore, type ActivityState } from "./activity-store";
 import {
   browserActivityStorage,
   type ActivityStorage,
@@ -2295,6 +2295,28 @@ export function createRelaySession(
     : unread.capability;
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;
+  let relayMuteRows: ActivityState["rows"] | undefined;
+  let relayMuteIds: readonly string[] = [];
+  /** The relay's muted conversations while its list is on screen (as
+   * `createActivityUnread` shows its rows): the same array until it changes. */
+  const relayMutes = (): readonly string[] | undefined => {
+    if (activityMode !== "on" || !relayActivity?.isCarried) return;
+    const { status, rows } = relayActivity.snapshot();
+    if (status !== "ready" && status !== "stale") return;
+    if (rows !== relayMuteRows) {
+      relayMuteRows = rows;
+      const ids = [...rows.values()]
+        .filter((row) => row.kind !== "thread" && row.muted)
+        .map((row) => row.channelId)
+        .sort();
+      if (
+        ids.length !== relayMuteIds.length ||
+        ids.some((id, index) => id !== relayMuteIds[index])
+      )
+        relayMuteIds = ids;
+    }
+    return relayMuteIds;
+  };
   const inboxFeed = createInboxFeed({
     reactionReader: {
       read: (filters, settings) =>
@@ -4208,6 +4230,28 @@ export function createRelaySession(
             },
             snapshot: relayActivity.snapshot,
             subscribe: relayActivity.subscribe,
+            /** The relay's confirmed mutes while its rows are on screen
+             * (`on` mode, carried, loaded), when they decide over sidebar
+             * preferences; undefined otherwise. */
+            muted: relayMutes,
+            /** Notifies when `muted()` changes. */
+            subscribeMuted(listener: () => void) {
+              let last = relayMutes();
+              return relayActivity.subscribe(() => {
+                const next = relayMutes();
+                if (next === last) return;
+                last = next;
+                listener();
+              });
+            },
+            /** Sends a mute the sidebar preferences already show, and
+             * answers the relay's outcome. */
+            mute(channelId: string, muted: boolean) {
+              return (
+                relayBinding?.mute(channelId, muted) ??
+                Promise.resolve("invalid" as const)
+              );
+            },
           }
         : undefined,
     /** Conversations plugins made quiet for agents, for this session's viewer

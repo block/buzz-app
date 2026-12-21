@@ -140,6 +140,11 @@ export class MuteSync {
   /** Intents reused per channel until settled or reversed, so an unresolved
    * mute counts once in write health across retries. */
   private readonly intents = new Map<string, SetState>();
+  /** `request()` callers waiting for each channel's outcome. */
+  private readonly waiters = new Map<
+    string,
+    { state: SetState["state"]; answer: (outcome: IntentOutcome) => void }[]
+  >();
   private seeded = false;
   private running = false;
   private failures = 0;
@@ -198,6 +203,24 @@ export class MuteSync {
     }
   }
 
+  /** Sends `state` for `id` even when the preferences already show it, as
+   * they must by now, and answers the relay's outcome. A relay row already at
+   * `state` settles it as applied without a write. */
+  request(id: string, state: SetState["state"]) {
+    if (this.closed || !isValidActivityChannelId(id))
+      return Promise.resolve<IntentOutcome>("invalid");
+    const outcome = new Promise<IntentOutcome>((answer) =>
+      this.waiters.set(id, [
+        ...(this.waiters.get(id) ?? []),
+        { state, answer },
+      ]),
+    );
+    this.store.setPendingMute(id, state);
+    if (!this.check.has(id)) this.check.set(id, -1);
+    this.follow();
+    return outcome;
+  }
+
   /** Sends pending mutes until none is left to send or one has no known
    * outcome yet. */
   async flush(): Promise<Flush> {
@@ -225,7 +248,7 @@ export class MuteSync {
       batch.forEach(({ target, state }, index) => {
         const outcome = result.outcomes[index];
         if (outcome && outcome !== "unknown") {
-          this.settle(target.channelId, state);
+          this.settle(target.channelId, state, outcome);
         } else {
           lost = true;
           this.check.set(target.channelId, result.sinceReadStarted);
@@ -264,7 +287,17 @@ export class MuteSync {
     return batch;
   }
 
-  private settle(id: string, state: SetState["state"]) {
+  private settle(
+    id: string,
+    state: SetState["state"],
+    outcome: IntentOutcome = "applied",
+  ) {
+    const waiting = this.waiters.get(id) ?? [];
+    const left = waiting.filter((waiter) => waiter.state !== state);
+    if (left.length) this.waiters.set(id, left);
+    else this.waiters.delete(id);
+    for (const waiter of waiting)
+      if (waiter.state === state) waiter.answer(outcome);
     this.check.delete(id);
     this.intents.delete(id);
     this.store.clearPendingMute(id, state);

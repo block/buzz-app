@@ -1061,6 +1061,12 @@ the decision; agents can read recent decisions with `smart_routing_log`.
   signing secret or delete it. The **Webhooks** button in a channel's header
   chooses which integrations post there and filters them. Both need Buzz
   desktop, and creating a webhook needs the community to have a sign-in server.
+  The **Linear** preset needs a gateway that supports Linear. It shows an
+  issue as a card and keeps an issue's later updates and comments in one
+  thread. Only a Linear workspace admin can add the webhook (Linear →
+  Settings → API); paste the signing secret Linear generates into Buzz, or
+  later with **Reset secret**. A channel's filter offers Linear examples such
+  as new issues, status changes and Urgent or High priority.
 
 ## Troubleshooting
 

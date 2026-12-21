@@ -619,6 +619,19 @@ it("offers the PagerDuty builder and reopens its saved expression", async () => 
   expect(combobox("Urgency").textContent).toBe("High");
 });
 
+it("fills the filter from a Linear example and summarizes the saved subscription", async () => {
+  await setup();
+  await screen.findByRole("combobox", { name: "Integration" });
+  await choose("Linear examples", "New issues");
+  expect(
+    (screen.getByRole("textbox", { name: "Filter" }) as HTMLTextAreaElement)
+      .value,
+  ).toBe('event.provider == "linear" && event.type == "issue.create"');
+  fireEvent.click(screen.getByRole("button", { name: "Subscribe" }));
+  await screen.findByRole("region", { name: "Subscription detail" });
+  expect(rows().map(shown)).toEqual(["PagerDuty prodYours · New issues"]);
+});
+
 it("keeps a live subscription view under StrictMode's simulated remount", async () => {
   await setup({ strict: true });
   await waitFor(() =>

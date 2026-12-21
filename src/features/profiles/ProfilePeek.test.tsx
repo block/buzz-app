@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { agentAvatars } from "../agents/avatar-packs";
 import { createAgentChoices } from "../agents/choices";
 import { createAgentLibrary } from "../agents/library";
 import { localAgentsFixture } from "../agents/local-testing";
@@ -148,12 +149,51 @@ it("plays an agent's uploaded animation once in its preview each time it opens, 
     );
     expect(backdropPlay(peek.plays[1] ?? "")).toBeDefined();
     expect(peek.loops()).toBe(2);
+    // Pointing at the portrait there plays the file it already has once more.
+    const portrait = portraitPlay()?.closest(".buzz-avatar");
+    if (!portrait) throw new Error("Missing portrait");
+    fireEvent.pointerOver(portrait);
+    await waitFor(() =>
+      expect(
+        document.querySelector(`img[src="${peek.plays[2]}"]`),
+      ).toBeTruthy(),
+    );
+    expect(peek.loops()).toBe(2);
+  } finally {
+    peek.dispose();
+  }
+});
+
+it("plays an agent's built-in avatar once when its preview opens, and again when pointed at", async () => {
+  const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
+  const peek = animatedPeek({ avatarSource: agentAvatars[0]?.url ?? "" });
+  const videos = () => document.querySelectorAll("video");
+  try {
+    expect(videos()).toHaveLength(0);
+    await userEvent.setup().tab();
+    await screen.findByRole("dialog", { name: "Agent profile preview" });
+    // One behind the portrait and one in it; none beside the message.
+    expect(videos()).toHaveLength(2);
+    expect(peek.trigger.querySelector("video")).toBeNull();
+    const portrait = document.querySelector(".buzz-avatar");
+    if (!portrait) throw new Error("Missing portrait");
+    // Neither could play, so only a new play brings one back.
+    for (const video of videos()) fireEvent.error(video);
+    expect(videos()).toHaveLength(0);
+    fireEvent.pointerOver(portrait);
+    expect(videos()).toHaveLength(2);
+    expect(play).toHaveBeenCalledTimes(4);
   } finally {
     peek.dispose();
   }
 });
 
 it.each([
+  [
+    "a person's preview of a built-in avatar",
+    { agent: false, avatarSource: agentAvatars[0]?.url ?? "" },
+  ],
   ["a person's preview", { agent: false }],
   ["a preview without a session", { session: false }],
   [
@@ -174,6 +214,7 @@ it.each([
     await act(() => new Promise((settled) => setTimeout(settled, 20)));
     expect(peek.downloads()).toBe(0);
     expect(portraitPlay()).toBeNull();
+    expect(document.querySelector("video")).toBeNull();
     expect(peek.plays).toEqual([]);
   } finally {
     peek.dispose();

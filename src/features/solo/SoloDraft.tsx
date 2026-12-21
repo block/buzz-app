@@ -33,6 +33,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { DraftSlot } from "./draft-slot";
+import type { ChannelMessage } from "../relay/contracts";
 import type { RelaySession } from "../relay/session";
 import { ownedSoloAgents } from "../relay/solo-admins";
 import {
@@ -69,6 +70,7 @@ import {
   addressingOnly,
   followupDraft,
   mentionDraft,
+  newConversationDraft,
   type MentionDraft,
   type MentionRecipient,
 } from "../messages/mention-draft";
@@ -158,6 +160,7 @@ function blankNewChat(
   const saved = mentionDraft(readView<unknown>(scope, `${key}:new-draft`, ""));
   return (
     (!composerMarkdown(saved).trim() || addressingOnly(saved)) &&
+    !saved.forward &&
     !attachmentDraftCount(session, `${scope}:${key}:new-draft`) &&
     (!Object.keys(parseSoloModelPicks(choices)).length ||
       allowUnclearedPicks) &&
@@ -443,11 +446,12 @@ function SoloDraftEditor({
     draftPicks?: DraftPicks,
     draftPicksRevision?: string | null,
     explicitRecipientIds?: readonly string[],
+    forward?: { row: ChannelMessage; name: string },
   ) {
     const text = composerMarkdown(draft);
     if (
       submitting.current ||
-      !text.trim() ||
+      (!text.trim() && !forward) ||
       !available ||
       canStart?.() === false
     )
@@ -717,22 +721,36 @@ function SoloDraftEditor({
             session,
             explicitRecipientIds?.filter((id) => recipients.includes(id)),
             () =>
-              references.length || Object.keys(firstPicks).length
-                ? session.messages.send(
+              forward
+                ? session.messages.forward(
                     channelId,
+                    forward.row,
+                    forward.name,
                     text,
-                    recipients,
-                    uploaded,
                     undefined,
-                    references,
-                    firstPicks,
+                    {
+                      mentions: recipients,
+                      references,
+                      attachments: uploaded,
+                      picks: firstPicks,
+                    },
                   )
-                : session.messages.send(
-                    channelId,
-                    text,
-                    recipients,
-                    ...(uploaded.length ? [uploaded] : []),
-                  ),
+                : references.length || Object.keys(firstPicks).length
+                  ? session.messages.send(
+                      channelId,
+                      text,
+                      recipients,
+                      uploaded,
+                      undefined,
+                      references,
+                      firstPicks,
+                    )
+                  : session.messages.send(
+                      channelId,
+                      text,
+                      recipients,
+                      ...(uploaded.length ? [uploaded] : []),
+                    ),
           ),
         );
         files.clear();
@@ -897,7 +915,12 @@ function SoloDraftEditor({
               // The text first: when it can't be saved, an open New chat may hold
               // unsaved text of its own, so nothing else is given back.
               const returned =
-                blank && writeView(scope, `${draftKey}:new-draft`, draft);
+                blank &&
+                writeView(
+                  scope,
+                  `${draftKey}:new-draft`,
+                  newConversationDraft(draft),
+                );
               if (blank && !returned) {
                 await undoPrepared();
                 failedPromptWrite = true;
@@ -910,7 +933,10 @@ function SoloDraftEditor({
               const missing: string[] = [];
               const returnedTo = `${scope}\n${draftKey}`;
               if (returned) {
-                restoredPrompts.set(returnedTo, JSON.stringify(draft));
+                restoredPrompts.set(
+                  returnedTo,
+                  JSON.stringify(newConversationDraft(draft)),
+                );
                 if (source && !writeView(scope, draftKey, source))
                   missing.push("link");
                 if (!writeView(scope, `${draftKey}:settings`, draftSettings))
@@ -1054,6 +1080,7 @@ function SoloDraftEditor({
             unsaved.current = held;
           },
           onDraftChange: draftEdited,
+          forward: true,
           submit: (
             draft,
             files,
@@ -1062,6 +1089,7 @@ function SoloDraftEditor({
             draftPicks,
             revision,
             explicitRecipientIds,
+            forward,
           ) => {
             void start(
               draft,
@@ -1071,6 +1099,7 @@ function SoloDraftEditor({
               draftPicks,
               revision,
               explicitRecipientIds,
+              forward,
             );
           },
         }}

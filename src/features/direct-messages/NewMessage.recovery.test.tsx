@@ -32,13 +32,14 @@ import {
   signed,
   message,
   bounds,
+  threadWindowQuery,
 } from "../relay/testing";
 import {
   PublishRejected,
   type OutboxStorage,
   type OutgoingEvent,
 } from "../relay/outbox";
-import type { ReadFilter, RelayEvent } from "../relay/events";
+import { eventDto, type ReadFilter, type RelayEvent } from "../relay/events";
 import type { Contribution } from "../../plugins/contributions";
 import type {
   ComposerTool,
@@ -825,6 +826,132 @@ it("retries an unchanged failed DM saved with legacy chat attachments", async ()
     expect(t.onStarted).toHaveBeenCalledWith(channel, event.id),
   );
   expect(t.openDirectMessage).not.toHaveBeenCalled();
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
+});
+
+it("retries an unchanged failed forward that carries its source's media", async () => {
+  const t = setup();
+  groupHistory(t);
+  // Only an event the session verified can be forwarded.
+  const source = eventDto(
+    message(another, group, "Look at this", 1_700_000_000),
+  );
+  t.events.unshift(source);
+  // The composer reads the source's thread as well as the message.
+  const history = t.query.getMockImplementation();
+  t.query.mockImplementation(
+    async (filters) =>
+      (await threadWindowQuery(
+        { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+        filters,
+        t.events,
+      )) ??
+      (await history?.(filters)) ??
+      [],
+  );
+  // The forward's event copies the source's media; this message added none.
+  const event = message(viewer, channel, "Look at this", 1_700_000_001, [
+    ["imeta", "url https://relay.example/media/a.png", `x ${"a".repeat(64)}`],
+  ]);
+  await t.storage.save([
+    {
+      event,
+      signed: event,
+      delivery: "failed",
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new-forward",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: {
+            text: "",
+            recipients: [],
+            firstForward: {
+              version: 1,
+              origin: "https://relay.example",
+              channelId: group,
+              id: source.id,
+            },
+          },
+          files: 0,
+        }),
+      },
+    },
+  ]);
+  t.mount(t.create());
+  await waitFor(() => expect(send()).toBeEnabled());
+  await t.user.click(send());
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, event.id),
+  );
+  expect(t.publish).toHaveBeenCalledOnce();
+  expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
+});
+
+it("retries an unchanged failed forward whose source can no longer be loaded", async () => {
+  const t = setup();
+  groupHistory(t);
+  // The source was deleted: the relay no longer serves it.
+  const source = message(another, group, "Look at this", 1_700_000_000);
+  const history = t.query.getMockImplementation();
+  t.query.mockImplementation(
+    async (filters) =>
+      (await threadWindowQuery(
+        { relay, scope: "https://relay.example", viewer: viewer.pubkey },
+        filters,
+        t.events,
+      )) ??
+      (await history?.(filters)) ??
+      [],
+  );
+  // The forward's event copies the source's media; this message added none.
+  const event = message(viewer, channel, "Look at this", 1_700_000_001, [
+    ["imeta", "url https://relay.example/media/a.png", `x ${"a".repeat(64)}`],
+  ]);
+  await t.storage.save([
+    {
+      event,
+      signed: event,
+      delivery: "failed",
+      error: "Not sent",
+      recovery: {
+        key: "direct-message:new-forward",
+        value: JSON.stringify({
+          people: [{ pubkey: other.pubkey, name: "Avery" }],
+          draft: {
+            text: "",
+            recipients: [],
+            firstForward: {
+              version: 1,
+              origin: "https://relay.example",
+              channelId: group,
+              id: source.id,
+            },
+          },
+          files: 0,
+        }),
+      },
+    },
+  ]);
+  t.mount(t.create());
+  await screen.findByText(/^Couldn't load this message\./);
+  expect(send()).toBeDisabled();
+  // Other recipients make it a new message, which this retry can't send.
+  await t.user.click(
+    screen.getByRole("combobox", { name: "Message recipients" }),
+  );
+  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+  expect(
+    screen.queryByRole("button", { name: "Retry without changes" }),
+  ).not.toBeInTheDocument();
+  await t.user.click(screen.getByRole("button", { name: /^Remove Zoe/ }));
+  await t.user.click(
+    screen.getByRole("button", { name: "Retry without changes" }),
+  );
+  await waitFor(() =>
+    expect(t.onStarted).toHaveBeenCalledWith(channel, event.id),
+  );
   expect(t.publish).toHaveBeenCalledOnce();
   expect(t.publish.mock.calls[0]?.[0]).toEqual(event);
 });

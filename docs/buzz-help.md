@@ -296,7 +296,9 @@ if that desktop app is up and running.
   italics, code and links. Its header cells are bold. Larger tables, and Paste
   as plain text, keep the copied text instead.
 - **Messages.** Hover or right-click a message to react, **Reply**, copy a link,
-  forward it, or start a chat about it. On an agent's reply, **View activity**
+  forward it, or start a chat about it. **Copy as forward** in the Forward
+  dialog copies a message you can paste into any composer, including a new
+  chat or DM, where it is sent as the first message. On an agent's reply, **View activity**
   shows what it did. **Reply** on a reply copied to the channel with **Send to
   channel** continues the thread it came from, unless the copy has replies or a
   draft reply of its own, or its original thread was found deleted. A link

@@ -153,9 +153,11 @@ export function mentionDraft(value: unknown): MentionDraft {
     : record.sessionCards;
   return {
     text,
-    ...("forward" in record
-      ? { forward: forwardReference(record.forward) ?? null }
-      : {}),
+    ...("firstForward" in record
+      ? { forward: forwardReference(record.firstForward) ?? null }
+      : "forward" in record
+        ? { forward: forwardReference(record.forward) ?? null }
+        : {}),
     ...(Array.isArray(cards) && cards.length
       ? {
           chatCards: cards
@@ -197,6 +199,14 @@ export function mentionDraft(value: unknown): MentionDraft {
         }
       : {}),
   };
+}
+/** A draft as a conversation that does not exist yet saves it; `mentionDraft`
+ * reads it back. Releases that could not start a conversation with a forward
+ * show a saved `forward` and then send only the text, so it is saved under a
+ * name they ignore: there the draft is its text alone. */
+export function newConversationDraft(draft: MentionDraft) {
+  const { forward, ...rest } = draft;
+  return forward ? { ...rest, firstForward: forward } : draft;
 }
 /** What counts as a draft everywhere: text, an attached chat or GIF, or `files`.
  * A typed tag is text the person put there; the composer no longer saves

@@ -36,6 +36,8 @@ import {
 import userEvent from "@testing-library/user-event";
 import type { RelaySession } from "../relay/session";
 import * as modelStorage from "../messages/solo-model-picks-storage";
+import { forwardClipboard } from "../messages/forward-clipboard";
+import type { ChannelMessage } from "../relay/contracts";
 import { forgetSoloModelPicks } from "../messages/solo-model-picks";
 import { readView, writeView } from "../../shared/view-state";
 import { linkedDraftKey, type LinkedChat } from "./linked-chat";
@@ -419,6 +421,107 @@ it("sends to a shared opening agent without requesting Admin", async () => {
   expect(startOptions(test)).toMatchObject({ admins: [] });
   expect(test.messages.send.mock.calls[0]?.[2]).toEqual(["b".repeat(64)]);
 });
+const forwardHtml = (id: string) =>
+  forwardClipboard(
+    { version: 1, origin: "https://relay.example", channelId: "source", id },
+    "Original",
+  );
+const pasteForward = (id: string) => {
+  const payload = forwardHtml(id);
+  fireEvent.paste(screen.getByRole("textbox"), {
+    clipboardData: {
+      getData: (type: string) =>
+        type === "text/html" ? payload.html : payload.text,
+      items: [],
+    },
+  });
+};
+/** A session whose viewer copied `row`, a message in a channel they can read. */
+function forwardSource(test: ReturnType<typeof setup>) {
+  const row = {
+    id: "c".repeat(64),
+    channelId: "source",
+    authorId: "a".repeat(64),
+    content: "Original",
+    createdAt: 1,
+    mentions: [],
+    attachments: [],
+    participants: [],
+  } as unknown as ChannelMessage;
+  const forward = vi.fn<RelaySession["messages"]["forward"]>(() =>
+    "e".repeat(64),
+  );
+  Object.assign(test.messages, { forward, forwardProblem: () => undefined });
+  Object.assign(test.session, {
+    scope: `https://relay.example:${"f".repeat(64)}`,
+    unread: {},
+    thread: () => ({
+      snapshot: () => ({ status: "ready", root: row, replies: [] }),
+      subscribe: () => () => {},
+      refresh: async () => {},
+      dispose() {},
+    }),
+  });
+  Object.assign(test.session.channels, {
+    describe: () => ({ state: "found" }),
+  });
+  return { row, forward };
+}
+async function sendForward(id: string) {
+  pasteForward(id);
+  await screen.findByRole("button", { name: "Remove forwarded message" });
+  const send = screen.getByRole("button", { name: "Send message" });
+  await waitFor(() => expect(send).toBeEnabled());
+  await userEvent.click(send);
+}
+it("starts a chat with a pasted forward as its first message", async () => {
+  const test = setup();
+  const { row, forward } = forwardSource(test);
+  writeView("test", "solo:new-draft", taggedDraft("See this"));
+  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
+  pasteForward(row.id);
+  // Releases that can't send a forward first read `forward`: they must see
+  // this draft as its text alone.
+  await waitFor(() =>
+    expect(readView("test", "solo:new-draft", null)).toMatchObject({
+      firstForward: { id: row.id },
+    }),
+  );
+  expect(readView("test", "solo:new-draft", null)).not.toHaveProperty(
+    "forward",
+  );
+  cleanup();
+  render(<SoloDraft session={test.session} scope="test" onStarted={vi.fn()} />);
+  await screen.findByRole("button", { name: "Remove forwarded message" });
+  const send = screen.getByRole("button", { name: "Send message" });
+  await waitFor(() => expect(send).toBeEnabled());
+  await userEvent.click(send);
+  await waitFor(() => expect(forward).toHaveBeenCalledOnce());
+  expect(forward.mock.calls[0]?.[1]).toMatchObject({ id: row.id });
+  expect(forward.mock.calls[0]?.[3]).toBe("@Member agent See this");
+  expect(forward.mock.calls[0]?.[5]?.mentions).toEqual(["a".repeat(64)]);
+  expect(test.messages.send).not.toHaveBeenCalled();
+});
+it("a forward that can't go out waits in the new chat's composer", async () => {
+  const test = setup(),
+    onStarted = vi.fn();
+  const { row, forward } = forwardSource(test);
+  forward.mockImplementationOnce(() => {
+    throw new Error("Reload the message before forwarding it.");
+  });
+  writeView("test", "solo:new-draft", taggedDraft("See this"));
+  render(
+    <SoloDraft session={test.session} scope="test" onStarted={onStarted} />,
+  );
+  await sendForward(row.id);
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  const [id] = onStarted.mock.calls[0] ?? [];
+  expect(readView("test", `draft:${id}`, null)).toMatchObject({
+    ...taggedDraft("See this"),
+    forward: { id: row.id },
+  });
+  expect(test.messages.send).not.toHaveBeenCalled();
+});
 type User = ReturnType<typeof userEvent.setup>;
 it.each([
   {
@@ -438,6 +541,17 @@ it.each([
     kept: () =>
       expect(
         screen.getByRole("button", { name: "Remove notes.txt" }),
+      ).toBeInTheDocument(),
+  },
+  {
+    begun: "a forward",
+    begin: async () => {
+      pasteForward("c".repeat(64));
+      await screen.findByRole("button", { name: "Remove forwarded message" });
+    },
+    kept: () =>
+      expect(
+        screen.getByRole("button", { name: "Remove forwarded message" }),
       ).toBeInTheDocument(),
   },
   {
@@ -573,6 +687,30 @@ it("a refused start gives its prompt, files and settings back to a blank New cha
     [notes],
   );
   expect(uploadForNewChat).toHaveBeenCalledOnce();
+});
+it("a refused start gives its forward back as releases that drop it can't read it", async () => {
+  const test = setup(),
+    onStarted = vi.fn(),
+    onFailed = vi.fn();
+  const { row } = forwardSource(test);
+  const refuse = refusedStart(test);
+  writeView("test", "solo:new-draft", taggedDraft("See this"));
+  const first = render(
+    <SoloDraft
+      session={test.session}
+      scope="test"
+      onStarted={onStarted}
+      onFailed={onFailed}
+    />,
+  );
+  await sendForward(row.id);
+  await waitFor(() => expect(onStarted).toHaveBeenCalledOnce());
+  first.unmount();
+  await refuse();
+  await waitFor(() => expect(onFailed).toHaveBeenCalledOnce());
+  const kept = readView("test", "solo:new-draft", null);
+  expect(kept).toMatchObject({ firstForward: { id: row.id } });
+  expect(kept).not.toHaveProperty("forward");
 });
 it("a start refused before New chat reopens saves its files with the draft", async () => {
   const test = setup(),

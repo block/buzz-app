@@ -809,39 +809,6 @@ it("tells completion providers that the host holds keys while waiting", () => {
   expect(received).toBeDefined();
   expect(received?.holdsKeysWhileWaiting).toBe(true);
 });
-it.each([
-  ["waiting true", { items: [], waiting: true }, true],
-  ["no waiting", { items: [] }, false],
-  ["nontrue waiting", { items: [], waiting: 1 as never }, false],
-] as const)(
-  "handles Enter and Tab for empty completion results (%s)",
-  (_, result, held) => {
-    const { replace, press } = mountSources([{ id: "lookup", result }]);
-    expect(press("Enter")).toBe(held);
-    expect(press("Tab")).toBe(held);
-    expect(replace).not.toHaveBeenCalled();
-  },
-);
-it("selects the highlighted completion with Enter while waiting", async () => {
-  const { replace, press } = mountSources([
-    {
-      id: "lookup",
-      result: {
-        items: [{ id: "notes", label: "Notes", edit: { text: "notes" } }],
-        waiting: true,
-      },
-    },
-  ]);
-  await screen.findByRole("option", { name: "Notes" });
-  expect(press("Enter")).toBe(true);
-  expect(replace).toHaveBeenCalledOnce();
-  expect(replace).toHaveBeenCalledWith(
-    { text: "notes" },
-    { start: 0, end: 4, query: "eng" },
-    expect.anything(),
-    "Enter",
-  );
-});
 it("holds a pending exact match too while a supplement holds it", async () => {
   const resolve = vi.fn();
   const pending = {

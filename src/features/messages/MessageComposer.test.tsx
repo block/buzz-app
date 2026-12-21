@@ -19253,6 +19253,50 @@ function mountPendingMention(
   };
 }
 
+it.each([
+  ["waiting true", { items: [], waiting: true }, true],
+  ["no waiting", { items: [] }, false],
+  ["nontrue waiting", { items: [], waiting: 1 as never }, false],
+] as const)(
+  "holds Enter and Tab while a provider is still waiting with no rows, and sends otherwise (%s)",
+  (_, result, held) => {
+    const h = mountPendingMention();
+    h.fill("@honey");
+    act(() => h.publish()(result));
+    if (held) {
+      expect(fireEvent.keyDown(h.input(), { key: "Enter" })).toBe(false);
+      expect(h.messages.send).not.toHaveBeenCalled();
+      expect(h.input()).toHaveValue("@honey");
+      expect(fireEvent.keyDown(h.input(), { key: "Tab" })).toBe(false);
+      expect(h.messages.send).not.toHaveBeenCalled();
+      expect(h.input()).toHaveValue("@honey");
+    } else {
+      fireEvent.keyDown(h.input(), { key: "Enter" });
+      expect(h.messages.send).toHaveBeenCalledExactlyOnceWith(
+        "channel",
+        "@honey",
+        [],
+        [],
+      );
+    }
+  },
+);
+
+it("selects the highlighted row with Enter while its provider is still waiting", async () => {
+  const h = mountPendingMention();
+  h.fill("@honey");
+  act(() =>
+    h.publish()({
+      items: [{ id: "notes", label: "Notes", edit: { text: "notes" } }],
+      waiting: true,
+    }),
+  );
+  await screen.findByRole("option", { name: "Notes" });
+  fireEvent.keyDown(h.input(), { key: "Enter" });
+  expect(h.input()).toHaveValue("notes ");
+  expect(h.messages.send).not.toHaveBeenCalled();
+});
+
 it("holds an undecided name on Space, then settles it into the recipient without reopening the chooser", async () => {
   const h = mountPendingMention();
   h.setProfiles(new Map([[first.pubkey, { name: "Honey" }]]));

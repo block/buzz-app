@@ -1189,21 +1189,21 @@ test("a held since response preserves newer live updates and reconciles totals",
     expect(store.snapshot().totals?.channel).toBe(1);
   }
 
-  // 7. At LIST_MAX_ROWS, trimming runs after replaying live updates so a row
-  // made unread during a held since read cannot be evicted before replay.
+  // 7. At LIST_MAX_ROWS, trimming runs after merging live updates so a row made
+  // unread during a held own-message check cannot be evicted before merge.
   {
     const relay = scriptedRelay();
     for (let page = 0; page < 10; page++) {
       const rows = Array.from({ length: 500 }, (_, i) => {
         const idx = page * 500 + i;
         return {
-          ...conversationRow(`ch-${idx}`, { unread: false }),
+          ...conversationRow(`ch-${idx}`, { unread: idx === 4999 }),
           at: 1000 + idx,
         };
       });
       relay.read({
         rows,
-        totals: totals(),
+        totals: totals({ channel: 1 }),
         next: page < 9 ? `cursor-${page}` : null,
         marker: page === 0 ? "100.5" : null,
       });
@@ -1221,6 +1221,14 @@ test("a held since response preserves newer live updates and reconciles totals",
     relay.read({
       rows: [
         {
+          ...conversationRow("ch-4999", {
+            unread: false,
+            preview: mine.id,
+            author: ME,
+          }),
+          at: 8999,
+        },
+        {
           ...conversationRow("ch-new", { unread: false }),
           at: 9000,
         },
@@ -1228,7 +1236,7 @@ test("a held since response preserves newer live updates and reconciles totals",
       totals: totals(),
       marker: "100.6",
     });
-    void store.sync();
+    store.observe({ ...mine, channelId: "ch-4999" });
     await gate.arrived();
     // ch-0 was the oldest read row; a live message makes it unread before the
     // page arrives with ch-new.
@@ -1281,6 +1289,42 @@ test("a held since response preserves newer live updates and reconciles totals",
       preview: { id: hex("f") },
     });
     expect(store.snapshot().rows.has(`channel:${removedChannel}`)).toBe(false);
+    expect(store.snapshot().totals?.channel).toBe(0);
+  }
+
+  // 9. An ordinary focus refresh does not replay live messages over a
+  // confirmed mark when the response omits that conversation.
+  {
+    const relay = scriptedRelay();
+    relay.read(
+      firstPage([
+        conversationRow(CHANNEL, { unread: true }),
+        conversationRow(otherChannel, { unread: false }),
+      ]),
+    );
+    const store = createTestStore({
+      host: relay.host,
+      storage: memoryStorage(),
+      carried: true,
+      nipRsSettled: true,
+      postWriteSyncDebounceMs: 1_000,
+    });
+    await store.sync();
+    const gate = holdReads(relay);
+    relay.read({
+      rows: [conversationRow(CHANNEL, { unread: false })],
+      totals: totals(),
+      marker: "100.6",
+    });
+    relay.write(applied(1));
+    const focusSync = store.sync();
+    await gate.arrived();
+    store.observe({ ...message, channelId: otherChannel, id: hex("f") });
+    await store.send([through(otherChannel, hex("f"))]);
+    expect(row(store, `channel:${otherChannel}`)?.unread).toBe(false);
+    gate.release();
+    await focusSync;
+    expect(row(store, `channel:${otherChannel}`)?.unread).toBe(false);
     expect(store.snapshot().totals?.channel).toBe(0);
   }
 });

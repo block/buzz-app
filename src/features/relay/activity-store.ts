@@ -1010,12 +1010,18 @@ export class ActivityStore {
   }
 
   /** The list after one read: `list` with a `since` page applied, or a
-   * fresh one from page one (`page` undefined). When `shouldDrop` turns true
-   * before applying, leaves `list` and its marker untouched. */
-  private async readOnce(list: ActivityList, shouldDrop: () => boolean) {
+   * fresh one from page one (`page` undefined). Only own-message checks merge
+   * live updates observed while the read is in flight, since any write drops
+   * the check reply instead of racing it. When `shouldDrop` turns true before
+   * applying, leaves `list` and its marker untouched. */
+  private async readOnce(
+    list: ActivityList,
+    isCheck: boolean,
+    shouldDrop: () => boolean,
+  ) {
     const readSeq = ++this.readSeq;
-    const live = new Map<string, LiveRowUpdate>();
-    this.liveDuringRead = live;
+    const live = isCheck ? new Map<string, LiveRowUpdate>() : undefined;
+    if (live) this.liveDuringRead = live;
     try {
       if (list.marker !== null) {
         const sinceSeq = ++this.sinceStarted;
@@ -1023,7 +1029,8 @@ export class ActivityStore {
         if (shouldDrop())
           return { list, sinceSeq, readSeq, page, dropped: true as const };
         if (!page.reset) {
-          this.applyPageWithLive(list, page, live);
+          if (live) this.applyPageWithLive(list, page, live);
+          else list.apply(page);
           return { list, sinceSeq, readSeq, page, dropped: false as const };
         }
         this.readCounts.reset++;
@@ -1037,7 +1044,7 @@ export class ActivityStore {
           page: undefined,
           dropped: true as const,
         };
-      if (live.size) {
+      if (live?.size) {
         for (const [key, update] of live) {
           const current = filled.rows.get(key);
           if (!current) continue;
@@ -1053,7 +1060,7 @@ export class ActivityStore {
         dropped: false as const,
       };
     } finally {
-      if (this.liveDuringRead === live) this.liveDuringRead = undefined;
+      if (live && this.liveDuringRead === live) this.liveDuringRead = undefined;
     }
   }
 
@@ -1089,6 +1096,7 @@ export class ActivityStore {
     try {
       const { list, sinceSeq, readSeq, page, dropped } = await this.readOnce(
         this.list,
+        isCheck,
         () =>
           this.closed ||
           epoch !== this.epoch ||
@@ -1209,6 +1217,13 @@ export class ActivityStore {
     return Math.ceil(this.postWriteSyncDebounceMs * CHECK_MAX_WAIT_FACTOR);
   }
 
+  private dropQueuedCheck() {
+    if (this.again && this.pendingCheckRead) {
+      this.again = false;
+      this.pendingCheckRead = false;
+    }
+  }
+
   private clearPendingSyncTimer() {
     clearTimeout(this.postWriteSyncTimer);
     this.postWriteSyncTimer = undefined;
@@ -1216,6 +1231,7 @@ export class ActivityStore {
     this.checkSettleAt = 0;
     this.checkMaxWaitAt = 0;
     this.checkDueOnWriteFailure = false;
+    this.dropQueuedCheck();
   }
 
   private deferCheckForActiveWrite(epoch = this.epoch) {
@@ -1289,6 +1305,7 @@ export class ActivityStore {
   private schedulePostWriteSync(epoch: number) {
     if (this.closed || epoch !== this.epoch) return;
     this.checkDueOnWriteFailure = false;
+    this.dropQueuedCheck();
     if (this.postWriteSyncDebounceMs <= 0) {
       this.clearPendingSyncTimer();
       void this.sync();

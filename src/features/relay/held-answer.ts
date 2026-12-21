@@ -1,4 +1,4 @@
-import { newer, type RelayEvent } from "./events";
+import { newer, type ReadFilter, type RelayEvent } from "./events";
 import { exactLifecycleTag } from "./channel-lifecycle-protocol";
 
 /** What discovery says about a channel's roster once a response was applied
@@ -14,6 +14,27 @@ export type HeldAnswer = (id: string) =>
 
 export const MEMBERSHIP_UNCONFIRMED =
   "Channel membership is changing; refresh and retry";
+
+/** The reads a decision about a channel's permissions or roles is made from:
+ * its metadata, its admin list, and its current kind:39002, all at writer
+ * consistency. The roster read names no `authors`, so it returns the channel's
+ * current list whoever signed it, and a replica that lags a handoff (or a
+ * viewer demoted by the next authority) cannot stand in for it; a relay that
+ * still keeps several lists returns them all, and discovery picks among them.
+ * `authors` is only how many lists to ask for. */
+export function currentStateFilters(
+  id: string,
+  relayAuthor: string,
+  authors: number,
+): ReadFilter[] {
+  return [39000, 39001, 39002].map((kind) => ({
+    kinds: [kind],
+    consistency: "strong" as const,
+    ...(kind === 39002 ? {} : { authors: [relayAuthor] }),
+    "#d": [id],
+    limit: kind === 39002 ? authors : 1,
+  }));
+}
 
 /** The newest roster in `events` for `id`. A read that asks several authors
  * (`HeldAnswer.authors`: a handoff's outgoing authority and the next one) can

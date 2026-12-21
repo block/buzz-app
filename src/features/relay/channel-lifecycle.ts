@@ -9,7 +9,9 @@ import { yieldToHost } from "./yield";
 import { hasTag, newer, type ReadFilter, type RelayEvent } from "./events";
 import { openMetadata } from "./discovery";
 import {
+  currentStateFilters,
   decidedFrom,
+  MEMBERSHIP_UNCONFIRMED,
   newestRoster,
   settledRoster,
   type HeldAnswer,
@@ -249,6 +251,22 @@ export function createChannelLifecycle({
       signal.throwIfAborted();
     }
   }
+  async function readCurrentState(
+    id: string,
+    signal: AbortSignal,
+    authors: number,
+  ) {
+    if (!reader)
+      throw new Error("Channel actions are unavailable on this connection");
+    const events = await reader.read(
+      currentStateFilters(id, relayAuthor, authors),
+      { signal, fresh: true, priority: "foreground" },
+    );
+    signal.throwIfAborted();
+    if (events.some((event) => ![39000, 39001, 39002].includes(event.kind)))
+      throw new Error("Unexpected channel state response");
+    return events;
+  }
   type OwnedAgentAction = "archive" | "unarchive" | "delete";
   async function load(
     id: string,
@@ -260,28 +278,34 @@ export function createChannelLifecycle({
     strong = false,
   ) {
     assertAccess(id);
+    // A handoff still being followed is no answer: unconfirmed, which
+    // refreshing channels resolves, not a failure of the action.
+    const unresolved = (error: unknown) =>
+      error instanceof Error && error.message === MEMBERSHIP_UNCONFIRMED
+        ? new ChannelLifecycleStale(error.message)
+        : error;
     const authors = rosterAuthors
-      ? await rosterAuthors(id, signal)
+      ? await rosterAuthors(id, signal).catch((error: unknown) => {
+          throw unresolved(error);
+        })
       : [relayAuthor];
+    // Permissions come from the channel's one current list, read at writer
+    // consistency without `authors`, and from the roster discovery holds once
+    // the response is applied; a refused or changing answer is unconfirmed,
+    // not a "no".
     const read3 =
-      records ??
-      (await read(
-        [39000, 39001, 39002],
-        id,
-        signal,
-        false,
-        strong,
-        "foreground",
-        authors,
-      ));
-    // Permissions come from the roster discovery holds once the response is
-    // applied; a refused or changing answer is unconfirmed, not a "no".
-    const decided = records
-      ? {
-          events: read3,
-          signer: newestRoster(read3, id, authors)?.pubkey ?? relayAuthor,
-        }
-      : decidedFrom(held, acceptDiscovery, id, authors, relayAuthor, read3);
+      records ?? (await readCurrentState(id, signal, authors.length));
+    let decided: ReturnType<typeof decidedFrom>;
+    try {
+      decided = records
+        ? {
+            events: read3,
+            signer: newestRoster(read3, id, authors)?.pubkey ?? relayAuthor,
+          }
+        : decidedFrom(held, acceptDiscovery, id, authors, relayAuthor, read3);
+    } catch (error) {
+      throw unresolved(error);
+    }
     const events = decided.events;
     assertAccess(id);
     const settings = lifecycleSettings(
@@ -547,7 +571,7 @@ export function createChannelLifecycle({
       const id = lifecycleChannelId(value);
       return owned({ id, caller }, (signal) =>
         retryRead(
-          () => reread(signal, () => load(id, signal, "any", records)),
+          () => reread(signal, () => load(id, signal, "any", records, true)),
           signal,
         ),
       );

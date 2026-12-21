@@ -913,9 +913,10 @@ it.each(["a direct role", "owner-agent evidence"] as const)(
           ),
     );
     try {
-      // An ordinary load reads the replica, which denies Archive.
+      // Offering the action reads the writer too, never the replica that
+      // would deny it.
       expect(await h.owner.capability.load(id)).toMatchObject({
-        canArchive: false,
+        canArchive: true,
       });
       await h.owner.capability.run("archive", id);
       expect(h.publish).toHaveBeenCalledOnce();
@@ -1630,7 +1631,8 @@ it("reads exact relay-owned coordinates fresh from the writer both before sign a
   const expected = [39000, 39001, 39002].map((kind) => ({
     kinds: [kind],
     consistency: "strong",
-    authors: [relayAuthor],
+    // The roster read names no authors: it returns the current list.
+    ...(kind === 39002 ? {} : { authors: [relayAuthor] }),
     "#d": [id],
     limit: 1,
   }));

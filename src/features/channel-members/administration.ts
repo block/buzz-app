@@ -3,7 +3,11 @@ import type { RelayReader } from "../relay/reader";
 import { retryRead } from "../relay/read-retry";
 import type { ReadTransport } from "../relay/transport";
 import { newer, type RelayEvent } from "../relay/events";
-import { decidedFrom, type HeldAnswer } from "../relay/held-answer";
+import {
+  currentStateFilters,
+  decidedFrom,
+  type HeldAnswer,
+} from "../relay/held-answer";
 import { attestedOwner } from "../agents/owner-attestation";
 import { foldProfiles } from "../relay/profiles";
 import { PublishRejected } from "../relay/outbox";
@@ -104,13 +108,7 @@ export function createMemberAdministration({
       ? await rosterAuthors(id, signal)
       : [relayAuthor];
     const events = await reader.read(
-      [39000, 39001, 39002].map((kind) => ({
-        kinds: [kind],
-        consistency: "strong" as const,
-        authors: kind === 39002 ? [...authors] : [relayAuthor],
-        "#d": [id],
-        limit: kind === 39002 ? authors.length : 1,
-      })),
+      currentStateFilters(id, relayAuthor, authors.length),
       { signal, fresh: true, priority: "foreground" },
     );
     signal.throwIfAborted();

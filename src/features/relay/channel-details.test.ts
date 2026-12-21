@@ -247,7 +247,8 @@ it("saves only after two fresh authority checks and projects confirmed readback"
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
         consistency: "strong",
-        authors: [relayAuthor],
+        // The roster read names no authors: it returns the current list.
+        ...(kind === 39002 ? {} : { authors: [relayAuthor] }),
         "#d": [id],
         limit: 1,
       })),

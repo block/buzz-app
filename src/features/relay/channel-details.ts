@@ -5,7 +5,11 @@ import type { ChannelQueries, ChannelSummary } from "./contracts";
 import { retryRead } from "./read-retry";
 import type { RelayWriter } from "./transport";
 import type { RelayEvent } from "./events";
-import { decidedFrom, type HeldAnswer } from "./held-answer";
+import {
+  currentStateFilters,
+  decidedFrom,
+  type HeldAnswer,
+} from "./held-answer";
 import { PublishRejected } from "./outbox";
 import { lifecycleChannelId } from "./channel-lifecycle-protocol";
 import {
@@ -196,13 +200,7 @@ export function createChannelDetails({
       ? await rosterAuthors(id, signal)
       : [relayAuthor];
     const events = await reader.read(
-      [39000, 39001, 39002].map((kind) => ({
-        kinds: [kind],
-        consistency: "strong" as const,
-        authors: kind === 39002 ? [...authors] : [relayAuthor],
-        "#d": [id],
-        limit: kind === 39002 ? authors.length : 1,
-      })),
+      currentStateFilters(id, relayAuthor, authors.length),
       { signal, fresh: true, priority: "foreground" },
     );
     signal.throwIfAborted();

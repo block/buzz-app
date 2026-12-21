@@ -2,12 +2,14 @@ import { expect, it, vi } from "vitest";
 import { createMemberAdministration } from "../channel-members/administration";
 import { createChannelDetails } from "./channel-details";
 import {
+  ChannelLifecycleStale,
   ChannelLifecycleUnconfirmed,
   createChannelLifecycle,
 } from "./channel-lifecycle";
 import type { ReadFilter, RelayEvent } from "./events";
 import { matchesEvent } from "./projection";
 import { ReadError } from "./errors";
+import { MEMBERSHIP_UNCONFIRMED } from "./held-answer";
 import { createRelaySession } from "./session";
 import { flush, keypair, metadata, signed } from "./testing";
 
@@ -244,6 +246,131 @@ it("keeps a join unconfirmed until the next authority lists the viewer, though t
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("offers no Archive once the next authority demotes the viewer, though a replica and the held list still show them an admin, and refuses a confirm without publishing", async () => {
+  const next = keypair();
+  const stream = (key: ReturnType<typeof keypair>, created_at: number) =>
+    metadata(relay, id, "decided", created_at, [
+      ["private"],
+      ["t", "stream"],
+      ["membership_authority", key.pubkey],
+    ]);
+  const admins = (role: string, created_at: number) =>
+    signed(relay, {
+      kind: 39001,
+      content: "",
+      created_at,
+      tags: [
+        ["d", id],
+        ["p", authority.pubkey, "owner"],
+        ...(role === "admin" ? [["p", viewer.pubkey, role]] : []),
+      ],
+    });
+  const roster = (
+    signer: ReturnType<typeof keypair>,
+    created_at: number,
+    role: string,
+  ) =>
+    signed(signer, {
+      kind: 39002,
+      content: "",
+      created_at,
+      tags: [
+        ["d", id],
+        ["t", "stream"],
+        ["P", authority.pubkey],
+        ["p", authority.pubkey, "", "owner"],
+        ["p", viewer.pubkey, "", role],
+      ],
+    });
+  // What the session holds, and what a replica serves: the old authority's
+  // list, which names the viewer an admin.
+  const handoff = roster(authority, 1_700_000_100, "admin");
+  const replica = [
+    stream(authority, 1_700_000_050),
+    admins("admin", 1),
+    handoff,
+  ];
+  // The writer has the next authority's newer list, which demotes the viewer.
+  const writer = [
+    stream(next, 1_700_000_300),
+    admins("member", 2),
+    handoff,
+    roster(next, 1_700_000_400, "member"),
+  ];
+  let signer = authority.pubkey;
+  let taken: RelayEvent = handoff;
+  const held = () =>
+    signer === taken.pubkey
+      ? { status: "settled" as const, authors: [signer], roster: taken }
+      : {
+          status: "transition" as const,
+          authors: [signer, taken.pubkey],
+          roster: undefined,
+        };
+  const acceptDiscovery = (accepted: readonly RelayEvent[]) => {
+    for (const event of accepted) {
+      if (event.kind === 39000)
+        signer =
+          event.tags.find(([name]) => name === "membership_authority")?.[1] ??
+          signer;
+      else if (event.kind === 39002 && event.created_at > taken.created_at)
+        taken = event;
+    }
+  };
+  const sign = vi.fn(async (template: Parameters<typeof signed>[1]) =>
+    signed(viewer, template),
+  );
+  const publish = vi.fn(async () => {});
+  const lifecycle = createChannelLifecycle({
+    ...common,
+    reader: {
+      read: (filters) =>
+        serving(
+          filters.every((filter) => filter.consistency === "strong")
+            ? writer
+            : replica,
+        ).read(filters),
+    },
+    held,
+    rosterAuthors: async () => held().authors,
+    acceptDiscovery,
+    writer: { sign, publish },
+    removed: () => {},
+  }).capability;
+  // The next authority's list is the one that counts: no Archive is offered.
+  await expect(lifecycle.load(id)).resolves.toMatchObject({
+    canArchive: false,
+  });
+  // A confirm is refused for the viewer to refresh, and nothing is sent.
+  await expect(lifecycle.run("archive", id)).rejects.toBeInstanceOf(
+    ChannelLifecycleStale,
+  );
+  expect(sign).not.toHaveBeenCalled();
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it("fails an action as stale, so Refresh channels is offered, while a handoff is unresolved", async () => {
+  const sign = vi.fn(async (template: Parameters<typeof signed>[1]) =>
+    signed(viewer, template),
+  );
+  const publish = vi.fn(async () => {});
+  const lifecycle = createChannelLifecycle({
+    ...common,
+    rosterAuthors: async () => {
+      throw new Error(MEMBERSHIP_UNCONFIRMED);
+    },
+    writer: { sign, publish },
+    removed: () => {},
+  }).capability;
+  await expect(lifecycle.run("archive", id)).rejects.toThrow(
+    new ChannelLifecycleStale(MEMBERSHIP_UNCONFIRMED),
+  );
+  await expect(lifecycle.run("archive", id)).rejects.toBeInstanceOf(
+    ChannelLifecycleStale,
+  );
+  expect(publish).not.toHaveBeenCalled();
 });
 
 it("confirms a leave only from the authority's roster", async () => {

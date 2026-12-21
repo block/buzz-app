@@ -8,7 +8,7 @@ import {
   RETRY_DELAYS_MS,
 } from "../../shared/design-system/useReadyImage";
 import { useAvatarsStill } from "../agents/PackedAgentAvatar";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { communityDestination } from "../communities/destination";
 import { registerBrokerCommunity } from "../relay/transport";
 import { avatarPreview } from "./avatar-upload";
@@ -69,7 +69,8 @@ export type AvatarAnimationPlay = Readonly<{ src: string; ending: boolean }>;
  * cancels the fetch; each new value plays it again from frame one, and
  * clearing it fades back at once. The animation must first pass
  * the playback check; a failed check retries on the same schedule as a
- * mounted image, and when a connection recovers. Under reduced motion, or
+ * mounted image, and when a connection recovers. Once the retries run out the
+ * play is over, so the next one starts the download again. Under reduced motion, or
  * with Animate avatars off, nothing is fetched or played, and turning it off
  * mid-play returns to the still at once. Pass `media` where a session has
  * already bound the community's media access, `community` elsewhere. */
@@ -102,6 +103,11 @@ export function useAvatarAnimation(
     if (play) play.over = true;
     setLoaded(undefined);
   }, [still, play]);
+  // The play a download is for, so running out of retries can end it, and the
+  // one after that starts a new download.
+  const wanted = useRef(play);
+  wanted.current = play;
+  const [, setGaveUp] = useState<AvatarPlayRequest>();
   // Nothing downloads before a play is asked for, and a play cleared before
   // its file arrives cancels the download and its retries. A loaded file is
   // kept for the next play.
@@ -150,6 +156,10 @@ export function useAvatarAnimation(
           if (!live) return;
           const delay = recovered ? 0 : RETRY_DELAYS_MS[failures++];
           if (delay !== undefined) timer = window.setTimeout(load, delay);
+          else if (wanted.current) {
+            wanted.current.over = true;
+            setGaveUp(wanted.current);
+          }
         },
       );
     };

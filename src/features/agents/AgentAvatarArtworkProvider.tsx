@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { AvatarArtworkContext } from "../../shared/design-system/ui/Avatar";
+import { AvatarsStillContext } from "../../shared/design-system/ui/StillFrame";
 import { agentAvatars } from "./avatar-packs";
+import { useAvatarsStill } from "./PackedAgentAvatar";
 
 const packsBySource = new Map(
   agentAvatars.flatMap((avatar) => [
@@ -28,7 +30,9 @@ export function AgentAvatarArtworkProvider({
 }) {
   return (
     <AvatarArtworkContext value={renderArtwork}>
-      {children}
+      <AvatarsStillContext value={useAvatarsStill()}>
+        {children}
+      </AvatarsStillContext>
     </AvatarArtworkContext>
   );
 }

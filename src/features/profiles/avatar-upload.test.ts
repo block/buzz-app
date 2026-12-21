@@ -8,6 +8,7 @@ import {
   snapshotChunk,
   webpChunks,
 } from "../messages/image-metadata";
+import { playsAsAvatarAnimation } from "./avatar-animation";
 import type {
   AttachmentUpload,
   UploadedAttachment,
@@ -124,7 +125,7 @@ describe("an animated avatar", () => {
     uploadAttachment.mockClear();
   });
 
-  it.each(["gif", "webp"])(
+  it.each(["gif", "webp", "png"])(
     "saves the original %s animation alongside a still",
     async (format) => {
       const bytes = readFileSync(
@@ -171,6 +172,8 @@ describe("an animated avatar", () => {
       if (format === "webp") {
         const frames = webpChunks(sent).filter(({ kind }) => kind === "ANMF");
         expect(frames).toHaveLength(2);
+      } else if (format === "png") {
+        expect(playsAsAvatarAnimation(sent)).toBe(true);
       } else {
         expect(sent).toEqual(new Uint8Array(bytes));
       }
@@ -215,6 +218,35 @@ describe("an animated avatar", () => {
     const bytes = media("animated.gif");
     new DataView(bytes.buffer).setUint16(6, 600, true); // 600 pixels wide.
     expect(await read(bytes, "wide.png", "image/png")).toBe("still-only");
+  });
+
+  it("gives an animated PNG over the playback limits the same still offer", async () => {
+    const bytes = media("animated.png");
+    new DataView(bytes.buffer).setUint32(16, 513); // 513 pixels wide.
+    expect(await read(bytes, "wide.png", "image/png")).toBe("still-only");
+    // An ordinary PNG stays on the image path.
+    expect(
+      await read(media("still.png"), "still.png", "image/png"),
+    ).toBeUndefined();
+  });
+
+  it("refuses an animation too large for a still, instead of offering one", async () => {
+    const gif = media("animated.gif");
+    const screen = new DataView(gif.buffer);
+    screen.setUint16(6, 16384, true);
+    screen.setUint16(8, 16384, true);
+    await expect(read(gif, "huge.gif", "image/gif")).rejects.toMatchObject({
+      code: "dimensions",
+    });
+    // A canvas a still could be made from, around frames it couldn't.
+    const webp = media("animated.webp");
+    const chunks = webpChunks(webp);
+    chunks.find(({ kind }) => kind === "VP8X")?.payload.set([0, 2, 0], 4);
+    for (const { kind, payload } of chunks)
+      if (kind === "ANMF") payload.set([254, 63, 0, 254, 63, 0], 6);
+    await expect(read(webp, "huge.webp", "image/webp")).rejects.toMatchObject({
+      code: "dimensions",
+    });
   });
 
   it("uploads a one-frame WebP as a still, and refuses a damaged one instead of offering a still", async () => {

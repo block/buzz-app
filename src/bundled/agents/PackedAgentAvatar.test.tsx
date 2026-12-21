@@ -7,6 +7,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { animateAvatarsPreference } from "../../features/profiles/animate-avatars-preference";
@@ -150,6 +151,20 @@ it("starts and fades a portrait and its backdrop together, once both have a fram
   view.rerender(pair(newAvatarPlay()));
   expect(phases()).toEqual(["ending", "loading", "ending", "loading"]);
   wait(220);
+  expect(phases()).toEqual(["loading", "loading"]);
+});
+
+it("plays a portrait and its backdrop when Strict Mode mounts them twice", () => {
+  render(<StrictMode>{pair(newAvatarPlay())}</StrictMode>);
+  expect(phases()).toEqual(["loading", "loading"]);
+  for (const video of videos()) fireEvent.playing(video);
+  expect(phases()).toEqual(["playing", "playing"]);
+});
+
+it("still plays when holding the first copy aborts its request to play", async () => {
+  started.mockRejectedValueOnce(new DOMException("Paused", "AbortError"));
+  render(pair(newAvatarPlay()));
+  await act(async () => {});
   expect(phases()).toEqual(["loading", "loading"]);
 });
 

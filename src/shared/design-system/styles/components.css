@@ -1302,7 +1302,7 @@
     border-radius: inherit;
   }
 
-  .buzz-avatar img {
+  .buzz-avatar :is(img, canvas) {
     position: absolute;
     inset: 0;
     width: 100%;
@@ -1311,7 +1311,7 @@
     opacity: 0;
   }
 
-  .buzz-avatar img[data-loaded="true"] {
+  .buzz-avatar :is(img, canvas)[data-loaded="true"] {
     opacity: var(--avatar-artwork-opacity, 1);
     transition: opacity var(--avatar-transition-duration, 0ms)
       var(--easing-state);

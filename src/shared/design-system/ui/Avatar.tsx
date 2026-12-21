@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useReadyImage } from "../useReadyImage";
 import { oneOf, pluginProps, str } from "../plugin-props";
+import { StillFrame, useStillFrame } from "./StillFrame";
 
 /** The host may supply artwork for recognized sources; unknown images keep normal loading. */
 export const AvatarArtworkContext = createContext<
@@ -105,6 +106,7 @@ export function Avatar({
 }) {
   const renderArtwork = useContext(AvatarArtworkContext);
   const artwork = src ? renderArtwork?.(src) : undefined;
+  const stillFrame = useStillFrame(src);
   const initial = Array.from(fallback.trim())[0]?.toUpperCase() || "?";
   const content = fallbackContent ?? initial;
   return (
@@ -133,7 +135,17 @@ export function Avatar({
         aria-hidden={!alt || undefined}
       >
         {artwork ??
-          (src ? (
+          (src && stillFrame ? (
+            <StillFrame
+              key={src}
+              src={src}
+              fallback={
+                <span aria-hidden="true" data-avatar-fallback="">
+                  {content}
+                </span>
+              }
+            />
+          ) : src ? (
             <AvatarArtwork
               key={src}
               src={src}

@@ -179,6 +179,29 @@ it("caps frames at 300 however small the canvas, and stops reading at too many c
   expect(playsAsAvatarAnimation(junk(5000))).toBe(false);
 });
 
+it("counts chunks inside a WebP frame toward the limit", () => {
+  const padded = (count: number) => {
+    const chunks = webpChunks(webpFrames(2));
+    const frame = chunks.find((chunk) => chunk.kind === "ANMF");
+    if (!frame) throw new Error("Missing fixture frame");
+    const inner = riff(
+      "ANMF",
+      join(
+        frame.payload,
+        ...Array.from({ length: count }, () => riff("JUNK", new Uint8Array())),
+      ),
+    );
+    const output = join(
+      new TextEncoder().encode("RIFF0000WEBP"),
+      ...chunks.map((chunk) => (chunk === frame ? inner : chunk.raw)),
+    );
+    view(output).setUint32(4, output.length - 8, true);
+    return output;
+  };
+  expect(playsAsAvatarAnimation(padded(100))).toBe(true);
+  expect(playsAsAvatarAnimation(padded(5000))).toBe(false);
+});
+
 it("uses the first range to skip still WebPs and oversized avatars", async () => {
   const still = new Uint8Array(
     readFileSync(

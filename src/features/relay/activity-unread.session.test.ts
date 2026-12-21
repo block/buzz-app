@@ -34,7 +34,7 @@ afterEach(() => {
 const CHANNEL = "other";
 const CARRIED_FLAGS = { v: 1, carried: true, mutesMoved: true } as const;
 const saved = (unread: boolean) => ({
-  v: 1,
+  v: 2,
   marker: "100.5",
   rows: [conversationRow(CHANNEL, { unread, preview: hex("a") })],
   totals: totals({ channel: unread ? 1 : 0 }),
@@ -317,7 +317,7 @@ function markable() {
   const h = setup(
     memoryStorage(
       {
-        v: 1,
+        v: 2,
         marker: "100.5",
         rows: [
           conversationRow(CHANNEL, { unread: false, preview: hex("a") }),
@@ -1413,7 +1413,7 @@ it("a tag makes later untagged replies count once the relay's list is read, exce
   const h = setup(
     // Saved before the thread was muted on another device.
     memoryStorage(
-      { v: 1, marker: "100.5", rows: [mutedRow], totals: totals() },
+      { v: 2, marker: "100.5", rows: [mutedRow], totals: totals() },
       CARRIED_FLAGS,
     ),
     "1",

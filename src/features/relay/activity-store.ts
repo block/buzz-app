@@ -43,6 +43,10 @@ export type ActivityState = Readonly<{
 export const LIST_MAX_ROWS = 5_000;
 /** The first-page fill stops at the row cap; `since` keeps what it holds current. */
 const FILL_PAGES = LIST_MAX_ROWS / ACTIVITY_PAGE_LIMIT;
+/** The saved list's format. Bump it when the relay changes how it computes
+ * rows or totals in a way `since` does not report, so each client reads page
+ * one once. 2: block/buzz#10591 and #10592. */
+const SAVED_LIST_VERSION = 2;
 const SETTLE_SAMPLES_MAX = 200;
 
 export type CarryResult = Readonly<{
@@ -124,7 +128,7 @@ function retryAfter(response: Response, now: number) {
 function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
   try {
     const raw = rawValue as Record<string, unknown> | undefined;
-    if (raw?.v !== 1 || typeof raw.marker !== "string") return;
+    if (raw?.v !== SAVED_LIST_VERSION || typeof raw.marker !== "string") return;
     return parseActivityPage(
       {
         rows: raw.rows,
@@ -1043,7 +1047,7 @@ export class ActivityStore {
     if (!saveList || this.list.marker === null) return;
     void Promise.resolve(
       this.storage.save({
-        v: 1,
+        v: SAVED_LIST_VERSION,
         marker: this.list.marker,
         rows: this.list.wire(),
         totals: this.list.totals,

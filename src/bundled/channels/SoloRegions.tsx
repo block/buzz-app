@@ -34,7 +34,7 @@ import {
   soloRegionCardToken,
   type RegisteredSidebarCard,
 } from "../../features/channel-navigation/sidebar-sections-service";
-import { SidebarSection } from "./SidebarSection";
+import { SidebarSection, type SectionMove } from "./SidebarSection";
 import { SidebarCardOrder } from "./TeamSidebarSource";
 import styles from "./Channels.module.css";
 import rowStyles from "./SoloWorkspaces.module.css";
@@ -210,7 +210,7 @@ export function SoloRegionCard({
   pendingClick: RefObject<ReturnType<typeof setTimeout> | undefined>;
   groupIndex: number;
   reorderable: boolean;
-  move: { up?: () => void; down?: () => void } | undefined;
+  move: SectionMove | undefined;
 }) {
   const snapshot = useSoloNavigation(session);
   const service = soloNavigationFor(session);
@@ -281,7 +281,7 @@ function RegionFrame({
     icon?: ReactNode;
     groupIndex: number;
     reorderable: boolean;
-    move: { up?: () => void; down?: () => void } | undefined;
+    move: SectionMove | undefined;
   }>;
 }) {
   const cardOrder = useContext(SidebarCardOrder);
@@ -573,8 +573,10 @@ function RegionFrame({
     : cardOrder
       ? nativeMove
       : {
-          ...(!first ? { up: () => move(-1) } : {}),
-          ...(!last ? { down: () => move(1) } : {}),
+          ...(!first ? { top: () => move(-Infinity), up: () => move(-1) } : {}),
+          ...(!last
+            ? { down: () => move(1), bottom: () => move(Infinity) }
+            : {}),
         };
   return (
     <RegionDestinationContext.Provider value={destination}>

@@ -1249,7 +1249,11 @@ it("Activity leaves out a relay thread the viewer unfollowed", async () => {
   ]);
   await h.session.unread.ensure();
   expect(h.items()).toHaveLength(2);
+  // Listed by the relay, it is followed though nothing of it is held here.
+  expect(h.session.unread.following(CHANNEL, ROOT)).toBe(true);
+  expect(h.session.unread.following(CHANNEL, hex("9"))).toBe(false);
   await h.session.unread.follow(CHANNEL, ROOT, false);
+  expect(h.session.unread.following(CHANNEL, ROOT)).toBe(false);
   expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
 });
 
@@ -1289,9 +1293,11 @@ it("Activity shows a listed row's newer message once the relay sends it", async 
   );
 });
 
-it("Activity leaves out a quiet agent's listed thread once its profile is known", async () => {
+it("Activity leaves out a quiet agent's listed thread while its channel is listed as quiet", async () => {
   const agent = keypair();
   const row = threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "built" });
+  let conversations = [{ channelId: CHANNEL }];
+  let listChanged = () => {};
   const quiet = createQuietAgentRegistry({
     snapshot: () => [
       Object.freeze({
@@ -1299,9 +1305,12 @@ it("Activity leaves out a quiet agent's listed thread once its profile is known"
         key: "ci/conversations",
         pluginId: "ci",
         revision: "1",
-        conversations: () => [{ channelId: CHANNEL }],
+        conversations: () => conversations,
         mentionsOfMe: () => "quiet" as const,
-        subscribe: () => () => {},
+        subscribe: (listener: () => void) => {
+          listChanged = listener;
+          return () => {};
+        },
       }),
     ],
     subscribe: () => () => {},
@@ -1323,6 +1332,9 @@ it("Activity leaves out a quiet agent's listed thread once its profile is known"
   // A message in another conversation is enough to look again.
   h.receive([message(h.peer, DM, "hi", 20)]);
   expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
+  conversations = [];
+  listChanged();
+  expect(h.items().map(({ preview }) => preview)).toEqual(["built", "hi"]);
 });
 
 it("Activity shows a DM's unread main chat and thread as one row that counts both", async () => {

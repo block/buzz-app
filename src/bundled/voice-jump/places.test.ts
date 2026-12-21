@@ -94,7 +94,8 @@ describe("jumpPlaces", () => {
       channelId: "dm",
       rootId: "t1",
       thread: true,
-      preview: "Sounds good",
+      preview: "Sounds good, ||surprise",
+      previewCut: true,
       authorId: "bob",
       createdAt: 400,
     },
@@ -176,6 +177,8 @@ describe("jumpPlaces", () => {
     expect(byKey.get("thread:t1")).toMatchObject({
       channelId: "dm",
       rootId: "t1",
+      // The relay cut the message inside its spoiler.
+      name: "Latest reply, Bob: Sounds good, [Spoiler]",
       in: "Bob",
     });
   });

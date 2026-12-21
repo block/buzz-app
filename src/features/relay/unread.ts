@@ -2602,6 +2602,16 @@ export function createUnread({
       : quietAgents?.match(channelId, rootId ?? preview.id) &&
           profiles?.snapshot().get(preview.pubkey)?.isAgent;
   }
+  /** Whether the viewer follows a thread as far as this device can tell. */
+  function followedHere(channelId: string, rootId: string) {
+    const key = conversationKey(channelId, rootId);
+    const explicit = choices().get(key);
+    if (explicit !== undefined) return explicit;
+    indexEvidence();
+    // The reference's automatic follow, which `conversation` applies to
+    // every reply under the root: the viewer wrote or replied in the thread.
+    return ownThreads.has(key) || undefined;
+  }
   /** Adds the relay's rows to `items`. Local evidence is a sample, so it can
    * lack an unread conversation, or its newest message; the relay's preview
    * then stands in until the conversation is opened. A row stays once it is
@@ -3376,7 +3386,9 @@ export function createUnread({
         }
       }
     }
-    if (
+    // A channel that just left the list is no longer named.
+    if (listChanged && listed().length) publish();
+    else if (
       changed.size ||
       listed().some((row) => quietAgents.names(row.channelId))
     )
@@ -4450,13 +4462,14 @@ export function createUnread({
     following(channelId, rootId) {
       if (closed || !allowed(channelId)) return false;
       const id = rootId.toLowerCase();
-      const key = conversationKey(channelId, id);
-      const explicit = choices().get(key);
-      if (explicit !== undefined) return explicit;
-      indexEvidence();
-      // The reference's automatic follow, which `conversation` applies to
-      // every reply under the root: the viewer wrote or replied in the thread.
-      return ownThreads.has(key);
+      // The relay lists the threads the viewer is part of, held here or not.
+      return (
+        followedHere(channelId, id) ??
+        listed().some(
+          (row) =>
+            listedRoot(row) === id && row.channelId === channelId && !row.muted,
+        )
+      );
     },
     async follow(channelId, rootId, following) {
       if (closed || !allowed(channelId) || !/^[0-9a-f]{64}$/i.test(rootId))
@@ -5229,7 +5242,7 @@ export function createUnread({
         root &&
         !isDm(target.channelId) &&
         !(rootEvent && agentAudience(rootEvent)) &&
-        !capability.following(target.channelId, root)
+        !followedHere(target.channelId, root)
       )
         // The mark is saved; a follow that fails to save leaves it standing.
         void capability

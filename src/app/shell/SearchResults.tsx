@@ -1,4 +1,5 @@
 import { workflowLabel } from "../../features/relay/workflow-attribution";
+import { messagePreview } from "../../features/notifications/content";
 import {
   useIdentityNames,
   useNamesRevision,
@@ -1855,6 +1856,8 @@ export function SearchResults({
     !channel.archived &&
     unreadDms.has(channel.id) &&
     !muted.includes(channel.id);
+  const flatPreview = ({ preview, previewCut }: InboxItem) =>
+    messagePreview(preview, { truncated: !!previewCut });
   // An unread preview keeps a DM's archived mark.
   const markArchived = (channel: ChannelSummary, preview: string) =>
     archivedDm(channel) ? `Archived · ${preview}` : preview;
@@ -1870,8 +1873,8 @@ export function SearchResults({
       return markArchived(
         channel,
         (channel.members?.length ?? 0) > 2
-          ? `${authorName(latest, channel)}: ${latest.preview}`
-          : latest.preview,
+          ? `${authorName(latest, channel)}: ${flatPreview(latest)}`
+          : flatPreview(latest),
       );
     if (archivedDm(channel)) return "Archived";
     return channel.lastActivityAt
@@ -2335,8 +2338,8 @@ export function SearchResults({
       markArchived(
         channel,
         (channel.members?.length ?? 0) > 2
-          ? `${authorName(latest, channel)}: ${latest.preview}`
-          : latest.preview,
+          ? `${authorName(latest, channel)}: ${flatPreview(latest)}`
+          : flatPreview(latest),
       );
     const tag =
       channel.channelType === "dm"

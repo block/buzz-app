@@ -10,15 +10,10 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useContext, useRef, useState } from "react";
+import { useContext, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SidebarSection } from "./SidebarSection";
 import { SidebarCardDisplayContext } from "./SidebarCardDisplay";
-import {
-  SidebarSubnavHost,
-  SidebarSubnavScope,
-  useSidebarSubnav,
-} from "./SidebarSectionSubnav";
 import { MenuItem } from "../../shared/design-system/ui/Menu";
 afterEach(cleanup);
 
@@ -215,102 +210,6 @@ it("renders plugin sort modifiers as checkboxes beside Unreads first in the Sort
   expect(unmuted).not.toBeChecked();
   fireEvent.click(unmuted);
   expect(toggle).toHaveBeenCalledExactlyOnceWith(true);
-});
-
-it("shows a heading status in the card's See all page too", async () => {
-  function Opener() {
-    const subnav = useSidebarSubnav();
-    return (
-      <button
-        type="button"
-        onClick={(event) => subnav?.show("dms", event.currentTarget)}
-      >
-        Open Direct messages
-      </button>
-    );
-  }
-  function Sidebar() {
-    const list = useRef<HTMLDivElement>(null);
-    return (
-      <SidebarSubnavScope list={list}>
-        <div ref={list}>
-          <div data-sidebar-list-content="">
-            <SidebarSection
-              sectionKey="dms"
-              title="Direct messages"
-              open
-              onToggle={() => {}}
-              heightScope="subnav-accessory-test"
-              headerAccessory={
-                <button type="button" aria-label="Retry hidden conversations" />
-              }
-            >
-              <p>Rows</p>
-            </SidebarSection>
-            <Opener />
-          </div>
-          <SidebarSubnavHost />
-        </div>
-      </SidebarSubnavScope>
-    );
-  }
-  render(<Sidebar />);
-  fireEvent.click(screen.getByRole("button", { name: "Open Direct messages" }));
-  expect(
-    await screen.findByRole("button", { name: "Back from Direct messages" }),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByRole("button", { name: "Retry hidden conversations" }),
-  ).toBeInTheDocument();
-});
-
-it("keeps a Custom filter draft when a heading status appears", async () => {
-  const user = userEvent.setup();
-  const card = (status: boolean) => (
-    <SidebarSection
-      sectionKey="dms"
-      title="Direct messages"
-      open
-      onToggle={() => {}}
-      filter={{ days: 7, change: vi.fn() }}
-      headerAccessory={
-        status && (
-          <button type="button" aria-label="Retry hidden conversations" />
-        )
-      }
-    >
-      <p>Rows</p>
-    </SidebarSection>
-  );
-  const { rerender } = render(card(false));
-  await user.click(
-    screen.getByRole("button", { name: "More actions for Direct messages" }),
-  );
-  await user.click(await screen.findByRole("menuitem", { name: "Filter" }));
-  const filter = await screen.findByRole("menu", {
-    name: "Filter Direct messages",
-  });
-  fireEvent.click(
-    within(filter).getByRole("menuitemradio", { name: "Custom…" }),
-  );
-  const days = within(
-    await screen.findByRole("dialog", { name: "Active in the last" }),
-  ).getByRole("spinbutton", { name: "Days" });
-  await user.clear(days);
-  await user.type(days, "21");
-  rerender(card(true));
-  // The open dialog hides the rest of the page from the accessibility tree.
-  expect(
-    screen.getByRole("button", {
-      name: "Retry hidden conversations",
-      hidden: true,
-    }),
-  ).toBeInTheDocument();
-  expect(
-    within(
-      screen.getByRole("dialog", { name: "Active in the last" }),
-    ).getByRole("spinbutton", { name: "Days" }),
-  ).toHaveValue(21);
 });
 
 it("filters from the card's Filter submenu, applies a custom window and opens what it hides", async () => {

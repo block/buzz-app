@@ -44,7 +44,7 @@ import {
 } from "react";
 import { ChannelLifecycleMenu } from "./ChannelLifecycleMenu";
 import { lifecycleNoun } from "./ChannelLifecycleDialog";
-import type { DmVisibility } from "../../features/relay/channel-lifecycle";
+import { visibilityNeedsRetry } from "../../features/relay/channel-lifecycle";
 import type { ChannelLifecycleAction } from "../../features/relay/channel-lifecycle-protocol";
 import { useSoloNavigation } from "../../features/channel-navigation/solo-navigation-react";
 import {
@@ -114,7 +114,6 @@ import type {
 } from "../../features/relay/unread";
 import type { SidebarFrame } from "../../features/channel-navigation/SidebarFrame";
 import { Button } from "../../shared/design-system/ui/Button";
-import { LoadStatusIndicator } from "../../shared/LoadStatusIndicator";
 import {
   ContextMenuRoot,
   ContextMenuTrigger,
@@ -251,8 +250,6 @@ type Inventory = {
 };
 
 const noSubscription = () => () => {};
-const isVisibilityFailure = ({ status, transient }: DmVisibility) =>
-  status === "error" && !transient;
 const emptyCreateActions: readonly RegisteredCreateAction[] = [];
 const noCreateActions = () => emptyCreateActions;
 const sameOrder = (a: readonly string[], b: readonly string[]) =>
@@ -861,11 +858,10 @@ export function ChannelInventory({
     () => lifecycle.snapshot().hidden,
     () => lifecycle.snapshot().hidden,
   );
-  // Session recovery retries a transient failure; only others need the person.
   const visibilityFailed = useSyncExternalStore(
     lifecycle.subscribe,
-    () => isVisibilityFailure(lifecycle.snapshot()),
-    () => isVisibilityFailure(lifecycle.snapshot()),
+    () => visibilityNeedsRetry(lifecycle.snapshot()),
+    () => visibilityNeedsRetry(lifecycle.snapshot()),
   );
   const visibilityRequest = useRef<AbortController | undefined>(undefined);
   // Roster commits join an in-flight refresh; only unmount or a new lifecycle
@@ -2996,8 +2992,6 @@ export function ChannelInventory({
     },
     setFilter: setSectionFilter,
     dismissFilterError: preferences.dismissFilterError,
-    retryVisibility: () =>
-      void lifecycle.refreshVisibility(visibilityRequest.current?.signal),
     setSort: setSectionSort,
     openContextForTarget,
     closeRename: (id, focus) => {
@@ -3083,8 +3077,6 @@ export function ChannelInventory({
       savedSortModifiers,
       channelAvailable: queries.channelCreation.available,
       dmAvailable: queries.directMessages.available,
-      // Only Direct messages can show it; false keeps its heading slot.
-      visibilityFailed: key === "dms" ? !cached && visibilityFailed : undefined,
       // Contributed items need a Solo binding, which a cached or offline
       // connection lacks; the host's own items stay.
       createItems: regions.binding ? createActions : undefined,
@@ -3190,6 +3182,12 @@ export function ChannelInventory({
             </Button>
           </ToastNotice>
         ))}
+        {!cached && visibilityFailed && (
+          // Says it once; HiddenConversationsNotice shows it, with Retry.
+          <p role="alert" className="sr-only">
+            Hidden conversations could not be refreshed.
+          </p>
+        )}
       </>
     ),
     team: (children) => (
@@ -3929,7 +3927,6 @@ type TeamCardHost = {
     activeWindowSeconds?: number,
   ): Promise<unknown>;
   dismissFilterError(group: string): void;
-  retryVisibility(): void;
   setSort(key: string, mode: SidebarSortMode): void;
   openContextForTarget(target: EventTarget | null): boolean;
   closeRename(id: string, focus: boolean): void;
@@ -4009,7 +4006,6 @@ const TeamSectionCard = memo(function TeamSectionCard({
   savedSortModifiers,
   channelAvailable,
   dmAvailable,
-  visibilityFailed,
   createItems,
   sectionCreationWritable,
   hiddenSelected,
@@ -4076,9 +4072,6 @@ const TeamSectionCard = memo(function TeamSectionCard({
   savedSortModifiers: ReturnType<typeof useSidebarSortModifiers>;
   channelAvailable: boolean;
   dmAvailable: boolean;
-  /** Direct messages only: whether its hidden conversations failed to
-   * refresh in a way that needs the person. */
-  visibilityFailed: boolean | undefined;
   createItems: readonly RegisteredCreateAction[] | undefined;
   sectionCreationWritable: boolean;
   hiddenSelected: string | undefined;
@@ -4229,18 +4222,6 @@ const TeamSectionCard = memo(function TeamSectionCard({
             onClick={() => host.current.newChat()}
           />
         ) : null
-      }
-      headerAccessory={
-        visibilityFailed === undefined
-          ? undefined
-          : visibilityFailed && (
-              <LoadStatusIndicator
-                state="error"
-                label="Retry hidden conversations"
-                reason="Hidden conversations could not be refreshed."
-                onRetry={() => host.current.retryVisibility()}
-              />
-            )
       }
       heightScope={scope}
       iconView={key !== "solo"}

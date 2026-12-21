@@ -301,6 +301,7 @@ function ComposerCommit() {
 // StrictMode's simulated effect remount aborts a send made in that commit.
 let composerStrictMode = true;
 
+const hiddenDms = Object.freeze({ status: "idle", hidden: [] });
 function mount(
   options: Partial<MessageComposerProps> = {},
   control?: LocalAgents,
@@ -432,6 +433,11 @@ function mount(
     messages,
     // No DM additions unless a test grants them.
     directMessages: {},
+    channelLifecycle: {
+      snapshot: () => hiddenDms,
+      subscribe: () => () => {},
+      observeRemoval: () => () => {},
+    },
     typing: { snapshot: () => typing, subscribe: () => () => {} },
     profiles: {
       verifiedAuthority: () => undefined,

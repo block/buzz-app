@@ -981,27 +981,20 @@ it("keeps a transient visibility exhaustion quiet for session recovery", async (
     vi.useRealTimers();
   }
 });
-it("offers a compact retry for a visibility failure recovery cannot fix", async () => {
+it("announces a visibility failure recovery cannot fix without a sidebar retry", async () => {
   const { f, read, lifecycle } = visibilityFixture();
   read.mockRejectedValue(new ReadError("denied", "denied", 403));
   try {
     render(f.view("alpha"));
-    const retry = await screen.findByRole("button", {
-      name: "Retry hidden conversations",
-    });
-    expect(screen.getByRole("alert")).toHaveTextContent(
+    expect(await screen.findByRole("alert")).toHaveTextContent(
       "Hidden conversations could not be refreshed.",
     );
-    expect(await screen.findByRole("button", { name: "alpha" })).toBeVisible();
-    expect(read).toHaveBeenCalledOnce();
+    expect(
+      screen.queryByRole("button", { name: "Retry hidden conversations" }),
+    ).not.toBeInTheDocument();
     read.mockResolvedValue([]);
-    fireEvent.click(retry);
-    await waitFor(() =>
-      expect(
-        screen.queryByRole("button", { name: "Retry hidden conversations" }),
-      ).not.toBeInTheDocument(),
-    );
-    expect(read).toHaveBeenCalledTimes(2);
+    await act(() => lifecycle.capability.refreshVisibility());
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
     cleanup();
     lifecycle.dispose();

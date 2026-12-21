@@ -91,3 +91,61 @@ test("hidden-conversation exhaustion stays quiet and session recovery reads agai
     )
     .toBe(false);
 });
+
+// A refusal is not recovery's to retry: the open conversation's composer says
+// so and offers Retry, and the sidebar stays where it is.
+test("a refused hidden-conversation read offers Retry above the composer", async ({
+  page,
+  app,
+}) => {
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const session = window.fixtureRelay.snapshot().session;
+        return [
+          session.live.snapshot().status,
+          session.channels.list().status,
+          session.channelLifecycle.snapshot().status,
+        ];
+      }),
+    )
+    .toEqual(["connected", "ready", "ready"]);
+  const channel = page.getByRole("button", { name: "Beta", exact: true });
+  const before = await channel.boundingBox();
+  let failing = true;
+  await page.route("**/api/relay/primary/query", async (route) => {
+    if (
+      !failing ||
+      !route
+        .request()
+        .postDataJSON()
+        .some((filter) => filter.kinds?.includes(30622))
+    )
+      return route.continue();
+    app.report.relayFailures ??= [];
+    app.report.relayFailures.push(route.request().url());
+    return route.fulfill({
+      status: 403,
+      json: { error: "Fixture visibility denied" },
+    });
+  });
+  await page.evaluate(() =>
+    window.fixtureRelay.snapshot().session.channelLifecycle.refreshVisibility(),
+  );
+  const retry = page.getByRole("button", {
+    name: "Retry hidden conversations",
+  });
+  await expect(retry).toBeVisible();
+  expect(await channel.boundingBox()).toEqual(before);
+  const composer = page.getByRole("textbox", { name: "Message #Alpha" });
+  const line = await retry.boundingBox();
+  expect(line.y + line.height).toBeLessThanOrEqual(
+    (await composer.boundingBox()).y,
+  );
+  failing = false;
+  await retry.press("Enter");
+  await expect(retry).toHaveCount(0);
+  await expect(composer).toBeFocused();
+});

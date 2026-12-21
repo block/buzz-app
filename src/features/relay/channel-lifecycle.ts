@@ -49,6 +49,9 @@ export type DmVisibility = Readonly<{
   /** The error is one session recovery retries (see loadState). */
   transient?: true;
 }>;
+/** A failure session recovery does not retry, so the person has to. */
+export const visibilityNeedsRetry = ({ status, transient }: DmVisibility) =>
+  status === "error" && !transient;
 export type RefreshVisibilityOptions = Readonly<{
   ifStale?: boolean;
   trailing?: boolean;

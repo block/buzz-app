@@ -1128,6 +1128,9 @@ computer running Buzz, then select **Retry upload**.
   in a conversation that is still loading and on Messages with nothing
   selected, when those can't load. Buzz keeps retrying on its own, and saved
   conversations stay readable meanwhile.
+- **Hidden conversations could not be refreshed**: the community refused to
+  say which conversations you hid. The last list stays in use; choose
+  **Retry** in the line above the message box to ask again.
 - **Refused by a community**: the notice says what to do, such as sign in,
   switch accounts, or ask an admin for access.
 - **Asked to sign in again after a wake or a short outage**: if Buzz couldn't

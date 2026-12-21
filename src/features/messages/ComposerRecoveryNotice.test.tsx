@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   createRecovery,
@@ -8,7 +14,14 @@ import {
   type RecoverySource,
   type RecoveryStatus,
 } from "../relay/recovery";
-import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
+import type {
+  ChannelLifecycleCapability,
+  DmVisibility,
+} from "../relay/channel-lifecycle";
+import {
+  ComposerRecoveryNotice,
+  HiddenConversationsNotice,
+} from "./ComposerRecoveryNotice";
 
 const LINE = "Buzz is having trouble connecting. Retrying automatically.";
 
@@ -65,4 +78,46 @@ it("takes a surface of its own where it floats over the history", async () => {
   await act(() => vi.advanceTimersByTimeAsync(RECOVERY_NOTICE_DELAY_MS));
   expect(screen.getByText(LINE).parentElement).toHaveAttribute("data-floating");
   recovery.dispose();
+});
+
+it("offers Retry only for a hidden-conversations failure recovery leaves alone", () => {
+  let state: DmVisibility = { status: "error", hidden: [], transient: true };
+  const listeners = new Set<() => void>();
+  const set = (next: DmVisibility) =>
+    act(() => {
+      state = next;
+      for (const listener of [...listeners]) listener();
+    });
+  const refreshVisibility = vi.fn(() => Promise.resolve());
+  const focusComposer = vi.fn();
+  render(
+    <HiddenConversationsNotice
+      lifecycle={
+        {
+          snapshot: () => state,
+          subscribe(listener: () => void) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+          refreshVisibility,
+        } as unknown as ChannelLifecycleCapability
+      }
+      focusComposer={focusComposer}
+    />,
+  );
+  const name = "Retry hidden conversations";
+  const retry = () => screen.queryByRole("button", { name });
+  expect(retry()).not.toBeInTheDocument();
+  set({ status: "error", hidden: [] });
+  // The sidebar announces it once, so the line is not a live region.
+  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name }), { detail: 1 });
+  expect(refreshVisibility).toHaveBeenCalledOnce();
+  expect(focusComposer).not.toHaveBeenCalled();
+  // From the keyboard, focus moves on before the line leaves.
+  fireEvent.click(screen.getByRole("button", { name }), { detail: 0 });
+  expect(refreshVisibility).toHaveBeenCalledTimes(2);
+  expect(focusComposer).toHaveBeenCalledOnce();
+  set({ status: "loading", hidden: [] });
+  expect(retry()).not.toBeInTheDocument();
 });

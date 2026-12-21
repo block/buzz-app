@@ -94,7 +94,10 @@ import { Avatar } from "../../shared/design-system/ui/Avatar";
 import { useBringAgents } from "./useBringAgents";
 import { useOutsideMentions } from "./useOutsideMentions";
 import { OutsideReferenceNotice } from "./OutsideReferenceNotice";
-import { ComposerRecoveryNotice } from "./ComposerRecoveryNotice";
+import {
+  ComposerRecoveryNotice,
+  HiddenConversationsNotice,
+} from "./ComposerRecoveryNotice";
 import { useOldAgentMentions } from "./useOldAgentMentions";
 import { useKnownAgentPubkeys } from "../agents/use-known";
 import { knownAgentPubkeys } from "../agents/known";
@@ -5348,6 +5351,12 @@ function Composer({
           <OutsideReferenceNotice people={namedOnly} place={outsidePlace} />
         ) : null}
         {active && <ComposerRecoveryNotice recovery={session.recovery} />}
+        {active && !threadRootId && host && (
+          <HiddenConversationsNotice
+            lifecycle={host.channelLifecycle}
+            focusComposer={toolCommands.focus}
+          />
+        )}
         {active &&
           !editing.target &&
           !replacing &&

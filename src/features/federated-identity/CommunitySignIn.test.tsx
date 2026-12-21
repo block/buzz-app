@@ -113,6 +113,53 @@ function publicServer() {
   return h;
 }
 
+it("offers Sign in again when the server needs a recent sign-in, signing out of only that server first", async () => {
+  const block = federatedFixture("block");
+  block.publish({ status: "signed-in" });
+  const pub = publicServer();
+  const retry = vi.fn();
+  render(
+    <CommunitySignIn
+      identity={pub.service}
+      error="fresh-authentication-required"
+      retry={retry}
+      relay="wss://kalvin.communities.buzz.xyz"
+      memberships={memberships}
+    />,
+  );
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Builderlab needs you to sign in again to continue.",
+  );
+  expect(screen.getByRole("alert")).not.toHaveTextContent("administrator");
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Sign in again" }));
+  expect(pub.service.signOut).toHaveBeenCalledOnce();
+  expect(pub.service.signIn).toHaveBeenCalledOnce();
+  expect(retry).toHaveBeenCalledOnce();
+  expect(block.service.signOut).not.toHaveBeenCalled();
+  expect(block.service.snapshot().status).toBe("signed-in");
+});
+
+it("offers sign-in without a sign-out when the server needs a recent sign-in and none is held", async () => {
+  const pub = publicServer();
+  pub.publish({ status: "signed-out" });
+  const retry = vi.fn();
+  render(
+    <CommunitySignIn
+      identity={pub.service}
+      error="fresh-authentication-required"
+      retry={retry}
+    />,
+  );
+  await userEvent
+    .setup()
+    .click(screen.getByRole("button", { name: "Sign in with Builderlab" }));
+  expect(pub.service.signOut).not.toHaveBeenCalled();
+  expect(pub.service.signIn).toHaveBeenCalledOnce();
+  expect(retry).toHaveBeenCalledOnce();
+});
+
 it.each(["binding-mismatch", "authorization-denied"])(
   "switches only the refusing community's server account on %s",
   async (failure) => {

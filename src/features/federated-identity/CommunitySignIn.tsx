@@ -317,6 +317,32 @@ function Explanation({
         then try again.
       </p>
     );
+  // The server wants a recent sign-in, which retrying can't give it. Signing
+  // in again where Buzz still holds the session signs out of this server
+  // first, as a switch does.
+  if (refusal === "fresh-authentication-required" && state.authority) {
+    const authority = state.authority;
+    return (
+      <>
+        <p role="alert" className="text-body-sm text-danger">
+          {`${serverName(authority)} needs you to sign in again to continue.`}
+        </p>
+        {state.status === "signed-in" ? (
+          <Button
+            onClick={() =>
+              setSwitching(
+                runSwitch(identity, authority, "sign-out", setSwitching, retry),
+              )
+            }
+          >
+            Sign in again
+          </Button>
+        ) : (
+          <SignInButton identity={identity} state={state} retry={retry} />
+        )}
+      </>
+    );
+  }
   if (ISSUER_REFUSALS.has(refusal))
     return (
       <p role="alert" className="text-body-sm text-danger">

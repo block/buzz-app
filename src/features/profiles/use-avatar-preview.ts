@@ -8,6 +8,7 @@ import {
   RETRY_DELAYS_MS,
 } from "../../shared/design-system/useReadyImage";
 import { usePrefersReducedMotion } from "../agents/PackedAgentAvatar";
+import { animateAvatarsPreference } from "./animate-avatars-preference";
 import { useEffect, useState } from "react";
 import { communityDestination } from "../communities/destination";
 import { registerBrokerCommunity } from "../relay/transport";
@@ -50,8 +51,8 @@ export function useAvatarPreview(
   return !destination || registered === destination ? source : undefined;
 }
 
-// Mounts whose animation check is still waiting, by source, so one mount's
-// success hands the rest its bytes.
+// Mounts whose animation check is still waiting, by type and source as the
+// check is, so one mount's success hands the rest its bytes.
 const waiting = new Map<
   string,
   Set<(playback: AvatarAnimationPlayback) => void>
@@ -71,17 +72,20 @@ const FADE_MS = 220;
  * cancels the fetch; each new value plays it again from frame one, and
  * clearing it fades back at once. The animation must first pass
  * the playback check; a failed check retries on the same schedule as a
- * mounted image, and when a connection recovers. Under reduced motion nothing
- * is fetched or played. Pass `media` where a session has already bound the
- * community's media access, `community` elsewhere. */
+ * mounted image, and when a connection recovers. Under reduced motion, or
+ * with Animate avatars off, nothing is fetched or played, and turning it off
+ * mid-play returns to the still at once. Pass `media` where a session has
+ * already bound the community's media access, `community` elsewhere. */
 export function useAvatarAnimation(
   picture: string | undefined,
   community: string | undefined,
   media: ((url: string) => string | undefined) | undefined,
   play: number | undefined,
 ): AvatarAnimationPlay | undefined {
-  const still = usePrefersReducedMotion();
-  // Reduced motion never fetches the animation.
+  const reduced = usePrefersReducedMotion();
+  const animate = animateAvatarsPreference.usePreference();
+  const still = reduced || !animate;
+  // Reduced motion, or animation turned off, never fetches the animation.
   const parts = still ? undefined : animatedAvatar(picture);
   const saved = still || parts ? undefined : savedAnimation(picture);
   const animation = parts?.animation ?? saved?.animation;
@@ -114,10 +118,11 @@ export function useAvatarAnimation(
     // if it fails, as a mounted image's does.
     let pending = false;
     let recovered = false;
+    const key = `${type ?? ""} ${source}`;
     const peers =
-      waiting.get(source) ??
+      waiting.get(key) ??
       new Set<(playback: AvatarAnimationPlayback) => void>();
-    waiting.set(source, peers);
+    waiting.set(key, peers);
     const load = () => {
       if (!live) return;
       if (pending) {
@@ -158,7 +163,7 @@ export function useAvatarAnimation(
     const stop = () => {
       unsubscribe();
       peers.delete(take);
-      if (!peers.size && waiting.get(source) === peers) waiting.delete(source);
+      if (!peers.size && waiting.get(key) === peers) waiting.delete(key);
     };
     load();
     return () => {

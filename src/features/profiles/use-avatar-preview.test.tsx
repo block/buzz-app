@@ -27,6 +27,7 @@ import { webpChunks } from "../messages/image-metadata";
 import { ANIMATION_MAX } from "../relay/video-preparation";
 import { useAvatarAnimation, useAvatarPreview } from "./use-avatar-preview";
 import { avatarAnimationPlayback } from "./avatar-animation";
+import { animateAvatarsPreference } from "./animate-avatars-preference";
 
 const community = "https://unjoined.example";
 const picture = `${community}/media/${"a".repeat(64)}.png`;
@@ -623,6 +624,34 @@ describe("an animated avatar", () => {
       });
   }
 
+  it("with Animate avatars off, fetches nothing, and turning it off mid-play returns to the still", async () => {
+    preloads(() => Promise.resolve());
+    const fetcher = vi.fn(serve);
+    vi.stubGlobal("fetch", fetcher);
+    const { url, descriptor } = fresh();
+    animateAvatarsPreference.set(false);
+    try {
+      const off = playing(descriptor);
+      await act(() => new Promise((settled) => setTimeout(settled, 20)));
+      expect(downloads(fetcher, url)).toBe(0);
+      expect(off.result.current).toBeUndefined();
+      off.unmount();
+      animateAvatarsPreference.set(true);
+      const on = playing(descriptor);
+      await waitFor(() =>
+        expect(on.result.current).toEqual({ src: opened[0], ending: false }),
+      );
+      act(() => {
+        animateAvatarsPreference.set(false);
+      });
+      // Straight to the still, and the play's copy is let go of.
+      expect(on.result.current).toBeUndefined();
+      await waitFor(() => expect(revoked).toContain(opened[0]));
+    } finally {
+      animateAvatarsPreference.set(true);
+    }
+  });
+
   it("never fetches the animation under reduced motion, and follows the setting live", async () => {
     const setReduced = motionSetting(true);
     const sources = preloads(() => Promise.resolve());
@@ -686,6 +715,8 @@ describe("an animated avatar", () => {
     await act(async () => attempts[1]?.resolve());
     await waitFor(() => expect(details.result.current?.ending).toBe(false));
     await waitFor(() => expect(card.result.current?.ending).toBe(false));
+    // The card took the bytes the details loaded, without its own download.
+    expect(attempts).toHaveLength(2);
   });
 
   it("makes no request after unmounting, even with a retry scheduled", async () => {

@@ -6557,6 +6557,44 @@ describe("clearing a draft that starts with agents", () => {
     },
   );
 
+  it.each([
+    [
+      "every kept agent",
+      "@Mic @Ada hello",
+      "@Mic @Ada do this",
+      "@Mic @Ada do this",
+    ],
+    ["one with no space after it", "@Mic, hello", "@Mic two", "@Mic two"],
+  ])(
+    "tags %s once when a paste repeats it",
+    async (_kind, text, copied, left) => {
+      const people = [mic, ada].filter(({ name }) => text.includes(`@${name}`));
+      const drafted = (value: string) =>
+        mentionDraft({
+          text: value,
+          recipients: people.map((person) => {
+            const start = value.indexOf(`@${person.name}`);
+            return { ...person, start, end: start + person.name.length + 1 };
+          }),
+        });
+      const from = mount(drafted(copied));
+      act(() => from.input.setSelectionRange(0, from.input.value.length));
+      const { text: plain = "", html } = clipboard(from.input, "copy");
+      cleanup();
+      const h = mount(drafted(text), {
+        keepsAgent,
+        links: true,
+        acceptRecipient: (pubkey) =>
+          people.find((person) => person.pubkey === pubkey) ?? null,
+      });
+      await h.user.keyboard("{Control>}a{/Control}");
+      paste(h.input, plain, html);
+      expect(h.input).toHaveValue(left);
+      await h.user.keyboard("!");
+      expect(names(h.draft())).toEqual(people.map(({ name }) => name));
+    },
+  );
+
   it("formats and breaks lines only after the agents", async () => {
     const h = mount(tagged("hello"), { keepsAgent });
     await h.user.keyboard("{Control>}a{/Control}");
@@ -6565,12 +6603,7 @@ describe("clearing a draft that starts with agents", () => {
     expect(h.input.querySelector("code")).toHaveTextContent(/^hello$/);
     await h.user.keyboard("{Control>}a{/Control}{Shift>}{Enter}{/Shift}");
     expect(names(h.draft())).toEqual(["Mic", "Ada"]);
-    expect(h.input.value).toMatch(/^@Mic @Ada \n?$/);
-  });
-
-  it("keeps the line a break adds over the selection", async () => {
-    const h = mount(tagged("hello"), { keepsAgent });
-    await h.user.keyboard("{Control>}a{/Control}{Shift>}{Enter}{/Shift}x");
+    await h.user.keyboard("x");
     expect(h.input).toHaveValue("@Mic @Ada \nx");
   });
 

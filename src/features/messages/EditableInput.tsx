@@ -3302,7 +3302,7 @@ export function EditableInput({
               !event.altKey &&
               !primary &&
               !event.shiftKey &&
-              removeKeptAgent(editor.state);
+              removeKeptAgent(editor.state, current.current.keepsAgent);
             if (kept) {
               editor.dispatch(closeHistory(kept).scrollIntoView());
               return true;

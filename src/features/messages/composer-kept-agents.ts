@@ -91,7 +91,7 @@ function agentAt(child: EditorNode, agent: KeepsAgent) {
 function leadingAgents(doc: EditorNode, agent: KeepsAgent) {
   const block = firstTextblock(doc);
   if (!block) return;
-  const tokens: EditorNode[] = [];
+  const agents: { token: EditorNode; pubkey: string; from: number }[] = [];
   let end = -1;
   let pos = block.pos + 1;
   for (let index = 0; index < block.node.childCount; index++) {
@@ -99,18 +99,17 @@ function leadingAgents(doc: EditorNode, agent: KeepsAgent) {
     const recipient = agentAt(child, agent);
     if (recipient) {
       const { pubkey, name, explicit, agent: isAgent } = recipient;
-      tokens.push(
-        composerSchema.nodes.token.create({
-          source: `@${name}`,
-          recipient: {
-            pubkey,
-            name,
-            ...(explicit === true ? { explicit } : {}),
-            ...(isAgent === true ? { agent: isAgent } : {}),
-          },
-          editAsText: false,
-        }),
-      );
+      const token = composerSchema.nodes.token.create({
+        source: `@${name}`,
+        recipient: {
+          pubkey,
+          name,
+          ...(explicit === true ? { explicit } : {}),
+          ...(isAgent === true ? { agent: isAgent } : {}),
+        },
+        editAsText: false,
+      });
+      agents.push({ token, pubkey, from: pos });
       end = pos + child.nodeSize;
     } else if (!child.isText) break;
     else {
@@ -122,8 +121,8 @@ function leadingAgents(doc: EditorNode, agent: KeepsAgent) {
     }
     pos += child.nodeSize;
   }
-  if (!tokens.length) return;
-  return { tokens, end, after: pos };
+  if (!agents.length) return;
+  return { agents, end, after: pos };
 }
 
 /** Whether anything but space follows `end`. */
@@ -162,52 +161,44 @@ export function narrowedSelection(
  * after the leading agents to the end. */
 function keptSelection(state: EditorState, agent: KeepsAgent) {
   const { selection, doc } = state;
+  // Read first: typing at a caret never walks the draft.
+  if (selection.empty || selection.to < Selection.atEnd(doc).to) return;
   const run = keptRun(doc, agent);
-  return run &&
-    selection.from === run.after &&
-    selection.to >= Selection.atEnd(doc).to
-    ? run
-    : undefined;
+  return run && selection.from === run.after ? run : undefined;
 }
 
-/** The first chip after the leading agents that tags one of `kept` again,
- * with the space after it. */
-function duplicateAgent(doc: EditorNode, kept: ReadonlySet<string>) {
-  const block = firstTextblock(doc);
-  if (!block) return;
+/** Where the leading agents tag one of `kept` again, last first. The space
+ * after a repeat goes too, unless it is all that parts the text from a name. */
+function repeatedAgents(
+  doc: EditorNode,
+  kept: ReadonlySet<string>,
+  agent: KeepsAgent,
+) {
   const seen = new Set<string>();
-  let pos = block.pos + 1;
-  for (let index = 0; index < block.node.childCount; index++) {
-    const child = block.node.child(index);
-    const pubkey: string | undefined =
-      child.type === composerSchema.nodes.token
-        ? child.attrs.recipient?.pubkey
-        : undefined;
-    if (pubkey) {
-      if (seen.has(pubkey) && kept.has(pubkey)) {
-        const next = block.node.maybeChild(index + 1);
-        return {
-          from: pos,
-          to: pos + child.nodeSize + (next?.text?.startsWith(" ") ? 1 : 0),
-        };
-      }
-      seen.add(pubkey);
-    } else if (!child.isText || /\S/.test(child.text ?? "")) return;
-    pos += child.nodeSize;
+  const ranges: { from: number; to: number }[] = [];
+  for (const { pubkey, from } of leadingAgents(doc, agent)?.agents ?? []) {
+    if (seen.has(pubkey) && kept.has(pubkey)) {
+      const to = from + (doc.nodeAt(from)?.nodeSize ?? 0);
+      const spaced = /\s$/.test(doc.resolve(from).nodeBefore?.text ?? "");
+      const space = /^\s/.test(doc.resolve(to).nodeAfter?.text ?? "");
+      ranges.unshift({ from, to: spaced && space ? to + 1 : to });
+    }
+    seen.add(pubkey);
   }
+  return ranges;
 }
 
 /** Whether `next` is what a clear of `old`'s narrowed selection leaves: its
  * leading agents and nothing after them. */
 function clears(
   next: EditorNode,
-  run: { tokens: readonly EditorNode[] },
+  run: { agents: readonly unknown[] },
   agent: KeepsAgent,
 ) {
   const left = leadingAgents(next, agent);
   return (
     !!left &&
-    left.tokens.length === run.tokens.length &&
+    left.agents.length === run.agents.length &&
     !hasRest(next, left.end)
   );
 }
@@ -294,13 +285,13 @@ export function keptAgentsPlugin(
       const root = ownEdit(transactions);
       const run = root ? keptSelection(old, isAgent) : undefined;
       const kept = run
-        ? run.tokens.map((token) => token.attrs.recipient.pubkey as string)
+        ? run.agents.map(({ pubkey }) => pubkey)
         : key.getState(state)?.kept;
       if (run && root?.getMeta(deleteMeta) && clears(state.doc, run, isAgent)) {
         const { paragraph } = composerSchema.nodes;
         const cleared = paragraph.create(
           null,
-          run.tokens.flatMap((token) => [token, composerSchema.text(" ")]),
+          run.agents.flatMap(({ token }) => [token, composerSchema.text(" ")]),
         );
         if (!state.doc.eq(composerSchema.nodes.doc.create(null, cleared)))
           tr.replaceWith(0, tr.doc.content.size, cleared);
@@ -313,16 +304,11 @@ export function keptAgentsPlugin(
       if (run && kept)
         tr.setMeta(key, { cleared: false, kept } satisfies KeptChange);
       // A pasted name that resolved to an agent kept at the start is tagged once.
-      const duplicate =
-        edit && kept ? duplicateAgent(tr.doc, new Set(kept)) : undefined;
-      if (duplicate) {
-        tr.delete(duplicate.from, duplicate.to);
-        if (!run)
-          tr.setMeta("composer-normalized", true).setMeta(
-            "addToHistory",
-            false,
-          );
-      }
+      const repeats =
+        edit && kept ? repeatedAgents(tr.doc, new Set(kept), isAgent) : [];
+      for (const { from, to } of repeats) tr.delete(from, to);
+      if (repeats.length && !run)
+        tr.setMeta("composer-normalized", true).setMeta("addToHistory", false);
       const narrowed = held() ? null : narrowedSelection(tr, isAgent);
       if (narrowed) tr.setSelection(narrowed);
       return tr.docChanged || narrowed || run ? tr : null;
@@ -348,29 +334,23 @@ export function clearedToAgents(
 
 /** Backspace right after a clear removes the last kept agent and its space in
  * one press, then the next. A draft otherwise keeps its two-press Backspace. */
-export function removeKeptAgent(state: EditorState) {
+export function removeKeptAgent(
+  state: EditorState,
+  agent: KeepsAgent | undefined,
+) {
   const { selection, doc } = state;
+  const end = Selection.atEnd(doc).from;
   if (
+    !agent ||
     !key.getState(state)?.cleared ||
     !selection.empty ||
-    selection.head !== Selection.atEnd(doc).from
+    selection.head !== end
   )
     return null;
-  const block = doc.firstChild;
-  if (doc.childCount !== 1 || !block) return null;
-  let last = -1;
-  let tokens = 0;
-  let pos = 1;
-  for (let index = 0; index < block.childCount; index++) {
-    const child = block.child(index);
-    if (child.type === composerSchema.nodes.token && child.attrs.recipient) {
-      last = pos;
-      tokens++;
-    } else if (!child.isText || /\S/.test(child.text ?? "")) return null;
-    pos += child.nodeSize;
-  }
-  if (last < 0) return null;
+  const run = leadingAgents(doc, agent);
+  const last = run?.agents.at(-1);
+  if (!run || !last || hasRest(doc, run.end)) return null;
   return state.tr
-    .delete(last, pos)
-    .setMeta(key, { cleared: tokens > 1 } satisfies KeptChange);
+    .delete(last.from, end)
+    .setMeta(key, { cleared: run.agents.length > 1 } satisfies KeptChange);
 }

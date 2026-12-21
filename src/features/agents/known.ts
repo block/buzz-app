@@ -14,16 +14,3 @@ export function knownAgentPubkeys(
   for (const identity of library?.identities ?? []) keys.add(identity.pubkey);
   return keys;
 }
-
-/** Whether one key is known as an agent, by the same evidence as
- * {@link knownAgentPubkeys}. */
-export function isKnownAgent(
-  profiles: ReadonlyMap<string, Profile>,
-  library: AgentLibrary | undefined,
-  pubkey: string,
-) {
-  return (
-    !!profiles.get(pubkey)?.isAgent ||
-    !!library?.identities.some((identity) => identity.pubkey === pubkey)
-  );
-}

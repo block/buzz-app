@@ -2592,20 +2592,19 @@ test("drops a lost channel's rows from memory and disk, even one a running read 
     totals: totals({ dm: 1 }),
   });
   const store = createTestStore({ host: relay.host, storage });
+  const saves = vi.spyOn(storage, "save");
   // Answered before the relay knew of the loss.
   relay.read({ rows: rows.slice(2), totals: null, marker: "6" });
   relay.read({ rows: rows.slice(0, 1), totals: totals(), marker: "7" });
-  relay.read({ rows: rows.slice(0, 1), totals: totals(), marker: "8" });
   const reading = store.sync();
   store.revoke((id) => id !== DM);
   expect([...store.snapshot().rows.keys()]).toEqual([`channel:${CHANNEL}`]);
   expect(storage.value).toBeUndefined();
   await reading;
-  await vi.waitFor(() =>
-    expect(storage.value).toMatchObject({ marker: "8", rows: [{}] }),
-  );
+  expect(storage.value).toMatchObject({ marker: "7", rows: [{}] });
   expect([...store.snapshot().rows.keys()]).toEqual([`channel:${CHANNEL}`]);
-  expect(JSON.stringify(storage.value)).not.toContain("lost");
+  expect(JSON.stringify(saves.mock.calls)).not.toContain("lost");
+  expect(relay.reads()).toHaveLength(2);
   expect(relay.reads().at(-1)?.path).not.toContain("since");
 });
 
@@ -2624,4 +2623,62 @@ test("neither saves the text nor reads in full for it when told not to", async (
   expect(relay.reads()[0]?.path).toContain("since=5");
   expect(storage.value).toMatchObject({ marker: "6", rows: [{}, {}] });
   expect(JSON.stringify(storage.value)).not.toContain("private");
+});
+
+test.each([
+  ["listed already", true],
+  ["not listed yet", false],
+])(
+  "a read already running never brings back a deleted message %s",
+  async (_, listed) => {
+    const relay = scriptedRelay();
+    const other = conversationRow(CHANNEL);
+    const row = conversationRow(DM, {
+      kind: "dm",
+      preview: hex("1"),
+      text: "deleted",
+    });
+    const storage = memoryStorage({
+      v: 1,
+      marker: "5",
+      rows: listed ? [other, row] : [other],
+      totals: totals(),
+    });
+    const saves = vi.spyOn(storage, "save");
+    const store = createTestStore({ host: relay.host, storage });
+    // Answered before the relay deleted it; the read after that fails.
+    relay.read({ rows: [row], totals: totals({ dm: 1 }), marker: "6" });
+    const reading = store.sync();
+    store.retract(hex("1"), DM);
+    await reading;
+    expect(relay.reads()).toHaveLength(2);
+    expect(JSON.stringify([...store.snapshot().rows])).not.toContain("deleted");
+    expect(storage.value).toMatchObject({ marker: "6" });
+    expect(JSON.stringify(saves.mock.calls)).not.toContain("deleted");
+  },
+);
+
+test("a message deleted while the saved list loads is not shown or kept", async () => {
+  const relay = scriptedRelay();
+  const row = conversationRow(DM, {
+    kind: "dm",
+    preview: hex("1"),
+    text: "deleted",
+  });
+  const storage = memoryStorage({
+    v: 1,
+    marker: "5",
+    rows: [row],
+    totals: totals({ dm: 1 }),
+  });
+  const loaded = storage.value;
+  const store = createTestStore({
+    host: relay.host,
+    storage: { ...storage, load: async () => loaded },
+  });
+  store.retract(hex("1"), DM);
+  await store.whenHydrated();
+  expect(store.snapshot().rows.size).toBe(1);
+  expect(JSON.stringify([...store.snapshot().rows])).not.toContain("deleted");
+  expect(JSON.stringify(storage.value)).not.toContain("deleted");
 });

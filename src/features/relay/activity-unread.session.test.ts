@@ -5,6 +5,7 @@ import type { LiveCallbacks, LiveProvenance } from "./live";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
 import { hasUnread } from "./inbox";
+import { plainText } from "../markdown/plain-text";
 import type { ReadStateSigning } from "./read-state-host";
 import { memoryThreadFollows } from "./thread-follows";
 import { rowUnread } from "./unread";
@@ -18,6 +19,10 @@ import {
   threadRow,
   totals,
 } from "./activity-relay-fixture";
+import {
+  createQuietAgentRegistry,
+  type QuietAgentRegistry,
+} from "./quiet-agents";
 import { createShadowReportRegistry } from "./activity-shadow";
 import { keypair, message, metadata, roster, signed } from "./testing";
 import {
@@ -51,9 +56,11 @@ function setup(
   viewer = keypair(),
   relayHost: {
     activityApi?: ActivityApiHost;
+    scope?: string;
     query?: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
   } = {},
   preferredMutes?: string[],
+  quietAgents?: QuietAgentRegistry,
 ) {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", flag);
   const relayKey = keypair();
@@ -121,6 +128,7 @@ function setup(
       activityStorage: storage,
       threadFollows: memoryThreadFollows(),
       outboxStorage: { load: () => [], save() {} },
+      ...(quietAgents ? { quietAgents } : {}),
       ...(flag === "1" || flag === "on" ? { activityMode: "on" as const } : {}),
       readPublisherLock: async (_signal, work) => work(),
       readStateStorage: {
@@ -1089,7 +1097,10 @@ it.each(["after a reconnect", "on the same connection"] as const)(
 const ROOT = hex("c");
 /** A saved list of conversations whose messages no local read returned, on a
  * relay that applies every mark. */
-function unheld(rows: ReturnType<typeof conversationRow>[]) {
+function unheld(
+  rows: ReturnType<typeof conversationRow>[],
+  quietAgents?: QuietAgentRegistry,
+) {
   const query = vi.fn(async (_filters: readonly ReadFilter[]) => []);
   type Mark = {
     type: string;
@@ -1115,7 +1126,19 @@ function unheld(rows: ReturnType<typeof conversationRow>[]) {
     { v: 1, marker: "100.5", rows, totals: totals() },
     CARRIED_FLAGS,
   );
-  const h = setup(storage, "on", keypair(), keypair(), { query, activityApi });
+  const h = setup(
+    storage,
+    "on",
+    keypair(),
+    keypair(),
+    {
+      query,
+      activityApi,
+      ...(quietAgents ? { scope: "https://relay.test" } : {}),
+    },
+    undefined,
+    quietAgents,
+  );
   for (const [id, ...types] of [
     [DM, "dm"],
     ["read-dm", "dm"],
@@ -1234,13 +1257,72 @@ it.each([
   ["hi ||", "hi [Spoiler]"],
   ["Use `a || b`, secret: ||", "Use a || b, secret: [Spoiler]"],
   ["Type \\|| then ||", "Type || then [Spoiler]"],
+  ["`a || b` or `c || d`, ||", "a || b or c || d, [Spoiler]"],
 ])("Activity never shows a spoiler the relay cut: %s", async (start, shown) => {
   const text = start.padEnd(256, "s");
   const h = unheld([
     conversationRow(DM, { kind: "dm", preview: hex("1"), text }),
   ]);
   await h.session.unread.ensure();
-  expect(h.items().map(({ preview }) => preview)).toEqual([shown]);
+  expect(
+    h
+      .items()
+      .map(({ preview, previewCut }) =>
+        plainText(preview, { truncated: !!previewCut }),
+      ),
+  ).toEqual([shown]);
+});
+
+it("Activity shows a listed row's newer message once the relay sends it", async () => {
+  const rows = [threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "first" })];
+  const h = unheld(rows);
+  await h.session.unread.ensure();
+  expect(h.items()).toMatchObject([{ preview: "first" }]);
+  rows[0] = threadRow(ROOT, CHANNEL, { preview: hex("4"), text: "second" });
+  await h.session.unread.markUnreadLocal({
+    kind: "thread",
+    channelId: CHANNEL,
+    rootId: ROOT,
+  });
+  await vi.waitFor(() =>
+    expect(h.items()).toMatchObject([{ preview: "second" }]),
+  );
+});
+
+it("Activity leaves out a quiet agent's listed thread once its profile is known", async () => {
+  const agent = keypair();
+  const row = threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "built" });
+  const quiet = createQuietAgentRegistry({
+    snapshot: () => [
+      Object.freeze({
+        id: "conversations",
+        key: "ci/conversations",
+        pluginId: "ci",
+        revision: "1",
+        conversations: () => [{ channelId: CHANNEL }],
+        mentionsOfMe: () => "quiet" as const,
+        subscribe: () => () => {},
+      }),
+    ],
+    subscribe: () => () => {},
+  });
+  onTestFinished(() => quiet.dispose());
+  Object.assign(row.preview as object, { pubkey: agent.pubkey });
+  const h = unheld([row], quiet);
+  h.receive([metadata(h.relayKey, CHANNEL, "ci", 11, [["t", "stream"]])]);
+  await h.session.unread.ensure();
+  expect(h.items()).toMatchObject([{ preview: "built" }]);
+  h.receive([
+    signed(agent, {
+      kind: 0,
+      created_at: 5,
+      content: JSON.stringify({ name: "Builder", is_agent: true }),
+      tags: [],
+    }),
+  ]);
+  // A message in another conversation is enough to look again.
+  h.receive([message(h.peer, DM, "hi", 20)]);
+  expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
 });
 
 it("Activity shows a DM's unread main chat and thread as one row that counts both", async () => {

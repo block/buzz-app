@@ -33,6 +33,8 @@ export type InboxItem = Readonly<{
   authorId: string;
   workflowOwnerId?: string | undefined;
   preview: string;
+  /** The relay cut `preview`, so it can end inside a spoiler. */
+  previewCut?: true;
   /** The message the preview shows, which may be outside `messageIds`. */
   previewMessageId?: string;
   /** The preview message's body and signed mentions, which its chips bind. */

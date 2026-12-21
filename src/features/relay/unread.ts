@@ -38,7 +38,6 @@ import { LIVE_RESUME_LAG } from "./live";
 import type { Priority, RelayReader } from "./reader";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
 import { reactionTarget } from "./reaction-target";
-import { plainText } from "../markdown/plain-text";
 import { compareIds, eventMs } from "./message-order";
 import { threadReference } from "./thread-reference";
 import {
@@ -604,12 +603,6 @@ const FOLLOWS_INCOMPLETE =
   "Some follow choices from your other devices can't be read here, so their replies may not count as unread";
 
 const noRows: readonly ActivityRow[] = Object.freeze([]);
-/** A relay preview's text. One the relay cut can end inside a spoiler, which
- * without its closing `||` would show. */
-const listedText = (text: string) =>
-  text.includes("||") && Array.from(text).length >= PREVIEW_CHARS
-    ? plainText(text, { truncated: true, limit: Infinity })
-    : text;
 /** A relay row with the message it previews. */
 type ListedRow = ActivityRow & {
   preview: NonNullable<ActivityRow["preview"]>;
@@ -625,6 +618,14 @@ type ListedItem = Readonly<{
   /** The shown message, if it is held here. */
   held: RelayEvent | undefined;
   threadOnly: boolean;
+}>;
+/** One channel's `ListedItem`s by id, with the rows they were made from. */
+type ChannelListed = Readonly<{
+  dm: boolean;
+  generation: number;
+  count: number;
+  rows: readonly ListedRow[];
+  made: ReadonlyMap<string, ListedItem>;
 }>;
 
 /** Bounded verified evidence and one projection; no sidebar counters, sockets or implicit reads. */
@@ -703,7 +704,7 @@ export function createUnread({
   let inboxDirty = true;
   /** The relay rows the last projection read, and the items it made of them. */
   let inboxRows: readonly ActivityRow[] = noRows;
-  let listedItems: ReadonlyMap<string, ListedItem> = new Map();
+  let listedChannels: ReadonlyMap<string, ChannelListed> = new Map();
   // Pending coalesced recompute for live evidence; see publish().
   let inboxTimer: ReturnType<typeof setTimeout> | undefined;
   // Snapshot listeners last saw: a direct inbox() read must not hide the change.
@@ -2604,44 +2605,79 @@ export function createUnread({
   /** Adds the relay's rows to `items`. Local evidence is a sample, so it can
    * lack an unread conversation, or its newest message; the relay's preview
    * then stands in until the conversation is opened. A row stays once it is
-   * read, as other read conversations do. */
-  function addListed(items: InboxItem[]) {
-    const before = listedItems;
-    const made = new Map<string, ListedItem>();
-    listedItems = made;
+   * read, as other read conversations do. A channel whose rows are the same
+   * and whose evidence did not change keeps its items. */
+  function addListed(
+    items: InboxItem[],
+    changed: (channelId: string) => boolean,
+  ) {
+    const before = listedChannels;
+    const next = new Map<string, ChannelListed>();
+    listedChannels = next;
     if (!inboxRows.length) return;
-    const open = new Map(
-      channels
-        .list()
-        .channels.filter(inInbox)
-        .map((channel) => [channel.id, channel.channelType === "dm"]),
-    );
+    const byRow = new Map<string, ListedRow[]>();
+    for (const row of inboxRows as readonly ListedRow[]) {
+      const rows = byRow.get(row.channelId);
+      if (rows) rows.push(row);
+      else byRow.set(row.channelId, [row]);
+    }
+    const places = new Map(items.map((item, index) => [item.id, index]));
+    for (const channel of channels.list().channels) {
+      const rows = byRow.get(channel.id);
+      if (!rows || !inInbox(channel)) continue;
+      const dm = channel.channelType === "dm";
+      const count = byChannel.get(channel.id)?.length ?? 0;
+      const last = before.get(channel.id);
+      const made =
+        last?.dm === dm &&
+        last.generation === indexGeneration &&
+        last.count === count &&
+        !changed(channel.id) &&
+        // Its agents can become known without a change here.
+        !quietAgents?.names(channel.id) &&
+        last.rows.length === rows.length &&
+        last.rows.every((row, index) => row === rows[index])
+          ? last.made
+          : channelListed(rows, dm, last?.made, (id) => {
+              const place = places.get(id);
+              return place === undefined ? undefined : items[place];
+            });
+      next.set(channel.id, {
+        dm,
+        generation: indexGeneration,
+        count,
+        rows,
+        made,
+      });
+      for (const [id, { item }] of made) {
+        const place = places.get(id);
+        if (place === undefined) items.push(item);
+        else items[place] = item;
+      }
+    }
+  }
+  /** The items one channel's rows make. */
+  function channelListed(
+    rows: readonly ListedRow[],
+    dm: boolean,
+    last: ChannelListed["made"] | undefined,
+    known: (id: string) => InboxItem | undefined,
+  ) {
     // A DM is one item, whichever of its rows are listed.
     const groups = new Map<string, [ListedRow, ...ListedRow[]]>();
-    for (const row of inboxRows as readonly ListedRow[]) {
-      const dm = open.get(row.channelId);
-      if (dm === undefined || tombstones.has(row.preview.id)) continue;
-      if (!dm && omitted(row)) continue;
+    for (const row of rows) {
+      if (tombstones.has(row.preview.id) || (!dm && omitted(row))) continue;
       const id = `${row.channelId}:${(!dm && listedRoot(row)) || row.channelId}`;
       const group = groups.get(id);
       if (group) group.push(row);
       else groups.set(id, [row]);
     }
-    const places = new Map(items.map((item, index) => [item.id, index]));
-    for (const [id, rows] of groups) {
-      const place = places.get(id);
-      const next = listedItem(
-        id,
-        rows,
-        !!open.get(rows[0].channelId),
-        place === undefined ? undefined : items[place],
-        before.get(id),
-      );
-      if (!next) continue;
-      made.set(id, next);
-      if (place === undefined) items.push(next.item);
-      else items[place] = next.item;
+    const made = new Map<string, ListedItem>();
+    for (const [id, group] of groups) {
+      const item = listedItem(id, group, dm, known(id), last?.get(id));
+      if (item) made.set(id, item);
     }
+    return made;
   }
   /** One conversation's item from its relay rows, over its local item if
    * `known`, or undefined when the rows add nothing. */
@@ -2699,13 +2735,17 @@ export function createUnread({
       moreUnread,
       ...rest
     } = known ?? {};
+    const text = shown?.preview.text ?? "";
     const face = shown
       ? {
           ...(held
             ? inboxSender(held)
             : { authorId: shown.preview.pubkey, workflowOwnerId: undefined }),
           latestMessageId: shown.preview.id,
-          preview: listedText(shown.preview.text ?? ""),
+          preview: text,
+          ...(Array.from(text).length >= PREVIEW_CHARS
+            ? { previewCut: true as const }
+            : {}),
           previewMessageId: shown.preview.id,
           previewMentions: noMentions,
           createdAt: shown.preview.createdAt,
@@ -2810,6 +2850,7 @@ export function createUnread({
     const floor = reads.floor();
     const visited = new Set<string>();
     const items: InboxItem[] = [];
+    const rebuilt = new Set<string>();
     if (!closed)
       for (const channel of channels.list().channels) {
         if (!inInbox(channel)) continue;
@@ -2831,6 +2872,7 @@ export function createUnread({
           items.push(...previous.items);
           continue;
         }
+        rebuilt.add(channel.id);
         const contribution: InboxItem[] = [];
         const settle = () => {
           let floorFrom = -Infinity,
@@ -3085,7 +3127,11 @@ export function createUnread({
       }
     for (const id of inboxChannels.keys())
       if (!visited.has(id)) inboxChannels.delete(id);
-    addListed(items);
+    addListed(
+      items,
+      (id) =>
+        rebuildAll || rebuilt.has(id) || stale.has(id) || readStale.has(id),
+    );
     items.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     const next: InboxSnapshot = Object.freeze({
       status: error

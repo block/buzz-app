@@ -46,11 +46,12 @@ const previews = new ByteLru<string>(500, 1024 * 1024);
 // links (~225-260 chars in UUID channels) to reach `PreviewText` intact so they
 // resolve to channel chips instead of raw truncated URLs.
 const ROW_PREVIEW_LIMIT = 512;
-export const rowPreview = (content: string) => {
-  let text = previews.get(content);
+export const rowPreview = (content: string, truncated = false) => {
+  const key = `${truncated ? "1" : "0"}${content}`;
+  let text = previews.get(key);
   if (text === undefined) {
-    text = messagePreview(content, { limit: ROW_PREVIEW_LIMIT });
-    previews.set(content, text, content.length);
+    text = messagePreview(content, { limit: ROW_PREVIEW_LIMIT, truncated });
+    previews.set(key, text, key.length);
   }
   return text;
 };
@@ -305,7 +306,7 @@ export const InboxRowButton = memo(function InboxRowButton({
           ...item.messageIds,
         ]) ?? (
           <PreviewText
-            text={rowPreview(item.preview)}
+            text={rowPreview(item.preview, item.previewCut)}
             mentions={item.previewMentions}
             session={session}
             channelId={item.channelId}

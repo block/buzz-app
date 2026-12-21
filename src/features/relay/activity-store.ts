@@ -593,6 +593,9 @@ export class ActivityStore {
    * read is in flight, merged on top of the response before trimming so newer
    * previews and totals are preserved. */
   private liveDuringRead: Map<string, LiveRowUpdate> | undefined;
+  /** Messages deleted while a load or read ran, with their channels: its
+   * answer can still hold their text. */
+  private readonly retracted = new Map<string, string | undefined>();
   private staleSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private staleSyncAt = 0;
   private flushingHeld = false;
@@ -680,6 +683,7 @@ export class ActivityStore {
           if (!saved || this.list.marker !== null) return;
           this.list = new ActivityList(saved);
           this.status = "ready";
+          if (this.retractAgain()) this.persist();
           this.emit();
         })
         .catch(() => {})
@@ -1204,6 +1208,7 @@ export class ActivityStore {
       return;
     }
     const writeSeqAtStart = this.writeSeq;
+    const before = this.list;
     try {
       const { list, sinceSeq, readSeq, page, dropped } = await this.readOnce(
         this.list,
@@ -1213,8 +1218,9 @@ export class ActivityStore {
           epoch !== this.epoch ||
           (isCheck && this.writeSeq !== writeSeqAtStart),
       );
-      // Cleared or closed meanwhile: this read was for what came before.
-      if (this.closed || epoch !== this.epoch) return;
+      // Cleared or closed meanwhile: this read was for what came before. So
+      // was one from before `revoke` replaced the list, which reads again.
+      if (this.closed || epoch !== this.epoch || this.list !== before) return;
       if (dropped) {
         // A write started during this check; drop the reply and keep the old
         // marker for the post-write refresh, leaving a check due if the write
@@ -1229,6 +1235,9 @@ export class ActivityStore {
         if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
         else this.restate(applied);
       this.holdMarker();
+      // Its row shows another message now.
+      if (this.retractAgain()) this.again = true;
+      this.retracted.clear();
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -1899,10 +1908,20 @@ export class ActivityStore {
   /** Drops the text of a listed message the relay deleted, here and on disk,
    * then asks what its row shows now. */
   retract(id: string, channelId: string | undefined) {
-    if (this.closed || !this.list.retract(id, channelId)) return;
+    if (this.closed) return;
+    if (this.hydrated || this.reading) this.retracted.set(id, channelId);
+    if (!this.list.retract(id, channelId)) return;
     this.persist();
     this.emit();
     void this.sync();
+  }
+
+  /** Retracts what was deleted during a load or read from its answer. */
+  private retractAgain() {
+    let changed = false;
+    for (const [id, channelId] of this.retracted)
+      changed = this.list.retract(id, channelId) || changed;
+    return changed;
   }
 
   /** Drops the rows of channels the viewer can no longer read, here and on
@@ -1953,6 +1972,7 @@ export class ActivityStore {
     this.appliedStates.clear();
     this.rewoundMarker = undefined;
     this.liveDuringRead = undefined;
+    this.retracted.clear();
     this.refreshed = false;
     this.lastReadSuccessAt = 0;
     this.echoedAt.clear();

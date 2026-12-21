@@ -304,6 +304,7 @@ function relayRead(
       rootId: _rootId,
       rootUnknown: _rootUnknown,
       threadOnly: _threadOnly,
+      previewCut,
       ...baseRest
     } = rest;
     const repRoot =
@@ -330,7 +331,9 @@ function relayRead(
             previewMentions: shownProjection.previewMentions,
             createdAt: shownProjection.createdAt,
           }
-        : {}),
+        : previewCut
+          ? { previewCut }
+          : {}),
       messageId: representative.id,
       ...(repRoot
         ? { rootId: repRoot }

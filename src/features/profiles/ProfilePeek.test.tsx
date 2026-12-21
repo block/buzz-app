@@ -149,9 +149,15 @@ it("plays an agent's uploaded animation once in its preview each time it opens, 
     );
     expect(backdropPlay(peek.plays[1] ?? "")).toBeDefined();
     expect(peek.loops()).toBe(2);
-    // Pointing at the portrait there plays the file it already has once more.
+    // Pointing at the portrait meanwhile, then leaving, changes nothing.
     const portrait = portraitPlay()?.closest(".buzz-avatar");
     if (!portrait) throw new Error("Missing portrait");
+    fireEvent.pointerOver(portrait);
+    fireEvent.pointerOut(portrait, { relatedTarget: document.body });
+    expect(peek.plays).toHaveLength(2);
+    expect(portraitPlay()).not.toHaveAttribute("data-ending");
+    await waitFor(() => expect(portraitPlay()).toBeNull(), { timeout: 6_000 });
+    // After that, it plays the file the preview already has once more.
     fireEvent.pointerOver(portrait);
     await waitFor(() =>
       expect(
@@ -228,6 +234,29 @@ it.each([
     peek.dispose();
   }
 });
+
+it.each([
+  ["transparent", "an agent's", true],
+  ["subtle", "a person's", false],
+])(
+  "shows a %s surface behind %s picture in the preview",
+  async (surface, _, agent) => {
+    const peek = animatedPeek({ agent, avatarSource: still });
+    try {
+      await userEvent.setup().tab();
+      const preview = await screen.findByRole("dialog", {
+        name: /profile preview/,
+      });
+      expect(
+        [
+          ...preview.querySelectorAll<HTMLElement>("[data-artwork-surface]"),
+        ].map((node) => node.dataset.artworkSurface),
+      ).toEqual([surface]);
+    } finally {
+      peek.dispose();
+    }
+  },
+);
 
 /** Without `dm`, the viewer has no DM with the person yet. */
 function fixture(

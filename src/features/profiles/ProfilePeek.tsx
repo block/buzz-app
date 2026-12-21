@@ -194,6 +194,7 @@ function ProfilePeekContent({
       fallback={name}
       size="fill"
       shape={agent ? "squircle" : "circle"}
+      artworkSurface={agent ? "transparent" : "subtle"}
       statusBadge={presence === "unknown" ? undefined : presence}
     />
   );

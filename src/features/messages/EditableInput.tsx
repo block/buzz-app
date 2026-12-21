@@ -79,14 +79,15 @@ import {
   apply,
   toggleComposerBlock,
   composerBlockLineBreak,
+  inListParagraph,
+  insertListLines,
   composerBlockPrefix,
   composerCodeBlockExit,
   composerCodeFence,
   composerFenceDelimiters,
   composerPrefixDelimiters,
-  composerJoinBackward,
-  composerJoinForward,
 } from "./composer-blocks";
+import { composerJoinBackward, composerJoinForward } from "./composer-joins";
 import { composerLinkLabel } from "./composer-link-label";
 import {
   applyComposerInlineInput,
@@ -1383,14 +1384,23 @@ export function EditableInput({
             ]),
           ),
         );
+      } else if (
+        !range &&
+        focus &&
+        current.current.markdownMode === "chat" &&
+        text.includes("\n") &&
+        inListParagraph($from)
+      ) {
+        if (!insertListLines(tr, text, marks)) return false;
       } else if (text)
         tr.replaceWith(from, to, composerSchema.text(text, marks));
       else tr.delete(from, to);
-      tr.setSelection(
-        focus || !source.draft.text
-          ? Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1)
-          : editor.state.selection.map(tr.doc, tr.mapping),
-      );
+      if (!tr.selectionSet)
+        tr.setSelection(
+          focus || !source.draft.text
+            ? Selection.near(tr.doc.resolve(tr.mapping.map(to, 1)), -1)
+            : editor.state.selection.map(tr.doc, tr.mapping),
+        );
       if (
         Array.isArray(recipient) &&
         projectComposerDocument(tr.doc).draft.recipients.length > 32
@@ -1414,7 +1424,7 @@ export function EditableInput({
         text.length >= deferredPasteLength &&
         !text.includes("nostr:")
       )
-        tr.setMeta("composer-defer-tokens", { from, to: from + text.length });
+        tr.setMeta("composer-defer-tokens", { from, to: tr.selection.to });
       const unconverted = editor.state;
       editor.dispatch(focus ? tr.scrollIntoView() : tr);
       if (terminator && editor.state !== unconverted) separateHistory = true;
@@ -2860,6 +2870,15 @@ export function EditableInput({
       }
       return null;
     };
+    const dispatchEdit = (tr: Transaction) => editor.dispatch(closeHistory(tr));
+    const joinAtBoundary = (backward: boolean) => {
+      if (current.current.markdownMode === "chat") {
+        const join = backward ? composerJoinBackward : composerJoinForward;
+        return join(editor.state, dispatchEdit, editor);
+      }
+      const join = backward ? joinBackward : joinForward;
+      return join(editor.state, dispatchEdit, editor);
+    };
     editor = new EditorView(
       { mount: mount.current },
       {
@@ -3259,12 +3278,7 @@ export function EditableInput({
           if (event.key === "Backspace" || event.key === "Delete") {
             const backspace = event.key === "Backspace";
             if (!editable()) return false;
-            if (
-              deleteSelection(editor.state, (tr) =>
-                editor.dispatch(closeHistory(tr)),
-              )
-            )
-              return true;
+            if (deleteSelection(editor.state, dispatchEdit)) return true;
             if (event.altKey || primary) return false;
             if (selectAdjacentTable(backspace)) return true;
             adjacent(backspace, false, false);
@@ -3278,23 +3292,7 @@ export function EditableInput({
               toggleFormat("code_block");
               return true;
             }
-            const join =
-              current.current.markdownMode === "chat"
-                ? backspace
-                  ? composerJoinBackward
-                  : composerJoinForward
-                : backspace
-                  ? joinBackward
-                  : joinForward;
-            if (
-              editable() &&
-              join(
-                editor.state,
-                (tr) => editor.dispatch(closeHistory(tr)),
-                editor,
-              )
-            )
-              return true;
+            return editable() && joinAtBoundary(backspace);
           }
           return false;
         },
@@ -3435,25 +3433,42 @@ export function EditableInput({
               event.preventDefault();
               return true;
             }
-            if (event.inputType.startsWith("delete")) {
+            const canEdit =
+              event.cancelable &&
+              !event.isComposing &&
+              !composing.current &&
+              editable();
+            const chat =
+              current.current.markdownMode === "chat" && !editor.composing;
+            const { inputType } = event;
+            if (
+              canEdit &&
+              chat &&
+              (inputType === "insertParagraph" ||
+                inputType === "insertLineBreak")
+            ) {
+              event.preventDefault();
+              ref.current?.insertLineBreak();
+              return true;
+            }
+            if (inputType.startsWith("delete")) {
               separateHistory = true;
-              // Some native deletion commands arrive without a keydown. A selected
-              // range still belongs to ProseMirror, especially across block nodes.
+              const backward = inputType.endsWith("Backward");
+              const single =
+                inputType === "deleteContentBackward" ||
+                inputType === "deleteContentForward";
+              // A deletion can trigger beforeinput without a keydown event.
               if (
-                event.cancelable &&
-                !event.isComposing &&
-                !composing.current &&
-                editable() &&
-                (deleteSelection(editor.state, (tr) =>
-                  editor.dispatch(closeHistory(tr)),
-                ) ||
-                  selectAdjacentTable(event.inputType.endsWith("Backward")))
+                canEdit &&
+                (deleteSelection(editor.state, dispatchEdit) ||
+                  selectAdjacentTable(backward) ||
+                  (chat && single && joinAtBoundary(backward)))
               ) {
                 event.preventDefault();
                 return true;
               }
               if (editor.dom.ownerDocument.getSelection()?.isCollapsed)
-                adjacent(event.inputType.endsWith("Backward"), false, false);
+                adjacent(backward, false, false);
             }
             const format = inlineFormats.find(
               (item) => item.inputType === event.inputType,

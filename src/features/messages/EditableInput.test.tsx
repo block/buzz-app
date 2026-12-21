@@ -2374,6 +2374,76 @@ it("takes an item out of its list with Backspace at its start instead of merging
   expect(nested.input.querySelectorAll(":scope > ul > li")).toHaveLength(2);
 });
 
+function beforeInput(input: ComposerInputElement, inputType: string) {
+  const event = new InputEvent("beforeinput", {
+    inputType,
+    bubbles: true,
+    cancelable: true,
+  });
+  fireEvent(input, event);
+  return event.defaultPrevented;
+}
+
+it("deletes only the blank line after a list in a restored chat draft", async () => {
+  const h = mount();
+  await h.user.keyboard(
+    "- first{Shift>}{Enter}{Enter}{Enter}{/Shift}follow-up",
+  );
+  const saved = JSON.parse(JSON.stringify(h.draft()));
+  act(() => h.input.reset(saved));
+  for (const [offset, remove] of [
+    ["first\n".length, () => h.user.keyboard("{Backspace}")],
+    ["first".length, () => h.user.keyboard("{Delete}")],
+    ["first\n".length, () => beforeInput(h.input, "deleteContentBackward")],
+    ["first".length, () => beforeInput(h.input, "deleteContentForward")],
+  ] as const) {
+    act(() => h.input.setSelectionRange(offset, offset));
+    await remove();
+    expect(h.markdown()).toBe("- first\n\nfollow-up");
+    expect(h.input.selectionStart).toBe(5);
+    act(() => h.input.undo(false));
+    expect(h.markdown()).toBe("- first\n\n\nfollow-up");
+    expect(h.input.selectionStart).toBe(offset);
+  }
+});
+
+it("splits multi-line plain-text pastes inside a list and exits on a blank line", async () => {
+  const h = mount();
+  await h.user.keyboard("- first");
+  paste(h.input, "\nsecond\n\noutside");
+  expect(
+    [...h.input.querySelectorAll("ul > li")].map((li) => li.textContent),
+  ).toEqual(["first", "second"]);
+  expect(h.input.querySelector(":scope > p")).toHaveTextContent("outside");
+  expect(h.markdown()).toBe("- first\n- second\n\noutside");
+
+  act(() => h.input.undo(false));
+  expect(h.markdown()).toBe("- first");
+
+  paste(h.input, "\n\noutside");
+  expect(h.markdown()).toBe("- first\n\noutside");
+
+  const nested = mount();
+  await nested.user.keyboard("1. one{Shift>}{Enter}{/Shift}two{Tab}");
+  paste(nested.input, "\nthree\n\nfour");
+  expect(nested.markdown()).toBe(
+    "1. one\n   \n   1. two\n   2. three\n2. four",
+  );
+});
+
+it.each(["insertParagraph", "insertLineBreak"] as const)(
+  "routes beforeinput %s inside a list through block line breaks",
+  async (inputType) => {
+    const h = mount();
+    await h.user.keyboard("- first");
+    expect(beforeInput(h.input, inputType)).toBe(true);
+    expect(h.input.querySelectorAll("ul > li")).toHaveLength(2);
+    expect(beforeInput(h.input, inputType)).toBe(true);
+    expect(h.input.querySelectorAll("ul > li")).toHaveLength(1);
+    expect(h.input.querySelectorAll(":scope > p")).toHaveLength(1);
+  },
+);
+
 it("opens a list from a marker typed on the second line, after the first line's paragraph", async () => {
   const h = mount("intro");
   await h.user.keyboard("{Shift>}{Enter}{/Shift}- item");

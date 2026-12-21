@@ -1,4 +1,5 @@
 import {
+  type Command,
   EditorState,
   AllSelection,
   Selection,
@@ -12,24 +13,22 @@ import {
   splitListItemKeepMarks,
 } from "prosemirror-schema-list";
 import {
-  joinBackward,
-  joinForward,
-  joinTextblockBackward,
-  joinTextblockForward,
   lift,
   setBlockType,
   wrapIn,
   splitBlock,
   exitCode,
 } from "prosemirror-commands";
-import type { Command } from "prosemirror-state";
 import {
+  Fragment,
+  type Mark,
   NodeRange,
+  Slice,
   type Node as EditorNode,
   type NodeType,
   type ResolvedPos,
 } from "prosemirror-model";
-import type { EditorView } from "prosemirror-view";
+import { isolateLines, splitSelectedLines } from "./composer-lines";
 import {
   composerSchema as schema,
   projectComposerDocument,
@@ -108,95 +107,6 @@ function formatsAt(doc: EditorNode, current: Selection): BlockFormat[] {
       active.push(name as BlockFormat);
   }
   return active;
-}
-
-/** The newline-delimited line holding `position` in its paragraph, as editor
- * positions. A paragraph keeps authored line breaks as raw newlines or hard
- * breaks, so one paragraph can hold several lines. */
-function lineAround(
-  source: ReturnType<typeof projectComposerDocument>,
-  position: number,
-) {
-  const text = source.draft.text,
-    offset = source.source(position);
-  const block = source.blocks.find(
-    (block) => position >= block.from && position <= block.to,
-  );
-  if (!block) return;
-  const start = Math.max(
-    block.start,
-    offset ? text.lastIndexOf("\n", offset - 1) + 1 : 0,
-  );
-  const newline = text.indexOf("\n", offset);
-  return {
-    from: source.position(start),
-    to:
-      newline < 0 ? block.to : Math.min(block.to, source.position(newline, -1)),
-  };
-}
-
-/** Block toggles isolate every whole line the selection touches, or the
- * caret's line, and never the rest of a multi-line paragraph. Splits and the
- * format itself remain a single history transaction, and the selection stays
- * where it was. */
-function isolate(tr: Transaction) {
-  const selection = tr.selection;
-  let { from, to } = selection;
-  const backward = selection.anchor > selection.head;
-  const source = projectComposerDocument(tr.doc);
-  // The range the user selected, kept once the lines around it are isolated.
-  let kept = { from, to };
-  if (tr.doc.resolve(from).parent.type === schema.nodes.paragraph)
-    from = lineAround(source, from)?.from ?? from;
-  if (tr.doc.resolve(to).parent.type === schema.nodes.paragraph)
-    to = lineAround(source, to)?.to ?? to;
-  // Raw newlines are existing prose, not extra empty paragraphs around a block.
-  const split = (position: number, before: boolean) => {
-    const $pos = tr.doc.resolve(position);
-    if ($pos.parent.type !== schema.nodes.paragraph) return;
-    if (
-      (!before && $pos.parentOffset === $pos.parent.content.size) ||
-      (before && $pos.parentOffset === 0)
-    )
-      return;
-    const adjacent = before ? $pos.nodeBefore : $pos.nodeAfter;
-    if (
-      adjacent?.isText &&
-      (before
-        ? adjacent.textContent.endsWith("\n")
-        : adjacent.textContent.startsWith("\n"))
-    ) {
-      const start = before ? position - 1 : position;
-      tr.delete(start, start + 1);
-      if (before) position--;
-    } else if (adjacent?.type === schema.nodes.hard_break) {
-      const start = before ? position - 1 : position;
-      tr.delete(start, start + 1);
-      if (before) position--;
-    }
-    tr.split(position);
-  };
-  const isolateEdge = (position: number, before: boolean) => {
-    const steps = tr.steps.length;
-    split(position, before);
-    const mapping = tr.mapping.slice(steps),
-      bias = before ? 1 : -1;
-    from = mapping.map(from, bias);
-    to = mapping.map(to, bias);
-    kept = {
-      from: mapping.map(kept.from, bias),
-      to: mapping.map(kept.to, bias),
-    };
-  };
-  isolateEdge(to, false);
-  isolateEdge(from, true);
-  tr.setSelection(
-    TextSelection.create(
-      tr.doc,
-      backward ? kept.to : kept.from,
-      backward ? kept.from : kept.to,
-    ),
-  );
 }
 
 /** Use native ProseMirror block commands, composing their steps into the same
@@ -336,36 +246,19 @@ function toggleBlock(
     return;
   if (format === "blockquote" && active) {
     // Only the touched lines of a multi-line quoted paragraph leave the quote.
-    isolate(tr);
+    isolateLines(tr);
     return apply(tr, lift) ? tr : undefined;
   }
   if (format === "code_block" && active)
     return apply(tr, setBlockType(schema.nodes.paragraph))
       ? tr.setStoredMarks([])
       : undefined;
-  isolate(tr);
+  isolateLines(tr);
   if (list) {
     // Prose keeps authored newlines inside paragraphs. A list command turns
     // those selected lines into separate items without changing source text.
     apply(tr, setBlockType(schema.nodes.paragraph));
-    const breaks: number[] = [];
-    tr.doc.nodesBetween(tr.selection.from, tr.selection.to, (node, pos) => {
-      if (node.type !== schema.nodes.paragraph) return;
-      node.forEach((child, offset) => {
-        if (child.isText)
-          for (let i = 0; i < child.textContent.length; i++) {
-            if (child.textContent[i] === "\n")
-              breaks.push(pos + 1 + offset + i);
-          }
-        else if (child.type === schema.nodes.hard_break)
-          breaks.push(pos + 1 + offset);
-      });
-      return false;
-    });
-    for (const pos of breaks.reverse()) {
-      tr.delete(pos, pos + 1);
-      tr.split(pos);
-    }
+    splitSelectedLines(tr);
     return wrapJoining(tr, schema.nodes[format]) ? tr : undefined;
   }
   if (format === "blockquote")
@@ -535,7 +428,7 @@ export function composerCodeFence(
   });
   if (!plain) return;
   const tr = state.tr.delete(from, to);
-  isolate(tr);
+  isolateLines(tr);
   if (!apply(tr, setBlockType(schema.nodes.code_block))) return;
   return tr.setStoredMarks([]);
 }
@@ -662,7 +555,7 @@ export function composerBlockPrefix(
         order: Number(match[2]),
       });
   } else {
-    isolate(tr);
+    isolateLines(tr);
     const command =
       kind === "heading"
         ? setBlockType(schema.nodes.heading, { level: match[0].length - 1 })
@@ -702,146 +595,92 @@ export function composerCodeBlockExit(
     .setStoredMarks([]);
 }
 
-function atTextblockEdge(
-  state: EditorState,
-  forward: boolean,
-  view?: EditorView,
-): ResolvedPos | null {
-  const { $from, empty } = state.selection;
-  if (!empty) return null;
-  const atEdge = view
-    ? view.endOfTextblock(forward ? "forward" : "backward", state)
-    : forward
-      ? $from.parentOffset === $from.parent.content.size
-      : $from.parentOffset === 0;
-  return atEdge ? $from : null;
-}
-
-function findCut($pos: ResolvedPos, forward: boolean): ResolvedPos | null {
-  if ($pos.parent.type.spec.isolating) return null;
-  for (let i = $pos.depth - 1; i >= 0; i--) {
-    const parent = $pos.node(i);
-    const hasSibling = forward
-      ? $pos.index(i) + 1 < parent.childCount
-      : $pos.index(i) > 0;
-    if (hasSibling) {
-      return $pos.doc.resolve(forward ? $pos.after(i + 1) : $pos.before(i + 1));
+function breakListItem(tr: Transaction) {
+  const { $from } = tr.selection;
+  const item = schema.nodes.list_item;
+  if (apply(tr, splitListItemKeepMarks(item))) {
+    const { $from: caret } = tr.selection;
+    if (
+      caret.depth >= 2 &&
+      caret.node(-1).type === item &&
+      caret.node(-1).attrs.checked === true
+    ) {
+      // ProseMirror copies the checkmark when it splits a task. Only the
+      // original task should stay checked.
+      const itemStart = caret.before(-1);
+      const splitAtStart =
+        $from.parent.content.size > 0 &&
+        $from.parentOffset === 0 &&
+        $from.index(-1) === 0;
+      const previous = splitAtStart
+        ? tr.doc.resolve(itemStart).nodeBefore
+        : null;
+      const newItemStart =
+        previous?.type === item ? itemStart - previous.nodeSize : itemStart;
+      const marks = tr.storedMarks;
+      tr.setNodeAttribute(newItemStart, "checked", false).setStoredMarks(marks);
     }
-    if (parent.type.spec.isolating) break;
+    return true;
   }
-  return null;
+  return apply(tr, liftListItem(item));
 }
 
-function isListType(type: ResolvedPos["parent"]["type"]): boolean {
+export function inListParagraph($pos: ResolvedPos) {
   return (
-    type === schema.nodes.bullet_list || type === schema.nodes.ordered_list
+    $pos.depth >= 2 &&
+    $pos.parent.type === schema.nodes.paragraph &&
+    $pos.node(-1).type === schema.nodes.list_item
   );
 }
 
-function joinListsAt(tr: Transaction, pos: number): void {
-  const $join = tr.doc.resolve(pos);
-  const before = $join.nodeBefore;
-  const after = $join.nodeAfter;
-  if (
-    before &&
-    after &&
-    before.type === after.type &&
-    isListType(before.type) &&
-    before.canReplace(before.childCount, before.childCount, after.content) &&
-    $join.parent.canReplace($join.index(), $join.index() + 1)
-  ) {
-    tr.join($join.pos);
-  }
+function insertListRun(
+  tr: Transaction,
+  lines: string[],
+  marks: readonly Mark[],
+) {
+  const { list_item, paragraph } = schema.nodes;
+  const items = lines.map((line) =>
+    list_item.create(
+      null,
+      paragraph.create(null, line ? schema.text(line, marks) : null),
+    ),
+  );
+  // Keeping both ends of the pasted list open lets the first and last items
+  // merge with the text on either side of the cursor.
+  tr.replaceSelection(new Slice(Fragment.fromArray(items), 2, 2));
 }
 
-function joinAdjacentLists(tr: Transaction, listDepth: number): void {
-  const { $from } = tr.selection;
-  if ($from.depth < listDepth) return;
-  joinListsAt(tr, $from.after(listDepth));
-}
+export function insertListLines(
+  tr: Transaction,
+  text: string,
+  marks: readonly Mark[],
+) {
+  tr.deleteSelection();
+  const lines = text.split("\n");
+  let start = 0;
+  while (start < lines.length) {
+    const { $from } = tr.selection;
+    if (!inListParagraph($from)) {
+      const rest = lines.slice(start).join("\n");
+      if (rest) tr.replaceSelectionWith(schema.text(rest, marks), false);
+      return true;
+    }
 
-/** Delete on a blank line directly above a list or quote removes the line, as
- * Backspace on it does, instead of pulling the first item out of its wrapper. */
-function deleteBlankLineBefore(
-  state: EditorState,
-  $from: ResolvedPos,
-  dispatch?: (tr: Transaction) => void,
-): boolean {
-  const parent = $from.node(-1);
-  const index = $from.index(-1);
-  if (
-    $from.parent.content.size ||
-    $from.depth < 1 ||
-    !parent.canReplace(index, index + 1)
-  )
-    return false;
-  if (dispatch) {
-    const from = $from.before();
-    const tr = state.tr.delete(from, $from.after());
-    tr.setSelection(Selection.near(tr.doc.resolve(from)));
-    joinListsAt(tr, from);
-    dispatch(tr.scrollIntoView());
+    // We can paste consecutive items together. On an empty item, Enter moves
+    // up one level or exits the list.
+    const line = lines[start];
+    let end = start + 1;
+    if (line || $from.parent.content.size) {
+      while (lines[end]) end++;
+    }
+    if (end > start + 1) insertListRun(tr, lines.slice(start, end), marks);
+    else if (line) tr.replaceSelectionWith(schema.text(line, marks), false);
+
+    if (end < lines.length && !breakListItem(tr)) return false;
+    start = end;
   }
   return true;
 }
-
-function joinAcrossBoundary(
-  state: EditorState,
-  forward: boolean,
-  dispatch?: (tr: Transaction) => void,
-  view?: EditorView,
-): boolean {
-  const $from = atTextblockEdge(state, forward, view);
-  if (!$from) return false;
-  const $cut = findCut($from, forward);
-  if ($cut?.nodeBefore?.isTextblock && $cut.nodeAfter?.isTextblock) {
-    return (forward ? joinForward : joinBackward)(state, dispatch, view);
-  }
-  if (
-    forward &&
-    $cut &&
-    $cut.pos === $from.after() &&
-    deleteBlankLineBefore(state, $from, dispatch)
-  )
-    return true;
-  const listDepth = $cut ? $cut.depth + 1 : undefined;
-  return (forward ? joinTextblockForward : joinTextblockBackward)(
-    state,
-    dispatch
-      ? (tr) => {
-          if (listDepth !== undefined) joinAdjacentLists(tr, listDepth);
-          dispatch(tr);
-        }
-      : undefined,
-    view,
-  );
-}
-
-const liftBlockAtStart: Command = (state, dispatch, view) => {
-  const $from = atTextblockEdge(state, false, view);
-  if (!$from || $from.depth < 2) return false;
-  const parent = $from.node(-1);
-  const index = $from.index(-1);
-  if (parent.type === schema.nodes.list_item)
-    return index === 0 && liftListItem(schema.nodes.list_item)(state, dispatch);
-  // A quote's first line leaves the quote. So does a new empty last line, as
-  // in other chat apps, rather than being deleted with the caret moving up.
-  // Other lines join the line above, so Backspace never toggles them.
-  if (
-    parent.type === schema.nodes.blockquote &&
-    (index === 0 ||
-      (index === parent.childCount - 1 && !$from.parent.content.size))
-  )
-    return lift(state, dispatch);
-  return false;
-};
-
-export const composerJoinBackward: Command = (state, dispatch, view) =>
-  liftBlockAtStart(state, dispatch, view) ||
-  joinAcrossBoundary(state, false, dispatch, view);
-
-export const composerJoinForward: Command = (state, dispatch, view) =>
-  joinAcrossBoundary(state, true, dispatch, view);
 
 /** A line break continues the block; an empty last line exits it. The host
  * owns when Enter sends or requests a line break. */
@@ -865,34 +704,7 @@ export function composerBlockLineBreak(
   if (
     formats.some((name) => name === "bullet_list" || name === "ordered_list")
   ) {
-    const item = schema.nodes.list_item;
-    if (apply(tr, splitListItemKeepMarks(item))) {
-      const { $from: caret } = tr.selection;
-      if (
-        caret.depth >= 2 &&
-        caret.node(-1).type === item &&
-        caret.node(-1).attrs.checked === true
-      ) {
-        // Splitting inherits attributes, including for a caret in the middle
-        // of the label. Only the original task keeps its completion state.
-        const itemStart = caret.before(-1);
-        const splitAtStart =
-          $from.parent.content.size > 0 &&
-          $from.parentOffset === 0 &&
-          $from.index(-1) === 0;
-        const previous = splitAtStart
-          ? tr.doc.resolve(itemStart).nodeBefore
-          : null;
-        const newItemStart =
-          previous?.type === item ? itemStart - previous.nodeSize : itemStart;
-        const marks = tr.storedMarks;
-        tr.setNodeAttribute(newItemStart, "checked", false).setStoredMarks(
-          marks,
-        );
-      }
-      return tr;
-    }
-    return apply(tr, liftListItem(item)) ? tr : undefined;
+    return breakListItem(tr) ? tr : undefined;
   }
   if (formats.includes("blockquote")) {
     return apply(tr, empty && !$from.parent.content.size ? lift : splitBlock)

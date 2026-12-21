@@ -44,6 +44,7 @@ import {
 import { problem, useAction } from "./actions";
 import { createAttentionActivity } from "./Activity";
 import { StaticStatus } from "./AttentionStatus";
+import { TimerScheduleDialog, type Timer } from "./TimerScheduleDialog";
 export function createWatchComponents({
   agents,
   navigation,
@@ -101,6 +102,9 @@ export function createWatchComponents({
         });
         setConfirming(undefined);
       });
+    // The timer as its schedule dialog opened on it; saving is refused if it
+    // changed meanwhile, as deleting is.
+    const [editing, setEditing] = React.useState<Agent["attention"][string]>();
     const detailsId = React.useId();
     const history = agent.attentionHistory?.[slug];
     const command =
@@ -421,6 +425,18 @@ export function createWatchComponents({
                     >
                       {watch.enabled ? "Pause" : "Resume"}
                     </MenuItem>
+                    {watch.type === "timer" && (
+                      <MenuItem
+                        disabled={action.pending}
+                        aria-label={`Edit schedule for ${rowName}`}
+                        onClick={() => {
+                          action.reset();
+                          setEditing(agent.attention[slug]);
+                        }}
+                      >
+                        {"Edit schedule"}
+                      </MenuItem>
+                    )}
                     <MenuSeparator />
                     <MenuItem
                       tone="danger"
@@ -498,6 +514,26 @@ export function createWatchComponents({
           >
             {problem(action.error)}
           </AlertDialog>
+        )}
+        {editing?.value.type === "timer" && (
+          <TimerScheduleDialog
+            agent={agent}
+            slug={slug}
+            timer={editing.value as Timer}
+            paused={paused}
+            close={() => setEditing(undefined)}
+            finalFocus={() =>
+              trigger.current?.isConnected
+                ? trigger.current
+                : (returnFocus.current ?? false)
+            }
+            save={(value) =>
+              agents.save(agent.key, {
+                attentionExpected: { [slug]: editing },
+                attention: { [slug]: value },
+              })
+            }
+          />
         )}
         {!confirming && problem(action.error)}
         <ActivityExpansion open={open} className="attention-expansion">

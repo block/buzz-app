@@ -950,7 +950,11 @@ records. Docs does not migrate Canvas or the separate Shared notes format.
 
 Ask an agent to keep an eye on something, such as "tell me when CI finishes on
 this PR." The agent's **Attention** tab lists what it's following, and you can
-pause or delete each item there. Every wake-up costs model tokens. Agents see
+pause or delete each item there. To change how often a timer runs without
+asking the agent, open its status menu and choose **Edit schedule**: pick an
+interval or a time of day, and optionally a run limit or end time. Its prompt
+and the runs it has used stay the same, and the dialog shows the next run
+before you save. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 Ask the agent to check `interest_show`, `watch_show` or `watch_list` for recent

@@ -257,6 +257,55 @@ test("watch and interest deletion restore focus without taking it from another c
   await expect(pane).toBeFocused();
 });
 
+// Dialog layout, focus return and native time inputs need a real browser.
+test("the owner edits a timer's schedule from its status menu", async ({
+  page,
+}, testInfo) => {
+  await page.goto("/tests/fixtures/agent-attention.html?timer");
+  const status = page.getByRole("button", {
+    name: /^Watch status for .*Every 30m/,
+  });
+  await status.click();
+  await page.getByRole("menuitem", { name: /^Edit schedule for / }).click();
+  const dialog = page.getByRole("dialog", { name: "Edit schedule" });
+  await expect(dialog).toHaveCSS("opacity", "1");
+  await expect(
+    dialog.getByRole("radio", { name: "On an interval" }),
+  ).toBeChecked();
+  await page.screenshot({
+    path: testInfo.outputPath("timer-schedule-interval.png"),
+  });
+  await dialog.getByRole("radio", { name: "At a time of day" }).click();
+  await dialog.getByLabel("Time", { exact: true }).fill("08:05");
+  await dialog.getByLabel("Time zone").fill("America/Boise");
+  await expect(
+    dialog.getByText(/^Daily at 08:05 \(America\/Boise\)/),
+  ).toBeVisible();
+  await expect(
+    dialog.getByText(/^Saving moves the next run to /),
+  ).toBeVisible();
+  await page.screenshot({
+    path: testInfo.outputPath("timer-schedule-daily.png"),
+  });
+  for (const theme of ["dark", "light"]) {
+    await page.setViewportSize({ width: 390, height: 900 });
+    await page.evaluate((theme) => {
+      document.documentElement.dataset.colorMode = theme;
+    }, theme);
+    await page.screenshot({
+      path: testInfo.outputPath(`timer-schedule-390-${theme}.png`),
+    });
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(
+    page.getByRole("button", {
+      name: /^Watch status for .*Daily at 08:05 \(America\/Boise\)/,
+    }),
+  ).toBeFocused();
+});
+
 // Hover media behavior and tap activation require a real touch browser context.
 test.describe("touch delete actions", () => {
   test.use({ hasTouch: true });

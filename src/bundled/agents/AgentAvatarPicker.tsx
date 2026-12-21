@@ -45,6 +45,7 @@ import {
   useAvatarAnimation,
   useAvatarPreview,
 } from "../../features/profiles/use-avatar-preview";
+import { usePlayWhilePointedAt } from "../../features/profiles/use-pointed-play";
 import {
   CircleIcon,
   ImageIcon,
@@ -588,12 +589,13 @@ export function AgentAvatarPicker({
     return () => surface.removeEventListener("wheel", wheel);
   }, []);
   const preview = useAvatarPreview(selected ? "" : picture, community, "small");
-  // An uploaded animation plays once when it shows, as a built-in one does.
+  // An animation, built-in or uploaded, plays once when it shows or is picked.
+  const [play] = usePlayWhilePointedAt({}, selected?.id ?? picture);
   const animation = useAvatarAnimation(
     selected ? undefined : picture,
     community,
     undefined,
-    0,
+    play,
   );
   useEffect(() => {
     // Strict Mode runs this setup again after a cleanup: the picker is open.
@@ -1173,7 +1175,7 @@ export function AgentAvatarPicker({
                   </PopoverPopup>
                 </PopoverRoot>
               ) : selected ? (
-                <PackedAgentAvatar avatar={selected} play={0} />
+                <PackedAgentAvatar avatar={selected} play={play} />
               ) : cropping ? (
                 <AvatarCropFrame
                   src={cropping}

@@ -11,6 +11,7 @@ import {
 import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
+import { newAvatarPlay } from "../features/profiles/avatar-play";
 import { stubAnimationPlays } from "../features/profiles/avatar-animation-testing";
 import { useAvatarAnimation } from "../features/profiles/use-avatar-preview";
 import { ToastProvider } from "../shared/design-system/ui/Toast";
@@ -430,8 +431,9 @@ it("lets an agent turn avatar animation off and on, and an open avatar and the S
   );
   const origin = "https://current.example";
   const picture = `${origin}/media/${"a".repeat(64)}.png#buzz-anim=${encodeURIComponent(`${origin}/media/${"c".repeat(64)}.png`)}`;
+  const play = newAvatarPlay();
   const avatar = renderHook(() =>
-    useAvatarAnimation(picture, undefined, (url) => `/media?url=${url}`, 0),
+    useAvatarAnimation(picture, undefined, (url) => `/media?url=${url}`, play),
   );
   const page = render(createElement(AppearanceSettings, { appearance }), {
     wrapper: ToastProvider,

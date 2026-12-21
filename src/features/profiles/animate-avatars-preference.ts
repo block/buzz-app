@@ -17,7 +17,7 @@ export const animateAvatarsPreference = devicePreference(
 export const animateAvatarsSetting = {
   key: "appearance.animate_avatars",
   description:
-    "Plays an agent's animated picture once, then returns to its still. Off keeps every avatar still; on, Reduce motion still keeps them still.",
+    "Agents' animated pictures play once when they open or you point at them. Off keeps every avatar still, and so does Reduce motion.",
   schema: { type: "boolean" },
   applies:
     "Built-in and uploaded animated pictures; Reduce motion keeps them still.",

@@ -10,6 +10,7 @@ import {
   useAvatarAnimation,
   useAvatarPreview,
 } from "../../features/profiles/use-avatar-preview";
+import type { AvatarPlayRequest } from "../../features/profiles/avatar-play";
 import { usePlayWhilePointedAt } from "../../features/profiles/use-pointed-play";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import { Avatar } from "../../shared/design-system/ui/Avatar";
@@ -41,7 +42,7 @@ export function AgentPortrait({
 }: {
   agent: Portrayed;
   community?: string | undefined;
-  play?: number | undefined;
+  play?: AvatarPlayRequest | undefined;
   /** An uploaded picture's play its parent already runs, so the portrait and a backdrop behind
    * it share one copy and start and fade together. */
   animation?: AvatarAnimationPlay | undefined;

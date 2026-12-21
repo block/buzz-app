@@ -28,6 +28,7 @@ import { ANIMATION_MAX } from "../relay/video-preparation";
 import { useAvatarAnimation, useAvatarPreview } from "./use-avatar-preview";
 import { avatarAnimationPlayback } from "./avatar-animation";
 import { animateAvatarsPreference } from "./animate-avatars-preference";
+import { newAvatarPlay, type AvatarPlayRequest } from "./avatar-play";
 
 const community = "https://unjoined.example";
 const picture = `${community}/media/${"a".repeat(64)}.png`;
@@ -275,7 +276,10 @@ describe("an animated avatar", () => {
   };
   /** A hook that plays as soon as it can. */
   const playing = (value: string) =>
-    renderHook(() => useAvatarAnimation(value, community, undefined, 0));
+    renderHook(
+      ({ play }) => useAvatarAnimation(value, community, undefined, play),
+      { initialProps: { play: newAvatarPlay() } },
+    );
   /** Downloads of the full-size animation. */
   const downloads = (fetcher: { mock: { calls: unknown[][] } }, url: string) =>
     fetcher.mock.calls.filter(([request]) => request === full(url)).length;
@@ -345,8 +349,9 @@ describe("an animated avatar", () => {
     preloads(() => decodes.shift() ?? Promise.resolve());
     const first = fresh();
     const second = fresh();
+    const play = newAvatarPlay();
     const { result, rerender } = renderHook(
-      ({ value }) => useAvatarAnimation(value, community, undefined, 0),
+      ({ value }) => useAvatarAnimation(value, community, undefined, play),
       { initialProps: { value: first.descriptor } },
     );
     await waitFor(() =>
@@ -369,13 +374,13 @@ describe("an animated avatar", () => {
     vi.stubGlobal("fetch", fetcher);
     const { url, descriptor } = fresh();
     const { result, rerender } = renderHook(
-      ({ play }: { play: number | undefined }) =>
+      ({ play }: { play: AvatarPlayRequest | undefined }) =>
         useAvatarAnimation(descriptor, community, undefined, play),
-      { initialProps: { play: undefined as number | undefined } },
+      { initialProps: { play: undefined as AvatarPlayRequest | undefined } },
     );
     await act(async () => {});
     expect(downloads(fetcher, url)).toBe(0);
-    rerender({ play: 1 });
+    rerender({ play: newAvatarPlay() });
     await waitFor(() =>
       expect(result.current).toEqual({ src: opened[0], ending: false }),
     );
@@ -383,7 +388,7 @@ describe("an animated avatar", () => {
     rerender({ play: undefined });
     expect(result.current).toEqual({ src: opened[0], ending: true });
     // The next play opens its own copy of the bytes already checked.
-    rerender({ play: 2 });
+    rerender({ play: newAvatarPlay() });
     await waitFor(() =>
       expect(result.current).toEqual({ src: opened[1], ending: false }),
     );
@@ -405,9 +410,13 @@ describe("an animated avatar", () => {
       });
     });
     const { result, rerender } = renderHook(
-      ({ play }: { play: number | undefined }) =>
+      ({ play }: { play: AvatarPlayRequest | undefined }) =>
         useAvatarAnimation(descriptor, community, undefined, play),
-      { initialProps: { play: 1 as number | undefined } },
+      {
+        initialProps: {
+          play: newAvatarPlay() as AvatarPlayRequest | undefined,
+        },
+      },
     );
     await waitFor(() => expect(requests).toHaveLength(1));
     // Passing over a card on the way to another leaves nothing downloading.
@@ -415,7 +424,7 @@ describe("an animated avatar", () => {
     expect(requests[0]?.aborted).toBe(true);
     await act(() => new Promise((settled) => setTimeout(settled, 20)));
     expect(requests).toHaveLength(1);
-    rerender({ play: 2 });
+    rerender({ play: newAvatarPlay() });
     await waitFor(() => expect(requests).toHaveLength(2));
     expect(requests[1]?.aborted).toBe(false);
     expect(result.current).toBeUndefined();
@@ -647,6 +656,17 @@ describe("an animated avatar", () => {
       // Straight to the still, and the play's copy is let go of.
       expect(on.result.current).toBeUndefined();
       await waitFor(() => expect(revoked).toContain(opened[0]));
+      // Turning it back on isn't an opening; only the next play reads it.
+      const before = downloads(fetcher, url);
+      act(() => {
+        animateAvatarsPreference.set(true);
+      });
+      await act(() => new Promise((settled) => setTimeout(settled, 20)));
+      expect(on.result.current).toBeUndefined();
+      expect(opened).toHaveLength(1);
+      expect(downloads(fetcher, url)).toBe(before);
+      on.rerender({ play: newAvatarPlay() });
+      await waitFor(() => expect(on.result.current?.src).toBe(opened[1]));
     } finally {
       animateAvatarsPreference.set(true);
     }
@@ -659,11 +679,12 @@ describe("an animated avatar", () => {
     vi.stubGlobal("fetch", fetcher);
     const saved = `${community}/media/${"3".repeat(64)}.gif`;
     playing(saved);
-    const { result } = playing(descriptor);
+    const { result, rerender } = playing(descriptor);
     await act(async () => {});
     expect(sources).toEqual([]);
     expect(fetcher).not.toHaveBeenCalledWith(full(saved), expect.anything());
     setReduced(false);
+    rerender({ play: newAvatarPlay() });
     await waitFor(() => expect(result.current?.src).toBe(sources[0]));
     setReduced(true);
     expect(result.current).toBeUndefined();

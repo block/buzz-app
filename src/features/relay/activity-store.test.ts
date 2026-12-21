@@ -1340,6 +1340,44 @@ test("a mute while a check is queued lets its refresh cover both, and a failed w
     expect(relay.reads()).toHaveLength(2);
     expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
     expect(row(store, `channel:${otherChannel}`)?.muted).toBe(true);
+
+    // If a post from elsewhere arrives just before a mute finishes, keep the
+    // check timer so the relay still gets its full settle window.
+    relay.write(applied(1));
+    relay.read({
+      rows: [
+        conversationRow(CHANNEL, {
+          unread: true,
+          preview: hex("f"),
+          author: ME,
+        }),
+      ],
+      totals: totals({ channel: 1 }),
+      marker: "100.7",
+    });
+    relay.read({
+      rows: [
+        conversationRow(CHANNEL, {
+          unread: false,
+          preview: hex("f"),
+          author: ME,
+        }),
+      ],
+      totals: totals(),
+      marker: "100.8",
+    });
+    store.observe({ ...message, id: hex("c") });
+    store.observe({ ...mine, id: hex("f") });
+    await vi.advanceTimersByTimeAsync(100);
+    const muting2 = store.carry([muteOther]);
+    await writeGate.arrived();
+    writeGate.release();
+    await muting2;
+    expect(relay.reads()).toHaveLength(3);
+    expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(relay.reads()).toHaveLength(4);
+    expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
   }
 
   // 2. Failed write during a held check drops the stale reply and leaves the check due.

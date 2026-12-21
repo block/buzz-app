@@ -1676,7 +1676,8 @@ export class ActivityStore {
     if (!settled.failed) {
       const refresh = () => {
         if (!this.closed && epoch === this.epoch) {
-          this.clearPendingSyncTimer();
+          this.checkDueOnWriteFailure = false;
+          if (this.checkSettleAt <= this.now()) this.clearPendingSyncTimer();
           void this.sync();
         }
       };

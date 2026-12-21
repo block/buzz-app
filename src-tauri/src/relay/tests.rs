@@ -3049,6 +3049,86 @@ pub(super) fn ranged_media_server(
     (base, ranges)
 }
 
+#[tokio::test]
+async fn a_cleared_community_reads_its_media_from_the_relay_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let host = IdentityHost::fixture();
+    let blob = media_blob(3000);
+    // Serves the whole image once, then refuses: access was revoked.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+    let served = blob.clone();
+    std::thread::spawn(move || {
+        for (count, socket) in listener.incoming().enumerate() {
+            let mut socket = socket.unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 4096];
+            while !bytes.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = socket.read(&mut buffer).unwrap();
+                assert!(read > 0);
+                bytes.extend_from_slice(&buffer[..read]);
+            }
+            if count > 0 {
+                socket
+                    .write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .unwrap();
+                continue;
+            }
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Type: image/webp\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                served.len() - 1,
+                served.len(),
+                served.len()
+            );
+            socket.write_all(head.as_bytes()).unwrap();
+            socket.write_all(&served).unwrap();
+        }
+    });
+    let url = base
+        .join(&format!("/media/{}.webp", "a".repeat(64)))
+        .unwrap();
+    let saved = || cache.read(std::slice::from_ref(&url), None);
+    let range = (0, blob.len() as u64 - 1);
+    let first = cached_media_range(&cache, &host, None, url.clone(), None, range)
+        .await
+        .unwrap();
+    assert_eq!(first.body(), &blob);
+    assert!(saved().await.is_some());
+    forget_media(&cache, &base, None).unwrap();
+    assert!(saved().await.is_none());
+    // Asks the relay, which now refuses, and saves nothing.
+    assert_eq!(
+        cached_media_range(&cache, &host, None, url.clone(), None, range)
+            .await
+            .unwrap_err(),
+        403
+    );
+    assert!(saved().await.is_none());
+}
+
+#[tokio::test]
+async fn a_video_plays_on_after_its_community_is_cleared() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = MediaCache::new(Some(dir.path().into()));
+    let blob = media_blob(3000);
+    let (base, ranges) = ranged_media_server(blob.clone(), 0);
+    let url = base
+        .join(&format!("/media/{}.mp4", "e".repeat(64)))
+        .unwrap();
+    let host = IdentityHost::fixture();
+    let read = || media_blocks::read(&host, None, &url, 0, 7, WHOLE_VIDEO_MAX);
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(ranges.lock().unwrap().len(), 1);
+    forget_media(&cache, &base, None).unwrap();
+    // The next read fetches its block again, and the player carries on.
+    assert_eq!(read().await.unwrap().body(), &blob[0..8]);
+    assert_eq!(ranges.lock().unwrap().len(), 2);
+}
+
 pub(super) fn media_blob(length: u64) -> Vec<u8> {
     (0..length).map(|index| (index % 251) as u8).collect()
 }

@@ -620,7 +620,23 @@ export class ThreadScrollController {
     return "unloaded";
   }
 
-  adoptNativeScroll(anchorRow?: HTMLElement, sync = false): void {
+  adoptSelection(row: HTMLElement): void {
+    this.flushPending(true);
+    if (!this.pane) return;
+    this.onNavigate?.();
+    // Arrow keys scroll the row into view before the scroll event arrives.
+    // Measure that movement before navigation settles any deferred shift.
+    const moved = this.takeMovement();
+    this.navigate(this.following ? "following" : "reading");
+    this._positioned = true;
+    this.layout.freezeCalibration();
+    this.followMovement(moved, this.effectiveRemaining());
+    this.capture(row);
+    // The next key needs the selected row's neighbors mounted immediately.
+    this.beforePaint(() => this.publish(true));
+  }
+
+  adoptNativeScroll(anchorRow?: HTMLElement): void {
     this.flushPending(false);
     const el = this.pane;
     if (!el) return;
@@ -645,17 +661,7 @@ export class ThreadScrollController {
       this.followGap = Math.max(0, this.max() - this.legal());
     }
     this.capture(anchorRow, false);
-    if (sync) {
-      const prev = this.flushOnPublish;
-      this.flushOnPublish = true;
-      try {
-        this.publish(true);
-      } finally {
-        this.flushOnPublish = prev;
-      }
-    } else {
-      this.publish();
-    }
+    this.publish();
   }
 
   onScroll = (): void => {
@@ -789,15 +795,12 @@ export class ThreadScrollController {
       this.hadLayout = true;
       return true;
     }
-    return (
-      !this.hadLayout &&
-      document.documentElement.clientWidth === 0 &&
-      !el.closest("[hidden]")
-    );
+    return this.isUnlaidOut() && !el.closest("[hidden]");
   }
 
   private isUnlaidOut(): boolean {
-    return !this.hadLayout && document.documentElement.clientWidth === 0;
+    // The component tests run in jsdom without browser layout.
+    return import.meta.env?.VITEST === "true" && !this.hadLayout;
   }
 
   private isMeasuredToEnd(ownerId: string | undefined): boolean {
@@ -845,7 +848,7 @@ export class ThreadScrollController {
     this.ledger = { physical: el.scrollTop, maxScroll };
   }
 
-  private classify(reshown = false): number {
+  private takeMovement(): number {
     const maxScroll = this.max();
     const physical = this.pane?.scrollTop ?? 0;
     const top = this.legal();
@@ -869,14 +872,19 @@ export class ThreadScrollController {
       this.pane?.closest('[data-height="content"]') != null;
     const delta = clamped || outward ? 0 : top - expected;
     this.ledger = { physical, maxScroll };
-    if (!delta || reshown || this.mode === "positioning") return 0;
-    this.motion?.(this.intentGen);
-    this.readerMovement(delta, this.effectiveRemaining());
     return delta;
   }
 
-  private readerMovement(delta: number, effectiveRemaining: number): void {
+  private classify(reshown = false): number {
+    const delta = this.takeMovement();
+    if (!delta || reshown || this.mode === "positioning") return 0;
+    this.motion?.(this.intentGen);
     this.beginInput();
+    this.followMovement(delta, this.effectiveRemaining());
+    return delta;
+  }
+
+  private followMovement(delta: number, effectiveRemaining: number): void {
     if (effectiveRemaining >= NEAR_BOTTOM_PX) {
       // Leave follow once reader scrolling moves >= 80 px away from bottom;
       // downward scrolling never drops follow if simultaneous growth briefly

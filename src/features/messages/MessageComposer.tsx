@@ -39,7 +39,11 @@ import { LayerAddressContext, layerInView } from "./view-layer";
 import { retireReplyTarget, threadDraftKey } from "./reply-target";
 import { useEffectEvent } from "react";
 import { useMessageEditScope } from "./MessageEditScope";
-import { messageListOf, selectNewestMessage } from "./message-selection";
+import {
+  messageListOf,
+  selectLastVisibleMessage,
+  selectNewestMessage,
+} from "./message-selection";
 import { useMessageDeletion } from "./MessageManagement";
 import { animate, useReducedMotion } from "motion/react";
 import {
@@ -5713,7 +5717,15 @@ function Composer({
                         event.preventDefault();
                         return;
                       }
-                      if (list?.isConnected && messageListOf(list)) return;
+                      if (
+                        threadRootId &&
+                        list?.isConnected &&
+                        messageListOf(list)
+                      ) {
+                        if (selectLastVisibleMessage(list))
+                          event.preventDefault();
+                        return;
+                      }
                     }
                     const target = lastEditableMessage(session, editableRows());
                     if (target) {

@@ -3247,7 +3247,7 @@ function ThreadMessages({
               if (event.key === "ArrowUp" || event.key === "ArrowDown") {
                 const current = selectedMessage();
                 if (current && scroller.current?.contains(current.element)) {
-                  controller.adoptNativeScroll(current.element, true);
+                  controller.adoptSelection(current.element);
                 }
               }
               return;

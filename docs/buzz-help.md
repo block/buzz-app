@@ -312,6 +312,11 @@ if that desktop app is up and running.
   the link as `<…>`.
 - **Thread replies.** Select **Also send to channel** beside Send when writing a
   direct reply to show it in the channel as well as in the thread.
+  By default, ↑ in an empty reply box selects the newest message. If it's
+  collapsed or too far away to be shown, ↑ selects the last visible message.
+  Use ↓ to return to the latest reply and follow new replies as they arrive.
+  To find text across a long thread, use conversation search (⌘F or Ctrl+F).
+  **Find on screen** and text selection cover only the part currently rendered.
 - **Thread titles and agent relays.** In a channel or conversation **…**
   menu, choose **Compact rows** (the default) or **Gutter marks** for
   title-only thread roots and verified agent relays (including first-level

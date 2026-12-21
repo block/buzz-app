@@ -70,11 +70,15 @@ export function messageListOf(node: Node) {
   return element && list ? { element, list } : undefined;
 }
 
-export function selectMessage(row: HTMLElement) {
+function focusMessage(row: HTMLElement) {
   const target = focusTarget(row);
   if (!target.hasAttribute("tabindex")) target.tabIndex = -1;
   focusWithKeyboard(target);
-  target.scrollIntoView?.({ block: "nearest" });
+  return target;
+}
+
+export function selectMessage(row: HTMLElement) {
+  focusMessage(row).scrollIntoView?.({ block: "nearest" });
 }
 
 /**
@@ -104,6 +108,23 @@ export function selectNewestMessage(list: HTMLElement | null | undefined) {
   if (!row) return false;
   selectMessage(row);
   return true;
+}
+
+/** Enter the thread where the reader is, without scrolling to a buffered row. */
+export function selectLastVisibleMessage(list: HTMLElement) {
+  const viewport = list.getBoundingClientRect();
+  for (const row of rowsIn(list).reverse()) {
+    const box = row.getBoundingClientRect();
+    if (
+      box.height > 0 &&
+      box.top < viewport.bottom &&
+      box.bottom > viewport.top
+    ) {
+      focusMessage(row);
+      return true;
+    }
+  }
+  return false;
 }
 
 export type SelectedMessage = Readonly<{

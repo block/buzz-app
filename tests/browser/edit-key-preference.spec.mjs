@@ -1,5 +1,5 @@
 import { test, expect } from "./fixture.mjs";
-import { open } from "./timeline.mjs";
+import { open, wheel } from "./timeline.mjs";
 import {
   openSettings,
   closeSettings,
@@ -7,7 +7,7 @@ import {
 } from "./navigation.mjs";
 import { hoverMessage } from "./message-actions.mjs";
 
-test.use({ productionBroker: true, historyCounts: { alpha: 1, beta: 1 } });
+test.use({ productionBroker: true, historyCounts: { alpha: 60, beta: 1 } });
 
 // Browser boundary: persisted Settings -> real composer/timeline focus and
 // native multiline caret navigation in channel and thread composers.
@@ -44,6 +44,18 @@ test("Up Arrow editing follows the saved preference in channels and threads", as
   });
   await expect(editor).toHaveJSProperty("value", "Channel shortcut message");
   await editor.press("Escape");
+
+  // A channel scrolled away from its newest row keeps the edit fallback.
+  const history = page.getByRole("region", { name: "Channel message history" });
+  await expect(input).toBeFocused();
+  await history.hover();
+  await wheel(page, -3000, history);
+  await expect(row).toHaveCount(0);
+  await input.press("ArrowUp");
+  await expect(editor).toHaveJSProperty("value", "Channel shortcut message");
+  await editor.press("Escape");
+  await wheel(page, 6000, history);
+  await expect(row).toBeInViewport();
 
   await openSettings(page);
   await selectSettingsSection(page, "Shortcuts");

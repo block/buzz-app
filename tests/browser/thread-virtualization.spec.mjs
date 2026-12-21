@@ -299,12 +299,19 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   await expect.poll(() => rowHasFocus(prev2Row)).toBe(true);
   await expect(prev2Row).toBeInViewport();
 
-  // Return focus to ownReply, scroll back to top, then move focus to the
-  // composer: both ownRow and its formerly held neighbor unmount.
+  // ArrowDown back to the newest reply should resume following live replies.
   await page.keyboard.press("ArrowDown");
   await expect.poll(() => rowHasFocus(prevRow)).toBe(true);
   await page.keyboard.press("ArrowDown");
   await expect.poll(() => rowHasFocus(ownRow)).toBe(true);
+  const peer = app.reply(root.id);
+  const peerRow = scroller.locator(`[data-message-id="${peer.id}"]`);
+  await expect(peerRow).toHaveCount(1);
+  await settle(page, scroller);
+  await expect(peerRow).toBeInViewport();
+  await expect(scroller).not.toHaveAttribute("data-jump-visible");
+
+  // Scroll back to the top. Once focus leaves, the held rows can unmount.
   await scroller.evaluate((el) => {
     el.scrollTop = 0;
   });
@@ -318,10 +325,14 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   await expect(ownRow).toHaveCount(0);
   await expect(prevRow).toHaveCount(0);
 
-  // With "Edit last message with Up Arrow" off (the default) and the newest
-  // own reply unmounted offscreen, plain ArrowUp must not enter edit mode.
+  // Enter the visible replies without jumping to a buffered row or editing.
+  const beforeUp = await scroller.evaluate((el) => el.scrollTop);
   await page.keyboard.press("ArrowUp");
-  await expect(composer).toBeFocused();
+  await settle(page, scroller);
+  await expect(
+    scroller.locator("ol [data-message-id]:focus-within"),
+  ).toBeInViewport();
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(beforeUp);
   await expect(
     thread.getByRole("textbox", { name: "Edit message" }),
   ).toHaveCount(0);
@@ -353,6 +364,26 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   await expect(secondRow).toBeInViewport();
 
   expectNoThreadErrors(app);
+});
+
+test("Up in an empty composer leaves the newest reply's branch collapsed", async ({
+  page,
+  app,
+}) => {
+  // Reply 33 in the corpus is nested under reply 32.
+  const { scroller, topLevelIds } = await openLongThread(page, app, {
+    replies: 33,
+  });
+  const parentId = topLevelIds.at(-1);
+  const newest = app.inboxWindow.replies.at(-1);
+  const nested = scroller.locator(`[data-message-id="${newest.id}"]`);
+  await jumpToBottom(page, scroller, parentId);
+  await expect(nested).toHaveCount(0);
+  await page.getByRole("textbox", { name: "Reply to thread" }).press("ArrowUp");
+  await expect(
+    scroller.locator(`[data-message-id="${parentId}"]:focus-within`),
+  ).toBeInViewport();
+  await expect(nested).toHaveCount(0);
 });
 
 test("offscreen playing inline video holds its row mounted until paused", async ({

@@ -11833,19 +11833,6 @@ it.each([
         list.querySelector('[data-message-id="newest"] > div'),
       ).toHaveFocus();
       expect(input).not.toHaveAccessibleName("Edit message");
-      // With a connected registered list whose newest message is unmounted,
-      // plain Up stays out of edit mode while ⌘↑ still edits.
-      list.querySelector('[data-message-id="newest"]')?.remove();
-      act(() => input.focus());
-      fireEvent.keyDown(input, { key: "ArrowUp" });
-      expect(input).toHaveFocus();
-      expect(input).not.toHaveAccessibleName("Edit message");
-      expect(input).toHaveValue("");
-      fireEvent.keyDown(input, { key: "ArrowUp", metaKey: true });
-      expect(input).toHaveAccessibleName("Edit message");
-      expect(input).toHaveValue(row.content);
-      fireEvent.keyDown(input, { key: "Escape" });
-      expect(input).not.toHaveAccessibleName("Edit message");
       // Without a connected list, Up keeps editing the last own message.
       list.remove();
       act(() => input.focus());

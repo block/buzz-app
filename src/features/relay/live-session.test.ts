@@ -1009,6 +1009,44 @@ it.each([
     }
   },
 );
+it("a deleted saved message goes when a retry succeeds after an older page landed", async () => {
+  // The failed refresh leaves the saved rows; the older page below them must
+  // not make the retry merge into them.
+  const records: SavedHead[] = [];
+  const h = reconnectHarness({ persistence: savedHeads(records) });
+  try {
+    const old = message(h.alice, "c", "old", 5),
+      gone = message(h.alice, "c", "gone", 8),
+      saved = message(h.alice, "c", "saved", 10);
+    records.push({
+      channelId: "c",
+      savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+      events: h.page("head", [gone, saved], gone),
+      profiles: [],
+    });
+    await h.list();
+    h.owner.session.channels.ensure("c");
+    await flush();
+    h.read().fail(new ReadError("unavailable", "Offline"));
+    await flush();
+    h.owner.session.channels.loadOlder("c");
+    await flush();
+    h.read().respond(h.page(h.cursor(gone), [old], null));
+    await flush();
+    expect(h.rows()).toEqual([old.id, gone.id, saved.id]);
+    h.owner.session.channels.refresh?.("c");
+    await flush();
+    // The older page's aux read is out too.
+    const head = h.reads().find((entry) => entry.filters[0]?.limit !== 1);
+    assert(head);
+    head.respond(h.page("head", [saved], saved));
+    await flush();
+    expect(h.rows()).toEqual([saved.id]);
+    expect(h.window()).toMatchObject({ freshness: "verified", hasMore: true });
+  } finally {
+    h.owner.dispose();
+  }
+});
 it("history paged in below a saved head survives a revisit past the lease", async () => {
   // The head that replaced the saved rows was read, not delivered: the next
   // head read meeting its rows continues the page below them.

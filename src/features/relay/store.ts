@@ -693,9 +693,9 @@ export function createChannelStore(
   let current: string | undefined;
   const mediaIntents: string[] = [];
   let hydration: Promise<void> | undefined;
-  /** Whether a restore has run, or is queued, under the relay's complete
-   * roster. One under the saved roster skips heads too old for it. */
-  let hydrationConfirmed = false;
+  /** Channels whose saved head a restore skipped until the relay confirms
+   * the channel (see `accessConfirmed`). */
+  const heldHeads = new Set<string>();
   let revealHydration: (() => void) | undefined;
   let initialHydration = new Promise<void>((resolve) => {
     revealHydration = resolve;
@@ -1843,6 +1843,8 @@ export function createChannelStore(
         if (
           !state.atHead &&
           besideHead &&
+          // Saved rows are replaced, never merged into: deleted ones go.
+          !state.disk &&
           (!head.hasMore ||
             head.events.some(
               (event) => ids.has(event.id) && !state.traffic.has(event.id),
@@ -2169,8 +2171,31 @@ export function createChannelStore(
     }
     return retained;
   }
-  /** `confirmed` is false while only the saved roster authorizes the heads. */
-  async function hydrate(confirmed: boolean) {
+  /** Whether the relay itself, this session, let the viewer read the channel,
+   * by its settled signer's list or, unjoined, by its metadata. A complete
+   * scan is no proof of each channel: it keeps one whose membership is
+   * between signers, though it left the channel out. Metadata only saved can
+   * miss a change of signer, so it settles nothing. */
+  function accessConfirmed(id: string) {
+    return (
+      discovery?.membership(id).status === "settled" &&
+      !!allowed?.has(id) &&
+      !discovery.get(id)?.cached &&
+      !pendingMetadata.has(id)
+    );
+  }
+  /** Restore the heads a pass held, once the relay confirms their channel. */
+  function restoreHeld() {
+    if (!hydration) return;
+    const ready = [...heldHeads].filter(accessConfirmed);
+    if (!ready.length) return;
+    for (const id of ready) heldHeads.delete(id);
+    const generation = epoch;
+    hydration = hydration.then(() => {
+      if (!disposed && generation === epoch) return hydrate();
+    });
+  }
+  async function hydrate() {
     const reveal = revealHydration;
     if (!persistence || !transport) return;
     const generation = epoch;
@@ -2200,7 +2225,6 @@ export function createChannelStore(
       const accessVersion = accessVersions.get(record.channelId) ?? 0;
       if (disposed || generation !== epoch) return;
       if (
-        !allowed?.has(record.channelId) ||
         heads.peek(record.channelId) ||
         !Number.isFinite(record.savedAt) ||
         record.savedAt > now() ||
@@ -2209,8 +2233,17 @@ export function createChannelStore(
         if (initial) reveal?.();
         continue;
       }
-      // Membership a day old may not show messages older than itself.
-      if (!confirmed && now() - record.savedAt >= UNCONFIRMED_HEAD_MAX_AGE) {
+      // The saved roster can miss a channel, and, a day old, may not show
+      // messages older than itself.
+      const held = () => {
+        const hold =
+          !allowed?.has(record.channelId) ||
+          (now() - record.savedAt >= UNCONFIRMED_HEAD_MAX_AGE &&
+            !accessConfirmed(record.channelId));
+        if (hold) heldHeads.add(record.channelId);
+        return hold;
+      };
+      if (held()) {
         if (initial) reveal?.();
         continue;
       }
@@ -2331,10 +2364,13 @@ export function createChannelStore(
         // Profile subscribers can synchronously revoke/regrant or clear the
         // session. That callback is a boundary just like an awaited read.
         if (disposed || generation !== epoch) return;
+        // A change of signer meanwhile leaves the channel unconfirmed again.
+        if (held()) continue;
         transport.restored?.(accessibleEvents);
         // Evidence subscribers can synchronously revoke access or clear caches too.
         if (disposed || generation !== epoch || !authorized(record.channelId))
           return;
+        if (held()) continue;
         // Records arrive newest first, so each is less recent than every head
         // already held. Stopping at the first that does not fit keeps the
         // newest, and skips verifying records that would be evicted.
@@ -2892,16 +2928,10 @@ export function createChannelStore(
     // after the restore began would then discard every saved head.
     if (prepared && !hydration && (cached || complete)) {
       const reveal = revealHydration;
-      hydrationConfirmed = !!complete;
-      hydration = hydrate(!!complete).finally(() => reveal?.());
-    } else if (prepared && hydration && !hydrationConfirmed && complete) {
-      // The pass under the saved roster may still be running, with older
-      // heads yet to skip: queue the confirmed pass whatever it has seen.
-      hydrationConfirmed = true;
-      const generation = epoch;
-      hydration = hydration.then(() => {
-        if (!disposed && generation === epoch) return hydrate(true);
-      });
+      hydration = hydrate().finally(() => reveal?.());
+    } else if (complete || !scanObservations) {
+      // Each pass reads the disk: a paged scan restores once, at its end.
+      restoreHeld();
     }
     // A started chat the relay just confirmed now reads its history and live tail.
     for (const id of starting) {
@@ -3095,6 +3125,7 @@ export function createChannelStore(
     // waiting on it, can be decided now.
     if (started.some((id) => owner.membership(id).status === "settled")) {
       if (owner.takeKept().length) void discover(true);
+      restoreHeld();
       if (!settings.quiet) transport.rosterComplete?.();
     }
     return outcome;
@@ -4991,7 +5022,7 @@ export function createChannelStore(
     cleared++;
     creationReads.clear();
     hydration = undefined;
-    hydrationConfirmed = false;
+    heldHeads.clear();
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;
@@ -5950,7 +5981,7 @@ export function createChannelStore(
       if (!read.complete || !authorized(id)) creationReads.delete(id);
     revokedEpoch = epoch;
     hydration = undefined;
-    hydrationConfirmed = false;
+    heldHeads.clear();
     revealHydration?.();
     initialHydration = new Promise<void>((resolve) => {
       revealHydration = resolve;

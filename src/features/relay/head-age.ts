@@ -4,5 +4,5 @@
 export const HEAD_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 /** How old a saved head may be when only the saved roster authorizes it. The
  * saved roster is itself a day old at most; an older head waits until the
- * relay's complete roster confirms the channel. */
+ * relay confirms its channel. */
 export const UNCONFIRMED_HEAD_MAX_AGE = 24 * 60 * 60 * 1000;

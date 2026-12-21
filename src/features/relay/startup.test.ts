@@ -1219,15 +1219,18 @@ describe("device-local startup", () => {
     ["a saved roster", false, false],
     ["an expired saved roster", true, true],
     ["an expired saved roster", true, false],
+    ["a saved roster that omits it", false, true],
   ])(
     "holds a days-old saved head under %s until the relay answers (expired=%s, member=%s)",
-    async (_name, expired, member) => {
+    async (name, expired, member) => {
       const storage = disk();
       const beta = [
         roster(relay, "beta", [viewer.pubkey]),
         metadata(relay, "beta", "Beta"),
       ];
-      storage.seedRoster([...discovery, ...beta]);
+      storage.seedRoster(
+        name.includes("omits") ? beta : [...discovery, ...beta],
+      );
       if (expired) storage.expireRoster();
       storage.seedHeads([
         {
@@ -1257,12 +1260,13 @@ describe("device-local startup", () => {
       ).toBeUndefined();
       membership.resolve(member ? [...discovery, ...beta] : beta);
       if (member) {
-        await vi.waitFor(() =>
+        await vi.waitFor(() => {
+          channels.ensure("alpha");
           expect(channels.window("alpha")).toMatchObject({
             freshness: "cached",
             rows: [{ content: "saved" }],
-          }),
-        );
+          });
+        });
         return;
       }
       await vi.waitFor(() => expect(storage.heads()).toEqual([]));

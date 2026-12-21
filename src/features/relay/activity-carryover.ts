@@ -296,12 +296,23 @@ export class MuteSync {
     state: SetState["state"],
     outcome: IntentOutcome = "applied",
   ) {
-    for (const waiter of this.waiters.get(id) ?? [])
-      waiter.answer(waiter.state === state ? outcome : "superseded");
-    this.waiters.delete(id);
     this.check.delete(id);
     this.intents.delete(id);
     this.store.clearPendingMute(id, state);
+    // A newer state still pending replaces the rest and keeps its own
+    // callers for its own outcome.
+    const pending = this.store.pendingMutes.get(id);
+    const waiting = (this.waiters.get(id) ?? []).filter((waiter) => {
+      if (waiter.state === pending) return true;
+      waiter.answer(
+        pending === undefined && waiter.state === state
+          ? outcome
+          : "superseded",
+      );
+      return false;
+    });
+    if (waiting.length) this.waiters.set(id, waiting);
+    else this.waiters.delete(id);
     if (state === "muted") this.baseline?.add(id);
     else this.baseline?.delete(id);
   }

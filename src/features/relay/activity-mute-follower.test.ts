@@ -154,6 +154,21 @@ it("answers a mute request that a later preference change replaced", async () =>
   h.mutes.dispose();
 });
 
+it("keeps a reversal made while the mute is in flight waiting for its own outcome", async () => {
+  const h = await setup([mutedRow(CHANNEL, false)], [CHANNEL]);
+  h.relay.write(applied(1));
+  h.relay.write({ outcomes: ["blocked"], rows: [] });
+  h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  h.relay.read({ rows: [], totals: null, marker: "100.7" });
+  const mute = h.mutes.request(CHANNEL, "muted");
+  // Unmuted here before the relay answers the mute.
+  h.setMuted([]);
+  const unmute = h.mutes.request(CHANNEL, "default");
+  await expect(mute).resolves.toBe("superseded");
+  await expect(unmute).resolves.toBe("blocked");
+  h.mutes.dispose();
+});
+
 it("does not resend an unknown mute that a later since read confirms", async () => {
   vi.useFakeTimers();
   const h = await setup();

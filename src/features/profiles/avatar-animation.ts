@@ -1,4 +1,8 @@
-import { pngChunks, webpChunks } from "../messages/image-metadata";
+import {
+  pngChunks,
+  TooManyChunks,
+  webpChunks,
+} from "../messages/image-metadata";
 import { isNativeMediaSource } from "../messages/attachment-source";
 import { imageType } from "../relay/attachment-limits";
 import { ANIMATION_MAX } from "../relay/video-preparation";
@@ -28,8 +32,14 @@ export const AVATAR_ANIMATION_FRAMES_MAX = 300;
 // Chunks or blocks read before giving up: a few per frame, plus metadata.
 const PARTS_MAX = 4096;
 
-const invalid = () =>
-  new Error("Avatar animation exceeds playback limits or is malformed.");
+const invalid = () => new Error("Avatar animation is malformed.");
+/** A well-formed animation over the playback budget. */
+class OverBudget extends Error {
+  constructor() {
+    super("Avatar animation exceeds playback limits.");
+  }
+}
+const overBudget = () => new OverBudget();
 const view = (b: Uint8Array) =>
   new DataView(b.buffer, b.byteOffset, b.byteLength);
 const u24 = (b: Uint8Array, at: number) => {
@@ -44,7 +54,8 @@ const frameMs = (delay: number) => (delay > 10 ? delay : 100);
  * The frame-pixel budget estimates RGBA storage, not total decoder memory.
  * Returns how long one loop lasts. */
 function inspectAvatarAnimation(bytes: Uint8Array): number {
-  if (!bytes.length || bytes.length > ANIMATION_MAX) throw invalid();
+  if (!bytes.length) throw invalid();
+  if (bytes.length > ANIMATION_MAX) throw overBudget();
   const type = imageType(bytes);
   const v = view(bytes);
   let width = 0;
@@ -53,7 +64,8 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
   let poster = 0;
   let loopMs = 0;
   function canvas(w: number, h: number) {
-    if (!fitsAvatarAnimation(w, h, 1, bytes.length)) throw invalid();
+    if (!w || !h) throw invalid();
+    if (!fitsAvatarAnimation(w, h, 1, bytes.length)) throw overBudget();
     width = w;
     height = h;
   }
@@ -65,9 +77,9 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
       width = Math.max(width, x + w);
       height = Math.max(height, y + h);
     } else if (x + w > width || y + h > height) throw invalid();
-    if (++frames > AVATAR_ANIMATION_FRAMES_MAX) throw invalid();
+    if (++frames > AVATAR_ANIMATION_FRAMES_MAX) throw overBudget();
     if (!fitsAvatarAnimation(width, height, frames + poster, bytes.length))
-      throw invalid();
+      throw overBudget();
   }
   if (type === "image/png") {
     const chunks = pngChunks(bytes, PARTS_MAX);
@@ -147,7 +159,7 @@ function inspectAvatarAnimation(bytes: Uint8Array): number {
     let delay = 0;
     let blocks = 0;
     while (at < bytes.length) {
-      if (++blocks > PARTS_MAX) throw invalid();
+      if (++blocks > PARTS_MAX) throw overBudget();
       const block = bytes[at++];
       if (block === 0x3b) {
         ended = true;
@@ -227,15 +239,23 @@ function playback(
 }
 
 /** Whether these bytes are a GIF, WebP or APNG animation within the playback
- * budget, read from its container without decoding it. */
-export function playsAsAvatarAnimation(bytes: Uint8Array) {
+ * budget, read from its container without decoding it: `too-large` when a
+ * well-formed one is over the budget, `malformed` when it can't be read. */
+export function avatarAnimationFit(
+  bytes: Uint8Array,
+): "plays" | "too-large" | "malformed" {
   try {
     inspectAvatarAnimation(bytes);
-    return true;
-  } catch {
-    return false;
+    return "plays";
+  } catch (reason) {
+    return reason instanceof OverBudget || reason instanceof TooManyChunks
+      ? "too-large"
+      : "malformed";
   }
 }
+
+export const playsAsAvatarAnimation = (bytes: Uint8Array) =>
+  avatarAnimationFit(bytes) === "plays";
 
 // Animations checked against the playback budget: the latest few that can't
 // play, by type and source, and checks in flight. A check nobody waits on any

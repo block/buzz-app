@@ -8,7 +8,12 @@ const invalid = () => new Error("Image container is malformed.");
 type Chunk = { kind: string; payload: Uint8Array; raw: Uint8Array };
 
 /** A file with more chunks than a reader allows. */
-export const tooManyChunks = () => new RangeError("Image has too many chunks.");
+export class TooManyChunks extends Error {
+  constructor() {
+    super("Image has too many chunks.");
+  }
+}
+const tooManyChunks = () => new TooManyChunks();
 /** `limit` stops reading as soon as there are more chunks than it. */
 export function pngChunks(bytes: Uint8Array, limit = Infinity): Chunk[] {
   const chunks: Chunk[] = [];

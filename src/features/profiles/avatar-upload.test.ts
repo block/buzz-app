@@ -16,6 +16,7 @@ import {
   avatarCropBox,
   avatarPictureError,
   avatarPreview,
+  prepareAvatarStill,
   profilePictureError,
   readAnimatedAvatarImage,
   uploadAnimatedAvatar,
@@ -193,6 +194,68 @@ describe("an animated avatar", () => {
     expect(
       await readAnimatedAvatarImage(file, new AbortController().signal),
     ).toBe("still-only");
+  });
+
+  const media = (name: string) =>
+    new Uint8Array(
+      readFileSync(
+        new FileURL(
+          `../../../tests/fixtures/attachment-media/${name}`,
+          import.meta.url,
+        ),
+      ),
+    );
+  const read = (bytes: Uint8Array, name: string, type: string) =>
+    readAnimatedAvatarImage(
+      new File([bytes.slice()], name, { type }),
+      new AbortController().signal,
+    );
+
+  it("reads the type from the bytes, so a mislabelled oversized GIF still gets the limits", async () => {
+    const bytes = media("animated.gif");
+    new DataView(bytes.buffer).setUint16(6, 600, true); // 600 pixels wide.
+    expect(await read(bytes, "wide.png", "image/png")).toBe("still-only");
+  });
+
+  it("uploads a one-frame WebP as a still, and refuses a damaged one instead of offering a still", async () => {
+    // A real two-frame WebP, which browsers decode.
+    const bytes = media("animated-avatar.webp");
+    const chunks = webpChunks(bytes);
+    const frames = chunks.filter(({ kind }) => kind === "ANMF");
+    expect(frames).toHaveLength(2);
+    const header = new TextEncoder().encode("RIFF0000WEBP");
+    const single = new Uint8Array([
+      ...header,
+      ...chunks.filter((c) => c !== frames[1]).flatMap((c) => [...c.raw]),
+    ]);
+    new DataView(single.buffer).setUint32(4, single.length - 8, true);
+    expect(await read(single, "one.webp", "image/webp")).toBeUndefined();
+    // The second frame's image no longer starts with its signature.
+    const damaged = bytes.slice();
+    const inner = (frames[1]?.payload.byteOffset ?? 0) + 16 + 8;
+    damaged[inner] = 0;
+    await expect(read(damaged, "damaged.webp", "image/webp")).rejects.toThrow(
+      "Image container is malformed.",
+    );
+  });
+
+  it("checks a still's size from its header before decoding it", async () => {
+    const decode = vi.fn();
+    vi.stubGlobal("createImageBitmap", decode);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const bytes = media("animated.gif");
+    const screen = new DataView(bytes.buffer);
+    screen.setUint16(6, 65535, true);
+    screen.setUint16(8, 65535, true);
+    await expect(
+      prepareAvatarStill(
+        new Blob([bytes], { type: "image/gif" }),
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: "dimensions" });
+    expect(decode).not.toHaveBeenCalled();
   });
 
   it("keeps a still WebP on the ordinary image path", async () => {

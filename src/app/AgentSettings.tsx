@@ -109,7 +109,7 @@ export function AgentSettings({
         <SettingsGroup>
           <SwitchPreferenceRow
             label="Remember mentioned agents"
-            description="Start your next message with the agents you last mentioned, or your agent that started the thread."
+            description="Start your next message with the agents you last mentioned, or your agent whose message you're replying to."
             checked={rememberAgents}
             onCheckedChange={changeRememberAgents}
           />

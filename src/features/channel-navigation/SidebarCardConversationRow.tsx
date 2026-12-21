@@ -77,6 +77,7 @@ import type {
   SidebarCardRowAction,
   SidebarCardRowActionMenuItem,
 } from "./sidebar-sections-service";
+import type { ClaimConversation } from "./useSidebarCardClaims";
 
 /** Host data ChannelInventory passes to SidebarCard for conversation-aware rows. */
 export type SidebarCardConversationHost = Readonly<{
@@ -106,6 +107,8 @@ export type SidebarCardConversationHost = Readonly<{
       surface: ChannelMenuSurface;
     },
   ) => readonly ReactNode[];
+  claimConversation?: ClaimConversation | undefined;
+  flushClaims?: (() => void) | undefined;
 }>;
 
 const MAX_ROW_ACTIONS = 4;
@@ -442,6 +445,8 @@ export function SidebarCardConversationRow({
   run,
   active,
   rowCommitted,
+  cardOpen = true,
+  isHoldEligible,
 }: {
   channel: ChannelSummary;
   conversation: SidebarCardConversation;
@@ -458,6 +463,8 @@ export function SidebarCardConversationRow({
   run: (action: () => unknown) => void;
   active: () => boolean;
   rowCommitted: () => void;
+  cardOpen?: boolean | undefined;
+  isHoldEligible?: (() => boolean) | undefined;
 }) {
   const { session } = host;
   const root = useRef<HTMLDivElement>(null);
@@ -649,6 +656,28 @@ export function SidebarCardConversationRow({
     }
   });
 
+  const shouldClaim = Boolean(
+    conversation.claim && !isThreadRow && cardOpen && host.claimConversation,
+  );
+  const holdEligibleRef = useRef(isHoldEligible);
+  holdEligibleRef.current = isHoldEligible;
+  useLayoutEffect(() => {
+    if (!shouldClaim || !host.claimConversation) return;
+    const release = host.claimConversation(channel.id);
+    return () => {
+      release({ holdEligible: holdEligibleRef.current?.() ?? false });
+    };
+  }, [shouldClaim, host.claimConversation, channel.id]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: mirror claim layout effect deps so channel.id swaps flush synchronously
+  useEffect(() => {
+    if (!shouldClaim || !host.flushClaims) return;
+    host.flushClaims();
+    return () => {
+      host.flushClaims?.();
+    };
+  }, [shouldClaim, host.flushClaims, channel.id]);
+
   useLayoutEffect(() => {
     const row = root.current;
     const body = row?.closest<HTMLElement>("[data-contribution-body]");
@@ -674,9 +703,11 @@ export function SidebarCardConversationRow({
   const dmAgents = host.dmAgents.get(channel.id);
   const presence = usePresenceStatus(peer ? session.presence : undefined, peer);
   const actions = validRowActions(conversation.actions);
+  const hasOpenChannelAction =
+    !isThreadRow && !!deepLink && !!wholeChannelTarget;
   const hasHostMenu =
-    !channel.cached &&
-    (isThreadRow || !!host.menuItems || (!!deepLink && !!wholeChannelTarget));
+    hasOpenChannelAction ||
+    (!channel.cached && (isThreadRow || !!host.menuItems));
   const trailingActionCount = actions.length + (hasHostMenu ? 1 : 0);
 
   if (renaming) {
@@ -764,16 +795,17 @@ export function SidebarCardConversationRow({
         ...statusItems,
       ];
     }
-    const nativeItems =
-      host.menuItems?.(channel, {
-        onRename: canRename
-          ? () => {
-              close(() => false);
-              if (active()) setRenaming(true);
-            }
-          : undefined,
-        surface,
-      }) ?? [];
+    const nativeItems = channel.cached
+      ? []
+      : (host.menuItems?.(channel, {
+          onRename: canRename
+            ? () => {
+                close(() => false);
+                if (active()) setRenaming(true);
+              }
+            : undefined,
+          surface,
+        }) ?? []);
     if (!deepLink || !wholeChannelTarget)
       return [...nativeItems, ...statusItems];
     return [

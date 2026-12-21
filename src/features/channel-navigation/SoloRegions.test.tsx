@@ -20,8 +20,10 @@ import {
   useEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { SoloRegions } from "../../bundled/channels/SoloRegions";
+import { SOLO_CHAT_CAP } from "../../bundled/channels/SoloWorkspaces";
 import { adjacentConversation } from "../../bundled/channels/conversation-rows";
 import { SidebarSectionsService } from "./sidebar-sections-service";
 import { PrimarySidebar } from "../../app/shell/sidebar-section-testing";
@@ -4973,4 +4975,230 @@ it("keeps unembedded top-level workspace headings in Solo card move order when a
   expect(topOrder().indexOf(indepKey)).toBeLessThan(
     topOrder().indexOf("group:ws2"),
   );
+});
+
+it("omits claimed Solo chats from composed Solo workspaces and holds a single unclaimed chat past SOLO_CHAT_CAP until focus leaves", async () => {
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    media: "",
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const h = fixture();
+  const savedPrefs = {
+    sections: [{ id: "ws1", name: "Solo WS", icon: "📁", order: 0 }],
+    assignments: { "ws-chat": "ws1" },
+    starred: [],
+    muted: [],
+  };
+  const prefSnap = { status: "ready" as const, data: savedPrefs };
+  h.session.sidebarPreferences = {
+    ...h.session.sidebarPreferences,
+    ensure: vi.fn(async () => {}),
+    snapshot: () => prefSnap,
+    subscribe: () => () => {},
+  };
+
+  let claimedIds: readonly string[] = ["ws-chat", `chat-${SOLO_CHAT_CAP + 1}`];
+  const claimListeners = new Set<() => void>();
+  const subscribeClaims = (listener: () => void) => {
+    claimListeners.add(listener);
+    return () => claimListeners.delete(listener);
+  };
+  const sections = new SidebarSectionsService(h.root);
+  const queuePlugin = h.root
+    .extend({ pluginOwner: { id: "example", revision: "one" } })
+    .plugin((ctx) => {
+      ctx.sidebarSections?.registerCard?.({
+        id: "queue",
+        title: "Review queue",
+        component: ({ Row }) => {
+          const ids = useSyncExternalStore(subscribeClaims, () => claimedIds);
+          return (
+            <>
+              {ids.map((id) => (
+                <Row key={id} conversation={{ channelId: id, claim: true }} />
+              ))}
+            </>
+          );
+        },
+      });
+    });
+  await queuePlugin.await();
+
+  await h.register({
+    id: "host",
+    title: "Host",
+    order: 0,
+    composeWorkspaces: true,
+    component: ({ ui }) => {
+      const Workspace = ui.Workspace;
+      const Chats = ui.Chats;
+      assert(Workspace && Chats);
+      return (
+        <div data-embedded-ws="">
+          <Workspace id="ws1" />
+          <Chats />
+        </div>
+      );
+    },
+  });
+
+  const oldestId = `chat-${SOLO_CHAT_CAP + 1}`;
+  const ordinaryChats: ChannelSummary[] = Array.from(
+    { length: SOLO_CHAT_CAP + 2 },
+    (_, index) => ({
+      id: `chat-${index}`,
+      name: `Ordinary ${index}`,
+      channelType: "solo",
+      creator: h.session.viewer,
+      labels: ["buzz.solo"],
+      updatedAt: 1000 - index,
+      cached: true,
+    }),
+  );
+  Object.assign(h.session, {
+    channelDetails: {
+      available: true,
+      snapshot: () => undefined,
+      subscribe: () => () => {},
+      load: vi.fn(async () => ({
+        channelId: "ws-chat",
+        name: "Workspace chat",
+        description: "",
+        visibility: "private",
+        labels: ["buzz.solo"],
+        canEdit: true,
+        version: "one",
+      })),
+      save: async () => ({ status: "saved" }),
+    },
+  });
+  h.roster(
+    [
+      {
+        id: "ws-chat",
+        name: "Workspace chat",
+        channelType: "solo",
+        creator: h.session.viewer,
+        labels: ["buzz.solo"],
+        updatedAt: 2000,
+      },
+      ...ordinaryChats,
+    ],
+    "ready",
+  );
+
+  render(
+    <ToastProvider>
+      <ChannelNavigationProvider relay={h.relay}>
+        <PrimarySidebar
+          sidebarSections={{
+            version: 1,
+            conversationRows: true,
+            cardLifecycle: true,
+            conversationClaiming: true,
+            register: () => {},
+            snapshot: sections.snapshot,
+            subscribe: sections.subscribe,
+          }}
+          relay={h.relay}
+          navigator={h.navigator}
+          target={{ version: 1, kind: "home" }}
+        >
+          {null}
+        </PrimarySidebar>
+      </ChannelNavigationProvider>
+    </ToastProvider>,
+  );
+
+  await screen.findByText("Review queue");
+  const embedded = document.querySelector<HTMLElement>("[data-embedded-ws]");
+  assert(embedded);
+  const embeddedRow = (id: string) =>
+    embedded.querySelector<HTMLButtonElement>(
+      `button[data-solo-channel-id="${CSS.escape(id)}"]`,
+    );
+  const queueRow = (id: string) =>
+    document.querySelector<HTMLButtonElement>(
+      `[data-sidebar-section="plugin:example/queue"] button[data-sidebar-channel-id="${CSS.escape(id)}"]`,
+    );
+
+  // Claimed Solo chats show in the claiming card and are omitted from both the
+  // composed Solo workspace and ordinary Chats.
+  expect(queueRow("ws-chat")).not.toBeNull();
+  expect(queueRow(oldestId)).not.toBeNull();
+  await waitFor(() => {
+    expect(embeddedRow("ws-chat")).toBeNull();
+    expect(embeddedRow(oldestId)).toBeNull();
+  });
+  expect(embeddedRow("chat-0")).not.toBeNull();
+
+  // Unclaiming the oldest chat alone holds it visible past SOLO_CHAT_CAP
+  // without exposing "Show fewer".
+  act(() => {
+    claimedIds = ["ws-chat"];
+    for (const listener of claimListeners) listener();
+  });
+  const heldRow = embeddedRow(oldestId);
+  expect(heldRow).not.toBeNull();
+  expect(embeddedRow("ws-chat")).toBeNull();
+  expect(
+    within(embedded).queryByRole("button", {
+      name: "Show fewer chats in Chats",
+    }),
+  ).toBeNull();
+
+  // Focusing the held Solo row itself preserves the hold.
+  assert(heldRow);
+  act(() => heldRow.focus());
+  expect(embeddedRow(oldestId)).not.toBeNull();
+
+  // Moving focus to another row releases the hold so the cap folds it back.
+  const firstRow = embeddedRow("chat-0");
+  assert(firstRow);
+  act(() => firstRow.focus());
+  await waitFor(() => expect(embeddedRow(oldestId)).toBeNull());
+
+  // Unclaiming the workspace chat restores it to its composed Solo workspace.
+  act(() => {
+    claimedIds = [];
+    for (const listener of claimListeners) listener();
+  });
+  expect(embeddedRow("ws-chat")).not.toBeNull();
+
+  // Claiming a composed Solo workspace chat mid-rename keeps the editor mounted
+  // with unsaved text until the user cancels.
+  const user = userEvent.setup();
+  const wsChatRow = embeddedRow("ws-chat");
+  assert(wsChatRow);
+  await user.dblClick(wsChatRow);
+  const renameInput = await screen.findByRole("textbox", { name: "Chat name" });
+  await waitFor(() => expect(renameInput).not.toHaveAttribute("readonly"));
+  await user.clear(renameInput);
+  await user.type(renameInput, "Unsaved edit");
+  act(() => {
+    claimedIds = ["ws-chat"];
+    for (const listener of claimListeners) listener();
+  });
+  expect(screen.getByRole("textbox", { name: "Chat name" })).toHaveValue(
+    "Unsaved edit",
+  );
+  await user.keyboard("{Escape}");
+  await waitFor(() => {
+    expect(screen.queryByRole("textbox", { name: "Chat name" })).toBeNull();
+    expect(embeddedRow("ws-chat")).toBeNull();
+  });
 });

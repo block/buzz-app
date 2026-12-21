@@ -234,7 +234,18 @@ export function SidebarCard({
     "state" in entry ? entry.state : undefined,
   );
   const collapsible = !("collapsible" in entry && entry.collapsible === false);
-  const effectiveOpen = collapsible ? open : true;
+  const titledOpen = !collapsible ? true : open;
+  const effectiveOpen = entry.header === false ? true : titledOpen;
+  const cardOpenRef = useRef(effectiveOpen);
+  cardOpenRef.current = effectiveOpen;
+  const inFallbackRef = useRef(false);
+  const isHoldEligible = useCallback(
+    () =>
+      cardOpenRef.current &&
+      !inFallbackRef.current &&
+      registry.snapshot().includes(entry),
+    [entry, registry],
+  );
   useLayoutEffect(() => {
     // Retry remounts the card: focus the new Retry, or the recovered header.
     if (!attempt || document.activeElement !== document.body) return;
@@ -251,7 +262,7 @@ export function SidebarCard({
   const titled = {
     ...place,
     accepts: [],
-    open: effectiveOpen,
+    open: titledOpen,
     collapsible,
     headerMetadata: cardState.metadata,
     onToggle,
@@ -268,6 +279,11 @@ export function SidebarCard({
         // Even a card without a header fails into a titled frame: its Retry
         // needs the card's name beside it.
         <DroppableSidebarSection {...titled}>
+          <FallbackRenderMarker
+            onRender={() => {
+              inFallbackRef.current = true;
+            }}
+          />
           <p role="alert">
             {entry.title} is unavailable. Other sidebar sections remain
             available.
@@ -291,12 +307,22 @@ export function SidebarCard({
           target={target}
           place={place}
           titled={titled}
+          cardOpen={effectiveOpen}
+          isHoldEligible={isHoldEligible}
+          onHealthyRender={() => {
+            inFallbackRef.current = false;
+          }}
           onRowsCommitted={onRowsCommitted}
           conversationHost={conversationHost}
         />
       )}
     </OwnedContribution>
   );
+}
+
+function FallbackRenderMarker({ onRender }: { onRender: () => void }) {
+  onRender();
+  return null;
 }
 
 type CardState = {
@@ -307,6 +333,8 @@ type CardState = {
   run: (action: () => unknown) => void;
   active: () => boolean;
   rowCommitted: () => void;
+  cardOpen: boolean;
+  isHoldEligible: () => boolean;
   conversationHost: SidebarCardConversationHost | undefined;
 };
 const Card = createContext<CardState | undefined>(undefined);
@@ -319,6 +347,9 @@ function CardContents({
   target,
   place,
   titled,
+  cardOpen,
+  isHoldEligible,
+  onHealthyRender,
   onRowsCommitted,
   conversationHost,
 }: {
@@ -332,9 +363,13 @@ function CardContents({
     Parameters<typeof DroppableSidebarSection>[0],
     "children" | "icon"
   >;
+  cardOpen: boolean;
+  isHoldEligible: () => boolean;
+  onHealthyRender: () => void;
   onRowsCommitted: (() => void) | undefined;
   conversationHost: SidebarCardConversationHost | undefined;
 }) {
+  onHealthyRender();
   // The sidebar's target names only the open conversation; a row may name a
   // message or thread in it. Elsewhere, as under Settings, keep the target:
   // there a conversation's rows stay current, but a message's do not.
@@ -416,6 +451,8 @@ function CardContents({
       run,
       active,
       rowCommitted,
+      cardOpen,
+      isHoldEligible,
       conversationHost,
     }),
     [
@@ -426,6 +463,8 @@ function CardContents({
       run,
       active,
       rowCommitted,
+      cardOpen,
+      isHoldEligible,
       conversationHost,
     ],
   );
@@ -607,6 +646,8 @@ function SidebarCardRow(props: SidebarCardRowProps) {
           run={card.run}
           active={card.active}
           rowCommitted={card.rowCommitted}
+          cardOpen={card.cardOpen}
+          isHoldEligible={card.isHoldEligible}
         />
       );
     }

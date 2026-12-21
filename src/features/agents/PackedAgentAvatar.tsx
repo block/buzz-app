@@ -1,13 +1,19 @@
 import {
+  createContext,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { animateAvatarsPreference } from "../profiles/animate-avatars-preference";
 import { avatarPlayMs } from "../profiles/avatar-animation";
-import { avatarPlay, type AvatarPlayPhase } from "../profiles/avatar-play";
+import {
+  avatarPlayTogether,
+  type AvatarPlayPhase,
+} from "../profiles/avatar-play";
 import { avatarAnimation, type agentAvatars } from "./avatar-packs";
 import styles from "./PackedAgentAvatar.module.css";
 
@@ -98,10 +104,21 @@ type Run = Readonly<{
   id: number;
   avatar: string;
   phase: AvatarPlayPhase | "loading";
-  start: (playMs: number) => void;
+  start: (playMs: number) => boolean;
   end: () => void;
 }>;
 let lastRun = 0;
+
+const Together = createContext<
+  ReturnType<typeof avatarPlayTogether> | undefined
+>(undefined);
+
+/** Copies of one built-in avatar inside, such as a portrait and its backdrop,
+ * share each play: they start and fade together, or all stay still. */
+export function PackedAvatarsTogether({ children }: { children: ReactNode }) {
+  const [together] = useState(avatarPlayTogether);
+  return <Together value={together}>{children}</Together>;
+}
 
 /** A built-in avatar: its still, and its animation once per `play`, timed and
  * faded as an uploaded one's is (see `useAvatarAnimation`). Nothing downloads
@@ -117,6 +134,9 @@ export function PackedAgentAvatar({
   play?: number | undefined;
 }) {
   const still = useAvatarsStill();
+  const shared = useContext(Together);
+  const [alone] = useState(avatarPlayTogether);
+  const join = shared ?? alone;
   // A play that is fading back can overlap the next one loading.
   const [runs, setRuns] = useState<readonly Run[]>([]);
   useEffect(() => {
@@ -127,7 +147,7 @@ export function PackedAgentAvatar({
     }
     if (play === undefined) return;
     const id = ++lastRun;
-    const { start, end } = avatarPlay((phase) =>
+    const { start, end } = join(`${avatar.id} ${play}`, (phase) =>
       setRuns((current) =>
         phase
           ? current.map((run) => (run.id === id ? { ...run, phase } : run))
@@ -139,7 +159,7 @@ export function PackedAgentAvatar({
       { id, avatar: avatar.id, phase: "loading", start, end },
     ]);
     return end;
-  }, [avatar.id, still, play]);
+  }, [avatar.id, join, still, play]);
   // Turning avatars still, or changing the picture, returns to the still at once.
   const shown = still ? [] : runs.filter((run) => run.avatar === avatar.id);
   const phase = (["playing", "ending"] as const).find((phase) =>
@@ -162,8 +182,10 @@ export function PackedAgentAvatar({
 }
 
 function PackPlay({ run }: { run: Run }) {
-  const { start, end } = run;
+  const { start, end, phase } = run;
   const video = useRef<HTMLVideoElement>(null);
+  // On its first frame, waiting for the copies that play with it.
+  const held = useRef(false);
   useLayoutEffect(() => {
     const element = video.current;
     if (!element) return;
@@ -172,15 +194,18 @@ function PackPlay({ run }: { run: Run }) {
     element.defaultMuted = true;
     let live = true;
     const first = () => {
-      if (live) start(avatarPlayMs(element.duration * 1000));
+      if (!live || start(avatarPlayMs(element.duration * 1000))) return;
+      held.current = true;
+      element.pause();
     };
     // `playing` can come before the first frame is painted.
     if (typeof element.requestVideoFrameCallback === "function")
       element.requestVideoFrameCallback(first);
     else element.addEventListener("playing", first, { once: true });
     // Blocked autoplay keeps the still; the next play tries again.
-    void element.play()?.catch(() => {
-      if (live) end();
+    void element.play()?.catch((error: unknown) => {
+      // Holding the first frame aborts the request that led to it.
+      if (live && (error as Error | undefined)?.name !== "AbortError") end();
     });
     return () => {
       live = false;
@@ -188,6 +213,11 @@ function PackPlay({ run }: { run: Run }) {
       element.pause();
     };
   }, [start, end]);
+  useLayoutEffect(() => {
+    if (phase !== "playing" || !held.current) return;
+    held.current = false;
+    void video.current?.play()?.catch(end);
+  }, [phase, end]);
   const media = avatarAnimation(run.avatar);
   // Prefer Apple's alpha HEVC only on Apple WebKit. Linux WebKit can
   // advertise HEVC decoding without Apple's alpha-video support.
@@ -205,7 +235,7 @@ function PackPlay({ run }: { run: Run }) {
     <video
       ref={video}
       className={styles.play}
-      data-phase={run.phase}
+      data-phase={phase}
       aria-hidden="true"
       controls={false}
       disablePictureInPicture

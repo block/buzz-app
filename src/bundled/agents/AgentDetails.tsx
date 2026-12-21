@@ -86,7 +86,7 @@ import { useAgentSettingsHost } from "./AgentSettingsHost";
 import { AgentEnvironment } from "./AgentEnvironment";
 import { AgentMcpServers } from "./AgentMcpServers";
 import styles from "./AgentsPage.module.css";
-import { PackedAgentAvatar } from "./PackedAgentAvatar";
+import { PackedAgentAvatar, PackedAvatarsTogether } from "./PackedAgentAvatar";
 import { ProfileBackdrop } from "../../features/profiles/ProfileBackdrop";
 import hero from "../../features/profiles/ProfileHero.module.css";
 import { writeClipboardText } from "../../shared/clipboard";
@@ -149,8 +149,8 @@ export function AgentDetails({
   const { pack, src: backdrop } = useAgentPortraitSource(agent, agent.relay);
   // An animated picture plays once behind the portrait as well as in it, when
   // the header first shows, not under a covering pane, and again when the
-  // portrait is pointed at; scrolling never plays it. Both share an uploaded
-  // one's play.
+  // portrait is pointed at; scrolling never plays it. Both share
+  // one play.
   const [header, play, point] = usePlayOnOpen<HTMLDivElement>(agent.picture);
   const animatedBackdrop = useAvatarAnimation(
     pack ? undefined : agent.picture,
@@ -358,33 +358,35 @@ export function AgentDetails({
                     }
             }
           >
-            <ProfileBackdrop
-              src={backdrop}
-              animation={animatedBackdrop}
-              panelArtwork
-            >
-              {pack ? (
-                <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
-              ) : undefined}
-            </ProfileBackdrop>
-            <motion.div
-              ref={header}
-              {...point}
-              className={styles.identityPortrait}
-              initial={false}
-              animate={{
-                scale: editingName ? 0.55 : 1,
-                y: editingName ? "-1.8rem" : "0rem",
-              }}
-              transition={identityTransition}
-            >
-              <AgentPortrait
-                agent={agent}
-                community={agent.relay}
+            <PackedAvatarsTogether>
+              <ProfileBackdrop
+                src={backdrop}
                 animation={animatedBackdrop}
-                play={pack ? play : undefined}
-              />
-            </motion.div>
+                panelArtwork
+              >
+                {pack ? (
+                  <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
+                ) : undefined}
+              </ProfileBackdrop>
+              <motion.div
+                ref={header}
+                {...point}
+                className={styles.identityPortrait}
+                initial={false}
+                animate={{
+                  scale: editingName ? 0.55 : 1,
+                  y: editingName ? "-1.8rem" : "0rem",
+                }}
+                transition={identityTransition}
+              >
+                <AgentPortrait
+                  agent={agent}
+                  community={agent.relay}
+                  animation={animatedBackdrop}
+                  play={pack ? play : undefined}
+                />
+              </motion.div>
+            </PackedAvatarsTogether>
             <motion.div
               className={styles.identityName}
               initial={false}

@@ -64,7 +64,7 @@ import {
   formatPublicKey,
 } from "../../shared/identity/public-key";
 import { AgentCardBackdrop, AgentPortrait } from "./AgentCard";
-import { PackedAgentAvatar } from "./PackedAgentAvatar";
+import { PackedAgentAvatar, PackedAvatarsTogether } from "./PackedAgentAvatar";
 import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { PreferenceRow } from "../../shared/design-system/ui/PreferenceRow";
 import { SettingsGroup } from "../../shared/design-system/ui/SettingsGroup";
@@ -285,19 +285,25 @@ export function SharedAgentPanel({
         className={`${hero.hero} ${hero.panelHero}`}
         aria-label={`${agent.name} identity`}
       >
-        <ProfileBackdrop src={backdrop} animation={animation}>
-          {pack ? (
-            <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
-          ) : undefined}
-        </ProfileBackdrop>
-        <span ref={portrait} {...point} className={pageStyles.identityPortrait}>
-          <AgentPortrait
-            agent={agent}
-            community={community}
-            animation={animation}
-            play={pack ? play : undefined}
-          />
-        </span>
+        <PackedAvatarsTogether>
+          <ProfileBackdrop src={backdrop} animation={animation}>
+            {pack ? (
+              <PackedAgentAvatar avatar={pack} fit="cover" play={play} />
+            ) : undefined}
+          </ProfileBackdrop>
+          <span
+            ref={portrait}
+            {...point}
+            className={pageStyles.identityPortrait}
+          >
+            <AgentPortrait
+              agent={agent}
+              community={community}
+              animation={animation}
+              play={pack ? play : undefined}
+            />
+          </span>
+        </PackedAvatarsTogether>
         <h2 className="m-0 text-heading text-center break-words">
           {agent.name}
         </h2>

@@ -970,9 +970,10 @@ it.each([
     await h.dwell(bottom, [h.first.id, next.id]);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(h.marks).toHaveLength(sent);
-    // Once that read is old, rereading writes once, not on every dwell.
+    // Once that read is old, rereading writes once, not on every dwell, and
+    // only the catch-up message: the relay already has the rest.
     for (let at = 0; at < 5; at++) await h.dwell(bottom, [h.first.id, next.id]);
-    expect(h.marks).toHaveLength(sent + 1);
+    expect(h.marks.slice(sent)).toEqual([[bottom]]);
   },
 );
 

@@ -680,6 +680,12 @@ function rowViews(
   };
 }
 
+/** The row `target` belongs to. */
+const readTarget = (target: ActivityTarget): ReadTarget =>
+  target.rootId
+    ? { kind: "thread", channelId: target.channelId, rootId: target.rootId }
+    : { kind: "channel", channelId: target.channelId };
+
 /** A message's place in the timeline's order. */
 const order = (event: RelayEvent) => ({
   id: event.id,
@@ -714,21 +720,29 @@ function relayReading(
     const key = `${type}:${scopeKeyOf(target)}`;
     const now = connection();
     const prior = sent.get(key);
-    const read = rows.listsRead(
-      target.rootId
-        ? { kind: "thread", channelId: target.channelId, rootId: target.rootId }
-        : { kind: "channel", channelId: target.channelId },
-    );
-    const kept = prior && read && prior.connection === now ? prior.ids : [];
+    const same = prior?.connection === now ? (prior?.ids ?? []) : [];
+    const kept = rows.listsRead(readTarget(target)) ? same : [];
     const fresh = ids.filter((id) => !kept.includes(id));
     if (!fresh.length) return fresh;
     sent.delete(key);
     sent.set(key, {
       connection: now,
-      ids: [...new Set([...kept, ...ids])].slice(-SENT_IDS),
+      ids: [...new Set([...same, ...ids])].slice(-SENT_IDS),
     });
     if (sent.size > SENT_ROWS) sent.delete(sent.keys().next().value as string);
     return fresh;
+  };
+  /** Whether `id` already went out as a catch-up mark on this connection and
+   * the row does not list unread, so it need not go out again once the list
+   * ages. A muted row never lists unread. */
+  const covered = (target: ActivityTarget, id: string) => {
+    const prior = sent.get(`mark_through:${scopeKeyOf(target)}`);
+    return (
+      !!prior &&
+      prior.connection === connection() &&
+      prior.ids.includes(id) &&
+      !rows.row(readTarget(target))?.unread
+    );
   };
   return (
     channelId: string,
@@ -778,11 +792,16 @@ function relayReading(
         const target: ReadTarget = root
           ? { kind: "thread", channelId, rootId: root }
           : { kind: "channel", channelId };
-        // Staying at the bottom catches up again and again.
+        // Staying at the bottom catches up again and again. An extra anchor
+        // the relay already has goes out again only for a new arrival, a
+        // reconnect or a row listed unread; the catch-up message always may.
+        const scope = activityTarget(target);
         const anchors = unsent(
           "mark_through",
-          activityTarget(target),
-          intents.catchUpAnchors(target, messageId, shown),
+          scope,
+          intents
+            .catchUpAnchors(target, messageId, shown)
+            .filter((id) => id === messageId || !covered(scope, id)),
         );
         send(anchors.flatMap((id) => intents.through(target, id)));
         return true;

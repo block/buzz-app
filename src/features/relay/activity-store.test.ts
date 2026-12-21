@@ -1192,6 +1192,41 @@ test("trims list to LIST_MAX_ROWS evicting oldest read unmuted rows on reads and
   expect(store.snapshot().rows.size).toBe(LIST_MAX_ROWS);
 });
 
+test("only the latest LIST_MAX_ROWS distinct echoes stay fresh between list reads", async () => {
+  vi.useFakeTimers();
+  const relay = scriptedRelay();
+  relay.read(firstPage([]));
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: true,
+    nipRsSettled: true,
+    postWriteSyncDebounceMs: 1000,
+  });
+  await store.sync();
+  vi.advanceTimersByTime(15_000);
+  for (let start = 0; start < LIST_MAX_ROWS; start += 100) {
+    const ids = Array.from({ length: 100 }, (_, i) => `echo-${start + i}`);
+    relay.write(
+      applied(
+        ids.length,
+        ids.map((id) => conversationRow(id)),
+      ),
+    );
+    await store.send(ids.map((id) => through(id)));
+  }
+  const oldest = store.snapshot().rows.get("channel:echo-0");
+  const second = store.snapshot().rows.get("channel:echo-1");
+  if (!oldest || !second) throw new Error("Missing echoed rows");
+  expect(store.rowWithin(second, 10_000)).toBe(true);
+  relay.write(
+    applied(2, [conversationRow("echo-0"), conversationRow("extra")]),
+  );
+  await store.send([through("echo-0"), through("extra")]);
+  expect(store.rowWithin(oldest, 10_000)).toBe(true);
+  expect(store.rowWithin(second, 10_000)).toBe(false);
+});
+
 test("healthSnapshot counts each write outcome, read kind and failure, and a mark's settle time", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(10_000);

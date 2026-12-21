@@ -696,6 +696,7 @@ const order = (event: RelayEvent) => ({
 /** Dwell reads a mention, or a reply that tags you; bottom dwell reads its
  * scope through the message. */
 function relayReading(
+  store: ActivityStore,
   base: UnreadCapability,
   rows: RelayRows,
   intents: ActivityIntents,
@@ -703,46 +704,51 @@ function relayReading(
   tagsYou: (id: string) => boolean,
   connection: () => unknown,
 ) {
-  /** The messages each kind of mark already went out for, per row. */
-  const sent = new Map<string, { connection: unknown; ids: string[] }>();
-  /** `ids` less those already sent as `type` for this row, recording them.
-   * A send is remembered only while a recent list read or write echo lists
-   * the row read on the same connection: a refused mark, a new message or
-   * Mark as unread on any device lists the row unread again once read, and a
-   * reconnect forgets every send. A dropped `mark_read` leaves the row as it
-   * was, so it stays remembered until one of those happens or the read gets
-   * old. */
+  type Mark = Extract<ReadIntent, { type: "mark_read" | "mark_through" }>;
+  // Retain the exact intent so a partial response only covers the mark it applied.
+  type History = { connection: unknown; marks: Map<string, Mark> };
+  const sent = new Map<string, History>();
   const unsent = (
-    type: ReadIntent["type"],
+    type: Mark["type"],
     target: ActivityTarget,
     ids: readonly string[],
+    shown?: ReadonlySet<string>,
   ) => {
     const key = `${type}:${scopeKeyOf(target)}`;
     const now = connection();
     const prior = sent.get(key);
-    const same = prior?.connection === now ? (prior?.ids ?? []) : [];
-    const kept = rows.listsRead(readTarget(target)) ? same : [];
-    const fresh = ids.filter((id) => !kept.includes(id));
+    const marks =
+      prior && prior.connection === now ? prior.marks : new Map<string, Mark>();
+    const scope = readTarget(target);
+    const read = rows.listsRead(scope);
+    const row = shown && rows.row(scope);
+    const preview = row?.preview?.id;
+    const fresh: Mark[] = [];
+    for (const [index, messageId] of ids.entries()) {
+      const previous = marks.get(messageId);
+      if (previous && read) continue;
+      // The first anchor is the original cutoff. A delayed unseen preview
+      // can keep the row unread even after an extra anchor was applied.
+      if (
+        previous &&
+        shown &&
+        index > 0 &&
+        (!row?.unread ||
+          (preview && !shown.has(preview) && store.throughApplied(previous)))
+      )
+        continue;
+      fresh.push({ type, target, messageId });
+    }
     if (!fresh.length) return fresh;
+    for (const mark of fresh) {
+      marks.set(mark.messageId, mark);
+      if (marks.size > SENT_IDS)
+        marks.delete(marks.keys().next().value as string);
+    }
     sent.delete(key);
-    sent.set(key, {
-      connection: now,
-      ids: [...new Set([...same, ...ids])].slice(-SENT_IDS),
-    });
+    sent.set(key, { connection: now, marks });
     if (sent.size > SENT_ROWS) sent.delete(sent.keys().next().value as string);
     return fresh;
-  };
-  /** Whether `id` already went out as a catch-up mark on this connection and
-   * the row does not list unread, so it need not go out again once the list
-   * ages. A muted row never lists unread. */
-  const covered = (target: ActivityTarget, id: string) => {
-    const prior = sent.get(`mark_through:${scopeKeyOf(target)}`);
-    return (
-      !!prior &&
-      prior.connection === connection() &&
-      prior.ids.includes(id) &&
-      !rows.row(readTarget(target))?.unread
-    );
   };
   return (
     channelId: string,
@@ -776,11 +782,7 @@ function relayReading(
         }
         send(
           [...scopes.values()].flatMap(({ target, ids }) =>
-            unsent("mark_read", target, ids).map((messageId) => ({
-              type: "mark_read" as const,
-              target,
-              messageId,
-            })),
+            unsent("mark_read", target, ids),
           ),
         );
         return read;
@@ -792,18 +794,14 @@ function relayReading(
         const target: ReadTarget = root
           ? { kind: "thread", channelId, rootId: root }
           : { kind: "channel", channelId };
-        // Staying at the bottom catches up again and again. An extra anchor
-        // the relay already has goes out again only for a new arrival, a
-        // reconnect or a row listed unread; the catch-up message always may.
-        const scope = activityTarget(target);
-        const anchors = unsent(
-          "mark_through",
-          scope,
-          intents
-            .catchUpAnchors(target, messageId, shown)
-            .filter((id) => id === messageId || !covered(scope, id)),
+        send(
+          unsent(
+            "mark_through",
+            activityTarget(target),
+            intents.catchUpAnchors(target, messageId, shown),
+            shown,
+          ),
         );
-        send(anchors.flatMap((id) => intents.through(target, id)));
         return true;
       },
     });
@@ -1059,7 +1057,15 @@ export function createActivityUnread({
     ...(display === "relay"
       ? rowViews(base, rows, store, event, projection)
       : {}),
-    reading: relayReading(base, rows, intents, send, tagsYou, connection),
+    reading: relayReading(
+      store,
+      base,
+      rows,
+      intents,
+      send,
+      tagsYou,
+      connection,
+    ),
     ...readMarks(base, intents, send),
     ...rowMarks(base, rows, store, event, display, intents, send),
   });

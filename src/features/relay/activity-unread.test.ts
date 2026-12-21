@@ -125,12 +125,12 @@ const ROWS = [
   threadRow(ROOT_B, CHANNEL, { unread: true, preview: hex("b") }),
 ];
 
-/** The real store over a scripted relay: every write is answered `applied`,
+/** The real store over a scripted relay: writes default to `applied`,
  * and `sent` is the intents of each request the relay received. */
 async function setup(
   events: RelayEvent[] = [],
   rows: unknown[] = ROWS,
-  answer: Record<string, unknown>[] = [],
+  answer: Record<string, unknown>[] | ((count: number) => unknown) = [],
   saved?: unknown,
   carried = true,
 ) {
@@ -147,7 +147,12 @@ async function setup(
   const waiting: { count: number; go: () => void }[] = [];
   relay.host.request = (path, body, signal) => {
     const intents = (body as { intents?: unknown[] } | undefined)?.intents;
-    if (intents) relay.write(applied(intents.length, answer));
+    if (intents)
+      relay.write(
+        typeof answer === "function"
+          ? answer(intents.length)
+          : applied(intents.length, answer),
+      );
     const response = request(path, body, signal);
     for (const wait of waiting)
       if (relay.writes().length >= wait.count) wait.go();
@@ -497,6 +502,47 @@ const reply = (content: string, created: number, tags: string[][] = []) =>
     ["e", ROOT, "", "reply"],
     ...tags,
   ]);
+
+test("an unseen unread preview does not resend an applied broadcast", async () => {
+  const post = message(peer, CHANNEL, "post", 100);
+  const broadcast = reply("also sent", 200, [["broadcast", "1"]]);
+  const delayed = message(peer, CHANNEL, "delayed", 50);
+  const rows = [
+    conversationRow(CHANNEL, { preview: delayed.id, unread: true }),
+  ];
+  let writes = 0;
+  const h = await setup([post, broadcast, delayed], rows, (count) => {
+    writes++;
+    if (writes === 1) return { outcomes: ["applied", "invalid"], rows };
+    if (writes < 4) return applied(count, rows);
+    // Removing the delayed post exposes the unread broadcast again.
+    return applied(count, [
+      conversationRow(CHANNEL, { preview: broadcast.id, unread: writes === 4 }),
+    ]);
+  });
+  await h.loaded();
+  const reading = h.unread.reading(CHANNEL);
+  reading.view([post.id, broadcast.id], () => true);
+  for (let i = 0; i < 5; i++) {
+    await reading.catchUp(post.id);
+    await h.store.whenFlushed();
+    if (i === 2)
+      expect(h.store.snapshot().rows.get(`channel:${CHANNEL}`)?.unread).toBe(
+        true,
+      );
+  }
+  expect(
+    h.sent.map((batch) =>
+      batch.map((mark) => "messageId" in mark && mark.messageId),
+    ),
+  ).toEqual([
+    [post.id, broadcast.id],
+    [post.id, broadcast.id],
+    [post.id],
+    [post.id],
+    [post.id, broadcast.id],
+  ]);
+});
 
 /** Each case: the messages in arrival order, the timeline's bottom (the
  * catch-up message), which ones the reader was shown, the relay row's preview

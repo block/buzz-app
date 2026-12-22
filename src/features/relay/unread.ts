@@ -3142,8 +3142,10 @@ export function createUnread({
       if (!allowed(channelOf(event) ?? "")) lookupEvents.delete(id);
     for (const [id, event] of previewEvents)
       if (!allowed(channelOf(event) ?? "")) previewEvents.delete(id);
-    for (const [id, event] of sentDeletions)
-      if (!allowed(channelOf(event) ?? "")) forgetDeletion(id);
+    for (const [id, event] of sentDeletions) {
+      const channel = channelOf(event);
+      if (channel !== undefined && !allowed(channel)) forgetDeletion(id);
+    }
     for (const [id, ch] of receiptHomes)
       if (!allowed(ch)) receiptHomes.delete(id);
     emptyPreviews.clear();

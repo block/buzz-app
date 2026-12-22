@@ -433,18 +433,21 @@ it.each([5, 9005])(
     h.grant("room");
     const row = message(h.alice, "room", "repair only", 11);
     const deletedMidRead = message(h.alice, "room", "deleted mid-read", 12);
-    const deletion = (author: typeof h.alice, ids = [row.id]) =>
+    const deletion = (author: typeof h.alice, ids = [row.id], scoped = true) =>
       signed(author, {
         kind,
         content: "",
-        tags: [["h", "room"], ...ids.map((id) => ["e", id])],
+        tags: [
+          ...(scoped ? [["h", "room"]] : []),
+          ...ids.map((id) => ["e", id]),
+        ],
       });
     let reads = 0;
     h.query.mockImplementation(async (filters) => {
       if (!filters[0]?.kinds?.includes(9)) return [];
       if (reads++ === 0) {
-        const valid = deletion(h.alice, [deletedMidRead.id]);
-        const invalid = deletion(h.viewer, [deletedMidRead.id]);
+        const valid = deletion(h.alice, [deletedMidRead.id], kind !== 5);
+        const invalid = deletion(h.viewer, [deletedMidRead.id], kind !== 5);
         h.emit(kind === 5 ? [valid, invalid] : [invalid, valid]);
         // Joining a channel abandons this read; the next one still returns it.
         h.grant("other");

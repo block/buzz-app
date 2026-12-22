@@ -1130,19 +1130,7 @@ function Composer({
   const automaticTag = useRef<string | undefined>(
     initial.automatic ? JSON.stringify(initial.value) : undefined,
   );
-  // Whom this composer last tagged by itself, and the reply target it did so
-  // for: a new target swaps those tags even in a draft the viewer has typed in.
-  const seededKeys = useRef<readonly string[]>(
-    initial.automatic
-      ? initial.value.recipients.map((item) => item.pubkey)
-      : [],
-  );
   const seedTarget = useRef(replyParentId);
-  // A draft restored with the viewer's text no longer says which of its tags
-  // Buzz put in: the first seed for it claims the ones it would tag.
-  const seedRestored = useRef(
-    !initial.automatic && !untouchedDraft(initial.value),
-  );
   const chatCards = value.chatCards;
   const gifs = value.gifs;
   const editorDraft = useMemo(() => {
@@ -3738,24 +3726,13 @@ function Composer({
       return;
     }
     const retargeted = seedTarget.current !== replyParentId;
-    if (seedRestored.current && seedSource) {
-      seedRestored.current = false;
-      if (!retargeted)
-        seededKeys.current = valueRef.current.recipients
-          .filter(
-            (item) =>
-              !item.explicit && seedSource.mentions.includes(item.pubkey),
-          )
-          .map((item) => item.pubkey);
-    }
     if (!untouchedDraft(valueRef.current) && !automatic) {
       seedClosed.current = true;
       // The viewer's text stays, and so do the tags they picked. A new reply
       // target still answers someone else, so the tags Buzz put in itself are
       // swapped for that target's.
-      const stale = new Set(seededKeys.current);
       const kept = valueRef.current.recipients.filter(
-        (item) => item.explicit || !stale.has(item.pubkey),
+        (item) => !item.automatic,
       );
       // A swap that can't happen yet, as while a send is pending, is tried
       // again: the target counts as seen only once its swap is settled.
@@ -3766,13 +3743,7 @@ function Composer({
         );
         // Nothing of Buzz's is left in the draft: there is nothing to swap.
         const swaps = kept.length !== valueRef.current.recipients.length;
-        if (
-          !swaps ||
-          replaceRecipients(
-            [...kept, ...next].map(({ pubkey, name }) => ({ pubkey, name })),
-          )
-        ) {
-          if (swaps) seededKeys.current = next.map((item) => item.pubkey);
+        if (!swaps || replaceRecipients([...kept, ...next])) {
           seedTarget.current = replyParentId;
         }
       }
@@ -3809,7 +3780,6 @@ function Composer({
     valueRef.current = seed;
     updateDraft(seed);
     input.current?.reset(seed);
-    seededKeys.current = seed.recipients.map((item) => item.pubkey);
     automaticTag.current = seed.recipients.length
       ? JSON.stringify(seed)
       : undefined;
@@ -3835,7 +3805,6 @@ function Composer({
    * a clear back to it: settled for the latest message like an edit, so only
    * a newer one of the viewer's seeds over it. */
   const adoptPrefill = (next: MentionDraft) => {
-    seededKeys.current = next.recipients.map((item) => item.pubkey);
     automaticTag.current = next.recipients.length
       ? JSON.stringify(next)
       : undefined;
@@ -5873,12 +5842,6 @@ function Composer({
                     if (seedSource) seedApplied.current = seedKey(seedSource);
                     automaticTag.current = undefined;
                     viewerEdited.current = draftKey;
-                    // A tag the viewer removed is theirs if it comes back.
-                    seededKeys.current = seededKeys.current.filter((key) =>
-                      next.recipients.some(
-                        (item) => item.pubkey === key && !item.explicit,
-                      ),
-                    );
                   }
                   saveDraft(next, "editor");
                   completion.observe(true);

@@ -10,6 +10,8 @@ export type MentionRecipient = Readonly<{
   name: string;
   /** A recipient selected in the editor. Automatic and legacy spans omit it. */
   explicit?: true;
+  /** Buzz put this tag in itself. */
+  automatic?: true;
   /** The chooser offered this recipient as an agent. */
   agent?: true;
   /** Typed with `@.`: the message names them without notifying them, as a
@@ -40,6 +42,7 @@ export function editorMention({
   name,
   agent,
   quiet,
+  automatic,
 }: MentionRecipient): MentionRecipient {
   return {
     pubkey,
@@ -47,6 +50,7 @@ export function editorMention({
     ...(humanMentionSelection ? { explicit: true } : {}),
     ...(agent === true ? { agent } : {}),
     ...(quiet === true ? { quiet } : {}),
+    ...(automatic === true && !humanMentionSelection ? { automatic } : {}),
   };
 }
 
@@ -175,13 +179,14 @@ export function mentionDraft(value: unknown): MentionDraft {
     ...(doc ? { document: document as ComposerSnapshot } : {}),
     recipients: safe
       .slice(0, 32)
-      .map(({ pubkey, name, start, end, explicit, agent }) => ({
+      .map(({ pubkey, name, start, end, explicit, agent, automatic }) => ({
         pubkey,
         name,
         start,
         end,
         ...(explicit === true ? { explicit } : {}),
         ...(agent === true ? { agent } : {}),
+        ...(automatic === true ? { automatic } : {}),
       })),
     ...(named.length
       ? {
@@ -245,7 +250,13 @@ export function followupDraft(
     const text = `@${name} `;
     if (start + text.length > 16000) break;
     next.text += text;
-    spans.push({ pubkey, name, start, end: next.text.length - 1 });
+    spans.push({
+      pubkey,
+      name,
+      start,
+      end: next.text.length - 1,
+      automatic: true,
+    });
   }
   return mentionDraft({ text: next.text, recipients: spans });
 }

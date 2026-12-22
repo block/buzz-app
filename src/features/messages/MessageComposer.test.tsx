@@ -10864,17 +10864,26 @@ const sentReply = (h: ReturnType<typeof mount>) => {
   const [, , text, mentions, , parent] = h.messages.reply.mock.calls[0] ?? [];
   return { text: String(text).trim(), mentions, parent };
 };
-it("drops the agent Buzz tagged from a typed draft restored when the thread is reopened", async () => {
+it("drops the agent Buzz tagged from a typed draft restored when the thread is reopened on its saved rows", async () => {
   writeView("scope", "draft:channel:thread:root", {
     text: "@Honey thanks",
-    recipients: [{ pubkey: first.pubkey, name: "Honey", start: 0, end: 6 }],
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        automatic: true,
+      },
+    ],
   });
+  // A reopened thread shows its saved rows first, which tag no one.
   const h = mount({
     threadRootId: "root",
-    replyParentId: "honey",
-    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+    threadSeed: { id: "root:", mentions: [] },
   });
   h.setProfiles(honeyAgent);
+  h.retarget({ threadSeed: { id: "root", mentions: [first.pubkey] } });
   expect(h.input().value).toContain("@Honey");
   h.retarget({
     replyParentId: "bob",
@@ -10882,6 +10891,64 @@ it("drops the agent Buzz tagged from a typed draft restored when the thread is r
   });
   await h.user.click(screen.getByRole("button", { name: "Send message" }));
   expect(sentReply(h)).toEqual({ text: "thanks", mentions: [], parent: "bob" });
+});
+
+it("keeps a restored tag Buzz did not add, though the viewer's last message mentioned them, when the reply moves to someone else's message", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [{ pubkey: first.pubkey, name: "Honey", start: 0, end: 6 }],
+  });
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: editableMessage({ mentions: [first.pubkey] }),
+  });
+  h.setProfiles(honeyAgent);
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "bob",
+  });
+});
+
+it("keeps the tag Buzz added once the viewer cuts and pastes it back, when the reply moves to someone else's message", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  const copied = new Map<string, string>();
+  act(() => h.input().setSelectionRange(0, h.input().value.length));
+  act(() => {
+    fireEvent.cut(h.input(), {
+      clipboardData: {
+        setData: (type: string, value: string) => copied.set(type, value),
+      },
+    });
+  });
+  expect(h.input()).toHaveValue("");
+  act(() => {
+    fireEvent.paste(h.input(), {
+      clipboardData: {
+        items: [],
+        getData: (type: string) => copied.get(type) ?? "",
+      },
+    });
+  });
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "bob",
+  });
 });
 
 it("keeps an agent the viewer tagged again after removing Buzz's tag, when the reply moves to someone else's message", async () => {

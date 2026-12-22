@@ -47,6 +47,8 @@ const registry = [
 const links = { snapshot: () => registry as never, subscribe: () => () => {} };
 const noInline: never[] = [];
 const inline = { snapshot: () => noInline, subscribe: () => () => {} };
+const noMedia = () => undefined;
+const opens = () => true;
 const cards: LinkPreviewProps[] = [];
 const previewRegistry = [
   {
@@ -232,8 +234,8 @@ async function fixture(
             scope="test"
             profile={undefined}
             extensions={extensions}
-            media={() => undefined}
-            onOpenLink={() => true}
+            media={noMedia}
+            onOpenLink={opens}
             day={false}
             retry={undefined}
           />
@@ -303,6 +305,19 @@ it("lets an author dismiss each of their own links, one at a time", async () => 
   });
   await waitFor(() => expect(h.published).toHaveLength(1));
   expect(edited(h.published[0])).toBe(`See <${url}> and ${url}`);
+});
+
+it("keeps the links' dismissal while other sends change the outbox", async () => {
+  const h = await fixture("viewer");
+  await waitFor(() => expect(faces.at(-1)?.dismiss).toBeDefined());
+  await h.settled();
+  const drawn = faces.length;
+  await act(async () => {
+    h.owner.session.messages.send("room", "Unrelated");
+  });
+  await waitFor(() => expect(h.published).toHaveLength(1));
+  await h.settled();
+  expect(faces).toHaveLength(drawn);
 });
 
 it("lets the verified owner of an agent dismiss its links", async () => {

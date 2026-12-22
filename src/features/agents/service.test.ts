@@ -15650,7 +15650,10 @@ describe("a turn closing or reloading the app stopped", () => {
       }
     });
 
-    it("goes on resuming a turn not found yet when another fails again meanwhile", async () => {
+    it.each([
+      ["goes on resuming a turn not found yet", false],
+      ["asks once its owner retries the turn not found yet", true],
+    ])("%s when another fails again meanwhile", async (_, retried) => {
       const { app, ask, offered } = await open(true);
       app.live({ status: "retrying" });
       app.live({ status: "connected" });
@@ -15667,10 +15670,14 @@ describe("a turn closing or reloading the app stopped", () => {
       app.run.mockImplementation(({ workingUntil }) =>
         workingUntil(Promise.resolve({ ok: true })),
       );
+      const row = app.activity.reader
+        .work()
+        .find(({ messageId }) => messageId === hidden.id);
+      if (retried && row) app.activity.reader.retry?.(row);
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       expect(resumedOf(app.run).slice(2)).toEqual([
         "Echo, found (resumed)",
-        "Echo, hidden (resumed)",
+        retried ? "Echo, hidden" : "Echo, hidden (resumed)",
       ]);
       expect(offered()).toEqual(["Echo"]);
     });

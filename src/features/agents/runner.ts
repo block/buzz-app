@@ -3664,6 +3664,11 @@ export class AgentRunners {
     if (!offered) return;
     const { [key]: _, ...rest } = this.left;
     this.left = Object.keys(others).length ? { ...rest, [key]: others } : rest;
+    // With nothing left to resume by itself, the notice asks about the others.
+    if (this.automatic.has(key) && !this.stillResuming(key, [id]).length) {
+      this.automatic.delete(key);
+      this.resuming.delete(key);
+    }
     this.host.interrupted.changed();
   }
   /** Saves `key`'s turns only: another program may run the others. */

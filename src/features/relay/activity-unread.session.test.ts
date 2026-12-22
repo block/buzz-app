@@ -1282,3 +1282,37 @@ it("missed messages are read one pass at a time, and only new ones until the nex
   await vi.advanceTimersByTimeAsync(1_000);
   expect(h.byId.slice(3)).toEqual([[gone]]);
 });
+
+it("a repair that overfills the window reads no edits, even once the relay list is current", async () => {
+  const peer = keypair();
+  // Eight of these fit in the 8 MiB window; twelve arrive.
+  const rows = Array.from({ length: 12 }, (_, i) =>
+    message(peer, CHANNEL, "x".repeat(1_000_000), 11 + i),
+  );
+  let channels: RelayEvent[] = [];
+  const edited: unknown[] = [];
+  const host = {
+    query: async ([filter]: readonly ReadFilter[]) => {
+      if (filter?.kinds?.includes(9)) return rows.slice(4);
+      if (filter?.["#e"] && filter.kinds?.includes(40003))
+        edited.push(filter["#e"]);
+      return filter?.kinds?.some((kind) => kind === 39000 || kind === 39002)
+        ? channels
+        : [];
+    },
+    activityApi: {
+      request: async () =>
+        Response.json({ rows: [], totals: totals({}), marker: "100.6" }),
+    },
+  };
+  const storage = memoryStorage(undefined, CARRIED_FLAGS);
+  const h = setup(storage, "on", peer, keypair(), host, []);
+  channels = [
+    roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 10),
+    metadata(h.relayKey, CHANNEL, CHANNEL, 10),
+  ];
+  h.receive(rows.slice(0, 4));
+  await h.session.unread.ensure();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(edited).toEqual([]);
+});

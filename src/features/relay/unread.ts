@@ -3335,6 +3335,7 @@ export function createUnread({
     retracted.clear();
     forgetDeletions();
     witnesses.clear();
+    unedited.clear();
     failures = 0;
     if (retry) clearTimeout(retry);
     retry = undefined;
@@ -3571,23 +3572,27 @@ export function createUnread({
   }
   /** Held messages a repair or `retain` added, until their edits are read. */
   const unedited = new Set<string>();
-  /** Counts evictions. After a pass that evicted, edits wait for one that does
-   * not, so a full window does not fetch the same ones every time. */
   let evictions = 0;
+  /** `evictions` when the last successful repair began. */
+  let settledEvictions = 0;
   /** Reads their edits: the relay honors `include_aux` only on window and
-   * thread reads. Runs after the messages, one read at a time. The original
-   * text stays if a read fails, or if its edits would push messages out of a
-   * full window. */
+   * thread reads. Runs after the messages, one page at a time. The original
+   * text stays if a page fails, or if its edits would push messages out of a
+   * full window; the pages after it wait for the next pass. */
   async function readEdits() {
     // After a failed repair, edits would mark its partial sample as observed.
-    if (owing) return;
+    // After an eviction they wait for a repair that evicts nothing, so a full
+    // window does not fetch the same ones every time.
+    if (owing || evictions !== settledEvictions) return;
     const generation = epoch;
-    const ids = [...unedited].filter((id) => events.has(id));
-    unedited.clear();
     try {
-      for (let at = 0; at < ids.length; at += 500) {
+      for (;;) {
+        const ids = [...unedited].filter((id) => events.has(id)).slice(0, 500);
+        if (!ids.length) return;
+        for (const id of ids) unedited.delete(id);
         const found = await reader.read(
-          [{ kinds: [40003], "#e": ids.slice(at, at + 500), limit: 500 }],
+          [{ kinds: [40003], "#e": ids, limit: 500 }],
+
           { signal: lookupSignal(), priority: "background" },
         );
         if (closed || owing || generation !== epoch) return;
@@ -3696,6 +3701,7 @@ export function createUnread({
         }
         freshness = "observed";
         owing = false;
+        settledEvictions = evictedBefore;
         error = undefined;
         sampled = true;
         repairs++;
@@ -3703,7 +3709,7 @@ export function createUnread({
         publish();
         notifyEvidence();
         void findHomes(generation);
-        if (evictions === evictedBefore) void readEdits();
+        void readEdits();
       } catch (cause) {
         if (!current()) return;
         freshness = "stale";
@@ -5352,7 +5358,6 @@ export function createUnread({
     toRetain = targets;
     if (retaining) return;
     retaining = true;
-    const evictedBefore = evictions;
     try {
       while (toRetain) {
         const ids = new Set(
@@ -5375,7 +5380,7 @@ export function createUnread({
       }
     } finally {
       retaining = false;
-      if (evictions === evictedBefore) void readEdits();
+      void readEdits();
     }
   }
   async function resolvePreviewsForCarryover(

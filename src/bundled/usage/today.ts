@@ -63,10 +63,6 @@ const readKey = (targets: readonly Agent[]) =>
   JSON.stringify(
     targets.map((agent) => [keyOf(agent), agent.name, agent.config]),
   );
-/** What tells a request from another: its id, or its counts for a harness that
- * reports none. */
-const requestKey = ({ requestId, tokens }: UsageObservation) =>
-  requestId ?? JSON.stringify(tokens);
 /** The first moment of the day after the one `at` is in. Days run 23 to 25
  * hours, so a day and a half after its start always lands in the next. */
 const nextDay = (at: number) => dayStart(dayStart(at) + 36 * 3_600_000);
@@ -285,13 +281,20 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
             unread.delete(key);
             readTimes.set(key, now);
             // Requests reported just before the read or during it may not be
-            // in it: those stay until a read has them.
+            // in it: those stay until a read has them. Codex reports one
+            // without the id it saves, so its counts find it.
             const found = new Set(
-              read.flatMap(({ observations }) => observations.map(requestKey)),
+              read.flatMap(({ observations }) =>
+                observations.flatMap(({ requestId, tokens }) => [
+                  requestId,
+                  JSON.stringify(tokens),
+                ]),
+              ),
             );
             const missing = (live.get(key) ?? []).filter(
               (request) =>
-                request.at > now - SETTLE_MS && !found.has(requestKey(request)),
+                request.at > now - SETTLE_MS &&
+                !found.has(request.requestId ?? JSON.stringify(request.tokens)),
             );
             live.set(key, missing);
           } catch {

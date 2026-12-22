@@ -577,6 +577,34 @@ it("adds what a harness reports as a turn runs, and reads it once the turn ends"
   store.dispose();
 });
 
+it("counts a request reported during the read that finds it once", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(noon);
+  const { key } = agent("Pixel");
+  const request = {
+    at: noon,
+    model: "gpt-5.5",
+    tokens: { input: 10, output: 5 },
+    cost: { usd: 2, source: "test" },
+  };
+  const store = todayStore(
+    host([agent("Pixel")], async () => {
+      // Codex reports a response without the id it saves.
+      reportUsage(key, request);
+      return [
+        {
+          ...session("s", noon, 0),
+          observations: [{ ...request, requestId: "resp_1" }],
+        },
+      ];
+    }),
+  );
+  store.subscribe(() => {});
+  await store.refresh();
+  expect(store.get()?.result.cost.value).toBe(2);
+  store.dispose();
+});
+
 it("reads only the agent whose turn ended", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(noon);

@@ -2782,8 +2782,8 @@ it("pages past the viewer's nested replies, even ones sent in the same second", 
       ["ms", ms],
     ]);
   const pair = [at("1"), at("900")];
-  while ((pair[0]?.id ?? "") > (pair[1]?.id ?? ""))
-    pair.splice(0, 2, at("1"), at("900", `at 900${" ".repeat(pair.length)}`));
+  for (let n = 1; (pair[0]?.id ?? "") > (pair[1]?.id ?? ""); n++)
+    pair.splice(0, 2, at("1", `at 1, try ${n}`), at("900", `at 900, try ${n}`));
   const h = await longThread([parent, ...nested, ...pair]);
   const view = h.session.thread(channel, root.id, lookingUp);
   await view.refresh();

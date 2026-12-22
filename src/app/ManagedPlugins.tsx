@@ -233,11 +233,7 @@ export function ManagedPlugins({
     return (
       <Button
         size="sm"
-        variant={
-          hovered || (!compact && entry.state === "missing")
-            ? "prominent"
-            : "subtle"
-        }
+        variant={hovered || entry.state === "missing" ? "prominent" : "subtle"}
         disabled={busy}
         aria-label={`${label} ${name}`}
         data-plugin-install-action={renderProduct ? "" : undefined}
@@ -1093,8 +1089,8 @@ export function UrlPluginDetails({
         SHA-256: {source.sha256}
       </p>
       <p className="m-0 text-muted">
-        Buzz saved this exact release. Check Installed for publisher updates or
-        open a new install link to review a different release.
+        Buzz saved this exact release. Check Your plugins for publisher updates
+        or open a new install link to review a different release.
       </p>
     </section>
   );

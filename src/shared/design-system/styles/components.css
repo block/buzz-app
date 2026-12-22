@@ -191,6 +191,17 @@
     min-height: var(--size-control-lg);
     padding-block: calc(var(--space-3) + var(--space-half));
   }
+  .buzz-button[data-variant="disclosure"] {
+    padding: var(--space-1) var(--space-4);
+    color: var(--text-subtle);
+  }
+  .buzz-button[data-variant="disclosure"]:is(
+    :hover,
+    [aria-expanded="true"]
+  ):not([data-disabled]) {
+    color: var(--text-standard);
+    background: var(--affordance-subtle-hover);
+  }
   .buzz-button[data-variant="prominent"] {
     background: var(--affordance-prominent);
     color: var(--text-on-prominent);
@@ -2953,6 +2964,28 @@
     transition: var(--navigation-item-transition);
   }
 
+  .navigation-item[data-variant="tile"] {
+    padding: var(--space-2);
+    gap: var(--space-3);
+    position: relative;
+    isolation: isolate;
+  }
+
+  /* Fade only the tile surface, keeping artwork and text at full contrast. */
+  .navigation-item[data-variant="tile"]:not(
+    [data-selected],
+    [data-highlighted]
+  )::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: var(--interaction-row-hover);
+    @media (prefers-reduced-motion: no-preference) {
+      transition: opacity var(--duration-state) var(--easing-state);
+    }
+  }
+
   .navigation-item[data-spring-loaded] {
     --navigation-item-transition: color 0s, background-color 0s;
   }
@@ -2961,11 +2994,23 @@
      stronger statement. Keeping them separate prevents a selected destination
      from becoming indistinguishable the moment a pointer passes over it. */
   @media (hover: hover) and (pointer: fine) {
-    .navigation-item:hover:not([data-selected], [data-disabled], :disabled) {
+    .navigation-item:hover:not(
+        [data-variant="tile"],
+        [data-selected],
+        [data-disabled],
+        :disabled
+      ) {
       --text-subtle: var(--interaction-row-text);
       --text-metadata: var(--interaction-row-metadata);
       background: var(--interaction-row-hover);
       color: var(--navigation-item-text, var(--text-standard));
+    }
+    .navigation-item[data-variant="tile"]:hover:not(
+        [data-selected],
+        [data-disabled],
+        :disabled
+      )::before {
+      opacity: 0.7;
     }
   }
 
@@ -3628,6 +3673,11 @@
   .buzz-popover-popup[data-size="fit"][data-padding="list"] > *,
   .buzz-popover-popup[data-size="fit"][data-padding="list"] > .navigation-item {
     flex: none;
+  }
+  .buzz-popover-popup[data-padding="cards"] {
+    --floating-inset: var(--space-2);
+    --floating-radius: calc(var(--radius-row) + var(--floating-inset));
+    padding: var(--floating-inset);
   }
   .buzz-popover-popup[data-padding="none"] {
     --floating-inset: 0px;

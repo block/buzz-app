@@ -524,12 +524,23 @@ export function AttentionEditor({
     notify(creating ? "Attention created." : "Changes saved.", "success");
     close();
   }
+  const partial = failed && Object.keys(failed.attention).length > 1;
+  const review =
+    changedParent && current?.value.type === "interest" && !creating;
+  const notice = conflict
+    ? "A schedule changed or is no longer editable. Copy your changes and reopen this card."
+    : changedParent
+      ? review
+        ? "Instructions changed. Review the current version below your schedules."
+        : "This Attention changed. Copy your changes and reopen it."
+      : action.error;
   return (
     <Dialog
       open
       title={creating ? "New Attention" : "Edit Attention"}
       size="medium"
       height="stable-tall"
+      closeLabel="Close Attention editor"
       description={creating ? "Choose when this agent should wake." : label}
       onEscape={() => dirty}
       dismissOnOutsideClick={false}
@@ -542,8 +553,21 @@ export function AttentionEditor({
       }
       actions={
         <>
+          {!action.pending && (notice || partial) && (
+            <div
+              role="alert"
+              className="min-w-0 basis-full text-body-sm text-danger wrap-anywhere"
+            >
+              {notice && <p className="max-h-20 overflow-auto">{notice}</p>}
+              {partial && (
+                <p>
+                  Some changes may already be saved. Closing won’t undo them.
+                </p>
+              )}
+            </div>
+          )}
           <Button disabled={action.pending} onClick={close}>
-            Cancel
+            {partial ? "Close" : "Cancel"}
           </Button>
           <Button
             variant="primary"
@@ -558,7 +582,11 @@ export function AttentionEditor({
             }
             onClick={() => void action.run(save)}
           >
-            {creating ? "Create" : "Save changes"}
+            {action.error && !conflict && !changedParent
+              ? "Retry save"
+              : creating
+                ? "Create"
+                : "Save changes"}
           </Button>
         </>
       }
@@ -599,36 +627,18 @@ export function AttentionEditor({
             Add schedule
           </Button>
         </div>
-        {!action.pending &&
-          conflict &&
-          problem(
-            "A schedule changed or is no longer editable. Copy your changes and reopen this card.",
-          )}
-        {!action.pending && changedParent && (
-          <div role="alert" className="grid gap-2 wrap-anywhere">
-            {current?.value.type === "interest" && !creating ? (
-              <>
-                <p>Current version: {current.value.instructions}</p>
-                <Button
-                  onClick={() => {
-                    setBase(current);
-                    action.reset();
-                  }}
-                >
-                  Keep my draft against this version
-                </Button>
-              </>
-            ) : (
-              "This Attention changed. You can still copy your draft."
-            )}
+        {!action.pending && review && current?.value.type === "interest" && (
+          <div className="grid gap-2 wrap-anywhere">
+            <p>Current version: {current.value.instructions}</p>
+            <Button
+              onClick={() => {
+                setBase(current);
+                action.reset();
+              }}
+            >
+              Keep my draft against this version
+            </Button>
           </div>
-        )}
-        {problem(action.error)}
-        {action.error && failed && Object.keys(failed.attention).length > 1 && (
-          <p>
-            Some changes may already be saved. Retry to finish the remaining
-            changes.
-          </p>
         )}
       </fieldset>
     </Dialog>

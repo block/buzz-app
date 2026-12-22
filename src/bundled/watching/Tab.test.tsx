@@ -2454,6 +2454,9 @@ it("keeps the draft on failure and prevents overwriting a concurrent instruction
   });
   const latest = revise();
   expect(field.value).toBe("Only report failures.");
+  expect(
+    screen.getByText(/Instructions changed/).closest("footer"),
+  ).toBeTruthy();
   expect(submit.hasAttribute("disabled")).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: /Keep my draft/ }));
   fireEvent.click(submit);
@@ -2528,7 +2531,15 @@ it("reuses schedule IDs and start times after a partial publication", async () =
   const submit = dialog.getByRole("button", { name: "Save changes" });
   fireEvent.click(submit);
   await dialog.findByText(/Some changes may already/);
+  const alert = dialog.getByRole("alert");
+  expect(alert.closest("footer")).toBeTruthy();
+  expect(alert.textContent).toContain("Closing won’t undo");
   expect(dialog.getByText("Publication interrupted")).toBeTruthy();
+  expect(dialog.queryByRole("button", { name: "Cancel" })).toBeNull();
+  expect(dialog.getByRole("button", { name: "Retry save" })).toBe(submit);
+  expect(
+    dialog.getByRole("button", { name: "Close" }).closest("footer"),
+  ).toBeTruthy();
   const batch = save.mock.calls[0]?.[1];
   expect(Object.keys(batch.attention)).toHaveLength(3);
   fireEvent.click(submit);

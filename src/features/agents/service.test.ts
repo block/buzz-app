@@ -34269,6 +34269,53 @@ describe("gateway routing", () => {
     await vi.waitFor(() => expect(fed().at(-1)?.community).toBeUndefined());
   });
 
+  it("keeps an eligible route through a reload in place, and drops it once the reload is refused", async () => {
+    // The singleton read this build's descriptor, which has no gateway.
+    const { descriptor, profile } = gatewayRoutes as unknown as {
+      descriptor: unknown;
+      profile: unknown;
+    };
+    Object.assign(gatewayRoutes, {
+      descriptor: {
+        version: 2,
+        gateway: "https://gateway.example.test",
+        communities: [{ id: COMMUNITY, origin: "https://relay.example.test" }],
+        access_path: "/access",
+        ...VECTOR_PROFILE,
+        upstreams: {},
+      },
+      profile: VECTOR_PROFILE,
+    });
+    const unbind = gatewayRoutes.bindRequest(async () => ({
+      status: 200,
+      headers: {},
+      body: '{"harnesses":["goose"]}',
+    }));
+    try {
+      const f = await setup();
+      f.readsCommunity(COMMUNITY);
+      f.connect(true);
+      await f.service.create({ type: "example/echo", name: "Echo" });
+      await vi.waitFor(() => expect(route(bot).kind).toBe("eligible"));
+      const before = route(bot);
+      f.reload();
+      await settle();
+      expect(route(bot)).toEqual(before);
+      f.reload({ retrying: true });
+      f.connect(true);
+      await settle();
+      expect(route(bot)).toEqual(before);
+      f.reload();
+      f.reload({ denied: true });
+      await settle();
+      expect(route(bot)).toMatchObject({ reason: "readiness_pending" });
+    } finally {
+      unbind();
+      gatewayRoutes.removeMembership(bot as never);
+      Object.assign(gatewayRoutes, { descriptor, profile });
+    }
+  });
+
   it("feeds no ID when the replaced session has none, never the old one", async () => {
     const f = await setup();
     f.readsCommunity(COMMUNITY);

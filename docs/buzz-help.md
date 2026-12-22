@@ -283,7 +283,14 @@ if that desktop app is up and running.
   message anyway, so the picker doesn't offer them.
   A dashed outline means the person won't be notified, in the draft and in
   the sent message.
-  Mentioning a team mentions each member. Pasted `@handles` become mention chips
+  Mentioning a team adds one tag with the team's name and notifies each member.
+  The message itself names each member, so copying it, editing it or reading it on
+  a phone shows their names, and those names count toward its length.
+  Inside code, a team's name is plain text and notifies no one.
+  Hover the tag to see which agents it tagged, and any it didn't notify; that list
+  stays as it was when the message was sent, and everyone who can read the message
+  can see it. A copied team tag pastes as one tag only while it matches one of your
+  teams; otherwise each agent it can tag gets their own. Pasted `@handles` become mention chips
   when they exactly match one member's name or verified username. Unknown or
   ambiguous handles, code, links and quotes stay literal. Sending waits for pending
   handles; if one cannot be resolved, that send keeps the draft for you to check.
@@ -1117,7 +1124,9 @@ computer running Buzz, then select **Retry upload**.
 
 ### An agent ignores a mention
 
-1. **Is it yours?** It won't do work for anyone but its owner.
+1. **Is it yours?** It won't do work for anyone but its owner. The badge after
+   its name reads **Your agent** or **<Name>’s agent**, and the member list,
+   mention menu and its profile say the same.
 2. **Was it notified?** Mention it from the **@** picker. It must be a member
    of the conversation.
 3. **Is it running?** A local agent needs its owner's desktop app open. A grey

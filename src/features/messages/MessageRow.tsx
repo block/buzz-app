@@ -46,6 +46,7 @@ import {
 } from "../../shared/design-system/icons";
 import { useProfileOwner } from "../profiles/useProfileOwner";
 import {
+  AgentOwnerBadge,
   AgentOwnerHint,
   RemoteAgentHint,
   RemoteWorkIcon,
@@ -863,15 +864,6 @@ function MessageRowContent({
     // agent's opens whole.
     agentAuthor && (!stackPrevious || latestDetails) ? row.authorId : undefined,
   );
-  // The viewer's own agents do not need an owner attribution.
-  const ownerLabel =
-    owner &&
-    !stackPrevious &&
-    owner.id !== viewer &&
-    owner.profile &&
-    !owner.profile.nameIsFallback
-      ? `${resolveName(owner.id, owner.profile.name)}’s agent`
-      : undefined;
   const shown = shownRow ?? row;
   const timeReply =
     shown.diff || bodyContent != null
@@ -2127,11 +2119,12 @@ function MessageRowContent({
                     pubkey={row.authorId}
                   />
                 )}
-                {ownerLabel && (
-                  <span className={styles.authorOwner}>
-                    <span aria-hidden="true">· </span>
-                    {ownerLabel}
-                  </span>
+                {!stackPrevious && (
+                  <AgentOwnerBadge
+                    owner={owner}
+                    viewer={viewer}
+                    resolveName={resolveName}
+                  />
                 )}
                 {!stackPrevious && (
                   <span className={styles.timestampWithPin}>

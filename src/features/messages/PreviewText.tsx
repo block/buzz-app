@@ -43,18 +43,21 @@ import {
   channelLinkLabel,
   ProfileMention,
   type ReferenceChannel,
+  TeamMentionChip,
   useReferenceDirectory,
 } from "./ReferenceText";
+import { copiedTeam, type TeamPart } from "./team-chips";
 
 /** A message as its previews bind it: its body as its conversation shows
- * it, attachments already projected out, its signed identities and custom
- * emoji, and whether it is a thread reply's channel copy, which notified
+ * it, attachments already projected out, its signed identities, teams and
+ * custom emoji, and whether it is a thread reply's channel copy, which notified
  * nobody it names. */
 export type PreviewMentions = Pick<
   ChannelMessage,
   | "content"
   | "mentions"
   | "mentionReferences"
+  | "teamMentions"
   | "edited"
   | "attachmentSeams"
   | "sentFromThread"
@@ -65,6 +68,8 @@ type Part = {
   text: string;
   target?: string | undefined;
   emoji?: Emoji | undefined;
+  team?: TeamPart["team"];
+  names?: TeamPart["names"];
 };
 
 const noEmoji: readonly Emoji[] = [];
@@ -225,6 +230,7 @@ function flatParts(
   content: string,
   seams: readonly number[] | undefined,
   labels: Labels,
+  teams: PreviewMentions["teamMentions"],
   emoji: readonly Emoji[],
   communityOrigin?: string,
 ): Part[] | undefined {
@@ -238,6 +244,7 @@ function flatParts(
       mentionLabels: labels,
       emoji,
       ...(seams ? { attachmentSeams: seams } : {}),
+      ...(teams ? { teamMentions: teams } : {}),
     },
     undefined,
     prepared,
@@ -270,7 +277,7 @@ function flatParts(
       : emoji.find(
           ({ shortcode }) => `:${shortcode}:` === part?.text.toLowerCase(),
         );
-    if (!part || !(part.target || image)) {
+    if (!part || !(part.target || part.team || image)) {
       plain += part?.text ?? match[0];
       continue;
     }
@@ -279,12 +286,16 @@ function flatParts(
       text: flatChip(part.text),
       target: part.target,
       emoji: image,
+      team: part.team,
+      names: part.names,
     });
     plain = "";
   }
   plain += flat.slice(at);
   if (plain) parts.push({ text: plain });
-  return parts.some((part) => part.target || part.emoji) ? parts : undefined;
+  return parts.some((part) => part.target || part.team || part.emoji)
+    ? parts
+    : undefined;
 }
 
 /**
@@ -293,7 +304,7 @@ function flatParts(
  * may end with "…" where it was cut; `full` is the body as the surface
  * flattened it. Past where `parts` stop reading as `full`, such as where the
  * surface cut the body, the preview is `full`'s text. A reference a cut
- * splits stays literal.
+ * splits stays literal, but a team stays its chip: its name is whole.
  */
 function previewParts(
   parts: Part[],
@@ -326,7 +337,11 @@ function previewParts(
     cut.push(
       cutFrom === at && cutTo === offset
         ? part
-        : { text: part.text.slice(cutFrom - at, cutTo - at) },
+        : {
+            text: part.text.slice(cutFrom - at, cutTo - at),
+            team: part.team,
+            names: part.names,
+          },
     );
   }
   if (same < to) cut.push({ text: full.slice(Math.max(from, same), to) });
@@ -360,7 +375,12 @@ export function PreviewText({
   const directory = useReferenceDirectory(session);
   const resolveName = useChannelIdentityNames(session, channelId);
   const communityOrigin = splitPartition(session?.scope ?? "")?.communityOrigin;
-  const { content, edited, attachmentSeams: seams } = mentions;
+  const {
+    content,
+    edited,
+    attachmentSeams: seams,
+    teamMentions: teams,
+  } = mentions;
   const hasMentions =
     !edited &&
     (mentions.mentions.length > 0 ||
@@ -396,6 +416,7 @@ export function PreviewText({
     const bound = named ? parsed : [];
     const key = JSON.stringify([
       bound,
+      teams ?? [],
       emoji,
       seams,
       content,
@@ -405,7 +426,14 @@ export function PreviewText({
       communityOrigin ?? "",
     ]);
     return recentParts(key, () => {
-      const flat = flatParts(content, seams, bound, emoji, communityOrigin);
+      const flat = flatParts(
+        content,
+        seams,
+        bound,
+        teams,
+        emoji,
+        communityOrigin,
+      );
       return (flat && previewParts(flat, full, text, start)) ?? [{ text }];
     });
   }, [
@@ -417,6 +445,7 @@ export function PreviewText({
     emoji,
     content,
     seams,
+    teams,
     full,
     text,
     start,
@@ -439,6 +468,36 @@ export function PreviewText({
       return (
         <CustomEmoji key={start} emoji={part.emoji} media={session.media} />
       );
+    if (part.team) {
+      const { name, members } = part.team;
+      const chip = (
+        <TeamMentionChip
+          key={start}
+          name={name}
+          copied={copiedTeam(
+            members.map((pubkey) => ({
+              pubkey,
+              name: part.names?.[pubkey] ?? "",
+            })),
+            name,
+          )}
+          unnotified={members.filter((key) =>
+            namedWithoutNotifying(mentions, key),
+          )}
+          reference={members.every((key) =>
+            namedWithoutNotifying(mentions, key),
+          )}
+          interactive={false}
+        />
+      );
+      return positions?.length ? (
+        <mark key={start} className="search-match">
+          {chip}
+        </mark>
+      ) : (
+        chip
+      );
+    }
     if (!part.target || (!profileKey(part.target) && !channel))
       return (
         <MatchedLabel key={start} label={part.text} positions={positions} />

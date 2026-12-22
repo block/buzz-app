@@ -9548,6 +9548,9 @@ export class AgentsService extends Service implements Agents {
           id: binding.communityId,
           session: binding.session,
         },
+        ...(!binding && this.reloading(identity.key)
+          ? { reloading: true as const }
+          : {}),
       });
     }
     for (const key of this.gatewayKeys)

@@ -55,7 +55,12 @@ import {
 } from "./quiet-agents";
 
 /** One active member channel evaluated by `unread.planCarryover`. */
-export type CarryoverChannel = Readonly<{ id: string; dm: boolean }>;
+export type CarryoverChannel = Readonly<{
+  id: string;
+  dm: boolean;
+  /** A Solo chat started here that the relay has not confirmed yet. */
+  pending?: true;
+}>;
 
 /** Engine-owned carryover plan result:
  * - `wait`: passive wait for engine signals (`subscribeEvidence`, roster, sync)
@@ -456,6 +461,7 @@ const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
   ...(row.mentionReferences && !row.diff
     ? { mentionReferences: row.mentionReferences }
     : {}),
+  ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
   ...(row.edited ? { edited: true as const } : {}),
   ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
   ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
@@ -475,6 +481,10 @@ const samePreviewMentions = (a?: PreviewMentions, b?: PreviewMentions) =>
     sameList(a.mentionReferences, b.mentionReferences) &&
     sameList(a.attachmentSeams, b.attachmentSeams) &&
     // Each fold builds new entries, so compare what they map.
+    sameList(
+      a.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+      b.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+    ) &&
     sameList(
       a.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
       b.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
@@ -704,6 +714,8 @@ export function createUnread({
    * only what channel windows and live traffic delivered. A later repair only
    * adds evidence, so this stays set while it runs. */
   let sampled = false;
+  /** Repairs that finished, so evidence listeners can tell one from a lookup. */
+  let repairs = 0;
   /** Channels whose last repair batch filled its limit, with the oldest
    * message that batch returned: older rows of each may be missing. */
   const capped = new Map<string, number>();
@@ -3642,6 +3654,8 @@ export function createUnread({
         owing = false;
         error = undefined;
         sampled = true;
+        repairs++;
+        retained = new Set();
         publish();
         notifyEvidence();
         void findHomes(generation);
@@ -5220,6 +5234,42 @@ export function createUnread({
     }
     return true;
   }
+  type Retained = readonly Readonly<{ channelId: string; messageId: string }>[];
+  let retaining = false;
+  /** The newest `retain` call not yet started. */
+  let toRetain: Retained | undefined;
+  /** What the last successful pass covered, found or not. */
+  let retained: ReadonlySet<string> = new Set();
+  /** Reads messages the repair's newest sample missed into evidence, one pass
+   * at a time. Until the next repair, a pass asks only for messages the last
+   * one did not cover. Does nothing until the first sample is in. */
+  async function retain(targets: Retained): Promise<void> {
+    if (closed || !sampled) return;
+    toRetain = targets;
+    if (retaining) return;
+    retaining = true;
+    try {
+      while (toRetain) {
+        const ids = new Set(
+          toRetain.flatMap(({ channelId, messageId }) =>
+            allowed(channelId) ? [messageId] : [],
+          ),
+        );
+        toRetain = undefined;
+        const missing = [...ids].filter(
+          (id) => !retained.has(id) && !events.has(id),
+        );
+        const repair = repairs;
+        if (
+          (await readIdsInBatches(missing, contentKinds, true, accept)) &&
+          repair === repairs
+        )
+          retained = ids;
+      }
+    } finally {
+      retaining = false;
+    }
+  }
   async function resolvePreviewsForCarryover(
     targets: readonly Readonly<{
       channelId: string;
@@ -6057,6 +6107,8 @@ export function createUnread({
       });
     },
     accept,
+    retain,
+    repairs: () => repairs,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state
      * resumes from it instead of reading its snapshot again. */

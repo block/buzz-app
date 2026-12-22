@@ -223,6 +223,9 @@ export type ChannelMessage = Readonly<{
   mentions: readonly string[];
   /** Signed two-field mention tags bind display only; never notification recipients. */
   mentionReferences?: readonly string[];
+  /** Saved teams the message was written to, with the members tagged at send
+   * time that it also tags. Display only: the body names each member. */
+  teamMentions?: readonly import("./team-mentions").TeamMention[];
   /** Frozen display labels inside a forwarded copy; never notification intent. */
   mentionLabels?: readonly {
     id: string;

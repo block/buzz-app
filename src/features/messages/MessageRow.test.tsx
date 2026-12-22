@@ -7595,8 +7595,12 @@ it.each([
     viewer: undefined,
     label: "Logan’s agent",
   },
-  // The viewer's own agent omits the owner attribution.
-  { case: "viewer's agent", forged: false, viewer: "owner", label: undefined },
+  {
+    case: "viewer's agent",
+    forged: false,
+    viewer: "owner",
+    label: "Your agent",
+  },
   { case: "forged owner", forged: true, viewer: undefined, label: undefined },
 ])(
   "names an agent's owner from its signed profile ($case)",
@@ -7666,18 +7670,9 @@ it.each([
       ];
       if (label) {
         await waitFor(() =>
-          expect(view.container).toHaveTextContent(`Quinn· ${label}`),
+          expect(view.container).toHaveTextContent(`Quinn${label}`),
         );
         expect(read).toHaveBeenCalledWith(...ownerRead);
-      } else if (viewer === "owner") {
-        await expect(verifications.mock.results[0]?.value).resolves.toBe(
-          owner.pubkey,
-        );
-        // Barrier: the owner's name has loaded, so a label would show now.
-        await waitFor(() =>
-          expect(directory.queries.snapshot().has(owner.pubkey)).toBe(true),
-        );
-        expect(view.container).not.toHaveTextContent("agent");
       } else {
         await expect(verifications.mock.results[0]?.value).resolves.toBe(
           undefined,

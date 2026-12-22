@@ -3110,6 +3110,16 @@
     color: var(--text-subtle);
     white-space: nowrap;
   }
+  .buzz-badge[data-truncate] {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .buzz-badge-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .buzz-badge[data-tone="success"] {
     background: var(--surface-categorical-green);
     color: var(--text-categorical-green);

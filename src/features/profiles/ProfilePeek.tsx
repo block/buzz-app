@@ -303,7 +303,8 @@ type PointerTracker = {
 
 const pointerTrackers = new WeakMap<Document, PointerTracker>();
 
-function getPointerTracker(doc: Document): PointerTracker {
+/** Counts real pointer moves, so a preview can ignore one that never moved. */
+export function getPointerTracker(doc: Document): PointerTracker {
   const existing = pointerTrackers.get(doc);
   if (existing) return existing;
   const tracker: PointerTracker = { point: null, seq: 0 };

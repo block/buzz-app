@@ -1,5 +1,8 @@
 import { assert, expect, it, vi } from "vitest";
-import { profileMentionParts } from "../messages/profile-mentions";
+import {
+  namedWithoutNotifying,
+  profileMentionParts,
+} from "../messages/profile-mentions";
 import { createMessages } from "./messages";
 import {
   messageTokenTags,
@@ -71,6 +74,35 @@ it("signs a fresh top-level message and folds its provenance, emoji, attachment 
   expect(shared.emoji).toEqual(row.emoji);
   expect(shared.attachments).toEqual(row.attachments);
   expect(shared.mentionReferences).toEqual([other.pubkey]);
+});
+it("keeps a tagged team whole without notifying its members again", async () => {
+  const mate = keypair();
+  const members = [other.pubkey, mate.pubkey];
+  const tagged = message(author, "channel", "@Ops Crew look", 2, [
+    ["e", root.id, "", "reply"],
+    ["p", other.pubkey],
+    ["mention", mate.pubkey],
+    ["buzz:team", "Ops Crew", ...members],
+  ]);
+  const { messages, outbox } = setup([root, tagged]);
+  await outbox.ready();
+  const row = foldMessages("channel", other.pubkey, [root, tagged], {
+    includeReplies: true,
+  }).find(({ id }) => id === tagged.id);
+  assert.exists(row);
+  messages.sendToChannel(row);
+  const event = outbox.snapshot()[0]?.event;
+  assert.exists(event);
+  expect(event.tags.some(([name]) => name === "p")).toBe(false);
+  const shared = foldMessages("channel", other.pubkey, [event])[0];
+  assert.exists(shared);
+  expect(profileMentionParts(shared, undefined)).toContainEqual(
+    expect.objectContaining({
+      text: "@Ops Crew",
+      team: { name: "Ops Crew", members },
+    }),
+  );
+  expect(members.some((key) => namedWithoutNotifying(shared, key))).toBe(false);
 });
 it("copies the edited body and edited attachment provenance", () => {
   const edit = signed(author, {

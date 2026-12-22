@@ -1589,6 +1589,7 @@ it("Inbox rows carry their preview message's signed mentions, custom emoji and e
     ["p", h.viewer.pubkey],
     ["p", "not-a-pubkey"],
     ["mention", h.alice.pubkey],
+    ["buzz:team", "Crew", h.alice.pubkey],
     ["emoji", party.shortcode, party.url],
   ]);
   h.emit([mention]);
@@ -1600,6 +1601,7 @@ it("Inbox rows carry their preview message's signed mentions, custom emoji and e
   expect(preview()).toMatchObject({
     mentions: [h.viewer.pubkey],
     mentionReferences: [h.alice.pubkey],
+    teamMentions: [{ name: "Crew", members: [h.alice.pubkey] }],
     emoji: [party],
   });
   expect(preview()?.edited).toBeUndefined();
@@ -1608,6 +1610,7 @@ it("Inbox rows carry their preview message's signed mentions, custom emoji and e
   expect(activity()).toMatchObject({
     mentions: [h.viewer.pubkey],
     mentionReferences: [h.alice.pubkey],
+    teamMentions: [{ name: "Crew", members: [h.alice.pubkey] }],
     emoji: [party],
   });
   // An edited body no longer binds its original recipients, as in a message,

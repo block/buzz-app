@@ -456,6 +456,7 @@ const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
   ...(row.mentionReferences && !row.diff
     ? { mentionReferences: row.mentionReferences }
     : {}),
+  ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
   ...(row.edited ? { edited: true as const } : {}),
   ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
   ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
@@ -475,6 +476,10 @@ const samePreviewMentions = (a?: PreviewMentions, b?: PreviewMentions) =>
     sameList(a.mentionReferences, b.mentionReferences) &&
     sameList(a.attachmentSeams, b.attachmentSeams) &&
     // Each fold builds new entries, so compare what they map.
+    sameList(
+      a.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+      b.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+    ) &&
     sameList(
       a.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
       b.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),

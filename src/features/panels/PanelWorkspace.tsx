@@ -52,13 +52,15 @@ type Close = (options?: { keepOwner?: boolean }) => void;
 type Local = { id: string; label: string; owner: string; close: Close };
 const TabHost = createContext<{
   owner: string;
-  selected: string | undefined;
-  workspaceShown: boolean;
   register(tab: Local): () => void;
   activate(owner: string, label: string): boolean;
   title(owner: string, identity: Identity | undefined): void;
   slots: ReadonlyMap<string, HTMLDivElement>;
 } | null>(null);
+const LocalTabShown = createContext<{
+  selected: string | undefined;
+  workspaceShown: boolean;
+}>({ selected: undefined, workspaceShown: true });
 export function usePanelTabHost() {
   return useContext(TabHost);
 }
@@ -553,63 +555,66 @@ export function PanelWorkspace({
           )
         }
       />
-      <div className={styles.workspaceBody}>
-        {items.map((item) => (
-          <TabScope
-            key={item.id}
-            owner={item.id}
-            selected={selected}
-            workspaceShown={workspaceShown}
-            activate={activate}
-            title={title}
-            register={register}
-            slots={slots}
-          >
-            <div
-              {...(identityOnly
-                ? { role: "region", "aria-label": item.label }
-                : {
-                    role: "tabpanel",
-                    "aria-labelledby": `${panelId(item.id)}-tab`,
-                  })}
-              id={panelId(item.id)}
-              className={styles.workspacePane}
-              data-covered={selected !== item.id || undefined}
-              data-entering={motion?.enter === item.id || undefined}
-              data-leaving={motion?.leave === item.id || undefined}
-              onAnimationEnd={(event) => {
-                if (
-                  event.target === event.currentTarget &&
-                  motion?.enter === item.id
-                )
-                  setMotion(undefined);
-              }}
-              inert={selected !== item.id}
-              aria-hidden={selected !== item.id || undefined}
+      <LocalTabShown.Provider
+        value={useMemo(
+          () => ({ selected, workspaceShown }),
+          [selected, workspaceShown],
+        )}
+      >
+        <div className={styles.workspaceBody}>
+          {items.map((item) => (
+            <TabScope
+              key={item.id}
+              owner={item.id}
+              activate={activate}
+              title={title}
+              register={register}
+              slots={slots}
             >
-              <PaneShownScope shown={selected === item.id}>
-                {item.content}
-              </PaneShownScope>
-            </div>
-          </TabScope>
-        ))}
-        {owned.map((tab) => (
-          <LocalSlot
-            key={tab.id}
-            id={tab.id}
-            panelId={panelId(tab.id)}
-            selected={selected === tab.id}
-            setSlot={setSlot}
-          />
-        ))}
-      </div>
+              <div
+                {...(identityOnly
+                  ? { role: "region", "aria-label": item.label }
+                  : {
+                      role: "tabpanel",
+                      "aria-labelledby": `${panelId(item.id)}-tab`,
+                    })}
+                id={panelId(item.id)}
+                className={styles.workspacePane}
+                data-covered={selected !== item.id || undefined}
+                data-entering={motion?.enter === item.id || undefined}
+                data-leaving={motion?.leave === item.id || undefined}
+                onAnimationEnd={(event) => {
+                  if (
+                    event.target === event.currentTarget &&
+                    motion?.enter === item.id
+                  )
+                    setMotion(undefined);
+                }}
+                inert={selected !== item.id}
+                aria-hidden={selected !== item.id || undefined}
+              >
+                <PaneShownScope shown={selected === item.id}>
+                  {item.content}
+                </PaneShownScope>
+              </div>
+            </TabScope>
+          ))}
+          {owned.map((tab) => (
+            <LocalSlot
+              key={tab.id}
+              id={tab.id}
+              panelId={panelId(tab.id)}
+              selected={selected === tab.id}
+              setSlot={setSlot}
+            />
+          ))}
+        </div>
+      </LocalTabShown.Provider>
     </div>
   );
 }
 function TabScope({
   owner,
-  selected,
-  workspaceShown,
   activate,
   title,
   register,
@@ -617,16 +622,8 @@ function TabScope({
   children,
 }: NonNullable<ReturnType<typeof usePanelTabHost>> & { children: ReactNode }) {
   const value = useMemo(
-    () => ({
-      owner,
-      selected,
-      workspaceShown,
-      activate,
-      title,
-      register,
-      slots,
-    }),
-    [owner, selected, workspaceShown, activate, title, register, slots],
+    () => ({ owner, activate, title, register, slots }),
+    [owner, activate, title, register, slots],
   );
   return <TabHost.Provider value={value}>{children}</TabHost.Provider>;
 }
@@ -682,8 +679,9 @@ export function PanelLocalTab({
       close: (options) => onClose.current(options),
     });
   }, [register, owner, id, title]);
+  const { selected, workspaceShown } = useContext(LocalTabShown);
   const slot = host?.slots.get(id);
-  const tabShown = Boolean(host?.workspaceShown && host.selected === id);
+  const tabShown = Boolean(workspaceShown && selected === id);
   return slot
     ? createPortal(
         <PaneShownScope shown={tabShown} reset>

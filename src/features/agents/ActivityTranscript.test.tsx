@@ -1913,7 +1913,7 @@ it("keeps an expanded quiet automated turn mounted and focused across new turn o
   expect(innerSummary).toHaveFocus();
 });
 
-it("keeps a live automated turn open and focused when it completes as quiet while a row is open", async () => {
+it("keeps a live automated turn open when it completes as quiet while a row is open, even after focus leaves", async () => {
   const user = userEvent.setup();
   const { container, rerender } = render(
     <ActivityTranscript
@@ -1935,8 +1935,9 @@ it("keeps a live automated turn open and focused when it completes as quiet whil
   const noteSummary =
     noteDetails.querySelector<HTMLElement>(":scope > summary");
   await user.click(noteSummary as HTMLElement);
-  noteSummary?.focus();
+  noteSummary?.blur();
   expect(noteDetails.open).toBe(true);
+  expect(turnDetails.contains(document.activeElement)).toBe(false);
 
   rerender(
     <ActivityTranscript
@@ -1957,7 +1958,6 @@ it("keeps a live automated turn open and focused when it completes as quiet whil
     noteDetails,
   );
   expect(noteDetails.open).toBe(true);
-  expect(noteSummary).toHaveFocus();
 });
 
 it("opens a quiet automated turn when focus targets an entry inside it", () => {

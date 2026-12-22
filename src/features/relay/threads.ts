@@ -162,6 +162,7 @@ export function createThreadView({
   relayAuthor,
   signingAuthority,
   viewer,
+  latestOwn = () => false,
   agentOwner,
   reader: sourceReader,
   targetReader: sourceTargetReader = sourceReader,
@@ -192,8 +193,9 @@ export function createThreadView({
   relayAuthor: string;
   /** Explicit NIP-11 self; only it may attribute messages to others. */
   signingAuthority?: string | undefined;
-  /** Set to look up this person's latest message when it is not loaded. */
   viewer?: string | undefined;
+  /** Whether to look up the viewer's latest message when it is not loaded. */
+  latestOwn?: (() => boolean) | undefined;
   agentOwner?: ((pubkey: string) => string | undefined) | undefined;
   reader: RelayReader;
   targetReader?: RelayReader;
@@ -617,7 +619,10 @@ export function createThreadView({
       ...snapshot,
       ...patch,
       earlierOwn:
-        viewer && (canLoadMore || limited) && !replies.some(settlesOwn)
+        viewer &&
+        (canLoadMore || limited) &&
+        !replies.some(settlesOwn) &&
+        latestOwn()
           ? own === "none"
             ? "none"
             : (foldedRows.find((row) => row.id === earlier?.id) ??
@@ -630,6 +635,10 @@ export function createThreadView({
       resumed: shown ? true : undefined,
       ...(exact ? { target, targetStatus } : {}),
     });
+    // Whatever left it pending, such as a deletion of the loaded reply that
+    // settled it, starts the lookup.
+    if (snapshot.earlierOwn === "pending" && !ownLookup)
+      queueMicrotask(lookUpOwn);
   }
   /** A loaded reply of the viewer's, directly in this thread, that no unloaded
    * one can follow. A selected target older than the loaded range is not. */
@@ -649,6 +658,7 @@ export function createThreadView({
     const root = rootId;
     const level = subthreadId ?? root;
     if (
+      disposed ||
       !viewer ||
       !root ||
       !level ||

@@ -2656,7 +2656,7 @@ it("retries a stream-drop cancelled older-page read immediately on explicit load
 });
 
 /** As the thread panel opens a view. */
-const lookingUp = { reading: true, latestOwn: true };
+const lookingUp = { reading: true, latestOwn: () => true };
 const mine = (content: string, time: number, parent = root.id) =>
   message(viewer, channel, content, time, [
     ...(parent === root.id ? [] : [["e", root.id, "", "root"]]),
@@ -2731,6 +2731,22 @@ it("finds the viewer's latest message beyond the loaded replies once, with its e
   h.traffic.receive([overlay(5, latest.id)]);
   expect(view.snapshot().earlierOwn).toBe("unknown");
   await view.refresh();
+  expect(lookups(h.requests)).toBe(1);
+});
+
+it("looks for an earlier message once the loaded one is deleted", async () => {
+  const older = mine("older", 3);
+  const loaded = mine("loaded", 400);
+  const h = await longThread([older, loaded]);
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(h.requests)).toBe(0);
+  h.traffic.receive([overlay(5, loaded.id)]);
+  expect(view.snapshot().earlierOwn).toBe("pending");
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: older.id }),
+  );
   expect(lookups(h.requests)).toBe(1);
 });
 
@@ -2854,13 +2870,28 @@ it("asks nothing when the viewer's message or the whole thread is loaded, or no 
   expect(loaded.snapshot().canLoadMore).toBe(true);
   expect(loaded.snapshot().earlierOwn).toBeUndefined();
   expect(lookups(h.requests)).toBe(0);
-  // A reader without a reply box that starts from it, such as a huddle's.
-  const older = await longThread([mine("latest", 3)]);
-  const reader = older.session.thread(channel, root.id, { reading: true });
+  // A reader without a reply box that starts from it, such as a huddle's or
+  // a preview's, whatever is deleted.
+  const last = mine("last", 400);
+  const older = await longThread([mine("latest", 3), last]);
+  let replyBox = false;
+  const reader = older.session.thread(channel, root.id, {
+    reading: true,
+    latestOwn: () => replyBox,
+  });
+  await reader.refresh();
+  older.traffic.receive([overlay(5, last.id)]);
   await reader.refresh();
   expect(reader.snapshot().canLoadMore).toBe(true);
   expect(reader.snapshot().earlierOwn).toBeUndefined();
   expect(lookups(older.requests)).toBe(0);
+  // The viewer joins: the box appears, and the next change asks for it.
+  replyBox = true;
+  older.traffic.receive([reply(90)]);
+  await vi.waitFor(() =>
+    expect(reader.snapshot().earlierOwn).toMatchObject({ content: "latest" }),
+  );
+  expect(lookups(older.requests)).toBe(1);
   const short = await setup(serving([reply(0)]));
   const whole = short.session.thread(channel, root.id, lookingUp);
   await whole.refresh();

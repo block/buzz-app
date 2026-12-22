@@ -66,7 +66,7 @@ import {
   type ConversationWorkspaceProps,
   WORKSPACE_BODY_RECENT_ROWS,
 } from "../conversation/contracts";
-import type { ChannelMessage } from "../relay/contracts";
+import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
 import { ClaimMainDraft, MainComposer, useReplyHold } from "./reply-hold";
@@ -353,7 +353,51 @@ function openedRoot(
     ? navigation.target.threadRootId
     : threadRootId;
 }
+/** What the viewer can do in this channel. All but `member` and `other` show a
+ * preview, with no reply box. */
+function threadAccess(
+  session: RelaySession,
+  channelId: string,
+  listed: ChannelSummary | undefined,
+) {
+  const channel = listed ?? session.channels?.get?.(channelId);
+  if (channel?.archived) return "archived";
+  if (channel?.viewerRole === "guest") return "guest";
+  if (channel?.readOnly && !channel.cached) {
+    return channel.channelType === "stream" ||
+      channel.channelType === "forum" ||
+      (channel.channelType === "solo" && channel.joinRole === "guest")
+      ? "joinable"
+      : "preview";
+  }
+  return listed && !listed.readOnly ? "member" : "other";
+}
+const isPreview = (access: ReturnType<typeof threadAccess>) =>
+  access !== "member" && access !== "other";
+/** Whether this panel can show a reply box, asked as a lookup for it would
+ * start: access and the kind of conversation can change while it is open. */
+function useReplyBox({
+  session,
+  channelId,
+  soloConversation,
+}: Pick<ThreadPanelProps, "session" | "channelId" | "soloConversation">) {
+  const read = () =>
+    !soloConversation &&
+    !isPreview(
+      threadAccess(
+        session,
+        channelId,
+        session.channels
+          ?.list?.()
+          .channels.find((channel) => channel.id === channelId),
+      ),
+    );
+  const current = useRef(read);
+  current.current = read;
+  return useCallback(() => current.current(), []);
+}
 function RetainedThreadPanel(props: ThreadPanelProps) {
+  const replyBox = useReplyBox(props);
   type Opening = {
     view: ThreadView;
     messageId: string;
@@ -549,7 +593,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
-          latestOwn: true,
+          latestOwn: replyBox,
           ...(localOnly && { localOnly }),
         });
         prior?.view.dispose();
@@ -594,6 +638,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     threadRootId,
     localOnly,
     attempt,
+    replyBox,
   ]);
   return (
     <>
@@ -671,6 +716,7 @@ function OwnedThreadPanel({
   onSend,
   onResolvedRoot,
 }: ThreadPanelProps) {
+  const replyBox = useReplyBox({ session, channelId, soloConversation });
   const [view, setView] = useState<ThreadView>();
   const [error, setError] = useState<string>();
   useSheetReady(!!error);
@@ -690,7 +736,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
-        latestOwn: true,
+        latestOwn: replyBox,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
       });
@@ -729,6 +775,7 @@ function OwnedThreadPanel({
     revealSelected,
     requireReadyRoot,
     localOnly,
+    replyBox,
   ]);
   useLayoutEffect(() => {
     if (error) linkNavigation?.complete({ status: "opened" });
@@ -882,25 +929,9 @@ function ThreadMessages({
   const channelAccess = useListedChannel(
     session.channels,
     channelId,
-    (listed) => {
-      const channel = listed ?? session.channels?.get?.(channelId);
-      if (channel?.archived) return "archived";
-      if (channel?.viewerRole === "guest") return "guest";
-      if (channel?.readOnly && !channel.cached) {
-        return channel.channelType === "stream" ||
-          channel.channelType === "forum" ||
-          (channel.channelType === "solo" && channel.joinRole === "guest")
-          ? "joinable"
-          : "preview";
-      }
-      return listed && !listed.readOnly ? "member" : "other";
-    },
+    (listed) => threadAccess(session, channelId, listed),
   );
-  const preview =
-    channelAccess === "joinable" ||
-    channelAccess === "preview" ||
-    channelAccess === "archived" ||
-    channelAccess === "guest";
+  const preview = isPreview(channelAccess);
   const joinRole = useListedChannel(
     session.channels,
     channelId,

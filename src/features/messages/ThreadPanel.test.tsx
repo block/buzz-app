@@ -387,8 +387,16 @@ it("allocates only after commit and disposes distinct owned views under StrictMo
   expect(h.thread).not.toHaveBeenCalled();
   h.render(true);
   expect(h.thread.mock.calls).toEqual([
-    ["channel", row.id, { exact: false, reading: true, latestOwn: true }],
-    ["channel", row.id, { exact: false, reading: true, latestOwn: true }],
+    [
+      "channel",
+      row.id,
+      { exact: false, reading: true, latestOwn: expect.any(Function) },
+    ],
+    [
+      "channel",
+      row.id,
+      { exact: false, reading: true, latestOwn: expect.any(Function) },
+    ],
   ]);
   expect(h.views[0]).not.toBe(h.views[1]);
   expect(h.views[0]?.dispose).toHaveBeenCalledOnce();
@@ -2905,7 +2913,7 @@ it("inline Inbox reveal opts into exact reader and composes origin action withou
   expect(h.thread).toHaveBeenCalledWith("channel", row.id, {
     exact: true,
     reading: true,
-    latestOwn: true,
+    latestOwn: expect.any(Function),
   });
   const thread = screen.getByRole("complementary", { name: "Thread" });
   expect(
@@ -2942,8 +2950,12 @@ it("passes readiness through to thread composition, and gives a Solo thread none
   view.rerender(<ThreadPanel {...h.props} disabled={false} />);
   expect(composer).toHaveAttribute("data-disabled", "false");
   view.rerender(<ThreadPanel {...h.props} />);
+  // Only a panel with a reply box looks up whom it should address.
+  const looksUp = () => h.thread.mock.lastCall?.[2].latestOwn();
+  expect(looksUp()).toBe(true);
   // Solo agents answer at top level: its threads are read-only.
   view.rerender(<ThreadPanel {...h.props} soloConversation />);
+  expect(looksUp()).toBe(false);
   expect(
     screen.queryByRole("region", { name: "Composer" }),
   ).not.toBeInTheDocument();
@@ -3015,6 +3027,7 @@ it.each([
       ).toBeVisible();
     }
     expect(screen.queryByRole("region", { name: "Composer" })).toBeNull();
+    expect(h.thread.mock.lastCall?.[2].latestOwn()).toBe(false);
     expect(!!screen.queryByRole("button", { name: "Join" })).toBe(joinable);
     // With no reply box to take it, a focus request moves into the history.
     Object.assign(h.props, { focusRequest: 1 });
@@ -3406,7 +3419,7 @@ it("a retained reader reveals its exact selected message, again for each new req
   expect(h.thread).toHaveBeenCalledWith("channel", reply.id, {
     exact: true,
     reading: true,
-    latestOwn: true,
+    latestOwn: expect.any(Function),
   });
   const revealedReply = () =>
     vi

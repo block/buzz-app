@@ -631,10 +631,14 @@ it("keeps a message too old to retry when its replacement fails before it is que
   const { owner, page } = await refusedAsTooOld(t);
   t.openDirectMessage.mockClear();
   // Nowhere to keep the draft, so the old send isn't released for it.
+  await t.user.type(screen.getByRole("textbox"), "?");
+  const edited = screen.getByRole("textbox").textContent;
   await t.user.click(send());
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Your draft couldn’t be kept",
   );
+  expect(screen.getByRole("textbox")).toHaveTextContent(edited ?? "");
+  expect(edited).toContain("?");
   expect(t.openDirectMessage).not.toHaveBeenCalled();
   expect(t.records().some((item) => item.recovery)).toBe(true);
   page.unmount();
@@ -1736,6 +1740,72 @@ it("keeps the files of a message too old to retry when they were never saved", a
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
   expect(t.publish.mock.lastCall?.[0].tags).toContainEqual(
+    expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
+  );
+});
+
+it("keeps a file of a message too old to retry that doesn't fit in the newer draft", async () => {
+  const t = setup();
+  const f = attachable(t);
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await f.attach();
+  await waitFor(() => expect(f.files.snapshot()[0]?.status).toBe("ready"));
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  // As after a failed send, new files, and Retry of the original in the DM.
+  const files = f.files;
+  files.clear();
+  for (let index = 0; index < 10; index++)
+    files.addUploaded({
+      ...photo,
+      url: photo.url.replace(photo.sha256, `${index}`.repeat(64)),
+      sha256: `${index}`.repeat(64),
+      name: `new-${index}.png`,
+    });
+  const later = Date.now() + 60 * 60 * 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => later);
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  f.view.unmount();
+  const sent = t.publish.mock.calls.length;
+  const open = (at: number, to: string[] = []) =>
+    t.mount(f.owner, undefined, undefined, { to, at });
+  const page = open(later);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(
+    screen.queryByRole("button", { name: /^Remove new-/ }),
+  ).not.toBeInTheDocument();
+  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+  await t.user.type(screen.getByRole("textbox"), "Hello Zoe");
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your unsent message to Avery doesn’t fit",
+  );
+  expect(screen.getByRole("textbox")).toHaveTextContent("Hello Zoe");
+  page.unmount();
+  open(later + 1, [other.pubkey]);
+  await t.user.click(
+    await screen.findByRole("button", { name: "Remove new-0.png" }),
+  );
+  await t.user.type(screen.getByRole("textbox"), "Both");
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent("back in this");
+  expect(screen.getByRole("textbox")).toHaveTextContent(/^Both$/);
+  expect(
+    screen.getByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  expect(t.publish).toHaveBeenCalledTimes(sent);
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const event = t.publish.mock.lastCall?.[0];
+  expect(event?.tags.filter(([name]) => name === "imeta")).toHaveLength(10);
+  expect(event?.tags).toContainEqual(
     expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
   );
 });

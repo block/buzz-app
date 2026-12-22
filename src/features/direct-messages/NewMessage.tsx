@@ -30,6 +30,7 @@ import type { ConversationExtensions } from "../conversation/contracts";
 import { DraftMentionRoster } from "../messages/draft-mention-roster";
 import { reserveDirectMessageMentions } from "../messages/mention-admission";
 import {
+  MAX_ATTACHMENT_FILES,
   attachmentDraft,
   clearAttachmentDraft,
   subscribeAttachmentDraftCounts,
@@ -73,6 +74,10 @@ const recoveryKey = "direct-message:new";
 const STALE_KEPT = "direct-message:stale-kept";
 const DRAFT_NOT_KEPT =
   "Your draft couldn’t be kept for its recipients. Try again.";
+const noRoom = (people: readonly Recipient[]) =>
+  `Your unsent message to ${people.map((person) => person.name).join(", ")} doesn’t fit in your newer draft to them. Remove some of that draft’s files or text, then send again.`;
+const FILES_RETURNED =
+  "Files from the message that wasn’t sent are back in this draft. Check them, then send again.";
 /** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
  * which only earlier builds saved, keeps the page's former single key. */
 const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
@@ -499,38 +504,47 @@ export function NewMessage({
   // A send too old to retry may hold the only full copy of its message, if a
   // draft save failed, while the saved draft may hold a newer edit. Once per
   // send, before it can be edited or released, its own recipients' draft gets
-  // everything in both.
+  // everything in both. Until they fit in one draft, the send keeps its part.
   function staleDraft() {
     if (!stale || !pending || readView(scope, STALE_KEPT, "") === pending.id)
       return;
     const { id, people, attachments, draft } = pending;
     const own = draftKeyFor(people);
     const joined = joinDrafts(draft, mentionDraft(readView(scope, own, "")));
-    const keep = () => {
-      const files = keptFiles(keeping, own);
-      for (const upload of imetaAttachments(attachments))
-        files.addUploaded(upload);
-      saveDraft(keeping, own, joined);
+    const files = keptFiles(keeping, own);
+    const missing = imetaAttachments(attachments).filter(
+      ({ url }) => !files.snapshot().some((file) => file.uploaded?.url === url),
+    );
+    const fits =
+      files.snapshot().length + missing.length <= MAX_ATTACHMENT_FILES &&
+      mentionDraft(joined).text === joined.text;
+    const keep = (text = joined) => {
+      for (const upload of missing) files.addUploaded(upload);
+      saveDraft(keeping, own, text);
       if (!writeView(scope, STALE_KEPT, id)) throw new Error(DRAFT_NOT_KEPT);
     };
-    return { own, joined, keep };
+    return { own, people, joined, missing, fits, keep };
   }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: Once, when a send turns out too old to retry and the page unlocks.
+  const staleShown = useRef("");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Once each time a draft is shown while a send too old to retry still holds its message.
   useEffect(() => {
     if (!ready || busy) return;
     const kept = staleDraft();
-    if (!kept) return;
+    const shown = `${pending?.id} ${draftKey}`;
+    // Not again after a refused Send, which would undo edits made since.
+    if (!kept || staleShown.current === shown) return;
+    staleShown.current = shown;
     // Shown even if it can't be saved; leaving it or its send then tries again.
     if (kept.own === draftKey) {
       setRestoredDraft(kept.joined);
       setDraftRevision((revision) => revision + 1);
     }
     try {
-      kept.keep();
+      if (kept.fits) kept.keep();
     } catch {
       /* The send still holds it. */
     }
-  }, [ready, busy, stale, pending?.id]);
+  }, [ready, busy, stale, pending?.id, draftKey]);
   // Each draft is kept under its recipients, listed in Drafts & sent, and the
   // page shows the one to the people in To. Choosing someone to message, or
   // to start a new message, shows their draft, or an empty one. Editing To
@@ -545,7 +559,8 @@ export function NewMessage({
     const to = draftKeyFor(next);
     if (to !== draftKey) {
       try {
-        staleDraft()?.keep();
+        const kept = staleDraft();
+        if (kept?.fits) kept.keep();
         if (!written(keeping, to) && (!chosen || !draftFor.length))
           moveDraft(keeping, draftKey, to);
       } catch {
@@ -656,7 +671,11 @@ export function NewMessage({
         validateAgents();
         if (refused(record)) {
           // Until the new message is queued, its draft is the only copy.
-          if (current.recipients !== key) staleDraft()?.keep();
+          const kept = staleDraft();
+          if (kept && !kept.fits) throw new Error(noRoom(kept.people));
+          const own = kept?.own === draftKey;
+          kept?.keep(own ? savedDraft(draft) : undefined);
+          if (own && kept.missing.length) throw new Error(FILES_RETURNED);
           saveDraft(keeping, draftKey, savedDraft(draft));
         }
         await outbox?.dismiss(

@@ -9,8 +9,13 @@ import {
   PROFILE_SEARCH_RETRY_MS,
 } from "./profile-search";
 import type { VerifiedProfileAuthority } from "./verified-profile";
-import type { ReadOptions } from "./reader";
-import { keypair, signed } from "./testing";
+import { createRelayReader, type ReadOptions } from "./reader";
+import {
+  keypair,
+  scriptedTransport,
+  signed,
+  unsignedProfiles,
+} from "./testing";
 
 const profiles = Array.from({ length: 5 }, (_, index) =>
   signed(keypair(), {
@@ -226,14 +231,14 @@ describe("verified heads from a searchable relay", () => {
     head(stranger, 3_000),
     plainProfile,
   ];
-  function headsSetup(
-    authority: VerifiedProfileAuthority | undefined,
-    events: RelayEvent[] = response,
-  ) {
+  function headsSetup(authority: VerifiedProfileAuthority | undefined) {
     const clock = { now: 1_000_000 };
     const current = { authority };
     const searchProfiles = createProfileSearch(
-      { read: vi.fn(async () => [nip50]), searchProfiles: async () => events },
+      {
+        read: vi.fn(async () => [nip50]),
+        searchProfiles: async () => response,
+      },
       () => clock.now,
       () => current.authority,
     );
@@ -266,28 +271,49 @@ describe("verified heads from a searchable relay", () => {
     const exact = named(fake.pubkey, "fak");
     const prefixed = named(plain.pubkey, "fak2");
     const spoofed = named(stranger.pubkey, "fak", stranger);
-    const unverified = [fakeProfile, prefixed, spoofed];
-    const lookup = (events: RelayEvent[]) =>
-      headsSetup(searchable, events).searchProfiles.uniqueVerifiedUsername(
-        "fak",
-        signal(),
-      );
-
-    expect(await lookup(unverified)).toBeUndefined();
-    expect(await lookup([...unverified, exact])).toBe(fake.pubkey);
+    // The endpoint pages by person, even when it returns two events for one.
+    const lookup = async (people: RelayEvent[][]) => {
+      const owner = createRelayReader({
+        ...scriptedTransport(plain.pubkey, relay.pubkey).transport,
+        searchProfiles: async (_, limit, page) =>
+          people.slice((page - 1) * limit, page * limit).flat(),
+      });
+      try {
+        const search = createProfileSearch(
+          owner.reader,
+          undefined,
+          () => searchable,
+        );
+        return await search.uniqueVerifiedUsername("fak", signal());
+      } finally {
+        owner.dispose();
+      }
+    };
+    const holder = [fakeProfile, exact];
     expect(
-      await lookup([...unverified, exact, named(keypair().pubkey, "fak")]),
+      await lookup([[fakeProfile], [prefixed], [spoofed]]),
     ).toBeUndefined();
+    expect(await lookup([holder, [prefixed], [spoofed]])).toBe(fake.pubkey);
 
-    // A second exact match could be on the next page. Count people, since
-    // a person's public profile and verified name can both appear on one page.
-    const others = Array.from({ length: PROFILE_SEARCH_MAX - 1 }, (_, i) =>
-      named(i.toString(16).padStart(64, "0"), `fak${i}`),
-    );
-    expect(await lookup([fakeProfile, exact, ...others.slice(1)])).toBe(
-      fake.pubkey,
-    );
-    expect(await lookup([fakeProfile, exact, ...others])).toBeUndefined();
+    // Large kind:0s exceed the reader's byte budget in a single response.
+    const directory = unsignedProfiles(PROFILE_SEARCH_MAX - 1, "Fak");
+    const others = directory.map((profile) => [profile]);
+    const about = "x".repeat(200_000);
+    const large = directory
+      .slice(0, 64)
+      .map((profile, i) => [
+        { ...profile, content: JSON.stringify({ name: `Fak${i}`, about }) },
+      ]);
+    expect(await lookup([...large, holder])).toBe(fake.pubkey);
+    expect(await lookup([holder, ...others.slice(1)])).toBe(fake.pubkey);
+    expect(await lookup([holder, ...others])).toBeUndefined();
+    // A repeated person across pages means the results shifted mid-search.
+    expect(
+      await lookup([holder, ...others.slice(2), [fakeProfile]]),
+    ).toBeUndefined();
+    expect(
+      await lookup([holder, ...others.slice(2), [named(plain.pubkey, "fak")]]),
+    ).toBeUndefined();
   });
 
   it("does not fall back to kind:0 search to resolve a verified username", async () => {

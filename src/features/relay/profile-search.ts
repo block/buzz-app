@@ -205,30 +205,37 @@ export function createProfileSearch(
     const current = authority();
     if (!current?.searchable || !fallback.searchProfiles)
       throw new Error("Verified profile search is unavailable.");
-    const events = await fallback.searchProfiles(
-      username,
-      PROFILE_SEARCH_MAX,
-      1,
-      {
+    // Large kind:0 profiles can overflow the reader's byte budget. Split
+    // the 100-person lookup across four pages and count people, not events.
+    const limit = 25;
+    const seen = new Set<string>();
+    let match: string | undefined;
+    for (let page = 1; page <= PROFILE_SEARCH_MAX / limit; page++) {
+      const events = await fallback.searchProfiles(username, limit, page, {
         signal,
         priority: "foreground",
         fresh: true,
-      },
-    );
-    signal.throwIfAborted();
-    if (authority() !== current)
-      throw new Error("The verified profile authority changed.");
-    const page = heads(events, current);
-    // A full prefix-search page cannot prove uniqueness beyond that page.
-    if (page.size >= PROFILE_SEARCH_MAX) return;
-    let match: string | undefined;
-    for (const [pubkey, head] of page) {
-      if (!head || verifiedProfile(head, current, true)?.username !== username)
-        continue;
-      if (match) return;
-      match = pubkey;
+      });
+      signal.throwIfAborted();
+      if (authority() !== current)
+        throw new Error("The verified profile authority changed.");
+      const people = heads(events, current);
+      if (people.size > limit) return;
+      for (const [pubkey, head] of people) {
+        // Overlapping pages may have skipped another holder.
+        if (seen.has(pubkey)) return;
+        seen.add(pubkey);
+        if (
+          !head ||
+          verifiedProfile(head, current, true)?.username !== username
+        )
+          continue;
+        if (match) return;
+        match = pubkey;
+      }
+      // Only a short page proves we saw the end of the prefix matches.
+      if (people.size < limit) return match;
     }
-    return match;
   }
   return Object.assign(searchProfiles, {
     uniqueVerifiedUsername,

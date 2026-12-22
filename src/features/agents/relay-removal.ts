@@ -384,7 +384,8 @@ async function takeOver(
   } catch (error) {
     refusal = error;
   }
-  signal.throwIfAborted();
+  // Not thrown: the caller reports a cancel once every handover has settled.
+  if (signal.aborted) return undefined;
   try {
     if ((await session.channelWrites.memberRole(id, owner, signal)) === "owner")
       return undefined;

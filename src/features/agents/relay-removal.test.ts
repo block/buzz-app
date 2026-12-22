@@ -598,11 +598,11 @@ function owned(rosters: Record<string, Record<string, string>>) {
   const makeOwner = vi.fn((id: string) =>
     fixture.makeOwnerAs(agent.pubkey, id, viewer.pubkey),
   );
-  const remove = () =>
+  const remove = (signal = new AbortController().signal) =>
     removeAgentFromChannels(
       instance.session,
       agent.pubkey,
-      new AbortController().signal,
+      signal,
       (id) => fixture.leaveAs(agent.pubkey, id),
       { owner: viewer.pubkey, publish: makeOwner },
     );
@@ -706,6 +706,31 @@ it("names the channel and removes nothing when the handover is refused", async (
   expect(fixture.published).toEqual([]);
   await remove();
   expect(Object.values(fixture.channels).flat()).not.toContain(agent.pubkey);
+});
+
+it("waits for every handover it started when cancelled, and removes nothing", async () => {
+  const { fixture, channel, makeOwner, remove } = owned({
+    fast: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
+    slow: { [agent.pubkey]: "owner", [viewer.pubkey]: "member" },
+  });
+  const finish = new Map<string, () => void>();
+  makeOwner.mockImplementation(
+    (id) => new Promise<void>((resolve) => finish.set(id, resolve)),
+  );
+  const controller = new AbortController();
+  let ended = false;
+  const removing = remove(controller.signal).finally(() => {
+    ended = true;
+  });
+  const outcome = expect(removing).rejects.toThrow();
+  await vi.waitFor(() => expect(finish.size).toBe(2));
+  controller.abort();
+  finish.get(channel("fast"))?.();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(ended).toBe(false);
+  finish.get(channel("slow"))?.();
+  await outcome;
+  expect(fixture.published).toEqual([]);
 });
 
 it.each(["dm", "system"])("changes no roles in a %s channel", async (type) => {

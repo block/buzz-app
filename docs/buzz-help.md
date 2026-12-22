@@ -574,8 +574,9 @@ if that desktop app is up and running.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
-  **Load earlier activity** to see more history. A person's prompt and
-  each reply posted to Buzz read in full; everything else starts collapsed, with
+  **Load earlier activity** to see more history. People's prompts and
+  replies posted to Buzz read in full in the three newest turns that have one, and
+  in turns that arrive while you watch; everything else starts collapsed, with
   edited-file summaries, origin badges (**Timer**, **Watch**, **Handoff**,
   **Wake**, **Compaction**) and inline failure excerpts. Open any row to inspect
   its full details, or fold a prompt or reply you've read.

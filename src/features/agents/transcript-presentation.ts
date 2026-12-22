@@ -732,6 +732,23 @@ export function isToolRunning(item: ToolItem): boolean {
   return item.status === "in_progress" || item.status === "pending";
 }
 
+const TURNS_READ_IN_FULL = 3;
+
+/** Index of the first turn whose posted replies and person's prompts start
+ * open: the newest few turns that have one. */
+export function firstTurnReadInFull(turns: readonly TranscriptTurn[]): number {
+  let left = TURNS_READ_IN_FULL;
+  for (let index = turns.length - 1; index > 0; index--) {
+    const has = turns[index]?.items.some((item) =>
+      item.type === "prompt"
+        ? describePromptOrigin(item).kind === "person"
+        : item.type === "message" && item.posted === true,
+    );
+    if (has && --left === 0) return index;
+  }
+  return 0;
+}
+
 const QUIET_ORIGIN_KINDS = new Set<PromptOriginKind>([
   "timer",
   "watch",

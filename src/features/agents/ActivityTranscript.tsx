@@ -66,6 +66,7 @@ import { AgentsContext } from "./react";
 import type { AgentViewProps } from "./service";
 import {
   describePromptOrigin,
+  firstTurnReadInFull,
   formatTokens,
   humanizeTool,
   isToolRunning,
@@ -106,6 +107,9 @@ const RowContext = createContext<{
   picture?: string | undefined;
   focused?: string | undefined;
 }>({});
+
+/** Whether a turn's posted replies and person's prompts start open. */
+const ReadsInFull = createContext(false);
 
 /** The Buzz events a profile was opened for, most wanted first, and the
  * reader's input count then. A transcript showing one of their turns shows it
@@ -488,6 +492,11 @@ export function ActivityTranscript({
     [poster, picture, focused],
   );
 
+  const fullFrom = useMemo(
+    () => firstTurnReadInFull(transcript.turns),
+    [transcript.turns],
+  );
+
   return (
     <PeopleContext.Provider value={peopleContext}>
       <RowContext.Provider value={rowContext}>
@@ -503,7 +512,7 @@ export function ActivityTranscript({
                 No turns captured for this scope yet.
               </p>
             )}
-            {transcript.turns.map((turn) => (
+            {transcript.turns.map((turn, index) => (
               <Fragment key={turn.turnId}>
                 {(turn.newSession || turn.continued) && (
                   <p className={`text-caption ${styles.session}`}>
@@ -514,6 +523,7 @@ export function ActivityTranscript({
                 )}
                 <MemoizedTurn
                   turn={turn}
+                  newest={index >= fullFrom}
                   state={
                     turn.endedAt || turn.outcome
                       ? "ended"
@@ -533,16 +543,21 @@ export function ActivityTranscript({
 
 function Turn({
   turn,
+  newest,
   state,
   agentName,
   openConversation,
 }: {
   turn: TranscriptTurn;
+  newest: boolean;
   state: TurnState;
   agentName: string;
   openConversation?: AgentViewProps["openConversation"];
 }) {
   useClockFormat();
+  // Kept from the first render, so a turn never folds as newer ones arrive,
+  // and a reply still opens when a turn that was working posts it.
+  const [readsInFull] = useState(newest || state === "working");
   const { focused } = useContext(RowContext);
   const { channelId, threadRootId } = turn;
   const openPlace =
@@ -742,7 +757,7 @@ function Turn({
           ) : null
         }
       >
-        {turnContent}
+        <ReadsInFull value={readsInFull}>{turnContent}</ReadsInFull>
       </Disclosure>
     </article>
   );
@@ -909,6 +924,7 @@ function PromptBody({
   onToggle: (id: string, open: boolean, pinStandalone?: boolean) => void;
 }) {
   const { focused } = useContext(RowContext);
+  const readsInFull = useContext(ReadsInFull);
   const isFocused = focused === `item:${item.id}`;
   const origin = useMemo(() => describePromptOrigin(item), [item]);
   const handleOpenChange = useCallback(
@@ -921,8 +937,8 @@ function PromptBody({
       dataType="prompt"
       summaryClassName={`text-body-sm ${styles.stepRow}`}
       bodyClassName={styles.nestedBox}
-      // A person's ask reads in full; automated prompts stay folded.
-      initialOpen={initialOpen || origin.kind === "person"}
+      // A person's recent ask reads in full; automated prompts stay folded.
+      initialOpen={initialOpen || (readsInFull && origin.kind === "person")}
       forceOpen={isFocused}
       onOpenChange={handleOpenChange}
       summary={(open) => (
@@ -1075,6 +1091,7 @@ function ItemViewInner({
   onToggle: (id: string, open: boolean, pinStandalone?: boolean) => void;
 }) {
   const { picture: avatarSource, focused } = useContext(RowContext);
+  const readsInFull = useContext(ReadsInFull);
   const isFocused = focused === `item:${item.id}`;
   const handleOpenChange = useCallback(
     (open: boolean) => onToggle(item.id, open, pinOnOpen),
@@ -1249,9 +1266,9 @@ function ItemViewInner({
           summaryClassName={styles.answerSummary}
           bodyClassName={styles.answerBody}
           initialOpen={initialOpen}
-          // A reply posted to Buzz is what a reader came for, so it opens,
+          // A recent reply posted to Buzz is what a reader came for, so it opens,
           // including when the post is confirmed after the row first shows.
-          forceOpen={isFocused || item.posted === true}
+          forceOpen={isFocused || (readsInFull && item.posted === true)}
           onOpenChange={handleOpenChange}
           summary={(open) => (
             <>

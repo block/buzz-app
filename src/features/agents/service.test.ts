@@ -15268,6 +15268,23 @@ describe("a turn closing or reloading the app stopped", () => {
         );
       });
 
+      it("still asks once another copy held the agent for a while", async () => {
+        const { app, ask } = await open(false);
+        flap(app);
+        const first = await ask("Echo, deploy");
+        app.run.mockImplementation(done);
+        await ask("Echo, do not deploy", bot, first.id);
+        expect(held(app.storage)).toEqual([first.id]);
+        app.native.claim.mockResolvedValue(false);
+        await vi.advanceTimersByTimeAsync(60_000);
+        app.native.claim.mockResolvedValue(true);
+        await vi.advanceTimersByTimeAsync(60_000);
+        // One elsewhere says nothing about it.
+        await ask("Echo, elsewhere");
+        expect(runs(app).at(-1)).toBe("Echo, elsewhere");
+        expect(held(app.storage)).toEqual([first.id]);
+      });
+
       it("asks when the newer request ran in between two restarts", async () => {
         const { app, ask } = await open(false);
         flap(app);

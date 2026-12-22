@@ -1210,9 +1210,10 @@ export class AgentRunners {
   /** By agent and message, while an older request may still resume. */
   private readonly requests = new Map<string, Request>();
   /** Turns saved as asking, and of those the ones that do whatever happens
-   * next in their conversation, as they failed again. */
+   * next in their conversation: they failed again, or what replaced them is
+   * no longer known here. */
   private readonly asking = new Set<string>();
-  private readonly failedAgain = new Set<string>();
+  private readonly alwaysAsk = new Set<string>();
   /** Resumes still reading their turns from the relay, each with the turns
    * the owner retried meanwhile. */
   private readonly reads = new Set<{
@@ -3439,6 +3440,8 @@ export class AgentRunners {
   /** Forgets the order of an agent's requests once another copy may have run
    * some: what is saved decides from then on. */
   private forgetRequests(key: AgentKey) {
+    for (const at of this.asking)
+      if (at.startsWith(`${key}:`)) this.alwaysAsk.add(at);
     for (const [at, request] of this.requests)
       if (request.key === key) this.requests.delete(at);
     for (const [at, turn] of this.failedTurns)
@@ -3497,7 +3500,7 @@ export class AgentRunners {
     const runner = this.runners.get(key);
     if (!runner || !this.runs(key)) return;
     for (const [id, entry] of Object.entries(this.turns[key] ?? {}))
-      if (interruptedCutOff(entry) && !this.failedAgain.has(`${key}:${id}`))
+      if (interruptedCutOff(entry) && !this.alwaysAsk.has(`${key}:${id}`))
         this.setAsks(key, id, this.superseded(runner, id, entry));
   }
   private setAsks(key: AgentKey, id: string, asks: boolean) {
@@ -3580,7 +3583,7 @@ export class AgentRunners {
    * itself, nor after a restart. */
   private askAgain(key: AgentKey, id: string) {
     this.markCutOff(key, id, this.requests.get(`${key}:${id}`)?.conversation);
-    this.failedAgain.add(`${key}:${id}`);
+    this.alwaysAsk.add(`${key}:${id}`);
     this.setAsks(key, id, true);
     this.offerAgain(key, id);
   }
@@ -3595,7 +3598,7 @@ export class AgentRunners {
     for (const id of ids) {
       this.offeredReconnected.delete(`${key}:${id}`);
       this.failedTurns.delete(`${key}:${id}`);
-      this.failedAgain.delete(`${key}:${id}`);
+      this.alwaysAsk.delete(`${key}:${id}`);
       this.setAsks(key, id, false);
     }
     this.dropCutOff(key, ids);
@@ -3633,7 +3636,7 @@ export class AgentRunners {
     for (const read of this.reads) if (read.key === key) read.retried.add(id);
     this.dropCutOff(key, [id]);
     this.failedTurns.delete(`${key}:${id}`);
-    this.failedAgain.delete(`${key}:${id}`);
+    this.alwaysAsk.delete(`${key}:${id}`);
     this.setAsks(key, id, false);
     const waiting = this.signedOut.get(key);
     if (waiting?.ids.delete(id) && !waiting.ids.size) {

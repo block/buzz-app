@@ -2215,7 +2215,7 @@ it("hides a hosted agent's tab once its provider stops showing its attention", a
   }
 });
 
-function editingTab() {
+function editingTab(paused = true) {
   const interest = {
     slug: "interest/release",
     modifiedAt: 1,
@@ -2223,7 +2223,7 @@ function editingTab() {
       type: "interest",
       title: "Release",
       summary: "Track builds",
-      paused: true,
+      paused,
       instructions: "Check **builds**.",
     },
   };
@@ -2262,6 +2262,11 @@ function editingTab() {
       [interest.slug]: interest,
       [timer.slug]: timer,
       [morning.slug]: morning,
+      "watch/short": {
+        slug: "watch/short",
+        modifiedAt: 1,
+        value: { ...timer.value, schedule: undefined, interval_secs: 30 },
+      },
     },
   };
   const save = vi.fn().mockResolvedValue(undefined);
@@ -2300,6 +2305,33 @@ function editingTab() {
     },
   };
 }
+
+it("previews an existing short interval before validating changes", () => {
+  editingTab(false);
+  fireEvent.click(
+    screen.getByRole("button", { name: /Edit schedule for .*30s/ }),
+  );
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText(/next run stays/)).toBeTruthy();
+  fireEvent.change(dialog.getByLabelText("Every"), { target: { value: "20" } });
+  expect(dialog.getByText(/one minute/)).toBeTruthy();
+  expect(
+    dialog.getByRole("button", { name: /^Save/ }).hasAttribute("disabled"),
+  ).toBe(true);
+});
+
+it("follows an agent rewrite while the instructions draft is untouched", () => {
+  const { revise } = editingTab();
+  fireEvent.click(screen.getByRole("button", { name: /Edit instructions/i }));
+  const latest = revise();
+  expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
+    latest.value.instructions,
+  );
+  expect(screen.queryByRole("button", { name: /Keep my draft/ })).toBeNull();
+  expect(
+    screen.getByRole("button", { name: /^Save/ }).hasAttribute("disabled"),
+  ).toBe(true);
+});
 
 it("keeps the draft on failure and prevents overwriting a concurrent instruction edit", async () => {
   const { save, interest, revise } = editingTab();

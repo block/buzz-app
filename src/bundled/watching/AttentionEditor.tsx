@@ -25,6 +25,7 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { problem, useAction } from "./actions";
+import { recurrence } from "./presentation";
 import type { Agent } from "./model";
 
 export type EditTarget = {
@@ -70,6 +71,7 @@ function Interval({
     <div className="flex items-end gap-2">
       <Field label="Every">
         <Input
+          autoFocus
           inputMode="numeric"
           value={amount}
           onChange={(e) => update(e.target.value, unit)}
@@ -104,6 +106,7 @@ function Schedule({
       <div className="flex flex-wrap gap-3">
         <Field label="Time">
           <Input
+            autoFocus
             type="time"
             value={schedule.time}
             onChange={(e) =>
@@ -262,6 +265,10 @@ export function AttentionEditor({
         !sameSchedule(draft.schedule, value.schedule)
       : draft !== value && JSON.stringify(draft) !== JSON.stringify(value);
   useAgentSaveState(dirty, action.pending);
+  if (!dirty && !action.pending && conflict && current && rebased) {
+    setObject(current);
+    setDraft(current.value);
+  }
   const now = Date.now() / 1000;
   const unavailable =
     value.type === "timer" &&
@@ -272,6 +279,7 @@ export function AttentionEditor({
       ? "Enter a time."
       : draft.type === "timer" &&
           draft.interval_secs !== undefined &&
+          dirty &&
           (draft.interval_secs < 60 || draft.interval_secs > 31536000)
         ? "Choose an interval between one minute and 365 days."
         : draft.type === "interest" && !draft.instructions.trim()
@@ -289,7 +297,9 @@ export function AttentionEditor({
       open
       title={title}
       size={draft.type === "interest" ? "wide" : "default"}
-      description={label}
+      description={
+        value.type === "timer" ? `${label}, ${recurrence(value)}` : label
+      }
       onEscape={() => dirty}
       dismissOnOutsideClick={false}
       preventClose={action.pending}
@@ -350,7 +360,11 @@ export function AttentionEditor({
           )}
           {draft.type === "timer" && (
             <>
-              <Schedule timer={draft} change={setDraft} />
+              <Schedule
+                key={JSON.stringify(value)}
+                timer={draft}
+                change={setDraft}
+              />
               {!error && !unavailable && (
                 <p className="text-subtle" role="status">
                   {preview(draft, agent, slug, dirty)}
@@ -367,7 +381,7 @@ export function AttentionEditor({
                 ? "This was updated after you opened it. Nothing was saved. Review the current version before continuing."
                 : "This item was removed. You can still copy your draft."}
             </p>
-            {current && rebased && (
+            {dirty && current && rebased && (
               <Button
                 onClick={() => {
                   setObject(current);

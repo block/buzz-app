@@ -37,6 +37,13 @@ export function heading(value: string) {
     url: /\]\((https:\/\/[^)\s]+)\)/.exec(value)?.[1],
   };
 }
+export function recurrence(watch: Extract<Watch, { type: "timer" }>) {
+  if (watch.schedule) return describeCalendar(watch.schedule);
+  const seconds = watch.interval_secs;
+  if (seconds % 3600 === 0) return `Every ${seconds / 3600}h`;
+  if (seconds % 60 === 0) return `Every ${seconds / 60}m`;
+  return `Every ${seconds}s`;
+}
 export function describe(
   watch: Watch,
   now = Date.now() / 1000,
@@ -49,13 +56,6 @@ export function describe(
     // run, an edit or a rearm, only it knows when the timer runs next.
     const state = timerState(watch, saved, now);
     const spent = timerSpent(watch, state, now);
-    const interval = watch.schedule
-      ? undefined
-      : watch.interval_secs % 3600 === 0
-        ? `${watch.interval_secs / 3600}h`
-        : watch.interval_secs % 60 === 0
-          ? `${watch.interval_secs / 60}m`
-          : `${watch.interval_secs}s`;
     const runs =
       watch.max_occurrences === null ? "" : ` · ${watch.max_occurrences} runs`;
     // `watch_rearm` accepts times past what Date can hold, which cannot be
@@ -82,7 +82,7 @@ export function describe(
     const schedule =
       watch.max_occurrences === 1
         ? `Once · ${once ?? "date out of range"}`
-        : `${watch.schedule ? describeCalendar(watch.schedule) : `Every ${interval}`}${runs}${
+        : `${recurrence(watch)}${runs}${
             runnable && next ? ` · ${overdue ? next : `next ${next}`}` : ""
           }`;
     return { title: schedule, spent };

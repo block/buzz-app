@@ -522,14 +522,39 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
     const { attentionEnabled: _, ...rest } = next;
     next = change.attentionEnabled ? { ...rest, attentionEnabled: true } : rest;
   }
-  for (const [slug, value] of Object.entries(change.attention ?? {}))
+  for (const [slug, value] of Object.entries(change.attention ?? {})) {
+    const prior = change.attentionExpected?.[slug]?.value;
+    const restart = change.restart?.includes(slug);
+    const history = next.attentionHistory;
     next = setAttention(
       next,
       slug,
       value,
       undefined,
-      change.restart?.includes(slug) ? "restart" : undefined,
+      restart ? "restart" : undefined,
     );
+    // A schedule edit continues the same timer. Replacements and restarts
+    // still start with an empty activity list.
+    if (
+      history?.[slug] &&
+      !restart &&
+      prior?.type === "timer" &&
+      value?.type === "timer"
+    ) {
+      const {
+        schedule: _oldSchedule,
+        interval_secs: _oldInterval,
+        ...before
+      } = prior;
+      const {
+        schedule: _newSchedule,
+        interval_secs: _newInterval,
+        ...after
+      } = value;
+      if (JSON.stringify(before) === JSON.stringify(after))
+        next = { ...next, attentionHistory: history };
+    }
+  }
   for (const [slug, { enabled, expected }] of Object.entries(
     change.watchEnabled ?? {},
   )) {

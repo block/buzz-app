@@ -1010,9 +1010,10 @@ this PR." The agent's **Attention** tab lists what it's following, and you can
 pause or delete each item there. For local agents, choose **Edit** beside
 Instructions to update an Interest’s Markdown or **Edit** on a recurring
 timer’s row to change its schedule. Calendar changes move the next run. Interval
-changes take effect after the pending run. Neither resets the run count. Every wake-up costs model tokens. Agents see
-how often each watch woke them in the last 7 days, and, while **Usage** is on,
-the cost of the turns it ran on its own.
+changes take effect after the pending run. Neither resets the run count.
+Every wake-up costs model tokens. Agents see how often each watch woke them in
+the last 7 days, and, while **Usage** is on, the cost of the turns it ran on
+its own.
 An agent watching a pull request hears about a failed check without waiting for
 the others to finish. Plugins can name checks that wait on a person, such as an
 approval gate. When only those are left, the agent hears whether CI passed and

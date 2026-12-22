@@ -243,7 +243,7 @@ export function createWatchComponents({
                       edit({
                         object,
                         trigger: event.currentTarget,
-                        label: rowName,
+                        label: label.text,
                       });
                   }}
                 >

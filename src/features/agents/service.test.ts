@@ -1338,6 +1338,70 @@ it("sets a watch's target enabled value without changing its configuration", asy
   expect(service.find(bot)?.attention["watch/channel"]).toBe(paused);
 });
 
+it("keeps timer activity and progress when the owner edits one schedule", async () => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.UTC(2026, 0, 6, 12) });
+  try {
+    const { service } = await setup();
+    await service.create({ type: "example/echo", name: "Echo" });
+    const now = nowSeconds();
+    const base = {
+      type: "timer" as const,
+      interest_id: "task",
+      enabled: true,
+      prompt: "Check",
+      armed_at: now - 3 * 86400,
+      max_occurrences: null,
+      expires_at: null,
+    };
+    const daily = { ...base, schedule: { time: "17:00", time_zone: "UTC" } };
+    const interval = { ...base, interval_secs: 86400 };
+    await service.save(bot, {
+      attention: { "watch/daily": daily, "watch/poll": interval },
+    });
+    const records = (
+      service as unknown as { records: Record<string, AgentRecord> }
+    ).records;
+    const record = records[bot];
+    const calendar = record?.attention["watch/daily"];
+    const poll = record?.attention["watch/poll"];
+    if (!record || !calendar || !poll) throw new Error("Missing timers");
+    const history = {
+      "watch/daily": { lastWokeAt: now - 19 * 3600 },
+      "watch/poll": { lastWokeAt: now },
+    };
+    records[bot] = { ...record, attentionHistory: history };
+    const pending = record.timers?.["watch/poll"];
+    await service.save(bot, {
+      attentionExpected: { "watch/daily": calendar },
+      attention: {
+        "watch/daily": {
+          ...daily,
+          schedule: { ...daily.schedule, time: "18:00" },
+        },
+      },
+    });
+    const edited = service.find(bot);
+    expect(edited?.attention["watch/poll"]).toEqual(poll);
+    expect(edited?.timers["watch/poll"]).toEqual(pending);
+    expect(edited?.timers["watch/daily"]).toMatchObject({
+      used: 3,
+      nextDue: now + 6 * 3600,
+    });
+    expect(edited?.attentionHistory).toEqual(history);
+    await service.save(bot, {
+      attentionExpected: { "watch/poll": poll },
+      attention: { "watch/poll": { ...interval, interval_secs: 3600 } },
+    });
+    expect(service.find(bot)?.attention["watch/daily"]).toEqual(
+      edited?.attention["watch/daily"],
+    );
+    expect(service.find(bot)?.timers).toEqual(edited?.timers);
+    expect(service.find(bot)?.attentionHistory).toEqual(history);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("requires rearming a paused timer after its deadline passes", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {

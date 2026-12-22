@@ -1037,10 +1037,12 @@ answer, the row says why; no other provider answers instead.
 Usage is a bundled plugin, off by default. Turn it on in **Settings → Plugins →
 Manage plugins**. **Settings → Plugins → Usage** estimates what your agents on
 this computer cost, at published API prices unless a harness records its own
-cost. It is an estimate, not your bill. While Usage is on, today's total shows
+cost. It is an estimate, not your bill. By default, today's total shows
 beside Send and updates every 10 seconds while an agent works; select it
 to see each agent's share, and **Open Usage** for sessions, models and dates.
-Hosted agents and agents on other devices are not counted. Only you see it.
+Turn off **Show today’s spend beside Send** on the Usage page to hide the
+composer total on this device. The Usage report remains available. Hosted
+agents and agents on other devices are not counted. Only you see it.
 
 ## Saved
 

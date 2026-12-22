@@ -1903,9 +1903,15 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
   const unpinned = await setup({ pins: () => [] });
   await waitFor(() => expect(unpinned.can()).toBe(true));
   unpinned.toggle();
-  // A second press while the first is on its way does nothing.
-  expect(unpinned.can()).toBe(false);
   await waitFor(() => expect(unpinned.publications).toHaveLength(1));
+  // A second press while the first is on its way is taken but sends nothing.
+  expect(unpinned.can()).toBe(true);
+  unpinned.toggle();
+  expect(
+    unpinned.owner.session.outbox
+      ?.snapshot()
+      .filter(({ event }) => [40010, 40011].includes(event.kind)),
+  ).toHaveLength(1);
   expect(unpinned.publication(0).event.kind).toBe(40010);
 
   const pinned = await setup({ pins: (original) => [original.id] });

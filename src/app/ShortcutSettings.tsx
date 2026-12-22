@@ -140,7 +140,7 @@ const DESKTOP_CHORDS: readonly KeyBinding[] = [
 /** The Mac menu's Settings… accelerator fires whenever the page doesn't take ⌘,. */
 const MAC_MENU_CHORDS: readonly KeyBinding[] = [{ key: ",", mod: true }];
 const MAC_DESKTOP_CHORDS = [...DESKTOP_CHORDS, ...MAC_MENU_CHORDS];
-// Common shifted pairs. Aliases for one physical key (⌘= and ⌘+) exist so
+// Common shifted pairs, and P's Option character. Aliases for one physical key (⌘= and ⌘+) exist so
 // the chord works on every layout; the row shows that key once.
 const SHIFTED: Readonly<Record<string, string>> = {
   "=": "+",
@@ -154,6 +154,7 @@ const SHIFTED: Readonly<Record<string, string>> = {
   "[": "{",
   "]": "}",
   "`": "~",
+  p: "π",
 };
 const physicalKey = (key: string) =>
   Object.entries(SHIFTED).find((pair) => pair.includes(key))?.[0];

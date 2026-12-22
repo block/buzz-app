@@ -229,12 +229,14 @@ export function useMessageKeyActions(session: RelaySession) {
           !channel.archived &&
           channel.channelType !== "solo" &&
           !!session.outbox?.supports(PIN_KIND) &&
-          pinLists(session).snapshot(row.channelId).status === "ready" &&
-          !pinPending(management.operations, row.id)
+          pinLists(session).snapshot(row.channelId).status === "ready"
         );
       },
       togglePin(row: ChannelMessage) {
-        togglePin(row, session, management.report);
+        // Checked here, so a repeated press is still consumed and never
+        // reaches the browser, where the chord may print.
+        if (!pinPending(management.operations, row.id))
+          togglePin(row, session, management.report);
       },
     };
   }, [management, editor, session]);

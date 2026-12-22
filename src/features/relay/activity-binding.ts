@@ -127,6 +127,8 @@ function signalFollower(
     ]);
     clearTimeout(timer);
     timer = undefined;
+    // A check still running covers the signals only if its answer applies.
+    await store.whenRead();
     if (disposed) return;
     const signals = waiting;
     waiting = [];

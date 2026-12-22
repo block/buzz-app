@@ -1568,6 +1568,9 @@ export class ActivityStore {
   /** Resolves once every dispatched write currently in flight has settled. */
   whenFlushed = (): Promise<void> => this.writing.then(() => {});
 
+  /** Resolves once the running reads, if any, have settled. */
+  whenRead = async (): Promise<void> => this.reading;
+
   /** Keeps a mark that just changed `previous` into `row` over the answer of a
    * read in flight, unless a live message arrived after what it covers. */
   private keepMark(

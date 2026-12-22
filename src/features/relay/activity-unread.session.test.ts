@@ -1613,22 +1613,39 @@ it("a signal's read before the other routes settle does not replace the reconnec
   expect(h.relay.reads()).toHaveLength(before + 2);
 });
 
-it("a signal is covered by the check for your own message from elsewhere", async () => {
-  const h = await signalled(0.9);
-  await h.session.unread.ensure();
-  h.receive([
-    roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 20),
-    metadata(h.relayKey, CHANNEL, CHANNEL, 20),
-  ]);
-  const live = { phase: "live", channelId: CHANNEL } as const;
-  h.receive([message(h.peer, CHANNEL, "newer", 30)], live);
-  await vi.advanceTimersByTimeAsync(5_000);
-  const before = h.relay.reads().length;
-  h.receive([message(h.viewer, CHANNEL, "from my phone", 40)], live);
-  h.signal("elsewhere");
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(h.relay.reads()).toHaveLength(before + 1);
-});
+it.each([
+  ["answered", 0, 1],
+  ["still running", 1_000, 1],
+  ["still running when another signal arrives", 1_000, 2],
+] as const)(
+  "a signal due with the check for your own message from elsewhere %s",
+  async (when, takes, reads) => {
+    const h = await signalled(0.9);
+    await h.session.unread.ensure();
+    h.receive([
+      roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 20),
+      metadata(h.relayKey, CHANNEL, CHANNEL, 20),
+    ]);
+    const live = { phase: "live", channelId: CHANNEL } as const;
+    h.receive([message(h.peer, CHANNEL, "newer", 30)], live);
+    await vi.advanceTimersByTimeAsync(5_000);
+    const before = h.relay.reads().length;
+    const { request } = h.relay.host;
+    h.relay.host.request = async (...args) => {
+      const answer = await request(...args);
+      await new Promise((done) => setTimeout(done, takes));
+      return answer;
+    };
+    h.receive([message(h.viewer, CHANNEL, "from my phone", 40)], live);
+    h.signal("elsewhere");
+    // The check starts after 1 s, and the signal is due after 1.8 s.
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(h.relay.reads()).toHaveLength(before + 1);
+    if (when.endsWith("arrives")) h.signal("another");
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(h.relay.reads()).toHaveLength(before + reads);
+  },
+);
 
 it.each([
   ["before", 0.1],

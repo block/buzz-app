@@ -1084,22 +1084,41 @@ function behindBusyChannels(flags?: unknown) {
   const read = message(peer, "read-dm", "already read", 15);
   let channels: RelayEvent[] = [];
   const byId: string[][] = [];
-  const relay = { fails: false };
+  const relay = {
+    fails: false,
+    /** Holds each read by id until it resolves. */
+    held: undefined as Promise<void> | undefined,
+    rows: [
+      conversationRow(DM, { kind: "dm", preview: dm.id }),
+      conversationRow("chat", { kind: "solo", preview: solo.id }),
+      conversationRow("read-dm", {
+        kind: "dm",
+        unread: false,
+        preview: read.id,
+      }),
+      threadRow(root.id, CHANNEL, { preview: reply.id }),
+    ],
+  };
   const marks: unknown[] = [];
   const host = {
-    query: async (filters: readonly ReadFilter[]) =>
-      filters.flatMap((filter) => {
+    query: async (filters: readonly ReadFilter[]) => {
+      const named = filters.flatMap((filter) =>
+        filter.ids ? [[...filter.ids]] : [],
+      );
+      byId.push(...named);
+      if (named.length) await relay.held;
+      return filters.flatMap((filter) => {
         if (filter.authors?.includes(viewer.pubkey) && filter["#e"])
           return [own];
         if (filter.kinds?.some((kind) => kind === 39000 || kind === 39002))
           return channels;
         if (!filter.ids) return [];
-        byId.push([...filter.ids]);
         if (relay.fails) throw new Error("unavailable");
         return [root, reply, dm, solo, read].filter((event) =>
           filter.ids?.includes(event.id),
         );
-      }),
+      });
+    },
     activityApi: {
       async request(_path: string, body?: unknown) {
         if (body !== undefined) {
@@ -1108,16 +1127,7 @@ function behindBusyChannels(flags?: unknown) {
           return Response.json(applied(intents.length));
         }
         return Response.json({
-          rows: [
-            conversationRow(DM, { kind: "dm", preview: dm.id }),
-            conversationRow("chat", { kind: "solo", preview: solo.id }),
-            conversationRow("read-dm", {
-              kind: "dm",
-              unread: false,
-              preview: read.id,
-            }),
-            threadRow(root.id, CHANNEL, { preview: reply.id }),
-          ],
+          rows: relay.rows,
           totals: totals({ dm: 1, solo: 1, thread: 1 }),
           marker: "100.6",
         });
@@ -1214,4 +1224,51 @@ it("missed messages are read once carryover finishes, and again only after a lis
   h.establish(undefined, { route: "membership", continuous: true });
   await vi.advanceTimersByTimeAsync(15_000);
   await vi.waitFor(() => expect(h.unread()).toHaveLength(3));
+});
+
+it("missed messages are read one pass at a time, and only new ones until the next repair", async () => {
+  vi.useFakeTimers();
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  // Your message from another device, in an unread conversation, has the list
+  // read again.
+  const listRead = async (at: number) => {
+    h.receive([message(h.viewer, "chat", "sent elsewhere", at)], {
+      phase: "live",
+      channelId: "chat",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+  };
+  let release = () => {};
+  const hold = () => {
+    h.upstream.held = new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  hold();
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.byId).toHaveLength(1);
+
+  // The relay lists a thread whose root it no longer has.
+  const gone = hex("e");
+  h.upstream.rows.push(threadRow(gone, CHANNEL, { preview: h.reply.id }));
+  await listRead(20);
+  expect(h.byId).toHaveLength(1);
+  release();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(1)).toEqual([[gone]]);
+  await listRead(21);
+  expect(h.byId).toHaveLength(2);
+
+  hold();
+  await h.session.unread.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(2)).toEqual([[gone]]);
+  // A repair during a read asks again after it.
+  await h.session.unread.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId).toHaveLength(3);
+  release();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(3)).toEqual([[gone]]);
 });

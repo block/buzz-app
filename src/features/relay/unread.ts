@@ -3639,6 +3639,7 @@ export function createUnread({
         error = undefined;
         sampled = true;
         repairs++;
+        retained = new Set();
         publish();
         notifyEvidence();
         void findHomes(generation);
@@ -5217,18 +5218,41 @@ export function createUnread({
     }
     return true;
   }
-  /** Reads messages the repair's newest sample missed into evidence. Does
-   * nothing until that sample is in. */
-  async function retain(
-    targets: readonly Readonly<{ channelId: string; messageId: string }>[],
-  ): Promise<void> {
+  type Retained = readonly Readonly<{ channelId: string; messageId: string }>[];
+  let retaining = false;
+  /** The newest `retain` call not yet started. */
+  let toRetain: Retained | undefined;
+  /** What the last successful pass covered, found or not. */
+  let retained: ReadonlySet<string> = new Set();
+  /** Reads messages the repair's newest sample missed into evidence, one pass
+   * at a time. Until the next repair, a pass asks only for messages the last
+   * one did not cover. Does nothing until the first sample is in. */
+  async function retain(targets: Retained): Promise<void> {
     if (closed || !sampled) return;
-    const ids = new Set(
-      targets.flatMap(({ channelId, messageId }) =>
-        allowed(channelId) && !events.has(messageId) ? [messageId] : [],
-      ),
-    );
-    await readIdsInBatches([...ids], contentKinds, true, accept);
+    toRetain = targets;
+    if (retaining) return;
+    retaining = true;
+    try {
+      while (toRetain) {
+        const ids = new Set(
+          toRetain.flatMap(({ channelId, messageId }) =>
+            allowed(channelId) ? [messageId] : [],
+          ),
+        );
+        toRetain = undefined;
+        const missing = [...ids].filter(
+          (id) => !retained.has(id) && !events.has(id),
+        );
+        const repair = repairs;
+        if (
+          (await readIdsInBatches(missing, contentKinds, true, accept)) &&
+          repair === repairs
+        )
+          retained = ids;
+      }
+    } finally {
+      retaining = false;
+    }
   }
   async function resolvePreviewsForCarryover(
     targets: readonly Readonly<{

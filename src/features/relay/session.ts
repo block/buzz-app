@@ -2312,14 +2312,13 @@ export function createRelaySession(
     // Activity lists conversations from their messages, and a repair reads only
     // the newest across many channels. Read what the relay's other unread DM,
     // Solo and thread rows show; a thread also needs its root to open. Once per
-    // list read or repair, so a failed read or an evicted message is asked for
-    // again then, and other traffic asks for nothing.
-    let retained = "";
+    // list read or repair, so other traffic asks for nothing.
+    let listed = "";
     const retainListed = () => {
       if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
       const key = `${relayActivity.listReads}:${unread.repairs()}`;
-      if (key === retained) return;
-      retained = key;
+      if (key === listed) return;
+      listed = key;
       void unread.retain(
         [...relayActivity.snapshot().rows.values()].flatMap((row) =>
           row.unread && row.kind !== "channel" && row.preview

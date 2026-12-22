@@ -106,11 +106,14 @@ import { READ_STATE_TIMESTAMP_REFUSAL } from "../src/features/relay/read-state-h
 import {
   activityApiSupported,
   activityFailure,
+  carryStateSupported,
+  followSyncSupported,
 } from "../src/features/relay/activity-api.ts";
 import {
   ActivityResponseTooLarge,
   activityIntentBody,
   activityReadPath,
+  followsReadPath,
   readActivityRequest,
   readActivityResponse,
 } from "./activity-api.mjs";
@@ -489,6 +492,8 @@ async function relayAuthority(fetch, relay, signal) {
       : {}),
     // `/buzz/v1` read state, version 2, at the one prefix the hosts allow.
     activityApi: activityApiSupported(nip11),
+    activityCarryState: carryStateSupported(nip11),
+    activityFollowSync: followSyncSupported(nip11),
     // NIP-IA snapshots require the explicit relay signing identity. The NIP-11
     // contact-key fallback used by older channel reads cannot grant this authority.
     ...(nip11.self === author ? { archiveAuthority: author } : {}),
@@ -1058,6 +1063,7 @@ const refusalTarget = new AsyncLocalStorage();
 const ACTIVITY_ROUTES = Object.freeze({
   __proto__: null,
   "/api/relay/activity": "GET",
+  "/api/relay/follows": "GET",
   "/api/relay/read-state-intents": "POST",
 });
 const json = (res, code, body) => {
@@ -1716,7 +1722,9 @@ export function relayBrokerPlugin({
               return json(res, 404, { error: "Relay read state is off" });
             const read = req.method === "GET";
             const path = read
-              ? activityReadPath(url.search)
+              ? route === "/api/relay/follows"
+                ? followsReadPath(url.search)
+                : activityReadPath(url.search)
               : "/buzz/v1/me/read-state";
             if (!path) return json(res, 400, { error: "Invalid read" });
             let body;
@@ -2165,6 +2173,8 @@ export function relayBrokerPlugin({
               directMessageAgents: currentAuthority.directMessageAgents,
               readState: true,
               activityApi: currentAuthority.activityApi === true,
+              activityCarryState: currentAuthority.activityCarryState === true,
+              activityFollowSync: currentAuthority.activityFollowSync === true,
               sidebarPreferenceWrites: true,
               sidebarSectionRemoval: true,
               sidebarSectionOrder: true,

@@ -767,9 +767,9 @@ export function useAppNavigation(
       failedOffline.current === state.attempt.id
     ) {
       failedOffline.current = undefined;
-      void navigation.retry();
+      services.navigationHost.recover(state.attempt);
     }
-  }, [navigation, state, failure, offline, relay.status]);
+  }, [services, state, failure, offline, relay.status]);
   // Stable, so the shell's page navigation renders only when pages change.
   const select = useCallback(
     (

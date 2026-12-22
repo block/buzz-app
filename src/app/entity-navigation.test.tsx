@@ -648,6 +648,45 @@ it("reopens a visit that timed out while connecting once the connection is live"
     vi.useRealTimers();
   }
 });
+it("keeps a newer username link when a timed-out visit reconnects", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    const { current, online } = offlineMessagesFixture();
+    await waitFor(() => expect(current.relay.snapshot().status).toBe("error"));
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(current.navigation.snapshot().reason).toBe("timeout");
+    const entry = current.navigation.snapshot().entry;
+    const links = [
+      `buzz://dm/open?username=avery&community=${encodeURIComponent(origin)}`,
+    ];
+    await act(async () => {
+      stop = bindDeepLinks(current.deepLinks, current.communities, {
+        take: async () => links.splice(0),
+        watch: () => () => {},
+      });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    online();
+    await act(async () => {
+      current.relay.retry();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await waitFor(() => expect(current.relay.snapshot().status).toBe("ready"));
+    // This relay lacks verified search. The link must get its own retry
+    // instead of silently reopening Messages as the relay reconnects.
+    await waitFor(() =>
+      expect(current.navigation.snapshot()).toMatchObject({
+        entry,
+        ingress: true,
+        retryable: true,
+        reason: "unavailable",
+      }),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("does not reopen a failed visit after the user has left it", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   try {

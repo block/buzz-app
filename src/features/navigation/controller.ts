@@ -133,6 +133,8 @@ export function createNavigationController(
     deadline?: number | undefined;
     /** Cancels a failed visit's reopen after sign-in. */
     reauthorizing?: () => void;
+    /** A newer link owns the next opening, even before it has a target. */
+    recoveryRetired?: true;
     /** Timed out on the shown page, which stayed: it may still answer. */
     late?: boolean;
   };
@@ -266,15 +268,25 @@ export function createNavigationController(
     const reauthorize = result.status === "failed" && result.reauthorize;
     if (reauthorize)
       effects.push(() => {
-        if (active !== operation || disposed) return;
-        operation.reauthorizing = reauthorize(() =>
-          transaction(() => {
-            if (active === operation && !disposed)
-              start(operation.attempt.focus, false, operation.attempt.sidebar);
-          }),
-        );
+        if (active !== operation || disposed || operation.recoveryRetired)
+          return;
+        operation.reauthorizing = reauthorize(() => recover(operation.attempt));
       });
     emit();
+  }
+  /** Automatic recovery can race a newer link or visit. Explicit Retry is
+   * a new user decision and still goes through navigation.retry(). */
+  function recover(attempt: OpenAttempt) {
+    transaction(() => {
+      if (
+        !disposed &&
+        active.attempt === attempt &&
+        !active.recoveryRetired &&
+        snapshot.status === "failed" &&
+        !snapshot.ingress
+      )
+        void start(attempt.focus, false, attempt.sidebar);
+    });
   }
   function start(
     focus: NavigationFocus = "content",
@@ -755,12 +767,18 @@ export function createNavigationController(
     returnTo(entryId: string) {
       return transaction(() => !disposed && history.returnTo(entryId));
     },
-    /** Withdraw a pending opening without changing history or revoking an
+    recover,
+    /** Withdraw an opening and its recovery without changing history or revoking an
      * already presented page while an incoming link finds its destination. */
     supersedeOpening() {
       transaction(() => {
-        if (!disposed && active.pending)
-          finish(active, { status: "superseded" }, "host");
+        if (disposed) return;
+        active.recoveryRetired = true;
+        if (active.reauthorizing) {
+          effects.push(active.reauthorizing);
+          delete active.reauthorizing;
+        }
+        if (active.pending) finish(active, { status: "superseded" }, "host");
       });
     },
     cancel() {

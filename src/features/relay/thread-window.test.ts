@@ -2655,6 +2655,8 @@ it("retries a stream-drop cancelled older-page read immediately on explicit load
   }
 });
 
+/** As the thread panel opens a view. */
+const lookingUp = { reading: true, latestOwn: true };
 const mine = (content: string, time: number, parent = root.id) =>
   message(viewer, channel, content, time, [
     ...(parent === root.id ? [] : [["e", root.id, "", "root"]]),
@@ -2709,7 +2711,7 @@ it("finds the viewer's latest message beyond the loaded replies once, with its e
     nested,
     overlay(40003, latest.id, "edited"),
   ]);
-  const view = h.session.thread(channel, root.id, { reading: true });
+  const view = h.session.thread(channel, root.id, lookingUp);
   await view.refresh();
   expect(view.snapshot().earlierOwn).toBe("pending");
   await vi.waitFor(() =>
@@ -2735,7 +2737,7 @@ it("finds the viewer's latest message beyond the loaded replies once, with its e
 it("shows the found message once when the pages reach it", async () => {
   const latest = mine("latest", 3);
   const h = await longThread([latest]);
-  const view = h.session.thread(channel, root.id, { reading: true });
+  const view = h.session.thread(channel, root.id, lookingUp);
   await view.refresh();
   await vi.waitFor(() =>
     expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
@@ -2765,7 +2767,7 @@ it.each([
       h.traffic.established(channel, undefined, [channel]);
     };
     connect();
-    const view = h.session.thread(channel, root.id, { reading: true });
+    const view = h.session.thread(channel, root.id, lookingUp);
     await view.refresh();
     await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
     const windows = () => h.requests.filter(([f]) => f?.thread_window).length;
@@ -2790,13 +2792,13 @@ it.each([
 
 it("tells a thread the viewer never posted in from a failed lookup", async () => {
   const none = await longThread([mine("nested", 4, reply(0).id)]);
-  const empty = none.session.thread(channel, root.id, { reading: true });
+  const empty = none.session.thread(channel, root.id, lookingUp);
   await empty.refresh();
   await vi.waitFor(() => expect(empty.snapshot().earlierOwn).toBe("none"));
   const failing = await longThread([mine("latest", 3)], async () => {
     throw new ReadError("invalid-response", "refused");
   });
-  const view = failing.session.thread(channel, root.id, { reading: true });
+  const view = failing.session.thread(channel, root.id, lookingUp);
   await view.refresh();
   await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
   await view.refresh();
@@ -2807,15 +2809,22 @@ it("tells a thread the viewer never posted in from a failed lookup", async () =>
   expect(lookups(failing.requests)).toBe(1);
 });
 
-it("asks nothing when the viewer's message or the whole thread is loaded", async () => {
+it("asks nothing when the viewer's message or the whole thread is loaded, or no reply box needs it", async () => {
   const h = await longThread([mine("latest", 400)]);
-  const loaded = h.session.thread(channel, root.id, { reading: true });
+  const loaded = h.session.thread(channel, root.id, lookingUp);
   await loaded.refresh();
   expect(loaded.snapshot().canLoadMore).toBe(true);
   expect(loaded.snapshot().earlierOwn).toBeUndefined();
   expect(lookups(h.requests)).toBe(0);
+  // A reader without a reply box that starts from it, such as a huddle's.
+  const older = await longThread([mine("latest", 3)]);
+  const reader = older.session.thread(channel, root.id, { reading: true });
+  await reader.refresh();
+  expect(reader.snapshot().canLoadMore).toBe(true);
+  expect(reader.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(older.requests)).toBe(0);
   const short = await setup(serving([reply(0)]));
-  const whole = short.session.thread(channel, root.id, { reading: true });
+  const whole = short.session.thread(channel, root.id, lookingUp);
   await whole.refresh();
   expect(whole.snapshot().earlierOwn).toBeUndefined();
   expect(lookups(short.requests)).toBe(0);
@@ -2830,7 +2839,7 @@ it("a message sent before the lookup answers settles it", async () => {
     await waiting;
     return found;
   });
-  const view = h.session.thread(channel, root.id, { reading: true });
+  const view = h.session.thread(channel, root.id, lookingUp);
   await view.refresh();
   expect(view.snapshot().earlierOwn).toBe("pending");
   h.traffic.receive([mine("sent now", 600)]);
@@ -2872,7 +2881,7 @@ it("looks for the viewer's latest message directly in an opened branch", async (
   const view = h.session.thread(channel, anchor.id, {
     exact: true,
     subthread: true,
-    reading: true,
+    ...lookingUp,
   });
   await view.refresh({ messageId: anchor.id });
   await vi.waitFor(() =>
@@ -2894,7 +2903,7 @@ it("stops after four pages of replies deleted since the relay answered", async (
     }
     return (f["#e"] ?? []).map((id) => overlay(5, id));
   });
-  const view = h.session.thread(channel, root.id, { reading: true });
+  const view = h.session.thread(channel, root.id, lookingUp);
   await view.refresh();
   await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"), {
     timeout: 4_000,

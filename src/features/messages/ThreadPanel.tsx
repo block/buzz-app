@@ -549,6 +549,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
+          latestOwn: true,
           ...(localOnly && { localOnly }),
         });
         prior?.view.dispose();
@@ -689,6 +690,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
+        latestOwn: true,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
       });

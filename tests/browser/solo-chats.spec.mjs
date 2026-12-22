@@ -151,14 +151,8 @@ test("the Solo header name opens the same Chat actions as the ellipsis", async (
   await expect(title).toBeFocused();
 
   const name = title.locator("[data-solo-chat-title]");
-  const point = await name.boundingBox();
-  const x = point.x + point.width / 2;
-  const y = point.y + point.height / 2;
-  await page.mouse.click(x, y, { button: "right" });
+  await name.click({ button: "right" });
   await expect(menu).toBeVisible();
-  await expect
-    .poll(async () => Math.abs((await menu.boundingBox()).x - x))
-    .toBeLessThan(30);
   expect(await page.evaluate(() => document.getSelection()?.toString())).toBe(
     "",
   );

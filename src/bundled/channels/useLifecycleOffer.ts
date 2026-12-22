@@ -1,10 +1,9 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import type { ChannelSummary } from "../../features/relay/contracts";
 import type { RelaySession } from "../../features/relay/session";
 import {
   lifecycleOffer,
   ownerEvidence,
-  type ChannelLifecycleSettings,
 } from "../../features/relay/channel-lifecycle-protocol";
 
 export type LifecycleSession = Pick<
@@ -15,15 +14,8 @@ export type LifecycleSession = Pick<
 /**
  * Lifecycle actions from the session's live channel state, ready when a
  * surface opens. Owner-agent evidence comes from the shared profile cache; a
- * missing owner profile is fetched in the background.
- *
- * Archive, Unarchive and Delete are also checked against the channel's
- * current roster, which the held state can predate (a viewer demoted by the
- * next authority during a handoff still holds the old role). The surface
- * shows them disabled (`checking`) until that answer arrives, and not at all
- * if it cannot be read. The check is one read for the one channel, when the
- * surface mounts (a menu mounts its items only when opened), never on a list
- * render. Confirmation rechecks again before sending.
+ * missing owner profile is fetched in the background. Confirmation rechecks
+ * everything against fresh relay state.
  */
 export function useLifecycleOffer(
   { viewer = "", profiles, channelLifecycle }: LifecycleSession,
@@ -65,37 +57,5 @@ export function useLifecycleOffer(
       stop();
     };
   }, [agentOwner, available, owners, profiles]);
-  const offer = lifecycleOffer(channel, viewer, agentOwner);
-  const privileged =
-    !!offer && (offer.canArchive || offer.canUnarchive || offer.canDelete);
-  const key = `${channel.id}:${!!channel.archived}:${channel.viewerRole}:${agentOwner}`;
-  const [answer, setAnswer] = useState<{
-    key: string;
-    settings?: ChannelLifecycleSettings;
-  }>();
-  useEffect(() => {
-    if (!available || !privileged) return;
-    const controller = new AbortController();
-    channelLifecycle.load(channel.id, controller.signal).then(
-      (settings) => {
-        if (!controller.signal.aborted) setAnswer({ key, settings });
-      },
-      () => {
-        if (!controller.signal.aborted) setAnswer({ key });
-      },
-    );
-    return () => controller.abort();
-  }, [available, privileged, key, channel.id, channelLifecycle]);
-  if (!offer) return undefined;
-  const current = answer?.key === key ? answer : undefined;
-  if (!privileged || !available) return { ...offer, checking: false };
-  if (!current) return { ...offer, checking: true };
-  const settings = current.settings;
-  return {
-    ...offer,
-    canArchive: !!settings && offer.canArchive && settings.canArchive,
-    canUnarchive: !!settings && offer.canUnarchive && settings.canUnarchive,
-    canDelete: !!settings && offer.canDelete && settings.canDelete,
-    checking: false,
-  };
+  return lifecycleOffer(channel, viewer, agentOwner);
 }

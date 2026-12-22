@@ -32,7 +32,6 @@ export function ChannelUnarchiveButton({
         type="button"
         size="sm"
         variant="prominent"
-        disabled={offer.checking}
         onClick={(event) => unarchive(event.currentTarget)}
       >
         Unarchive
@@ -94,7 +93,6 @@ export function ChannelLifecycleActions({
       {canToggleArchive && (
         <Button
           ref={retire}
-          disabled={permissions.checking}
           onClick={(event) =>
             choose(
               permissions.canUnarchive ? "unarchive" : "archive",
@@ -110,7 +108,6 @@ export function ChannelLifecycleActions({
         <Button
           ref={retire}
           variant="destructive"
-          disabled={permissions.checking}
           onClick={(event) => choose("delete", event.currentTarget)}
         >
           <TrashIcon size={16} aria-hidden="true" />

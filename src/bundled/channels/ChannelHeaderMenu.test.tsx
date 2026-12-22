@@ -43,16 +43,7 @@ function harness(value: ChannelSummary | undefined = channel) {
   };
   const load = vi.fn(async () => details);
   const save = vi.fn(async () => {});
-  // The channel's current roster agrees with what the held state offers.
-  const lifecycleLoad = vi.fn(async (channelId: string) => ({
-    channelId,
-    channelType: "stream" as const,
-    canArchive: true,
-    canUnarchive: true,
-    canDelete: true,
-    canLeave: true,
-    canHide: false,
-  }));
+  const lifecycleLoad = vi.fn();
   const run = vi.fn();
   const session = {
     channelDetails: {
@@ -110,12 +101,7 @@ it("loads details only on demand, offers lifecycle actions from live state, and 
     screen.getAllByRole("menuitem").map((item) => item.textContent),
   ).toEqual(["View channel details", "Archive channel", "Delete channel"]);
   expect(h.load).not.toHaveBeenCalled();
-  // One read of this channel's current roster, made when the menu opened.
-  expect(h.lifecycleLoad).toHaveBeenCalledOnce();
-  expect(h.lifecycleLoad).toHaveBeenCalledWith(
-    channel.id,
-    expect.any(AbortSignal),
-  );
+  expect(h.lifecycleLoad).not.toHaveBeenCalled();
   expect(h.run).not.toHaveBeenCalled();
   expect(h.save).not.toHaveBeenCalled();
   await user.click(
@@ -415,7 +401,7 @@ it.each([true, false])(
     expect(!!screen.queryByRole("menuitem", { name: "Delete chat" })).toBe(
       owner,
     );
-    expect(h.lifecycleLoad).toHaveBeenCalledTimes(owner ? 1 : 0);
+    expect(h.lifecycleLoad).not.toHaveBeenCalled();
     expect(h.run).not.toHaveBeenCalled();
   },
 );

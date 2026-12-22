@@ -79,7 +79,7 @@ export function ChannelLifecycleMenu({
           )}
           {(state.canArchive || state.canUnarchive) && (
             <MenuItem
-              disabled={disabled || state.checking}
+              disabled={disabled}
               onClick={() =>
                 choose(state.canUnarchive ? "unarchive" : "archive")
               }
@@ -93,7 +93,7 @@ export function ChannelLifecycleMenu({
           {state.canDelete && (
             <MenuItem
               tone="danger"
-              disabled={disabled || state.checking}
+              disabled={disabled}
               onClick={() => choose("delete")}
             >
               <MenuIcon>

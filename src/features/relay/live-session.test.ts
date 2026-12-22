@@ -1051,51 +1051,57 @@ it("a deleted saved message goes when a retry succeeds after an older page lande
     h.owner.dispose();
   }
 });
-it("a saved head's replacement shows, and pages on from, the relay's head while late rows are still read", async () => {
-  // A relay that releases scheduled sends has catch-up read on below the head.
-  const records: SavedHead[] = [];
-  const h = reconnectHarness(
-    { persistence: savedHeads(records) },
-    { liveLag: 3660 },
-  );
-  try {
-    const saved = message(h.alice, "c", "saved", 10),
-      replayed = message(h.alice, "c", "replayed", 100),
-      oldest = message(h.alice, "c", "oldest", 110),
-      newest = message(h.alice, "c", "newest", 120);
-    records.push({
-      channelId: "c",
-      savedAt: Date.now() - 60 * 60 * 1000,
-      events: h.page("head", [saved], saved),
-      profiles: [],
-    });
-    await h.list(["d"]);
-    h.live.state({ status: "connected", routes: [] });
-    h.live.established("d");
-    await flush();
-    h.owner.session.channels.ensure("c");
-    await flush();
-    // The replay lands before its channel is established.
-    h.live.receive([replayed, oldest, newest]);
-    h.live.established("c");
-    await flush();
-    const head = h.reads().at(-1);
-    assert(head);
-    head.respond(h.page("head", [oldest, newest], oldest));
-    await flush();
-    const late = h.reads().find((entry) => entry.filters[0]?.before_id);
-    expect(late?.filters[0]).toMatchObject({ before_id: oldest.id });
-    expect(h.rows()).toEqual([oldest.id, newest.id]);
-    const before = new Set(h.reads());
-    h.owner.session.channels.loadOlder("c");
-    await flush();
-    expect(
-      h.reads().filter((entry) => !before.has(entry))[0]?.filters[0],
-    ).toMatchObject({ until: oldest.created_at, before_id: oldest.id });
-  } finally {
-    h.owner.dispose();
-  }
-});
+it.each([
+  ["with older history", true],
+  ["of a whole channel", false],
+])(
+  "a saved head %s gives way to the relay's head, and pages on from it, while late rows are still read",
+  async (_name, more) => {
+    // A relay that releases scheduled sends has catch-up read on below the head.
+    const records: SavedHead[] = [];
+    const h = reconnectHarness(
+      { persistence: savedHeads(records) },
+      { liveLag: 3660 },
+    );
+    try {
+      const saved = message(h.alice, "c", "saved", 10),
+        replayed = message(h.alice, "c", "replayed", 100),
+        oldest = message(h.alice, "c", "oldest", 110),
+        newest = message(h.alice, "c", "newest", 120);
+      records.push({
+        channelId: "c",
+        savedAt: Date.now() - 60 * 60 * 1000,
+        events: h.page("head", [saved], more ? saved : null),
+        profiles: [],
+      });
+      await h.list(["d"]);
+      h.live.state({ status: "connected", routes: [] });
+      h.live.established("d");
+      await flush();
+      h.owner.session.channels.ensure("c");
+      await flush();
+      // The replay lands before its channel is established.
+      h.live.receive([replayed, oldest, newest]);
+      h.live.established("c");
+      await flush();
+      const head = h.reads().at(-1);
+      assert(head);
+      head.respond(h.page("head", [oldest, newest], oldest));
+      await flush();
+      const late = h.reads().find((entry) => entry.filters[0]?.before_id);
+      expect(late?.filters[0]).toMatchObject({ before_id: oldest.id });
+      expect(h.rows()).toEqual([oldest.id, newest.id]);
+      const before = new Set(h.reads());
+      h.owner.session.channels.loadOlder("c");
+      await flush();
+      expect(
+        h.reads().filter((entry) => !before.has(entry))[0]?.filters[0],
+      ).toMatchObject({ until: oldest.created_at, before_id: oldest.id });
+    } finally {
+      h.owner.dispose();
+    }
+  },
+);
 it("a saved head read from disk after catch-up asked for the head is still replaced by it", async () => {
   const records: SavedHead[] = [];
   let load!: () => void;

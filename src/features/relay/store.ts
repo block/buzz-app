@@ -6345,7 +6345,11 @@ export function createChannelStore(
           // The reads below can wait: rows show, and paging continues, from
           // the head meanwhile.
           moveCursor(retained, head.cursor);
-          setWindow(retained, { historyLimited: false, loadingOlder: false });
+          setWindow(retained, {
+            hasMore: head.hasMore,
+            historyLimited: false,
+            loadingOlder: false,
+          });
           retained.events = retained.events.filter((event) =>
             delivered.has(event.id),
           );

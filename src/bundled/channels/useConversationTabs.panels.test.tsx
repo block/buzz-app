@@ -190,7 +190,7 @@ it.each([
     );
     expect(draft).toHaveValue("Unfinished reply");
     // A link opened again keeps its tab and asks it to show the link again.
-    act(() => workspace.open(entries[49], false, undefined, true));
+    act(() => workspace.open(entries[49], false, undefined, undefined, true));
     expect(screen.getByRole("textbox", { name: "Draft target-49" })).toBe(
       draft,
     );

@@ -181,6 +181,26 @@ const reopening = (
     ? { ...next, channelContext: kept }
     : found;
 };
+/** `next` in the tab `found` has, if any: it keeps the tab's count of repeat openings,
+ * one higher for a link, and the tab's identity while its context is the same. */
+const repeatOpening = (
+  found: PanelOpening | undefined,
+  next: PanelOpening,
+  fromLink: boolean,
+): PanelOpening => {
+  if (!found) return next;
+  const openRequest = fromLink
+    ? (found.openRequest ?? 0) + 1
+    : found.openRequest;
+  if (openRequest === undefined || openRequest === next.openRequest)
+    return next;
+  return {
+    ...next,
+    openRequest,
+    ...(next === found && { instance: openingInstance(found) }),
+  };
+};
+const openingInstance = (entry: PanelOpening) => entry.instance ?? entry;
 const sameContext = (a: PanelOpening, b: PanelOpening) =>
   a.channelId === b.channelId &&
   a.rootId === b.rootId &&
@@ -453,10 +473,7 @@ export function useConversationTabs({
           ? wanted
           : undefined;
       const chosen = retarget || existing || wanted;
-      const selected =
-        fromLink && found && chosen
-          ? { ...chosen, openRequest: (found.openRequest ?? 0) + 1 }
-          : chosen;
+      const selected = chosen && repeatOpening(found, chosen, fromLink);
       // Timeline actions replace transient details, never retained channel tools.
       const retained = append
         ? entryList.current
@@ -484,11 +501,10 @@ export function useConversationTabs({
         panelHistory.current.onVisitPanel?.(selected);
       setEntries(updated);
       // A transcript left in a side pane since hidden opens as a new one does.
-      const kept = existing ?? replace;
       const onScreen =
-        !!kept &&
+        !!replace &&
         (tabState.getSelection().paneShown ||
-          entryPane(tabState.getMainEntries(), kept) === "main");
+          entryPane(tabState.getMainEntries(), replace) === "main");
       const placed =
         pane ??
         (selected && !onScreen && mainTabStrip && opensOverView(selected.panel)
@@ -563,16 +579,21 @@ export function useConversationTabs({
       if (!panelActive(entry)) return false;
       const next = panels.resolve(target);
       if (!next) return false;
-      const candidate = { ...entry, panel: next, target };
+      // The repeat count and identity belong to this panel's own tab.
+      const { openRequest: _count, instance: _instance, ...origin } = entry;
+      const candidate = { ...origin, panel: next, target };
       const existing = entryList.current.find(
         (item) => panelTabId(item) === panelTabId(candidate),
       );
       // An open tab takes this panel's context, as a link's does in `open`.
       const wanted = reopening(existing, candidate);
-      const replacement =
+      const replacement = repeatOpening(
+        existing,
         existing && existing.target === target && sameContext(existing, wanted)
           ? existing
-          : wanted;
+          : wanted,
+        true,
+      );
       if (historyPanel(replacement))
         panelHistory.current.onVisitPanel?.(replacement);
       entryList.current = entryList.current
@@ -597,6 +618,7 @@ export function useConversationTabs({
         true,
         undefined,
         inMain(entry) ? "main" : "side",
+        true,
       );
       return true;
     },
@@ -1249,7 +1271,7 @@ export function useConversationTabs({
       visitTab.shown.add(id);
     return {
       id,
-      instance: entry,
+      instance: openingInstance(entry),
       label: entry.panel.title,
       ...(entry.channelContext && {
         icon: entry.panel.tabIcon ? (
@@ -1304,7 +1326,7 @@ export function useConversationTabs({
             pane={main ? "main" : "side"}
             panel={entry.panel}
             contentKey={panelContentTarget(entry)}
-            opening={entry}
+            opening={openingInstance(entry)}
             target={entry.target}
             openRequest={entry.openRequest}
             context={panelContext(entry)}

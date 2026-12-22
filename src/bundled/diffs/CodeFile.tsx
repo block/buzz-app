@@ -44,6 +44,7 @@ export function CodeFile({
   selected,
   scrollToSelected = false,
   windowed = false,
+  nested = false,
 }: {
   name: string;
   contents: string;
@@ -54,6 +55,9 @@ export function CodeFile({
   scrollToSelected?: boolean;
   /** Draw only the lines near the screen of the element it scrolls in. */
   windowed?: boolean;
+  /** Drawn inside a link in a row that scrolls sideways: the code takes no
+   * focus of its own, and a swipe past its edge scrolls the row. */
+  nested?: boolean;
 }) {
   const language = codeLanguage(name);
   // A final newline ends the last line; it does not start another.
@@ -107,12 +111,16 @@ export function CodeFile({
       // The lines not drawn keep their height.
       disableVirtualizationBuffers: !virtualizer,
       overflow: "scroll",
+      // The library stops sideways swipes at the code's edge.
+      ...(nested && {
+        unsafeCSS: "[data-code] { overscroll-behavior-x: auto; }",
+      }),
       tokenizeMaxLineLength,
       onPostRender: (node) => {
         const root = node.shadowRoot;
         if (root?.querySelector("[data-error-wrapper]")) setFailed(true);
         const code = root?.querySelector("code");
-        if (code) {
+        if (code && !nested) {
           // The code scrolls sideways on its own.
           code.tabIndex = 0;
           code.setAttribute("role", "region");
@@ -159,6 +167,7 @@ export function CodeFile({
     start,
     end,
     windowed,
+    nested,
   ]);
   useEffect(() => {
     instance.current?.setSelectedLines(selected ?? null);
@@ -186,13 +195,10 @@ export function CodeFile({
   }, [scrollToSelected, ready, selected]);
   if (failed || !ready)
     return (
-      // biome-ignore lint/a11y/useSemanticElements: Keyboard-scrollable plain text while the highlighter loads.
       <pre
         className={styles.raw}
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: The raw scrollport needs keyboard panning.
-        tabIndex={0}
-        role="region"
-        aria-label={label}
+        // Keyboard-scrollable plain text while the highlighter loads.
+        {...(!nested && { tabIndex: 0, role: "region", "aria-label": label })}
       >
         {start !== undefined && end !== undefined
           ? text

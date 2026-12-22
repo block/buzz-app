@@ -270,21 +270,53 @@ it("pages older to a read frontier in one read, revalidating the root once", asy
   await h.view.loadMore(() => 50);
   const read = h.requests.slice(before);
   expect(read[0]).toEqual([{ ids: [root.id], "#h": [channel], limit: 1 }]);
-  expect(read.slice(1).map(([f]) => f?.limit)).toEqual([50, 100, 100]);
+  expect(read.slice(1).map(([f]) => f?.limit)).toEqual([50, 50, 50, 50]);
   expect(h.view.snapshot()).toMatchObject({
     status: "ready",
     canLoadMore: true,
   });
   expect(h.view.snapshot().replies[0]?.createdAt).toBeLessThanOrEqual(50);
-  expect(h.view.snapshot().replies).toHaveLength(260);
-  // A refresh re-reads all of it, and the next page continues past it.
-  const refreshed = h.requests.length;
+});
+it("reads larger pages only while the frontier is before the root, and refreshes the same range", async () => {
+  const relay = serving(Array.from({ length: 303 }, (_, n) => reply(n)));
+  let frontier = 0;
+  const h = await setup((f) => {
+    // A read synced from another device while the first older page loads.
+    if (f.until !== undefined) frontier = root.created_at;
+    return relay(f);
+  });
   await h.view.refresh();
-  expect(h.requests.slice(refreshed + 1).map(([f]) => f?.limit)).toEqual([
-    10, 50, 50, 50, 50, 50,
+  let before = h.requests.length;
+  await h.view.loadMore(() => frontier);
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([
+    100, 50, 50, 50, 50,
   ]);
-  await h.view.loadMore();
   expect(h.view.snapshot().replies).toHaveLength(303);
+  before = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([
+    10, 50, 50, 50, 50, 50, 50,
+  ]);
+});
+it("keeps larger pages within the page limit", async () => {
+  // One reply per window, so the limit is reached without 2,500 replies.
+  const h = await setup((f) => {
+    if (f.ids) return [root];
+    const row = reply(((f.until ?? 1010) - 10) * 3 - 3);
+    return [row, bounds(f, { created_at: row.created_at, id: row.id })];
+  });
+  await h.view.refresh();
+  let before = h.requests.length;
+  await h.view.loadMore(() => 0);
+  const limits = h.requests.slice(before + 1).map(([f]) => f?.limit);
+  expect(limits).toEqual([...Array(24).fill(100), 50]);
+  expect(h.view.snapshot()).toMatchObject({
+    canLoadMore: false,
+    limited: true,
+  });
+  before = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(before + 1)).toHaveLength(50);
 });
 it("reads a shallow frontier without loading large older replies", async () => {
   const large = "x".repeat(30 * 1024);
@@ -317,7 +349,7 @@ it("stops a frontier load when the frontier moves past the loaded replies", asyn
     ]),
   );
   const relay = serving(replies);
-  let frontier = 0;
+  let frontier = 1;
   const h = await setup((f) => {
     // A read synced from another device while the first older page loads.
     if (f.until !== undefined) frontier = Infinity;
@@ -344,7 +376,7 @@ it("resumes a failed frontier load from the page that failed", async () => {
     return relay(f);
   });
   await h.view.refresh();
-  await h.view.loadMore(() => 0);
+  await h.view.loadMore(() => 1);
   expect(h.view.snapshot().status).toBe("error");
   fail = false;
   const retry = h.requests.length;
@@ -1527,7 +1559,7 @@ it("keeps a read view's rows through repeated transient failures and recovers un
     expect(recovery.snapshot()).toMatchObject({ recovering: true, attempt: 0 });
     // Recovery waits 1 s, then 2 s: no read starts in between, and demand
     // for older pages, here to the oldest reply, waits with it.
-    void view.loadMore(() => 0);
+    void view.loadMore(() => 1);
     expect(view.snapshot().readKind).toBe("older");
     await vi.advanceTimersByTimeAsync(999);
     expect(attempts()).toBe(4);

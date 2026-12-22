@@ -3738,7 +3738,6 @@ function Composer({
       return;
     }
     const retargeted = seedTarget.current !== replyParentId;
-    seedTarget.current = replyParentId;
     if (seedRestored.current && seedSource) {
       seedRestored.current = false;
       if (!retargeted)
@@ -3758,25 +3757,28 @@ function Composer({
       const kept = valueRef.current.recipients.filter(
         (item) => item.explicit || !stale.has(item.pubkey),
       );
-      if (
-        retargeted &&
-        seedSource &&
-        !submission &&
-        !sendPending &&
-        kept.length !== valueRef.current.recipients.length
-      ) {
+      // A swap that can't happen yet, as while a send is pending, is tried
+      // again: the target counts as seen only once its swap is settled.
+      if (!retargeted || submission) seedTarget.current = replyParentId;
+      else if (seedSource && !sendPending) {
         const next = seedMentions(session, seedSource).recipients.filter(
           (item) => !kept.some((other) => other.pubkey === item.pubkey),
         );
+        // Nothing of Buzz's is left in the draft: there is nothing to swap.
+        const swaps = kept.length !== valueRef.current.recipients.length;
         if (
+          !swaps ||
           replaceRecipients(
             [...kept, ...next].map(({ pubkey, name }) => ({ pubkey, name })),
           )
-        )
-          seededKeys.current = next.map((item) => item.pubkey);
+        ) {
+          if (swaps) seededKeys.current = next.map((item) => item.pubkey);
+          seedTarget.current = replyParentId;
+        }
       }
       return;
     }
+    seedTarget.current = replyParentId;
     if (
       seedClosed.current ||
       !seedSource ||

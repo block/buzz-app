@@ -351,6 +351,8 @@ test("a long pasted text with links shows before its chips", async ({
   page,
   app,
 }) => {
+  // Once populated, the chips wrap the lines below the initial scroll target.
+  await page.setViewportSize({ width: 960, height: 780 });
   await open(page, app);
   const input = page.getByRole("textbox", {
     name: "Message #Alpha",
@@ -359,7 +361,7 @@ test("a long pasted text with links shows before its chips", async ({
   const text = Array.from(
     { length: 40 },
     (_, line) =>
-      `Line ${line} of the notes links https://example.com/notes/${line} for review.`,
+      `Line ${line} of the weekly update links to https://example.com/notes/${line} for discussion at the next review.`,
   ).join("\n");
   await input.click();
   await input.pressSequentially("Notes: ");
@@ -379,18 +381,24 @@ test("a long pasted text with links shows before its chips", async ({
     };
   }, text);
   expect(pasted).toEqual({ value: `Notes: ${text}`, chips: 0 });
-  await expect(input.locator("[data-source]")).toHaveCount(40);
+  // The editor creates empty hosts before React adds the link labels.
+  await expect(input.locator("[data-source]:not(:empty)")).toHaveCount(40);
   await expect(input).toHaveJSProperty("value", `Notes: ${text}`);
-  // The caret stays after the pasted text once its chips render.
+  // The caret stays after the pasted text and in view once its chips render.
   expect(
     await input.evaluate((element) => {
       const caret = getSelection()?.getRangeAt(0);
       const after = document.createRange();
       after.setStart(caret.endContainer, caret.endOffset);
       after.setEnd(element, element.childNodes.length);
-      return caret.collapsed && after.toString();
+      const box = caret.getBoundingClientRect();
+      const viewport = element.getBoundingClientRect();
+      return {
+        atEnd: caret.collapsed && !after.toString(),
+        visible: box.bottom > viewport.top && box.top < viewport.bottom,
+      };
     }),
-  ).toBe("");
+  ).toEqual({ atEnd: true, visible: true });
   await input.press("ControlOrMeta+z");
   await expect(input).toHaveJSProperty("value", "Notes: ");
   await input.press("ControlOrMeta+Shift+z");

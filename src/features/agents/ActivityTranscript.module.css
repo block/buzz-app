@@ -190,6 +190,20 @@
   overflow: hidden;
 }
 
+.flatRun {
+  display: block;
+}
+
+.hiddenSummary {
+  display: none;
+}
+
+.flatRunBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
 .editCard {
   border: 1px solid var(--border-standard);
   border-radius: var(--radius-lg);
@@ -619,6 +633,12 @@
 html[data-keyboard-navigation] .disclosure > summary:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+}
+
+html[data-keyboard-navigation]
+  :is(.cluster, .editCard, .failureCard)
+  > summary:focus-visible {
+  outline-offset: -2px;
 }
 
 @container transcript (max-width: 520px) {

@@ -81,6 +81,7 @@ export type TurnSegment =
       kind: "work-group";
       id: string;
       items: readonly TranscriptItem[];
+      clustered: boolean;
       summary: string;
       durationMs?: number;
       hasRunning: boolean;
@@ -216,10 +217,13 @@ export function unwrapShellCommand(raw: string): ParsedCommand {
     const line = rawLine.trim();
     if (!line || line.startsWith("#")) continue;
     if (inHeader) {
-      if (/^set\s+-[a-z]+(?:\s+-o\s+\w+)*$/i.test(line)) continue;
-      const cdOnly = /^cd\s+(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))\s*;?$/.exec(
-        line,
-      );
+      if (line === "\\" || /^set\s+-[a-z]+(?:\s+-o\s+\w+)*$/i.test(line)) {
+        continue;
+      }
+      const cdOnly =
+        /^cd\s+(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))\s*(?:(?:&&|;)\s*\\?|\\)?$/.exec(
+          line,
+        );
       if (cdOnly) {
         const rawDir = cdOnly[1] ?? cdOnly[2] ?? cdOnly[3] ?? "";
         const parts = rawDir.replace(/\/+$/, "").split("/").filter(Boolean);
@@ -231,8 +235,17 @@ export function unwrapShellCommand(raw: string): ParsedCommand {
     kept.push(line);
   }
 
-  let first = kept[0] ?? command.trim();
-  first = extractCd(first);
+  let first = "";
+  for (const candidate of kept) {
+    const stripped = extractCd(
+      cwd ? candidate.replace(/^(?:&&|;)\s*/, "") : candidate,
+    );
+    if (stripped && stripped !== "\\") {
+      first = stripped;
+      break;
+    }
+  }
+  if (!first) first = command.trim();
 
   return { command: first, ...(cwd ? { cwd } : {}) };
 }
@@ -583,6 +596,8 @@ function parseUnifiedDiffsFromOutput(item: ToolItem): ParsedDiff[] {
   let inHunk = false;
   let oldLine = 1;
   let newLine = 1;
+  let oldRemaining = 0;
+  let newRemaining = 0;
   let fileIndex = 0;
 
   const ensureCurrent = (path?: string) => {
@@ -623,14 +638,19 @@ function parseUnifiedDiffsFromOutput(item: ToolItem): ParsedDiff[] {
   for (let i = 0; i < rawLines.length; i++) {
     const raw = rawLines[i] ?? "";
     const next = rawLines[i + 1];
+    const remainingInHunk = inHunk && (oldRemaining > 0 || newRemaining > 0);
 
-    if (raw.startsWith("diff --git ")) {
+    if (!remainingInHunk && raw.startsWith("diff --git ")) {
       flush();
       inHunk = false;
       continue;
     }
 
-    if (raw.startsWith("--- ") && next?.startsWith("+++ ")) {
+    if (
+      !remainingInHunk &&
+      raw.startsWith("--- ") &&
+      next?.startsWith("+++ ")
+    ) {
       flush();
       inHunk = false;
       const oldPath = raw.slice(4).trim().replace(/^a\//, "");
@@ -648,16 +668,23 @@ function parseUnifiedDiffsFromOutput(item: ToolItem): ParsedDiff[] {
       continue;
     }
 
-    const hunk = /^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@/.exec(raw);
-    if (hunk) {
-      ensureCurrent();
-      inHunk = true;
-      oldLine = Number.parseInt(hunk[1] ?? "1", 10);
-      newLine = Number.parseInt(hunk[2] ?? "1", 10);
-      continue;
+    if (!remainingInHunk) {
+      const hunk = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/.exec(
+        raw,
+      );
+      if (hunk) {
+        ensureCurrent();
+        oldLine = Number.parseInt(hunk[1] ?? "1", 10);
+        oldRemaining = hunk[2] !== undefined ? Number.parseInt(hunk[2], 10) : 1;
+        newLine = Number.parseInt(hunk[3] ?? "1", 10);
+        newRemaining = hunk[4] !== undefined ? Number.parseInt(hunk[4], 10) : 1;
+        inHunk = true;
+        continue;
+      }
     }
 
     if (!inHunk) continue;
+    if (raw === "\\ No newline at end of file") continue;
 
     const target = ensureCurrent();
     if (raw.startsWith("+")) {
@@ -667,6 +694,7 @@ function parseUnifiedDiffsFromOutput(item: ToolItem): ParsedDiff[] {
         newLine: newLine++,
         text: raw.slice(1),
       });
+      if (newRemaining > 0) newRemaining--;
     } else if (raw.startsWith("-")) {
       target.removed++;
       target.lines.push({
@@ -674,6 +702,7 @@ function parseUnifiedDiffsFromOutput(item: ToolItem): ParsedDiff[] {
         oldLine: oldLine++,
         text: raw.slice(1),
       });
+      if (oldRemaining > 0) oldRemaining--;
     } else if (raw.startsWith(" ")) {
       target.lines.push({
         kind: "context",
@@ -681,6 +710,8 @@ function parseUnifiedDiffsFromOutput(item: ToolItem): ParsedDiff[] {
         newLine: newLine++,
         text: raw.slice(1),
       });
+      if (oldRemaining > 0) oldRemaining--;
+      if (newRemaining > 0) newRemaining--;
     }
   }
 
@@ -698,16 +729,29 @@ export function computeDiffSummary(item: ToolItem): DiffSummary {
   return { added, removed, hunks };
 }
 
+export function walkItems(
+  items: readonly TranscriptItem[],
+  visit: (item: TranscriptItem) => void,
+): void {
+  for (const item of items) {
+    visit(item);
+    if (item.type === "tool" && item.children?.length) {
+      walkItems(item.children, visit);
+    }
+  }
+}
+
 export function isToolOwnFailure(item: ToolItem): boolean {
   return item.status === "failed" || item.status === "terminated";
 }
 
 export function countFailedChildren(item: ToolItem): number {
-  return (
-    item.children?.filter(
-      (child) => child.type === "tool" && isToolOwnFailure(child),
-    ).length ?? 0
-  );
+  if (!item.children?.length) return 0;
+  let count = 0;
+  walkItems(item.children, (child) => {
+    if (child.type === "tool" && isToolOwnFailure(child)) count++;
+  });
+  return count;
 }
 
 export function isToolRunning(item: ToolItem): boolean {
@@ -734,18 +778,48 @@ export function isFailureTurn(turn: TranscriptTurn): boolean {
   return Boolean(turn.error) || turn.outcome === "error";
 }
 
-export function itemMatchesFilter(
-  item: TranscriptItem,
-  filter: FilterMode,
-): boolean {
-  if (filter === "all") return true;
-  if (filter === "replies") return isReplyItem(item);
-  if (filter === "edits") return isEditItem(item);
-  if (filter === "failed") return isFailureItem(item);
-  return true;
+/** Collects items matching a filter in chronological order, traversing nested
+ * script children (e.g. Codex CodeMode calls) so counts and filtered views match. */
+export function collectMatchingItems(
+  items: readonly TranscriptItem[],
+  filter: Exclude<FilterMode, "all">,
+): TranscriptItem[] {
+  const matched: TranscriptItem[] = [];
+  const visit = (list: readonly TranscriptItem[]) => {
+    for (const item of list) {
+      if (filter === "replies" && isReplyItem(item)) {
+        matched.push(item);
+      } else if (filter === "edits" && isEditItem(item)) {
+        matched.push(item);
+      } else if (
+        filter === "failed" &&
+        item.type === "tool" &&
+        isToolOwnFailure(item)
+      ) {
+        matched.push(item);
+        // The failed parent card already renders its nested children inline.
+        continue;
+      }
+      if (item.type === "tool" && item.children?.length) {
+        visit(item.children);
+      }
+    }
+  };
+  visit(items);
+  return matched;
 }
 
-/** Deduplicated per-file pills for completed edits only (never failed/pending edits). */
+function hasNestedReplyOrEdit(item: ToolItem): boolean {
+  if (!item.children?.length) return false;
+  let found = false;
+  walkItems(item.children, (child) => {
+    if (isReplyItem(child) || isEditItem(child)) found = true;
+  });
+  return found;
+}
+
+/** Deduplicated per-file pills for completed edits only (never failed/pending edits),
+ * including edits nested inside script children. */
 export function summarizeEditedFiles(
   items: readonly TranscriptItem[],
 ): EditedFilePill[] {
@@ -753,13 +827,13 @@ export function summarizeEditedFiles(
     string,
     { path: string; file: string; added: number; removed: number }
   >();
-  for (const item of items) {
+  walkItems(items, (item) => {
     if (
       item.type !== "tool" ||
       item.kind !== "edit" ||
       item.status !== "completed"
     )
-      continue;
+      return;
     const diff = computeDiffSummary(item);
     if (diff.hunks.length > 0) {
       for (const hunk of diff.hunks) {
@@ -787,7 +861,7 @@ export function summarizeEditedFiles(
         });
       }
     }
-  }
+  });
   return [...byPath.values()];
 }
 
@@ -883,18 +957,13 @@ export function segmentTurn(turn: TranscriptTurn): {
   const flushWork = () => {
     if (!pendingWork.length) return;
     const toolCount = pendingWork.filter((e) => e.type === "tool").length;
-    if (pendingWork.length < 3 || toolCount < 2) {
-      for (const entry of pendingWork) {
-        segments.push({ kind: "item", id: entry.id, item: entry });
-      }
-      pendingWork = [];
-      return;
-    }
+    const clustered = pendingWork.length >= 3 && toolCount >= 2;
     const stats = summarizeWorkGroup(pendingWork);
     segments.push({
       kind: "work-group",
       id: `work:${pendingWork[0]?.id ?? segments.length}`,
       items: pendingWork,
+      clustered,
       ...stats,
     });
     pendingWork = [];
@@ -922,7 +991,8 @@ export function segmentTurn(turn: TranscriptTurn): {
       if (
         isToolOwnFailure(item) ||
         item.kind === "edit" ||
-        countFailedChildren(item) > 0
+        countFailedChildren(item) > 0 ||
+        hasNestedReplyOrEdit(item)
       ) {
         flushWork();
         segments.push({ kind: "item", id: item.id, item });

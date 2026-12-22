@@ -758,6 +758,7 @@ it("shows the turn a message began, its prompt open, instead of the latest, once
         type: "prompt",
         text: `Prompt ${n}`,
         sections: [
+          { tag: "context", body: "Scope: thread" },
           {
             tag: "buzz-event",
             body: eventBody({
@@ -836,9 +837,11 @@ it("shows the turn a message began, its prompt open, instead of the latest, once
     if (!promptSurface) throw new Error("Missing promptSurface");
     expect(promptSurface).toHaveAttribute("data-arrived");
     expect(view.querySelectorAll("[data-arrived]")).toHaveLength(1);
-    // Keyboard focus follows it, after the panel's own handoff.
+    // Keyboard focus follows it, after the panel's own handoff, without opening nested Prompt context.
+    const promptEntry = prompt.closest('[data-entry="item:p2"]');
+    expect(promptEntry?.querySelector("details")).toHaveProperty("open", false);
     await act(() => new Promise(requestAnimationFrame));
-    expect(prompt.closest('[data-entry="item:p2"]')).toHaveFocus();
+    expect(promptEntry).toHaveFocus();
     trigger.remove();
     // Once shown, the mark is gone, so the transcript shown again (a hidden
     // pane reopened) does not replay it.
@@ -1725,4 +1728,168 @@ it("keeps cluster open/closed state under live updates when reader toggles neste
   toggle(details()[0] as HTMLDetailsElement, false);
   rerender(wrap(["a", "b", "c", "x", "y", "z"]));
   expect(details()[0]?.open).toBe(false);
+});
+
+it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keeps both halves of a split open cluster open", () => {
+  const at = Date.UTC(2026, 10, 5, 19, 0, 0);
+  const mkTool = (
+    id: string,
+    status: "completed" | "failed" = "completed",
+  ) => ({
+    id,
+    toolCallId: id,
+    at,
+    completedAt: at + 500,
+    type: "tool" as const,
+    title: `Run echo ${id}`,
+    kind: "execute",
+    status,
+    input: "{}",
+    output: `out-${id}\n`.repeat(50),
+    paths: [],
+    diffs: [],
+    truncated: false,
+  });
+  const renderTurn = (items: ReturnType<typeof mkTool>[]) => (
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-live",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at,
+            newSession: false,
+            partial: false,
+            config: [],
+            items,
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "working"}
+    />
+  );
+
+  // Start with 2 routine tools: open tool 1, focus its summary, scroll its output
+  const { container, rerender } = render(
+    renderTurn([mkTool("a"), mkTool("b")]),
+  );
+  const rowA = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:a"]',
+  );
+  if (!rowA) throw new Error("Missing row a");
+  act(() => {
+    rowA.open = true;
+    fireEvent(rowA, new Event("toggle"));
+  });
+  const summaryA = rowA.querySelector<HTMLElement>(":scope > summary");
+  summaryA?.focus();
+  const outputPre = rowA.querySelector<HTMLElement>("pre");
+  if (outputPre) outputPre.scrollTop = 42;
+
+  // 3rd routine tool folds the run into a cluster: same DOM node, focus, and scrollTop survive
+  rerender(renderTurn([mkTool("a"), mkTool("b"), mkTool("c")]));
+  const rowAAfter = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:a"]',
+  );
+  expect(rowAAfter).toBe(rowA);
+  expect(rowAAfter?.open).toBe(true);
+  expect(summaryA).toHaveFocus();
+  if (outputPre) expect(outputPre.scrollTop).toBe(42);
+
+  // Splitting an open 7-tool cluster on a middle failure keeps both halves open
+  const ids = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
+  const { container: splitBox, rerender: rerenderSplit } = render(
+    renderTurn(ids.map((id) => mkTool(id))),
+  );
+  const initialCluster = splitBox.querySelector<HTMLDetailsElement>("details");
+  if (!initialCluster) throw new Error("Missing initial cluster");
+  act(() => {
+    initialCluster.open = true;
+    fireEvent(initialCluster, new Event("toggle"));
+  });
+  rerenderSplit(
+    renderTurn(
+      ids.map((id) => mkTool(id, id === "s4" ? "failed" : "completed")),
+    ),
+  );
+  const clusters = [
+    ...splitBox.querySelectorAll<HTMLDetailsElement>("details"),
+  ].filter((d) => !d.dataset.entry);
+  expect(clusters).toHaveLength(2);
+  expect(clusters[0]?.open).toBe(true);
+  expect(clusters[1]?.open).toBe(true);
+});
+
+it("falls back to All when an active filter loses all matches across scope changes", async () => {
+  const user = userEvent.setup();
+  const at = Date.UTC(2026, 10, 5, 20, 0, 0);
+  const failedTurn: TranscriptTurn = {
+    turnId: "t-fail",
+    channelId: "ch1",
+    threadRootId: null,
+    triggeringEventIds: [],
+    startedAt: at,
+    endedAt: at + 1000,
+    newSession: false,
+    partial: false,
+    config: [],
+    items: [
+      {
+        id: "f1",
+        toolCallId: "f1",
+        at,
+        type: "tool",
+        title: "Run pnpm test",
+        kind: "execute",
+        status: "failed",
+        input: "{}",
+        output: "Error: failed",
+        paths: [],
+        diffs: [],
+        truncated: false,
+      },
+    ],
+  };
+  const cleanTurn: TranscriptTurn = {
+    turnId: "t-clean",
+    channelId: "ch2",
+    threadRootId: null,
+    triggeringEventIds: [],
+    startedAt: at,
+    endedAt: at + 1000,
+    newSession: false,
+    partial: false,
+    config: [],
+    items: [
+      {
+        id: "m1",
+        at: at + 200,
+        type: "message",
+        text: "Clean scope answer",
+        posted: true,
+      },
+    ],
+  };
+  const { rerender } = render(
+    <ActivityTranscript
+      transcript={{ turns: [failedTurn, cleanTurn] }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: "Failures (1)" }));
+  expect(screen.queryByText("Clean scope answer")).not.toBeInTheDocument();
+
+  // Switching scope to a conversation with no failures must not leave the feed blank
+  rerender(
+    <ActivityTranscript
+      transcript={{ turns: [cleanTurn] }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  expect(screen.getByText("Clean scope answer")).toBeVisible();
 });

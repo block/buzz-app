@@ -27,22 +27,20 @@ import {
   type TranscriptTurn,
 } from "./activity-transcript";
 import {
+  collectMatchingItems,
   computeDiffSummary,
   countFailedChildren,
   extractFailureSummary,
   formatTokens,
   humanizeTool,
-  isEditItem,
-  isFailureItem,
   isFailureTurn,
-  isReplyItem,
   isToolOwnFailure,
   isToolRunning,
-  itemMatchesFilter,
   segmentTurn,
   stripMarkdownPreview,
   summarizeEditedFiles,
   turnStatus,
+  walkItems,
   type FilterMode,
   type ParsedDiff,
   type TurnSegment,
@@ -76,6 +74,7 @@ import {
 } from "../../shared/design-system/icons/index";
 import { formatFullTimestamp, formatTime } from "../../shared/datetime";
 import { useClockFormat } from "../../shared/clock-preference";
+import { writeClipboardText } from "../../shared/clipboard";
 import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
 import styles from "./ActivityTranscript.module.css";
 import referenceStyles from "../../shared/InlineReference.module.css";
@@ -318,16 +317,15 @@ function useShowFocused(
       [...element.querySelectorAll<E>(selector)].find(
         (node) => node.closest("[data-entry]") === element,
       );
-    const details =
-      element instanceof HTMLDetailsElement
-        ? element
-        : own<HTMLDetailsElement>("details");
+    const details = element instanceof HTMLDetailsElement ? element : undefined;
     if (details && !details.open) details.open = true;
+    const ownSummary =
+      details?.querySelector<HTMLElement>(":scope > summary") ?? undefined;
 
     const surface =
       own("[data-arrival-surface]") ??
       (element.hasAttribute("data-arrival-surface") ? element : undefined) ??
-      own("summary") ??
+      ownSummary ??
       element;
     for (const marked of timeline.current?.querySelectorAll("[data-arrived]") ??
       [])
@@ -348,7 +346,7 @@ function useShowFocused(
 
     requestAnimationFrame(() => {
       if (!element.isConnected || readerInputs() !== focus.inputs) return;
-      const target = own("summary") ?? element;
+      const target = ownSummary ?? element;
       if (target === element) element.tabIndex = -1;
       target.focus({ preventScroll: true });
     });
@@ -368,18 +366,15 @@ const turnCountsCache = new WeakMap<TranscriptTurn, TurnCounts>();
 function countsForTurn(turn: TranscriptTurn): TurnCounts {
   const cached = turnCountsCache.get(turn);
   if (cached) return cached;
-  let replies = 0;
-  let edits = 0;
-  let failedItems = 0;
+  const replies = collectMatchingItems(turn.items, "replies").length;
+  const edits = collectMatchingItems(turn.items, "edits").length;
+  const failedItems = collectMatchingItems(turn.items, "failed").length;
   let tools = 0;
   let thoughts = 0;
-  for (const item of turn.items) {
-    if (isReplyItem(item)) replies++;
+  walkItems(turn.items, (item) => {
     if (item.type === "thought") thoughts++;
     if (item.type === "tool") tools++;
-    if (isEditItem(item)) edits++;
-    if (isFailureItem(item)) failedItems++;
-  }
+  });
   const failed =
     failedItems + (failedItems === 0 && isFailureTurn(turn) ? 1 : 0);
   const counts: TurnCounts = { replies, edits, failed, tools, thoughts };
@@ -398,6 +393,8 @@ function Disclosure({
   summaryClassName,
   bodyClassName,
   summary,
+  collapsible = true,
+  keepOpenOnCollapse = false,
   initialOpen = false,
   forceOpen = false,
   bulkOpen,
@@ -411,6 +408,10 @@ function Disclosure({
   summaryClassName?: string | undefined;
   bodyClassName?: string | undefined;
   summary: ReactNode;
+  /** When false, stays open with a hidden summary so child DOM nodes keep identity across live folding. */
+  collapsible?: boolean;
+  /** Evaluated when transitioning from flat (`collapsible: false`) to collapsible (`collapsible: true`). */
+  keepOpenOnCollapse?: boolean;
   initialOpen?: boolean;
   /** Rising edge only: opens the disclosure without ever closing it when cleared. */
   forceOpen?: boolean;
@@ -420,11 +421,44 @@ function Disclosure({
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
-  const [startOpen] = useState(initialOpen);
+  const [startOpen] = useState(!collapsible || initialOpen);
   const [visited, setVisited] = useState(startOpen || forceOpen);
   const lastBulkRev = useRef(bulkOpen?.rev ?? 0);
+  const prevCollapsible = useRef(collapsible);
+  const keepOpenRef = useRef(keepOpenOnCollapse);
+  keepOpenRef.current = keepOpenOnCollapse;
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
 
-  if (forceOpen && !visited) setVisited(true);
+  if ((forceOpen || !collapsible) && !visited) setVisited(true);
+
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) {
+      prevCollapsible.current = collapsible;
+      return;
+    }
+    if (!prevCollapsible.current && collapsible) {
+      const hasFocus =
+        document.activeElement instanceof Node &&
+        el.contains(document.activeElement);
+      const sel = window.getSelection();
+      const hasSelection =
+        Boolean(sel && !sel.isCollapsed) &&
+        Boolean(
+          (sel?.anchorNode && el.contains(sel.anchorNode)) ||
+            (sel?.focusNode && el.contains(sel.focusNode)),
+        );
+      const keepOpen = hasFocus || hasSelection || keepOpenRef.current;
+      el.open = keepOpen;
+      if (keepOpen) setVisited(true);
+      onOpenChangeRef.current?.(keepOpen);
+    } else if (prevCollapsible.current && !collapsible) {
+      el.open = true;
+      setVisited(true);
+    }
+    prevCollapsible.current = collapsible;
+  }, [collapsible]);
 
   useLayoutEffect(() => {
     if (forceOpen && ref.current && !ref.current.open) {
@@ -433,13 +467,15 @@ function Disclosure({
   }, [forceOpen]);
 
   useLayoutEffect(() => {
-    if (!bulkOpen || bulkOpen.rev === lastBulkRev.current) return;
+    if (!collapsible || !bulkOpen || bulkOpen.rev === lastBulkRev.current)
+      return;
     lastBulkRev.current = bulkOpen.rev;
     if (ref.current) {
       ref.current.open = bulkOpen.open;
       if (bulkOpen.open) setVisited(true);
+      onOpenChangeRef.current?.(bulkOpen.open);
     }
-  }, [bulkOpen]);
+  }, [bulkOpen, collapsible]);
 
   return (
     <details
@@ -452,12 +488,19 @@ function Disclosure({
       data-status={dataStatus}
       open={startOpen || undefined}
       onToggle={(event) => {
+        if (!collapsible) return;
         const isOpen = event.currentTarget.open;
         if (isOpen) setVisited(true);
         onOpenChange?.(isOpen);
       }}
     >
-      <summary className={summaryClassName}>{summary}</summary>
+      <summary
+        className={summaryClassName}
+        aria-hidden={collapsible ? undefined : true}
+        tabIndex={collapsible ? undefined : -1}
+      >
+        {summary}
+      </summary>
       {visited &&
         children &&
         (bodyClassName ? (
@@ -499,42 +542,6 @@ export function ActivityTranscript({
     rev: 0,
   });
   const scroll = useFollowLatest(transcript, follow);
-  const focused = useShowFocused(
-    transcript,
-    scroll.timeline,
-    scroll.following,
-    partial,
-    filter,
-  );
-
-  // Reset active filter when a focus target arrives so it can mount and scroll.
-  useEffect(() => {
-    if (focused && filter !== "all") setFilter("all");
-  }, [focused, filter]);
-
-  const agents = useContext(AgentsContext);
-  const relay = useSyncExternalStore(
-    agents?.subscribe ?? noSubscribe,
-    () => (agentKey ? agents?.relay(agentKey) : undefined),
-    none,
-  );
-  const connection = useSyncExternalStore(
-    relay?.subscribe ?? noSubscribe,
-    relay?.snapshot ?? none,
-    none,
-  );
-  const profiles =
-    connection?.status === "ready" ? connection.session.profiles : undefined;
-  const poster = agentPicture ? bundledPoster(agentPicture) : undefined;
-  const picture = useAvatarPreview(
-    poster ? "" : (agentPicture ?? ""),
-    community,
-    "small",
-  );
-  const rowContext = useMemo(
-    () => ({ picture: poster ?? picture, focused }),
-    [poster, picture, focused],
-  );
 
   const sessionStats = useMemo(() => {
     let replies = 0;
@@ -564,6 +571,53 @@ export function ActivityTranscript({
     };
   }, [transcript.turns]);
 
+  // Fall back immediately to All when the current scope has no matches for the active filter.
+  const activeFilter: FilterMode =
+    (filter === "replies" && sessionStats.replies === 0) ||
+    (filter === "edits" && sessionStats.edits === 0) ||
+    (filter === "failed" && sessionStats.failed === 0)
+      ? "all"
+      : filter;
+
+  const focused = useShowFocused(
+    transcript,
+    scroll.timeline,
+    scroll.following,
+    partial,
+    activeFilter,
+  );
+
+  // Reset stored filter when its matches vanish or when a focus target arrives.
+  useEffect(() => {
+    if ((focused && filter !== "all") || activeFilter !== filter) {
+      setFilter("all");
+    }
+  }, [focused, filter, activeFilter]);
+
+  const agents = useContext(AgentsContext);
+  const relay = useSyncExternalStore(
+    agents?.subscribe ?? noSubscribe,
+    () => (agentKey ? agents?.relay(agentKey) : undefined),
+    none,
+  );
+  const connection = useSyncExternalStore(
+    relay?.subscribe ?? noSubscribe,
+    relay?.snapshot ?? none,
+    none,
+  );
+  const profiles =
+    connection?.status === "ready" ? connection.session.profiles : undefined;
+  const poster = agentPicture ? bundledPoster(agentPicture) : undefined;
+  const picture = useAvatarPreview(
+    poster ? "" : (agentPicture ?? ""),
+    community,
+    "small",
+  );
+  const rowContext = useMemo(
+    () => ({ picture: poster ?? picture, focused }),
+    [poster, picture, focused],
+  );
+
   return (
     <PeopleContext.Provider value={{ profiles, community }}>
       <RowContext.Provider value={rowContext}>
@@ -578,8 +632,8 @@ export function ActivityTranscript({
               <div className={styles.filterGroup}>
                 <Button
                   size="xs"
-                  variant={filter === "all" ? "subtle" : "outline-subtle"}
-                  aria-pressed={filter === "all"}
+                  variant={activeFilter === "all" ? "subtle" : "outline-subtle"}
+                  aria-pressed={activeFilter === "all"}
                   onClick={() => setFilter("all")}
                 >
                   All ({sessionStats.turns}{" "}
@@ -588,8 +642,10 @@ export function ActivityTranscript({
                 {sessionStats.replies > 0 && (
                   <Button
                     size="xs"
-                    variant={filter === "replies" ? "subtle" : "outline-subtle"}
-                    aria-pressed={filter === "replies"}
+                    variant={
+                      activeFilter === "replies" ? "subtle" : "outline-subtle"
+                    }
+                    aria-pressed={activeFilter === "replies"}
                     onClick={() => setFilter("replies")}
                   >
                     Replies ({sessionStats.replies})
@@ -598,8 +654,10 @@ export function ActivityTranscript({
                 {sessionStats.edits > 0 && (
                   <Button
                     size="xs"
-                    variant={filter === "edits" ? "subtle" : "outline-subtle"}
-                    aria-pressed={filter === "edits"}
+                    variant={
+                      activeFilter === "edits" ? "subtle" : "outline-subtle"
+                    }
+                    aria-pressed={activeFilter === "edits"}
                     onClick={() => setFilter("edits")}
                   >
                     Edits ({sessionStats.edits})
@@ -609,9 +667,11 @@ export function ActivityTranscript({
                   <Button
                     size="xs"
                     variant={
-                      filter === "failed" ? "destructive" : "outline-subtle"
+                      activeFilter === "failed"
+                        ? "destructive"
+                        : "outline-subtle"
                     }
-                    aria-pressed={filter === "failed"}
+                    aria-pressed={activeFilter === "failed"}
                     onClick={() => setFilter("failed")}
                   >
                     Failures ({sessionStats.failed})
@@ -669,7 +729,7 @@ export function ActivityTranscript({
                 }
                 agentName={agentName}
                 openConversation={openConversation}
-                filter={filter}
+                filter={activeFilter}
                 density={density}
               />
             </Fragment>
@@ -719,11 +779,16 @@ function Turn({
     [turn],
   );
 
-  // Remember which items the reader explicitly opened so folding a 3rd sibling keeps them open.
+  // Remember which items and clusters the reader explicitly opened so folding and splits preserve state.
   const openedIds = useRef(new Set<string>());
   const trackOpen = useCallback((id: string, isOpen: boolean) => {
     if (isOpen) openedIds.current.add(id);
     else openedIds.current.delete(id);
+  }, []);
+  const openClusterIds = useRef(new Set<string>());
+  const trackClusterOpen = useCallback((id: string, isOpen: boolean) => {
+    if (isOpen) openClusterIds.current.add(id);
+    else openClusterIds.current.delete(id);
   }, []);
 
   // Preserve unique stable React keys for work clusters across prepends, appends, and splits.
@@ -734,17 +799,26 @@ function Turn({
     const resolved = rawSegments.map((seg) => {
       if (seg.kind !== "work-group") return seg;
       let inherited: string | undefined;
+      let prevClusterId: string | undefined;
       for (const item of seg.items) {
         const candidate = clusterKeys.current.get(item.id);
-        if (candidate && !usedKeys.has(candidate)) {
-          inherited = candidate;
-          break;
+        if (candidate) {
+          prevClusterId ??= candidate;
+          if (!usedKeys.has(candidate)) {
+            inherited = candidate;
+            break;
+          }
         }
       }
       const stableId = inherited ?? seg.id;
       usedKeys.add(stableId);
+      const splitFromOpen =
+        !inherited &&
+        prevClusterId !== undefined &&
+        openClusterIds.current.has(prevClusterId);
+      if (splitFromOpen) openClusterIds.current.add(stableId);
       for (const item of seg.items) nextMap.set(item.id, stableId);
-      return stableId === seg.id ? seg : { ...seg, id: stableId };
+      return { ...seg, id: stableId, inheritedOpen: splitFromOpen };
     });
     clusterKeys.current = nextMap;
     return resolved;
@@ -752,14 +826,13 @@ function Turn({
 
   const visibleSegments = useMemo(() => {
     if (filter === "all") return segments;
-    return segments.flatMap((seg): TurnSegment[] => {
-      if (seg.kind === "item") {
-        return itemMatchesFilter(seg.item, filter) ? [seg] : [];
-      }
-      const matching = seg.items.filter((i) => itemMatchesFilter(i, filter));
-      return matching.map((item) => ({ kind: "item", id: item.id, item }));
-    });
-  }, [segments, filter]);
+    return collectMatchingItems(turn.items, filter).map((item) => ({
+      kind: "item" as const,
+      id: item.id,
+      item,
+      ...(filter === "replies" ? { isFinalAnswer: true } : {}),
+    }));
+  }, [segments, turn.items, filter]);
 
   const clusterBulk = useMemo(
     () => ({ open: density.mode === "detailed", rev: density.rev }),
@@ -886,6 +959,8 @@ function Turn({
                 bulkOpen={clusterBulk}
                 openedIds={openedIds}
                 trackOpen={trackOpen}
+                openClusterIds={openClusterIds}
+                trackClusterOpen={trackClusterOpen}
               />
             ) : (
               <ItemView
@@ -1035,16 +1110,18 @@ function CopyTextButton({
   text: string;
   label?: string;
 }) {
-  const feedback = useCopyFeedback();
+  const feedback = useCopyFeedback({ reportsRefusal: true });
   return (
     <>
       <Button
         size="xs"
         variant="outline-subtle"
         aria-label={label}
+        focusableWhenDisabled
+        disabled={feedback.pending}
         onClick={(event) => {
           event.stopPropagation();
-          void feedback.copy(() => navigator.clipboard?.writeText(text));
+          void feedback.copy(() => writeClipboardText(text));
         }}
       >
         <CopyLabel
@@ -1106,27 +1183,55 @@ function WorkCluster({
   bulkOpen,
   openedIds,
   trackOpen,
+  openClusterIds,
+  trackClusterOpen,
 }: {
-  segment: Extract<TurnSegment, { kind: "work-group" }>;
+  segment: Extract<TurnSegment, { kind: "work-group" }> & {
+    inheritedOpen?: boolean;
+  };
   agentName: string;
   bulkOpen: Readonly<{ open: boolean; rev: number }>;
   openedIds: { current: Set<string> };
   trackOpen: (id: string, isOpen: boolean) => void;
+  openClusterIds: { current: Set<string> };
+  trackClusterOpen: (id: string, isOpen: boolean) => void;
 }) {
   const { focused } = useContext(RowContext);
   const containsFocused =
     focused !== undefined &&
     segment.items.some((i) => `item:${i.id}` === focused);
   const containsOpened = segment.items.some((i) => openedIds.current.has(i.id));
+  const shouldStartOpen =
+    containsOpened ||
+    bulkOpen.open ||
+    Boolean(segment.inheritedOpen) ||
+    openClusterIds.current.has(segment.id);
+  if (segment.clustered && shouldStartOpen) {
+    openClusterIds.current.add(segment.id);
+  }
 
   return (
     <Disclosure
-      className={styles.cluster}
-      summaryClassName={`text-body-sm ${styles.clusterHead}`}
-      bodyClassName={styles.clusterBody}
-      initialOpen={containsOpened || bulkOpen.open}
+      className={segment.clustered ? styles.cluster : styles.flatRun}
+      summaryClassName={
+        segment.clustered
+          ? `text-body-sm ${styles.clusterHead}`
+          : styles.hiddenSummary
+      }
+      bodyClassName={
+        segment.clustered ? styles.clusterBody : styles.flatRunBody
+      }
+      collapsible={segment.clustered}
+      keepOpenOnCollapse={
+        containsOpened ||
+        containsFocused ||
+        bulkOpen.open ||
+        openClusterIds.current.has(segment.id)
+      }
+      initialOpen={shouldStartOpen}
       forceOpen={containsFocused}
       bulkOpen={bulkOpen}
+      onOpenChange={(open) => trackClusterOpen(segment.id, open)}
       summary={
         <>
           <CaretRightIcon

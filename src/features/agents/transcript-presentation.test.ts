@@ -6,6 +6,7 @@ import type {
   TranscriptTurn,
 } from "./activity-transcript";
 import {
+  collectMatchingItems,
   computeDiffSummary,
   extractFailureSummary,
   humanizeTool,
@@ -144,12 +145,12 @@ describe("transcript-presentation", () => {
         output: [
           "--- a//r/src/a.ts",
           "+++ b//r/src/a.ts",
-          "@@ -10,2 +10,2 @@",
+          "@@ -10,1 +10,1 @@",
           "---",
           "+++",
           "--- a//r/src/b.ts",
           "+++ b//r/src/b.ts",
-          "@@ -5,1 +5,2 @@",
+          "@@ -5,1 +5,3 @@",
           " x",
           "+y",
           "+z",
@@ -295,7 +296,68 @@ describe("transcript-presentation", () => {
       ),
     );
     expect(partial.headerPrompt).toBeUndefined();
-    expect(partial.segments.map((s) => s.id)).toEqual(["a", "st", "b"]);
+    expect(
+      partial.segments.flatMap((s) =>
+        s.kind === "item" ? [s.id] : s.items.map((i) => i.id),
+      ),
+    ).toEqual(["a", "st", "b"]);
+  });
+
+  it("handles multi-line cd continuations, ---/+++ lines inside diff hunks, and nested script children", () => {
+    expect(unwrapShellCommand("cd /repo &&\nnpm test")).toEqual({
+      command: "npm test",
+      cwd: "repo",
+    });
+    expect(unwrapShellCommand("cd /repo && \\\nnpm test")).toEqual({
+      command: "npm test",
+      cwd: "repo",
+    });
+
+    const hunkWithMarkers = computeDiffSummary(
+      tool({
+        kind: "edit",
+        paths: ["notes.md"],
+        output: "@@ -1 +1 @@\n--- old comment\n+++ new comment\n",
+      }),
+    );
+    expect(hunkWithMarkers.added).toBe(1);
+    expect(hunkWithMarkers.removed).toBe(1);
+    expect(
+      hunkWithMarkers.hunks[0]?.lines.map((l) => [l.kind, l.text]),
+    ).toEqual([
+      ["remove", "-- old comment"],
+      ["add", "++ new comment"],
+    ]);
+
+    const nestedEdit = tool({
+      id: "ne",
+      kind: "edit",
+      paths: ["src/nested.ts"],
+      diffs: [{ path: "src/nested.ts", oldText: "a", newText: "b" }],
+    });
+    const nestedReply = {
+      id: "nr",
+      at: 1100,
+      type: "message" as const,
+      text: "Posted from script",
+      posted: true,
+    };
+    const nestedFailure = tool({
+      id: "nf",
+      status: "failed",
+      output: "boom",
+    });
+    const script = tool({
+      id: "script",
+      title: "exec",
+      children: [nestedEdit, nestedReply, nestedFailure],
+    });
+    expect(collectMatchingItems([script], "replies")).toEqual([nestedReply]);
+    expect(collectMatchingItems([script], "edits")).toEqual([nestedEdit]);
+    expect(collectMatchingItems([script], "failed")).toEqual([nestedFailure]);
+    expect(summarizeEditedFiles([script])).toEqual([
+      { path: "src/nested.ts", file: "nested.ts", added: 1, removed: 1 },
+    ]);
   });
 
   it("attributes Codex added and updated files in multi-file fileChange and labels write-only edits without New/Create", () => {

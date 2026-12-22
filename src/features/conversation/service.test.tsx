@@ -525,7 +525,7 @@ it("registers link previews and withdraws them with their plugin", async () => {
   );
 });
 
-it("registers identity marks and withdraws them with their plugin", async () => {
+it("registers identity marks and context actions and withdraws them with their plugin", async () => {
   const h = harness({
     inject: ["conversation"],
     apply(ctx) {
@@ -542,6 +542,12 @@ it("registers identity marks and withdraws them with their plugin", async () => 
           title: "Check",
         } as never),
       ).toThrow("id, title and component");
+      ctx.conversation.registerIdentityContextAction?.({
+        id: "identify",
+        title: "Identify",
+        matches: () => true,
+        run: () => undefined,
+      });
       ctx.conversation.registerIdentityMark({
         id: "check",
         title: "Check",
@@ -553,10 +559,16 @@ it("registers identity marks and withdraws them with their plugin", async () => 
   await vi.waitFor(() =>
     expect(h.service.identityMarks.snapshot()).toHaveLength(1),
   );
+  await vi.waitFor(() =>
+    expect(h.service.identityContextActions.snapshot()).toHaveLength(1),
+  );
   expect(h.runtime.snapshot()[h.plugin.manifest.id]?.status).toBe("active");
   h.runtime.reconcile([]);
   await vi.waitFor(() =>
     expect(h.service.identityMarks.snapshot()).toHaveLength(0),
+  );
+  await vi.waitFor(() =>
+    expect(h.service.identityContextActions.snapshot()).toHaveLength(0),
   );
 });
 

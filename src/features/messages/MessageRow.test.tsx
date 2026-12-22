@@ -2986,13 +2986,16 @@ it("offers author actions from the message byline and the avatar keyboard menu",
       return "Author identified";
     },
   };
-  const actions = [action];
+  const actions = [
+    { ...action, id: "last", key: "test/last", title: "Last action" },
+    action,
+  ];
   const empty: never[] = [];
   const subscribe = () => () => {};
   const view = renderDom(
     <ToastProvider>
       <MessageRow
-        row={{ ...row, authorId }}
+        row={{ ...row, id: "fe".repeat(32), authorId }}
         profile={{ name: "Ana" }}
         session={session}
         media={() => undefined}
@@ -3016,6 +3019,12 @@ it("offers author actions from the message byline and the avatar keyboard menu",
         screen.getByRole("menuitem", { name: "Open profile" }),
       ).toBeVisible(),
     );
+    expect(
+      screen
+        .getAllByRole("menuitem")
+        .slice(0, 3)
+        .map((item) => item.textContent),
+    ).toEqual(["Open profile", "Identify author", "Last action"]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Identify author" }));
     expect(await screen.findByText("Author identified")).toBeVisible();
     await waitFor(() =>

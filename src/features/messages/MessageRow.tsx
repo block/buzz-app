@@ -162,7 +162,7 @@ import {
   MessageManagementItems,
   MessageReadStateItem,
 } from "./MessageManagement";
-import { useIdentityContextMenu } from "./IdentityContextMenu";
+import { messageIdentityEvents } from "./IdentityContextMenu";
 import { MessageActionBar, useAfterMessageMenuClose } from "./MessageActionBar";
 import {
   PopoverPopup,
@@ -940,23 +940,22 @@ function MessageRowContent({
     [handBackSummaryFocus],
   );
   const active = useConversationPresentation();
-  const { popup: authorMenu, events: authorMenuEvents } =
-    useIdentityContextMenu(
-      active && clickable && !row.workflowOwnerId
-        ? extensions?.identityContextActions
-        : undefined,
-      row.authorId,
-      session?.profiles,
-      active && clickable && target && !row.workflowOwnerId
-        ? {
-            open: (destination, trigger) =>
-              ownAvatar.current?.contains(trigger) && openAvatarProfile.current
-                ? openAvatarProfile.current()
-                : openLink(destination),
-            destination: target,
-          }
-        : undefined,
-    );
+  const authorMenuEvents = messageIdentityEvents(
+    active && clickable && !row.workflowOwnerId
+      ? extensions?.identityContextActions
+      : undefined,
+    row.authorId,
+    session?.profiles,
+    active && clickable && target && !row.workflowOwnerId
+      ? {
+          open: (destination, trigger) =>
+            ownAvatar.current?.contains(trigger) && openAvatarProfile.current
+              ? openAvatarProfile.current()
+              : openLink(destination),
+          destination: target,
+        }
+      : undefined,
+  );
   const forward = useForwardMessage();
   const replyHeld = useReplyHold().held;
   const openReport = useReportMessage();
@@ -2010,7 +2009,6 @@ function MessageRowContent({
       data-huddle-row={row.huddle ? "" : undefined}
     >
       {day && <DayDivider createdAt={row.createdAt} />}
-      {authorMenu}
       <div
         ref={renderMessage && withToolbar ? undefined : rowRef}
         className={styles.message}

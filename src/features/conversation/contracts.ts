@@ -524,7 +524,9 @@ export type IdentityContextTarget = Readonly<{
   pubkey: string;
   profiles: RelaySession["profiles"];
 }>;
-/** An action for a person or agent's native context menu. */
+/** An action for a person or agent's native context menu. Actions follow
+ * Open profile in ascending contribution key order. A throwing matches hides
+ * the item. If run throws or rejects, Buzz shows an error toast. */
 export type IdentityContextAction = Readonly<{
   id: string;
   title: string;

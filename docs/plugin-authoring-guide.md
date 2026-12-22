@@ -1389,6 +1389,10 @@ Use `conversation.registerIdentityContextAction?.(action)` to add a native
 context-menu item to names, avatars, and mention chips in messages and drafts.
 The action supplies an `id`, a `title`, `matches(target)` and `run(target)`.
 The target exposes the resolved `pubkey` and the current session's `profiles`.
+In sent messages, these actions share the message menu. Draft mentions have
+their own menu. Actions follow **Open profile** in ascending contribution key
+order. If `matches` throws, Buzz hides that action. If `run` throws or rejects,
+Buzz shows an error toast.
 Buzz calls `run` in the user gesture and shows a confirmation toast if it
 returns text. In a draft, place the caret next to a mention or select just
 that mention, then press the context-menu key or Shift+F10. The method is

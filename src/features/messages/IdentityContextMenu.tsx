@@ -1,7 +1,10 @@
+import { UserIcon } from "../../shared/design-system/icons";
+import { selectionHolds } from "./selection-holds";
 import {
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -10,6 +13,7 @@ import type { Contribution } from "../../plugins/contributions";
 import {
   ContextMenuRoot,
   MenuItem,
+  MenuIcon,
   MenuPopup,
 } from "../../shared/design-system/ui/Menu";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
@@ -41,13 +45,169 @@ function matches(
   }
 }
 
+type Registry = ContributionReader<IdentityContextAction> | undefined;
+type Person = {
+  registry: Registry;
+  identity: IdentityContextTarget;
+  focus: HTMLElement;
+  navigation: IdentityProfileNavigation | undefined;
+};
+
+// A sent identity contributes to the same bubbling event as the message.
+// The row (or its shared list menu) still owns selection, anchoring and focus.
+const people = new WeakMap<Event, Person>();
+export function messageIdentity(event: Event) {
+  return people.get(event);
+}
+export function messageIdentityEvents(
+  registry: Registry,
+  pubkey: string | null | undefined,
+  profiles: IdentityContextTarget["profiles"] | undefined,
+  navigation?: IdentityProfileNavigation,
+) {
+  const attach = (
+    event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>,
+  ) => {
+    if (
+      (!registry && !navigation) ||
+      !pubkey ||
+      !profiles ||
+      !event.currentTarget.contains(event.target as Node)
+    )
+      return;
+    people.set(event.nativeEvent, {
+      registry,
+      identity: { pubkey, profiles },
+      focus: event.currentTarget,
+      navigation,
+    });
+  };
+  return {
+    onContextMenu: attach,
+    onKeyDown: (event: KeyboardEvent<HTMLElement>) => {
+      if (
+        event.key === "ContextMenu" ||
+        (event.key === "F10" && event.shiftKey)
+      )
+        attach(event);
+    },
+  };
+}
+
+function destinationFor(
+  navigation: IdentityProfileNavigation | undefined,
+  key: string,
+) {
+  if (!navigation) return;
+  const destination = navigation.destination ?? profileTarget(key);
+  if (destination && (!navigation.canOpen || navigation.canOpen(destination)))
+    return destination;
+}
+
+function matching(
+  entries: readonly Contribution<IdentityContextAction>[],
+  identity: IdentityContextTarget,
+) {
+  return entries
+    .filter((action) => matches(action, identity))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+export function MessageIdentityItems({
+  person,
+  afterClose,
+}: {
+  person: Person;
+  afterClose: (action: () => void) => void;
+}) {
+  const { registry, identity, focus, navigation } = person;
+  const entries = useSyncExternalStore(
+    registry?.subscribe ?? emptySubscribe,
+    registry?.snapshot ?? emptySnapshot,
+    emptySnapshot,
+  );
+  const destination = destinationFor(navigation, identity.pubkey);
+  return (
+    <IdentityItems
+      registry={registry}
+      identity={identity}
+      focus={focus}
+      destination={destination}
+      actions={matching(entries, identity)}
+      openProfile={() =>
+        afterClose(() => {
+          if (!focus.isConnected || !destination) return;
+          focus.focus({ preventScroll: true });
+          navigation?.open(destination, focus);
+        })
+      }
+    />
+  );
+}
+
+function IdentityItems({
+  focus,
+  registry,
+  identity,
+  actions,
+  destination,
+  openProfile,
+}: Omit<Person, "navigation"> & {
+  actions: readonly Contribution<IdentityContextAction>[];
+  destination: string | undefined;
+  openProfile: () => void;
+}) {
+  const notify = useToastNotification();
+  return (
+    <>
+      {destination && (
+        <MenuItem
+          onClick={() => {
+            if (!focus.isConnected) return;
+            openProfile();
+          }}
+        >
+          <MenuIcon>
+            <UserIcon />
+          </MenuIcon>
+          Open profile
+        </MenuItem>
+      )}
+      {actions.map((action) => (
+        <MenuItem
+          key={action.key}
+          onClick={async () => {
+            if (
+              !focus.isConnected ||
+              !registry?.snapshot().includes(action) ||
+              !matches(action, identity)
+            )
+              return;
+            try {
+              const confirmation = await action.run(identity);
+              if (confirmation) notify(confirmation, "success");
+            } catch {
+              notify(
+                `Couldn't complete “${action.title}”. Try again.`,
+                "error",
+              );
+            }
+          }}
+        >
+          <MenuIcon>{null}</MenuIcon>
+          {action.title}
+        </MenuItem>
+      ))}
+    </>
+  );
+}
+
 export function useIdentityContextMenu(
   registry: ContributionReader<IdentityContextAction> | undefined,
   pubkey: string | null | undefined,
   profiles: IdentityContextTarget["profiles"] | undefined,
   navigation?: IdentityProfileNavigation,
 ) {
-  const notify = useToastNotification();
   const hadSelection = useRef<boolean | undefined>(undefined);
   const openedProfile = useRef(false);
   const [target, setTarget] = useState<{
@@ -68,21 +228,8 @@ export function useIdentityContextMenu(
     (pubkey === null || target.identity.pubkey === pubkey)
       ? target.identity
       : undefined;
-  const profileDestination = (identityKey: string) => {
-    if (!navigation) return undefined;
-    const destination = navigation.destination ?? profileTarget(identityKey);
-    if (destination && (!navigation.canOpen || navigation.canOpen(destination)))
-      return destination;
-    return undefined;
-  };
-  const destination = identity && profileDestination(identity.pubkey);
-  const actions = identity
-    ? entries.filter((action) => matches(action, identity))
-    : [];
-  const selected = () => {
-    const selection = window.getSelection();
-    return !!selection && !selection.isCollapsed && !!selection.toString();
-  };
+  const destination = identity && destinationFor(navigation, identity.pubkey);
+  const actions = identity ? matching(entries, identity) : [];
   const openAt = (
     identityKey: string | undefined,
     focus: HTMLElement,
@@ -91,7 +238,7 @@ export function useIdentityContextMenu(
     if (!identityKey || !profiles) return false;
     const identity = { pubkey: identityKey, profiles };
     if (
-      !profileDestination(identityKey) &&
+      !destinationFor(navigation, identityKey) &&
       !registry?.snapshot().some((action) => matches(action, identity))
     )
       return false;
@@ -104,9 +251,7 @@ export function useIdentityContextMenu(
     setOpen(true);
     return true;
   };
-  const show = (
-    event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>,
-  ) => {
+  const show = (event: MouseEvent<HTMLElement>) => {
     if (
       event.defaultPrevented ||
       !event.currentTarget.contains(event.target as Node)
@@ -118,36 +263,40 @@ export function useIdentityContextMenu(
           'button, [tabindex], [contenteditable="true"]',
         )) ||
       event.currentTarget;
-    const bounds = focus.getBoundingClientRect();
-    const rect =
-      "clientX" in event && (event.clientX || event.clientY)
-        ? new DOMRect(event.clientX, event.clientY, 0, 0)
-        : new DOMRect(bounds.left, bounds.bottom, 0, 0);
+    const rect = new DOMRect(event.clientX, event.clientY, 0, 0);
     if (!openAt(pubkey ?? undefined, focus, rect)) return;
     event.preventDefault();
     event.stopPropagation();
-    window.getSelection()?.removeAllRanges();
+    if (!focus.isContentEditable) window.getSelection()?.removeAllRanges();
   };
   const onPointerDown = (event: PointerEvent<HTMLElement>) => {
     hadSelection.current =
       event.button === 2 || (event.button === 0 && event.ctrlKey)
-        ? selected()
+        ? selectionHolds(event.nativeEvent)
         : undefined;
   };
   const onContextMenu = (event: MouseEvent<HTMLElement>) => {
     // WebKit can select the name between the press and contextmenu.
-    const preserveSelection = hadSelection.current ?? selected();
+    const preserveSelection =
+      hadSelection.current ?? selectionHolds(event.nativeEvent);
     hadSelection.current = undefined;
     if (!preserveSelection) show(event);
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (
-      (event.key === "ContextMenu" ||
-        (event.shiftKey && event.key === "F10")) &&
-      !selected()
-    )
-      show(event);
-  };
+  // The popup can paint before it takes focus. An immediate Escape still
+  // reaches the editor, where it would otherwise discard the unsaved edit.
+  useLayoutEffect(() => {
+    if (!open || !target) return;
+    const editor = target.focus;
+    const dismiss = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229)
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    };
+    editor.addEventListener("keydown", dismiss, true);
+    return () => editor.removeEventListener("keydown", dismiss, true);
+  }, [open, target]);
   const popup = target && (
     <ContextMenuRoot
       open={open && (!!destination || actions.length > 0)}
@@ -165,45 +314,21 @@ export function useIdentityContextMenu(
             : false
         }
       >
-        {destination && (
-          <MenuItem
-            onClick={() => {
-              if (!target.focus.isConnected) return;
-              // The profile reader uses the focused opener as its return point.
-              target.focus.focus({ preventScroll: true });
-              openedProfile.current =
-                navigation?.open(destination, target.focus) === true;
-            }}
-          >
-            Open profile
-          </MenuItem>
-        )}
-        {actions.map((action) => (
-          <MenuItem
-            key={action.key}
-            onClick={async () => {
-              if (
-                !target.focus.isConnected ||
-                !registry?.snapshot().includes(action) ||
-                !matches(action, target.identity)
-              )
-                return;
-              try {
-                const confirmation = await action.run(target.identity);
-                if (confirmation) notify(confirmation, "success");
-              } catch {
-                notify(
-                  `Couldn't complete “${action.title}”. Try again.`,
-                  "error",
-                );
-              }
-            }}
-          >
-            {action.title}
-          </MenuItem>
-        ))}
+        <IdentityItems
+          registry={registry}
+          identity={target.identity}
+          focus={target.focus}
+          destination={destination}
+          actions={actions}
+          openProfile={() => {
+            if (!destination) return;
+            target.focus.focus({ preventScroll: true });
+            openedProfile.current =
+              navigation?.open(destination, target.focus) === true;
+          }}
+        />
       </MenuPopup>
     </ContextMenuRoot>
   );
-  return { events: { onPointerDown, onContextMenu, onKeyDown }, popup, openAt };
+  return { events: { onPointerDown, onContextMenu }, popup, openAt };
 }

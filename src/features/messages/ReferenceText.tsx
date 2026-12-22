@@ -22,7 +22,7 @@ import { parseBuzzLink } from "../navigation/buzz-links";
 import type { AgentLibrary } from "../agents/library";
 import { profileKey } from "../profiles/target";
 import styles from "../../shared/InlineReference.module.css";
-import { useIdentityContextMenu } from "./IdentityContextMenu";
+import { messageIdentityEvents } from "./IdentityContextMenu";
 
 const emptyProfiles: ReadonlyMap<string, Profile> = new Map();
 /** Each directory snapshot's verified usernames, with how many people hold
@@ -126,7 +126,7 @@ export function ProfileMention({
   actionProfiles?: RelaySession["profiles"] | undefined;
 }) {
   const key = profileKey(target);
-  const { popup, events: menuEvents } = useIdentityContextMenu(
+  const menuEvents = messageIdentityEvents(
     contextActions,
     key,
     actionProfiles,
@@ -173,33 +173,30 @@ export function ProfileMention({
   const Mention = onOpen ? "button" : "span";
   // Selection copy reads the identity and the whole label (selection-copy.ts).
   return (
-    <>
-      <Mention
-        {...menuEvents}
-        type={onOpen ? "button" : undefined}
-        className={styles.link}
-        data-mention-kind={agent ? "agent" : "person"}
-        // A name that wasn't notified reads as not notified, you included.
-        data-mention-self={key && key === viewer && !reference ? "" : undefined}
-        data-mention-reference={reference ? "" : undefined}
-        title={reference ? `${label} wasn't notified` : undefined}
-        data-profile-target={target}
-        data-mention-name={label}
-        data-mention-avatar={avatar ? "" : undefined}
-        aria-label={onOpen ? `View ${label} profile` : undefined}
-        onClick={
-          onOpen
-            ? (event) => {
-                event.currentTarget.focus();
-                onOpen(target);
-              }
-            : undefined
-        }
-      >
-        <MentionLabel agent={agent} label={label} avatar={avatar} />
-      </Mention>
-      {popup}
-    </>
+    <Mention
+      {...menuEvents}
+      type={onOpen ? "button" : undefined}
+      className={styles.link}
+      data-mention-kind={agent ? "agent" : "person"}
+      // A name that wasn't notified reads as not notified, you included.
+      data-mention-self={key && key === viewer && !reference ? "" : undefined}
+      data-mention-reference={reference ? "" : undefined}
+      title={reference ? `${label} wasn't notified` : undefined}
+      data-profile-target={target}
+      data-mention-name={label}
+      data-mention-avatar={avatar ? "" : undefined}
+      aria-label={onOpen ? `View ${label} profile` : undefined}
+      onClick={
+        onOpen
+          ? (event) => {
+              event.currentTarget.focus();
+              onOpen(target);
+            }
+          : undefined
+      }
+    >
+      <MentionLabel agent={agent} label={label} avatar={avatar} />
+    </Mention>
   );
 }
 /** A tagged team's chip, as messages show it: the team's name as sent, with

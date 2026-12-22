@@ -31,10 +31,24 @@ test("opens profiles from message identities and keeps an unsaved mention edit",
     exact: true,
   });
   const byline = page.getByRole("button", { name: "Viewer", exact: true });
+  const checkMessageMenu = async () => {
+    for (const name of ["Reply", "Copy message", "Copy link"]) {
+      await expect(
+        page.getByRole("menuitem", { name, exact: true }),
+      ).toBeVisible();
+    }
+  };
+  await page.getByText("Unknown author", { exact: true }).evaluate((node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    window.getSelection().addRange(range);
+  });
   await byline.click({ button: "right" });
+  await checkMessageMenu();
   await open.click();
   await checkProfile("Viewer");
   await avatar.press("Shift+F10");
+  await checkMessageMenu();
   await open.press("Enter");
   await checkProfile("Viewer");
   await expect(
@@ -45,6 +59,7 @@ test("opens profiles from message identities and keeps an unsaved mention edit",
     exact: true,
   });
   await mention.click({ button: "right" });
+  await checkMessageMenu();
   await open.click();
   await checkProfile("Mic");
 
@@ -57,11 +72,20 @@ test("opens profiles from message identities and keeps an unsaved mention edit",
   await expect(editor).toBeFocused();
   await editor.press("End");
   await editor.pressSequentially(" unsaved");
-  const draft = await editor.evaluate((node) => node.value);
+  const before = await editor.evaluate((node) => node.value);
+  const chip = editor.getByRole("img", { name: "Person Mic", exact: true });
+  await chip.click({ button: "right" });
+  await expect(open).toBeVisible();
+  await expect(
+    page.getByRole("menuitem", { name: "Copy message", exact: true }),
+  ).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(editor).toBeFocused();
+  await page.keyboard.type("!");
+  await expect(editor).toHaveJSProperty("value", `${before}!`);
+  const draft = `${before}!`;
   expect(draft).toContain("unsaved");
-  await editor
-    .getByRole("img", { name: "Person Mic", exact: true })
-    .click({ button: "right" });
+  await chip.click({ button: "right" });
   await open.click();
   await checkProfile("Mic");
   await expect(editor).toHaveJSProperty("value", draft);

@@ -456,9 +456,14 @@ export function NewMessage({
           setRecipients(people);
           setDraftFor(owner);
           // Once the page has moved on from a stale send, its message is the
-          // draft to its own recipients, never to whoever is in To now.
+          // draft to its own recipients, never to whoever is in To now. Once
+          // it is in that draft, deleting the draft deletes it too.
           const unsaved =
-            stale && keyFor(owner) !== saved.recipients ? "" : saved.draft;
+            stale &&
+            (keyFor(owner) !== saved.recipients ||
+              readView(scope, STALE_KEPT, "") === saved.id)
+              ? ""
+              : saved.draft;
           setRestoredDraft(
             failed
               ? mentionDraft(readView(scope, draftKeyFor(owner), unsaved))

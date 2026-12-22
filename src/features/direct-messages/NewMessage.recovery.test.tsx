@@ -666,7 +666,15 @@ it("keeps a message too old to retry when its replacement fails before it is que
 
 it("never brings back text deleted from a message too old to retry", async () => {
   const t = setup();
-  await refusedAsTooOld(t);
+  const { owner, page } = await refusedAsTooOld(t);
+  // As Drafts & sent deletes the draft it was kept in.
+  page.unmount();
+  writeView(scope, `direct-message:draft:${other.pubkey}`, null);
+  t.mount(owner);
+  await waitFor(() => expect(send()).toBeDisabled());
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  expect(screen.getByRole("textbox").textContent?.trim()).toBe("");
+  await t.user.type(screen.getByRole("textbox"), "Durable first message");
   await t.user.clear(screen.getByRole("textbox"));
   await t.user.click(screen.getByRole("button", { name: "Remove Avery" }));
   await t.user.click(await screen.findByRole("option", { name: "Zoe" }));

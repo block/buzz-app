@@ -54,6 +54,7 @@ function createAttentionComponents({
   const noChannels: { channels: readonly Channel[] } = { channels: [] };
   const emptyChannels = () => noChannels;
   function InterestStatus({
+    trigger,
     agent,
     slug,
     label,
@@ -64,9 +65,9 @@ function createAttentionComponents({
     slug: string;
     label: string;
     hasWatches: boolean;
+    trigger: React.RefObject<HTMLButtonElement | null>;
     returnFocus: React.RefObject<HTMLElement | null>;
   }) {
-    const trigger = React.useRef<HTMLButtonElement>(null);
     const cancel = React.useRef<HTMLButtonElement>(null);
     const popup = React.useRef<HTMLDivElement>(null);
     const [confirming, setConfirming] = React.useState(false);
@@ -110,7 +111,7 @@ function createAttentionComponents({
         )
           returnFocus.current?.focus();
       },
-      [returnFocus],
+      [returnFocus, trigger],
     );
     return (
       <>
@@ -229,6 +230,7 @@ function createAttentionComponents({
     returnFocus: React.RefObject<HTMLElement | null>;
     readOnly: boolean;
   }) {
+    const status = React.useRef<HTMLButtonElement>(null);
     const id = object.slug.slice("interest/".length);
     const interest = object.value;
     const instructions =
@@ -269,6 +271,7 @@ function createAttentionComponents({
               </div>
             ) : (
               <InterestStatus
+                trigger={status}
                 agent={agent}
                 slug={object.slug}
                 label={label}
@@ -314,7 +317,7 @@ function createAttentionComponents({
                 find={find}
                 scope={scope}
                 session={session}
-                returnFocus={returnFocus}
+                returnFocus={status}
                 readOnly={readOnly}
               />
             ))}

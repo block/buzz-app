@@ -130,10 +130,9 @@
   overflow: hidden;
   pointer-events: none;
 }
-/* The mono type token, a step under the code's default size and spacing, so
-   a large card holds RAIL_LINES lines under its bar. */
+/* The mono type token's own line height, tighter than the code view's
+   default, so a large card holds RAIL_LINES lines under its bar. */
 .railCard:not([data-size="small"]) .railCode {
-  --diffs-font-size: var(--text-mono);
   --diffs-line-height: calc(var(--text-mono) * var(--text-mono--line-height));
 }
 /* Cut lines fade out under the count of those the panel has beyond them. */

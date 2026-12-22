@@ -121,7 +121,10 @@ import { useKnownAgentPubkeys } from "../agents/use-known";
 import { markThreadRoot } from "./missing-thread-roots";
 import type { ThreadCommitOptions } from "./thread-virtualizer/controller";
 import { messageElement } from "./thread-virtualizer/landmark";
-import { projectThreadReplyItems } from "./thread-virtualizer/reply-items";
+import {
+  projectThreadReplyItems,
+  unmountedBelow,
+} from "./thread-virtualizer/reply-items";
 import type { ThreadReplyItem } from "./thread-virtualizer/types";
 import {
   ThreadJumpButton,
@@ -3326,6 +3329,14 @@ function ThreadMessages({
           }
           agentsOnly={(id) =>
             snapshot.replies.find((row) => row.id === id)?.audience === "agents"
+          }
+          unmountedBelow={(id) =>
+            unmountedBelow(
+              projection,
+              snapshot.replies,
+              controller.getSnapshot().rows,
+              id,
+            )
           }
         />
       )}

@@ -54,6 +54,10 @@ type Reading = {
   startMessageId?: string | undefined;
   /** Whether a row is for agents only, so nothing is left to read in it. */
   agentsOnly?: ((id: string) => boolean) | undefined;
+  /** Whether a message people see is below this row but not mounted, for a list
+   * that mounts only the rows near the view and doesn't show them in order of
+   * time. */
+  unmountedBelow?: ((id: string) => boolean) | undefined;
   /** The thread this list shows: its bottom catches up that thread, and its
    * DM reads stop before unread messages it does not show. */
   rootId?: string | undefined;
@@ -99,6 +103,7 @@ export function useReading({
   publicMessageId,
   startMessageId,
   agentsOnly,
+  unmountedBelow,
   rootId,
   scroller,
   settled,
@@ -119,6 +124,7 @@ export function useReading({
   const publicId = useEffectEvent(() => publicMessageId ?? latestMessageId);
   const startId = useEffectEvent(() => startMessageId);
   const forAgents = useEffectEvent((id: string) => !!agentsOnly?.(id));
+  const moreBelow = useEffectEvent((id: string) => !!unmountedBelow?.(id));
   // Refs, not effect events: unread attention asks whether a row is shown
   // while it renders.
   const trailingEdge = useRef(trailing);
@@ -272,7 +278,7 @@ export function useReading({
       );
     }
     /** The rows that can be in view: a thread's, found by binary search, since
-     * every reply is mounted; otherwise every mounted row. */
+     * many replies can be mounted; otherwise every mounted row. */
     function* candidates(viewport: DOMRect) {
       const list = element.querySelector<HTMLOListElement>(
         ":scope > [data-thread-rows] > ol",
@@ -345,7 +351,8 @@ export function useReading({
       );
     }
     /** Whether nothing a person reads follows the row. */
-    function endsList(row: Element) {
+    function endsList(row: HTMLElement) {
+      if (moreBelow(row.dataset.messageId ?? "")) return false;
       const forPeople = (next: Element) =>
         next instanceof HTMLElement &&
         !forAgents(

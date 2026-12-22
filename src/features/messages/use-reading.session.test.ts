@@ -168,6 +168,7 @@ async function setup(
         publicMessageId?: string;
         startMessageId?: string | undefined;
         agentsOnly?: (id: string) => boolean;
+        unmountedBelow?: (id: string) => boolean;
       } = {},
     ) => {
       const initialProps = {
@@ -365,12 +366,14 @@ it.each([
 );
 
 it.each([
-  { place: "a channel", dm: false },
+  { place: "a channel", dm: false, mounted: true },
+  // A long thread mounts only the rows near the view.
+  { place: "a channel", dm: false, mounted: false },
   // A DM reads everything through a message, so it waits for the end.
-  { place: "a DM", dm: true },
+  { place: "a DM", dm: true, mounted: true },
 ])(
-  "in $place's thread, a tall newest reply nested above another leaves the one below unread",
-  async ({ dm }) => {
+  "in $place's thread, a tall newest reply nested above another (mounted: $mounted) leaves the one below unread",
+  async ({ dm, mounted }) => {
     const h = await setup(
       (post, viewer) => {
         const root = post("root", 11);
@@ -394,13 +397,15 @@ it.each([
     h.show([
       [first, -60, 100],
       [tall, 40, 1000],
-      [below, 1040, 100],
+      ...(mounted ? [[below, 1040, 100] as const] : []),
     ]);
-    h.read(tall, { rootId: root.id });
+    let unmounted = !mounted;
+    h.read(tall, { rootId: root.id, unmountedBelow: () => unmounted });
     await h.dwell();
     expect(h.unread(tall)).toBe(dm);
     expect(h.unread(below)).toBe(true);
     // Once nothing follows it, as when the branch below folds away, it catches up.
+    unmounted = false;
     h.show([
       [first, -60, 100],
       [below, 40, 10],

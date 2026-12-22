@@ -44,7 +44,7 @@ export function recurrence(watch: Extract<Watch, { type: "timer" }>) {
   if (seconds % 60 === 0) return `Every ${seconds / 60}m`;
   return `Every ${seconds}s`;
 }
-export function scheduledWake(at: number, zone: string) {
+export function scheduledWake(at: number, zone: string, includeZone = true) {
   const when = new Date(at * 1000).toLocaleString(undefined, {
     weekday: "short",
     month: "short",
@@ -53,7 +53,7 @@ export function scheduledWake(at: number, zone: string) {
     minute: "2-digit",
     timeZone: zone,
   });
-  return `${when} (${zone})`;
+  return includeZone ? `${when} (${zone})` : when;
 }
 
 export function describe(
@@ -69,14 +69,18 @@ export function describe(
     const state = timerState(watch, saved, now);
     const spent = timerSpent(watch, state, now);
     const runs =
-      watch.max_occurrences === null ? "" : ` · ${watch.max_occurrences} runs`;
+      watch.max_occurrences === null ? "" : `${watch.max_occurrences} runs`;
     // `watch_rearm` accepts times past what Date can hold, which cannot be
     // formatted; such a run never comes.
     const when = (at: number) =>
       Number.isNaN(new Date(at * 1000).getTime())
         ? undefined
         : watch.schedule
-          ? scheduledWake(at, watch.schedule.time_zone)
+          ? scheduledWake(
+              at,
+              watch.schedule.time_zone,
+              watch.max_occurrences === 1,
+            )
           : formatItemTimestamp(at, { withTime: true, nowSeconds: now });
     // A run due at or after the deadline never starts; nor does a paused one.
     const fires = watch.expires_at === null || state.nextDue < watch.expires_at;
@@ -93,13 +97,21 @@ export function describe(
       : fires
         ? next
         : "expires before it runs";
-    const schedule =
-      watch.max_occurrences === 1
-        ? `Once · ${once ?? "date out of range"}`
-        : `${recurrence(watch)}${runs}${
-            runnable && next ? ` · ${overdue ? next : `next ${next}`}` : ""
-          }`;
-    return { title: schedule, spent };
+    if (watch.max_occurrences === 1)
+      return { title: `Once · ${once ?? "date out of range"}`, spent };
+    const cadence = recurrence(watch);
+    const metadata = [
+      runs,
+      runnable && next && (overdue ? next : `next ${next}`),
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    return {
+      title: metadata ? `${cadence} · ${metadata}` : cadence,
+      cadence,
+      metadata,
+      spent,
+    };
   }
   if (watch.type === "source")
     return {

@@ -38,7 +38,6 @@ import { ActivityExpansion } from "../../features/messages/ActivityExpansion";
 import {
   title,
   heading,
-  recurrence,
   describe,
   channelIcon,
   type Channel,
@@ -130,9 +129,9 @@ export function createWatchComponents({
       watch.max_occurrences !== 1 &&
       !description.spent &&
       !uncertain
-        ? recurrence(watch)
+        ? description.cadence
         : undefined;
-    const metadata = cadence && description.title.slice(cadence.length);
+    const metadata = cadence && description.metadata;
     const completed = sourceCompleted(agent.sourceRuns, agent.attention[slug]);
     // Nothing runs while relay attention is still being read or can't be,
     // as the tab's status line says.

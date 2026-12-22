@@ -2286,10 +2286,22 @@ function editingTab(paused = true, expires: number | null = null) {
   } as unknown as Context;
   const Tab = createTab(ctx);
   const view = render(<Tab agent={{ key: agent.key }} />);
+  let armedAt = timer.value.armed_at;
   return {
     save,
     interest,
     timer,
+    rearm(time: string) {
+      agent.attention[timer.slug] = {
+        ...timer,
+        value: {
+          ...timer.value,
+          armed_at: ++armedAt,
+          schedule: { ...timer.value.schedule, time },
+        },
+      };
+      view.rerender(<Tab agent={{ key: agent.key }} />);
+    },
     revise() {
       const latest = {
         ...interest,
@@ -2307,6 +2319,53 @@ function editingTab(paused = true, expires: number | null = null) {
   };
 }
 
+it("shares the latest time across calendar modes and remembers the weekday selection", async () => {
+  const user = userEvent.setup();
+  editingTab();
+  await user.click(
+    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
+  );
+  const time = screen.getByLabelText(/^Time$/) as HTMLInputElement;
+  async function choose(name: string) {
+    await user.click(screen.getByRole("combobox", { name: "Repeats" }));
+    await user.click(await screen.findByRole("option", { name }));
+  }
+  fireEvent.change(time, { target: { value: "18:30" } });
+  await choose("Selected days");
+  expect(time.value).toBe("18:30");
+  await user.click(screen.getByRole("checkbox", { name: "Monday" }));
+  fireEvent.change(time, { target: { value: "19:45" } });
+  await choose("Every day");
+  expect(time.value).toBe("19:45");
+  fireEvent.change(time, { target: { value: "20:15" } });
+  await choose("Selected days");
+  expect(time.value).toBe("20:15");
+  expect(
+    screen
+      .getByRole("checkbox", { name: "Monday" })
+      .getAttribute("aria-checked"),
+  ).toBe("false");
+});
+
+it("follows a rearm only while the schedule draft is untouched", () => {
+  const { rearm } = editingTab();
+  fireEvent.click(
+    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
+  );
+  rearm("18:30");
+  const time = screen.getByLabelText(/^Time$/) as HTMLInputElement;
+  expect(time.value).toBe("18:30");
+  fireEvent.change(time, { target: { value: "19:45" } });
+  rearm("20:15");
+  expect(time.value).toBe("19:45");
+  expect(screen.queryByRole("button", { name: /Keep my draft/ })).toBeNull();
+  expect(
+    screen
+      .getByRole("button", { name: /Save schedule/ })
+      .hasAttribute("disabled"),
+  ).toBe(true);
+});
+
 it("converts a calendar timer without saving its former schedule or promising a wake after expiry", async () => {
   const user = userEvent.setup();
   const { timer, save } = editingTab(
@@ -2316,7 +2375,7 @@ it("converts a calendar timer without saving its former schedule or promising a 
   await user.click(
     screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
   );
-  await user.click(screen.getByLabelText("Repeats"));
+  await user.click(screen.getByRole("combobox", { name: "Repeats" }));
   await user.click(
     await screen.findByRole("option", { name: "At an interval" }),
   );

@@ -61,9 +61,7 @@ function Schedule({
         time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       },
   );
-  const [selected, setSelected] = React.useState<CalendarSchedule | undefined>(
-    timer.schedule?.days ? timer.schedule : undefined,
-  );
+  const [weekdays, setWeekdays] = React.useState(calendar.days ?? WEEKDAYS);
   const [duration, setDuration] = React.useState(() => {
     const { count, size } = interval(timer.interval_secs ?? 3600);
     return { amount: String(count), unit: String(size) };
@@ -88,24 +86,19 @@ function Schedule({
   function switchMode(next: string) {
     setSwitched(true);
     if (timer.schedule) {
-      if (mode === "some") setSelected(timer.schedule);
-      else setCalendar(timer.schedule);
+      setCalendar(timer.schedule);
+      if (mode === "some") setWeekdays(timer.schedule.days ?? WEEKDAYS);
     }
     setMode(next);
     if (next === "interval")
       return updateInterval(duration.amount, duration.unit);
-    const { time, time_zone } = calendar;
-    const schedule =
-      next === "some"
-        ? (selected ?? timer.schedule ?? calendar)
-        : { time, time_zone };
+    const { time, time_zone } = timer.schedule ?? calendar;
     change(
-      withTiming(
-        timer,
-        schedule.days?.length === 7
-          ? { time: schedule.time, time_zone: schedule.time_zone }
-          : schedule,
-      ),
+      withTiming(timer, {
+        time,
+        time_zone,
+        ...(next === "some" && weekdays.length !== 7 ? { days: weekdays } : {}),
+      }),
     );
   }
   const repeats = (
@@ -299,13 +292,18 @@ export function AttentionEditor({
   const conflict = JSON.stringify(current) !== JSON.stringify(object);
   const now = Math.floor(Date.now() / 1000);
   const latest = current?.value;
+  const dirty =
+    draft.type === "timer" && value.type === "timer"
+      ? draft.interval_secs !== value.interval_secs ||
+        !sameSchedule(draft.schedule, value.schedule)
+      : draft !== value && JSON.stringify(draft) !== JSON.stringify(value);
   const rebased =
     latest?.type === "interest" && draft.type === "interest"
       ? { ...latest, instructions: draft.instructions }
       : latest?.type === "timer" &&
           draft.type === "timer" &&
           value.type === "timer" &&
-          latest.armed_at === value.armed_at &&
+          (!dirty || latest.armed_at === value.armed_at) &&
           latest.max_occurrences !== 1 &&
           agent.timers[slug]?.delivery !== "uncertain" &&
           !timerSpent(
@@ -316,11 +314,6 @@ export function AttentionEditor({
           latest.interest_id === draft.interest_id
         ? withTiming(latest, draft.schedule ?? draft.interval_secs)
         : undefined;
-  const dirty =
-    draft.type === "timer" && value.type === "timer"
-      ? draft.interval_secs !== value.interval_secs ||
-        !sameSchedule(draft.schedule, value.schedule)
-      : draft !== value && JSON.stringify(draft) !== JSON.stringify(value);
   useAgentSaveState(dirty, action.pending);
   if (!dirty && !action.pending && conflict && current && rebased) {
     setObject(current);

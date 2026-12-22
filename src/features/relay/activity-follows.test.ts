@@ -523,20 +523,25 @@ it("reads for a choice from another device, and sends it only if the relay lacks
   expect(h.sent()).toEqual([[intent("unfollowed", 60)]]);
 });
 
-it("reads again for another device's choice that arrives during a read, before sending it", async () => {
-  const h = harness({ [KEY]: { follow: true, at: 10 } });
-  const other = hex("1");
-  h.relay.read(page([], 3));
-  const reading = h.follows.read();
-  h.peer(`${CHANNEL}:${other}`, { follow: true, at: 20 });
-  h.relay.write({ outcomes: ["applied"], rows: [] });
-  h.relay.read(firstPage([]));
-  h.relay.read(page([wire("followed", 20, other)], 5));
-  await reading;
-  await h.settle();
-  expect(h.paths()).toHaveLength(2);
-  expect(h.sent()).toEqual([[intent("followed", 10)]]);
-});
+it.each([1, 0])(
+  "reads again for another device's choice that arrives during a read with %i to send",
+  async (count) => {
+    const h = harness(count ? { [KEY]: { follow: true, at: 10 } } : {});
+    const other = hex("1");
+    h.relay.read(page([], 3));
+    const reading = h.follows.read();
+    h.peer(`${CHANNEL}:${other}`, { follow: true, at: 20 });
+    if (count) {
+      h.relay.write({ outcomes: ["applied"], rows: [] });
+      h.relay.read(firstPage([]));
+    }
+    h.relay.read(page([wire("followed", 20, other)], 5));
+    await reading;
+    await h.settle();
+    expect(h.paths()).toHaveLength(2);
+    expect(h.sent()).toEqual(count ? [[intent("followed", 10)]] : []);
+  },
+);
 
 it("a mark does not wait for a follow being sent", async () => {
   const h = harness();

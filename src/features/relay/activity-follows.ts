@@ -246,6 +246,8 @@ export function createFollowRelay({
     };
     reading = run().finally(() => {
       reading = undefined;
+      // For a choice that arrived meanwhile, when this read had none to send.
+      check();
     });
     return reading;
   }

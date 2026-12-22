@@ -149,9 +149,8 @@ it("finds the viewer's latest top-level message once, past their thread replies,
   h.live.receive([sent]);
   expect(h.latest()).toMatchObject({ id: sent.id });
   h.live.receive([overlay(5, sent.id)]);
-  expect(h.latest()).toMatchObject({ id: latest.id });
-  await vi.waitFor(() => expect(h.lookups).toHaveLength(2));
-  await flush();
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: latest.id }));
+  expect(h.lookups).toHaveLength(2);
   // Deleted while a message box is open: no longer known, and not asked again.
   h.live.receive([overlay(5, latest.id)]);
   expect(h.latest()).toBe("unknown");
@@ -263,51 +262,114 @@ it("forgets the message when the viewer loses the channel", async () => {
   await vi.waitFor(() => expect(typeof h.latest()).toBe("string"));
 });
 
+/** The lookup over a channel window and a relay the test controls. */
+function controlled(answer: () => Promise<RelayEvent[]>) {
+  const state = {
+    time: 0,
+    window: {
+      status: "ready",
+      rows: [],
+      hasMore: true,
+    } as Partial<ChannelWindow>,
+    answer,
+  };
+  const windowListeners = new Set<() => void>();
+  const row = ({ id, pubkey, created_at }: RelayEvent) =>
+    ({ id, authorId: pubkey, createdAt: created_at }) as ChannelMessage;
+  const own = createOwnMessages({
+    viewer: viewer.pubkey,
+    window: () => state.window as ChannelWindow,
+    subscribeWindow(_id, listener) {
+      windowListeners.add(listener);
+      return () => windowListeners.delete(listener);
+    },
+    read: async (_id, [filter]) => (filter?.authors ? state.answer() : []),
+    canRead: () => true,
+    canAccess: () => true,
+    visible: (events) => events,
+    fold: (_id, events) => events.map(row),
+    maxAge: 1000,
+    now: () => state.time,
+    notify: (listener) => listener(),
+    changed: () => {},
+  });
+  cleanup.push(own.dispose);
+  return {
+    state,
+    own,
+    row,
+    latest: () => own.snapshot(channel),
+    subscribe: () => own.subscribe(channel, () => {}),
+    show(window: Partial<ChannelWindow>) {
+      state.window = { ...state.window, ...window };
+      for (const listener of windowListeners) listener();
+    },
+  };
+}
+
 it.each(["expired", "failed"])(
   "asks again once history loads in a channel reopened after its answer %s",
   async (kind) => {
-    let time = 0;
-    let status: ChannelWindow["status"] = "ready";
-    let answer: () => Promise<RelayEvent[]> = async () => {
+    const h = controlled(async () => {
       if (kind === "failed") throw new Error("Refused");
       return [mine("old", 3)];
-    };
-    const windowListeners = new Set<() => void>();
-    const own = createOwnMessages({
-      viewer: viewer.pubkey,
-      window: () => ({ status, rows: [], hasMore: true }) as never,
-      subscribeWindow(_id, listener) {
-        windowListeners.add(listener);
-        return () => windowListeners.delete(listener);
-      },
-      read: async (_id, [filter]) => (filter?.authors ? answer() : []),
-      canRead: () => true,
-      canAccess: () => true,
-      visible: (events) => events,
-      fold: (_id, events) =>
-        events.map(
-          ({ id, pubkey, created_at }) =>
-            ({ id, authorId: pubkey, createdAt: created_at }) as ChannelMessage,
-        ),
-      maxAge: 1000,
-      now: () => time,
-      notify: (listener) => listener(),
-      changed: () => {},
     });
-    cleanup.push(own.dispose);
-    const stop = own.subscribe(channel, () => {});
-    await vi.waitFor(() => expect(own.snapshot(channel)).not.toBe("pending"));
+    const stop = h.subscribe();
+    await vi.waitFor(() => expect(h.latest()).not.toBe("pending"));
     stop();
-    if (kind === "expired") time = 2000;
+    if (kind === "expired") h.state.time = 2000;
     const newer = mine("newer", 4);
-    answer = async () => [newer];
-    status = "loading";
-    own.subscribe(channel, () => {});
+    h.state.answer = async () => [newer];
+    h.show({ status: "loading" });
+    h.subscribe();
     await flush();
-    status = "ready";
-    for (const listener of windowListeners) listener();
-    await vi.waitFor(() =>
-      expect(own.snapshot(channel)).toMatchObject({ id: newer.id }),
-    );
+    h.show({ status: "ready" });
+    await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: newer.id }));
   },
 );
+
+it("looks past the viewer's message in an older stretch of history, and falls back to it", async () => {
+  const older = mine("older", 3);
+  const latest = mine("latest", 900);
+  const h = controlled(async () => [latest, older]);
+  h.show({ rows: [h.row(older)], hasNewer: true });
+  h.subscribe();
+  expect(h.latest()).toBe("pending");
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: latest.id }));
+
+  const failing = controlled(async () => {
+    throw new Error("Refused");
+  });
+  failing.show({ rows: [failing.row(older)], hasNewer: true });
+  failing.subscribe();
+  await vi.waitFor(() =>
+    expect(failing.latest()).toMatchObject({ id: older.id }),
+  );
+});
+
+it("holds no answer once the viewer posts a later message, even mid-lookup, but keeps it for an older one", async () => {
+  const older = mine("older", 2);
+  const held = mine("held", 3);
+  const later = mine("later", 900);
+  const h = controlled(async () => [held]);
+  const stop = h.subscribe();
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: held.id }));
+  stop();
+  h.own.receive([older, held]);
+  expect(h.latest()).toMatchObject({ id: held.id });
+  h.own.receive([later]);
+  expect(h.latest()).toBe("pending");
+  // One read before the message was sent, answered after it.
+  let release!: (found: RelayEvent[]) => void;
+  h.state.answer = () =>
+    new Promise((resolve) => {
+      release = resolve;
+    });
+  h.subscribe();
+  await flush();
+  const last = mine("last", 901);
+  h.state.answer = async () => [last, later];
+  h.own.receive([last]);
+  release([later]);
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: last.id }));
+});

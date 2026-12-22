@@ -156,14 +156,18 @@ export function createOwnMessages({
     if (history.status === "error") return "unknown";
     if (history.status !== "ready") return "pending";
     const own = latestOwnMessage(viewer, history.rows);
-    if (own) return own;
+    // In an older stretch of history, a later one may not be loaded.
+    if (own) return history.hasNewer ? undefined : own;
     if (history.freshness === "cached") return "pending";
     return history.hasMore || history.hasNewer ? undefined : "none";
   }
   function snapshot(channelId: string): LatestOwn {
     const held = loaded(channelId);
     const found = entries.get(channelId)?.answer ?? "pending";
-    if (held === undefined) return found;
+    if (held === undefined)
+      return typeof found === "object" || found === "pending"
+        ? found
+        : (latestOwnMessage(viewer, window(channelId).rows) ?? found);
     // A message found stands while history loads again or fails to, and loaded
     // messages can be an older stretch of history than it.
     return typeof found === "object" &&
@@ -311,17 +315,33 @@ export function createOwnMessages({
       }
     },
     receive(events: readonly RelayEvent[]) {
-      // A message the viewer sent since, here or on another device: the answer
-      // is asked again once no loaded message settles it.
       for (const event of events) {
+        const channelId = threadChannel(event) ?? "";
         const entry =
           event.pubkey === viewer &&
           isThreadContent(event) &&
           !threadReference(event) &&
-          entries.get(threadChannel(event) ?? "");
-        if (!entry || entry.lookup) continue;
+          entries.get(channelId);
+        if (!entry) continue;
+        const { id, created_at: createdAt } = event;
+        // A reconnect can deliver older ones again.
+        if (
+          typeof entry.answer === "object" &&
+          compareMessages(
+            { id, createdAt, createdAtMs: eventMs(event) },
+            entry.answer,
+          ) <= 0
+        )
+          continue;
+        // Sent since, here or on another device: what was found, or is being
+        // read, is no longer the latest.
+        stop(entry);
+        hold(entry, { events: [] });
+        entry.answer = "pending";
         entry.stale = true;
         entry.readAt = -Infinity;
+        publish(entry);
+        queueMicrotask(() => void lookUp(channelId, entry));
       }
       const overlays = events.filter(({ kind }) =>
         OVERLAY_KINDS.includes(kind),

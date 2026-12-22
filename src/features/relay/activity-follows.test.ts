@@ -346,6 +346,39 @@ it("a join during a read is followed by one from the start", async () => {
   expect(h.known()).toEqual({ [KEY]: { follow: "followed", at: 1 } });
 });
 
+it("a join during a read or an import sends nothing more before its own read", async () => {
+  const roots = Array.from({ length: 101 }, (_, index) =>
+    index.toString(16).padStart(64, "0"),
+  );
+  const h = harness(
+    Object.fromEntries(
+      roots.map((root) => [`${CHANNEL}:${root}`, { follow: true, at: 80 }]),
+    ),
+  );
+  const joined = h.channels.splice(0);
+  h.relay.read(page([], 3));
+  const reading = h.follows.read();
+  h.channels.push(...joined);
+  h.follows.joined(new Set([CHANNEL]));
+  await reading;
+  await h.settle();
+  expect(h.sent()).toEqual([]);
+  // Its own read, then a second join while the first batch is out.
+  const held = holdWrites(h.relay);
+  h.relay.read(page([], 3));
+  await h.follows.read();
+  await held.arrived();
+  h.follows.joined(new Set([CHANNEL]));
+  h.relay.write({ outcomes: Array(100).fill("applied"), rows: [] });
+  held.release();
+  await h.settle();
+  expect(held.waiting()).toBe(false);
+  h.relay.read(page([wire("followed", 80, roots[100])], 4));
+  await h.follows.read();
+  await h.settle();
+  expect(h.sent()).toHaveLength(1);
+});
+
 it("sends nothing to a relay that does not sync follows", async () => {
   const h = harness({ [KEY]: { follow: true, at: 1 } }, {});
   h.relay.read(firstPage([]));
@@ -477,16 +510,24 @@ it("reads follows after a working list read, on each reconnect and join, and on 
   expect(reads()).toEqual(["0", "3", "0"]);
   await vi.advanceTimersByTimeAsync(60_000);
   target.dispatchEvent(new Event("focus"));
-  await settle();
-  expect(reads()).toEqual(["0", "3", "0", "3"]);
-  // A focus while a channel's details load reads once they are here.
-  confirmed = false;
   target.dispatchEvent(new Event("focus"));
   await settle();
+  expect(reads()).toEqual(["0", "3", "0", "3"]);
+  // A focus while a channel's details load waits for them, and has the same
+  // limit.
+  const focusWhileLoading = async () => {
+    confirmed = false;
+    target.dispatchEvent(new Event("focus"));
+    await settle();
+    expect(reads()).toHaveLength(4);
+    confirmed = true;
+    roster();
+    await settle();
+  };
+  await focusWhileLoading();
   expect(reads()).toHaveLength(4);
-  confirmed = true;
-  roster();
-  await settle();
+  await vi.advanceTimersByTimeAsync(60_000);
+  await focusWhileLoading();
   expect(reads()).toHaveLength(5);
   // A join while a reconnect reads the list shares its follow read.
   bound.reconnect();

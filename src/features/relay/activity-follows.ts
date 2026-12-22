@@ -158,7 +158,8 @@ export function createFollowRelay({
     sending = true;
     let sent = false;
     try {
-      for (let batch = due(from); batch.length; batch = due(from)) {
+      // A join meanwhile waits for its own read.
+      for (let batch = due(from); loaded && batch.length; batch = due(from)) {
         batch = batch.slice(0, ACTIVITY_MAX_INTENTS);
         const result = await store.sendFollows(
           batch.map(({ intent }) => intent),
@@ -217,7 +218,7 @@ export function createFollowRelay({
       after = read.next;
       if (!read.more) break;
     }
-    loaded = true;
+    loaded = !restart;
     readAt = now();
     publish();
   }
@@ -257,15 +258,17 @@ export function createFollowRelay({
   const stop = choices.subscribe(check);
   return {
     read,
-    /** Reads, unless another read just did. */
+    /** Reads, unless another read just did or is doing so. */
     readIfStale: () =>
-      now() - readAt < FOLLOWS_READ_FLOOR_MS ? check() : void read(),
+      reading || now() - readAt < FOLLOWS_READ_FLOOR_MS ? check() : void read(),
     /** The viewer joined these. Earlier choices in them are behind the
-     * position already read, so the next read is from the start. */
+     * position already read, so the next read is from the start,
+     * and nothing is sent before it. */
     joined(channelIds: ReadonlySet<string>) {
       for (const [key, { blocked }] of refused)
         if (blocked && channelIds.has(channelOf(key))) refused.delete(key);
       restart = true;
+      loaded = false;
     },
     dispose() {
       closed = true;

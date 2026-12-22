@@ -107,14 +107,17 @@ export function bindRelayActivity({
   let closed = false;
   const sync = () => void store.sync();
   let followsDue = false;
+  let focused = false;
   let catchingUp = false;
   /** With the channels known, so a later one is a join. */
   const followsReady = () =>
     store.relayStatus === "ready" && source.confirmed();
   const readFollows = () => {
-    if (!followsDue || catchingUp || !followsReady()) return;
+    if (catchingUp || !followsReady()) return;
+    if (followsDue) void followRelay.read();
+    else if (focused) followRelay.readIfStale();
     followsDue = false;
-    void followRelay.read();
+    focused = false;
   };
   /** The list, then one read of the follows for every catch-up meanwhile. When
    * the list read fails, the store's own retry gets there. */
@@ -181,8 +184,8 @@ export function bindRelayActivity({
   ];
   const onFocus = () => {
     void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
-    if (followsReady()) void followRelay.readIfStale();
-    else followsDue = true;
+    focused = true;
+    readFollows();
   };
   target?.addEventListener("focus", onFocus);
   catchUp();

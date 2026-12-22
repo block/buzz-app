@@ -277,7 +277,12 @@ import {
   type MissingFolderFallback,
 } from "./turn-folder-fallback";
 import { INVOCATION_INTENT_VERSION } from "../relay/contracts";
-import { parseSlug, type AttentionObject, type TimerState } from "./attention";
+import {
+  PartialAttentionSave,
+  parseSlug,
+  type AttentionObject,
+  type TimerState,
+} from "./attention";
 import {
   applyAttentionEdit,
   type ClassifierAvailability,
@@ -8391,6 +8396,7 @@ export class AgentsService extends Service implements Agents {
     const shown = this.relayAttention.get(key)?.relay.current()?.heads;
     this.changing.set(key, (this.changing.get(key) ?? 0) + 1);
     return this.queued(key, async () => {
+      let published = false;
       try {
         let base = this.records[key];
         const onRelay = !!writer && base?.attentionStorage === "relay";
@@ -8468,7 +8474,16 @@ export class AgentsService extends Service implements Agents {
           }
           const changes = next ? attentionChanges(base, next) : [];
           const replaced = await publishChanges(
-            relay.io,
+            writer === "owner" && changes.length > 1
+              ? {
+                  read: relay.io.read,
+                  send: async (event) => {
+                    const result = await relay.io.send(event);
+                    if (result.status !== "refused") published = true;
+                    return result;
+                  },
+                }
+              : relay.io,
             set,
             changes,
             source && recordRemoval,
@@ -8513,6 +8528,13 @@ export class AgentsService extends Service implements Agents {
         saved?.(committed);
         this.update();
         return committed;
+      } catch (error) {
+        if (published)
+          throw new PartialAttentionSave(
+            error instanceof Error ? error.message : String(error),
+            { cause: error },
+          );
+        throw error;
       } finally {
         const left = (this.changing.get(key) ?? 1) - 1;
         if (left) this.changing.set(key, left);

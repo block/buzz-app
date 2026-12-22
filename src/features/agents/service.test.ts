@@ -1,3 +1,4 @@
+import { PartialAttentionSave } from "./attention";
 import { wakePrompt } from "../agent-harness/wakes";
 import { createHuddleVoices } from "../huddle/voice";
 import {
@@ -36639,7 +36640,9 @@ it("retries the fourth relay publication without losing timer activity or publis
       "watch/znew": timer,
     },
   };
-  await expect(f.service.save(bot, batch)).rejects.toThrow();
+  await expect(f.service.save(bot, batch)).rejects.toBeInstanceOf(
+    PartialAttentionSave,
+  );
   expect(f.ownerWrites).toHaveLength(3);
   await vi.waitFor(() =>
     expect(f.service.find(bot)?.attention["watch/move"]?.value).toEqual(

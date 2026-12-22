@@ -12,6 +12,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { PartialAttentionSave } from "../../features/agents/attention";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
 import { AgentSaveState } from "../../features/agents/AgentSaveButton";
@@ -2520,7 +2521,9 @@ it("cancels a card draft and warns before removing the last schedule", () => {
 
 it("reuses schedule IDs and start times after a partial publication", async () => {
   const { save } = editingTab();
-  save.mockRejectedValueOnce(new Error("Publication interrupted"));
+  save.mockRejectedValueOnce(
+    new PartialAttentionSave("Publication interrupted"),
+  );
   fireEvent.click(screen.getByRole("button", { name: /Edit Attention/ }));
   const dialog = within(screen.getByRole("dialog"));
   fireEvent.change(dialog.getByLabelText("Instructions"), {
@@ -2552,4 +2555,20 @@ it("reuses schedule IDs and start times after a partial publication", async () =
     ...batch,
     retryAttention: true,
   });
+});
+
+it("keeps a multi-record draft editable after validation refuses it before publishing", async () => {
+  const { save } = editingTab();
+  save.mockRejectedValueOnce(new Error("An agent can have at most 50 timers"));
+  fireEvent.click(screen.getByRole("button", { name: /Edit Attention/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  const instructions = dialog.getByLabelText("Instructions");
+  fireEvent.change(instructions, { target: { value: "Check failures" } });
+  fireEvent.click(dialog.getByRole("button", { name: "Add schedule" }));
+  fireEvent.click(dialog.getByRole("button", { name: "Save changes" }));
+  await dialog.findByText(/at most 50 timers/);
+  expect(instructions.matches(":disabled")).toBe(false);
+  expect(dialog.queryByText(/already be saved/)).toBeNull();
+  expect(dialog.getByRole("button", { name: "Cancel" })).toBeTruthy();
+  expect(dialog.getByRole("button", { name: "Save changes" })).toBeTruthy();
 });

@@ -4,6 +4,7 @@ import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { Field } from "../../shared/design-system/ui/Field";
 import * as React from "react";
 import {
+  PartialAttentionSave,
   type AttentionObject,
   type TimerWatch,
   validateObject,
@@ -302,9 +303,7 @@ export function AttentionEditor({
     if (expanded) controls.current?.scrollIntoView?.({ block: "nearest" });
   }, [expanded]);
   const [edits, setEdits] = React.useState<Record<string, Row>>({});
-  const [failed, setFailed] = React.useState<Batch>();
-  const recovery =
-    failed && Object.keys(failed.attention).length > 1 ? failed : undefined;
+  const [recovery, setRecovery] = React.useState<Batch>();
   const notify = useToastNotification();
   const action = useAction();
   const now = Math.floor(Date.now() / 1000);
@@ -321,8 +320,8 @@ export function AttentionEditor({
   if (creating || textChanged) changes[slug] = interest;
   function accepted(key: string) {
     return (
-      failed?.attention[key] !== undefined &&
-      equal(agent.attention[key]?.value ?? null, failed.attention[key])
+      recovery?.attention[key] !== undefined &&
+      equal(agent.attention[key]?.value ?? null, recovery.attention[key])
     );
   }
   const changedParent = !equal(current, base) && !accepted(slug);
@@ -511,12 +510,10 @@ export function AttentionEditor({
     try {
       await agents.save(
         agent.key,
-        failed && equal(batch, failed)
-          ? { ...batch, retryAttention: true }
-          : batch,
+        recovery ? { ...batch, retryAttention: true } : batch,
       );
     } catch (reason) {
-      setFailed(batch);
+      if (reason instanceof PartialAttentionSave) setRecovery(batch);
       throw reason;
     }
     notify(creating ? "Attention created." : "Changes saved.", "success");
@@ -586,7 +583,7 @@ export function AttentionEditor({
             }
             onClick={() => void action.run(save)}
           >
-            {action.error && !conflict && !changedParent
+            {recovery && !conflict && !changedParent
               ? "Retry save"
               : creating
                 ? "Create"

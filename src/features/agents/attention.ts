@@ -673,3 +673,6 @@ export function interestPaused(
   const value = attention[`interest/${id}`]?.value;
   return value?.type === "interest" && value.paused === true;
 }
+
+/** An owner save failed after the relay accepted a write or its receipt was lost. */
+export class PartialAttentionSave extends Error {}

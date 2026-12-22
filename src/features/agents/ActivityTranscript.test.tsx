@@ -2057,8 +2057,7 @@ it("opens a reply once its post is confirmed, keeps it folded when the reader fo
   }
 });
 
-it("renders a posted message inside a yielded script with agent attribution and Yielded status", async () => {
-  const user = userEvent.setup();
+it("renders a posted message inside a yielded script with agent attribution and Yielded status", () => {
   const { container } = render(
     renderTurn(
       [
@@ -2086,7 +2085,6 @@ it("renders a posted message inside a yielded script with agent attribution and 
   );
   if (!scriptEl) throw new Error("Missing script");
   expect(within(scriptEl).getByText("Yielded")).toBeInTheDocument();
-  await user.click(scriptEl.querySelector("summary") as HTMLElement);
   const nestedMsg = scriptEl.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:nested-post"]',
   );

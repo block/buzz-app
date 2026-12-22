@@ -67,6 +67,7 @@ import type { AgentViewProps } from "./service";
 import {
   describePromptOrigin,
   firstTurnReadInFull,
+  holdsReply,
   formatTokens,
   humanizeTool,
   isToolRunning,
@@ -245,16 +246,21 @@ class TranscriptTimeline extends Component<{
       repliesChanged && !this.props.replies?.open
         ? visibleTop - top
         : Number.NEGATIVE_INFINITY;
-    const offset = (rect: DOMRect) => Math.max(rect.top - top, least);
+    const offset = (rect: DOMRect, folds: boolean) =>
+      folds ? Math.max(rect.top - top, least) : rect.top - top;
     const candidates: HistoryAnchor["candidates"] = [];
     for (const row of turn.querySelectorAll<HTMLElement>("[data-entry]")) {
       const rect = row.getBoundingClientRect();
       if (rect.top >= bottom) break;
-      if (visible(rect)) candidates.push({ row, offset: offset(rect) });
+      if (visible(rect))
+        candidates.push({
+          row,
+          offset: offset(rect, row.hasAttribute("data-reply")),
+        });
     }
     candidates.push({
       row: turn,
-      offset: offset(turn.getBoundingClientRect()),
+      offset: offset(turn.getBoundingClientRect(), true),
     });
     return { view, candidates };
   }
@@ -1119,6 +1125,10 @@ function ItemViewInner({
   const { picture: avatarSource, focused } = useContext(RowContext);
   const readsInFull = useContext(ReadsInFull);
   const isFocused = focused === `item:${item.id}`;
+  const isReply = holdsReply(item);
+  // A recent reply posted to Buzz is what a reader came for, so it opens,
+  // including when the post is confirmed after the row first shows.
+  const opensReply = isFocused || (readsInFull && isReply);
   const handleOpenChange = useCallback(
     (open: boolean) => onToggle(item.id, open, pinOnOpen),
     [onToggle, item.id, pinOnOpen],
@@ -1197,7 +1207,8 @@ function ItemViewInner({
         <ToolRow
           item={item}
           initialOpen={initialOpen}
-          forceOpen={isFocused}
+          forceOpen={opensReply}
+          isReply={isReply}
           pinOnOpen={pinOnOpen}
           onToggle={onToggle}
           renderChild={renderChild}
@@ -1292,10 +1303,8 @@ function ItemViewInner({
           summaryClassName={styles.answerSummary}
           bodyClassName={styles.answerBody}
           initialOpen={initialOpen}
-          // A recent reply posted to Buzz is what a reader came for, so it opens,
-          // including when the post is confirmed after the row first shows.
-          forceOpen={isFocused || (readsInFull && item.posted === true)}
-          isReply={item.posted === true}
+          forceOpen={opensReply}
+          isReply={isReply}
           onOpenChange={handleOpenChange}
           summary={(open) => (
             <>

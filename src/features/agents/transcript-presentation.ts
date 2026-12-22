@@ -732,6 +732,13 @@ export function isToolRunning(item: ToolItem): boolean {
   return item.status === "in_progress" || item.status === "pending";
 }
 
+/** Whether `item` is a reply posted to Buzz, or a script that posted one. */
+export function holdsReply(item: TranscriptItem): boolean {
+  return item.type === "message"
+    ? item.posted === true
+    : item.type === "tool" && !!item.children?.some(holdsReply);
+}
+
 const TURNS_READ_IN_FULL = 3;
 
 /** Index of the first turn whose posted replies and person's prompts start
@@ -742,7 +749,7 @@ export function firstTurnReadInFull(turns: readonly TranscriptTurn[]): number {
     const has = turns[index]?.items.some((item) =>
       item.type === "prompt"
         ? describePromptOrigin(item).kind === "person"
-        : item.type === "message" && item.posted === true,
+        : holdsReply(item),
     );
     if (has && --left === 0) return index;
   }

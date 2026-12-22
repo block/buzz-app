@@ -227,6 +227,7 @@ export const ToolRow = memo(function ToolRow({
   item,
   initialOpen,
   forceOpen,
+  isReply,
   pinOnOpen,
   onToggle,
   renderChild,
@@ -234,6 +235,8 @@ export const ToolRow = memo(function ToolRow({
   item: ToolItem;
   initialOpen: boolean;
   forceOpen: boolean;
+  /** Whether it is a script that posted a reply. */
+  isReply: boolean;
   pinOnOpen: boolean;
   onToggle: (id: string, open: boolean, pinStandalone: boolean) => void;
   renderChild: (child: TranscriptItem) => ReactNode;
@@ -364,6 +367,7 @@ export const ToolRow = memo(function ToolRow({
       bodyClassName={bodyClass}
       initialOpen={initialOpen}
       forceOpen={forceOpen}
+      isReply={isReply}
       onOpenChange={handleOpenChange}
       summary={
         ownFailed ? (

@@ -4901,7 +4901,7 @@ function Composer({
       // A quiet name is a reference, unless the message also tags them
       // (mentions README §8).
       references = draftReferences(captured, recipients, references);
-      const title =
+      const titleRequest =
         !threadRootId &&
         !captured.forward &&
         !replaced &&
@@ -4913,8 +4913,8 @@ function Composer({
           recipients,
           attempt.signal,
         );
-      if (title) setSending(true);
-      const threadTitle = title && (await title);
+      if (titleRequest) setSending(true);
+      const threadTitle = titleRequest && (await titleRequest);
       attempt.signal.throwIfAborted();
       if (sendingFiles().some((item) => item.status === "error")) return;
       if (

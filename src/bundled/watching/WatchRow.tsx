@@ -206,22 +206,51 @@ export function createWatchComponents({
         }
       >
         <div className="attention-table-row">
-          <button
-            className="attention-heading"
-            type="button"
-            aria-label={`Details for ${rowName}`}
-            aria-expanded={open}
-            aria-controls={detailsId}
-            onClick={() => setOpen(!open)}
+          <div
+            className={
+              watch.type === "timer" ? "attention-schedule" : "min-w-0"
+            }
           >
-            <TypeIcon size={16} aria-hidden={true} />
-            <span
-              className="attention-title text-body-sm text-primary"
-              title={watch.type === "timer" ? description.title : label.text}
+            <button
+              className="attention-heading"
+              type="button"
+              aria-label={`Details for ${rowName}`}
+              aria-expanded={open}
+              aria-controls={detailsId}
+              onClick={() => setOpen(!open)}
             >
-              {watch.type === "timer" ? description.title : label.text}
-            </span>
-          </button>
+              <TypeIcon size={16} aria-hidden={true} />
+              <span
+                className="attention-title text-body-sm text-primary"
+                title={watch.type === "timer" ? description.title : label.text}
+              >
+                {watch.type === "timer" ? description.title : label.text}
+              </span>
+            </button>
+            {!readOnly &&
+              watch.type === "timer" &&
+              watch.max_occurrences !== 1 &&
+              !description.spent &&
+              !uncertain && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={`Edit schedule for ${rowName}`}
+                  disabled={action.pending}
+                  onClick={(event) => {
+                    const object = agent.attention[slug];
+                    if (object)
+                      edit({
+                        object,
+                        trigger: event.currentTarget,
+                        label: rowName,
+                      });
+                  }}
+                >
+                  Edit
+                </Button>
+              )}
+          </div>
           {watch.type !== "timer" && (
             <div className="attention-reference">
               <div className="attention-reference-item">
@@ -403,25 +432,6 @@ export function createWatchComponents({
                 >
                   <MenuGroup>
                     <MenuGroupLabel>Trigger</MenuGroupLabel>
-                    {watch.type === "timer" &&
-                      watch.max_occurrences !== 1 &&
-                      !description.spent &&
-                      !uncertain && (
-                        <MenuItem
-                          disabled={action.pending}
-                          onClick={() => {
-                            const object = agent.attention[slug];
-                            if (object)
-                              edit({
-                                object,
-                                trigger: trigger.current,
-                                label: rowName,
-                              });
-                          }}
-                        >
-                          Edit schedule…
-                        </MenuItem>
-                      )}
                     <MenuItem
                       disabled={
                         action.pending ||

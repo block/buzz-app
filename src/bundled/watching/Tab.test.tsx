@@ -2338,9 +2338,8 @@ it("keeps the draft on failure and prevents overwriting a concurrent instruction
 it("edits only the selected calendar timer and rejects an empty time", async () => {
   const { timer, save } = editingTab();
   fireEvent.click(
-    screen.getByRole("button", { name: /Watch status for .*17:00/ }),
+    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
   );
-  fireEvent.click(screen.getByRole("menuitem", { name: /Edit schedule/ }));
   const time = screen.getByLabelText(/^Time$/);
   const submit = screen.getByRole("button", { name: /^Save/ });
   fireEvent.change(time, { target: { value: "" } });

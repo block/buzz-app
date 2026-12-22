@@ -312,11 +312,12 @@ function createAttentionComponents({
             {!readOnly && interest.type === "interest" && (
               <Button
                 {...button}
+                aria-label="Edit instructions"
                 onClick={(event) =>
                   edit({ object, trigger: event.currentTarget, label })
                 }
               >
-                Edit instructions
+                Edit
               </Button>
             )}
           </div>

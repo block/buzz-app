@@ -70,11 +70,13 @@ export function useNearScreen() {
 }
 
 let loading = 0;
-/** What starts each waiting preview, and how long its turn is. */
+/** What starts each waiting preview, and how long a loading one gets before
+ * this one can take its place. */
 const queue = new Map<() => void, number>();
 function startNext() {
-  for (const start of queue.keys()) {
-    if (loading >= PREVIEWS) return;
+  while (loading < PREVIEWS && queue.size) {
+    // The shortest first, so a new preview goes ahead of retries.
+    const [start] = [...queue].reduce((a, b) => (b[1] < a[1] ? b : a));
     queue.delete(start);
     start();
   }
@@ -85,7 +87,6 @@ export function usePreviewTurn(wants: boolean) {
   const [turn, setTurn] = useState(false);
   useEffect(() => {
     if (!wants) return;
-    let turnMs = TURN_MS;
     let timer: ReturnType<typeof setInterval> | undefined;
     const end = () => {
       if (timer === undefined) return;
@@ -99,19 +100,15 @@ export function usePreviewTurn(wants: boolean) {
       loading++;
       timer = setInterval(() => {
         loadedMs += TURN_MS;
-        // One that already had a turn waits longer for the next, so a single
-        // newcomer doesn't make every loading preview start over.
-        const due = [...queue.values()].some((ms) => ms <= loadedMs);
-        if (loadedMs < turnMs || !due) return;
-        // Its next load starts over. A longer turn lets a slow one finish.
-        turnMs = loadedMs * 2;
-        queue.set(start, turnMs);
+        if (Math.min(...queue.values()) > loadedMs) return;
+        // Its next load starts over, so others give it longer to finish.
+        queue.set(start, loadedMs * 2);
         setTurn(false);
         end();
       }, TURN_MS);
       setTurn(true);
     };
-    queue.set(start, turnMs);
+    queue.set(start, TURN_MS);
     startNext();
     return () => {
       queue.delete(start);

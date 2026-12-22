@@ -670,7 +670,11 @@ export function MediaAttachment({
           data-playing={playing ? "true" : undefined}
           // React misses pointerenter when the tile appears under the pointer.
           onPointerOver={() => setEngaged(true)}
-          onPointerLeave={() => setEngaged(false)}
+          onPointerLeave={(event) => {
+            // The keyboard can still be on the timeline.
+            if (!event.currentTarget.contains(document.activeElement))
+              setEngaged(false);
+          }}
           onFocus={() => setEngaged(true)}
           onBlur={(event) => {
             if (!event.currentTarget.contains(event.relatedTarget))

@@ -236,7 +236,8 @@ it("lets waiting previews take over from stalled ones, and retries those", () =>
     expect(loading()).toBe("abc");
     wait(5000);
     expect(loading()).toBe("bcd");
-    // The stalled preview gets another turn.
+    // Every stalled preview gets another turn.
+    rerender(list("abcdef"));
     wait(300_000);
     expect(loading()).toHaveLength(3);
     const seen = new Set(loading());
@@ -244,16 +245,21 @@ it("lets waiting previews take over from stalled ones, and retries those", () =>
       wait(5000);
       for (const name of loading()) seen.add(name);
     }
-    expect([...seen].sort().join("")).toBe("abcd");
+    expect([...seen].sort().join("")).toBe("abcdef");
+
+    // A new preview goes ahead of those retries.
+    rerender(list("abcdefg"));
+    wait(5000);
+    expect(loading()).toContain("g");
 
     // Unmounting releases what a preview holds and makes room for the next.
     const first = container.querySelector("video[src]");
     const name = first?.getAttribute("src")?.at(-1) ?? "";
     load.mockClear();
-    rerender(list("abcd".replace(name, "")));
+    rerender(list("abcdefg".replace(name, "")));
     expect(first).not.toHaveAttribute("src");
     expect(load.mock.contexts).toContain(first);
-    expect(loading()).toBe("abcd".replace(name, ""));
+    expect(loading()).toHaveLength(3);
   } finally {
     vi.useRealTimers();
   }
@@ -415,6 +421,9 @@ it("offers inline seek, speed and volume controls and hands off the scrubbed pos
   Object.defineProperty(video, "duration", { configurable: true, value: 90 });
   fireEvent.durationChange(video);
   fireEvent.pointerOver(video);
+  // The keyboard keeps the timeline when the pointer leaves.
+  screen.getByRole("slider", { name: "Video progress" }).focus();
+  fireEvent.pointerOut(video, { relatedTarget: document.body });
   fireEvent.change(screen.getByRole("slider", { name: "Video progress" }), {
     target: { value: "32" },
   });

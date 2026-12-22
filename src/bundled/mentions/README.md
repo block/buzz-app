@@ -493,10 +493,11 @@ These rules keep a row from moving under the user's pointer or keyboard.
   NOT cache failures or searches that find no one. A new opening of the chooser
   searches again for such a query.
 - Directory people whose community-verified names are still being read SHOULD
-  wait for that read, because a verified username can rank them first (section
-  4). Until it ends the search is still running (section 5). A read that fails
-  ends only its own wait: the people show by their profile names, and the next
-  opening waits again.
+  wait for that read when the query can be a username, which can rank them
+  first (section 4). Until it ends the search is still running (section 5), and
+  Enter MUST NOT fall through to Send. A query with a space, or that ends in
+  punctuation, does not wait. A read that fails ends only its own wait: the
+  people show by their profile names, and the next opening waits again.
 - A finished search that reports no more pages holds every match for a longer
   query that starts with its query, because the relay matches names by prefix.
   A client MAY answer such a longer query from that page, filtered by section 3,

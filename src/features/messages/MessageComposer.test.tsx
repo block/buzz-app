@@ -22609,9 +22609,9 @@ it("keeps Enter from sending while the mention popup is still searching", async 
 });
 
 /** `@kel` finds the agent Kelp and Kelsey, whose names a held read verifies. */
-function mountVerifiedMention() {
+function mountVerifiedMention(name = "Kelsey") {
   const authority = { pubkey: "f".repeat(64), multipleIssuers: false };
-  const kelsey = { pubkey: "c".repeat(64), name: "Kelsey" };
+  const kelsey = { pubkey: "c".repeat(64), name };
   const reads: ReturnType<typeof deferred<unknown>>[] = [];
   const h = mountDirectoryMention({
     directMessages: {
@@ -22669,6 +22669,27 @@ it("keeps Enter from sending while found people wait for their verified names", 
   expect(h.messages.send).not.toHaveBeenCalled();
   expect(h.input()).toHaveValue("Hey @Kelsey Ng ");
 });
+
+it.each([
+  ["Kelsey Ng", false],
+  ["Kelsey Ng", true],
+  ["Kelsey ", false],
+])(
+  "Enter picks a person found by the words %j, verified first: %s",
+  async (words, verified) => {
+    const h = mountVerifiedMention("Kelsey Ng");
+    pasteText(h.input(), `Hey @${words}`);
+    await waitFor(() => expect(h.people).toHaveBeenCalled());
+    await h.release(h.page);
+    await waitFor(() => expect(h.reads).toHaveLength(1));
+    if (verified) await h.verify(0);
+    // No username has a space, so nobody waits for one.
+    await screen.findByRole("option", { name: /Kelsey Ng/ });
+    await h.user.keyboard("{Enter}");
+    expect(h.messages.send).not.toHaveBeenCalled();
+    expect(h.input()).toHaveValue("Hey @Kelsey Ng ");
+  },
+);
 
 it("waits for verified names again when the mention popup reopens after a failed read", async () => {
   const h = mountVerifiedMention();

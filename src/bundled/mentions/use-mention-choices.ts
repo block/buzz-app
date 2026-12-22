@@ -41,6 +41,7 @@ import { useListedChannel } from "../../features/relay/listed-channel";
 import { useProfileGeneration } from "../../features/relay/react";
 import { typedPublicKey } from "../../shared/identity/public-key";
 import { useNamesRevision } from "../../features/identity-names/react";
+import { pendingMentionQuery } from "./mention-query";
 import { splitChecked } from "../../features/search/checked-first";
 import {
   namesPending,
@@ -413,11 +414,17 @@ export function useMentionChoices(
     );
   }, [session, directory.people, carried, events]);
   // Searched people the community verified carry their verified names.
-  const { names: verified, pending: verifying } = useVerifiedLookup(
+  const { names: verified, pending: unread } = useVerifiedLookup(
     session,
     read,
-    { key: query, settled: !directory.loading },
+    {
+      key: query,
+      settled: !directory.loading,
+    },
   );
+  // Only a query that can be a whole username, which has no spaces, can rank
+  // someone first by it. Enter waits for just these (see `spacePending`).
+  const verifying = unread && !/\s/.test(query) && pendingMentionQuery(query);
   const preference = useNamePreference();
   const people = useMemo(
     () =>

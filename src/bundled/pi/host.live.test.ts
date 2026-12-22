@@ -163,6 +163,8 @@ const secondary = agent + "@secondary.example%3A7447";
 await pi.rpc("open", { agent: secondary, tools });
 out.secondaryPlaces = (await pi.rpc("places", { agent: secondary })).places;
 await pi.rpc("close", { agent: secondary });
+out.reported = pi.events.filter((event) => event.type === "usage" && event.conversation === a.conversation).map((event) => event.message.usage);
+out.saved = (await pi.rpc("entries", { agent, conversation: a.conversation })).entries.flatMap((entry) => entry.model ?? []).flatMap((message) => message.usage ?? []);
 out.recorded = Object.keys((await pi.rpc("recorded", { agent, conversation: a.conversation })).models);
 out.entries = (await pi.rpc("entries", { agent, conversation: a.conversation })).entries.map((entry) => [entry.kind, ...(entry.model ?? []).map((message) => message.role + (message.usage ? "+usage" : ""))]);
 // A policy enabled after the process started blocks the same live tool path.
@@ -949,6 +951,8 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     ]);
     // Newest first; a system entry's tool schemas are left out, an answer's
     // usage kept.
+    expect(out.saved).not.toEqual([]);
+    expect(out.reported).toEqual(out.saved.toReversed());
     expect(out.entries).toEqual([
       ["pi.assistant", "assistant+usage"],
       ["pi.user", "user"],

@@ -179,6 +179,7 @@ function harness(
   const controller = createNavigationController(createMemoryHistory());
   const rejectedLinks = createRejectedLinks();
   const host = {
+    supersedeOpening: controller.supersedeOpening,
     navigation: {
       ...controller.navigation,
       open: vi.fn(
@@ -281,6 +282,7 @@ it.each([
 
 it.each([
   "a new link",
+  "a malformed link",
   "a user visit",
   "a community change",
   "a viewer change",
@@ -298,6 +300,7 @@ it.each([
   try {
     await vi.waitFor(() => expect(signal).toBeDefined());
     if (reason === "a new link") t.arrive("buzz://channel/general");
+    if (reason === "a malformed link") t.arrive("buzz://dm/open?username=av");
     if (reason === "a user visit")
       await t.host.navigation.open({ version: 1, kind: "settings" });
     if (reason === "a community change") t.become({ selected: elsewhere });
@@ -306,6 +309,50 @@ it.each([
     complete?.();
     await settle();
     expect(t.host.navigation.snapshot().entry.target).not.toEqual(usernameDm);
+    if (reason === "a malformed link") {
+      expect(t.rejectedLinks.snapshot()).toBeDefined();
+      expect(t.host.navigation.snapshot()).toMatchObject({
+        status: "opened",
+        entry: { target: { kind: "home" } },
+        canGoBack: false,
+      });
+    }
+  } finally {
+    t.stop();
+  }
+});
+
+it("supersedes a pending community switch while resolving a newer username link", async () => {
+  let finishLookup!: () => void;
+  const t = harness(
+    ready,
+    [],
+    () =>
+      new Promise<{ open: OpenTarget }>((resolve) => {
+        finishLookup = () => resolve({ open: usernameDm });
+      }),
+  );
+  const nav = t.controller.navigation;
+  try {
+    await settle();
+    const earlier = nav.open({
+      ...usernameDm,
+      scope: { viewer, communityOrigin: "https://previous.example.org" },
+      channelId: "general",
+    });
+    const previous = nav.snapshot();
+    t.arrive(usernameLink);
+    await vi.waitFor(() => expect(finishLookup).toBeDefined());
+    // The shell checks this signal before applying the visit's selection.
+    expect(previous.attempt.signal.aborted).toBe(true);
+    await expect(earlier).resolves.toEqual({ status: "superseded" });
+    expect(nav.snapshot().entry).toEqual(previous.entry);
+    finishLookup();
+    await vi.waitFor(() =>
+      expect(nav.snapshot().entry.target).toEqual(usernameDm),
+    );
+    nav.back();
+    expect(nav.snapshot().entry).toEqual(previous.entry);
   } finally {
     t.stop();
   }

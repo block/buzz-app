@@ -51,6 +51,7 @@ export type DeepLinkHost = Readonly<{
     "offer" | "subscribe"
   >;
   authorize?: (request: ExternalAuthorization, viewer: string) => void;
+  supersedeOpening?(): void;
   resolveUsernameMessage?: (
     link: UsernameMessageLink,
     viewer: string,
@@ -225,8 +226,10 @@ export function bindDeepLinks(
       });
     // An earlier link's failure card is superseded too: reopen the page under
     // it, as its Go back does, so no Retry outlives the intent it recovers.
-    const { ingress, entry } = host.navigation.snapshot();
-    return ingress
+    // A malformed link can also displace a pending username lookup.
+    // Resume the visit whose opening it interrupted.
+    const { ingress, entry, status } = host.navigation.snapshot();
+    return ingress || status === "superseded"
       ? host.navigation.open(entry.target)
       : Promise.resolve({ status: "cancelled" });
   };
@@ -417,6 +420,9 @@ export function bindDeepLinks(
           reported: false,
         };
         if (!held.invalid) host.accepted();
+        // An older visit's deferred selection would look like a user switch
+        // and cancel this lookup. Retire it before waiting even for identity.
+        if (usernameMessage && held) host.supersedeOpening?.();
         if (client.status !== "loading") void openHeld();
         else flush();
       }

@@ -755,6 +755,14 @@ export function createNavigationController(
     returnTo(entryId: string) {
       return transaction(() => !disposed && history.returnTo(entryId));
     },
+    /** Withdraw a pending opening without changing history or revoking an
+     * already presented page while an incoming link finds its destination. */
+    supersedeOpening() {
+      transaction(() => {
+        if (!disposed && active.pending)
+          finish(active, { status: "superseded" }, "host");
+      });
+    },
     cancel() {
       transaction(() => {
         ingressRetry = undefined;

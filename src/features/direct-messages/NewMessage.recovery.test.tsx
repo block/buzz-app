@@ -618,6 +618,48 @@ it("keeps an edit to a message too old to retry as it was left", async () => {
   expect(screen.getByRole("textbox")).toHaveTextContent(/^Rewritten$/);
 });
 
+it("keeps a message too old to retry when its replacement fails before it is queued", async () => {
+  const t = setup();
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("direct-message:draft:"))
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  const { owner, page } = await refusedAsTooOld(t);
+  t.openDirectMessage.mockClear();
+  // Nowhere to keep the draft, so the old send isn't released for it.
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your draft couldn’t be kept",
+  );
+  expect(t.openDirectMessage).not.toHaveBeenCalled();
+  expect(t.records().some((item) => item.recovery)).toBe(true);
+  page.unmount();
+  const reopened = t.mount(owner);
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
+  full.mockImplementation(setItem);
+  t.openDirectMessage.mockRejectedValueOnce(new Error("Connection lost"));
+  await t.user.type(screen.getByRole("textbox"), "!");
+  await t.user.click(send());
+  expect(await screen.findByRole("alert")).toHaveTextContent("Connection lost");
+  reopened.unmount();
+  owner.dispose();
+  t.mount(t.create());
+  await waitFor(() => expect(send()).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.publish.mock.lastCall?.[0].content).toMatch(
+    /^!?Durable first message!?$/,
+  );
+});
+
 it("never brings back text deleted from a message too old to retry", async () => {
   const t = setup();
   await refusedAsTooOld(t);

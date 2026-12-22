@@ -44,6 +44,7 @@ import {
   hasDraftContent,
   joinDrafts,
   mentionDraft,
+  savedDraft,
   type MentionDraft,
 } from "../messages/mention-draft";
 import {
@@ -509,17 +510,8 @@ export function NewMessage({
       const files = keptFiles(keeping, own);
       for (const upload of imetaAttachments(attachments))
         files.addUploaded(upload);
-      const uploaded = files
-        .snapshot()
-        .flatMap((file) => (file.uploaded ? [file.uploaded] : []));
-      if (
-        // Too long together to be read back.
-        mentionDraft(joined).text !== joined.text ||
-        !writeView(scope, own, joined) ||
-        (uploaded.length && !writeView(scope, `${own}:files`, uploaded)) ||
-        !writeView(scope, STALE_KEPT, id)
-      )
-        throw new Error(DRAFT_NOT_KEPT);
+      saveDraft(keeping, own, joined);
+      if (!writeView(scope, STALE_KEPT, id)) throw new Error(DRAFT_NOT_KEPT);
     };
     return { own, joined, keep };
   }
@@ -662,7 +654,11 @@ export function NewMessage({
             "Retry the earlier message to confirm its delivery before editing.",
           );
         validateAgents();
-        if (current.recipients !== key) staleDraft()?.keep();
+        if (refused(record)) {
+          // Until the new message is queued, its draft is the only copy.
+          if (current.recipients !== key) staleDraft()?.keep();
+          saveDraft(keeping, draftKey, savedDraft(draft));
+        }
         await outbox?.dismiss(
           current.id,
           record?.recovery?.key === recoveryKey ? record.recovery : undefined,
@@ -985,6 +981,20 @@ function written(keeping: Keeping, key: string) {
     mentionDraft(readView<unknown>(keeping.scope, key, null)),
     keptFiles(keeping, key).snapshot().length,
   );
+}
+/** Saves `draft` and the files at `key`, or throws unless all of it is kept. */
+function saveDraft(keeping: Keeping, key: string, draft: MentionDraft) {
+  const { scope } = keeping;
+  const files = keptFiles(keeping, key)
+    .snapshot()
+    .flatMap((file) => (file.uploaded ? [file.uploaded] : []));
+  if (
+    // Too long to be read back.
+    mentionDraft(draft).text !== draft.text ||
+    !writeView(scope, key, draft) ||
+    (files.length && !writeView(scope, `${key}:files`, files))
+  )
+    throw new Error(DRAFT_NOT_KEPT);
 }
 /** Moves the draft at `from` to `to`, which holds none, or leaves both. */
 function moveDraft(keeping: Keeping, from: string, to: string) {

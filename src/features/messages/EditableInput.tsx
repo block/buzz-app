@@ -1143,6 +1143,16 @@ export function EditableInput({
             )
           )
             continue;
+          // A chip has no inside to select. Keep a partly selected source as
+          // text, so the next key replaces only what is selected.
+          const { selection } = state;
+          if (
+            !selection.empty &&
+            [selection.from, selection.to].some((end) => end > from && end < to)
+          ) {
+            plain.current.push({ start: item.start, end: item.end });
+            continue;
+          }
           tr.replaceWith(
             from,
             to,

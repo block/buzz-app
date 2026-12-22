@@ -5304,6 +5304,25 @@ it("pastes this app's HTML as identity Markdown and other HTML as its text/plain
   );
 });
 
+it("keeps a selection inside a pasted link when the paste's chips render", async () => {
+  const h = mount("", { links: true, onPasteTooLong: vi.fn() });
+  const text = `${"a".repeat(1000)} https://example.com/one https://example.com/two `;
+  paste(h.input, text);
+  const start = text.indexOf("example.com/one");
+  act(() => h.input.setSelectionRange(start, start + "example.com".length));
+  expect(h.input.querySelector("[data-source]")).toBeNull();
+  await waitFor(() =>
+    expect(h.input.querySelector("[data-source]")).not.toBeNull(),
+  );
+  await h.user.keyboard("X");
+  expect(h.markdown()).toBe(text.replace("example.com", "X"));
+  expect(
+    [...h.input.querySelectorAll("[data-source]")].map((chip) =>
+      chip.getAttribute("data-source"),
+    ),
+  ).toEqual(["https://example.com/two"]);
+});
+
 it("promotes an encoded identity link in a long paste", () => {
   const h = mount("", {
     links: true,

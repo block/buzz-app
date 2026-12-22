@@ -732,6 +732,11 @@ if that desktop app is up and running.
   itself. If you quit Buzz first, it is treated like any request the app
   stopped when you open Buzz again, so with that setting on Buzz tries it
   once, even if you are still signed out.
+- When an agent's request fails while Buzz has lost its connection, or within
+  two minutes of getting it back, Buzz keeps it and asks whether to resume it
+  once the connection has held for a while. With that setting on it resumes it
+  by itself, once; if it fails again, Buzz asks. A request you stopped never
+  comes back.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable

@@ -353,6 +353,7 @@ import {
   readSavedInterrupted,
   writeInterrupted,
 } from "./interrupted";
+import { saveTurnFailure } from "./lost-connection";
 import {
   autoResumes,
   readAutoResumed,
@@ -1580,8 +1581,9 @@ export class AgentsService extends Service implements Agents {
         read: () => readInterrupted(this.storage),
         write: (key, turns) => writeInterrupted(this.storage, key, turns),
         changed: () => this.update(true),
-        // A harness signed in again: its agents' turns that failed signed
-        // out are considered for resuming without asking, as at start.
+        // A harness signed in again, or the relay is back: its agents' turns
+        // that failed meanwhile are considered for resuming without asking,
+        // as at start.
         renewed: (keys) => {
           for (const key of keys) this.autoTried.delete(key);
         },
@@ -1596,6 +1598,10 @@ export class AgentsService extends Service implements Agents {
           this.notify();
         },
       },
+      failed: (key, failure) =>
+        void saveTurnFailure(this.storage, key, failure).catch((error) =>
+          console.warn("A failed agent turn was not recorded", error),
+        ),
       scope: (agent) => this.connectionOf(agent)?.scope,
       attentionShown: () => this.attentionShown(),
       pluginsSettled: () => this.ctx.pluginStatus.settled?.() ?? true,
@@ -3821,6 +3827,8 @@ export class AgentsService extends Service implements Agents {
   };
   interruptedBySignIn = (agent: Agent) =>
     runnersOf(this).interruptedBySignIn(agent.key);
+  interruptedByConnection = (agent: Agent) =>
+    runnersOf(this).interruptedByConnection(agent.key);
   interruptedBySwitch = (agent: Agent) =>
     runnersOf(this).interruptedBySwitch(agent.key);
   dismissResumedAutomatically = () => {
@@ -5581,6 +5589,13 @@ export class AgentsService extends Service implements Agents {
       if (current?.type !== agent.type || !this.types().includes(type))
         throw new Error("The agent's harness changed. Try again.");
       const actual = this.sessionPlace(current, type, place);
+      if (action === "interrupt")
+        runnersOf(this).noteStop(
+          key,
+          type.sessionControls?.scope(current) === "community"
+            ? undefined
+            : place.channelId,
+        );
       await type.sessionControls?.run(
         current,
         actual,
@@ -10159,6 +10174,7 @@ export class AgentsService extends Service implements Agents {
         // Catch-up reads what this connect may have missed, up to now.
         connection.epoch += now ? 1 : 0;
         connection.since = now ? Math.floor(Date.now() / 1000) : undefined;
+        if (!now) connection.dropped = Math.floor(Date.now() / 1000);
       }
       if (now && !connected) {
         this.sync();
@@ -10171,6 +10187,7 @@ export class AgentsService extends Service implements Agents {
       proven = now && !session.live.snapshot().checking;
       if (proven && !wasProven) runnersOf(this).tick();
       runnersOf(this).catchUp(false);
+      runnersOf(this).relayChanged();
     });
     // A roster the relay confirms decides the events held for it.
     const stopRosters = live.subscribeRoster(() =>

@@ -137,6 +137,11 @@ import {
   writeInterrupted,
 } from "./interrupted";
 import { AUTO_RESUME_KEY, AUTO_RESUMED_PREFIX } from "./auto-resume";
+import {
+  RELAY_STEADY_MS,
+  RESUME_SPREAD_MS,
+  TURN_FAILURES_PREFIX,
+} from "./lost-connection";
 import { saveOwnerSections } from "./prompt-sections";
 import { startingFolder } from "./conversation-folders";
 import { memoryStorage, sharedFiles } from "./test-fakes";
@@ -14733,6 +14738,220 @@ describe("a turn closing or reloading the app stopped", () => {
         }
       },
     );
+  });
+
+  describe("when the connection was lost while the app stayed open", () => {
+    /** Long enough for the relay to count as back, for every agent. */
+    const STEADY = RELAY_STEADY_MS + RESUME_SPREAD_MS;
+    const fail = ({ workingUntil }: Delivery<Config>) =>
+      workingUntil(Promise.resolve({ ok: false, error: "secret words" }));
+    const open = async (
+      auto: boolean,
+      options: Partial<Parameters<typeof setup>[0]> = {},
+    ) => {
+      vi.useFakeTimers({ now: 1_800_000_000_000 });
+      const storage = memoryStorage();
+      if (auto) storage.setItem(AUTO_RESUME_KEY, "on");
+      const app = await setup({
+        storage,
+        identities: [echo],
+        resumes: true,
+        answer: fail,
+        ...options,
+      });
+      const ask = async (text = "Echo, go on", agent = bot) => {
+        const asked = ownerMessage(channel, text, nowSeconds(), [["p", agent]]);
+        app.history.push(asked);
+        app.emit({ events: [asked], channelId: channel });
+        await vi.advanceTimersByTimeAsync(100);
+        return asked;
+      };
+      const offered = () => names(app.service.snapshot().interrupted);
+      const failures = () =>
+        JSON.parse(app.storage.get(`${TURN_FAILURES_PREFIX}${bot}`) ?? "[]");
+      return { app, ask, offered, failures };
+    };
+    afterEach(() => void vi.useRealTimers());
+
+    it("offers a turn that failed while the relay was down once it stays connected, and records why", async () => {
+      const { app, ask, offered, failures } = await open(false);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      // On a steady connection a failed turn is over, as ever.
+      const plain = await ask("Echo, first");
+      expect(app.run).toHaveBeenCalledOnce();
+      expect(readInterrupted(app.storage)).toEqual({});
+
+      app.run.mockImplementationOnce((delivery) => {
+        app.live({ status: "retrying" });
+        fail(delivery);
+      });
+      const asked = await ask();
+      expect(app.run).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2 * STEADY);
+      expect(offered()).toEqual([]);
+      // Still flapping: each drop starts the wait over, even the shortest.
+      const random = vi.spyOn(Math, "random").mockReturnValue(0);
+      for (let drop = 0; drop < 6; drop++) {
+        app.live({ status: "connected" });
+        await vi.advanceTimersByTimeAsync(RELAY_STEADY_MS - 2_000);
+        app.live({ status: "retrying" });
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      random.mockRestore();
+      expect(offered()).toEqual([]);
+      app.live({ status: "connected" });
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      expect(offered()).toEqual(["Echo"]);
+      const [agent] = app.service.snapshot().interrupted;
+      expect(agent && app.service.interruptedByConnection(agent)).toBe(true);
+      expect(app.run).toHaveBeenCalledTimes(2);
+
+      expect(failures()).toMatchObject([
+        { id: plain.id, relay: "connected", lost: false },
+        { id: asked.id, relay: "down", lost: true },
+      ]);
+      expect(JSON.stringify(failures())).not.toMatch(/secret|go on/);
+
+      app.run.mockImplementationOnce(({ workingUntil }) =>
+        workingUntil(Promise.resolve({ ok: true })),
+      );
+      app.service.resumeInterrupted();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(resumedOf(app.run).at(-1)).toBe("Echo, go on (resumed)");
+      expect(readInterrupted(app.storage)).toEqual({});
+    });
+
+    it("resumes a turn that failed just after a reconnect once by itself, when the owner chose that, then asks", async () => {
+      const { app, ask, offered, failures } = await open(true);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      app.live({ status: "retrying" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      app.live({ status: "connected" });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await ask();
+      expect(app.run).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      expect(resumedOf(app.run)).toEqual([
+        "Echo, go on",
+        "Echo, go on (resumed)",
+      ]);
+      // It failed again.
+      expect(offered()).toEqual(["Echo"]);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      app.live({ status: "retrying" });
+      app.live({ status: "connected" });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(app.run).toHaveBeenCalledTimes(2);
+      expect(failures()).toMatchObject([
+        { reconnected: true, lost: true },
+        { again: true },
+      ]);
+    });
+
+    it("resumes a turn whose harness lost its own connection while the relay stayed up", async () => {
+      const { app, ask } = await open(true);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      app.run.mockImplementationOnce(({ workingUntil }) =>
+        workingUntil(
+          Promise.resolve({ ok: false, error: "Lost", connectionLost: true }),
+        ),
+      );
+      await ask();
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      expect(resumedOf(app.run)).toEqual([
+        "Echo, go on",
+        "Echo, go on (resumed)",
+      ]);
+    });
+
+    it.each([
+      ["waits", 1_000],
+      ["is offered", STEADY + 1_000],
+    ])(
+      "gives a turn back only once when its owner retries it while it %s",
+      async (_, wait) => {
+        const { app, ask, offered } = await open(false);
+        app.live({ status: "retrying" });
+        app.live({ status: "connected" });
+        await ask();
+        await vi.advanceTimersByTimeAsync(wait);
+        app.run.mockImplementation(({ workingUntil }) =>
+          workingUntil(Promise.resolve({ ok: true })),
+        );
+        const [row] = app.activity.reader.work();
+        if (!row) throw new Error("No work is shown");
+        app.activity.reader.retry?.(row);
+        await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+        expect(offered()).toEqual([]);
+        app.service.resumeInterrupted();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(app.run).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it("never brings back a turn its owner stopped, or a removed agent's", async () => {
+      const { app, ask, offered } = await open(true);
+      let end = (_: unknown) => {};
+      const work = ({ workingUntil, interruptible }: Delivery<Config>) => {
+        interruptible?.(async () => {});
+        workingUntil(new Promise((resolve) => (end = resolve)));
+      };
+      app.run.mockImplementation(work);
+      const asked = await ask();
+      app.live({ status: "retrying" });
+      const [row] = app.activity.reader.work();
+      if (!row) throw new Error("No work is shown");
+      expect(row.messageId).toBe(asked.id);
+      await app.activity.reader.interrupt?.(row);
+      // A harness may report its stopped turn as a plain failure.
+      end({ ok: false, error: "aborted" });
+      await vi.advanceTimersByTimeAsync(0);
+      app.live({ status: "connected" });
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      expect(app.run).toHaveBeenCalledOnce();
+      expect(readInterrupted(app.storage)).toEqual({});
+
+      app.run.mockImplementation(fail);
+      await ask("Echo, again");
+      expect(app.run).toHaveBeenCalledTimes(2);
+      await app.service.remove(bot);
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      expect(app.run).toHaveBeenCalledTimes(2);
+      expect(offered()).toEqual([]);
+    });
+
+    it("leaves a turn alone while another copy holds the agent", async () => {
+      const { app, ask, offered } = await open(true);
+      app.live({ status: "retrying" });
+      app.live({ status: "connected" });
+      await ask();
+      expect(app.run).toHaveBeenCalledOnce();
+      app.native.claim.mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(app.run).toHaveBeenCalledOnce();
+      expect(offered()).toEqual([]);
+    });
+
+    it("spreads out the agents one drop stopped", async () => {
+      const { app, ask } = await open(true, {
+        identities: [echo, { ...echo, pubkey: sibling, name: "Sib" }],
+      });
+      const random = vi.spyOn(Math, "random").mockReturnValue(0);
+      try {
+        app.live({ status: "retrying" });
+        app.live({ status: "connected" });
+        await ask();
+        random.mockReturnValue(0.99);
+        await ask("Sib, go on", sibling);
+        expect(app.run).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(RELAY_STEADY_MS + 1_000);
+        expect(app.run).toHaveBeenCalledTimes(3);
+        await vi.advanceTimersByTimeAsync(RESUME_SPREAD_MS);
+        expect(app.run).toHaveBeenCalledTimes(4);
+      } finally {
+        random.mockRestore();
+      }
+    });
   });
 
   describe("when the owner chose to resume without asking", () => {

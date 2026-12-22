@@ -62,11 +62,11 @@ export type ThreadSnapshot = Readonly<{
    * after a deletion; a failed read never sets it. */
   missing?: true | undefined;
   /** The viewer's latest message directly in this thread (or branch), while
-   * older replies are not loaded and no loaded reply settles it: `"none"` when
-   * the relay holds no reply of theirs, `"unknown"` while the lookup runs or
-   * after it fails. Absent when the loaded rows already answer. Never part of
+   * older replies are not loaded and no loaded reply settles it: `"pending"`
+   * until the lookup ends, `"none"` when the relay holds no reply of theirs,
+   * `"unknown"` when the lookup could not tell. Absent when the loaded rows already answer. Never part of
    * `replies`: the gap before it is not loaded. */
-  earlierOwn?: ChannelMessage | "none" | "unknown" | undefined;
+  earlierOwn?: ChannelMessage | "pending" | "none" | "unknown" | undefined;
 }>;
 /** What a closed ordinary thread last showed. A view opened from it shows
  * these rows at once, as display only: they are never evidence, and the
@@ -345,6 +345,8 @@ export function createThreadView({
   let own: readonly RelayEvent[] | "none" | undefined;
   /** Set once the lookup starts: one per opened thread. */
   let ownLookup: AbortController | undefined;
+  /** The lookup ended, with or without an answer. */
+  let ownSettled = false;
   const ownEvents = () => (own === "none" ? [] : (own ?? []));
   let snapshot: ThreadSnapshot = Object.freeze({
     status: "idle",
@@ -614,7 +616,8 @@ export function createThreadView({
         viewer && (canLoadMore || limited) && !replies.some(settlesOwn)
           ? own === "none"
             ? "none"
-            : (foldedRows.find((row) => row.id === earlier?.id) ?? "unknown")
+            : (foldedRows.find((row) => row.id === earlier?.id) ??
+              (ownSettled ? "unknown" : "pending"))
           : undefined,
       root: nextRoot,
       rootVerified:
@@ -647,7 +650,7 @@ export function createThreadView({
       !level ||
       ownLookup ||
       snapshot.status !== "ready" ||
-      snapshot.earlierOwn !== "unknown" ||
+      !snapshot.earlierOwn ||
       !canRefresh()
     )
       return;
@@ -691,23 +694,27 @@ export function createThreadView({
           if (signal.aborted) return;
           own = [event, ...overlays];
           publish();
-          if (snapshot.earlierOwn !== "unknown") return;
+          if (snapshot.earlierOwn !== "pending") {
+            ownSettled = true;
+            return;
+          }
           // Deleted since the relay answered: the one before it is the latest.
           own = undefined;
         }
         const last = newest.at(-1);
         if (!last || served.length < PAGE_SIZE) {
           own = "none";
-          publish();
-          return;
+          break;
         }
         next = { until: last.created_at, before_id: last.id };
       }
     } catch (error) {
+      if (signal.aborted) return;
       // A read the session cancelled never ran; the next refresh asks again.
-      if (ownLookup === owned && readErrorKind(error) === "cancelled")
-        ownLookup = undefined;
+      if (readErrorKind(error) === "cancelled") ownLookup = undefined;
     }
+    ownSettled = true;
+    publish();
   }
   function retain(events: readonly RelayEvent[], commit = true) {
     if (events.length > maxEvents || listByteSize(events) > MAX_BYTES) {
@@ -871,7 +878,10 @@ export function createThreadView({
     }
     // An unanswered lookup was cut short: the next refresh asks again.
     ownLookup?.abort();
-    if (!own) ownLookup = undefined;
+    if (!own) {
+      ownLookup = undefined;
+      ownSettled = false;
+    }
     remoteIds = new Set(remote.map((event) => event.id));
     publish({
       status: "idle",

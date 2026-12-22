@@ -2711,7 +2711,7 @@ it("finds the viewer's latest message beyond the loaded replies once, with its e
   ]);
   const view = h.session.thread(channel, root.id, { reading: true });
   await view.refresh();
-  expect(view.snapshot().earlierOwn).toBe("unknown");
+  expect(view.snapshot().earlierOwn).toBe("pending");
   await vi.waitFor(() =>
     expect(view.snapshot().earlierOwn).toMatchObject({
       id: latest.id,
@@ -2738,7 +2738,7 @@ it("tells a thread the viewer never posted in from a failed lookup", async () =>
   });
   const view = failing.session.thread(channel, root.id, { reading: true });
   await view.refresh();
-  await vi.waitFor(() => expect(lookups(failing.requests)).toBe(1));
+  await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
   await view.refresh();
   expect(view.snapshot()).toMatchObject({
     status: "ready",
@@ -2772,7 +2772,7 @@ it("a message sent before the lookup answers settles it", async () => {
   });
   const view = h.session.thread(channel, root.id, { reading: true });
   await view.refresh();
-  expect(view.snapshot().earlierOwn).toBe("unknown");
+  expect(view.snapshot().earlierOwn).toBe("pending");
   h.traffic.receive([mine("sent now", 600)]);
   expect(view.snapshot().earlierOwn).toBeUndefined();
   answer();

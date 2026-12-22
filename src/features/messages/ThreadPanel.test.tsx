@@ -2428,7 +2428,7 @@ it("seeds from the viewer's latest message beyond the loaded replies, and no one
   h.snapshot.root = { ...row, authorId: viewer, mentions: ["d".repeat(64)] };
   h.snapshot.replies = [{ ...row, id: "r9", createdAt: 9 }];
   h.snapshot.canLoadMore = true;
-  h.snapshot.earlierOwn = "unknown";
+  h.snapshot.earlierOwn = "pending";
   h.render();
   expect(composerSeed()).toBeNull();
   h.snapshot.earlierOwn = {
@@ -2440,10 +2440,16 @@ it("seeds from the viewer's latest message beyond the loaded replies, and no one
   };
   h.render();
   expect(composerSeed()).toBe("f".repeat(64));
-  // No reply of theirs: the message they started the thread with is the latest.
-  h.snapshot.earlierOwn = "none";
-  h.render();
-  expect(composerSeed()).toBe("d".repeat(64));
+  // No reply of theirs, or no way to tell: the message they started the
+  // thread with is the latest one known.
+  for (const answer of ["none", "unknown"] as const) {
+    h.snapshot.earlierOwn = "pending";
+    h.render();
+    expect(composerSeed()).toBeNull();
+    h.snapshot.earlierOwn = answer;
+    h.render();
+    expect(composerSeed()).toBe("d".repeat(64));
+  }
 });
 it("passes no seed until the first page lands", () => {
   const h = messagesHarness();

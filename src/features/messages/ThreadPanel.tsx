@@ -1109,10 +1109,11 @@ function ThreadMessages({
   // first page lands: the seeded root is not yet the thread.
   const threadSeed = useMemo(() => {
     if (snapshot.status !== "ready") return undefined;
-    // Their latest message is not loaded, and not known yet: tag no one.
+    // Their latest message may not be loaded: tag no one until that is known.
+    // If it can't be, the loaded ones are the best evidence left.
     const earlier = snapshot.earlierOwn;
-    if (earlier === "unknown") return undefined;
-    if (earlier && earlier !== "none") return earlier;
+    if (earlier === "pending") return undefined;
+    if (typeof earlier === "object") return earlier;
     const own = levelRows
       .filter((row) => row.authorId === session.viewer)
       .at(-1);

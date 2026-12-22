@@ -989,6 +989,11 @@ export function SidebarCardConversationRow({
                   waiting={waiting}
                 />
               )}
+              {channel.ttlSeconds !== undefined &&
+                agents.length === 0 &&
+                !trimmedTrailing && (
+                  <TemporaryMarker ttlSeconds={channel.ttlSeconds} />
+                )}
               <span className={styles.indicatorLayer}>
                 {solo ? (
                   <UnreadBadge
@@ -1015,11 +1020,6 @@ export function SidebarCardConversationRow({
                 {trimmedTrailing}
               </span>
             )}
-            {channel.ttlSeconds !== undefined &&
-              agents.length === 0 &&
-              !trimmedTrailing && (
-                <TemporaryMarker ttlSeconds={channel.ttlSeconds} />
-              )}
           </>
         }
         wrapSelect={(trigger) => {

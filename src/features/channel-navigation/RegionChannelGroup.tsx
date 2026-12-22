@@ -336,7 +336,7 @@ export function TeamRowControlMenuItems({
         <MenuItem
           key={saved.id}
           disabled={!offered}
-          onClick={() => owner?.activate?.(saved.id)}
+          onClick={() => offered && owner?.activate?.(offered.id)}
         >
           {saved.label}
         </MenuItem>

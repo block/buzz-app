@@ -253,6 +253,42 @@ it("keeps owner-agent actions in place, unavailable, while an evicted owner prof
     ["Delete channel", true],
   ]);
 });
+it.each([
+  ["Archive", false],
+  ["Unarchive", true],
+])(
+  "keeps %s in place, unavailable, when the channel changes under an open menu",
+  async (label, archived) => {
+    const user = userEvent.setup();
+    const choose = vi.fn();
+    const host = session();
+    const view = (archived: boolean) => (
+      <ContextMenuRoot open>
+        <MenuPopup>
+          <ChannelLifecycleMenu
+            channel={summary(archived ? { archived: true } : {})}
+            session={host}
+            choose={choose}
+            disabled={false}
+            separator
+          />
+        </MenuPopup>
+      </ContextMenuRoot>
+    );
+    const { rerender } = render(view(archived));
+    const item = screen.getByRole("menuitem", { name: `${label} channel` });
+    expect(item).not.toHaveAttribute("aria-disabled", "true");
+
+    // Someone else archives or restores it. The opposite action isn't the one
+    // the person is reaching for.
+    rerender(view(!archived));
+    expect(screen.getAllByRole("menuitem")[0]).toBe(item);
+    expect(item).toHaveTextContent(`${label} channel`);
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    await user.click(item);
+    expect(choose).not.toHaveBeenCalled();
+  },
+);
 it("fetches an owner profile again after a cache shrink cancels its read", () => {
   const { host } = menu(summary({ viewerRole: "member", owners: [agent] }));
   expect(host.profiles.ensure).toHaveBeenCalledOnce();

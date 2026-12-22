@@ -46,10 +46,11 @@ export function ChannelLifecycleMenu({
   const opened = useValueAtMenuOpen(offer);
   const shows = (can: LifecycleGrant) => !!(offer?.[can] || opened?.[can]);
   const blocked = (can: LifecycleGrant) => disabled || !offer?.[can];
-  const archive =
-    offer?.canUnarchive || (!offer?.canArchive && opened?.canUnarchive)
-      ? "canUnarchive"
-      : "canArchive";
+  // Archive never turns into Unarchive in place: that's a different action.
+  const archive = (opened?.canArchive || opened?.canUnarchive ? opened : offer)
+    ?.canUnarchive
+    ? "canUnarchive"
+    : "canArchive";
   if (!session.channelLifecycle.available)
     return render(
       <>

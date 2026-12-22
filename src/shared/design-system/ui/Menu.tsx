@@ -129,8 +129,9 @@ const SubmenuSideContext = createContext<SubmenuSide | undefined>(undefined);
 
 const MenuOpenContext = createContext(true);
 
-/** The value from when the surrounding menu opened. Items drawn from it stay in
- * place until the menu is opened again, even during its closing animation. */
+/** The value from when the surrounding menu opened, for use inside its popup.
+ * Items drawn from it stay in place until the menu is opened again, even
+ * during its closing animation. */
 export function useValueAtMenuOpen<Value>(value: Value): Value {
   const open = useContext(MenuOpenContext);
   const [saved, setSaved] = useState({ open, value });

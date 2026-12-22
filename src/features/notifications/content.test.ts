@@ -271,3 +271,32 @@ it("names a tagged team instead of listing its members, once it has all their na
   named.delete(members[5] as string);
   expect(body(named)).toBe(messagePreview(listed));
 });
+
+it.each([
+  ["Crew!", "Ada", "@Ada*||Rosebud* later||", "@Crew!*[Spoiler]"],
+  ["Crew", "Ada", "@Ada*||Rosebud* later||", "@Crew*[Spoiler]"],
+  ["Crew", "Ada😀", "@Ada😀*||Rosebud* later||", "@Crew*[Spoiler]"],
+  ["Crew", "Ada!", "@Ada!*||one||* two", "@Crew[Spoiler] two"],
+])(
+  "keeps Markdown and spoilers as written around a team: %s for %s in %s",
+  (team, name, previewContent, expected) => {
+    const key = "c".repeat(64);
+    expect(
+      messageNotificationText(
+        {
+          ...message,
+          previewContent,
+          teams: {
+            mentions: [key],
+            teamMentions: [{ name: team, members: [key] }],
+          },
+        },
+        "mention",
+        undefined,
+        undefined,
+        undefined,
+        new Map([[key, { name }]]),
+      ).body,
+    ).toBe(expected);
+  },
+);

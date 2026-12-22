@@ -3,7 +3,7 @@ import {
   shortText,
   type PlainTextOptions,
 } from "../markdown/plain-text";
-import { teamNamesText } from "../messages/team-chips";
+import { flattenWithTeamNames } from "../messages/team-chips";
 import { workflowLabel } from "../relay/workflow-attribution";
 import type { ChannelSummary, Profile } from "../relay/contracts";
 import type { IncomingMessage } from "../relay/incoming";
@@ -56,12 +56,17 @@ export function messageNotificationText(
       : category === "direct"
         ? `${sender} sent you a direct message`
         : `${sender} replied in ${destination}`;
-  const content = message.teams
-    ? teamNamesText(
-        { ...message.teams, content: message.previewContent },
-        profiles,
-        agents,
+  // Cut only once a team's name is in place of its members'.
+  const body = message.teams
+    ? shortText(
+        flattenWithTeamNames(
+          { ...message.teams, content: message.previewContent },
+          profiles,
+          agents,
+          (content) => messagePreview(content, { limit: Infinity }),
+        ),
+        200,
       )
-    : message.previewContent;
-  return Object.freeze({ title, body: messagePreview(content) });
+    : messagePreview(message.previewContent);
+  return Object.freeze({ title, body });
 }

@@ -176,26 +176,49 @@ function runNames(
   return Object.fromEntries(names);
 }
 
-/** `row`'s Markdown with each team it shows written as `@` and the team's name,
- * for text that can't hold a chip. A team with a member these names don't
- * include stays as written. */
-export function teamNamesText(
+/** `row`'s text as `flatten` reads its Markdown, with each team it shows as `@`
+ * and the team's name, for text that can't hold a chip. A team with a member
+ * these names don't include stays as written.
+ *
+ * A stand-in holds each team's place while the Markdown is read, and it starts
+ * and ends in the same kind of character as the names it replaces. So a team's
+ * name is never Markdown, and never changes how what is beside it reads, such
+ * as whether a spoiler is hidden. */
+export function flattenWithTeamNames(
   row: Parameters<typeof renderedProfileMentionParts>[0] & Row,
   profiles: Parameters<typeof renderedProfileMentionParts>[1],
-  agents?: Parameters<typeof renderedProfileMentionParts>[2],
+  agents: Parameters<typeof renderedProfileMentionParts>[2],
+  flatten: (content: string) => string,
 ) {
-  if (!row.teamMentions?.length) return row.content;
-  const parts = collapseTeams(
-    renderedProfileMentionParts(row, profiles, agents),
-    row,
-  );
-  if (!parts.some((part) => part.team)) return row.content;
-  return parts
-    .map(({ team, text }) =>
-      // A name is text, never Markdown.
-      team ? `@${team.name.replace(/[!-/:-?[-`{-~]/g, "\\$&")}` : text,
-    )
+  const parts = row.teamMentions?.length
+    ? collapseTeams(renderedProfileMentionParts(row, profiles, agents), row)
+    : [];
+  if (!parts.some((part) => part.team)) return flatten(row.content);
+  // Private-use characters read as letters do; U+FFFC reads as punctuation.
+  let next = 0xe100;
+  const unused = () => {
+    while (row.content.includes(String.fromCharCode(next))) next++;
+    return String.fromCharCode(next++);
+  };
+  const standIns = new Map<string, string>();
+  const names = new Map<string, string>();
+  const content = parts
+    .map(({ team, text }) => {
+      if (!team) return text;
+      // The parser reads one UTF-16 unit, so an emoji ends in half a pair,
+      // which it takes for a letter.
+      const end = /[\p{P}\p{S}]/u.test(text.slice(-1)) ? "\ufffc" : "";
+      const key = `${end}${team.name}`;
+      const standIn = standIns.get(key) ?? `@${unused()}${end}`;
+      standIns.set(key, standIn);
+      names.set(standIn, `@${team.name}`);
+      return standIn;
+    })
     .join("");
+  return flatten(content).replace(
+    new RegExp([...names.keys()].join("|"), "g"),
+    (standIn) => names.get(standIn) ?? standIn,
+  );
 }
 
 /** A team chip in copied HTML: the team it is, for this app's paste to vet.

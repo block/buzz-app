@@ -15622,14 +15622,20 @@ describe("a turn closing or reloading the app stopped", () => {
       }
     });
 
-    it("pauses follow-ups for an agent first held later that asks, in a chat resumed earlier", async () => {
+    it("pauses follow-ups for an agent first held later that asks in a chat resumed earlier, even as it resumes elsewhere", async () => {
       const asked = mention();
       const other = ownerMessage(channel, "Birch, go on", nowSeconds(), [
         ["p", sibling],
       ]);
+      const apart = ownerMessage("elsewhere", "Birch, and this", nowSeconds(), [
+        ["p", sibling],
+      ]);
       const storage = auto(memoryStorage());
       await writeInterrupted(storage, bot, { [asked.id]: channel });
-      await writeInterrupted(storage, sibling, { [other.id]: channel });
+      await writeInterrupted(storage, sibling, {
+        [other.id]: channel,
+        [apart.id]: "elsewhere",
+      });
       storage.setItem(
         `${AUTO_RESUMED_PREFIX}${sibling}`,
         JSON.stringify([other.id]),
@@ -15642,7 +15648,7 @@ describe("a turn closing or reloading the app stopped", () => {
           storage,
           identities: [echo, birch],
           resumes: true,
-          history: [asked, other],
+          history: [asked, other, apart],
           answer: ({ workingUntil }) => workingUntil(working()),
           extend: ({ native, session }) => {
             pause = vi.spyOn(followUpQueue(session), "pauseAfter");
@@ -15659,6 +15665,10 @@ describe("a turn closing or reloading the app stopped", () => {
         app.native.claim.mockResolvedValue(true);
         await vi.advanceTimersByTimeAsync(60_000);
         expect(names(app.service.snapshot().interrupted)).toEqual(["Birch"]);
+        expect(resumedOf(app.run)).toEqual([
+          "Echo, go on (resumed)",
+          "Birch, and this (resumed)",
+        ]);
         expect(pause).toHaveBeenCalledWith(sibling, { [other.id]: channel });
         pause.mockRestore();
       } finally {

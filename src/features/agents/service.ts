@@ -3941,13 +3941,12 @@ export class AgentsService extends Service implements Agents {
         for (const chat of chats) this.autoChats.add(chat);
         runners.resumeInterrupted(keys, resuming);
       }
-      // So do ones first held now that ask, in chats resumed earlier.
+      // So do ones first held now that ask, in chats resumed earlier, even an
+      // agent whose other turns resume.
       runners.pauseFollowUps(
         fresh
           .map((agent) => agent.key)
-          .filter(
-            (key) => still.has(key) && !keys.includes(key) && runners.runs(key),
-          ),
+          .filter((key) => still.has(key) && runners.runs(key)),
         this.autoChats,
       );
       this.update();

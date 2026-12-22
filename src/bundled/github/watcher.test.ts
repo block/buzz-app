@@ -313,7 +313,7 @@ function setup(
     },
     effect: (fn: () => () => void) => disposers.push(fn()),
   } as unknown as Context;
-  watchPulls(ctx, states, github as unknown as GitHubCli, present);
+  watchPulls(ctx, states, github as unknown as GitHubCli, { present });
   const tool = tools[0] as AddedTool;
   const call = (
     args: Record<string, unknown>,

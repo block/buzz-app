@@ -1227,6 +1227,8 @@ it("tells a check still runs after another failed, and when none does", async ()
     checks: "failure",
     settled: false,
     running: true,
+    finished: ["lint"],
+    pending: ["e2e"],
   });
   expect(await read(full({ rollupState: "EXPECTED" }))).toMatchObject({
     running: true,

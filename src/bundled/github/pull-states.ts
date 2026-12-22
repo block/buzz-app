@@ -110,8 +110,8 @@ export type PullState = Readonly<{
    * a code owner's approval too where one is required, or changes
    * requested. */
   review?: "approved" | "changes requested" | undefined;
-  /** The head commit, when read with `gh`, as are `settled`, `running` and
-   * `failed`. */
+  /** The head commit, when read with `gh`, as are `settled`, `running`,
+   * `failed`, `finished` and `pending`. */
   head?: string | undefined;
   /** Whether every check on the head is done, and none is still expected. */
   settled?: boolean | undefined;
@@ -120,6 +120,10 @@ export type PullState = Readonly<{
   running?: boolean | undefined;
   /** The names of the head's checks that failed. */
   failed?: readonly string[] | undefined;
+  /** The names of the head's checks that are done, and of those that are not;
+   * absent when it has more checks than one read lists. */
+  finished?: readonly string[] | undefined;
+  pending?: readonly string[] | undefined;
   /** At `feedback`, with `gh`: the signed-in account, which agents use too,
    * every feedback id listed, newest reviews and comments, and the text of
    * those read so far; with what a watch needs to tell the pull request is
@@ -270,6 +274,13 @@ export type PullStates = Readonly<{
 type Rollup = "SUCCESS" | "FAILURE" | "ERROR" | "PENDING" | "EXPECTED";
 type Node = Record<string, unknown>;
 type Ids = { nodes?: ({ id?: string } | null)[] };
+type StatusRollup =
+  | {
+      state?: Rollup;
+      contexts?: { totalCount?: number; nodes?: (Node | null)[] };
+    }
+  | null
+  | undefined;
 type StateData = {
   state: "OPEN" | "CLOSED" | "MERGED";
   title?: string;
@@ -284,10 +295,7 @@ type StateData = {
   commits?: {
     nodes?: ({
       commit?: {
-        statusCheckRollup?: {
-          state?: Rollup;
-          contexts?: { totalCount?: number; nodes?: (Node | null)[] };
-        } | null;
+        statusCheckRollup?: StatusRollup;
       };
     } | null)[];
   };
@@ -415,26 +423,47 @@ function reviewOf(pull: StateData): PullState["review"] {
     : undefined;
 }
 
+/** A check run or commit status on a head. */
+const checkOf = (node: Node) =>
+  node.__typename === "StatusContext"
+    ? {
+        name: str(node.context),
+        done: !["PENDING", "EXPECTED"].includes(str(node.state)),
+        failed: FAILED.has(str(node.state)),
+      }
+    : {
+        name: str(node.name),
+        done: node.status === "COMPLETED",
+        failed: FAILED.has(str(node.conclusion)),
+      };
+
+/** How far the checks in `rollup` are, and their names. */
+function checksIn(rollup: StatusRollup) {
+  const contexts = (rollup?.contexts?.nodes ?? []).filter(
+    (node): node is Node => !!node && typeof node === "object",
+  );
+  const checks = contexts.map(checkOf);
+  const named = (some: typeof checks) =>
+    some.map((check) => check.name || "unnamed check");
+  const running = checks.filter((check) => !check.done);
+  const waits = ["PENDING", "EXPECTED"].includes(str(rollup?.state));
+  // More than one page of checks are not all here.
+  const complete = rollup?.contexts?.totalCount === contexts.length;
+  return {
+    settled: checks.length > 0 && !running.length && complete && !waits,
+    running: running.length > 0 || waits,
+    failed: named(checks.filter((check) => check.failed)),
+    ...(complete && {
+      finished: named(checks.filter((check) => check.done)),
+      pending: named(running),
+    }),
+  };
+}
+
 /** The state in `pull`, an alias's answer, without its feedback or details. */
 function stateOf(pull: StateData): PullState {
   const review = reviewOf(pull);
   const rollup = pull.commits?.nodes?.[0]?.commit?.statusCheckRollup;
-  const contexts = (rollup?.contexts?.nodes ?? []).filter(
-    (node): node is Node => !!node && typeof node === "object",
-  );
-  const checks = contexts.map((node) =>
-    node.__typename === "StatusContext"
-      ? {
-          name: str(node.context),
-          done: !["PENDING", "EXPECTED"].includes(str(node.state)),
-          failed: FAILED.has(str(node.state)),
-        }
-      : {
-          name: str(node.name),
-          done: node.status === "COMPLETED",
-          failed: FAILED.has(str(node.conclusion)),
-        },
-  );
   return {
     state:
       pull.state === "MERGED"
@@ -450,19 +479,7 @@ function stateOf(pull: StateData): PullState {
     ...(review && { review }),
     ...(pull.headRefOid && {
       head: pull.headRefOid,
-      settled:
-        checks.length > 0 &&
-        checks.every((check) => check.done) &&
-        // More than one page of checks, or ones still expected, are not all
-        // here.
-        rollup?.contexts?.totalCount === contexts.length &&
-        !["PENDING", "EXPECTED"].includes(str(rollup?.state)),
-      running:
-        checks.some((check) => !check.done) ||
-        ["PENDING", "EXPECTED"].includes(str(rollup?.state)),
-      failed: checks
-        .filter((check) => check.failed)
-        .map((check) => check.name || "unnamed check"),
+      ...checksIn(rollup),
     }),
   };
 }
@@ -773,6 +790,8 @@ const same = (a: PullState | "failed" | undefined, b: PullState | "failed") =>
     a.settled === b.settled &&
     a.running === b.running &&
     sameList(a.failed, b.failed) &&
+    sameList(a.finished, b.finished) &&
+    sameList(a.pending, b.pending) &&
     JSON.stringify(a.feedback) === JSON.stringify(b.feedback) &&
     JSON.stringify(a.details) === JSON.stringify(b.details));
 

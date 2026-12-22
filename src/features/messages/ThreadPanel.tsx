@@ -3509,6 +3509,7 @@ function ThreadMessages({
       {!body && !localOnly && (
         <MessageSelection
           list={scroller}
+          coveredFrom={coveredFrom}
           rows={
             foldedGutterIds.size
               ? rows.filter((row) => !foldedGutterIds.has(row.id))

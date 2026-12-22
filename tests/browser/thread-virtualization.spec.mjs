@@ -330,7 +330,7 @@ test("offscreen focus hold keeps focused row mounted until focus leaves", async 
   await page.keyboard.press("ArrowUp");
   await settle(page, scroller);
   await expect(
-    scroller.locator("ol [data-message-id]:focus-within"),
+    scroller.locator("ol [data-message-id] :focus"),
   ).toBeInViewport();
   expect(await scroller.evaluate((el) => el.scrollTop)).toBe(beforeUp);
   await expect(
@@ -370,20 +370,53 @@ test("Up in an empty composer leaves the newest reply's branch collapsed", async
   page,
   app,
 }) => {
-  // Reply 33 in the corpus is nested under reply 32.
   const { scroller, topLevelIds } = await openLongThread(page, app, {
-    replies: 33,
+    replies: 31,
+    mutateReplies: ({ root, replies, channelId }) => {
+      const tomorrow = replies.at(-1).created_at + 86400;
+      const post = (text, parent, time) =>
+        app.append(
+          "primary",
+          channelId,
+          text,
+          false,
+          false,
+          root.id,
+          parent,
+          [],
+          time,
+        );
+      const parent = post("Next day", root.id, tomorrow);
+      replies.push(parent, post("Nested reply", parent.id, tomorrow + 1));
+    },
   });
   const parentId = topLevelIds.at(-1);
   const newest = app.inboxWindow.replies.at(-1);
   const nested = scroller.locator(`[data-message-id="${newest.id}"]`);
   await jumpToBottom(page, scroller, parentId);
   await expect(nested).toHaveCount(0);
-  await page.getByRole("textbox", { name: "Reply to thread" }).press("ArrowUp");
+  const composer = page.getByRole("textbox", { name: "Reply to thread" });
+  await composer.press("ArrowUp");
   await expect(
-    scroller.locator(`[data-message-id="${parentId}"]:focus-within`),
+    scroller.locator(`[data-message-id="${parentId}"] :focus`),
   ).toBeInViewport();
   await expect(nested).toHaveCount(0);
+
+  // Only the next day's divider is visible. Up must focus the previous reply.
+  await composer.focus();
+  const day = scroller.locator(`[data-message-id="${parentId}"] [data-day]`);
+  await day.evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await settle(page, scroller);
+  await expect(day).toBeInViewport();
+  await expect(
+    scroller.getByText("Next day", { exact: true }),
+  ).not.toBeInViewport();
+  const before = await scroller.evaluate((el) => el.scrollTop);
+  await composer.press("ArrowUp");
+  await expect(
+    scroller.locator(`[data-message-id="${topLevelIds.at(-2)}"] :focus`),
+  ).toBeInViewport();
+  expect(await scroller.evaluate((el) => el.scrollTop)).toBe(before);
 });
 
 test("offscreen playing inline video holds its row mounted until paused", async ({

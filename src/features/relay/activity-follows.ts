@@ -39,7 +39,7 @@ export type FollowChoices = Readonly<{
 type Channel = Readonly<{ id: string; dm: boolean }>;
 type FollowStore = Pick<
   ActivityStore,
-  "supportsFollowSync" | "readFollows" | "sendFollows" | "sync"
+  "supportsFollowSync" | "readFollows" | "sendFollows" | "refresh"
 >;
 
 const keyOf = (follow: Pick<RelayFollow, "channelId" | "rootId">) =>
@@ -169,12 +169,14 @@ export function createFollowRelay({
         result.follows.forEach(learn);
         batch.forEach(({ key, entry, intent }, index) => {
           const outcome = result.outcomes[index];
+          if (outcome === "blocked" || outcome === "invalid") {
+            refused.set(key, { ...entry, blocked: outcome === "blocked" });
+            return;
+          }
+          sent = true;
           if (outcome === "applied")
             learn({ ...intent.target, follow: intent.follow, at: intent.at });
-          else if (outcome === "blocked" || outcome === "invalid")
-            refused.set(key, { ...entry, blocked: outcome === "blocked" });
         });
-        sent = true;
         if (result.outcomes.includes("unknown")) return retry(0);
       }
       // Only here: a read that works says nothing about a write that fails.
@@ -183,7 +185,7 @@ export function createFollowRelay({
       sending = false;
       if (!closed) publish();
       // One list read after the last batch, for the rows they changed.
-      if (sent) void store.sync();
+      if (sent) store.refresh();
       check();
     }
   }
@@ -259,13 +261,11 @@ export function createFollowRelay({
     readIfStale: () =>
       now() - readAt < FOLLOWS_READ_FLOOR_MS ? check() : void read(),
     /** The viewer joined these. Earlier choices in them are behind the
-     * position already read, so this reads from the start. */
+     * position already read, so the next read is from the start. */
     joined(channelIds: ReadonlySet<string>) {
       for (const [key, { blocked }] of refused)
         if (blocked && channelIds.has(channelOf(key))) refused.delete(key);
       restart = true;
-      // Not before the first read, but also after one refused for good.
-      if (Number.isFinite(readAt) || reading) void read();
     },
     dispose() {
       closed = true;

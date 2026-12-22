@@ -718,7 +718,7 @@ export class ActivityStore {
     parseFollowPage(await this.request(followsQuery(after)));
 
   /** Sends follows beside the mark queue, so neither waits for the other. The
-   * rows they change are left to the caller's next `sync()`. */
+   * rows they change are left to the caller's next `refresh()`. */
   sendFollows = (intents: readonly ReadIntent[]) => this.write(intents);
 
   /** Whether a `carry_state` import was already saved, here or by another
@@ -1277,6 +1277,14 @@ export class ActivityStore {
    * read, plus one more after it when asked meanwhile. Waits out a backoff. */
   sync = (): Promise<void> => this.startSync(false);
 
+  /** Reads the rows a carry or a follow changed. That covers the read a mark
+   * scheduled too, but not a check still settling. */
+  refresh = () => {
+    this.checkDueOnWriteFailure = false;
+    if (this.checkSettleAt <= this.now()) this.clearPendingSyncTimer();
+    void this.sync();
+  };
+
   /** Runs `sync()` immediately when no successful read landed within
    * `minAgeMs`; otherwise schedules one trailing read at floor expiry so
    * changes made on another device during the window still arrive without
@@ -1785,11 +1793,7 @@ export class ActivityStore {
     const settled = await result;
     if (!settled.failed) {
       const refresh = () => {
-        if (!this.closed && epoch === this.epoch) {
-          this.checkDueOnWriteFailure = false;
-          if (this.checkSettleAt <= this.now()) this.clearPendingSyncTimer();
-          void this.sync();
-        }
+        if (!this.closed && epoch === this.epoch) this.refresh();
       };
       if (deferred) deferred.refresh = refresh;
       else refresh();

@@ -107,21 +107,25 @@ export function bindRelayActivity({
   let closed = false;
   const sync = () => void store.sync();
   let followsDue = false;
+  let catchingUp = false;
   /** With the channels known, so a later one is a join. */
   const followsReady = () =>
     store.relayStatus === "ready" && source.confirmed();
   const readFollows = () => {
-    if (!followsDue || !followsReady()) return;
+    if (!followsDue || catchingUp || !followsReady()) return;
     followsDue = false;
     void followRelay.read();
   };
-  /** The list, then what changed in the follows. When the list read fails,
-   * the store's own retry gets there. */
-  const catchUp = () =>
+  /** The list, then one read of the follows for every catch-up meanwhile. When
+   * the list read fails, the store's own retry gets there. */
+  const catchUp = () => {
+    followsDue = true;
+    catchingUp = true;
     void store.sync().then(() => {
-      followsDue = true;
+      catchingUp = false;
       readFollows();
     });
+  };
   /** Trigger `mutes.follow()` only on the transition into ready-after-move or when an
    * unsettled mute outcome gets a new post-write `since` read, avoiding a full
    * row scan on every unrelated live message or read emit. */
@@ -147,11 +151,11 @@ export function bindRelayActivity({
     });
   };
   const joined = joinWatcher(source, (added) => {
-    sync();
     // A Solo chat started here has no earlier follows to read.
     const joins = added.filter((channel) => !channel.pending);
-    if (joins.length)
-      followRelay.joined(new Set(joins.map((channel) => channel.id)));
+    if (!joins.length) return sync();
+    followRelay.joined(new Set(joins.map((channel) => channel.id)));
+    catchUp();
   });
   const stops = [
     store.subscribe(() => {
@@ -178,6 +182,7 @@ export function bindRelayActivity({
   const onFocus = () => {
     void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
     if (followsReady()) void followRelay.readIfStale();
+    else followsDue = true;
   };
   target?.addEventListener("focus", onFocus);
   catchUp();

@@ -119,6 +119,7 @@ function signalFollower(
   const read = async () => {
     // A check still running covers the signals only if its answer applies.
     await store.whenRead();
+    if (disposed) return;
     // A signal can arrive before the answer to the write that sent it. Slow
     // writes must not hold back another device's change.
     await Promise.race([

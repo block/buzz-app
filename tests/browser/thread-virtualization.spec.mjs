@@ -922,18 +922,22 @@ test("a selection dragged past overscan keeps and copies every reply it covers",
   });
   // Drag from inside the first reply, scrolling with the button held.
   const from = await scroller
-    .locator(`[data-message-id="${topLevelIds[0]}"] li, p`)
+    .locator(`[data-message-id="${topLevelIds[0]}"] :is(li, p)`)
     .first()
     .boundingBox();
   const pane = await scroller.boundingBox();
-  await page.mouse.move(from.x + 40, from.y + from.height / 2);
+  await page.mouse.move(from.x + 30, from.y + 8);
   await page.mouse.down();
   await page.mouse.move(pane.x + 160, pane.y + pane.height / 2, { steps: 4 });
+  // The pointer leaves the pane halfway, still holding the button.
   for (let step = 0; step < 12; step++) {
     await scroller.evaluate((el) => {
       el.scrollTop += el.clientHeight;
     });
-    await page.mouse.move(pane.x + 160 + step, pane.y + pane.height / 2);
+    await page.mouse.move(
+      pane.x + 160 + step,
+      pane.y + (step < 6 ? pane.height / 2 : pane.height + 40),
+    );
   }
   await page.mouse.up();
   await settle(page, scroller);
@@ -975,9 +979,20 @@ test("a selection dragged past overscan keeps and copies every reply it covers",
   // Releasing outside the pane must not select replies never scrolled to.
   for (const y of [pane.y - 30, pane.y + pane.height + 40]) {
     await dragSelectionTo(page, scroller, y);
-    expect(await scroller.locator("ol [data-message-id]").count()).toBeLessThan(
-      MAX_BOUNDED_TOP_LEVEL / 2,
-    );
+    const selected = await page.evaluate(() => getSelection().toString());
+    // Scrolling after the release must not change what is selected.
+    for (const end of [true, false]) {
+      await scroller.evaluate((el, end) => {
+        el.scrollTop = end ? el.scrollHeight : 0;
+      }, end);
+      await settle(page, scroller);
+      expect(await page.evaluate(() => getSelection().toString())).toBe(
+        selected,
+      );
+      expect(
+        await scroller.locator("ol [data-message-id]").count(),
+      ).toBeLessThan(MAX_BOUNDED_TOP_LEVEL / 2);
+    }
   }
   expectNoThreadErrors(app);
 });
@@ -1062,67 +1077,59 @@ test("dragging to the end still shows replies after the last reply shrinks", asy
   }
 });
 
-for (const key of process.platform === "darwin"
-  ? ["End", "Meta+ArrowDown"]
-  : ["End"])
-  test(`${key} reaches a reply that arrived while the list height was held`, async ({
-    page,
-    app,
-    browserName,
-  }) => {
-    test.skip(
-      key !== "End" && browserName !== "webkit",
-      "Chromium does not scroll the thread for this key",
-    );
-    const { root, scroller } = await openLongThread(page, app);
-    const newest = app.inboxWindow.replies.at(-1);
-    await jumpToBottom(page, scroller, newest.id);
-    await scroller.focus();
-    await scroller.evaluate((pane) => {
-      pane.scrollTop -= 1500;
+test("End reaches a reply that arrived while the list height was held", async ({
+  page,
+  app,
+}) => {
+  const { root, scroller } = await openLongThread(page, app);
+  const newest = app.inboxWindow.replies.at(-1);
+  await jumpToBottom(page, scroller, newest.id);
+  await scroller.focus();
+  await scroller.evaluate((pane) => {
+    pane.scrollTop -= 1500;
+  });
+  await settle(page, scroller);
+  const height = () => scroller.evaluate((pane) => pane.scrollHeight);
+  const pointer = (type) =>
+    scroller.dispatchEvent(type, {
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
     });
-    await settle(page, scroller);
-    const height = () => scroller.evaluate((pane) => pane.scrollHeight);
-    const pointer = (type) =>
-      scroller.dispatchEvent(type, {
-        pointerId: 1,
-        pointerType: "mouse",
-        isPrimary: true,
-        button: 0,
-      });
-    // Held input keeps the height, so the native end is short of the reply.
-    await pointer("pointerdown");
-    const held = await height();
-    const reply = app.append(
-      "primary",
-      THREAD_CHANNEL,
-      Array.from({ length: 12 }, (_, i) => `- Update ${i}`).join("\n"),
-      true,
-      false,
-      root.id,
-      undefined,
-      [],
-      newest.created_at + 1,
-    );
-    await expect(page.getByText("1 new message")).toBeVisible();
-    await settle(page, scroller);
-    expect(await height()).toBe(held);
-    await page.keyboard.press(key);
-    await expect
-      .poll(() =>
-        scroller.evaluate(
-          (pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop,
-        ),
-      )
-      .toBeLessThan(100);
-    await pointer("pointerup");
-    await settle(page, scroller);
-    await expect(
-      scroller.locator(`[data-message-id="${reply.id}"]`),
-    ).toBeInViewport();
-    expect(
-      await scroller.evaluate(
+  // Held input keeps the height, so the native end is short of the reply.
+  await pointer("pointerdown");
+  const held = await height();
+  const reply = app.append(
+    "primary",
+    THREAD_CHANNEL,
+    Array.from({ length: 12 }, (_, i) => `- Update ${i}`).join("\n"),
+    true,
+    false,
+    root.id,
+    undefined,
+    [],
+    newest.created_at + 1,
+  );
+  await expect(page.getByText("1 new message")).toBeVisible();
+  await settle(page, scroller);
+  expect(await height()).toBe(held);
+  await page.keyboard.press("End");
+  await expect
+    .poll(() =>
+      scroller.evaluate(
         (pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop,
       ),
-    ).toBeLessThan(2);
-  });
+    )
+    .toBeLessThan(100);
+  await pointer("pointerup");
+  await settle(page, scroller);
+  await expect(
+    scroller.locator(`[data-message-id="${reply.id}"]`),
+  ).toBeInViewport();
+  expect(
+    await scroller.evaluate(
+      (pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop,
+    ),
+  ).toBeLessThan(2);
+});

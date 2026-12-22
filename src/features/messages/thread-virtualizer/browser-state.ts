@@ -4,7 +4,7 @@ import {
   type ThreadGeometry,
 } from "./geometry";
 import { ownerElement } from "./landmark";
-import type { IndexRange, LayoutItem } from "./types";
+import type { LayoutItem } from "./types";
 
 /**
  * Monitors native scroll motion and settles after 150ms of quiet plus 2
@@ -165,7 +165,6 @@ export type PortalFocusHold = Readonly<{
 export type BrowserHoldCollector = Readonly<{
   collect: (
     layout: ThreadGeometry,
-    visible: IndexRange,
     ownerOf?: ReadonlyMap<string, string>,
     items?: readonly LayoutItem[],
   ) => Set<number>;
@@ -191,16 +190,18 @@ export function createBrowserHoldCollector(
 ): BrowserHoldCollector {
   const doc = pane.ownerDocument;
   let portalFocus: PortalFocusHold | undefined;
-  const inThreadRoot = (node: Node | null): boolean => {
+  const threadRootOf = (node: Node | null) => {
     const element = node instanceof Element ? node : node?.parentElement;
     const root = element?.closest<HTMLElement>("[data-thread-root]");
-    return (
-      !!root &&
+    if (
+      root &&
       pane.contains(root) &&
       !list.contains(root) &&
       !root.closest("[inert], [hidden], [data-held-root]")
-    );
+    )
+      return root;
   };
+  const inThreadRoot = (node: Node | null) => !!threadRootOf(node);
   let rootFocused = inThreadRoot(doc.activeElement);
 
   list.addEventListener("focusin", onChange, { signal });
@@ -285,6 +286,29 @@ export function createBrowserHoldCollector(
     const range = selection.getRangeAt(0);
     if (range.intersectsNode(list)) return range;
   };
+  // Dragging past the pane's edge ends outside the rows, where scrolling would
+  // change what the selection covers. End it on the row shown at that edge.
+  const endOnRow = () => {
+    const selection = doc.getSelection();
+    const range = selectedRange();
+    if (!selection || !range) return;
+    const { anchorNode, anchorOffset, focusNode } = selection;
+    if (list.contains(focusNode)) return;
+    if (!list.contains(anchorNode) && !inThreadRoot(anchorNode)) return;
+    const view = pane.getBoundingClientRect();
+    const shown = (element: Element) => {
+      const box = element.getBoundingClientRect();
+      return box.bottom > view.top && box.top < view.bottom;
+    };
+    // WebKit also ends in the original when it is scrolled far out of view.
+    const root = threadRootOf(focusNode);
+    if (root && shown(root)) return;
+    const rows = Array.from(list.children).filter(shown);
+    const down =
+      range.startContainer === anchorNode && range.startOffset === anchorOffset;
+    const row = down ? rows.at(-1) : rows[0];
+    if (row) selection.extend(row, down ? row.childNodes.length : 0);
+  };
   let hadSelection = false;
   doc.addEventListener(
     "selectionchange",
@@ -298,7 +322,6 @@ export function createBrowserHoldCollector(
 
   const collect = (
     layout: ThreadGeometry,
-    visible: IndexRange,
     ownerOf?: ReadonlyMap<string, string>,
     items?: readonly LayoutItem[],
   ) => {
@@ -306,30 +329,32 @@ export function createBrowserHoldCollector(
     const count = layout.count;
     if (count === 0) return holds;
 
+    // A scroll can publish before `selectionchange` reports the drag.
+    endOnRow();
     const range = selectedRange();
     if (range) {
-      const anchor = doc.getSelection()?.anchorNode ?? null;
-      const indexOf = (node: Node | null | undefined) => {
-        const owner = ownerElement(node ?? null);
-        const id =
-          owner && list.contains(owner) ? owner.dataset.owner : undefined;
-        return id && layout.indexOf(ownerOf?.get(id) ?? id);
+      const indexOf = (node: Node | undefined) => {
+        const id = ownerElement(node ?? null)?.dataset.owner;
+        return id === undefined
+          ? undefined
+          : layout.indexOf(ownerOf?.get(id) ?? id);
       };
-      const boundary = (node: Node, offset: number, start: boolean) => {
-        const index = indexOf(
-          node === list ? list.childNodes[offset - (start ? 0 : 1)] : node,
-        );
-        if (typeof index === "number") return index;
-        // A selection begun in the original covers every reply below it.
-        if (start && inThreadRoot(anchor)) return 0;
-      };
-      const start = boundary(range.startContainer, range.startOffset, true);
-      const end = boundary(range.endContainer, range.endOffset, false);
-      // Dragging past the pane's edge ends outside the rows. That reaches the
-      // rows in view, not a distant row that is mounted for another reason.
-      const from = start ?? Math.min(end ?? Infinity, visible.start);
-      const to = end ?? Math.max(from, visible.end - 1);
-      for (let i = from; i <= to; i++) holds.add(i);
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      // A selection that starts in the original covers every reply above its end.
+      const start = inThreadRoot(startContainer)
+        ? 0
+        : indexOf(
+            startContainer === list
+              ? list.childNodes[startOffset]
+              : startContainer,
+          );
+      const end = indexOf(
+        endContainer === list ? list.childNodes[endOffset - 1] : endContainer,
+      );
+      const from = start ?? end;
+      const to = end ?? start;
+      if (from !== undefined && to !== undefined)
+        for (let i = from; i <= to; i++) holds.add(i);
     }
 
     // Native DOM focus hold (plus ±1 adjacent selectable units).

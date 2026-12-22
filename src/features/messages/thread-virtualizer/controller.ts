@@ -703,6 +703,11 @@ export class ThreadScrollController {
     this.publish();
   }
 
+  // A smaller step replaces a jump that has not settled.
+  endJump(): void {
+    if (this.activeInput === "jump") this.activeInput = "relative";
+  }
+
   onReaderInput = (source?: "scrollbar" | "relative"): void => {
     this.flushPending(true);
     if (!this.visible) return;
@@ -1469,7 +1474,6 @@ export class ThreadScrollController {
       const held =
         this.browserHolds?.collect(
           this.layout,
-          range,
           this.model?.ownerOf,
           this.applied?.items ?? this.model?.items,
         ) ?? new Set<number>();

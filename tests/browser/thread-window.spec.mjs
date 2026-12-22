@@ -747,8 +747,13 @@ for (const gesture of ["fling", "scrollbar", ...jumpKeys])
               bubbles: true,
             }),
           );
-        if (gesture === "scrollbar") pointer("pointerdown");
-        else if (gesture !== "native drag") wheel();
+        if (gesture === "scrollbar") {
+          pointer("pointerdown");
+          // An arrow key must not end the drag.
+          pane.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }),
+          );
+        } else if (gesture !== "native drag") wheel();
         fixture.releaseOlderPage();
         do {
           await frame();

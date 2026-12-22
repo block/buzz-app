@@ -11788,6 +11788,27 @@ it("tags the agent again when its message is chosen again after a cancel while t
   expect(h.input()).toHaveValue("@Honey ");
 });
 
+it.each(["untouched", "typed after a send"] as const)(
+  "keeps a workspace's composerDefault through choosing and cancelling a reply target, %s",
+  async (draft) => {
+    const h = mount({ threadRootId: "channel-id" });
+    h.setProfiles(new Map([[second.pubkey, { name: "Bea", isAgent: true }]]));
+    h.setWorkspaceDefault(second.pubkey);
+    if (draft !== "untouched") {
+      h.holdReplies(false);
+      await h.user.type(h.input(), "first");
+      await h.user.click(screen.getByRole("button", { name: "Send message" }));
+      await h.user.type(h.input(), "thanks");
+    }
+    const text = draft === "untouched" ? "@Bea " : "@Bea thanks";
+    expect(h.input()).toHaveValue(text);
+    h.retarget({ replyParentId: "bob" });
+    expect(h.input()).toHaveValue(text);
+    h.retarget({ replyParentId: undefined });
+    expect(h.input()).toHaveValue(text);
+  },
+);
+
 it("tags the thread's agent once its seed arrives after a target cancelled while loading", () => {
   const h = mount({
     threadRootId: "root",

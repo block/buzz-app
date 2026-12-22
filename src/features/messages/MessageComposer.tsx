@@ -3993,6 +3993,8 @@ function Composer({
     // made before that was known is withdrawn.
     if (routing) return withdrawPrefill();
     const retargeted = seedTarget.current !== replyParentId;
+    // A page or plugin default stands in for the seed, whatever the target.
+    const seedAwaited = !seedSource && !seedMention;
     if (!untouchedDraft(valueRef.current) && !automatic) {
       if (!setActive) seedClosed.current = true;
       // The viewer's text stays, and so do the tags they picked. A new reply
@@ -4002,7 +4004,7 @@ function Composer({
       // A swap that can't happen yet, as while a send is pending, is tried
       // again: the target counts as seen only once its swap is settled.
       if (!retargeted || submission) seedTarget.current = replyParentId;
-      else if (!sendPending) {
+      else if ((seedSource || seedAwaited) && !sendPending) {
         // With no seed yet, no one is known to be tagged for this target.
         const next =
           setActive || !seedSource
@@ -4021,7 +4023,7 @@ function Composer({
     // The last target's tag goes at once, though this one's seed, as while the
     // thread is loading, may come later or never. Going back to that target
     // tags again. A pending send keeps its draft, so this waits for it.
-    if (retargeted && !seedSource) {
+    if (retargeted && seedAwaited) {
       if (submission || sendPending || accepted) return;
       withdrawPrefill();
       seedApplied.current = undefined;

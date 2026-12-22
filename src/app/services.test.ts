@@ -510,6 +510,90 @@ it("restores the selected native community and recovers discovery failure withou
   expect(fetch).not.toHaveBeenCalled();
 });
 
+it("retries a username link against its unselected community only on request", async () => {
+  await services.dispose();
+  vi.stubEnv("VITE_BUZZ_LIVE", "0");
+  vi.mocked(isTauri).mockReturnValue(true);
+  const selected = "https://selected.example.org";
+  const target = "https://chat.example.org";
+  const scope = { viewer, communityOrigin: target };
+  values.set(
+    `buzz-client.v1:${viewer}`,
+    JSON.stringify({
+      profile: { name: "Native", picture: "" },
+      memberships: [
+        { id: selected, name: "Selected" },
+        { id: target, name: "Chat" },
+      ],
+      selected,
+    }),
+  );
+  let deliver!: (links: string[]) => void;
+  const queue = [
+    new Promise<string[]>((resolve) => {
+      deliver = resolve;
+    }),
+  ];
+  const info = {
+    self: "b".repeat(64),
+    federated_identity: {
+      public_profile: {
+        kind: 30382,
+        multiple_issuers: false,
+        searchable: true,
+      },
+    },
+  };
+  let refused = true;
+  vi.mocked(invoke).mockImplementation(async (command, args) => {
+    if (command === "identity_restore") return viewer;
+    if (command === "deep_link_take") return queue.shift() ?? [];
+    if (command === "keep_awake_set") return null;
+    if (command === "deep_link_watch") return null;
+    if (command === "federated_identity_ask_again") {
+      if (args && "relay" in args && args.relay === target) refused = false;
+      return null;
+    }
+    if (command === "relay_http") {
+      const request = args as { community: string; path: string };
+      if (request.community === target && request.path === "/query" && refused)
+        return { status: 403, headers: {}, body: "evidence rejected\n" };
+      return {
+        status: 200,
+        headers: {},
+        body: JSON.stringify(request.path === "/" ? info : []),
+      };
+    }
+    throw new Error("Fixture native capability unavailable");
+  });
+  services = createServices();
+  // The switcher's background connection has already been refused.
+  await vi.advanceTimersByTimeAsync(BACKGROUND_JITTER_MS);
+  expect(services.communities.retained(scope)).toMatchObject({
+    status: "error",
+    refusal: "sign-in",
+  });
+  deliver([
+    `buzz://dm/open?username=avery&community=${encodeURIComponent(target)}`,
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(services.communities.retained(scope)?.refusal).toBe("sign-in");
+  expect(services.navigation.snapshot()).toMatchObject({
+    ingress: true,
+    retryable: true,
+    reason: "unavailable",
+  });
+  const retry = services.navigation.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(services.communities.retained(scope)?.status).toBe("ready");
+  // The lookup now reaches the empty directory.
+  await expect(retry).resolves.toMatchObject({
+    status: "failed",
+    reason: "not-found",
+  });
+  expect(services.communities.snapshot().selected).toBe(selected);
+});
+
 it("seeds a packaged native community after onboarding and preserves the user's selection on restart", async () => {
   await services.dispose();
   vi.stubEnv("VITE_BUZZ_LIVE", "0");

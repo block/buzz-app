@@ -55,6 +55,7 @@ export type DeepLinkHost = Readonly<{
     link: UsernameMessageLink,
     viewer: string,
     signal: AbortSignal,
+    retry: boolean,
   ) => Promise<DeepLinkStep>;
 }>;
 type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected">;
@@ -229,7 +230,7 @@ export function bindDeepLinks(
       ? host.navigation.open(entry.target)
       : Promise.resolve({ status: "cancelled" });
   };
-  const openHeld = (): Promise<OpenResult> => {
+  const openHeld = (retry = false): Promise<OpenResult> => {
     if (closed || !held) return Promise.resolve({ status: "cancelled" });
     const client = communities.snapshot();
     const incoming = held;
@@ -280,7 +281,7 @@ export function bindDeepLinks(
         return reject(client, incoming.launch);
       if (step.fail === "unavailable" || step.fail === "timeout") {
         incoming.reported = true;
-        host.fail(step.fail, openHeld);
+        host.fail(step.fail, () => openHeld(true));
         attempt = host.navigation.snapshot().attempt;
       } else {
         clearHeld();
@@ -303,7 +304,7 @@ export function bindDeepLinks(
     const result = Promise.resolve()
       .then(() => {
         signal.throwIfAborted();
-        return resolve(link, viewer, signal);
+        return resolve(link, viewer, signal, retry);
       })
       .catch(
         (error): DeepLinkStep => ({

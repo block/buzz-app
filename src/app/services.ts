@@ -519,8 +519,8 @@ export function createServices() {
     invite: invites.open,
     firstRun: invites.firstRun,
     authorize: externalApps.open,
-    resolveUsernameMessage: (link, viewer, signal) =>
-      resolveUsernameMessageLink(communities, link, viewer, signal),
+    resolveUsernameMessage: (link, viewer, signal, retry) =>
+      resolveUsernameMessageLink(communities, link, viewer, signal, retry),
     rejected: rejectedLinks.reject,
     accepted: () => rejectedLinks.clear(),
     // As the router decides: Inbox waits on startup and its own activation.

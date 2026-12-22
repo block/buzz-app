@@ -75,6 +75,7 @@ export async function resolveUsernameMessageLink(
   { username, communityOrigin }: UsernameMessageLink,
   viewer: string,
   incoming: AbortSignal,
+  retry = false,
 ): Promise<Result> {
   const signal = AbortSignal.any([incoming, AbortSignal.timeout(15_000)]);
   signal.throwIfAborted();
@@ -89,6 +90,12 @@ export async function resolveUsernameMessageLink(
     throw error;
   }
   if (!relay) return { fail: "denied" };
+  // The shell only reconnects the selected community. A retained background
+  // session can also need a fresh sign-in, but only on an explicit Try again.
+  if (retry) {
+    const current = relay.snapshot();
+    if (current.status === "error" && !current.retrying) relay.tryAgain();
+  }
   const connection = await waitFor(
     () => {
       const current = relay.snapshot();

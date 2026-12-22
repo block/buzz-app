@@ -382,9 +382,9 @@ still be typed in full. Where
 Space may hold a pending mention, so may this character, kept after the chip.
 A selected or pending mention ends at a name boundary: the next character that
 is not a letter, mark, digit or underscore. A letter or digit typed or inserted
-right after a selected mention's chip starts a new word: the desktop client puts
-a space before it, so the mention keeps its recipient instead of returning to
-prose. To mention a longer name, delete the chip and type it.
+right after a selected mention's or team's chip starts a new word: the desktop
+client puts a space before it, so the mention keeps its recipients instead of
+returning to prose. To mention a longer name, delete the chip and type it.
 
 While the client cannot yet decide — the member list, member names or agent
 list is still loading, or a directory search for the query is waiting or

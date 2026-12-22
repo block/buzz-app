@@ -1046,7 +1046,7 @@ export function EditableInput({
           end: next.source(to),
         }));
         const safe = mentionDraft(next.draft);
-        // A letter or digit that lands right after a recipient's chip, typed,
+        // A letter or digit right after a recipient's or team's chip, typed,
         // pasted or left by a replaced selection, would continue its name and
         // return the chip to prose, so nobody would be notified. Start a new
         // word instead, when the space still fits the length limit; deleting
@@ -1056,7 +1056,7 @@ export function EditableInput({
           ? []
           : next.tokens.filter(
               (token) =>
-                token.node.attrs.recipient &&
+                (token.node.attrs.recipient || token.node.attrs.team) &&
                 /^[\p{L}\p{N}]/u.test(next.draft.text.slice(token.end)) &&
                 !safe.recipients.some(
                   (item) =>
@@ -1064,19 +1064,23 @@ export function EditableInput({
                 ),
             );
         if (joined.length) {
-          const { markdownMode, maxLength, serializeDraft } = current.current;
-          const length =
-            (markdownMode === "chat"
-              ? plainChatLength(state.doc)
-              : undefined) ?? serializeDraft(next.draft).length;
-          if (length + joined.length <= maxLength)
+          const spaced = state.tr;
+          for (const token of [...joined].reverse())
+            spaced.insert(token.to, composerSchema.text(" ", token.node.marks));
+          if (serializedLength(spaced.doc) <= current.current.maxLength)
             safe.recipients = [
               ...safe.recipients,
-              ...joined.map((token) => ({
-                ...token.node.attrs.recipient,
-                start: token.start,
-                end: token.end,
-              })),
+              ...joined.flatMap(({ node, start, end }) => {
+                const team: ComposerTeam | null = node.attrs.team;
+                return team
+                  ? team.members.map((member) => ({
+                      ...member,
+                      team: team.name,
+                      start,
+                      end,
+                    }))
+                  : [{ ...node.attrs.recipient, start, end }];
+              }),
             ];
           else joined.length = 0;
         }
@@ -1294,10 +1298,11 @@ export function EditableInput({
         // stays before the restored space, so the next Backspace reaches the
         // chip; a forward Delete there moves on past the space instead.
         const caret = old.selection.from;
+        const chip =
+          caret > 1 ? old.doc.resolve(caret - 1).nodeBefore?.attrs : null;
         const backward =
           old.selection.empty &&
-          caret > 1 &&
-          !!old.doc.resolve(caret - 1).nodeBefore?.attrs.recipient &&
+          !!(chip?.recipient || chip?.team) &&
           old.doc.textBetween(caret - 1, caret) === " ";
         const edge = joined.find(
           (token) =>

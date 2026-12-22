@@ -6936,6 +6936,30 @@ describe("team chips", () => {
     }
   });
 
+  it("keeps every member when a word is typed right after its chip, if the space fits", async () => {
+    const h = mount();
+    act(() => {
+      h.input.insertText("", crew);
+    });
+    await h.user.keyboard("{Backspace}hi");
+    expect(h.input).toHaveValue("@Crew hi");
+    expect(teamed(h.draft())).toEqual(whole);
+    // Backspace over the space keeps it, and the next one reaches the chip.
+    act(() => h.input.setSelectionRange(6, 6));
+    await h.user.keyboard("{Backspace}");
+    expect(h.input).toHaveValue("@Crew hi");
+    expect(h.input.selectionStart).toBe(5);
+    cleanup();
+    // The room is counted by what is sent: the members' names.
+    const full = mount("", { maxLength: "@Mic @Ada ".length });
+    act(() => {
+      full.input.insertText("", crew);
+    });
+    await full.user.keyboard("{Backspace}h");
+    expect(full.input).toHaveValue("@Crewh");
+    expect(full.draft().recipients).toEqual([]);
+  });
+
   it("turns back into text when typing extends its name, so no chip stays that tags no one", async () => {
     const h = mount();
     act(() => {

@@ -72,7 +72,9 @@ test("Up Arrow editing follows the saved preference in channels and threads", as
   await editor.press("Escape");
 
   await page.reload();
-  await expect(input).toBeVisible();
+  // The cached composer appears before reconnect removes a notice above
+  // Settings, moving the menu item mid-click. Wait for the live channel.
+  await expect(input).toBeEditable();
   await openSettings(page);
   await selectSettingsSection(page, "Shortcuts");
   await expect(toggle).toBeChecked();

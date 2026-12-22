@@ -3184,8 +3184,10 @@ export function createUnread({
     const owners = channelOwnership((targetId) => retained.get(targetId));
     for (const [id, event] of retained) {
       const channels = owners(event);
-      if (!channels || [...channels].some((channel) => !allowed(channel)))
+      if (!channels || [...channels].some((channel) => !allowed(channel))) {
         events.delete(id);
+        unedited.delete(id);
+      }
     }
     pruneRoots();
     indexed = false;
@@ -3575,14 +3577,15 @@ export function createUnread({
   let evictions = 0;
   /** `evictions` when the last successful repair began. */
   let settledEvictions = 0;
-  let readingEdits = false;
+  /** The page of edits being read; aborted when a message read needs its slot. */
+  let editPage: AbortController | undefined;
   /** Reads their edits: the relay honors `include_aux` only on window and
    * thread reads. One page at a time, and only while no message read needs the
    * slot. The original text stays if a page fails, or if its edits would push
-   * messages out of a full window; the pages after it wait for the next pass. */
+   * messages out of a full window; the pages after it wait for the next pass,
+   * as does a page that was stopped or whose access changed. */
   async function readEdits() {
-    if (readingEdits) return;
-    readingEdits = true;
+    if (editPage) return;
     try {
       // After a failed repair, edits would mark its partial sample as observed.
       // After an eviction they wait for a repair that evicts nothing, so a full
@@ -3595,14 +3598,23 @@ export function createUnread({
         evictions === settledEvictions
       ) {
         const generation = epoch;
-        const ids = [...unedited].filter((id) => events.has(id)).slice(0, 500);
+        const ids = [...unedited].slice(0, 500);
         if (!ids.length) return;
         for (const id of ids) unedited.delete(id);
-        const found = await reader.read(
-          [{ kinds: [40003], "#e": ids, limit: 500 }],
-          { signal: lookupSignal(), priority: "background" },
-        );
-        if (closed || owing || generation !== epoch) continue;
+        const page = new AbortController();
+        editPage = page;
+        const found = await reader
+          .read([{ kinds: [40003], "#e": ids, limit: 500 }], {
+            signal: AbortSignal.any([lookupSignal(), page.signal]),
+            priority: "background",
+          })
+          .catch((cause) => {
+            if (!page.signal.aborted) throw cause;
+          });
+        if (!found || closed || owing || generation !== epoch) {
+          for (const id of ids) if (events.has(id)) unedited.add(id);
+          continue;
+        }
         const edits = found.filter(
           eventVisibility(allowed, (id) => events.get(id)),
         );
@@ -3615,13 +3627,14 @@ export function createUnread({
       }
     } catch {
     } finally {
-      readingEdits = false;
+      editPage = undefined;
     }
   }
   async function repair(priority: Priority = "foreground") {
     requested = true;
     if (closed) return;
     if (refresh) return refresh;
+    editPage?.abort();
     repairAgain = false;
     inboxLoading = true;
     const generation = epoch;
@@ -3981,6 +3994,7 @@ export function createUnread({
       const size = eventBytes(event);
       if (size > EVIDENCE_BYTES) {
         events.clear();
+        unedited.clear();
         verifiedRoots.clear();
         rootChannels.clear();
         indexed = false;
@@ -5379,6 +5393,7 @@ export function createUnread({
         const missing = [...ids].filter(
           (id) => !retained.has(id) && !events.has(id),
         );
+        if (missing.length) editPage?.abort();
         const repair = repairs;
         if (
           (await readIdsInBatches(missing, contentKinds, true, (found) =>

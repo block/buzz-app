@@ -88,10 +88,7 @@ describe("step", () => {
   it("tells a failure while other checks run, then only what is new", () => {
     const pending = ["e2e", "lint"];
     const early = snap({ running: true, pending, failed: ["unit"] });
-    // Its cancelled run, listed beside the run that replaced it, is none.
-    const replaced = { ...early, pending: ["unit", ...pending] };
-    const base = step(watch, replaced, 0).watch;
-    expect(base.reported).toBeUndefined();
+    const base = step(watch, snap({ running: true, pending }), 0).watch;
     const failed = step(base, early, T);
     expect(news(failed.wake)).toMatch(
       /^CI failed on 111111111 .*\n> unit\n2 other checks are still pending\.$/,
@@ -107,22 +104,6 @@ describe("step", () => {
     // So does the same check failing again after a rerun.
     const rerun = step(failed.watch, snap({ running: true }), 2 * T);
     expect(news(step(rerun.watch, early, 3 * T).wake)).toMatch(/> unit/);
-    // One being run again is not told as failed, beside one that is or alone.
-    const partly = { ...early, failed: ["unit", "lint"] };
-    expect(step(base, partly, T).wake).toBe(failed.wake);
-    const comments = { feedback: [comment("1")], ids: ["1"] };
-    const noted = step(base, { ...replaced, ...comments }, T).watch;
-    const footer = step(noted, { ...replaced, ...comments }, T + QUIET_MS).wake;
-    expect(footer).toMatch(/\n\nNow: .*, CI pending on 111111111, no/);
-    // GitHub can keep the old failure listed beside the new run, which failed
-    // only if it is listed as failed too.
-    const beside = step(failed.watch, replaced, 2 * T);
-    expect(beside.wake).toBeUndefined();
-    expect(step(beside.watch, settled, 3 * T).wake).toBeUndefined();
-    const twice = snap({ settled: true, failed: ["unit", "unit"] });
-    const again = step(beside.watch, twice, 3 * T);
-    expect(news(again.wake)).toMatch(/^CI failed .* 1 check failed.*\n> unit$/);
-    expect(step(again.watch, twice, 4 * T).wake).toBeUndefined();
   });
 
   it("takes CI as finished while only a person's check is pending, but not as ready to merge", () => {
@@ -668,9 +649,9 @@ describe("snapshotOf", () => {
     conflicts: false,
     head: "abc",
     settled: true,
-    failed: ["unit"],
     feedback: {
       viewer: "baxen",
+      checks: { failed: ["unit"] },
       ids: ["review/R1", "inline/C2", "comment/I3", "comment/I4"],
       items: [
         comment("review/R1", "wes", " "),
@@ -697,6 +678,7 @@ describe("snapshotOf", () => {
       state({
         feedback: {
           viewer: "baxen",
+          checks: { failed: [] },
           ids: ["review/R1", "inline/C2", "comment/I3", "comment/I4"],
           items: [wrapper, { ...comment("inline/C2"), path: "src/a.ts" }],
         },
@@ -717,6 +699,7 @@ describe("snapshotOf", () => {
         running: true,
         feedback: {
           viewer: "baxen",
+          checks: { failed: [] },
           ids: [],
           items: [],
           merge: "BEHIND",
@@ -765,9 +748,12 @@ describe("snapshotOf", () => {
         state({
           settled: false,
           running: true,
-          failed,
-          finished,
-          pending: names,
+          feedback: {
+            viewer: "baxen",
+            ids: [],
+            items: [],
+            checks: { failed, finished, pending: names },
+          },
         }),
         [],
         isManual,
@@ -782,18 +768,15 @@ describe("snapshotOf", () => {
       running: true,
       pending: ["build"],
     });
-    // Its cancelled run, listed beside the one that waits, is no failure.
+    // Another workflow's check of the same name can fail while it waits.
     const gate = ["review-gate"];
     expect(pending(["unit", ...gate], gate, gate)).toMatchObject({
       settled: true,
-      failed: [],
+      failed: gate,
       waiting: gate,
     });
-    // CI that has not reported yet has not passed.
-    expect(pending([], ["review-gate"])).toMatchObject({
-      settled: false,
-      running: false,
-    });
+    // CI that has not reported yet has not passed, and may be stuck.
+    expect(pending([], gate)).toMatchObject({ settled: false, running: true });
   });
 
   it("needs the head and feedback, which only gh reads", () => {

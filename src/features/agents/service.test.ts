@@ -23734,11 +23734,17 @@ it.each([refusedChannels[0]])(
           state: {
             state: "open",
             head: "1111111111",
-            feedback: { viewer: "alice", ids: [], items: [] },
+            feedback: {
+              viewer: "alice",
+              ids: [],
+              items: [],
+              checks: { failed: [] },
+            },
           },
         }),
       } as unknown as PullStates,
       undefined,
+      { isManual: () => false },
     );
     const tool = tools[0];
     if (!tool) throw new Error("Missing GitHub watch tool");

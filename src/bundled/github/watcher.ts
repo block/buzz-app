@@ -107,8 +107,8 @@ export function watchPulls(
   }: {
     present?: AttentionSource["present"];
     /** Which checks wait on a person rather than on CI. */
-    isManual?: (name: string) => boolean;
-  } = {},
+    isManual: (name: string) => boolean;
+  },
 ) {
   localStorage.removeItem(RETIRED_STORAGE_KEY);
   const cursors = load();

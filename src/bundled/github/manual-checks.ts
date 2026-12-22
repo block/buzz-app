@@ -4,9 +4,10 @@
  * build. */
 export type ManualChecks = Readonly<{
   has(name: string): boolean;
-  /** Adds exact check names, as GitHub shows them, until the release it
-   * returns is called. A name several callers added stays until each has
-   * released it. */
+  /** Adds exact check names, each a check run's `name` or a commit status's
+   * `context`, without the workflow GitHub's pages can put in front, until the
+   * release it returns is called. A name several callers added stays until each
+   * has released it. */
   add(names: readonly string[]): () => void;
 }>;
 

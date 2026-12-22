@@ -41,12 +41,13 @@ export type GitHubPulls = Readonly<{
    * plugin stops. A `url` that is not a pull request's watches nothing. */
   watch(url: string, listener: () => void): () => void;
   /** Names checks that stay pending until a person acts, such as an approval
-   * gate, exactly as GitHub shows them. While only those are pending, an
-   * agent's watch of a pull request takes CI as finished and says what it
-   * still waits on; it does not take the pull request as ready to merge. It
-   * changes no other state here, and approves nothing. Several plugins can add
-   * names, the same one too. Returns the release: call it when your plugin
-   * stops. */
+   * gate, each by its check run's `name` or commit status's `context`, without
+   * the workflow GitHub's pages can put in front. While only those are
+   * pending, an agent's watch of a pull request takes CI as finished and says
+   * what it still waits on; it does not take the pull request as ready to
+   * merge. It changes no other state here, and approves nothing. Several
+   * plugins can add names, the same one too. Returns the release: call it when
+   * your plugin stops. */
   addManualChecks(names: readonly string[]): () => void;
 }>;
 

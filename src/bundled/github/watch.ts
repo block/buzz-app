@@ -14,7 +14,12 @@
 // tell the two apart. Which feedback reaches this, an agent's own 🤖 comment
 // included, is the GitHub comment authors rules' call (`authors.ts`).
 
-import { BODY_CHARS, type Feedback, type PullState } from "./pull-states";
+import {
+  BODY_CHARS,
+  type Feedback,
+  type LatestChecks,
+  type PullState,
+} from "./pull-states";
 
 /** What a watched pull request looked like at one read. */
 export type PullSnapshot = Readonly<{
@@ -281,31 +286,16 @@ export function step(
   };
 }
 
-/** `failed` without checks also pending: GitHub can list a check's failed or
- * cancelled run beside the run that is replacing it. */
-const notReplaced = (
-  failed: readonly string[],
-  { pending = [] }: PullSnapshot,
-) => failed.filter((name) => !pending.includes(name));
-
 /** What the agent was told of the failed checks on `snapshot`'s head. */
-function failuresTold(prior: Watch, snapshot: PullSnapshot) {
-  const { head, settled, failed } = snapshot;
+function failuresTold(prior: Watch, { head, settled, failed }: PullSnapshot) {
   const told = prior.reported?.startsWith(`${head}:`)
     ? (prior.failing ?? [])
     : undefined;
-  // One that is no longer failed is told again if it fails again. GitHub can
-  // keep a failed run listed beside its rerun, so each told failure accounts
-  // for one listed, and a rerun that also fails is left over.
-  const untold = [...failed];
-  const failing = told?.filter((name) => {
-    const at = untold.indexOf(name);
-    if (at >= 0) untold.splice(at, 1);
-    return at >= 0;
-  });
+  // One that is no longer failed is told again if it fails again.
+  const failing = told?.filter((name) => failed.includes(name));
   return {
     failing: failing ?? prior.failing,
-    unheard: notReplaced(untold, snapshot).length > 0,
+    unheard: failed.some((name) => !failing?.includes(name)),
     /** One it was told of is being run again. */
     rerun:
       !settled &&
@@ -379,14 +369,15 @@ const onHead = (head: string) =>
   /^[0-9a-f]+$/i.test(head) ? `on ${head.slice(0, 9)} ` : "";
 
 /** CI's result, what failed, and what is still pending. */
-function ciText(url: string, snapshot: PullSnapshot) {
-  const { head, failed, waiting, settled, pending } = snapshot;
+function ciText(
+  url: string,
+  { head, failed, waiting, settled, pending }: PullSnapshot,
+) {
   const sha = onHead(head);
-  const names = [...new Set(notReplaced(failed, snapshot))];
-  const lines = names.length
+  const lines = failed.length
     ? [
-        `CI failed ${sha}for ${url}: ${plural(names.length, "check", "checks")} failed, as GitHub names them:`,
-        ...quoteNames(names),
+        `CI failed ${sha}for ${url}: ${plural(failed.length, "check", "checks")} failed, as GitHub names them:`,
+        ...quoteNames(failed),
       ]
     : [`CI passed ${sha}for ${url}.`];
   if (!settled)
@@ -468,7 +459,7 @@ const MERGES: Record<string, string> = {
 function status(snapshot: PullSnapshot) {
   const sha = onHead(snapshot.head).trim();
   const { waiting } = snapshot;
-  const failed = notReplaced(snapshot.failed, snapshot).length > 0;
+  const failed = snapshot.failed.length > 0;
   const ci = failed ? "failed" : snapshot.settled ? "passed" : "pending";
   return `Now: ${[
     snapshot.draft ? "draft" : "open",
@@ -518,20 +509,25 @@ const wrapper = (item: Feedback) =>
 /** How far CI is on `state`'s head, apart from pending checks that
  * `isManual` says wait on a person. */
 function ciOf(
-  state: PullState,
+  { settled = false, running = false }: PullState,
+  { failed, finished = [], pending }: LatestChecks,
   isManual: (name: string) => boolean = () => false,
 ) {
-  const { settled, running, finished = [], pending } = state;
-  const waiting = pending?.filter(isManual) ?? [];
-  const others = pending?.filter((name) => !isManual(name));
-  const onlyWaiting = waiting.length > 0 && !others?.length;
-  // Before any other check reports there is no result, as for no checks.
-  const finishedOthers = finished.some((name) => !isManual(name));
+  if (!pending) return { settled, running, waiting: [], failed };
+  const waiting = pending.filter(isManual);
+  const others = pending.filter((name) => !isManual(name));
+  // Before any other check reports there is no result: a build may be yet to
+  // start.
+  const onlyWaiting =
+    waiting.length > 0 &&
+    !others.length &&
+    finished.some((name) => !isManual(name));
   return {
-    settled: !!settled || (onlyWaiting && finishedOthers),
-    running: !!running && !onlyWaiting,
+    settled: settled || onlyWaiting,
+    running: running && !onlyWaiting,
     waiting,
     pending: others,
+    failed,
   };
 }
 
@@ -549,7 +545,6 @@ export function snapshotOf(
   if (!head || !feedback) return undefined;
   const read = new Set(feedback.items.map((item) => item.id));
   const known = new Set(seen);
-  const ci = ciOf(state, isManual);
   return {
     state:
       state.state === "merged"
@@ -559,9 +554,7 @@ export function snapshotOf(
           : "OPEN",
     viewer: feedback.viewer,
     head,
-    ...ci,
-    // GitHub can list a check's cancelled run beside the one that waits.
-    failed: (state.failed ?? []).filter((name) => !ci.waiting.includes(name)),
+    ...ciOf(state, feedback.checks, isManual),
     ids: seen
       ? feedback.ids.filter((id) => known.has(id) || read.has(id))
       : feedback.ids,

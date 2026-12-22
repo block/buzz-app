@@ -189,18 +189,21 @@ export function ProfileMention({
 }
 /** A tagged team's chip, as messages show it: the team's name as sent, with
  * an agent mention's look. It stands for its members' names in the text;
- * `copied` is what a copy of it keeps of them. A button with no action of its own, so a peek can take it as
- * its trigger: extra props and `ref` go to the button. Inert previews draw a
- * span. A `reference` is a team whose message notified none of its members. */
+ * `copied` is what a copy of it keeps of them, and `unnotified` the ones a
+ * copy must not notify either. A button with no action of its own, so a peek
+ * can take it as its trigger: extra props and `ref` go to the button. Inert
+ * previews draw a span. A `reference` is a team whose message notified none of its members. */
 export function TeamMentionChip({
   name,
   copied,
+  unnotified,
   reference = false,
   interactive = true,
   ...rest
 }: {
   name: string;
   copied: string;
+  unnotified: readonly string[];
   reference?: boolean;
   interactive?: boolean;
 } & Omit<ComponentPropsWithRef<"button">, "children">) {
@@ -208,6 +211,7 @@ export function TeamMentionChip({
     className: styles.link,
     "data-mention-kind": "agent",
     "data-buzz-team": copied,
+    "data-team-unnotified": unnotified.join(" ") || undefined,
     "data-mention-reference": reference ? "" : undefined,
     title: reference ? `${name} wasn't notified` : undefined,
     // Selection copy reads the label as the text it shows.

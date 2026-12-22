@@ -1728,6 +1728,41 @@ it("shows a run of exactly a tagged team's members as one agent chip, which copi
 });
 
 it.each([
+  { mentions: [], text: "@.Mic @.Fizz", chips: ["quiet", "quiet"] },
+  { mentions: [mic], text: "@Mic @.Fizz", chips: ["tagged", "quiet"] },
+  { mentions: [mic, other], text: "@Mic @Fizz", chips: ["team"] },
+])(
+  "copies a team as $text, so a paste notifies only those it did",
+  ({ mentions, text, chips }) => {
+    const members = [mic, other];
+    const { container } = renderDom(
+      <MessageMarkdown
+        {...props("@Mic @Fizz", {
+          participantProfiles: new Map([
+            [mic, { name: "Mic" }],
+            [other, { name: "Fizz" }],
+          ]),
+          patch: {
+            mentions,
+            mentionReferences: members.filter((key) => !mentions.includes(key)),
+            teamMentions: [{ name: "Crew", members }],
+          },
+        })}
+      />,
+    );
+    const copied = container.querySelector("p");
+    if (!copied) throw new Error("No message text");
+    expect(serializeNode(copied, "text")).toBe(text);
+    const pasted: string[] = [];
+    copyDocument(copied)?.descendants(({ attrs, type }) => {
+      if (type.name === "token")
+        pasted.push(attrs.team ? "team" : attrs.reference ? "quiet" : "tagged");
+    });
+    expect(pasted).toEqual(chips);
+  },
+);
+
+it.each([
   { notified: "none", mentions: [], rows: ["not notified", "not notified"] },
   { notified: "some", mentions: [mic], rows: ["notified", "not notified"] },
   { notified: "all", mentions: [mic, other], rows: ["notified", "notified"] },

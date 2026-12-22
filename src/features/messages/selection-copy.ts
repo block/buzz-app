@@ -29,7 +29,7 @@ export type CopyFormat = "text" | "markdown" | "html";
  * consumers, marked so `copyDocument` drops it and authored pipes stay. */
 export const spoilerDelimiter = '<span data-spoiler-delimiter="">||</span>';
 
-const wrappers = "[data-profile-target], a, [data-spoiler]";
+const wrappers = "[data-profile-target], [data-buzz-team], a, [data-spoiler]";
 
 /** Serialize every range of a live selection; ranges join like lines. */
 export function serializeSelection(
@@ -196,11 +196,25 @@ function serialize(
       ? `<span data-spoiler="">${spoilerDelimiter}${inner}${spoilerDelimiter}</span>`
       : `||${inner}||`;
   // A team chip copies as its members' names, and keeps who they are for this
-  // app's paste.
+  // app's paste. One that didn't notify everyone copies as separate names, so
+  // a paste keeps those it didn't notify quiet.
   const copied = node.getAttribute("data-buzz-team");
   const team = readCopiedTeam(copied);
   if (copied !== null && team) {
     if (!whole(node, range)) return inner;
+    const quiet = node.getAttribute("data-team-unnotified")?.split(" ");
+    if (quiet)
+      return team.members
+        .map(({ pubkey, name }) =>
+          link(
+            format,
+            profileTarget(pubkey) ?? "",
+            `@${name}`,
+            undefined,
+            quiet.includes(pubkey),
+          ),
+        )
+        .join(" ");
     const names = team.members.map(({ name }) => `@${name}`).join(" ");
     return format === "html"
       ? `<span data-buzz-team="${escapeHtml(copied)}">${escapeHtml(names)}</span>`

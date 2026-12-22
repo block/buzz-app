@@ -477,9 +477,12 @@ export function PreviewText({
           copied={copiedTeam(
             members.map((pubkey) => ({
               pubkey,
-              name: part.names?.get(pubkey) ?? "",
+              name: part.names?.[pubkey] ?? "",
             })),
             name,
+          )}
+          unnotified={members.filter((key) =>
+            namedWithoutNotifying(mentions, key),
           )}
           reference={members.every((key) =>
             namedWithoutNotifying(mentions, key),

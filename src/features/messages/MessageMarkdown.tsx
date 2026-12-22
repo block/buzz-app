@@ -512,7 +512,7 @@ function remarkInlineContent(protectedContent: ProtectedContent) {
                     "data-buzz-team": copiedTeam(
                       part.team.members.map((pubkey) => ({
                         pubkey,
-                        name: part.names?.get(pubkey) ?? "",
+                        name: part.names?.[pubkey] ?? "",
                       })),
                       part.team.name,
                     ),
@@ -905,6 +905,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
                 <TeamMentionChip
                   name={team.name}
                   copied={copied}
+                  unnotified={unnotified}
                   reference={reference}
                 />
               }
@@ -923,6 +924,7 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             <TeamMentionChip
               name={team.name}
               copied={copied}
+              unnotified={unnotified}
               reference={reference}
               interactive={false}
             />

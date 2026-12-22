@@ -8,13 +8,13 @@ type Part = ReturnType<typeof renderedProfileMentionParts>[number];
  * members' names as written, and `names` is what each was called there. */
 export type TeamPart = Part & {
   team?: TeamMention;
-  names?: ReadonlyMap<string, string>;
+  names?: Readonly<Record<string, string>>;
 };
 
 type Row = Partial<Pick<ChannelMessage, "teamMentions" | "attachmentSeams">>;
 type Run = Readonly<{
   team: TeamMention;
-  names: ReadonlyMap<string, string>;
+  names: Readonly<Record<string, string>>;
   text: string;
   length: number;
 }>;
@@ -148,7 +148,7 @@ function runNames(run: readonly Part[], team: TeamMention, ordered: boolean) {
       return;
     names.set(key, text.slice(1).replace(/ \([0-9a-f]{64}\)$/i, ""));
   }
-  return names;
+  return Object.fromEntries(names);
 }
 
 /** A team chip in copied HTML: the team it is, for this app's paste to vet.

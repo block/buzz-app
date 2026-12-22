@@ -3994,7 +3994,7 @@ function Composer({
       const empty = mentionDraft("");
       valueRef.current = empty;
       updateDraft(empty);
-      input.current?.reset(empty);
+      resetInput(empty);
       automaticTag.current = undefined;
     }
     if (
@@ -4242,6 +4242,7 @@ function Composer({
       completion.composing.current
     )
       return;
+    if (recipientSet || recipientSetActive.current) return;
     // Content the user put in, unlike this effect's own prefill, closes the
     // seed until the composer is shown again, even once it is cleared.
     const automatic =
@@ -5565,7 +5566,7 @@ function Composer({
               live.current &&
               !cleared(JSON.stringify(valueRef.current)) &&
               !sameDraftContent(valueRef.current, next) &&
-              JSON.stringify(valueRef.current) !== capturedRevision
+              draftRevision(valueRef.current) !== capturedRevision
             )
               return "conflict";
             if (
@@ -5578,7 +5579,7 @@ function Composer({
               ) &&
               !(
                 live.current &&
-                current === JSON.stringify(valueRef.current) &&
+                current === draftRevision(valueRef.current) &&
                 sameDraftContent(valueRef.current, next)
               )
             )

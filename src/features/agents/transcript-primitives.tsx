@@ -170,14 +170,17 @@ export function Disclosure({
   const [startOpen] = useState(!collapsible || initialOpen);
   const [isOpen, setIsOpen] = useState(startOpen || forceOpen);
   const [visited, setVisited] = useState(startOpen || forceOpen);
+  const [wasForced, setWasForced] = useState(forceOpen);
   const prevCollapsible = useRef(collapsible);
   const keepOpenRef = useRef(keepOpenOnCollapse);
   keepOpenRef.current = keepOpenOnCollapse;
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
 
-  if ((forceOpen || !collapsible) && !isOpen) setIsOpen(true);
-  if ((forceOpen || !collapsible) && !visited) setVisited(true);
+  if (forceOpen !== wasForced) setWasForced(forceOpen);
+  const opens = (forceOpen && !wasForced) || !collapsible;
+  if (opens && !isOpen) setIsOpen(true);
+  if (opens && !visited) setVisited(true);
 
   useLayoutEffect(() => {
     const el = ref.current;

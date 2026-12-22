@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -1527,7 +1528,7 @@ it("folds routine runs, surfaces inline failure reasons, and keeps raw commands 
     screen.getByText("/Users/dev/work/app/src/retry.ts", { selector: "pre" }),
   ).toBeVisible();
 
-  await user.click(screen.getByText("pnpm test"));
+  await user.click(screen.getByText("pnpm test", { selector: "summary span" }));
   expect(
     screen.getByText("Run zsh -lc 'cd /Users/dev/work/app && pnpm test'", {
       selector: "pre",
@@ -2003,8 +2004,57 @@ it("keeps full raw output accessible on failed and succeeded structured edits", 
   expect(
     screen.queryByText("Applied edit cleanly to src/ok.ts"),
   ).not.toBeInTheDocument();
-  await user.click(within(okDetails as HTMLElement).getByText("Raw data"));
+  await user.click(within(okEl as HTMLElement).getByText("Raw data"));
   expect(screen.getByText("Applied edit cleanly to src/ok.ts")).toBeVisible();
+});
+
+it("opens a reply once its post is confirmed, keeps it folded when the reader folds it, and opens it again for a link to it", async () => {
+  const user = userEvent.setup();
+  Element.prototype.scrollIntoView = () => {};
+  const view = (posted: boolean | undefined, events: string[] = []) => (
+    <TranscriptFocus.Provider
+      value={{ events, inputs: readerInputs(), done: () => {} }}
+    >
+      {renderTurn([
+        timerPrompt("p-post"),
+        {
+          id: "m-post",
+          at: LIVE_AT + 500,
+          type: "message",
+          messageId: "ev-post",
+          text: "Shipped it.\n\nSecond paragraph.",
+          ...(posted === undefined ? {} : { posted }),
+        },
+      ])}
+    </TranscriptFocus.Provider>
+  );
+  const row = (id: string) => {
+    const found = document.querySelector<HTMLDetailsElement>(
+      `details[data-entry="item:${id}"]`,
+    );
+    if (!found) throw new Error(`Missing ${id}`);
+    return found;
+  };
+  try {
+    const { rerender } = render(view(undefined));
+    expect(row("m-post").open).toBe(false);
+
+    rerender(view(true));
+    expect(row("m-post").open).toBe(true);
+    expect(screen.getByText("Second paragraph.")).toBeVisible();
+    expect(row("p-post").open).toBe(false);
+
+    const summary = row("m-post").querySelector("summary") as HTMLElement;
+    await user.click(summary);
+    await waitFor(() => expect(summary).toHaveTextContent("Shipped it."));
+    rerender(view(true));
+    expect(row("m-post").open).toBe(false);
+
+    rerender(view(true, ["ev-post"]));
+    expect(row("m-post").open).toBe(true);
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
 });
 
 it("renders a posted message inside a yielded script with agent attribution and Yielded status", async () => {

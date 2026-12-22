@@ -4964,8 +4964,11 @@ export function createRelaySession(
         : undefined,
     agentMemories: memories.capability,
     archives: archives.queries,
-    media: (url: string, size?: MediaSize, channel?: string | null) =>
-      transport?.media(url, size, channel),
+    media: Object.assign(
+      (url: string, size?: MediaSize, channel?: string | null) =>
+        transport?.media(url, size, channel),
+      transport?.stableMedia ? { stable: true as const } : {},
+    ),
     /** A plugin may request writes from this same interface when the host supports them. */
     outbox: writes?.outbox,
     /** People by profile name only; see `createProfileSearch`. */

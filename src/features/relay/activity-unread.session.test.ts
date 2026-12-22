@@ -1424,6 +1424,29 @@ it("reading a DM whose message is not held fails unless the relay applies it, an
   expect(h.requests.write).toBe(1);
 });
 
+it("a DM read the relay takes only on a later try leaves its messages read", async () => {
+  const h = unheld([
+    conversationRow(DM, { kind: "dm", preview: hex("1"), text: "hello" }),
+  ]);
+  h.receive([message(h.peer, DM, "held", 20)]);
+  await h.session.unread.ensure();
+  expect(h.items()).toMatchObject([{ unreadCount: 2 }]);
+  vi.useFakeTimers();
+  h.relay.fails = true;
+  await expect(h.session.unread.prepareChannelRead(DM)()).rejects.toThrow(
+    "hasn't saved",
+  );
+  h.relay.fails = false;
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.items().map(hasUnread)).toEqual([false]);
+  const at = Math.floor(Date.now() / 1000) + 1;
+  h.receive([message(h.peer, DM, "next", at)], {
+    phase: "live",
+    channelId: DM,
+  });
+  expect(h.items()).toMatchObject([{ preview: "next", unreadCount: 1 }]);
+});
+
 it("repeating a mark that is still waiting sends it once", async () => {
   const h = unheld([
     threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "answer" }),

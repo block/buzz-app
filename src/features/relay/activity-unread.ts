@@ -1052,7 +1052,8 @@ function rowMarks(
   };
   /** `after`, but when it marks messages not held here, which the local save
    * says nothing about, the relay must apply those first. A refusal then
-   * leaves nothing saved here, so the same read can be retried. */
+   * leaves nothing saved here, so the same read can be retried. Marks still
+   * waiting are sent again without a retry, so that read is saved here too. */
   const afterRelay = (
     channelId: string,
     run: () => Promise<ReadMutationResult>,
@@ -1074,7 +1075,15 @@ function rowMarks(
     );
     return async () => {
       for (const { target } of sent) touchScope(target);
-      await save();
+      try {
+        await save();
+      } catch (error) {
+        if (
+          unheld.every((mark) => store.wasApplied(mark) || store.waiting(mark))
+        )
+          await run();
+        throw error;
+      }
       return run();
     };
   };

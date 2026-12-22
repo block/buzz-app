@@ -3097,14 +3097,17 @@ export class AgentRunners {
     };
     // Another read of this agent may have settled, or its owner resumed other
     // turns, meanwhile: these still resume without a click of their own.
-    const tryLater = () => {
+    const tryLater = (waiting: readonly string[]) => {
       if (!automatic) return;
       this.resuming.add(runner.key);
+      // Those it found are given; only the others are still to resume.
       this.automatic.set(
         runner.key,
         new Set([
-          ...(this.automatic.get(runner.key) ?? []),
-          ...ids.filter((id) => !reading.retried.has(id)),
+          ...[...(this.automatic.get(runner.key) ?? [])].filter(
+            (id) => !ids.includes(id),
+          ),
+          ...waiting.filter((id) => !reading.retried.has(id)),
         ]),
       );
     };
@@ -3118,7 +3121,7 @@ export class AgentRunners {
         // Custody is unknown, as when a claim failed: as after a failed read,
         // the turns wait, held, for the next try once this copy holds it.
         if (!lost && !this.runs(runner.key) && runner.custodyUnknown) {
-          tryLater();
+          tryLater(ids);
           this.restoreInterrupted(runner.key, left);
           return;
         }
@@ -3144,7 +3147,7 @@ export class AgentRunners {
         // Turns a failed read left back off until a try finds them all.
         if (settled) this.resumeRetries.delete(runner.key);
         else {
-          tryLater();
+          tryLater(retry);
           const delay = Math.min(
             (this.resumeRetries.get(runner.key)?.delay ??
               CATCH_UP_RETRY_MS / 2) * 2,
@@ -3203,14 +3206,7 @@ export class AgentRunners {
               Object.fromEntries(back.map((id) => [id, channels[id] ?? ""])),
             );
           // Turns another read still has, or waits to try again, go on.
-          const others = [...(this.automatic.get(runner.key) ?? [])].filter(
-            (id) =>
-              !ids.includes(id) &&
-              (this.left[runner.key]?.[id] !== undefined ||
-                [...this.reads].some(
-                  (other) => other.key === runner.key && other.ids.includes(id),
-                )),
-          );
+          const others = this.stillResuming(runner.key, ids);
           if (others.length) this.automatic.set(runner.key, new Set(others));
           else this.automatic.delete(runner.key);
           if (waits) {
@@ -3262,7 +3258,7 @@ export class AgentRunners {
       },
       (error) => {
         dropRetried();
-        tryLater();
+        tryLater(ids);
         this.restoreInterrupted(runner.key, left);
         if (!community.controller.signal.aborted)
           console.warn(`Agent ${agent.name} could not resume its turns`, error);
@@ -3590,9 +3586,24 @@ export class AgentRunners {
   private offerAgain(key: AgentKey, id: string) {
     const entry = this.turns[key]?.[id];
     if (entry === undefined) return;
+    // The agent's other turns still to be found go on resuming.
+    const others = this.stillResuming(key, [id]);
+    if (others.length) this.automatic.set(key, new Set(others));
+    else this.resuming.delete(key);
     this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
-    this.resuming.delete(key);
     this.host.interrupted.changed();
+  }
+  /** Turns of `key`'s but `ids` that resume without asking once a read, now
+   * or tried again, finds them. */
+  private stillResuming(key: AgentKey, ids: readonly string[]) {
+    return [...(this.automatic.get(key) ?? [])].filter(
+      (id) =>
+        !ids.includes(id) &&
+        (this.left[key]?.[id] !== undefined ||
+          [...this.reads].some(
+            (read) => read.key === key && read.ids.includes(id),
+          )),
+    );
   }
   private unmark(key: AgentKey, ids: readonly string[]) {
     for (const id of ids) {

@@ -15508,6 +15508,31 @@ describe("a turn closing or reloading the app stopped", () => {
       ]);
     });
 
+    it("goes on resuming a turn not found yet when another fails again meanwhile", async () => {
+      const { app, ask, offered } = await open(true);
+      app.live({ status: "retrying" });
+      app.live({ status: "connected" });
+      await ask("Echo, found");
+      const hidden = await ask("Echo, hidden");
+      // The relay can't confirm its channel yet, so it may only be hidden.
+      app.history.splice(app.history.indexOf(hidden), 1);
+      const resolve = app.session.channels.resolve;
+      if (!resolve) throw new Error("No channel resolve");
+      vi.mocked(resolve).mockRejectedValueOnce(new Error("Relay unavailable"));
+      await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+      expect(resumedOf(app.run).slice(2)).toEqual(["Echo, found (resumed)"]);
+      app.history.push(hidden);
+      app.run.mockImplementation(({ workingUntil }) =>
+        workingUntil(Promise.resolve({ ok: true })),
+      );
+      await vi.advanceTimersByTimeAsync(5 * 60_000);
+      expect(resumedOf(app.run).slice(2)).toEqual([
+        "Echo, found (resumed)",
+        "Echo, hidden (resumed)",
+      ]);
+      expect(offered()).toEqual(["Echo"]);
+    });
+
     it("leaves turns that asked while the setting was off asking, once it is on", async () => {
       const { app, ask, offered } = await open(false);
       app.live({ status: "retrying" });

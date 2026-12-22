@@ -36,18 +36,15 @@ export function Caret() {
 export function Stamp({
   at,
   className,
-  alignEnd = false,
 }: {
   at: number;
   className?: string | undefined;
-  alignEnd?: boolean | undefined;
 }) {
   useClockFormat();
   if (!known(at)) return null;
   return (
     <time
       className={className}
-      style={alignEnd ? { marginInlineStart: "auto" } : undefined}
       dateTime={new Date(at).toISOString()}
       title={formatFullTimestamp(at / 1000)}
     >

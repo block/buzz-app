@@ -1247,11 +1247,7 @@ function ItemViewInner({
                 </span>
                 <span className="text-label-sm text-primary">{agentName}</span>
                 {item.posted && <Badge tone="success">Posted</Badge>}
-                <Stamp
-                  at={item.at}
-                  className="text-caption text-subtle"
-                  alignEnd
-                />
+                <Stamp at={item.at} className="text-caption text-subtle" />
               </span>
               {!open && preview && (
                 <span className={`text-body-sm ${styles.answerPreview}`}>

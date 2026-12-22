@@ -772,6 +772,7 @@ it("follows threads on non-quiet reply tags when enabled, while saving an explic
   const { owner, unread, settled } = await setup(follows, undefined, {
     followTaggedThreads: true,
   });
+  owner.setMutedThreads([]);
   const root = event(peer, 10, []);
   const tag = reply(peer, 11, root, root, [["p", viewer]]);
   const later = reply(peer, 12, root);

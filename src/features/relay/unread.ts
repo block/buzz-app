@@ -1093,11 +1093,13 @@ export function createUnread({
   // `ownThreads` so relay mutes override it and Mark as unread still saves an
   // explicit follow.
   const taggedThreads = new Set<string>();
-  /** Threads the relay lists as muted, by `channel:root`. Suppresses tag-only
-   * automatic follows while keeping direct mentions and own participation. */
-  let mutedThreads: ReadonlySet<string> = new Set();
+  /** Threads the relay lists as muted, by `channel:root`; undefined until the
+   * relay's list is read. Suppresses tag-only automatic follows, all of them
+   * while undefined, keeping direct mentions and own participation. */
+  let mutedThreads: ReadonlySet<string> | undefined;
   const autoFollows = (key: string) =>
-    ownThreads.has(key) || (taggedThreads.has(key) && !mutedThreads.has(key));
+    ownThreads.has(key) ||
+    (taggedThreads.has(key) && mutedThreads?.has(key) === false);
   // Relay lookups for parents the sampled window cannot decide. They are kept
   // apart from counted evidence: fetched events never count, never fill the
   // window and survive its overflow reset, because whether the viewer wrote or
@@ -5127,23 +5129,14 @@ export function createUnread({
           ? byId.get(target.messageId)?.rootId
           : undefined;
       const rootEvent = root ? events.get(root) : undefined;
-      const followKey = root
-        ? conversationKey(target.channelId, root.toLowerCase())
-        : undefined;
-      let durableFollow = false;
-      if (followKey !== undefined) {
-        const explicitFollow = choices().get(followKey);
-        if (explicitFollow !== undefined) durableFollow = explicitFollow;
-        else {
-          indexEvidence();
-          durableFollow = ownThreads.has(followKey);
-        }
-      }
+      indexEvidence();
+      const lastingFollow = (key: string) =>
+        choices().get(key) ?? ownThreads.has(key);
       if (
         root &&
         !isDm(target.channelId) &&
         !(rootEvent && agentAudience(rootEvent)) &&
-        !durableFollow
+        !lastingFollow(conversationKey(target.channelId, root.toLowerCase()))
       )
         // The mark is saved; a follow that fails to save leaves it standing.
         void capability
@@ -5460,20 +5453,25 @@ export function createUnread({
       void readEdits();
     }
   }
-  /** Replaces the threads the relay lists as muted. */
+  /** Replaces the threads the relay lists as muted; undefined when its list
+   * isn't read yet. */
   function setMutedThreads(
-    threads: Iterable<Readonly<{ channelId: string; id: string }>>,
+    threads: readonly Readonly<{ channelId: string; id: string }>[] | undefined,
   ) {
     if (closed) return;
-    const next = new Set<string>();
-    for (const { channelId, id } of threads)
-      next.add(conversationKey(channelId, id.toLowerCase()));
+    indexEvidence();
+    const before = new Set([...taggedThreads].filter(autoFollows));
+    mutedThreads =
+      threads &&
+      new Set(
+        threads.map(({ channelId, id }) =>
+          conversationKey(channelId, id.toLowerCase()),
+        ),
+      );
     const changed = new Set<string>();
-    for (const key of next)
-      if (!mutedThreads.has(key)) changed.add(key.slice(0, key.indexOf(":")));
-    for (const key of mutedThreads)
-      if (!next.has(key)) changed.add(key.slice(0, key.indexOf(":")));
-    mutedThreads = next;
+    for (const key of taggedThreads)
+      if (before.has(key) !== autoFollows(key))
+        changed.add(key.slice(0, key.indexOf(":")));
     if (changed.size) followsChanged(changed);
   }
   async function resolvePreviewsForCarryover(
@@ -6346,8 +6344,6 @@ export function createUnread({
       repairAgain = requested;
       indexed = false;
       events.clear();
-      taggedThreads.clear();
-      mutedThreads = new Set();
       verifiedRoots.clear();
       rootChannels.clear();
       inboxChannels.clear();
@@ -6401,8 +6397,6 @@ export function createUnread({
       hasMissingMsgMark.reset();
       receiptChannels.reset();
       events.clear();
-      taggedThreads.clear();
-      mutedThreads = new Set();
       verifiedRoots.clear();
       rootChannels.clear();
       clearInboxTimer();

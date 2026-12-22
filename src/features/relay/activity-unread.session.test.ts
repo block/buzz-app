@@ -4,7 +4,6 @@ import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks, LiveProvenance } from "./live";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
-import { memoryThreadFollows } from "./thread-follows";
 import { hasUnread } from "./inbox";
 import type { ReadStateSigning } from "./read-state-host";
 import { rowUnread } from "./unread";
@@ -107,7 +106,6 @@ function setup(
       readStateFloor: () => 0,
       activityStorage: storage,
       outboxStorage: { load: () => [], save() {} },
-      threadFollows: memoryThreadFollows(),
       ...(flag === "1" || flag === "on" ? { activityMode: "on" as const } : {}),
       readPublisherLock: async (_signal, work) => work(),
       readStateStorage: {
@@ -1370,7 +1368,7 @@ it("edits give way to message reads, and are not read after a repair that evicts
   expect(h.edited).toHaveLength(4);
 });
 
-it("counts untagged replies after a local tag when relay Activity is on, while respecting relay-muted threads and explicit unfollow", async () => {
+it("a tag makes later untagged replies count once the relay's list is read, except in threads it lists as muted", async () => {
   const peer = keypair();
   const viewer = keypair();
   const activeRoot = message(peer, CHANNEL, "active thread", 10);
@@ -1393,34 +1391,26 @@ it("counts untagged replies after a local tag when relay Activity is on, while r
     ["e", mutedRoot.id, "", "root"],
     ["e", mutedRoot.id, "", "reply"],
   ]);
+  const mutedRow = threadRow(mutedRoot.id, CHANNEL, {
+    unread: false,
+    preview: mutedLater.id,
+  });
   const lookups: ReadFilter[] = [];
+  let answer: (response: Response) => void = () => {};
+  const answered = new Promise<Response>((resolve) => {
+    answer = resolve;
+  });
   const h = setup(
+    // Saved before the thread was muted on another device.
     memoryStorage(
-      {
-        v: 1,
-        marker: "100.5",
-        rows: [
-          conversationRow(CHANNEL, { unread: false, preview: activeRoot.id }),
-          threadRow(activeRoot.id, CHANNEL, {
-            unread: true,
-            preview: activeLater.id,
-          }),
-          {
-            ...threadRow(mutedRoot.id, CHANNEL, {
-              unread: false,
-              preview: mutedLater.id,
-            }),
-            state: "muted" as const,
-          },
-        ],
-        totals: totals({ thread: 1 }),
-      },
+      { v: 1, marker: "100.5", rows: [mutedRow], totals: totals() },
       CARRIED_FLAGS,
     ),
     "1",
     peer,
     viewer,
     {
+      activityApi: { request: async () => (await answered).clone() },
       query: async (filters) => {
         for (const filter of filters)
           if (filter.authors && filter["#e"]) lookups.push(filter);
@@ -1432,13 +1422,8 @@ it("counts untagged replies after a local tag when relay Activity is on, while r
     metadata(h.relayKey, CHANNEL, "general"),
     roster(h.relayKey, CHANNEL, [viewer.pubkey, peer.pubkey]),
   ]);
-  h.receive(
-    [activeRoot, activeTag, activeLater, mutedRoot, mutedTag, mutedLater],
-    {
-      phase: "live",
-      channelId: CHANNEL,
-    },
-  );
+  const live = { phase: "live", channelId: CHANNEL } as const;
+  h.receive([activeRoot, activeTag, mutedRoot, mutedTag, mutedLater], live);
 
   const activeTarget = {
     kind: "thread" as const,
@@ -1450,12 +1435,27 @@ it("counts untagged replies after a local tag when relay Activity is on, while r
     channelId: CHANNEL,
     rootId: mutedRoot.id,
   };
-  expect(h.session.unread.following(CHANNEL, activeRoot.id)).toBe(true);
-  expect(h.session.unread.following(CHANNEL, mutedRoot.id)).toBe(false);
+  // Until the relay answers, only the mentions themselves count.
   expect(h.session.unread.attention(CHANNEL, mutedTag.id)).toMatchObject({
     category: "mention",
     unread: true,
   });
+  expect(h.session.unread.attention(CHANNEL, mutedLater.id).unread).toBe(false);
+  expect(h.session.unread.following(CHANNEL, activeRoot.id)).toBe(false);
+
+  answer(
+    Response.json({
+      rows: [{ ...mutedRow, state: "muted" }],
+      totals: totals(),
+      marker: "100.6",
+      next: null,
+    }),
+  );
+  await vi.waitFor(() =>
+    expect(h.session.unread.following(CHANNEL, activeRoot.id)).toBe(true),
+  );
+  expect(h.session.unread.following(CHANNEL, mutedRoot.id)).toBe(false);
+  h.receive([activeLater], live);
   await vi.waitFor(() =>
     expect(h.session.unread.attention(CHANNEL, mutedLater.id)).toMatchObject({
       status: "ineligible",
@@ -1472,12 +1472,4 @@ it("counts untagged replies after a local tag when relay Activity is on, while r
   expect(lookups.some((filter) => filter["#e"]?.includes(activeRoot.id))).toBe(
     false,
   );
-
-  // Explicit unfollow overrides a local tag (only the mention itself remains).
-  await h.session.unread.follow(CHANNEL, activeRoot.id, false);
-  expect(h.session.unread.following(CHANNEL, activeRoot.id)).toBe(false);
-  expect(h.session.unread.attention(CHANNEL, activeLater.id)).toMatchObject({
-    status: "ineligible",
-    unread: false,
-  });
 });

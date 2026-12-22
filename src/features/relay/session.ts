@@ -2316,22 +2316,24 @@ export function createRelaySession(
     : unread.capability;
   if (relayActivity && activityMode === "on") {
     // Sync relay-muted thread rows so a local tag never overrides a muted
-    // thread's later untagged replies.
+    // thread's later untagged replies. Saved rows can predate a mute made
+    // elsewhere, so wait for this session's first read.
     let mutedRows:
       | ReturnType<typeof relayActivity.snapshot>["rows"]
       | undefined;
     const syncMutedThreads = () => {
-      const { rows } = relayActivity.snapshot();
+      const rows = relayActivity.isRefreshed
+        ? relayActivity.snapshot().rows
+        : undefined;
       if (rows === mutedRows) return;
       mutedRows = rows;
       unread.setMutedThreads(
-        (function* () {
-          for (const row of rows.values())
-            if (row.kind === "thread" && row.muted) yield row;
-        })(),
+        rows &&
+          [...rows.values()].filter(
+            (row) => row.kind === "thread" && row.muted,
+          ),
       );
     };
-    syncMutedThreads();
     const stopMutedThreads = relayActivity.subscribe(syncMutedThreads);
     lifetime.signal.addEventListener("abort", stopMutedThreads, {
       once: true,

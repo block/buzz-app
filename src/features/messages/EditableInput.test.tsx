@@ -5323,6 +5323,19 @@ it("keeps a selection inside a pasted link when the paste's chips render", async
   ).toEqual(["https://example.com/two"]);
 });
 
+it("returns a partly selected mention to its chip when its code block is turned off", () => {
+  const h = mount({
+    text: "Ask @Mic now",
+    recipients: [{ pubkey: mic, name: "Mic", start: 4, end: 8 }],
+  });
+  act(() => h.input.toggleFormat("code_block"));
+  expect(h.input.querySelector("[data-mention]")).toBeNull();
+  act(() => h.input.setSelectionRange(5, 7));
+  act(() => h.input.toggleFormat("code_block"));
+  expect(h.input.querySelector("[data-mention]")).toHaveTextContent("@Mic");
+  expect(h.draft().recipients).toMatchObject([{ pubkey: mic }]);
+});
+
 it("promotes an encoded identity link in a long paste", () => {
   const h = mount("", {
     links: true,

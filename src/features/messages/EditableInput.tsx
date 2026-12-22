@@ -1143,10 +1143,12 @@ export function EditableInput({
             )
           )
             continue;
-          // A chip has no inside to select. Keep a partly selected source as
-          // text, so the next key replaces only what is selected.
+          // A chip has no inside to select. Keep a partly selected link as
+          // text, so the next key replaces only what is selected. Mentions
+          // always return to chips: their text would still notify.
           const { selection } = state;
           if (
+            item.editAsText &&
             !selection.empty &&
             [selection.from, selection.to].some((end) => end > from && end < to)
           ) {

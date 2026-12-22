@@ -110,30 +110,111 @@ export function formatTokens(count: number): string {
   return String(count);
 }
 
-const PROMPT_INLINE_MAX_CHARS = 240;
-const PROMPT_INLINE_MAX_LINES = 3;
+export type PromptOriginKind =
+  | "person"
+  | "timer"
+  | "watch"
+  | "handoff"
+  | "wake"
+  | "compaction"
+  | "request";
 
-/** Collapses harness-injected requests (compaction summaries, raw XML framing)
- * and long prompts so they stay compact instead of dominating the viewport. */
-export function shouldCollapsePrompt(
+export type PromptOrigin = Readonly<{
+  kind: PromptOriginKind;
+  label: string;
+  preview: string;
+}>;
+
+/** Classifies a turn prompt by its Buzz framing sections (Attention timer/watch,
+ * self-handoff, wake, compaction continuation, person, or generic request) and
+ * extracts a readable single-line preview. */
+export function describePromptOrigin(
   item: Extract<TranscriptItem, { type: "prompt" }>,
-): boolean {
-  const trimmed = item.text.trim();
-  if (!trimmed) return false;
-  if (
-    /^<[a-z][\w-]*[\s>]/i.test(trimmed) ||
-    trimmed.startsWith("This session is being continued")
-  ) {
-    return true;
+): PromptOrigin {
+  const byTag = (tag: string) =>
+    item.sections.find((s) => s.tag === tag)?.body.trim();
+
+  const timerBody = byTag("buzz-timer");
+  if (timerBody !== undefined) {
+    const promptLine = /^Prompt:\s*(.+)$/m.exec(timerBody)?.[1]?.trim();
+    const timerName = /^Timer:\s*(.+)$/m.exec(timerBody)?.[1]?.trim();
+    const preview =
+      stripMarkdownPreview(promptLine || timerName || item.text, 140) ||
+      "Scheduled timer";
+    return { kind: "timer", label: "Timer", preview };
   }
-  if (trimmed.length > PROMPT_INLINE_MAX_CHARS) return true;
-  let newlines = 0;
-  for (let i = 0; i < trimmed.length; i++) {
-    if (trimmed[i] === "\n" && ++newlines >= PROMPT_INLINE_MAX_LINES) {
-      return true;
+
+  const watchTask = byTag("watch-task");
+  if (watchTask !== undefined) {
+    const watchOutput = byTag("watch-output");
+    const observed = byTag("observed-message");
+    const observedContent = observed
+      ? /"content"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(observed)?.[1]
+      : undefined;
+    let decodedObserved: string | undefined;
+    if (observedContent) {
+      try {
+        decodedObserved = JSON.parse(`"${observedContent}"`) as string;
+      } catch {
+        decodedObserved = observedContent;
+      }
     }
+    const watchName = /(?:watch|Function subscription)\s+"([^"]+)"/.exec(
+      watchTask,
+    )?.[1];
+    const preview =
+      stripMarkdownPreview(
+        watchOutput || decodedObserved || watchName || watchTask,
+        140,
+      ) || "Attention watch";
+    return { kind: "watch", label: "Watch", preview };
   }
-  return false;
+
+  const handoff = byTag("self-handoff");
+  if (handoff !== undefined) {
+    const lines = handoff
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const bodyLine = lines.length > 1 ? lines.slice(1).join(" ") : lines[0];
+    return {
+      kind: "handoff",
+      label: "Handoff",
+      preview: stripMarkdownPreview(bodyLine || item.text, 140) || "Handoff",
+    };
+  }
+
+  const wake = byTag("plugin-wake") ?? byTag("app-wake");
+  if (wake !== undefined) {
+    return {
+      kind: "wake",
+      label: "Wake",
+      preview: stripMarkdownPreview(wake || item.text, 140) || "Wake",
+    };
+  }
+
+  const trimmed = item.text.trim();
+  if (trimmed.startsWith("This session is being continued")) {
+    return {
+      kind: "compaction",
+      label: "Compaction",
+      preview: stripMarkdownPreview(trimmed, 140) || "Continued session",
+    };
+  }
+
+  if (item.author) {
+    return {
+      kind: "person",
+      label: item.author,
+      preview: stripMarkdownPreview(trimmed, 140) || item.author,
+    };
+  }
+
+  return {
+    kind: "request",
+    label: "Request",
+    preview: stripMarkdownPreview(trimmed, 140) || "Request",
+  };
 }
 
 /** Strips Markdown syntax for single-line previews without mutating raw text. */

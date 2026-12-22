@@ -322,11 +322,18 @@
   white-space: nowrap;
 }
 
+.originBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-secondary);
+}
+
 .promptCard {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
   background: var(--surface-inset-subtle);
   border: 1px solid var(--border-standard);
   border-radius: var(--radius-lg);
@@ -334,15 +341,44 @@
 }
 
 .answerCard {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
   background: var(--surface-inset-subtle);
   border: 1px solid var(--border-standard);
   border-inline-start: 3px solid var(--border-accent);
   border-radius: var(--radius-lg);
+  overflow: hidden;
   min-width: 0;
+}
+
+.answerSummary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  min-width: 0;
+}
+.answerSummary:hover {
+  background: var(--interaction-row-hover);
+}
+
+.answerPreview {
+  padding-inline-start: var(--space-5);
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.answerCard[open] > .answerSummary > .answerPreview {
+  display: none;
+}
+
+.answerBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .cardHead {
@@ -350,13 +386,6 @@
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-}
-
-.commentary {
-  color: var(--text-secondary);
-  padding-inline: var(--space-1);
-  min-width: 0;
-  overflow-wrap: anywhere;
 }
 
 .avatarBox {
@@ -636,7 +665,7 @@ html[data-keyboard-navigation] .disclosure > summary:focus-visible {
 }
 
 html[data-keyboard-navigation]
-  :is(.cluster, .editCard, .failureCard)
+  :is(.cluster, .editCard, .failureCard, .answerCard)
   > summary:focus-visible {
   outline-offset: -2px;
 }

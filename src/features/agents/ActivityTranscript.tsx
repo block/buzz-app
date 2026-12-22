@@ -30,6 +30,7 @@ import {
   collectMatchingItems,
   computeDiffSummary,
   countFailedChildren,
+  describePromptOrigin,
   extractFailureSummary,
   formatTokens,
   humanizeTool,
@@ -37,13 +38,13 @@ import {
   isToolOwnFailure,
   isToolRunning,
   segmentTurn,
-  shouldCollapsePrompt,
   stripMarkdownPreview,
   summarizeEditedFiles,
   turnStatus,
   walkItems,
   type FilterMode,
   type ParsedDiff,
+  type PromptOrigin,
   type TurnSegment,
 } from "./transcript-presentation";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
@@ -53,9 +54,13 @@ import {
 } from "../markdown/MarkdownDocument";
 import type { MarkdownProfile } from "../markdown/profiles";
 import {
+  ArrowsInIcon,
+  ArrowsLeftRightIcon,
+  BellIcon,
   BulbIcon,
   CaretRightIcon,
   CheckCircleIcon,
+  ClockIcon,
   CopyIcon,
   DotsThreeIcon,
   EyeIcon,
@@ -408,7 +413,7 @@ function Disclosure({
   className?: string | undefined;
   summaryClassName?: string | undefined;
   bodyClassName?: string | undefined;
-  summary: ReactNode;
+  summary: ReactNode | ((open: boolean) => ReactNode);
   /** When false, stays open with a hidden summary so child DOM nodes keep identity across live folding. */
   collapsible?: boolean;
   /** Evaluated when transitioning from flat (`collapsible: false`) to collapsible (`collapsible: true`). */
@@ -423,6 +428,7 @@ function Disclosure({
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
   const [startOpen] = useState(!collapsible || initialOpen);
+  const [isOpen, setIsOpen] = useState(startOpen || forceOpen);
   const [visited, setVisited] = useState(startOpen || forceOpen);
   const lastBulkRev = useRef(bulkOpen?.rev ?? 0);
   const prevCollapsible = useRef(collapsible);
@@ -432,6 +438,7 @@ function Disclosure({
   onOpenChangeRef.current = onOpenChange;
 
   if ((forceOpen || !collapsible) && !visited) setVisited(true);
+  if ((forceOpen || !collapsible) && !isOpen) setIsOpen(true);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -452,10 +459,12 @@ function Disclosure({
         );
       const keepOpen = hasFocus || hasSelection || keepOpenRef.current;
       el.open = keepOpen;
+      setIsOpen(keepOpen);
       if (keepOpen) setVisited(true);
       onOpenChangeRef.current?.(keepOpen);
     } else if (prevCollapsible.current && !collapsible) {
       el.open = true;
+      setIsOpen(true);
       setVisited(true);
     }
     prevCollapsible.current = collapsible;
@@ -464,6 +473,7 @@ function Disclosure({
   useLayoutEffect(() => {
     if (forceOpen && ref.current && !ref.current.open) {
       ref.current.open = true;
+      setIsOpen(true);
     }
   }, [forceOpen]);
 
@@ -473,6 +483,7 @@ function Disclosure({
     lastBulkRev.current = bulkOpen.rev;
     if (ref.current) {
       ref.current.open = bulkOpen.open;
+      setIsOpen(bulkOpen.open);
       if (bulkOpen.open) setVisited(true);
       onOpenChangeRef.current?.(bulkOpen.open);
     }
@@ -490,9 +501,10 @@ function Disclosure({
       open={startOpen || undefined}
       onToggle={(event) => {
         if (!collapsible) return;
-        const isOpen = event.currentTarget.open;
-        if (isOpen) setVisited(true);
-        onOpenChange?.(isOpen);
+        const nextOpen = event.currentTarget.open;
+        setIsOpen(nextOpen);
+        if (nextOpen) setVisited(true);
+        onOpenChange?.(nextOpen);
       }}
     >
       <summary
@@ -500,7 +512,7 @@ function Disclosure({
         aria-hidden={collapsible ? undefined : true}
         tabIndex={collapsible ? undefined : -1}
       >
-        {summary}
+        {typeof summary === "function" ? summary(isOpen) : summary}
       </summary>
       {visited &&
         children &&
@@ -873,17 +885,7 @@ function Turn({
         <header className={styles.turnHeader} data-status={status}>
           <div className={styles.turnTopRow}>
             <div className={styles.metaCluster}>
-              {headerPrompt && (
-                <>
-                  <PersonAvatar
-                    name={headerPrompt.author || "Request"}
-                    pubkey={headerPrompt.authorPubkey}
-                  />
-                  <span className="text-label-sm text-primary">
-                    {headerPrompt.author || "Request"}
-                  </span>
-                </>
-              )}
+              {headerPrompt && <PromptOriginHeader item={headerPrompt} />}
               {state !== "working" && (
                 <StatusIndicator
                   status={status}
@@ -916,6 +918,7 @@ function Turn({
             <PromptBody
               item={headerPrompt}
               initialOpen={openedIds.current.has(headerPrompt.id)}
+              bulkOpen={clusterBulk}
               onOpenChange={(open) => trackOpen(headerPrompt.id, open)}
             />
           )}
@@ -969,7 +972,11 @@ function Turn({
                 item={segment.item}
                 agentName={agentName}
                 isFinalAnswer={segment.isFinalAnswer}
-                initialOpen={openedIds.current.has(segment.item.id)}
+                initialOpen={
+                  openedIds.current.has(segment.item.id) ||
+                  (filter === "replies" && segment.item.type === "message")
+                }
+                bulkOpen={clusterBulk}
                 onOpenChange={(open) => trackOpen(segment.item.id, open)}
               />
             ),
@@ -1137,63 +1144,89 @@ function CopyTextButton({
   );
 }
 
+function PromptOriginHeader({
+  item,
+}: {
+  item: Extract<TranscriptItem, { type: "prompt" }>;
+}) {
+  const origin: PromptOrigin = useMemo(
+    () => describePromptOrigin(item),
+    [item],
+  );
+  if (origin.kind === "person" || origin.kind === "request") {
+    return (
+      <>
+        <PersonAvatar name={origin.label} pubkey={item.authorPubkey} />
+        <span className="text-label-sm text-primary">{origin.label}</span>
+      </>
+    );
+  }
+  const Icon =
+    origin.kind === "timer"
+      ? ClockIcon
+      : origin.kind === "handoff"
+        ? ArrowsLeftRightIcon
+        : origin.kind === "compaction"
+          ? ArrowsInIcon
+          : BellIcon;
+  return (
+    <span className={styles.originBadge}>
+      <Icon size={14} aria-hidden="true" />
+      <Badge tone="neutral">{origin.label}</Badge>
+    </span>
+  );
+}
+
 function PromptBody({
   item,
   initialOpen = false,
+  bulkOpen,
   onOpenChange,
 }: {
   item: Extract<TranscriptItem, { type: "prompt" }>;
   initialOpen?: boolean;
+  bulkOpen?: Readonly<{ open: boolean; rev: number }> | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const { focused } = useContext(RowContext);
   const isFocused = focused === `item:${item.id}`;
-  if (shouldCollapsePrompt(item)) {
-    const preview =
-      stripMarkdownPreview(item.text, 120) ||
-      (item.author ? `${item.author} prompt` : "Request");
-    return (
-      <Disclosure
-        entryId={`item:${item.id}`}
-        dataType="prompt"
-        summaryClassName={`text-body-sm ${styles.stepRow}`}
-        bodyClassName={styles.nestedBox}
-        initialOpen={initialOpen}
-        forceOpen={isFocused}
-        onOpenChange={onOpenChange}
-        summary={
-          <>
-            <CaretRightIcon
-              size={14}
-              className={styles.caret}
-              aria-hidden="true"
-            />
-            <span className={`text-secondary ${styles.stepText}`}>
-              {preview}
-            </span>
-          </>
-        }
-      >
-        <div className={styles.detailStack}>
-          <div className="text-message" data-arrival-surface>
-            <PromptText text={item.text} />
-          </div>
-          {item.sections.length > 1 && (
-            <Sections title="Prompt context" sections={item.sections} />
-          )}
-        </div>
-      </Disclosure>
-    );
-  }
+  const origin = useMemo(() => describePromptOrigin(item), [item]);
   return (
-    <div className={styles.turnPromptBody} data-entry={`item:${item.id}`}>
-      <div className="text-message" data-arrival-surface>
-        <PromptText text={item.text} />
-      </div>
-      {item.sections.length > 1 && (
-        <Sections title="Prompt context" sections={item.sections} />
+    <Disclosure
+      entryId={`item:${item.id}`}
+      dataType="prompt"
+      summaryClassName={`text-body-sm ${styles.stepRow}`}
+      bodyClassName={styles.nestedBox}
+      initialOpen={initialOpen}
+      forceOpen={isFocused}
+      bulkOpen={origin.kind === "compaction" ? undefined : bulkOpen}
+      onOpenChange={onOpenChange}
+      summary={(open) => (
+        <>
+          <CaretRightIcon
+            size={14}
+            className={styles.caret}
+            aria-hidden="true"
+          />
+          <span className={`text-secondary ${styles.stepText}`}>
+            {open
+              ? origin.kind === "person"
+                ? "Prompt"
+                : origin.label
+              : origin.preview}
+          </span>
+        </>
       )}
-    </div>
+    >
+      <div className={styles.detailStack}>
+        <div className="text-message" data-arrival-surface>
+          <PromptText text={item.text} />
+        </div>
+        {item.sections.length > 1 && (
+          <Sections title="Prompt context" sections={item.sections} />
+        )}
+      </div>
+    </Disclosure>
   );
 }
 
@@ -1338,12 +1371,14 @@ function ItemView({
   agentName,
   isFinalAnswer = true,
   initialOpen = false,
+  bulkOpen,
   onOpenChange,
 }: {
   item: TranscriptItem;
   agentName: string;
   isFinalAnswer?: boolean | undefined;
   initialOpen?: boolean;
+  bulkOpen?: Readonly<{ open: boolean; rev: number }> | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   useClockFormat();
@@ -1360,23 +1395,21 @@ function ItemView({
         />
       );
 
-    case "prompt": {
-      const name = item.author || "Request";
+    case "prompt":
       return (
         <div className={styles.promptCard} data-type="prompt">
           <div className={styles.cardHead}>
-            <PersonAvatar name={name} pubkey={item.authorPubkey} />
-            <span className="text-label-sm">{name}</span>
+            <PromptOriginHeader item={item} />
             {item.steer && <Badge tone="warning">Steer</Badge>}
           </div>
           <PromptBody
             item={item}
             initialOpen={initialOpen}
+            bulkOpen={bulkOpen}
             onOpenChange={onOpenChange}
           />
         </div>
       );
-    }
 
     case "thought": {
       const preview = stripMarkdownPreview(item.text, 120) || "Thinking";
@@ -1438,8 +1471,9 @@ function ItemView({
           className={styles.cluster}
           summaryClassName={`text-body-sm ${styles.clusterHead}`}
           bodyClassName={styles.clusterBody}
-          initialOpen
+          initialOpen={initialOpen}
           forceOpen={isFocused}
+          bulkOpen={bulkOpen}
           onOpenChange={onOpenChange}
           summary={
             <>
@@ -1481,52 +1515,103 @@ function ItemView({
       );
     }
 
-    case "message":
+    case "message": {
+      const preview = stripMarkdownPreview(item.text, 160);
       if (!isFinalAnswer) {
         return (
-          <div
-            className={`text-body-sm ${styles.commentary}`}
-            data-type="message"
-            data-entry={`item:${item.id}`}
+          <Disclosure
+            entryId={`item:${item.id}`}
+            dataType="message"
+            summaryClassName={`text-body-sm ${styles.stepRow}`}
+            bodyClassName={styles.nestedBox}
+            initialOpen={initialOpen}
+            forceOpen={isFocused}
+            bulkOpen={bulkOpen}
+            onOpenChange={onOpenChange}
+            summary={
+              <>
+                <CaretRightIcon
+                  size={14}
+                  className={styles.caret}
+                  aria-hidden="true"
+                />
+                <span className={`text-secondary ${styles.stepText}`}>
+                  {preview || agentName}
+                </span>
+                {known(item.at) && (
+                  <span className={`text-caption ${styles.stepMeta}`}>
+                    <time
+                      dateTime={new Date(item.at).toISOString()}
+                      title={formatFullTimestamp(item.at / 1000)}
+                    >
+                      {time(item.at)}
+                    </time>
+                  </span>
+                )}
+              </>
+            }
           >
-            <Reply text={item.text} />
-          </div>
+            <div className="text-body-sm" data-arrival-surface>
+              <Reply text={item.text} />
+            </div>
+          </Disclosure>
         );
       }
       return (
-        <div
+        <Disclosure
+          entryId={`item:${item.id}`}
+          dataType="message"
           className={styles.answerCard}
-          data-type="message"
-          data-entry={`item:${item.id}`}
+          summaryClassName={styles.answerSummary}
+          bodyClassName={styles.answerBody}
+          initialOpen={initialOpen}
+          forceOpen={isFocused}
+          bulkOpen={bulkOpen}
+          onOpenChange={onOpenChange}
+          summary={(open) => (
+            <>
+              <span className={styles.cardHead}>
+                <CaretRightIcon
+                  size={14}
+                  className={styles.caret}
+                  aria-hidden="true"
+                />
+                <span className={styles.avatarBox}>
+                  <Avatar
+                    src={avatarSource}
+                    alt=""
+                    fallback={agentName}
+                    size="fill"
+                    shape="squircle"
+                  />
+                </span>
+                <span className="text-label-sm text-primary">{agentName}</span>
+                {item.posted && <Badge tone="success">Posted</Badge>}
+                {known(item.at) && (
+                  <time
+                    className="text-caption text-subtle"
+                    style={{ marginInlineStart: "auto" }}
+                    dateTime={new Date(item.at).toISOString()}
+                    title={formatFullTimestamp(item.at / 1000)}
+                  >
+                    {time(item.at)}
+                  </time>
+                )}
+              </span>
+              {!open && preview && (
+                <span className={`text-body-sm ${styles.answerPreview}`}>
+                  {preview}
+                </span>
+              )}
+            </>
+          )}
         >
-          <div className={styles.cardHead}>
-            <span className={styles.avatarBox}>
-              <Avatar
-                src={avatarSource}
-                alt=""
-                fallback={agentName}
-                size="fill"
-                shape="squircle"
-              />
-            </span>
-            <span className="text-label-sm">{agentName}</span>
-            {item.posted && <Badge tone="success">Posted</Badge>}
-            {known(item.at) && (
-              <time
-                className="text-caption text-subtle"
-                style={{ marginInlineStart: "auto" }}
-                dateTime={new Date(item.at).toISOString()}
-                title={formatFullTimestamp(item.at / 1000)}
-              >
-                {time(item.at)}
-              </time>
-            )}
-          </div>
           <div className="text-message" data-arrival-surface>
             <Reply text={item.text} />
           </div>
-        </div>
+        </Disclosure>
       );
+    }
 
     case "status":
       return (

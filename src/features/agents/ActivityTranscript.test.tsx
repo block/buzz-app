@@ -838,10 +838,13 @@ it("shows the turn a message began, its prompt open, instead of the latest, once
     expect(promptSurface).toHaveAttribute("data-arrived");
     expect(view.querySelectorAll("[data-arrived]")).toHaveLength(1);
     // Keyboard focus follows it, after the panel's own handoff, without opening nested Prompt context.
-    const promptEntry = prompt.closest('[data-entry="item:p2"]');
+    const promptEntry = prompt.closest<HTMLDetailsElement>(
+      '[data-entry="item:p2"]',
+    );
+    expect(promptEntry).toHaveProperty("open", true);
     expect(promptEntry?.querySelector("details")).toHaveProperty("open", false);
     await act(() => new Promise(requestAnimationFrame));
-    expect(promptEntry).toHaveFocus();
+    expect(promptEntry?.querySelector(":scope > summary")).toHaveFocus();
     trigger.remove();
     // Once shown, the mark is gone, so the transcript shown again (a hidden
     // pane reopened) does not replay it.
@@ -1579,9 +1582,15 @@ it("preserves full thought text, literal prompt text, and reader-opened disclosu
     />,
   );
 
-  // Literal prompt text and single line breaks stay intact
-  expect(container.textContent).toContain("<context>");
-  expect(container.textContent).toContain("Content: keep line");
+  // Literal prompt text and single line breaks stay intact when opened
+  const promptDetails = container.querySelector<HTMLDetailsElement>(
+    '[data-entry="item:p"]',
+  );
+  const promptSummary = promptDetails?.querySelector("summary");
+  if (!promptSummary) throw new Error("Missing prompt summary");
+  await user.click(promptSummary);
+  expect(promptDetails?.textContent).toContain("<context>");
+  expect(promptDetails?.textContent).toContain("Content: keep line");
 
   // Long first line of multi-paragraph thought is readable in full when opened
   const thoughtDetails = container.querySelector<HTMLDetailsElement>(
@@ -1938,7 +1947,7 @@ it("falls back to All when an active filter loses all matches across scope chang
   expect(screen.getByText("Clean scope answer")).toBeVisible();
 });
 
-it("collapses compaction summaries, raw XML framing, and long prompts while keeping short requests inline", async () => {
+it("starts prompts, plans, and replies collapsed with Attention origin badges for timers, watches, handoffs, and compaction", async () => {
   const user = userEvent.setup();
   const at = Date.UTC(2026, 10, 5, 21, 0, 0);
   const { container } = render(
@@ -1946,7 +1955,7 @@ it("collapses compaction summaries, raw XML framing, and long prompts while keep
       transcript={{
         turns: [
           {
-            turnId: "t-compact",
+            turnId: "t-timer",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
@@ -1957,20 +1966,38 @@ it("collapses compaction summaries, raw XML framing, and long prompts while keep
             config: [],
             items: [
               {
-                id: "p-compact",
+                id: "p-timer",
                 at,
                 type: "prompt",
-                text: "This session is being continued from a previous conversation.\nHidden compaction detail line.",
+                text: "<context>\nScope: thread\n</context>",
                 sections: [
                   { tag: "context", body: "Scope: thread" },
-                  { tag: "summary", body: "Details" },
+                  {
+                    tag: "buzz-timer",
+                    body: "Timer: deploy-check\nPrompt: Check whether prod rollout finished",
+                  },
                 ],
                 steer: false,
+              },
+              {
+                id: "pl-1",
+                at: at + 200,
+                type: "plan",
+                entries: [
+                  { content: "Verify prod build", status: "completed" },
+                ],
+              },
+              {
+                id: "m-1",
+                at: at + 500,
+                type: "message",
+                text: "No change yet.\n\nSecond paragraph detail.",
+                posted: true,
               },
             ],
           },
           {
-            turnId: "t-xml",
+            turnId: "t-watch",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
@@ -1981,17 +2008,23 @@ it("collapses compaction summaries, raw XML framing, and long prompts while keep
             config: [],
             items: [
               {
-                id: "p-xml",
+                id: "p-watch",
                 at: at + 2000,
                 type: "prompt",
-                text: "<context>\nScope: standalone\n</context>",
-                sections: [],
+                text: "<context>\nScope: thread\n</context>",
+                sections: [
+                  {
+                    tag: "watch-task",
+                    body: 'Function subscription "github-pr" produced output from attention/github-pr.',
+                  },
+                  { tag: "watch-output", body: "CI passed on abc1234" },
+                ],
                 steer: false,
               },
             ],
           },
           {
-            turnId: "t-short",
+            turnId: "t-compact",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
@@ -2002,12 +2035,11 @@ it("collapses compaction summaries, raw XML framing, and long prompts while keep
             config: [],
             items: [
               {
-                id: "p-short",
+                id: "p-compact",
                 at: at + 4000,
                 type: "prompt",
-                author: "Sam",
-                text: "Short inline question?",
-                sections: [],
+                text: "This session is being continued from a previous conversation.\nHidden compaction detail line.",
+                sections: [{ tag: "context", body: "Scope: thread" }],
                 steer: false,
               },
             ],
@@ -2019,24 +2051,31 @@ it("collapses compaction summaries, raw XML framing, and long prompts while keep
     />,
   );
 
-  // Short prompt is immediately visible inline; compaction and raw XML requests start collapsed
-  expect(screen.getByText("Short inline question?")).toBeVisible();
+  // Origin badges and meaningful previews replace generic "Request" / "<context>"
+  expect(screen.getByText("Timer")).toBeVisible();
+  expect(screen.getByText("Check whether prod rollout finished")).toBeVisible();
+  expect(screen.getByText("Watch")).toBeVisible();
+  expect(screen.getByText("CI passed on abc1234")).toBeVisible();
+  expect(screen.getByText("Compaction")).toBeVisible();
+
+  // Prompts, plans, and replies all start collapsed
   const compactDetails = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:p-compact"]',
   );
-  const xmlDetails = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:p-xml"]',
+  const planDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:pl-1"]',
+  );
+  const replyDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:m-1"]',
   );
   expect(compactDetails).toHaveProperty("open", false);
-  expect(xmlDetails).toHaveProperty("open", false);
-  expect(
-    screen.queryByText(/Hidden compaction detail line/),
-  ).not.toBeInTheDocument();
+  expect(planDetails).toHaveProperty("open", false);
+  expect(replyDetails).toHaveProperty("open", false);
+  expect(screen.queryByText(/Second paragraph detail/)).not.toBeInTheDocument();
 
-  // Clicking opens the full verbatim compaction prompt without losing text
-  const summary = compactDetails?.querySelector("summary");
-  if (!summary) throw new Error("Missing collapsed prompt summary");
-  await user.click(summary);
-  expect(compactDetails).toHaveProperty("open", true);
+  // Clicking opens the full verbatim compaction prompt and full reply body
+  await user.click(compactDetails?.querySelector("summary") as HTMLElement);
   expect(screen.getByText(/Hidden compaction detail line/)).toBeVisible();
+  await user.click(replyDetails?.querySelector("summary") as HTMLElement);
+  expect(screen.getByText(/Second paragraph detail/)).toBeVisible();
 });

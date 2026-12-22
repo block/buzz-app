@@ -973,8 +973,7 @@ it("marks a prior-batch send as posted when its full read returns", async () => 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const finish = startCompaction();
   try {
-    const report = () =>
-      screen.getByText("Sample report").closest('[data-type="message"]');
+    const report = () => screen.getByText("Sample report").closest("summary");
     await vi.waitFor(() => expect(report()).toBeVisible());
     const read = holdNextFileProcess("read");
     try {

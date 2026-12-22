@@ -1738,7 +1738,7 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
   const at = Date.UTC(2026, 10, 5, 19, 0, 0);
   const mkTool = (
     id: string,
-    status: "completed" | "failed" = "completed",
+    status: "completed" | "failed" | "in_progress" = "completed",
   ) => ({
     id,
     toolCallId: id,
@@ -1829,6 +1829,42 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
   expect(clusters).toHaveLength(2);
   expect(clusters[0]?.open).toBe(true);
   expect(clusters[1]?.open).toBe(true);
+
+  // Opening a 4th running tool after a closed 3-tool cluster keeps it mounted, open, and focused when it completes
+  const { container: runBox, rerender: rerenderRun } = render(
+    renderTurn([
+      mkTool("r1"),
+      mkTool("r2"),
+      mkTool("r3"),
+      mkTool("r4", "in_progress"),
+    ]),
+  );
+  const runRow = runBox.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:r4"]',
+  );
+  if (!runRow) throw new Error("Missing running tool r4");
+  act(() => {
+    runRow.open = true;
+    fireEvent(runRow, new Event("toggle"));
+  });
+  const runSummary = runRow.querySelector<HTMLElement>(":scope > summary");
+  runSummary?.focus();
+
+  rerenderRun(
+    renderTurn([
+      mkTool("r1"),
+      mkTool("r2"),
+      mkTool("r3"),
+      mkTool("r4", "completed"),
+    ]),
+  );
+  const runRowAfter = runBox.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:r4"]',
+  );
+  expect(runRowAfter).toBe(runRow);
+  expect(runRowAfter?.open).toBe(true);
+  expect(runSummary).toHaveFocus();
+  expect(runRowAfter?.textContent).toContain("out-r4");
 });
 
 it("falls back to All when an active filter loses all matches across scope changes", async () => {

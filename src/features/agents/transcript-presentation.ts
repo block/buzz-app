@@ -950,7 +950,10 @@ function summarizeWorkGroup(items: readonly TranscriptItem[]): {
  * - Folds consecutive runs of 3+ routine items (with >=2 tools) into a `work-group`.
  * - Keeps all edits, own failures, scripts with failed children, prompts, plans, messages, and system prompts in place.
  */
-export function segmentTurn(turn: TranscriptTurn): {
+export function segmentTurn(
+  turn: TranscriptTurn,
+  pinnedIds?: ReadonlySet<string>,
+): {
   headerPrompt?: Extract<TranscriptItem, { type: "prompt" }>;
   segments: TurnSegment[];
 } {
@@ -1012,6 +1015,7 @@ export function segmentTurn(turn: TranscriptTurn): {
       if (
         isToolOwnFailure(item) ||
         isToolRunning(item) ||
+        pinnedIds?.has(item.id) ||
         countFailedChildren(item) > 0
       ) {
         flushWork();

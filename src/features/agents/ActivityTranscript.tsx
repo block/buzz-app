@@ -775,22 +775,31 @@ function Turn({
     () => summarizeEditedFiles(turn.items),
     [turn.items],
   );
-  const { headerPrompt, segments: rawSegments } = useMemo(
-    () => segmentTurn(turn),
-    [turn],
-  );
-
-  // Remember which items and clusters the reader explicitly opened so folding and splits preserve state.
+  // Remember which items and clusters the reader explicitly opened so folding,
+  // live completion, and splits preserve state without remounting rows.
   const openedIds = useRef(new Set<string>());
-  const trackOpen = useCallback((id: string, isOpen: boolean) => {
-    if (isOpen) openedIds.current.add(id);
-    else openedIds.current.delete(id);
-  }, []);
+  const pinnedStandaloneIds = useRef(new Set<string>());
+  const trackOpen = useCallback(
+    (id: string, isOpen: boolean, pinStandalone = false) => {
+      if (isOpen) {
+        openedIds.current.add(id);
+        if (pinStandalone) pinnedStandaloneIds.current.add(id);
+      } else {
+        openedIds.current.delete(id);
+      }
+    },
+    [],
+  );
   const openClusterIds = useRef(new Set<string>());
   const trackClusterOpen = useCallback((id: string, isOpen: boolean) => {
     if (isOpen) openClusterIds.current.add(id);
     else openClusterIds.current.delete(id);
   }, []);
+
+  const { headerPrompt, segments: rawSegments } = useMemo(
+    () => segmentTurn(turn, pinnedStandaloneIds.current),
+    [turn],
+  );
 
   // Preserve unique stable React keys for work clusters across prepends, appends, and splits.
   const clusterKeys = useRef(new Map<string, string>());
@@ -1244,7 +1253,7 @@ function WorkCluster({
   agentName: string;
   bulkOpen: Readonly<{ open: boolean; rev: number }>;
   openedIds: { current: Set<string> };
-  trackOpen: (id: string, isOpen: boolean) => void;
+  trackOpen: (id: string, isOpen: boolean, pinStandalone?: boolean) => void;
   openClusterIds: { current: Set<string> };
   trackClusterOpen: (id: string, isOpen: boolean) => void;
 }) {
@@ -1311,7 +1320,13 @@ function WorkCluster({
           item={item}
           agentName={agentName}
           initialOpen={openedIds.current.has(item.id)}
-          onOpenChange={(open) => trackOpen(item.id, open)}
+          onOpenChange={(open) =>
+            trackOpen(
+              item.id,
+              open,
+              item.type === "tool" && isToolRunning(item),
+            )
+          }
         />
       ))}
     </Disclosure>

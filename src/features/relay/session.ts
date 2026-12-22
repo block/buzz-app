@@ -4948,6 +4948,10 @@ export function createRelaySession(
       finiteRead(undefined, settings, (signal) =>
         searchProfiles(query, { ...settings, signal }),
       ),
+    uniqueVerifiedUsername: (username: string, signal: AbortSignal) =>
+      finiteRead(undefined, { signal }, (active) =>
+        searchProfiles.uniqueVerifiedUsername(username, active),
+      ),
     /** A fresh verified remote page under the normal access guards, without
      * merging live observations or local outbox intent into paging evidence. */
     async readRemote(filters: readonly ReadFilter[], settings?: ReadOptions) {

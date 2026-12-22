@@ -9,6 +9,10 @@ import { communityDestination } from "../communities/destination";
 import type { ClientSnapshot } from "../communities/service";
 import { agentCardTarget, parseBuzzLink, settingsTarget } from "./buzz-links";
 import { newMessageTarget } from "../channel-navigation/new-message-route";
+import {
+  parseUsernameMessageLink,
+  type UsernameMessageLink,
+} from "../direct-messages/username-link";
 import { entityTarget } from "../repos/routes";
 import type { Navigation, OpenFailure, OpenResult } from "./controller";
 import { parseOpenTarget, type OpenTarget } from "./targets";
@@ -47,6 +51,11 @@ export type DeepLinkHost = Readonly<{
     "offer" | "subscribe"
   >;
   authorize?: (request: ExternalAuthorization, viewer: string) => void;
+  resolveUsernameMessage?: (
+    link: UsernameMessageLink,
+    viewer: string,
+    signal: AbortSignal,
+  ) => Promise<DeepLinkStep>;
 }>;
 type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected">;
 
@@ -161,6 +170,11 @@ export function bindDeepLinks(
         url: string;
         invite: InviteLink | null;
         authorization: ExternalAuthorization | null;
+        usernameMessage: UsernameMessageLink | null;
+        resolving?: {
+          controller: AbortController;
+          result: Promise<OpenResult>;
+        };
         plugin: boolean;
         /** Names no destination, so no account or community binds it. */
         invalid: boolean;
@@ -171,6 +185,11 @@ export function bindDeepLinks(
         reported: boolean;
       }
     | undefined;
+  function clearHeld() {
+    const resolving = held?.resolving;
+    held = undefined;
+    resolving?.controller.abort();
+  }
   let attempt = host.navigation.snapshot().attempt;
   let client = communities.snapshot();
   const isReady = (client: Client) =>
@@ -193,7 +212,7 @@ export function bindDeepLinks(
     const inbox = launch && scope ? host.inbox.status() : "off";
     if ((launch && !scope) || inbox === "loading")
       return Promise.resolve({ status: "failed", reason: "invalid-target" });
-    held = undefined;
+    clearHeld();
     host.rejected();
     if (scope && inbox === "on")
       return host.navigation.open({
@@ -223,14 +242,14 @@ export function bindDeepLinks(
           incoming.selected &&
           incoming.selected !== client.selected))
     ) {
-      held = undefined;
+      clearHeld();
       host.fail("denied");
       return Promise.resolve({ status: "failed", reason: "denied" });
     }
     const invite = incoming.invite;
     // Offered before any identity or client exists: first run needs neither.
     if (invite && host.firstRun?.offer(invite)) {
-      held = undefined;
+      clearHeld();
       return Promise.resolve({ status: "cancelled" });
     }
     if (client.status === "loading")
@@ -238,7 +257,7 @@ export function bindDeepLinks(
     if (incoming.authorization) {
       if (!client.viewer || client.status !== "ready")
         return Promise.resolve({ status: "failed", reason: "unavailable" });
-      held = undefined;
+      clearHeld();
       host.authorize?.(incoming.authorization, client.viewer);
       return Promise.resolve({ status: "cancelled" });
     }
@@ -247,21 +266,62 @@ export function bindDeepLinks(
       return Promise.resolve({ status: "failed", reason: "unavailable" });
     }
     if (invite && client.viewer && host.invite) {
-      held = undefined;
+      clearHeld();
       host.invite(invite, client.viewer);
       return Promise.resolve({ status: "cancelled" });
     }
-    const step = deepLinkStep(incoming.url, client);
-    if ("open" in step) {
-      held = undefined;
-      return host.navigation.open(step.open);
-    }
-    if (step.fail === "invalid-target") return reject(client, incoming.launch);
-    // Only an unbound link fails here; it stays held for Retry.
-    incoming.reported = true;
-    host.fail(step.fail, openHeld);
-    attempt = host.navigation.snapshot().attempt;
-    return Promise.resolve({ status: "failed", reason: step.fail });
+    const finish = (step: DeepLinkStep): Promise<OpenResult> => {
+      if (held !== incoming) return Promise.resolve({ status: "cancelled" });
+      if ("open" in step) {
+        clearHeld();
+        return host.navigation.open(step.open);
+      }
+      if (step.fail === "invalid-target")
+        return reject(client, incoming.launch);
+      if (step.fail === "unavailable" || step.fail === "timeout") {
+        incoming.reported = true;
+        host.fail(step.fail, openHeld);
+        attempt = host.navigation.snapshot().attempt;
+      } else {
+        clearHeld();
+        host.fail(step.fail);
+      }
+      return Promise.resolve({ status: "failed", reason: step.fail });
+    };
+    if (!incoming.usernameMessage)
+      return finish(deepLinkStep(incoming.url, client));
+
+    const link = incoming.usernameMessage;
+    const resolve = host.resolveUsernameMessage;
+    const viewer = client.viewer;
+    if (!viewer || client.status !== "ready" || !resolve)
+      return finish({ fail: "unavailable" });
+    if (incoming.resolving) return incoming.resolving.result;
+
+    const controller = new AbortController();
+    const { signal } = controller;
+    const result = Promise.resolve()
+      .then(() => {
+        signal.throwIfAborted();
+        return resolve(link, viewer, signal);
+      })
+      .catch(
+        (error): DeepLinkStep => ({
+          fail:
+            error instanceof DOMException && error.name === "TimeoutError"
+              ? "timeout"
+              : "unavailable",
+        }),
+      )
+      .then(async (step) => {
+        // A pending shell read may carry a newer intent. Opening now would
+        // change the navigation attempt and cause that read to be discarded.
+        while (draining && held === incoming) await draining;
+        delete incoming.resolving;
+        return finish(step);
+      });
+    incoming.resolving = { controller, result };
+    return result;
   };
   const flush = () => {
     if (closed || !held) return;
@@ -277,7 +337,7 @@ export function bindDeepLinks(
           held.selected &&
           held.selected !== client.selected))
     ) {
-      held = undefined;
+      clearHeld();
       host.fail("denied");
     } else if (
       (held.invite || client.status !== "loading") &&
@@ -288,12 +348,15 @@ export function bindDeepLinks(
     }
   };
   // Pings coalesce while a read is in flight; neither URLs nor waiting drains grow.
-  let draining = false;
+  let draining: Promise<void> | undefined;
   let requested = false;
   const drain = async () => {
     requested = true;
     if (draining || closed) return;
-    draining = true;
+    let complete!: () => void;
+    draining = new Promise<void>((resolve) => {
+      complete = resolve;
+    });
     try {
       while (requested && !closed) {
         requested = false;
@@ -337,12 +400,16 @@ export function bindDeepLinks(
         const client = communities.snapshot();
         const invite = parseInviteLink(url);
         const authorization = parseExternalAuthorization(url);
+        const usernameMessage = parseUsernameMessageLink(url);
+        clearHeld();
         held = {
           url,
           invite,
           authorization,
+          usernameMessage,
           plugin,
-          invalid: !invite && !authorization && !buzzLink(url),
+          invalid:
+            !invite && !authorization && !usernameMessage && !buzzLink(url),
           launch,
           viewer: client.viewer,
           selected: client.selected,
@@ -353,12 +420,14 @@ export function bindDeepLinks(
         else flush();
       }
     } finally {
-      draining = false;
+      draining = undefined;
+      complete();
       flush();
     }
   };
   const stopClient = communities.subscribe(() => {
     const next = communities.snapshot();
+    if (held?.resolving && client.selected !== next.selected) clearHeld();
     if (
       (client.viewer && client.viewer !== next.viewer) ||
       (client.selected &&
@@ -377,7 +446,7 @@ export function bindDeepLinks(
     const next = host.navigation.snapshot();
     // fail() emits synchronously; its ingress marker distinguishes our failure
     // from a newer user visit, including Back/Forward and Go Home.
-    if (next.attempt.id !== attempt.id && !next.ingress) held = undefined;
+    if (next.attempt.id !== attempt.id && !next.ingress) clearHeld();
     attempt = next.attempt;
   });
   // A broken shell bridge must never keep the app from opening.
@@ -396,7 +465,7 @@ export function bindDeepLinks(
     stopFirstRun?.();
     stopNavigation();
     stopShell();
-    held = undefined;
+    clearHeld();
   };
 }
 

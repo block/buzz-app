@@ -4,6 +4,7 @@ import { eventDto, type ReadFilter, type RelayEvent } from "./events";
 import {
   createProfileSearch,
   PROFILE_SEARCH_HEADS_MS,
+  PROFILE_SEARCH_MAX,
   PROFILE_SEARCH_QUERY_MAX,
   PROFILE_SEARCH_RETRY_MS,
 } from "./profile-search";
@@ -243,6 +244,62 @@ describe("verified heads from a searchable relay", () => {
     multipleIssuers: false,
     searchable: true,
   };
+
+  it("resolves only a unique exact username signed by the community", async () => {
+    const named = (subject: string, username: string, signer = relay) =>
+      eventDto(
+        signed(signer, {
+          kind: 30382,
+          content: "",
+          created_at: 2000,
+          tags: [
+            ["d", subject],
+            ["p", subject],
+            ["username", username],
+            ["display_name", "Fak"],
+            ["issuer_label", "Example"],
+            ["verified_at", "1000"],
+            ["active", "true"],
+          ],
+        }),
+      );
+    const exact = named(fake.pubkey, "fak");
+    const prefixed = named(plain.pubkey, "fak2");
+    const spoofed = named(stranger.pubkey, "fak", stranger);
+    const unverified = [fakeProfile, prefixed, spoofed];
+    const lookup = (events: RelayEvent[]) =>
+      headsSetup(searchable, events).searchProfiles.uniqueVerifiedUsername(
+        "fak",
+        signal(),
+      );
+
+    expect(await lookup(unverified)).toBeUndefined();
+    expect(await lookup([...unverified, exact])).toBe(fake.pubkey);
+    expect(
+      await lookup([...unverified, exact, named(keypair().pubkey, "fak")]),
+    ).toBeUndefined();
+
+    // A second exact match could be on the next page. Count people, since
+    // a person's public profile and verified name can both appear on one page.
+    const others = Array.from({ length: PROFILE_SEARCH_MAX - 1 }, (_, i) =>
+      named(i.toString(16).padStart(64, "0"), `fak${i}`),
+    );
+    expect(await lookup([fakeProfile, exact, ...others.slice(1)])).toBe(
+      fake.pubkey,
+    );
+    expect(await lookup([fakeProfile, exact, ...others])).toBeUndefined();
+  });
+
+  it("does not fall back to kind:0 search to resolve a verified username", async () => {
+    const searchProfiles = createProfileSearch(
+      { read: async () => [nip50] },
+      undefined,
+      () => searchable,
+    );
+    await expect(
+      searchProfiles.uniqueVerifiedUsername("wes", signal()),
+    ).rejects.toThrow("Verified profile search is unavailable.");
+  });
 
   it("keeps each found person\x27s newest relay head, or none, once", async () => {
     const t = headsSetup(searchable);

@@ -5,6 +5,7 @@ import { newer, type RelayEvent } from "./events";
 import { foldProfiles } from "./profiles";
 import type { RelayReader } from "./reader";
 import {
+  verifiedProfile,
   verifiedProfileSubject,
   type VerifiedProfileAuthority,
 } from "./verified-profile";
@@ -62,18 +63,25 @@ export function createProfileSearch(
     string,
     { authority: VerifiedProfileAuthority; at: number; head?: RelayEvent }
   >();
-  /** Keeps the page's answers, and returns each found person's head. */
-  function keep(events: readonly RelayEvent[]) {
+  function heads(
+    events: readonly RelayEvent[],
+    current: VerifiedProfileAuthority,
+  ) {
     const page = new Map<string, RelayEvent | undefined>();
-    const current = authority();
-    if (!current?.searchable) return page;
-    const at = now();
     for (const event of events) {
       if (event.kind === 0 && !page.has(event.pubkey))
         page.set(event.pubkey, undefined);
       const subject = verifiedProfileSubject(event, current);
       if (subject) page.set(subject, newer(page.get(subject), event));
     }
+    return page;
+  }
+  /** Keeps the page's answers, and returns each found person's head. */
+  function keep(events: readonly RelayEvent[]) {
+    const current = authority();
+    if (!current?.searchable) return new Map<string, RelayEvent | undefined>();
+    const page = heads(events, current);
+    const at = now();
     for (const [pubkey, head] of page) {
       answers.delete(pubkey);
       answers.set(pubkey, {
@@ -191,7 +199,39 @@ export function createProfileSearch(
     );
     return events.filter((event) => event.kind === 0);
   }
+  /** A username link needs exactly one current verified holder. The broad
+   * kind:0 fallback cannot find everyone by their verified username. */
+  async function uniqueVerifiedUsername(username: string, signal: AbortSignal) {
+    const current = authority();
+    if (!current?.searchable || !fallback.searchProfiles)
+      throw new Error("Verified profile search is unavailable.");
+    const events = await fallback.searchProfiles(
+      username,
+      PROFILE_SEARCH_MAX,
+      1,
+      {
+        signal,
+        priority: "foreground",
+        fresh: true,
+      },
+    );
+    signal.throwIfAborted();
+    if (authority() !== current)
+      throw new Error("The verified profile authority changed.");
+    const page = heads(events, current);
+    // A full prefix-search page cannot prove uniqueness beyond that page.
+    if (page.size >= PROFILE_SEARCH_MAX) return;
+    let match: string | undefined;
+    for (const [pubkey, head] of page) {
+      if (!head || verifiedProfile(head, current, true)?.username !== username)
+        continue;
+      if (match) return;
+      match = pubkey;
+    }
+    return match;
+  }
   return Object.assign(searchProfiles, {
+    uniqueVerifiedUsername,
     verifiedHeads,
     take,
     answered,

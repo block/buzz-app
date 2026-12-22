@@ -1,0 +1,148 @@
+import { newMessageTarget } from "../channel-navigation/new-message-route";
+import { RelayPolicyError, relayOrigin } from "../communities/destination";
+import type { Communities } from "../communities/service";
+import type { OpenFailure } from "../navigation/controller";
+import type { OpenTarget } from "../navigation/targets";
+import { messagePerson } from "./message-person";
+
+export type UsernameMessageLink = Readonly<{
+  username: string;
+  communityOrigin: string;
+}>;
+
+/** Desktop ingress only. Resolve this handle inside the named community. */
+export function parseUsernameMessageLink(
+  href: string,
+): UsernameMessageLink | null {
+  if (!href.startsWith("buzz://dm/open?") || href.length > 4096) return null;
+  try {
+    const url = new URL(href);
+    const usernames = url.searchParams.getAll("username");
+    const communities = url.searchParams.getAll("community");
+    const username = usernames[0];
+    const community = communities[0];
+    // Verified profile prefix search needs at least three characters.
+    if (
+      url.hash ||
+      usernames.length !== 1 ||
+      communities.length !== 1 ||
+      !username ||
+      !/^[A-Za-z0-9._-]{3,64}$/.test(username) ||
+      !community
+    )
+      return null;
+    return {
+      username: username.toLowerCase(),
+      communityOrigin: relayOrigin(community),
+    };
+  } catch {
+    return null;
+  }
+}
+
+type Result = { open: OpenTarget } | { fail: OpenFailure };
+
+function waitFor<T>(
+  read: () => T | undefined,
+  subscribe: (listener: () => void) => () => void,
+  signal: AbortSignal,
+): Promise<T> {
+  return new Promise((resolve, reject) => {
+    function stop() {
+      unsubscribe();
+      signal.removeEventListener("abort", check);
+    }
+    function check() {
+      try {
+        signal.throwIfAborted();
+        const value = read();
+        if (value === undefined) return;
+        stop();
+        resolve(value);
+      } catch (error) {
+        stop();
+        reject(error);
+      }
+    }
+    const unsubscribe = subscribe(check);
+    signal.addEventListener("abort", check, { once: true });
+    check();
+  });
+}
+
+export async function resolveUsernameMessageLink(
+  communities: Pick<Communities, "open" | "retained">,
+  { username, communityOrigin }: UsernameMessageLink,
+  viewer: string,
+  incoming: AbortSignal,
+): Promise<Result> {
+  const signal = AbortSignal.any([incoming, AbortSignal.timeout(15_000)]);
+  signal.throwIfAborted();
+  const scope = { viewer, communityOrigin };
+  // open() checks membership before acquiring a session. The regular scoped
+  // navigation selects the community only after we have a recipient.
+  let relay: ReturnType<Communities["open"]>;
+  try {
+    relay = communities.open(communityOrigin);
+  } catch (error) {
+    if (error instanceof RelayPolicyError) return { fail: "denied" };
+    throw error;
+  }
+  if (!relay) return { fail: "denied" };
+  const connection = await waitFor(
+    () => {
+      const current = relay.snapshot();
+      if (current.status === "error" && !current.retrying)
+        throw new Error("The community could not connect.");
+      if (
+        current.status === "ready" &&
+        !current.cached &&
+        current.origin === communityOrigin &&
+        current.viewer === viewer
+      )
+        return current;
+    },
+    relay.subscribe,
+    signal,
+  );
+  const { session } = connection;
+  // Cold-start roster admission invalidates in-flight reads. Wait for a
+  // complete roster before looking up this person or deciding to draft.
+  const { channels } = session;
+  await waitFor(
+    () => {
+      const list = channels.list();
+      if (
+        list.status === "ready" &&
+        list.coverage !== "partial" &&
+        list.rosterAsOf !== undefined &&
+        !list.channels.some((channel) => channel.metadataPending)
+      )
+        return true;
+    },
+    channels.subscribeList,
+    signal,
+  );
+  if (communities.retained(scope)?.session !== session)
+    return { fail: "unavailable" };
+  const pubkey = await session.uniqueVerifiedUsername(username, signal);
+  signal.throwIfAborted();
+  if (communities.retained(scope)?.session !== session)
+    return { fail: "unavailable" };
+  if (!pubkey || pubkey === viewer) return { fail: "not-found" };
+  const destination = await messagePerson(session, pubkey, signal);
+  signal.throwIfAborted();
+  if (communities.retained(scope)?.session !== session)
+    return { fail: "unavailable" };
+  return {
+    open:
+      "channelId" in destination
+        ? {
+            version: 1,
+            kind: "conversation",
+            scope,
+            channelId: destination.channelId,
+          }
+        : newMessageTarget(scope, destination.draftTo),
+  };
+}

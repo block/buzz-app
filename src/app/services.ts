@@ -34,6 +34,7 @@ import {
   bindDeepLinks,
   createRejectedLinks,
 } from "../features/navigation/deep-links";
+import { resolveUsernameMessageLink } from "../features/direct-messages/username-link";
 import { bindSearchUsage } from "../features/search/usage";
 import {
   communityDestination,
@@ -513,11 +514,13 @@ export function createServices() {
   // OS deep links; a no-op in the browser build. Invite admission remains in
   // the join dialog, never in navigation or the native queue.
   const rejectedLinks = createRejectedLinks();
-  const deepLinks = {
+  const deepLinks: Parameters<typeof bindDeepLinks>[0] = {
     ...navigationHost,
     invite: invites.open,
     firstRun: invites.firstRun,
     authorize: externalApps.open,
+    resolveUsernameMessage: (link, viewer, signal) =>
+      resolveUsernameMessageLink(communities, link, viewer, signal),
     rejected: rejectedLinks.reject,
     accepted: () => rejectedLinks.clear(),
     // As the router decides: Inbox waits on startup and its own activation.

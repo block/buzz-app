@@ -6,6 +6,7 @@ import {
   bindDeepLinks,
   createDeepLinkShell,
   deepLinkStep,
+  type DeepLinkHost,
   type DeepLinkShell,
 } from "./deep-links";
 import type { OpenTarget } from "./targets";
@@ -152,7 +153,11 @@ it("rejects non-string shell payloads the same way", () => {
 });
 
 type Client = Pick<ClientSnapshot, "status" | "viewer" | "selected">;
-function harness(initial: Client, pending: string[] = []) {
+function harness(
+  initial: Client,
+  pending: string[] = [],
+  resolveUsernameMessage?: DeepLinkHost["resolveUsernameMessage"],
+) {
   const queue = [...pending];
   const watchers = new Set<() => void>();
   const take = vi.fn(async (): Promise<readonly string[]> => queue.splice(0));
@@ -203,6 +208,7 @@ function harness(initial: Client, pending: string[] = []) {
     },
     accepted: vi.fn(),
     authorize: vi.fn(),
+    ...(resolveUsernameMessage && { resolveUsernameMessage }),
   };
   const stop = bindDeepLinks(
     host,
@@ -244,6 +250,118 @@ function harness(initial: Client, pending: string[] = []) {
 const inboxOn = { status: () => "on" as const, subscribe: () => () => {} };
 const ready: Client = { status: "ready", viewer, selected: origin };
 const loading: Client = { status: "loading", selected: null };
+
+const usernameLink = `buzz://dm/open?username=Avery&community=${encodeURIComponent(elsewhere)}`;
+const usernameDm = {
+  version: 1,
+  kind: "conversation",
+  scope: { viewer, communityOrigin: elsewhere },
+  channelId: "avery-dm",
+} as const;
+
+it("waits for identity on launch and opens the verified recipient's scoped destination", async () => {
+  const resolve: NonNullable<DeepLinkHost["resolveUsernameMessage"]> = async (
+    link,
+    account,
+  ) => {
+    expect(link).toEqual({ username: "avery", communityOrigin: elsewhere });
+    expect(account).toBe(viewer);
+    return { open: usernameDm };
+  };
+  const t = harness(loading, [usernameLink], resolve);
+  try {
+    await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(1));
+    expect(t.host.navigation.snapshot().entry.target.kind).toBe("home");
+    t.become(ready);
+    await vi.waitFor(() =>
+      expect(t.host.navigation.snapshot().entry.target).toEqual(usernameDm),
+    );
+  } finally {
+    t.stop();
+  }
+});
+
+it.each([
+  "buzz://dm/open?username=av&community=https%3A%2F%2Frelay.example",
+  "buzz://dm/open?username=avery%40example.org&community=https%3A%2F%2Frelay.example",
+  "buzz://dm/open?username=avery&community=https%3A%2F%2Frelay.example%2Fpath",
+  `${usernameLink}&username=another`,
+])("rejects malformed username links at desktop ingress: %s", async (link) => {
+  const t = harness(ready, [link], async () => ({ open: usernameDm }));
+  try {
+    await vi.waitFor(() => expect(t.host.rejected).toHaveBeenCalled());
+    expect(t.host.navigation.snapshot().entry.target.kind).toBe("home");
+  } finally {
+    t.stop();
+  }
+});
+
+it.each([
+  "a new link",
+  "a user visit",
+  "a community change",
+  "a viewer change",
+])("cancels a pending username lookup on %s", async (reason) => {
+  let signal: AbortSignal | undefined;
+  let complete: (() => void) | undefined;
+  const t = harness(ready, [usernameLink], async (_link, _viewer, active) => {
+    signal = active;
+    // A response can race cancellation. It must not open even if the read
+    // has already returned its target.
+    return new Promise((resolve) => {
+      complete = () => resolve({ open: usernameDm });
+    });
+  });
+  try {
+    await vi.waitFor(() => expect(signal).toBeDefined());
+    if (reason === "a new link") t.arrive("buzz://channel/general");
+    if (reason === "a user visit")
+      await t.host.navigation.open({ version: 1, kind: "settings" });
+    if (reason === "a community change") t.become({ selected: elsewhere });
+    if (reason === "a viewer change") t.become({ viewer: root });
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    complete?.();
+    await settle();
+    expect(t.host.navigation.snapshot().entry.target).not.toEqual(usernameDm);
+  } finally {
+    t.stop();
+  }
+});
+
+it("prefers a new OS link even when an earlier username lookup finishes first", async () => {
+  let finishLookup!: (result: { open: OpenTarget }) => void;
+  let deliver!: (urls: readonly string[]) => void;
+  const resolve = vi.fn(
+    () =>
+      new Promise<{ open: OpenTarget }>((done) => {
+        finishLookup = done;
+      }),
+  );
+  const t = harness(ready, [usernameLink], resolve);
+  try {
+    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+    t.take.mockImplementationOnce(
+      () =>
+        new Promise<readonly string[]>((done) => {
+          deliver = done;
+        }),
+    );
+    t.arrive();
+    await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(2));
+    finishLookup({ open: usernameDm });
+    await settle();
+    deliver(["buzz://channel/general"]);
+    await vi.waitFor(() =>
+      expect(t.host.navigation.snapshot().entry.target).toMatchObject({
+        kind: "conversation",
+        channelId: "general",
+      }),
+    );
+    expect(t.host.navigation.open).toHaveBeenCalledTimes(1);
+  } finally {
+    t.stop();
+  }
+});
 
 it("holds external authorization through startup without adding handshake data to navigation", async () => {
   const link = `buzz://mcp-authorize?${new URLSearchParams({ version: "1", client: "Test app", callback: "http://127.0.0.1:1234/buzz/authorize", state: "A".repeat(43), scope: "read post", code_challenge: "A".repeat(43), code_challenge_method: "S256" })}`;

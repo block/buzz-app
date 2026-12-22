@@ -363,6 +363,11 @@ if that desktop app is up and running.
   **Copy link** on a message, channel, huddle, or repository copies an
   `https://<community>/open/…` link that opens the destination in Buzz and
   renders inline inside that community.
+- **Direct message links.** A desktop link like
+  `buzz://dm/open?username=avery&community=https%3A%2F%2Fchat.example.org`
+  opens your one-to-one conversation with Avery or a draft if you have none.
+  Use a verified username of at least three characters and the secure origin of
+  a community you already joined.
 - **Web links.** Right-click a link in a message to open or copy it. When a
   plugin offers a panel action, it appears below **Copy link**.
   Some web links, such as GitHub pages and apps, open in a Buzz panel. Turn on

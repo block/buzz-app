@@ -2,6 +2,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { npubEncode } from "nostr-tools/nip19";
 import { createRelaySession } from "./session";
 import { createDirectMessages, NeedsHistoryChoice } from "./direct-messages";
+import { resolveUsernameMessageLink } from "../direct-messages/username-link";
+import type { RelaySnapshot } from "./service";
 import type { RelayReader } from "./reader";
 import type { VerifiedProfileAuthority } from "./verified-profile";
 import { keypair, profile, roster, signed, type Key } from "./testing";
@@ -597,6 +599,97 @@ describe("verified names for a search page", () => {
         ...(names.full ? [["full_name", names.full]] : []),
       ],
     });
+  it.each([false, true])(
+    "resolves a username after the initial roster and opens the DM if it exists (%s)",
+    async (existing) => {
+      const viewer = keypair();
+      const recipient = keypair();
+      const relay = keypair();
+      const communityOrigin = "https://chat.example.org";
+      const scope = { viewer: viewer.pubkey, communityOrigin };
+      const discovery = existing
+        ? [
+            signed(relay, {
+              kind: 39000,
+              content: JSON.stringify({ channel_type: "dm" }),
+              tags: [
+                ["d", id],
+                ["t", "dm"],
+              ],
+            }),
+            roster(relay, id, [viewer.pubkey, recipient.pubkey]),
+          ]
+        : [];
+      const openDirectMessage = vi.fn(async () => id);
+      const owner = createRelaySession({
+        viewer: viewer.pubkey,
+        relayAuthor: relay.pubkey,
+        media: () => undefined,
+        query: async (filters) =>
+          discovery.filter((event) =>
+            filters.some((filter) => filter.kinds?.includes(event.kind)),
+          ),
+        searchProfiles: async () => [
+          eventDto(assertion(relay, recipient.pubkey, { display: "avery" })),
+        ],
+        verifiedProfiles: {
+          pubkey: relay.pubkey,
+          multipleIssuers: false,
+          searchable: true,
+        },
+        openDirectMessage,
+        writer: {
+          kinds: [9],
+          sign: async (template) => signed(viewer, template),
+          publish: async () => {
+            throw new Error("Opening a username link cannot publish a message");
+          },
+        },
+      });
+      const connection: RelaySnapshot = {
+        status: "ready",
+        generation: 1,
+        origin: communityOrigin,
+        viewer: viewer.pubkey,
+        session: owner.session,
+      };
+      const communities = {
+        open: () => ({
+          snapshot: () => connection,
+          subscribe: () => () => {},
+          retry() {},
+          tryAgain() {},
+          disconnect() {},
+          async clearCache() {},
+        }),
+        retained: () => connection,
+      };
+      try {
+        owner.session.channels.ensureList();
+        const target = await resolveUsernameMessageLink(
+          communities,
+          { username: "avery", communityOrigin },
+          viewer.pubkey,
+          new AbortController().signal,
+        );
+        expect(target).toMatchObject({
+          open: existing
+            ? { kind: "conversation", scope, channelId: id }
+            : {
+                kind: "page",
+                scope,
+                route: {
+                  params: { kind: "new-message", to: recipient.pubkey },
+                },
+              },
+        });
+        expect(openDirectMessage).toHaveBeenCalledTimes(existing ? 1 : 0);
+      } finally {
+        owner.dispose();
+      }
+    },
+  );
+
   function verifiedSetup(advertised: boolean) {
     const viewer = keypair(),
       relay = keypair(),

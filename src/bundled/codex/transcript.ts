@@ -176,10 +176,7 @@ function item(
               : kindVal && typeof kindVal === "object"
                 ? str((kindVal as Json).type)
                 : "";
-          if (
-            !/^@@\s+-\d+/m.test(diff) &&
-            (kindType === "add" || kindType === "delete")
-          ) {
+          if (kindType === "add" || kindType === "delete") {
             const body = diff ? diff.replace(/\n$/, "").split("\n") : [];
             if (kindType === "add") {
               const prefixed = body.map((l) => `+${l}`).join("\n");

@@ -1118,3 +1118,59 @@ it("treats a thread Codex no longer has as missing, and other failures as errors
     readTranscript(broken.spawn, broken.files, saved, signal),
   ).rejects.toThrow("database is locked");
 });
+
+it("formats added and deleted Codex file changes as unified hunks even when content contains hunk headers", () => {
+  const [mapped] = codexTurns(
+    [
+      turn({
+        items: [
+          {
+            type: "fileChange",
+            id: "fc-multi",
+            status: "completed",
+            changes: [
+              {
+                path: "fix.patch",
+                kind: { type: "add" },
+                diff: "@@ -1 +1 @@\n-old\n+new\n",
+              },
+              {
+                path: "gone.ts",
+                kind: { type: "delete" },
+                diff: "export const gone = true;\n",
+              },
+              {
+                path: "mod.ts",
+                kind: { type: "update" },
+                diff: "@@ -1 +1 @@\n-a\n+b",
+              },
+            ],
+          },
+        ],
+      }),
+    ],
+    conversation,
+  );
+  const tool = mapped?.items[0];
+  expect(tool?.type).toBe("tool");
+  if (tool?.type !== "tool") return;
+  expect(tool.output).toBe(
+    [
+      "--- /dev/null",
+      "+++ b/fix.patch",
+      "@@ -0,0 +1,3 @@",
+      "+@@ -1 +1 @@",
+      "+-old",
+      "++new",
+      "--- a/gone.ts",
+      "+++ /dev/null",
+      "@@ -1,1 +0,0 @@",
+      "-export const gone = true;",
+      "--- a/mod.ts",
+      "+++ b/mod.ts",
+      "@@ -1 +1 @@",
+      "-a",
+      "+b",
+    ].join("\n"),
+  );
+});

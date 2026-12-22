@@ -193,6 +193,7 @@ msgstr "Send message"
 msgid "Sending message"
 msgstr "Sending message"
 
+#: src/app/App.tsx
 #: src/app/Settings.tsx
 #: src/app/shell/SearchSettings.tsx
 msgid "Settings"

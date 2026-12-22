@@ -68,6 +68,7 @@ import {
   type LinkedInstalledDetails,
 } from "./LinkedPluginOverview";
 import { SettingsSidebar } from "./SettingsSidebar";
+import { useLingui } from "@lingui/react/macro";
 import { pendingManaged } from "../plugins/managed";
 import { RecoveryScreen } from "./RecoveryScreen";
 import { PageView } from "../features/pages/PageView";
@@ -357,6 +358,7 @@ function WorkspacePage({
 
 function ConnectedAppContent({ services }: { services: AppServices }) {
   const { plugins } = services;
+  const { t, i18n } = useLingui();
   const [workspaceElement, setWorkspaceElement] =
     useState<HTMLDivElement | null>(null);
   const startup = useSyncExternalStore(plugins.subscribe, plugins.startup);
@@ -1506,7 +1508,8 @@ function ConnectedAppContent({ services }: { services: AppServices }) {
         <Dialog
           // The inert launch surface would swallow the modal's initial focus.
           open={settingsModal && !launching}
-          title="Settings"
+          // The dialog chrome owns the heading, and its text names the dialog.
+          title={<span lang={i18n.locale}>{t`Settings`}</span>}
           visit
           closeLabel="Close Settings"
           size="expanded"

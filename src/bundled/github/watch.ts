@@ -553,6 +553,7 @@ export function snapshotOf(
   if (!head || !feedback) return undefined;
   const read = new Set(feedback.items.map((item) => item.id));
   const known = new Set(seen);
+  const ci = ciOf(state, isManual);
   return {
     state:
       state.state === "merged"
@@ -562,8 +563,9 @@ export function snapshotOf(
           : "OPEN",
     viewer: feedback.viewer,
     head,
-    ...ciOf(state, isManual),
-    failed: state.failed ?? [],
+    ...ci,
+    // GitHub can list a check's cancelled run beside the one that waits.
+    failed: (state.failed ?? []).filter((name) => !ci.waiting.includes(name)),
     ids: seen
       ? feedback.ids.filter((id) => known.has(id) || read.has(id))
       : feedback.ids,

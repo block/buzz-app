@@ -749,12 +749,16 @@ describe("snapshotOf", () => {
 
   it("tells a check that waits on a person from CI by the names it is given", () => {
     const isManual = (name: string) => name === "review-gate";
-    const pending = (finished: string[], names: string[]) =>
+    const pending = (
+      finished: string[],
+      names: string[],
+      failed: string[] = [],
+    ) =>
       snapshotOf(
         state({
           settled: false,
           running: true,
-          failed: [],
+          failed,
           finished,
           pending: names,
         }),
@@ -770,6 +774,13 @@ describe("snapshotOf", () => {
       settled: false,
       running: true,
       pending: ["build"],
+    });
+    // Its cancelled run, listed beside the one that waits, is no failure.
+    const gate = ["review-gate"];
+    expect(pending(["unit", ...gate], gate, gate)).toMatchObject({
+      settled: true,
+      failed: [],
+      waiting: gate,
     });
     // CI that has not reported yet has not passed.
     expect(pending([], ["review-gate"])).toMatchObject({

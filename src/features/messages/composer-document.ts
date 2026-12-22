@@ -232,13 +232,17 @@ export const composerSchema = new Schema<
       attrs: {
         href: {
           validate: (value) => {
-            if (typeof value !== "string" || !composerLinkUrl(value))
+            if (typeof value !== "string" || !composerLinkUrl(value, true))
               throw new RangeError("Invalid link");
           },
         },
       },
       inclusive: false,
-      toDOM: (mark) => ["a", { href: composerLinkUrl(mark.attrs.href) }, 0],
+      toDOM: (mark) => [
+        "a",
+        { href: composerLinkUrl(mark.attrs.href, true) },
+        0,
+      ],
       parseDOM: [
         {
           tag: "a[href]",

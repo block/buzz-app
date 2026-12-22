@@ -88,7 +88,7 @@ export function useCompletionEditor(
   });
   useLayoutEffect(() => {
     const element = input.current;
-    if (!element) return;
+    if (!enabled || !element) return;
     const select = () => observe();
     element.addEventListener("select", select);
     element.ownerDocument.addEventListener("selectionchange", select);
@@ -100,6 +100,7 @@ export function useCompletionEditor(
   useLayoutEffect(() => {
     if (!enabled) invalidate();
     return () => {
+      composing.current = false;
       current.current = undefined;
       ++revision.current;
     };

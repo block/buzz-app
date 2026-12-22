@@ -15,6 +15,7 @@ import { usePanelHeading } from "../../features/panels/PanelHeading";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
   DocumentEditor,
+  type HostDocumentEditorProps,
   type DocumentEditorHandle,
 } from "../../features/messages/DocumentEditor";
 import { LIVE_CANVAS_BYTES } from "../../features/channel-templates/canvas-limits";
@@ -55,6 +56,7 @@ export function CanvasEditor({
   readOnly = false,
   openLink = () => false,
   codeBlocks,
+  renderCompletions,
 }: {
   canvas: ChannelCanvas;
   profiles: ProfileQueries;
@@ -64,6 +66,7 @@ export function CanvasEditor({
   readOnly?: boolean;
   /** Opens a Buzz link in the app; false lets the link open externally. */
   openLink?: (url: string) => boolean;
+  renderCompletions?: HostDocumentEditorProps["renderCompletions"];
   /** Plugin code-block renderers for the View tab. */
   codeBlocks?: ContributionReader<CodeBlockRenderer> | undefined;
 }) {
@@ -483,6 +486,7 @@ export function CanvasEditor({
                   updateDraft(content);
                 }}
                 toolbarAction={saveAction}
+                {...(renderCompletions ? { renderCompletions } : {})}
               />
             )}
             {(error || recovering) && (

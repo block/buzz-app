@@ -294,7 +294,7 @@ it("never runs raw HTML, inline images or unsafe links", () => {
         "",
         "![tracker chart](https://example.test/chart.png)",
         "",
-        "[unsafe](javascript:alert(1)) [creds](https://u:p@example.test/) [safe](https://example.test/doc)",
+        "[unsafe](javascript:alert(1)) [creds](https://u:p@example.test/) [bad profile](nostr:npub1invalid) [safe](https://example.test/doc)",
       ].join("\n")}
     />,
   );

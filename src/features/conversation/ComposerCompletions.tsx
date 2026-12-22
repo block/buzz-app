@@ -173,14 +173,15 @@ function createDisplay() {
   };
 }
 
-// Channel links belong in prose, not inside existing links or code.
-// Run only after a channel trigger matches; ordinary typing does no extra parsing.
-function channelCompletionInProse(
+// Reference links belong in prose, not inside existing links or code.
+// Run only after a relevant trigger matches; ordinary typing does no extra parsing.
+function completionInProse(
   text: string,
   document: ComposerSnapshot | undefined,
   query: CompletionQuery,
+  usage: "chat" | "document",
 ) {
-  const doc = readComposerSnapshot(document);
+  const doc = readComposerSnapshot(document, usage);
   const context = doc ? composerMarkdownContext(doc) : { text, protected: [] };
   const overlaps = (start: number, end: number) =>
     query.start < end && query.end > start;
@@ -221,8 +222,10 @@ export function ComposerCompletions({
   input,
   replace,
   resolved,
+  usage = "chat",
   ...context
 }: CompletionContext & {
+  usage?: "chat" | "document";
   registry: ContributionReader<ComposerCompletion>;
   identityMarks?: ContributionReader<IdentityMark> | undefined;
   editor: CompletionEditor;
@@ -304,11 +307,12 @@ export function ComposerCompletions({
   const open =
     !!match &&
     !!observation &&
-    (match.provider.pluginId !== "buzz.channels" ||
-      channelCompletionInProse(
+    ((usage === "chat" && match.provider.pluginId !== "buzz.channels") ||
+      completionInProse(
         observation.text,
         resolved.document,
         match.query,
+        usage,
       ));
   // A closed popup carries nothing on. A query reopened at the same trigger,
   // after Escape, Backspace through its `@`, a send or a pending-mention hold
@@ -339,6 +343,7 @@ export function ComposerCompletions({
         registry={registry}
         identityMarks={identityMarks}
         display={display}
+        atCaret={usage === "document"}
         provider={match.provider}
         sources={match.sources}
         query={match.query}
@@ -377,8 +382,10 @@ function OwnedCompletion({
   pointerPosition,
   selected,
   setSelected,
+  atCaret,
   ...context
 }: CompletionContext & {
+  atCaret: boolean;
   selected: string | undefined;
   setSelected: Dispatch<SetStateAction<string | undefined>>;
   provider: Contribution<ComposerCompletion>;
@@ -421,7 +428,12 @@ function OwnedCompletion({
     input,
     compact ? 0.375 : 1,
     named
-      ? { preferAbove: true, gap: 4, maxWidth: channel ? 480 : 380 }
+      ? {
+          preferAbove: !atCaret,
+          gap: 4,
+          maxWidth: channel ? 480 : 380,
+          atCaret,
+        }
       : undefined,
   );
   const list = useRef<HTMLDivElement>(null);

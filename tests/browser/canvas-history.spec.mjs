@@ -3,7 +3,8 @@ import {
   openCanvasSource,
   openCanvasHistory,
 } from "./canvas-controls.mjs";
-import { verifyEvent } from "nostr-tools";
+import { generateSecretKey, verifyEvent } from "nostr-tools";
+import { npubEncode } from "nostr-tools/nip19";
 import { openPage } from "./navigation.mjs";
 import { test, expect } from "./fixture.mjs";
 
@@ -362,3 +363,95 @@ for (const outcome of ["saved", "failed after moving focus"]) {
     }
   });
 }
+
+// Native editor selection and portal clicks, through saving and opening real links.
+test("Canvas filters channel and profile links as you type", async ({
+  page,
+  app,
+}) => {
+  const aliceProfile = app.serveProfile(generateSecretKey(), {
+    name: "Alice Example",
+  });
+  const bobProfile = app.serveProfile(generateSecretKey(), {
+    name: "Bob Example",
+  });
+  app.serveMembers("alpha", [aliceProfile.pubkey, bobProfile.pubkey]);
+  const head = app.sign({
+    kind: 40100,
+    content: "Team notes",
+    tags: [["h", "alpha"]],
+    created_at: 1700000000,
+  });
+  let saved = head;
+  await page.route("**/api/relay/primary/query", async (route) => {
+    const filters = route.request().postDataJSON();
+    if (
+      !filters.every(
+        (f) => f.kinds?.includes(40100) || f.ids?.includes(saved.id),
+      )
+    )
+      return route.continue();
+    return route.fulfill({ json: [saved] });
+  });
+  await page.route("**/api/relay/primary/sign", (route) =>
+    route.fulfill({ json: app.sign(route.request().postDataJSON()) }),
+  );
+  await page.route("**/api/relay/primary/publish", async (route) => {
+    const event = route.request().postDataJSON();
+    if (event.kind !== 40100) return route.continue();
+    expect(verifyEvent(event)).toBe(true);
+    expect(event.tags.filter(([key]) => key === "p")).toEqual([]);
+    saved = event;
+    await route.fulfill({ json: { accepted: true, event_id: event.id } });
+  });
+  await page.goto(app.origin);
+  await openPage(page, "Messages");
+  const canvas = page.getByRole("region", { name: "Channel Canvas" });
+  await page.getByRole("button", { name: "View canvas", exact: true }).click();
+  await chooseCanvasMode(canvas, "Editing");
+  const editor = canvas.getByRole("textbox", { name: "Canvas body" });
+  await expect(editor).toHaveText("Team notes");
+  await editor.press("End");
+  await editor.press("Enter");
+  await editor.pressSequentially("See #");
+  const channels = page.getByRole("listbox", { name: "Channel suggestions" });
+  await expect(channels.getByRole("option", { name: "Alpha" })).toBeVisible();
+  await editor.press("Escape");
+  await expect(channels).toHaveCount(0);
+  await expect(editor).toBeFocused();
+  await editor.pressSequentially("Bet");
+  await expect(channels.getByRole("option", { name: "Alpha" })).toHaveCount(0);
+  await expect(channels.getByRole("option", { name: "Beta" })).toBeVisible();
+  await editor.press("Enter");
+  await expect(editor.getByRole("link", { name: "#Beta" })).toHaveAttribute(
+    "href",
+    "buzz://channel/beta",
+  );
+  await editor.pressSequentially("with @");
+  const people = page.getByRole("listbox", { name: "Profile suggestions" });
+  const alice = people.getByRole("option", { name: /Alice Example/ });
+  const bob = people.getByRole("option", { name: /Bob Example/ });
+  await expect(bob).toBeVisible();
+  await editor.pressSequentially("Ali");
+  await expect(alice).toBeVisible();
+  await expect(bob).toHaveCount(0);
+  await alice.click();
+  const profileHref = `nostr:${npubEncode(aliceProfile.pubkey)}`;
+  await expect(
+    editor.getByRole("link", { name: "@Alice Example" }),
+  ).toHaveAttribute("href", profileHref);
+  await expect(editor).toBeFocused();
+  await canvas
+    .getByRole("button", { name: "Save Canvas", exact: true })
+    .click();
+  await chooseCanvasMode(canvas, "Viewing");
+  const view = canvas.getByRole("article", { name: "Saved Canvas" });
+  await expect(view.getByRole("link", { name: "#Beta" })).toHaveAttribute(
+    "href",
+    "buzz://channel/beta",
+  );
+  const profile = view.getByRole("link", { name: "@Alice Example" });
+  await expect(profile).toHaveAttribute("href", profileHref);
+  await profile.click();
+  await expect(page.getByRole("tab", { name: /Alice Example/ })).toBeVisible();
+});

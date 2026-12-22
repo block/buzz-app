@@ -824,6 +824,19 @@ it("explains Attention to a new agent with no switch to turn on", () => {
     screen.queryByRole("button", { name: "Attention status for Bo" }),
   ).toBeNull();
   expect(screen.getByText(/Send Bo a message/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "New Attention" }));
+  fireEvent.change(screen.getByLabelText("Name"), {
+    target: { value: "Release" },
+  });
+  fireEvent.change(screen.getByLabelText("Instructions"), {
+    target: { value: "Check builds" },
+  });
+  const submit = screen.getByRole("button", { name: "Create" });
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Add schedule" }));
+  expect(ctx.agents.save).not.toHaveBeenCalled();
+  fireEvent.click(submit);
+  expect(ctx.agents.save).toHaveBeenCalledTimes(1);
 });
 
 it("says why an agent's watches are not shown", async () => {
@@ -2038,7 +2051,9 @@ it("shows a hosted agent's attention from its provider, without controls", async
   // Its provider runs it: nothing here pauses or deletes it.
   expect(within(page).queryByRole("button", { name: /status for/ })).toBeNull();
   expect(
-    within(page).queryByRole("button", { name: "Edit instructions" }),
+    within(page).queryByRole("button", {
+      name: /Edit Attention|New Attention/,
+    }),
   ).toBeNull();
   // And it keeps no history to show for a watch.
   fireEvent.click(
@@ -2322,9 +2337,8 @@ function editingTab(paused = true, expires: number | null = null) {
 it("shares the latest time across calendar modes and remembers the weekday selection", async () => {
   const user = userEvent.setup();
   editingTab();
-  await user.click(
-    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
-  );
+  await user.click(screen.getByRole("button", { name: /Edit Attention/ }));
+  await user.click(screen.getByRole("button", { name: /Schedule .*17:00/ }));
   const time = screen.getByLabelText(/^Time$/) as HTMLInputElement;
   async function choose(name: string) {
     await user.click(screen.getByRole("combobox", { name: "Repeats" }));
@@ -2349,9 +2363,8 @@ it("shares the latest time across calendar modes and remembers the weekday selec
 
 it("follows a rearm only while the schedule draft is untouched", () => {
   const { rearm } = editingTab();
-  fireEvent.click(
-    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: /Edit Attention/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Schedule .*17:00/ }));
   rearm("18:30");
   const time = screen.getByLabelText(/^Time$/) as HTMLInputElement;
   expect(time.value).toBe("18:30");
@@ -2361,7 +2374,7 @@ it("follows a rearm only while the schedule draft is untouched", () => {
   expect(screen.queryByRole("button", { name: /Keep my draft/ })).toBeNull();
   expect(
     screen
-      .getByRole("button", { name: /Save schedule/ })
+      .getByRole("button", { name: /Save changes/ })
       .hasAttribute("disabled"),
   ).toBe(true);
 });
@@ -2372,9 +2385,8 @@ it("converts a calendar timer without saving its former schedule or promising a 
     false,
     Math.floor(Date.now() / 1000) + 1800,
   );
-  await user.click(
-    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
-  );
+  await user.click(screen.getByRole("button", { name: /Edit Attention/ }));
+  await user.click(screen.getByRole("button", { name: /Schedule .*17:00/ }));
   await user.click(screen.getByRole("combobox", { name: "Repeats" }));
   await user.click(
     await screen.findByRole("option", { name: "At an interval" }),
@@ -2385,11 +2397,14 @@ it("converts a calendar timer without saving its former schedule or promising a 
   await user.click(screen.getByLabelText("Unit"));
   await user.click(await screen.findByRole("option", { name: "Minutes" }));
   expect(screen.getByText(/1 minute after saving/)).toBeTruthy();
-  await user.click(screen.getByRole("button", { name: /Save schedule/ }));
+  await user.click(screen.getByRole("button", { name: /Save changes/ }));
   const { schedule: _, ...base } = timer.value;
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith("local", {
-      attentionExpected: { [timer.slug]: timer },
+      attentionExpected: {
+        [timer.slug]: timer,
+        "interest/release": expect.any(Object),
+      },
       attention: { [timer.slug]: { ...base, interval_secs: 60 } },
     }),
   );
@@ -2397,9 +2412,8 @@ it("converts a calendar timer without saving its former schedule or promising a 
 
 it("previews an existing short interval before validating changes", () => {
   editingTab(false);
-  fireEvent.click(
-    screen.getByRole("button", { name: /Edit schedule for .*30s/ }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: /Edit Attention/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Schedule .*30s/ }));
   const dialog = within(screen.getByRole("dialog"));
   expect(dialog.getByText(/Next scheduled wake:/)).toBeTruthy();
   fireEvent.change(dialog.getByLabelText("Every"), { target: { value: "20" } });
@@ -2411,7 +2425,7 @@ it("previews an existing short interval before validating changes", () => {
 
 it("follows an agent rewrite while the instructions draft is untouched", () => {
   const { revise } = editingTab();
-  fireEvent.click(screen.getByRole("button", { name: /Edit instructions/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Edit Attention/i }));
   const latest = revise();
   expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe(
     latest.value.instructions,
@@ -2425,7 +2439,7 @@ it("follows an agent rewrite while the instructions draft is untouched", () => {
 it("keeps the draft on failure and prevents overwriting a concurrent instruction edit", async () => {
   const { save, interest, revise } = editingTab();
   save.mockRejectedValueOnce(new Error("Offline"));
-  fireEvent.click(screen.getByRole("button", { name: /Edit instructions/i }));
+  fireEvent.click(screen.getByRole("button", { name: /Edit Attention/i }));
   const field = screen.getByRole("textbox") as HTMLTextAreaElement;
   expect(field.value).toBe(interest.value.instructions);
   fireEvent.change(field, { target: { value: "Only report failures." } });
@@ -2458,9 +2472,8 @@ it("keeps the draft on failure and prevents overwriting a concurrent instruction
 
 it("edits only the selected calendar timer and rejects an empty time", async () => {
   const { timer, save } = editingTab();
-  fireEvent.click(
-    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: /Edit Attention/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Schedule .*17:00/ }));
   expect(screen.getByText(/This Interest is paused/)).toBeTruthy();
   const time = screen.getByLabelText(/^Time$/);
   const submit = screen.getByRole("button", { name: /^Save/ });
@@ -2470,7 +2483,10 @@ it("edits only the selected calendar timer and rejects an empty time", async () 
   fireEvent.click(submit);
   await waitFor(() =>
     expect(save).toHaveBeenCalledWith("local", {
-      attentionExpected: { [timer.slug]: timer },
+      attentionExpected: {
+        [timer.slug]: timer,
+        "interest/release": expect.any(Object),
+      },
       attention: {
         [timer.slug]: {
           ...timer.value,
@@ -2479,4 +2495,45 @@ it("edits only the selected calendar timer and rejects an empty time", async () 
       },
     }),
   );
+});
+
+it("cancels a card draft and warns before removing the last schedule", () => {
+  const { save } = editingTab();
+  const edit = screen.getByRole("button", { name: /Edit Attention/ });
+  fireEvent.click(edit);
+  const dialog = within(screen.getByRole("dialog"));
+  for (const remove of dialog.getAllByRole("button", { name: /^Remove / }))
+    fireEvent.click(remove);
+  expect(dialog.getByText(/No scheduled wakes/)).toBeTruthy();
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(edit);
+  expect(
+    within(screen.getByRole("dialog")).getAllByRole("button", {
+      name: /^Schedule /,
+    }),
+  ).toHaveLength(3);
+});
+
+it("reuses schedule IDs and start times after a partial publication", async () => {
+  const { save } = editingTab();
+  save.mockRejectedValueOnce(new Error("Publication interrupted"));
+  fireEvent.click(screen.getByRole("button", { name: /Edit Attention/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.change(dialog.getByLabelText("Instructions"), {
+    target: { value: "Check failures" },
+  });
+  fireEvent.click(dialog.getByRole("button", { name: /Remove .*17:00/ }));
+  fireEvent.click(dialog.getByRole("button", { name: "Add schedule" }));
+  const submit = dialog.getByRole("button", { name: "Save changes" });
+  fireEvent.click(submit);
+  await dialog.findByText(/Some changes may already/);
+  expect(dialog.getByText("Publication interrupted")).toBeTruthy();
+  const batch = save.mock.calls[0]?.[1];
+  expect(Object.keys(batch.attention)).toHaveLength(3);
+  fireEvent.click(submit);
+  expect(save).toHaveBeenLastCalledWith("local", {
+    ...batch,
+    retryAttention: true,
+  });
 });

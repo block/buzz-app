@@ -1,3 +1,4 @@
+import { wakePrompt } from "../agent-harness/wakes";
 import { createHuddleVoices } from "../huddle/voice";
 import {
   createInstallSchedule,
@@ -36518,4 +36519,89 @@ it("derives RegisteredAgentType.agentEnv only from an issued pluginOwner grant",
   expect(byKey.get("example.granted/custom")?.agentEnv).toBe(true);
   expect(byKey.get("example.plain/custom")?.agentEnv).toBeUndefined();
   expect(byKey.get("example.forged/custom")?.agentEnv).toBeUndefined();
+});
+
+it("saves one Attention card, delivers its current instructions and safely retries a partial batch", async () => {
+  const { service, storage } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const timer = {
+    type: "timer" as const,
+    interest_id: "default",
+    prompt: "Also inspect logs.",
+    enabled: true,
+    armed_at: nowSeconds(),
+    interval_secs: 1800,
+    max_occurrences: null,
+    expires_at: null,
+  };
+  await service.save(bot, {
+    attention: { "watch/move": timer, "watch/remove": timer },
+  });
+  const before = service.find(bot)?.attention;
+  const parent = before?.["interest/default"],
+    move = before?.["watch/move"],
+    remove = before?.["watch/remove"];
+  if (parent?.value.type !== "interest" || !move || !remove)
+    throw new Error("missing card");
+  const updated = { ...parent.value, instructions: "Report failures only." };
+  const added = {
+    ...timer,
+    prompt: "Follow the current Interest instructions.",
+  };
+  const batch = {
+    attentionExpected: {
+      "interest/default": parent,
+      "watch/move": move,
+      "watch/remove": remove,
+      "watch/add": null,
+    },
+    attention: {
+      "watch/remove": null,
+      "interest/default": updated,
+      "watch/move": { ...timer, interval_secs: 3600 },
+      "watch/add": added,
+    },
+  };
+  await service.save(bot, batch);
+  const saved = readRecords(storage)[bot]?.attention;
+  expect(saved?.["watch/channel"]).toEqual(before?.["watch/channel"]);
+  expect(saved?.["watch/remove"]).toBeUndefined();
+  expect(saved?.["watch/move"]?.value).toEqual(batch.attention["watch/move"]);
+  expect(saved?.["watch/add"]?.value).toEqual(added);
+  const handle = {
+    attention: {
+      show: async (slug: string) => ({ object: saved?.[slug]?.value }),
+    },
+  } as unknown as AgentHandle;
+  for (const [id, t] of [
+    ["move", timer],
+    ["add", added],
+  ] as const) {
+    const text = await wakePrompt(
+      handle,
+      { type: "timer", slug: `watch/${id}`, timer: t, spent: false },
+      id,
+      () => true,
+      { standalone: true },
+    );
+    expect(text).toContain(updated.instructions);
+    expect(text).toContain(t.prompt);
+  }
+  await expect(service.save(bot, batch)).rejects.toThrow(/changed/);
+  const retry = {
+    ...batch,
+    retryAttention: true,
+    attentionExpected: { ...batch.attentionExpected, "watch/last": null },
+    attention: { ...batch.attention, "watch/last": added },
+  };
+  await service.save(bot, retry);
+  const after = readRecords(storage)[bot]?.attention;
+  expect(after?.["watch/add"]).toEqual(saved?.["watch/add"]);
+  expect(after?.["watch/last"]?.value).toEqual(added);
+  await service.save(bot, {
+    attention: { "watch/add": null, "watch/move": null, "watch/last": null },
+  });
+  expect(
+    readRecords(storage)[bot]?.attention["interest/default"]?.value,
+  ).toEqual(updated);
 });

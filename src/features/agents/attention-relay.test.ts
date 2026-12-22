@@ -1345,3 +1345,29 @@ it("waits longer after each failed Find in a row", async () => {
     vi.useRealTimers();
   }
 });
+
+it("reports a partial card publication and keeps the accepted revisions", async () => {
+  const r = relay();
+  r.answer(() =>
+    r.sent.length === 2
+      ? {
+          status: "refused",
+          refusal: "invalid",
+          message: "invalid: interrupted",
+        }
+      : undefined,
+  );
+  const edits = [
+    { slug: "interest/x", value: interest },
+    { slug: "watch/first", value: timer },
+    { slug: "watch/second", value: timer },
+  ];
+  await expect(publishChanges(r.io, await r.set(), edits)).rejects.toThrow();
+  expect(Object.keys((await r.set()).attention).sort()).toEqual([
+    "interest/x",
+    "watch/first",
+  ]);
+  r.answer(undefined);
+  await publishChanges(r.io, await r.set(), edits.slice(2));
+  expect(r.sent).toHaveLength(3);
+});

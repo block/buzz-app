@@ -510,10 +510,25 @@ const ownRecord = (
 /** `record` with the owner's `change` to its settings; throws when the
  * change is not valid for it. */
 function changed(record: AgentRecord, change: AgentChange): AgentRecord {
+  const applied = new Set<string>();
   for (const [slug, expected] of Object.entries(
     change.attentionExpected ?? {},
   )) {
-    if (JSON.stringify(record.attention[slug]) !== JSON.stringify(expected))
+    const current = record.attention[slug];
+    if (
+      change.retryAttention &&
+      !record.skipped?.[slug] &&
+      change.attention?.[slug] !== undefined &&
+      JSON.stringify(current?.value ?? null) ===
+        JSON.stringify(change.attention[slug])
+    ) {
+      applied.add(slug);
+      continue;
+    }
+    if (
+      record.skipped?.[slug] ||
+      JSON.stringify(current ?? null) !== JSON.stringify(expected)
+    )
       throw new Error("Attention changed. Review it and try again.");
   }
   let next = record;
@@ -523,6 +538,7 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
     next = change.attentionEnabled ? { ...rest, attentionEnabled: true } : rest;
   }
   for (const [slug, value] of Object.entries(change.attention ?? {})) {
+    if (applied.has(slug)) continue;
     const prior = change.attentionExpected?.[slug]?.value;
     const restart = change.restart?.includes(slug);
     const history = next.attentionHistory;

@@ -1007,9 +1007,12 @@ records. Docs does not migrate Canvas or the separate Shared notes format.
 
 Ask an agent to keep an eye on something, such as "tell me when CI finishes on
 this PR." The agent's **Attention** tab lists what it's following, and you can
-pause or delete each item there. For local agents, choose **Edit** beside
-Instructions to update an Interest’s Markdown or **Edit** on a recurring
-timer’s row. Choose **Every day**, **Selected days**, or **At an interval**.
+pause or delete each item there. For local agents, choose **New Attention**
+and enter a name and instructions. Choose **Add schedule**, then **Create**.
+Choose **Edit** beside an existing title to change instructions and add,
+move, or remove schedules together. Removing the last schedule keeps the
+card and its other triggers. Custom timer prompts still accompany the
+current instructions at each wake. Choose **Every day**, **Selected days**, or **At an interval**.
 You can switch from every 30 minutes to 9 AM daily and back. Changing an
 existing interval keeps the pending wake. Switching to an interval starts a
 new countdown. Check the preview before saving. Your edits keep the timer’s

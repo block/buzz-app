@@ -247,7 +247,20 @@ function createAttentionComponents({
           aria-label={`Interest ${label}`}
         >
           <div className="attention-interest-head">
-            <h4 className="text-label">{label}</h4>
+            <div className="flex min-w-0 items-center gap-2">
+              <h4 className="text-label wrap-anywhere">{label}</h4>{" "}
+              {!readOnly && interest.type === "interest" && (
+                <Button
+                  {...button}
+                  aria-label={`Edit Attention for ${label}`}
+                  onClick={(event) =>
+                    edit({ object, trigger: event.currentTarget, label })
+                  }
+                >
+                  Edit
+                </Button>
+              )}
+            </div>
             {readOnly ? (
               <div className="attention-actions">
                 <StaticStatus
@@ -293,8 +306,6 @@ function createAttentionComponents({
           <ul className="attention-list" aria-label={`${label} watches`}>
             {subscriptions.map((object) => (
               <Subscription
-                interestLabel={label}
-                edit={edit}
                 key={object.slug}
                 agent={agent}
                 slug={object.slug}
@@ -310,17 +321,6 @@ function createAttentionComponents({
           </ul>
           <div className="attention-section-label flex items-center justify-between">
             <h5 className="text-caption text-subtle">Instructions</h5>
-            {!readOnly && interest.type === "interest" && (
-              <Button
-                {...button}
-                aria-label="Edit instructions"
-                onClick={(event) =>
-                  edit({ object, trigger: event.currentTarget, label })
-                }
-              >
-                Edit
-              </Button>
-            )}
           </div>
           <Instructions instructions={instructions} />
         </section>
@@ -347,6 +347,16 @@ function createAttentionComponents({
     const find = (id: string) => channels.find((channel) => channel.id === id);
     const name = (id: string) => find(id)?.name ?? `Channel ${id.slice(0, 8)}`;
     const [editing, edit] = React.useState<EditTarget>();
+    const create = !readOnly && (
+      <Button
+        size="sm"
+        onClick={(event) =>
+          edit({ trigger: event.currentTarget, label: "New Attention" })
+        }
+      >
+        New Attention
+      </Button>
+    );
     const { interests, watches, orphans } = attentionOf(agent.attention);
     const skipped = Object.values(agent.skipped ?? {});
     const empty =
@@ -387,6 +397,7 @@ function createAttentionComponents({
             />
           </section>
         </SettingsGroup>
+        {!empty && create && <div className="flex justify-end">{create}</div>}
         {agent.attentionProblem && (
           <p role="status" className="text-body-sm text-subtle">
             {agent.attentionProblem}
@@ -463,6 +474,7 @@ function createAttentionComponents({
         )}
         {empty && (
           <AttentionEmptyState
+            action={create}
             name={agent.name}
             picture={agent.picture}
             community={agent.relay || undefined}

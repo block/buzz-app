@@ -1,3 +1,4 @@
+import { CaretRightIcon } from "../../shared/design-system/icons";
 import { TimeZonePicker } from "../../features/profiles/TimeZoneField";
 import { useToastNotification } from "../../shared/design-system/ui/Toast";
 import { Field } from "../../shared/design-system/ui/Field";
@@ -16,7 +17,6 @@ import {
 } from "../../features/agents/attention";
 import {
   WEEKDAYS,
-  describeCalendar,
   type CalendarSchedule,
   sameSchedule,
 } from "../../features/agents/calendar";
@@ -33,7 +33,7 @@ import { recurrence, scheduledWake } from "./presentation";
 import type { Agent } from "./model";
 
 export type EditTarget = {
-  object: AttentionObject;
+  object?: AttentionObject;
   trigger: HTMLElement | null;
   label: string;
 };
@@ -222,7 +222,7 @@ function Schedule({
 
 function preview(
   timer: TimerWatch,
-  prior: TimerWatch,
+  prior: TimerWatch | undefined,
   agent: Agent,
   slug: string,
   now: number,
@@ -242,6 +242,7 @@ function preview(
   if (timerSpent(timer, result, now)) return "No wakes remain on this timer.";
   const keepsWake =
     !timer.schedule &&
+    !!prior &&
     !prior.schedule &&
     (!state || state.armedAt === timer.armed_at);
   if (next <= now)
@@ -250,7 +251,7 @@ function preview(
       : "The next wake is overdue.";
   if (
     !timer.schedule &&
-    prior.schedule &&
+    (!prior || prior.schedule) &&
     next === now + timer.interval_secs &&
     timer.armed_at <= now
   ) {
@@ -264,7 +265,7 @@ function preview(
   if (!Number.isFinite(date.getTime()))
     return "The next wake is outside the supported date range.";
   const when = scheduledWake(next, zone);
-  return keepsWake && timer.interval_secs !== prior.interval_secs
+  return keepsWake && timer.interval_secs !== prior?.interval_secs
     ? `Next wake stays at ${when}. The new interval starts after that wake.`
     : `Next scheduled wake: ${when}.`;
 }
@@ -283,189 +284,363 @@ export function AttentionEditor({
   fallback: React.RefObject<HTMLElement | null>;
 }) {
   const { trigger, label } = target;
-  const [object, setObject] = React.useState(target.object);
+  const [slug] = React.useState(
+    () => target.object?.slug ?? `interest/${crypto.randomUUID()}`,
+  );
+  const creating = !target.object;
+  const id = slug.slice("interest/".length);
+  const [name, setName] = React.useState("");
+  const [base, setBase] = React.useState(target.object);
+  const [instructions, setInstructions] = React.useState(
+    target.object?.value.type === "interest"
+      ? target.object.value.instructions
+      : "",
+  );
+  const [expanded, expand] = React.useState<string>();
+  const controls = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    if (expanded) controls.current?.scrollIntoView?.({ block: "nearest" });
+  }, [expanded]);
+  const [edits, setEdits] = React.useState<Record<string, Row>>({});
+  const [failed, setFailed] = React.useState<Batch>();
   const notify = useToastNotification();
-  const { slug, value } = object;
-  const [draft, setDraft] = React.useState(value);
   const action = useAction();
-  const current = agent.attention[slug];
-  const conflict = JSON.stringify(current) !== JSON.stringify(object);
   const now = Math.floor(Date.now() / 1000);
-  const latest = current?.value;
-  const dirty =
-    draft.type === "timer" && value.type === "timer"
-      ? draft.interval_secs !== value.interval_secs ||
-        !sameSchedule(draft.schedule, value.schedule)
-      : draft !== value && JSON.stringify(draft) !== JSON.stringify(value);
-  const rebased =
-    latest?.type === "interest" && draft.type === "interest"
-      ? { ...latest, instructions: draft.instructions }
-      : latest?.type === "timer" &&
-          draft.type === "timer" &&
-          value.type === "timer" &&
-          (!dirty || latest.armed_at === value.armed_at) &&
-          latest.max_occurrences !== 1 &&
-          agent.timers[slug]?.delivery !== "uncertain" &&
-          !timerSpent(
-            latest,
-            timerState(latest, agent.timers[slug], now),
-            now,
-          ) &&
-          latest.interest_id === draft.interest_id
-        ? withTiming(latest, draft.schedule ?? draft.interval_secs)
-        : undefined;
-  useAgentSaveState(dirty, action.pending);
-  if (!dirty && !action.pending && conflict && current && rebased) {
-    setObject(current);
-    setDraft(current.value);
-  }
-  const unavailable =
-    value.type === "timer" &&
-    (agent.timers[slug]?.delivery === "uncertain" ||
-      timerSpent(value, timerState(value, agent.timers[slug], now), now));
-  const error =
-    draft.type === "timer" && draft.schedule && !draft.schedule.time
-      ? "Enter a time."
-      : draft.type === "timer" &&
-          draft.interval_secs !== undefined &&
-          dirty &&
-          (draft.interval_secs < 60 || draft.interval_secs > 31536000)
-        ? "Choose an interval between one minute and 365 days."
-        : draft.type === "interest" && !draft.instructions.trim()
-          ? "Enter instructions."
-          : draft.type === "timer" && draft.schedule?.days?.length === 0
-            ? "Choose at least one day."
-            : (validateObject(slug, draft) ?? zoneProblem(draft));
-  const title =
-    draft.type === "interest" ? "Edit instructions" : "Edit schedule";
-  const cancel = () => {
-    if (!action.pending) close();
+  const current = agent.attention[slug];
+  const original = base?.value.type === "interest" ? base.value : undefined;
+  const textChanged = instructions !== (original?.instructions ?? "");
+  const interest = {
+    ...(original ?? { type: "interest" as const, title: name.trim() }),
+    instructions,
   };
+  const expected: Batch["attentionExpected"] = { [slug]: base ?? null };
+  const changes: Batch["attention"] = {};
+  const removals: Batch["attention"] = {};
+  if (creating || textChanged) changes[slug] = interest;
+  function accepted(key: string) {
+    return (
+      failed?.attention[key] !== undefined &&
+      equal(agent.attention[key]?.value ?? null, failed.attention[key])
+    );
+  }
+  const changedParent = !equal(current, base) && !accepted(slug);
+  if (
+    !creating &&
+    changedParent &&
+    !textChanged &&
+    !action.pending &&
+    current?.value.type === "interest"
+  ) {
+    setBase(current);
+    setInstructions(current.value.instructions);
+  }
+  const rows: Record<string, Row> = {};
+  for (const object of Object.values(agent.attention)) {
+    const timer = object.value;
+    if (timer.type === "timer" && timer.interest_id === id)
+      rows[object.slug] = { object, timer };
+  }
+  Object.assign(rows, edits);
+  let conflict = false;
+  let count = 0;
+  const scheduleRows = Object.entries(rows).map(([key, row]) => {
+    const { object, removed } = row;
+    const prior = object?.value.type === "timer" ? object.value : undefined;
+    const timer = prior ? row.timer : { ...row.timer, armed_at: now };
+    const changed =
+      removed ||
+      !prior ||
+      timer.interval_secs !== prior.interval_secs ||
+      !sameSchedule(timer.schedule, prior.schedule);
+    const unavailable =
+      prior &&
+      (prior.max_occurrences === 1 ||
+        agent.timers[key]?.delivery === "uncertain" ||
+        timerSpent(prior, timerState(prior, agent.timers[key], now), now));
+    if (!removed) count++;
+    if (changed) {
+      expected[key] = object ?? null;
+      if (removed) removals[key] = null;
+      else changes[key] = timer;
+      if (
+        unavailable ||
+        (!equal(agent.attention[key], object) && !accepted(key))
+      )
+        conflict = true;
+    }
+    const error =
+      removed || !changed
+        ? undefined
+        : timer.schedule && !timer.schedule.time
+          ? "Enter a time."
+          : timer.schedule?.days?.length === 0
+            ? "Choose at least one day."
+            : timer.interval_secs !== undefined &&
+                (timer.interval_secs < 60 || timer.interval_secs > 31536000)
+              ? "Choose an interval between one minute and 365 days."
+              : (validateObject(key, timer) ?? zoneProblem(timer));
+    const open = expanded === key;
+    const title = error ? "Incomplete schedule" : recurrence(timer);
+    function update(next?: Row) {
+      const copy = { ...edits };
+      if (next) copy[key] = next;
+      else delete copy[key];
+      setEdits(copy);
+    }
+    return {
+      error,
+      element: (
+        <div key={key} className="grid min-w-0 gap-1">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            {unavailable || removed ? (
+              <span className="wrap-anywhere">
+                {title} {removed ? "(removed)" : "(read only)"}
+              </span>
+            ) : (
+              <button
+                type="button"
+                className="attention-heading"
+                aria-expanded={open}
+                aria-label={`Schedule ${title}`}
+                onClick={() => expand(open ? undefined : key)}
+              >
+                <CaretRightIcon
+                  size={16}
+                  aria-hidden={true}
+                  className={open ? "rotate-90" : ""}
+                />
+                <span className="wrap-anywhere">{title}</span>
+              </button>
+            )}
+            {!unavailable && (
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={`${removed ? "Undo removal of" : "Remove"} ${title}`}
+                onClick={() => {
+                  update(
+                    prior && (!removed || edits[key]?.timer !== prior)
+                      ? { ...row, removed: !removed }
+                      : undefined,
+                  );
+                  if (open) expand(undefined);
+                }}
+              >
+                {removed ? "Undo" : "Remove"}
+              </Button>
+            )}
+          </div>
+          {!removed && timer.prompt !== CARD_PROMPT && (
+            <p className="text-caption text-subtle wrap-anywhere">
+              Uses custom instructions
+              {open ? ` in addition to this card. ${timer.prompt}` : ""}
+            </p>
+          )}
+          {open && !removed && !timer.channel && (
+            <p className="text-caption text-subtle">
+              Runs independently outside a conversation.
+            </p>
+          )}
+          {open && !removed && !unavailable && (
+            <div ref={controls} className="grid min-w-0 gap-3">
+              <Schedule
+                key={JSON.stringify(object)}
+                timer={timer}
+                change={(next) =>
+                  update(
+                    prior &&
+                      sameSchedule(prior.schedule, next.schedule) &&
+                      prior.interval_secs === next.interval_secs
+                      ? undefined
+                      : { ...row, timer: next },
+                  )
+                }
+              />
+              {!error && (
+                <p className="text-subtle" role="status">
+                  {preview(timer, prior, agent, key, now)}
+                </p>
+              )}
+            </div>
+          )}
+          {problem(error ?? "")}
+        </div>
+      ),
+    };
+  });
+  const dirty = textChanged || !!name || Object.keys(edits).length > 0;
+  useAgentSaveState(dirty, action.pending);
+  const error =
+    creating && !name.trim()
+      ? "Enter a name."
+      : !instructions.trim()
+        ? "Enter instructions."
+        : validateObject(slug, interest);
+  function add() {
+    const key = `watch/${crypto.randomUUID()}`;
+    setEdits({
+      ...edits,
+      [key]: {
+        timer: {
+          type: "timer",
+          interest_id: id,
+          prompt: CARD_PROMPT,
+          armed_at: now,
+          enabled: true,
+          max_occurrences: null,
+          expires_at: null,
+          schedule: {
+            time: "09:00",
+            time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          },
+        },
+      },
+    });
+    expand(key);
+  }
+  async function save() {
+    const batch: Batch = {
+      attentionExpected: expected,
+      attention: { ...removals, ...changes },
+    };
+    // A retry must address the same schedules, including the original start.
+    if (failed)
+      for (const [key, value] of Object.entries(batch.attention)) {
+        const sent = failed.attention[key];
+        if (value?.type === "timer" && sent?.type === "timer" && !expected[key])
+          batch.attention[key] = { ...value, armed_at: sent.armed_at };
+      }
+    try {
+      await agents.save(
+        agent.key,
+        failed && equal(batch, failed)
+          ? { ...batch, retryAttention: true }
+          : batch,
+      );
+    } catch (reason) {
+      setFailed(batch);
+      throw reason;
+    }
+    notify(creating ? "Attention created." : "Changes saved.", "success");
+    close();
+  }
   return (
     <Dialog
       open
-      title={title}
-      size={draft.type === "interest" ? "wide" : "default"}
-      description={
-        value.type === "timer" ? `${label}, ${recurrence(value)}` : label
-      }
+      title={creating ? "New Attention" : "Edit Attention"}
+      size="medium"
+      height="stable-tall"
+      description={creating ? "Choose when this agent should wake." : label}
       onEscape={() => dirty}
       dismissOnOutsideClick={false}
       preventClose={action.pending}
       onOpenChange={(open) => {
-        if (!open) cancel();
+        if (!open && !action.pending) close();
       }}
       finalFocus={() =>
         trigger?.isConnected ? trigger : (fallback.current ?? false)
       }
       actions={
         <>
-          <Button disabled={action.pending} onClick={cancel}>
+          <Button disabled={action.pending} onClick={close}>
             Cancel
           </Button>
           <Button
             variant="primary"
             loading={action.pending}
-            disabled={!dirty || !!error || conflict || unavailable}
-            onClick={() =>
-              void action.run(async () => {
-                await agents.save(agent.key, {
-                  attentionExpected: { [slug]: object },
-                  attention: { [slug]: draft },
-                });
-                notify(
-                  draft.type === "interest"
-                    ? "Instructions saved."
-                    : "Schedule saved.",
-                  "success",
-                );
-                close();
-              })
+            disabled={
+              !dirty ||
+              !!error ||
+              changedParent ||
+              conflict ||
+              scheduleRows.some((row) => row.error) ||
+              (creating && !count)
             }
+            onClick={() => void action.run(save)}
           >
-            {draft.type === "interest" ? "Save instructions" : "Save schedule"}
+            {creating ? "Create" : "Save changes"}
           </Button>
         </>
       }
     >
-      <div className="grid min-w-0 gap-3 text-body-sm">
-        <fieldset disabled={action.pending} className="grid min-w-0 gap-3">
-          {draft.type === "interest" && (
-            <>
-              <Textarea
-                autoFocus
-                aria-label="Instructions"
-                rows={14}
-                value={draft.instructions}
-                onChange={(e) =>
-                  setDraft({ ...draft, instructions: e.target.value })
-                }
-              />
-              <p className="text-subtle">
-                Markdown supported. Changes apply on the next wake. Schedules
-                stay the same.
-              </p>
-            </>
+      <fieldset
+        disabled={action.pending}
+        className="grid min-w-0 gap-3 text-body-sm"
+      >
+        {creating && (
+          <Field label="Name">
+            <Input
+              autoFocus
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </Field>
+        )}
+        <Field label="Instructions">
+          <Textarea
+            autoFocus={!creating}
+            rows={3}
+            value={instructions}
+            onChange={(event) => setInstructions(event.target.value)}
+          />
+        </Field>
+        {dirty && problem(error ?? "")}
+        <h4 className="text-label">Schedules</h4>
+        {scheduleRows.map((row) => row.element)}
+        {!count && (
+          <p role="status">
+            {creating
+              ? "Add a schedule to create this Attention."
+              : "No scheduled wakes. This Attention and any other triggers will stay in place."}
+          </p>
+        )}
+        <div>
+          <Button size="sm" onClick={add}>
+            Add schedule
+          </Button>
+        </div>
+        {!action.pending &&
+          conflict &&
+          problem(
+            "A schedule changed or is no longer editable. Copy your changes and reopen this card.",
           )}
-          {draft.type === "timer" && (
-            <>
-              <Schedule
-                key={JSON.stringify(value)}
-                timer={draft}
-                change={setDraft}
-              />
-              {!error &&
-                !unavailable &&
-                !conflict &&
-                value.type === "timer" && (
-                  <p className="text-subtle" role="status">
-                    {preview(draft, value, agent, slug, now)}
-                  </p>
-                )}
-            </>
-          )}
-        </fieldset>
-        {problem(error ?? "")}
-        {!action.pending && conflict && (
-          <div role="alert" className="grid gap-2">
-            <p>
-              {current
-                ? "This was updated after you opened it. Nothing was saved. Review the current version before continuing."
-                : "This item was removed. You can still copy your draft."}
-            </p>
-            {dirty && current && rebased && (
-              <Button
-                onClick={() => {
-                  setObject(current);
-                  setDraft(rebased);
-                  action.reset();
-                }}
-              >
-                Keep my draft against this version
-              </Button>
-            )}
-            {current && (
-              <div className="whitespace-pre-wrap wrap-anywhere">
-                Current version:{" "}
-                {current.value.type === "interest"
-                  ? current.value.instructions
-                  : current.value.type === "timer"
-                    ? current.value.schedule
-                      ? describeCalendar(current.value.schedule)
-                      : `Every ${current.value.interval_secs} seconds`
-                    : current.value.type}
-              </div>
+        {!action.pending && changedParent && (
+          <div role="alert" className="grid gap-2 wrap-anywhere">
+            {current?.value.type === "interest" && !creating ? (
+              <>
+                <p>Current version: {current.value.instructions}</p>
+                <Button
+                  onClick={() => {
+                    setBase(current);
+                    action.reset();
+                  }}
+                >
+                  Keep my draft against this version
+                </Button>
+              </>
+            ) : (
+              "This Attention changed. You can still copy your draft."
             )}
           </div>
         )}
-        {unavailable &&
-          problem(
-            agent.timers[slug]?.delivery === "uncertain"
-              ? "Delivery is uncertain. This timer can’t be rescheduled."
-              : "This timer has expired or has no wakes left.",
-          )}
         {problem(action.error)}
-      </div>
+        {action.error && failed && Object.keys(failed.attention).length > 1 && (
+          <p>
+            Some changes may already be saved. Retry to finish the remaining
+            changes.
+          </p>
+        )}
+      </fieldset>
     </Dialog>
   );
+}
+
+const CARD_PROMPT = "Follow the current Interest instructions.";
+type Row = { object?: AttentionObject; timer: TimerWatch; removed?: boolean };
+type Batch = {
+  attentionExpected: Record<string, AttentionObject | null>;
+  attention: Record<string, AttentionObject["value"] | null>;
+};
+function equal(a: unknown, b: unknown) {
+  return JSON.stringify(a) === JSON.stringify(b);
 }

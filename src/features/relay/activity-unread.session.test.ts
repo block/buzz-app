@@ -1094,8 +1094,9 @@ function behindBusyChannels(flags?: unknown) {
   const byId: string[][] = [];
   const edited: string[][] = [];
   const relay = {
-    /** What the repair's read returns. */
+    /** What the repair's read returns, once `heldSample` resolves. */
     sample: [] as RelayEvent[],
+    heldSample: undefined as Promise<void> | undefined,
     fails: false,
     /** Holds each read by id until it resolves. */
     held: undefined as Promise<void> | undefined,
@@ -1118,6 +1119,8 @@ function behindBusyChannels(flags?: unknown) {
       );
       byId.push(...named);
       if (named.length) await relay.held;
+      if (filters.some((filter) => filter["#h"] && filter.include_aux))
+        await relay.heldSample;
       return filters.flatMap((filter) => {
         if (filter.authors?.includes(viewer.pubkey) && filter["#e"])
           return [own];
@@ -1289,19 +1292,31 @@ it("missed messages are read one pass at a time, and only new ones until the nex
   expect(h.byId.slice(3)).toEqual([[gone]]);
 });
 
-it("edits are read once both message reads finish, and not after a repair that evicts", async () => {
+it("edits are read once neither message read is running, and not after a repair that evicts", async () => {
   const h = behindBusyChannels(CARRIED_FLAGS);
   const found = message(h.peer, CHANNEL, "in the sample", 16);
-  let release = () => {};
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+  let releaseIds = () => {};
+  let releaseSample = () => {};
   h.upstream.sample = [found];
   h.upstream.held = new Promise((resolve) => {
-    release = resolve;
+    releaseIds = resolve;
   });
   await h.session.unread.ensure();
   await vi.waitFor(() => expect(h.byId).toHaveLength(1));
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await settle();
   expect(h.edited).toEqual([]);
-  release();
+  h.upstream.heldSample = new Promise((resolve) => {
+    releaseSample = resolve;
+  });
+  const repair = h.session.unread.refresh();
+  await settle();
+  releaseIds();
+  await vi.waitFor(() => expect(h.unread()).not.toHaveLength(0));
+  await settle();
+  expect(h.edited).toEqual([]);
+  releaseSample();
+  await repair;
   await vi.waitFor(() => expect(h.edited).toHaveLength(1));
   expect(h.edited[0]).toEqual(expect.arrayContaining([found.id, h.dm.id]));
 
@@ -1312,6 +1327,6 @@ it("edits are read once both message reads finish, and not after a repair that e
   h.receive(large.slice(0, 4));
   h.upstream.sample = large.slice(4);
   await h.session.unread.refresh();
-  await new Promise((resolve) => setTimeout(resolve, 50));
+  await settle();
   expect(h.edited).toHaveLength(1);
 });

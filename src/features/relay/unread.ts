@@ -3575,27 +3575,34 @@ export function createUnread({
   let evictions = 0;
   /** `evictions` when the last successful repair began. */
   let settledEvictions = 0;
+  let readingEdits = false;
   /** Reads their edits: the relay honors `include_aux` only on window and
-   * thread reads. Runs after the messages, one page at a time. The original
-   * text stays if a page fails, or if its edits would push messages out of a
-   * full window; the pages after it wait for the next pass. */
+   * thread reads. One page at a time, and only while no message read needs the
+   * slot. The original text stays if a page fails, or if its edits would push
+   * messages out of a full window; the pages after it wait for the next pass. */
   async function readEdits() {
-    // After a failed repair, edits would mark its partial sample as observed.
-    // After an eviction they wait for a repair that evicts nothing, so a full
-    // window does not fetch the same ones every time.
-    if (owing || evictions !== settledEvictions) return;
-    const generation = epoch;
+    if (readingEdits) return;
+    readingEdits = true;
     try {
-      for (;;) {
+      // After a failed repair, edits would mark its partial sample as observed.
+      // After an eviction they wait for a repair that evicts nothing, so a full
+      // window does not fetch the same ones every time.
+      while (
+        !closed &&
+        !refresh &&
+        !retaining &&
+        !owing &&
+        evictions === settledEvictions
+      ) {
+        const generation = epoch;
         const ids = [...unedited].filter((id) => events.has(id)).slice(0, 500);
         if (!ids.length) return;
         for (const id of ids) unedited.delete(id);
         const found = await reader.read(
           [{ kinds: [40003], "#e": ids, limit: 500 }],
-
           { signal: lookupSignal(), priority: "background" },
         );
-        if (closed || owing || generation !== epoch) return;
+        if (closed || owing || generation !== epoch) continue;
         const edits = found.filter(
           eventVisibility(allowed, (id) => events.get(id)),
         );
@@ -3606,7 +3613,10 @@ export function createUnread({
           return;
         accept(edits);
       }
-    } catch {}
+    } catch {
+    } finally {
+      readingEdits = false;
+    }
   }
   async function repair(priority: Priority = "foreground") {
     requested = true;
@@ -3709,7 +3719,6 @@ export function createUnread({
         publish();
         notifyEvidence();
         void findHomes(generation);
-        void readEdits();
       } catch (cause) {
         if (!current()) return;
         freshness = "stale";
@@ -3724,6 +3733,7 @@ export function createUnread({
       inboxLoading = false;
       publish();
       if (!closed && repairAgain) void repair();
+      void readEdits();
     });
     publish();
     return refresh;

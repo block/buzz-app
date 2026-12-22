@@ -1092,7 +1092,10 @@ function behindBusyChannels(flags?: unknown) {
   const read = message(peer, "read-dm", "already read", 15);
   let channels: RelayEvent[] = [];
   const byId: string[][] = [];
+  const edited: string[][] = [];
   const relay = {
+    /** What the repair's read returns. */
+    sample: [] as RelayEvent[],
     fails: false,
     /** Holds each read by id until it resolves. */
     held: undefined as Promise<void> | undefined,
@@ -1118,8 +1121,11 @@ function behindBusyChannels(flags?: unknown) {
       return filters.flatMap((filter) => {
         if (filter.authors?.includes(viewer.pubkey) && filter["#e"])
           return [own];
-        if (filter["#e"]?.includes(dm.id) && filter.kinds?.includes(40003))
-          return [edit];
+        if (filter["#e"] && filter.kinds?.includes(40003)) {
+          edited.push([...filter["#e"]]);
+          return filter["#e"].includes(dm.id) ? [edit] : [];
+        }
+        if (filter["#h"] && filter.include_aux) return relay.sample;
         if (filter.kinds?.some((kind) => kind === 39000 || kind === 39002))
           return channels;
         if (!filter.ids) return [];
@@ -1164,7 +1170,7 @@ function behindBusyChannels(flags?: unknown) {
   h.receive(channels);
   return {
     ...h,
-    ...{ root, reply, dm, solo, byId, marks, upstream: relay },
+    ...{ root, reply, dm, solo, byId, edited, marks, upstream: relay },
     unread: () => h.session.unread.inbox().items.filter(hasUnread),
   };
 }
@@ -1283,36 +1289,29 @@ it("missed messages are read one pass at a time, and only new ones until the nex
   expect(h.byId.slice(3)).toEqual([[gone]]);
 });
 
-it("a repair that overfills the window reads no edits, even once the relay list is current", async () => {
-  const peer = keypair();
-  // Eight of these fit in the 8 MiB window; twelve arrive.
-  const rows = Array.from({ length: 12 }, (_, i) =>
-    message(peer, CHANNEL, "x".repeat(1_000_000), 11 + i),
-  );
-  let channels: RelayEvent[] = [];
-  const edited: unknown[] = [];
-  const host = {
-    query: async ([filter]: readonly ReadFilter[]) => {
-      if (filter?.kinds?.includes(9)) return rows.slice(4);
-      if (filter?.["#e"] && filter.kinds?.includes(40003))
-        edited.push(filter["#e"]);
-      return filter?.kinds?.some((kind) => kind === 39000 || kind === 39002)
-        ? channels
-        : [];
-    },
-    activityApi: {
-      request: async () =>
-        Response.json({ rows: [], totals: totals({}), marker: "100.6" }),
-    },
-  };
-  const storage = memoryStorage(undefined, CARRIED_FLAGS);
-  const h = setup(storage, "on", peer, keypair(), host, []);
-  channels = [
-    roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 10),
-    metadata(h.relayKey, CHANNEL, CHANNEL, 10),
-  ];
-  h.receive(rows.slice(0, 4));
+it("edits are read once both message reads finish, and not after a repair that evicts", async () => {
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  const found = message(h.peer, CHANNEL, "in the sample", 16);
+  let release = () => {};
+  h.upstream.sample = [found];
+  h.upstream.held = new Promise((resolve) => {
+    release = resolve;
+  });
   await h.session.unread.ensure();
+  await vi.waitFor(() => expect(h.byId).toHaveLength(1));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(h.edited).toEqual([]);
+  release();
+  await vi.waitFor(() => expect(h.edited).toHaveLength(1));
+  expect(h.edited[0]).toEqual(expect.arrayContaining([found.id, h.dm.id]));
+
+  // Eight of these fit in the 8 MiB window; twelve arrive.
+  const large = Array.from({ length: 12 }, (_, i) =>
+    message(h.peer, CHANNEL, "x".repeat(1_000_000), 20 + i),
+  );
+  h.receive(large.slice(0, 4));
+  h.upstream.sample = large.slice(4);
+  await h.session.unread.refresh();
   await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(edited).toEqual([]);
+  expect(h.edited).toHaveLength(1);
 });

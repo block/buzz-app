@@ -35,10 +35,12 @@ import {
   humanizeTool,
   isToolOwnFailure,
   isToolRunning,
+  quietAutomatedTurnSummary,
   segmentTurn,
   stripMarkdownPreview,
   summarizeEditedFiles,
   turnStatus,
+  walkItems,
   type ParsedDiff,
   type PromptOrigin,
   type TurnSegment,
@@ -660,6 +662,7 @@ function Turn({
     return resolved;
   }, [rawSegments]);
 
+  const { focused } = useContext(RowContext);
   const hasHeader =
     state !== "working" ||
     Boolean(headerPrompt) ||
@@ -667,14 +670,25 @@ function Turn({
     turn.config.length > 0 ||
     Boolean(turn.context);
 
-  return (
-    <article
-      className={styles.turn}
-      data-entry={`turn:${turn.turnId}`}
-      aria-label={
-        known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn"
-      }
-    >
+  const quietTurn = useMemo(
+    () =>
+      openedIds.current.size > 0
+        ? undefined
+        : quietAutomatedTurnSummary(turn, headerPrompt, state),
+    [turn, headerPrompt, state],
+  );
+  const quietContainsFocused = useMemo(() => {
+    if (!quietTurn || !focused || focused === `turn:${turn.turnId}`)
+      return false;
+    let found = false;
+    walkItems(turn.items, (item) => {
+      if (`item:${item.id}` === focused) found = true;
+    });
+    return found;
+  }, [quietTurn, focused, turn.turnId, turn.items]);
+
+  const turnContent = (
+    <>
       {hasHeader && (
         <header className={styles.turnHeader} data-status={status}>
           <div className={styles.turnTopRow}>
@@ -779,6 +793,69 @@ function Turn({
       )}
 
       {state === "working" && <LiveWorkingBar turn={turn} />}
+    </>
+  );
+
+  if (quietTurn && headerPrompt) {
+    return (
+      <article
+        className={styles.quietTurnArticle}
+        data-entry={`turn:${turn.turnId}`}
+        aria-label={
+          known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn"
+        }
+      >
+        <Disclosure
+          className={styles.quietTurn}
+          summaryClassName={`text-body-sm ${styles.quietTurnHead}`}
+          bodyClassName={styles.quietTurnBody}
+          forceOpen={quietContainsFocused}
+          summary={
+            <>
+              <CaretRightIcon
+                size={14}
+                className={styles.caret}
+                aria-hidden="true"
+              />
+              <PromptOriginHeader item={headerPrompt} />
+              <span className={`text-secondary ${styles.stepText}`}>
+                {quietTurn.preview}
+              </span>
+              <span className={`text-caption ${styles.stepMeta}`}>
+                {durationMs !== undefined && durationMs > 0 && (
+                  <span>{duration(durationMs)}</span>
+                )}
+                {known(turn.endedAt ?? turn.startedAt) && (
+                  <time
+                    dateTime={new Date(
+                      turn.endedAt ?? turn.startedAt,
+                    ).toISOString()}
+                    title={formatFullTimestamp(
+                      (turn.endedAt ?? turn.startedAt) / 1000,
+                    )}
+                  >
+                    {time(turn.endedAt ?? turn.startedAt)}
+                  </time>
+                )}
+              </span>
+            </>
+          }
+        >
+          {turnContent}
+        </Disclosure>
+      </article>
+    );
+  }
+
+  return (
+    <article
+      className={styles.turn}
+      data-entry={`turn:${turn.turnId}`}
+      aria-label={
+        known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn"
+      }
+    >
+      {turnContent}
     </article>
   );
 }
@@ -1132,6 +1209,7 @@ function WorkCluster({
           key={item.id}
           item={item}
           agentName={agentName}
+          isFinalAnswer={false}
           initialOpen={openedIds.current.has(item.id)}
           onOpenChange={(open) =>
             trackOpen(
@@ -1201,7 +1279,7 @@ function ItemView({
           initialOpen={initialOpen}
           forceOpen={isFocused}
           onOpenChange={onOpenChange}
-          summary={
+          summary={(open) => (
             <>
               <CaretRightIcon
                 size={14}
@@ -1210,7 +1288,7 @@ function ItemView({
               />
               <BulbIcon size={15} aria-label="Thought" />
               <span className={`text-secondary ${styles.stepText}`}>
-                {preview}
+                {open ? "Thought" : preview}
               </span>
               {known(item.at) && (
                 <span className={`text-caption ${styles.stepMeta}`}>
@@ -1223,7 +1301,7 @@ function ItemView({
                 </span>
               )}
             </>
-          }
+          )}
         >
           <Reply text={item.text} />
         </Disclosure>
@@ -1305,7 +1383,7 @@ function ItemView({
             initialOpen={initialOpen}
             forceOpen={isFocused}
             onOpenChange={onOpenChange}
-            summary={
+            summary={(open) => (
               <>
                 <CaretRightIcon
                   size={14}
@@ -1313,7 +1391,7 @@ function ItemView({
                   aria-hidden="true"
                 />
                 <span className={`text-secondary ${styles.stepText}`}>
-                  {preview || agentName}
+                  {open ? "Note" : preview || agentName}
                 </span>
                 {known(item.at) && (
                   <span className={`text-caption ${styles.stepMeta}`}>
@@ -1326,7 +1404,7 @@ function ItemView({
                   </span>
                 )}
               </>
-            }
+            )}
           >
             <div className="text-body-sm" data-arrival-surface>
               <Reply text={item.text} />

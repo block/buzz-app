@@ -320,7 +320,7 @@ it("renders thought formatting and keeps entry times available, except the promp
   expect(container.querySelectorAll("time")).toHaveLength(3);
   expect(
     screen
-      .getByText("Inspecting the bootstrap script", {
+      .getByText("Thought", {
         selector: "summary span",
       })
       .closest("details")
@@ -652,7 +652,7 @@ it.each([
 
       rerender(show(true));
       expect(view.scrollTop).toBe(expectedTop);
-      expect(screen.getByText("Middle", { selector: "summary span" })).toBe(
+      expect(screen.getByText("Thought", { selector: "summary span" })).toBe(
         summary,
       );
       expect(screen.getByText("Details")).toBeVisible();
@@ -1934,6 +1934,19 @@ it("starts prompts, plans, and replies collapsed with Attention origin badges fo
   expect(screen.getByText("Watch")).toBeVisible();
   expect(screen.getByText("CI passed on abc1234")).toBeVisible();
   expect(screen.getByText("Compaction")).toBeVisible();
+
+  // Quiet automated turn with no Buzz post starts collapsed to a single row and expands into the full turn card
+  const watchTurn = container.querySelector<HTMLElement>(
+    'article[data-entry="turn:t-watch"]',
+  );
+  const quietDetails =
+    watchTurn?.querySelector<HTMLDetailsElement>(":scope > details");
+  expect(quietDetails).toHaveProperty("open", false);
+  await user.click(quietDetails?.querySelector("summary") as HTMLElement);
+  expect(quietDetails).toHaveProperty("open", true);
+  expect(
+    watchTurn?.querySelector('details[data-entry="item:p-watch"]'),
+  ).not.toBeNull();
 
   // Prompts, plans, and replies all start collapsed
   const compactDetails = container.querySelector<HTMLDetailsElement>(

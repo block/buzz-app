@@ -865,6 +865,51 @@ export function isToolRunning(item: ToolItem): boolean {
   return item.status === "in_progress" || item.status === "pending";
 }
 
+const QUIET_ORIGIN_KINDS = new Set<PromptOriginKind>([
+  "timer",
+  "watch",
+  "handoff",
+  "wake",
+]);
+
+/** Summarizes an automated turn (timer, watch, handoff, or wake) that finished
+ * cleanly without posting to Buzz, editing files, or failing so it can start
+ * collapsed as a single expandable row instead of a full turn card. */
+export function quietAutomatedTurnSummary(
+  turn: TranscriptTurn,
+  headerPrompt: Extract<TranscriptItem, { type: "prompt" }> | undefined,
+  state: "working" | "unknown" | "ended",
+): Readonly<{ origin: PromptOrigin; preview: string }> | undefined {
+  if (!headerPrompt || state === "working") return undefined;
+  if (turn.error || turn.outcome === "error") return undefined;
+  const origin = describePromptOrigin(headerPrompt);
+  if (!QUIET_ORIGIN_KINDS.has(origin.kind)) return undefined;
+
+  let hasVisibleOutcome = false;
+  let lastUnpostedMessage = "";
+  walkItems(turn.items, (item) => {
+    if (item.type === "message") {
+      if (item.posted) hasVisibleOutcome = true;
+      else if (item.text.trim()) lastUnpostedMessage = item.text;
+    } else if (item.type === "tool") {
+      if (
+        item.kind === "edit" ||
+        isToolOwnFailure(item) ||
+        isToolRunning(item)
+      ) {
+        hasVisibleOutcome = true;
+      }
+    }
+  });
+  if (hasVisibleOutcome) return undefined;
+
+  const preview =
+    (lastUnpostedMessage
+      ? stripMarkdownPreview(lastUnpostedMessage, 140)
+      : "") || origin.preview;
+  return { origin, preview };
+}
+
 function isEditItem(item: TranscriptItem): boolean {
   return item.type === "tool" && item.kind === "edit";
 }
@@ -948,6 +993,8 @@ function summarizeWorkGroup(items: readonly TranscriptItem[]): {
     if (entry.at > 0) minAt = Math.min(minAt, entry.at);
     if (entry.type === "thought") {
       thoughts++;
+      if (entry.at > 0) maxEnd = Math.max(maxEnd, entry.at);
+    } else if (entry.type === "message") {
       if (entry.at > 0) maxEnd = Math.max(maxEnd, entry.at);
     } else if (entry.type === "tool") {
       if (isToolOwnFailure(entry) || countFailedChildren(entry) > 0) failed++;
@@ -1036,11 +1083,15 @@ export function segmentTurn(
     if (index === headerPromptIndex) return;
 
     if (item.type === "message") {
-      flushWork();
       const isFinalAnswer =
         item.posted === true ||
         (index === lastMessageIndex &&
           !items.slice(index + 1).some((next) => next.type === "tool"));
+      if (!isFinalAnswer) {
+        pendingWork.push(item);
+        return;
+      }
+      flushWork();
       segments.push({
         kind: "item",
         id: item.id,

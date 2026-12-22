@@ -46,6 +46,46 @@
   contain: layout style;
 }
 
+.quietTurnArticle {
+  width: 100%;
+  max-width: 52rem;
+  margin-inline: auto;
+  min-width: 0;
+  contain: layout style;
+}
+
+.quietTurn {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-inset-subtle);
+  overflow: hidden;
+}
+
+.quietTurnHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  color: var(--text-subtle);
+  min-width: 0;
+}
+.quietTurnHead:hover {
+  background: var(--interaction-row-hover);
+  color: var(--text-primary);
+}
+.quietTurnHead > svg {
+  flex-shrink: 0;
+}
+
+.quietTurnBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
+}
+
 .turnHeader {
   display: flex;
   flex-direction: column;
@@ -153,10 +193,12 @@
 }
 
 .cluster {
-  border: 1px solid var(--border-standard);
-  border-radius: var(--radius-lg);
-  background: var(--surface-inset-subtle);
+  border-radius: var(--radius-md);
   overflow: hidden;
+}
+.cluster[open] {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-inset-subtle);
 }
 
 .flatRun {
@@ -174,16 +216,18 @@
 }
 
 .editCard {
-  border: 1px solid var(--border-standard);
-  border-radius: var(--radius-lg);
-  background: var(--surface-panel);
+  border-radius: var(--radius-md);
   overflow: hidden;
+}
+.editCard[open] {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-panel);
 }
 
 .failureCard {
-  border: 1px solid var(--border-danger);
-  border-radius: var(--radius-lg);
-  background: var(--surface-panel);
+  border-inline-start: 2px solid var(--border-danger);
+  border-radius: var(--radius-md);
+  background: var(--surface-inset-subtle);
   overflow: hidden;
 }
 
@@ -311,9 +355,8 @@
 
 .answerCard {
   background: var(--surface-inset-subtle);
-  border: 1px solid var(--border-standard);
   border-inline-start: 3px solid var(--border-accent);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-md);
   overflow: hidden;
   min-width: 0;
 }
@@ -366,10 +409,6 @@
 
 .cwdTag {
   color: var(--text-subtle);
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--surface-inset);
-  border: 1px solid var(--border-standard);
   white-space: nowrap;
   flex-shrink: 0;
   max-width: 12rem;
@@ -634,7 +673,7 @@ html[data-keyboard-navigation] .disclosure > summary:focus-visible {
 }
 
 html[data-keyboard-navigation]
-  :is(.cluster, .editCard, .failureCard, .answerCard)
+  :is(.cluster, .editCard, .failureCard, .answerCard, .quietTurn)
   > summary:focus-visible {
   outline-offset: -2px;
 }

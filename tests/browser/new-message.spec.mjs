@@ -1116,6 +1116,7 @@ test("a To chip previews its person on hover and opens their profile over the pa
   await expect(
     page.getByRole("dialog", { name: "Avery Chen profile preview" }),
   ).toBeVisible();
+  await expect(recipients).toHaveAttribute("aria-expanded", "true");
   await chip.click();
   const profile = page.getByRole("dialog", { name: "Profile", exact: true });
   await expect(profile).toBeVisible();

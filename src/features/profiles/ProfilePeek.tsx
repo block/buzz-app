@@ -53,7 +53,9 @@ type ProfilePeekProps = {
   target: string;
   onOpen(target: string): boolean;
   onFocusChange?(focused: boolean): void;
-  onOpenChange?(open: boolean): void;
+  /** A popup beside the trigger, such as its field's suggestions, that the
+   * preview shows over. */
+  ownPopup?: string;
 };
 
 /** The verified name this reader does not go by. Mounted only in an open
@@ -315,7 +317,7 @@ export function ProfilePeek({
   channelId,
   viewer,
   onFocusChange,
-  onOpenChange,
+  ownPopup,
 }: ProfilePeekProps) {
   const [open, setOpen] = useState(false);
   const compact = useMessageDensity() === "compact";
@@ -456,7 +458,6 @@ export function ProfilePeek({
           setHandedOff(false);
         }
         setOpen(next);
-        onOpenChange?.(next);
       }}
       side="right"
       className={[styles.card, handedOff && styles.handedOff]
@@ -464,6 +465,7 @@ export function ProfilePeek({
         .join(" ")}
       aria-label={`${name} profile preview`}
       actionRef={profileButton}
+      ownPopup={ownPopup}
     >
       <ProfilePeekContent
         open={open}

@@ -631,11 +631,9 @@ export function RecipientPicker({
                   session={session}
                   channelId=""
                   viewer={session.viewer}
-                  // The open list would cover the card, so a chip being looked
-                  // at sets aside the search for the next person.
-                  onOpenChange={(next) => {
-                    if (next) setOpen(false);
-                  }}
+                  // The list stays open for the next person; a chip's card
+                  // shows over it.
+                  ownPopup={highlight.listId}
                   target={
                     profileTarget(person.pubkey, {
                       agent: !!person.isAgent,

@@ -5,19 +5,15 @@ import { threadBounds, type ThreadCursor, unserved } from "./thread-window";
 import { isThreadContent, threadReference } from "./thread-reference";
 export { threadReference } from "./thread-reference";
 import type { ChannelMessage } from "./contracts";
-import type { EventData, RelayEvent } from "./events";
+import type { EventData, ReadFilter, RelayEvent } from "./events";
 import { newer } from "./events";
 import type { LocalEvents } from "./outbox";
+import { readOverlays, readOwnPage } from "./own-messages";
 import type { Priority, RelayReader } from "./reader";
 import { isSignInRefusal, type RecoveryStatus } from "./recovery";
 import { listByteSize } from "./budget";
 import { foldMessages } from "./fold";
-import {
-  compareIds,
-  compareMessages,
-  eventMs,
-  MessageClock,
-} from "./message-order";
+import { compareMessages, MessageClock } from "./message-order";
 import { shareMessageRows } from "./row-identity";
 import { RESUME_READ_AGE } from "./live";
 import { freezeArray } from "../../shared/freeze-array.ts";
@@ -706,21 +702,30 @@ export function createThreadView({
     ownLookup = owned;
     const { signal } = owned;
     try {
+      const read = (filters: readonly ReadFilter[]) =>
+        targetReader.read(filters, { signal });
       let next: { until: number; before_id: string } | undefined;
       for (let page = 0; page < MAX_OWN_PAGES; page++) {
         // A tag for the root also matches the viewer's nested replies.
-        const served = await targetReader.read(
-          [
-            {
-              kinds: [9, 40002, 40008],
-              authors: [viewer],
-              "#h": [channelId],
-              "#e": [level],
-              limit: PAGE_SIZE,
-              ...next,
-            },
-          ],
-          { signal },
+        const found = await readOwnPage(
+          read,
+          {
+            kinds: [9, 40002, 40008],
+            authors: [viewer],
+            "#h": [channelId],
+            "#e": [level],
+            ...next,
+          },
+          (events) =>
+            visible(events).filter((event) => {
+              const reference = threadReference(event);
+              return (
+                isThreadContent(event) &&
+                inChannel(event, channelId) &&
+                reference?.rootId === root &&
+                reference.parentId === level
+              );
+            }),
         );
         if (signal.aborted) return;
         // Answered another way meanwhile, or no reply box is left to ask.
@@ -728,37 +733,14 @@ export function createThreadView({
           resetOwn();
           return publish();
         }
-        const newest = [...served].sort(
-          (a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1),
-        );
-        // The relay pages by second and ID; the thread shows the order sent.
-        const direct = visible(newest)
-          .filter((event) => {
-            const reference = threadReference(event);
-            return (
-              isThreadContent(event) &&
-              inChannel(event, channelId) &&
-              reference?.rootId === root &&
-              reference.parentId === level
-            );
-          })
-          .sort((a, b) => eventMs(b) - eventMs(a) || compareIds(b.id, a.id));
+        const direct = found.events;
         // The newest is nearly always the answer, and its edits must not share
         // a read's limit with other messages'. The rest only matter if it was
         // deleted since the relay answered.
         ownStaged = direct;
         for (const events of [direct.slice(0, 1), direct.slice(1)]) {
           if (!events.length) break;
-          const overlays = await targetReader.read(
-            [
-              {
-                kinds: [5, 9005, 40003],
-                "#e": events.map((event) => event.id),
-                limit: 500,
-              },
-            ],
-            { signal },
-          );
+          const overlays = await readOverlays(read, events);
           if (signal.aborted) return;
           for (const event of events) {
             own = visible([
@@ -778,12 +760,11 @@ export function createThreadView({
             own = undefined;
           }
         }
-        const last = newest.at(-1);
-        if (!last || served.length < PAGE_SIZE) {
+        next = found.next;
+        if (!next) {
           own = "none";
           break;
         }
-        next = { until: last.created_at, before_id: last.id };
       }
     } catch (error) {
       if (signal.aborted) return;

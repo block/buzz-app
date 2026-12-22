@@ -119,6 +119,7 @@ import { InlineChip } from "../../shared/design-system/ui/InlineChip";
 import { MessageEditScope, useMessageEditScope } from "./MessageEditScope";
 import { registerMessageList } from "./message-selection";
 import { setEditWithUpArrowPreference } from "./edit-key-preference";
+import type { LatestOwn } from "../relay/own-messages";
 import { createRelaySession, type RelaySession } from "../relay/session";
 import {
   cachedRoster,
@@ -803,6 +804,8 @@ function mount(
     },
     onSend,
     session: props.session,
+    /** The session the composer has now, as after `retarget`. */
+    current: () => props.session,
     emojiListeners,
     user: userEvent.setup(),
     commands: () => commands,
@@ -12350,6 +12353,65 @@ it("fills a latest-message set once the viewer's thread message is found, unless
   });
   expect(h.input()).toHaveValue("Typed first");
 });
+
+it.each(["channel", "Solo chat"])(
+  "fills a latest-message set in a %s once the viewer's unloaded message is found, unless they typed or cleared it",
+  (place) => {
+    const viewer = "e".repeat(64);
+    const h =
+      place === "Solo chat"
+        ? mountSoloChat([first.pubkey, second.pubkey], { viewer }).h
+        : mount({}, undefined, viewer);
+    h.setProfiles(
+      new Map([
+        [first.pubkey, { name: "Ada", isAgent: true }],
+        [second.pubkey, { name: "Bea", isAgent: true }],
+      ]),
+    );
+    let latest: LatestOwn = "pending";
+    const listeners = new Set<() => void>();
+    const find = (next: LatestOwn) =>
+      act(() => {
+        latest = next;
+        for (const listener of [...listeners]) listener();
+      });
+    const found = (pubkey: string, id: string) =>
+      editableMessage({ id, authorId: viewer, mentions: [pubkey] });
+    const session = h.current();
+    h.retarget({
+      session: {
+        ...session,
+        channels: {
+          ...session.channels,
+          latestOwn: () => latest,
+          subscribeLatestOwn(_id: string, listener: () => void) {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          },
+        },
+      } as unknown as RelaySession,
+    });
+    // No plugin asks for the latest message, so nothing is looked up.
+    expect(listeners.size).toBe(0);
+    const recipients = () =>
+      (h.commands().audience?.recipients ?? h.commands().recipients).map(
+        ({ pubkey }) => pubkey,
+      );
+    h.setWorkspaceDefault({ source: "latest-message" });
+    expect(recipients()).toEqual([]);
+    find("unknown");
+    expect(recipients()).toEqual([]);
+    find(found(second.pubkey, "1".repeat(64)));
+    expect(recipients()).toEqual([second.pubkey]);
+    if (place === "Solo chat") return;
+    h.fill("");
+    find(found(first.pubkey, "2".repeat(64)));
+    expect(recipients()).toEqual([]);
+    h.fill("Typed first");
+    find(found(second.pubkey, "3".repeat(64)));
+    expect(h.input()).toHaveValue("Typed first");
+  },
+);
 
 it("leaves a reply typed before the viewer's latest message is known, and sends it to no one else", async () => {
   const h = mount({ threadRootId: "root" });

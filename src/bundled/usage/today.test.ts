@@ -577,7 +577,7 @@ it("adds what a harness reports as a turn runs, and reads it once the turn ends"
   store.dispose();
 });
 
-it("counts a request reported during the read that finds it once", async () => {
+it("counts a request reported during or after the read that finds it once", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(noon);
   const { key } = agent("Pixel");
@@ -601,6 +601,9 @@ it("counts a request reported during the read that finds it once", async () => {
   );
   store.subscribe(() => {});
   await store.refresh();
+  expect(store.get()?.result.cost.value).toBe(2);
+  // Or only after it.
+  reportUsage(key, request);
   expect(store.get()?.result.cost.value).toBe(2);
   store.dispose();
 });

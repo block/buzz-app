@@ -56,6 +56,10 @@ type SessionReport = Readonly<{
   at?: number | undefined;
   status?: string | undefined;
 }>;
+/** What tells a harness's report of a request from another: its id, or its
+ * counts from Codex, which reports one without the id it saves. */
+const nameOf = ({ requestId, tokens }: UsageObservation) =>
+  requestId ?? JSON.stringify(tokens);
 const keyOf = (agent: Agent) => `${agent.key}:${agent.type}`;
 /** What a read depends on, as on the Usage page: which agents, the names the
  * card shows, and the configuration their readers use. */
@@ -185,20 +189,20 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
   }
 
   /** An agent's harness reported a model request. Claude Code repeats one for
-   * each part of its answer. */
+   * each part of its answer, and a read may have one before its report. */
   function usageReported(agentKey: string, request: UsageObservation) {
     const targets = targetsOf();
     const agent = targets?.find(({ key }) => key === agentKey);
     if (!targets || !agent) return;
     const key = keyOf(agent);
     const known = live.get(key) ?? [];
-    const { requestId } = request;
-    const same = (other: UsageObservation) => other.requestId === requestId;
+    const name = nameOf(request);
+    const same = ({ requestId, tokens }: UsageObservation) =>
+      name === (request.requestId ? requestId : JSON.stringify(tokens));
     const read = kept.get(key)?.sessions ?? [];
     if (
-      requestId &&
-      (known.some(same) ||
-        read.some(({ observations }) => observations.some(same)))
+      known.some(same) ||
+      read.some(({ observations }) => observations.some(same))
     )
       return;
     live.set(key, [...known, request]);
@@ -281,8 +285,7 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
             unread.delete(key);
             readTimes.set(key, now);
             // Requests reported just before the read or during it may not be
-            // in it: those stay until a read has them. Codex reports one
-            // without the id it saves, so its counts find it.
+            // in it: those stay until a read has them.
             const found = new Set(
               read.flatMap(({ observations }) =>
                 observations.flatMap(({ requestId, tokens }) => [
@@ -293,8 +296,7 @@ export function todayStore(agents: Agents, clock: () => number = Date.now) {
             );
             const missing = (live.get(key) ?? []).filter(
               (request) =>
-                request.at > now - SETTLE_MS &&
-                !found.has(request.requestId ?? JSON.stringify(request.tokens)),
+                request.at > now - SETTLE_MS && !found.has(nameOf(request)),
             );
             live.set(key, missing);
           } catch {

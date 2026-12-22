@@ -2720,7 +2720,10 @@ export class ClaudeRuntime {
             : {}),
           hook: (session, event, input) =>
             this.hook(agent, session, event, input),
-          onRequest: (message) => reportRequest(agent, message),
+          // What runs on an execution target is not in this computer's usage.
+          ...(!this.target && {
+            onRequest: (message) => reportRequest(agent, message),
+          }),
           tools: tools(cwd),
           systemPrompt: systemPrompt({
             scope,

@@ -117,7 +117,7 @@ function spent(usage: Json): Pick<UsageObservation, "tokens" | "cost"> {
 
 /** Reports the use of each reply `goose` makes for `agent` as it is made. */
 export function reportReplies(
-  goose: Pick<GooseProcess, "onNotification">,
+  goose: Pick<GooseProcess, "onNotification" | "replays">,
   agent: string,
 ) {
   goose.onNotification((method, params) => {
@@ -126,7 +126,8 @@ export function reportReplies(
     if (
       method !== "_goose/unstable/session/update" ||
       update?.sessionUpdate !== "message_usage" ||
-      !usage
+      !usage ||
+      goose.replays(str(params.sessionId))
     )
       return;
     const requestId = str(update.messageId);

@@ -128,6 +128,7 @@ it("reports a running reply as its saved session will record it", () => {
         tell = listener;
         return () => {};
       },
+      replays: (session) => session === "loading",
     },
     agent,
   );
@@ -135,6 +136,9 @@ it("reports a running reply as its saved session will record it", () => {
   const update = { sessionUpdate: "message_usage", messageId: "m1", usage };
   // biome-ignore lint/style/noNonNullAssertion: set above
   tell!("_goose/unstable/session/update", { sessionId: "s", update });
+  // A session it loads tells its saved replies again.
+  // biome-ignore lint/style/noNonNullAssertion: set above
+  tell!("_goose/unstable/session/update", { sessionId: "loading", update });
   stop();
   const saved = sessionUsage("s", [
     user(ask()),

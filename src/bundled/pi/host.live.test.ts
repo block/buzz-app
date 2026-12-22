@@ -515,6 +515,11 @@ out.failedResumed = await pi.rpc("wait", { agent, submission: l1.submission, req
 // Pi's settings as they are now, which the pi command changes.
 await writeFile(data + "/settings.json", JSON.stringify({ defaultProvider: "faux", defaultModel: "faux-1" }));
 out.defaults = await pi.rpc("defaults", {});
+// A one-off turn's usage is told, though nothing else of it is shown.
+faux.setResponses([fauxAssistantMessage("Reported")]);
+const v1 = await pi.rpc("once", { ...turn("V1", "timer"), context: undefined });
+await pi.rpc("wait", { agent, submission: v1.submission, request: "V1" });
+out.onceReported = pi.events.filter((event) => event.type === "usage" && event.conversation === v1.conversation).length;
 // One-off turns a stopped host left are listed with no place. Dropping them
 // continues nothing, not even a mention left beside them, which runs only
 // once it is waited for; and no later run continues them.
@@ -953,6 +958,7 @@ describe.skipIf(!DEPS)("the Pi host on Pi durable", () => {
     // usage kept.
     expect(out.saved).not.toEqual([]);
     expect(out.reported).toEqual(out.saved.toReversed());
+    expect(out.onceReported).toBe(1);
     expect(out.entries).toEqual([
       ["pi.assistant", "assistant+usage"],
       ["pi.user", "user"],

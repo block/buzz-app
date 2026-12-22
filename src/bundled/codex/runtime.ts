@@ -331,7 +331,6 @@ type Active = {
 /** A watch or timer turn on an ephemeral thread of its own. Its tools have
  * no default destination and it answers no request. */
 type Once = {
-  model?: string;
   threadId?: string;
   turnId?: string;
   finished: boolean;
@@ -3724,7 +3723,7 @@ export class CodexRuntime {
         release = resolve;
       }),
     };
-    const followed = follow(server.rpc, signal, once, agent.key);
+    const followed = follow(server.rpc, signal, once);
     entry.onces.add(once);
     let hookBridge: Awaited<ReturnType<typeof openHookBridge>> | undefined;
     try {
@@ -3742,7 +3741,6 @@ export class CodexRuntime {
         delivery.synced,
       );
       const { model, effort, summary, bridge } = prepared;
-      once.model = model;
       let { params } = prepared;
       hookBridge = bridge;
       // Through the gateway when Codex's configuration goes there, in a
@@ -5119,7 +5117,7 @@ export class CodexRuntime {
       server.rpc,
       waitForNative ? undefined : signal,
       active,
-      request.agent.key,
+      this.target ? undefined : request.agent.key,
       (method, item, turnId) => {
         if (signal.aborted) return;
         const step = method === "item/started" ? codexStep(item) : undefined;
@@ -5656,7 +5654,8 @@ function follow(
     finished: boolean;
     model?: string;
   },
-  /** The agent whose turn it is, for one whose usage counts as it runs. */
+  /** The agent whose turn it is, for one whose usage counts as it runs: one
+   * on this computer, in a thread Codex saves. */
   agent?: AgentKey,
   onItem?: (method: string, item: Item, turnId?: string) => void,
 ) {

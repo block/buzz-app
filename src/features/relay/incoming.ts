@@ -9,7 +9,8 @@ export type IncomingMessage = Readonly<{
   createdAt: number;
   authorId: string;
   workflowOwnerId?: string | undefined;
-  /** At most 4,096 source characters for a preview, not the complete message. */
+  /** Source text for a preview, uncut so a plugin can decode it. Bound it
+   * before parsing. */
   previewContent: string;
   /** The teams it tags and everyone it names, notified or not, so a preview
    * can show a team by its name. Absent when it tags no team. */

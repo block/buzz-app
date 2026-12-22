@@ -28,6 +28,7 @@ import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { useThreadTitlePresentation } from "./thread-title-preference";
+import { rememberAgentsPreference } from "./mention-preferences";
 import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
@@ -66,7 +67,7 @@ import {
   type ConversationWorkspaceProps,
   WORKSPACE_BODY_RECENT_ROWS,
 } from "../conversation/contracts";
-import type { ChannelMessage } from "../relay/contracts";
+import type { ChannelMessage, ChannelSummary } from "../relay/contracts";
 import { compareMessages } from "../relay/message-order";
 import type { RelaySession } from "../relay/session";
 import { ClaimMainDraft, MainComposer, useReplyHold } from "./reply-hold";
@@ -93,7 +94,11 @@ import {
   ownsSurface,
   publicMessageNeighbor,
 } from "./message-grouping";
-import { MessageComposer, type MessageComposerProps } from "./MessageComposer";
+import {
+  MessageComposer,
+  type ComposerSeed,
+  type MessageComposerProps,
+} from "./MessageComposer";
 import { ChannelJoinNotice } from "./ChannelJoinNotice";
 import { useListedChannel } from "../relay/listed-channel";
 import { useComposerWrites } from "./composer-writes";
@@ -120,7 +125,10 @@ import { useKnownAgentPubkeys } from "../agents/use-known";
 import { markThreadRoot } from "./missing-thread-roots";
 import type { ThreadCommitOptions } from "./thread-virtualizer/controller";
 import { messageElement } from "./thread-virtualizer/landmark";
-import { projectThreadReplyItems } from "./thread-virtualizer/reply-items";
+import {
+  projectThreadReplyItems,
+  unmountedBelow,
+} from "./thread-virtualizer/reply-items";
 import type { ThreadReplyItem } from "./thread-virtualizer/types";
 import {
   ThreadJumpButton,
@@ -353,7 +361,53 @@ function openedRoot(
     ? navigation.target.threadRootId
     : threadRootId;
 }
+/** What the viewer can do in this channel. All but `member` and `other` show a
+ * preview, with no reply box. */
+function threadAccess(
+  session: RelaySession,
+  channelId: string,
+  listed: ChannelSummary | undefined,
+) {
+  const channel = listed ?? session.channels?.get?.(channelId);
+  if (channel?.archived) return "archived";
+  if (channel?.viewerRole === "guest") return "guest";
+  if (channel?.readOnly && !channel.cached) {
+    return channel.channelType === "stream" ||
+      channel.channelType === "forum" ||
+      (channel.channelType === "solo" && channel.joinRole === "guest")
+      ? "joinable"
+      : "preview";
+  }
+  return listed && !listed.readOnly ? "member" : "other";
+}
+const isPreview = (access: ReturnType<typeof threadAccess>) =>
+  access !== "member" && access !== "other";
+/** Whether this panel can show a reply box that starts from the viewer's
+ * latest message, asked as a lookup for it would start: access, the preference
+ * and the kind of conversation can change while it is open. */
+function useReplyBox({
+  session,
+  channelId,
+  soloConversation,
+}: Pick<ThreadPanelProps, "session" | "channelId" | "soloConversation">) {
+  const read = () =>
+    rememberAgentsPreference() &&
+    !soloConversation &&
+    !isPreview(
+      threadAccess(
+        session,
+        channelId,
+        session.channels
+          ?.list?.()
+          .channels.find((channel) => channel.id === channelId),
+      ),
+    );
+  const current = useRef(read);
+  current.current = read;
+  return useCallback(() => current.current(), []);
+}
 function RetainedThreadPanel(props: ThreadPanelProps) {
+  const replyBox = useReplyBox(props);
   type Opening = {
     view: ThreadView;
     messageId: string;
@@ -549,6 +603,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
           exact,
           openedRoot: openedRoot(navigation, threadRootId),
           reading: true,
+          latestOwn: replyBox,
           ...(localOnly && { localOnly }),
         });
         prior?.view.dispose();
@@ -593,6 +648,7 @@ function RetainedThreadPanel(props: ThreadPanelProps) {
     threadRootId,
     localOnly,
     attempt,
+    replyBox,
   ]);
   return (
     <>
@@ -670,6 +726,7 @@ function OwnedThreadPanel({
   onSend,
   onResolvedRoot,
 }: ThreadPanelProps) {
+  const replyBox = useReplyBox({ session, channelId, soloConversation });
   const [view, setView] = useState<ThreadView>();
   const [error, setError] = useState<string>();
   useSheetReady(!!error);
@@ -689,6 +746,7 @@ function OwnedThreadPanel({
         exact,
         openedRoot: openedRoot(navigation, threadRootId),
         reading: true,
+        latestOwn: replyBox,
         ...(localOnly && { localOnly }),
         ...(subthreadId ? { subthread: true } : {}),
       });
@@ -727,6 +785,7 @@ function OwnedThreadPanel({
     revealSelected,
     requireReadyRoot,
     localOnly,
+    replyBox,
   ]);
   useLayoutEffect(() => {
     if (error) linkNavigation?.complete({ status: "opened" });
@@ -880,25 +939,9 @@ function ThreadMessages({
   const channelAccess = useListedChannel(
     session.channels,
     channelId,
-    (listed) => {
-      const channel = listed ?? session.channels?.get?.(channelId);
-      if (channel?.archived) return "archived";
-      if (channel?.viewerRole === "guest") return "guest";
-      if (channel?.readOnly && !channel.cached) {
-        return channel.channelType === "stream" ||
-          channel.channelType === "forum" ||
-          (channel.channelType === "solo" && channel.joinRole === "guest")
-          ? "joinable"
-          : "preview";
-      }
-      return listed && !listed.readOnly ? "member" : "other";
-    },
+    (listed) => threadAccess(session, channelId, listed),
   );
-  const preview =
-    channelAccess === "joinable" ||
-    channelAccess === "preview" ||
-    channelAccess === "archived" ||
-    channelAccess === "guest";
+  const preview = isPreview(channelAccess);
   const joinRole = useListedChannel(
     session.channels,
     channelId,
@@ -1113,34 +1156,41 @@ function ThreadMessages({
   // removed. A level that tags no one says so with an empty seed, not none,
   // so a dropped target's tag is withdrawn too. Undefined until the first
   // page lands: the seeded root is not yet the thread.
-  const threadSeed = useMemo(() => {
+  const threadSeed = useMemo((): ComposerSeed | undefined => {
     const root = snapshot.root;
     if (snapshot.status !== "ready" || !root) return undefined;
     const ownAgent = (pubkey: string) =>
       agentChoices.identities.some(
         (choice) => choice.pubkey === pubkey && !choice.deleting,
       );
+    // Their latest message may not be loaded: tag no one until that is known.
+    // If it can't be, the loaded ones are the best evidence left.
+    const earlier = snapshot.earlierOwn;
+    const own =
+      earlier === "pending"
+        ? undefined
+        : typeof earlier === "object"
+          ? earlier
+          : levelRows.filter((row) => row.authorId === session.viewer).at(-1);
     if (replyParent) {
       const target = snapshot.replies.find((row) => row.id === replyParent);
       // A target not loaded yet, or deleted, tags no one under a key of its
       // own, so the target's seed still applies once it is here.
-      return target
-        ? {
-            id: `${root.id}:${replyParent}`,
-            mentions: ownAgent(target.authorId) ? [target.authorId] : [],
-          }
-        : { id: `${root.id}:${replyParent}:`, mentions: [] };
+      return {
+        id: `${root.id}:${replyParent}${target ? "" : ":"}`,
+        mentions: target && ownAgent(target.authorId) ? [target.authorId] : [],
+        standIn: true,
+        latest: own,
+      };
     }
-    const own = levelRows
-      .filter((row) => row.authorId === session.viewer)
-      .at(-1);
     if (own) return own;
-    return !snapshot.canLoadMore &&
+    return earlier !== "pending" &&
+      !snapshot.canLoadMore &&
       !snapshot.limited &&
       !snapshot.resumed &&
       ownAgent(root.authorId)
-      ? { id: root.id, mentions: [root.authorId] }
-      : { id: `${root.id}:`, mentions: [] };
+      ? { id: root.id, mentions: [root.authorId], standIn: true }
+      : { id: `${root.id}:`, mentions: [], standIn: true };
   }, [
     snapshot.status,
     snapshot.root,
@@ -1149,11 +1199,20 @@ function ThreadMessages({
     snapshot.resumed,
     snapshot.replies,
     replyParent,
+    snapshot.earlierOwn,
     levelRows,
     session.viewer,
     agentChoices,
   ]);
-  const authors = [...new Set(rows.flatMap(rowProfileIds))].sort().join(":");
+  // The reply box needs the names of everyone its seed tags, shown or not.
+  const authors = [
+    ...new Set([
+      ...rows.flatMap(rowProfileIds),
+      ...(threadSeed?.mentions ?? []),
+    ]),
+  ]
+    .sort()
+    .join(":");
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
     void profileGeneration;
@@ -3256,6 +3315,20 @@ function ThreadMessages({
       />
     </div>
   );
+  // Projected branches and replies with unavailable roots only mark visible rows.
+  // For a full thread, use display order to break same-second ties.
+  const newestReply = (test: (row: ChannelMessage) => boolean) =>
+    snapshot.root && !subthreadId
+      ? snapshot.replies.reduce<ChannelMessage | undefined>(
+          (latest, row) =>
+            test(row) && (!latest || compareMessages(row, latest) > 0)
+              ? row
+              : latest,
+          undefined,
+        )
+      : undefined;
+  const latestReply = newestReply(() => true);
+  const latestPublic = newestReply((row) => row.audience !== "agents");
   return (
     <MessageEditScope>
       {!body && !localOnly && (
@@ -3270,16 +3343,22 @@ function ThreadMessages({
           // exact reply under an unavailable original shows alone, so it, not
           // its signed root, is the thread: its hidden siblings stay unread.
           rootId={snapshot.root?.id ?? messageId}
-          // Projected branches and replies with unavailable roots only mark visible rows.
-          // For a full thread, use display order to break same-second ties.
-          latestMessageId={
-            snapshot.root && !subthreadId
-              ? snapshot.replies.reduce<ChannelMessage | undefined>(
-                  (latest, row) =>
-                    !latest || compareMessages(row, latest) > 0 ? row : latest,
-                  undefined,
-                )?.id
-              : undefined
+          latestMessageId={latestReply?.id}
+          publicMessageId={latestPublic?.id}
+          // Expanded details taller than the view show from their start.
+          startMessageId={
+            latestPublic?.audience === "details" ? latestPublic.id : undefined
+          }
+          agentsOnly={(id) =>
+            snapshot.replies.find((row) => row.id === id)?.audience === "agents"
+          }
+          unmountedBelow={(id) =>
+            unmountedBelow(
+              projection,
+              snapshot.replies,
+              controller.getSnapshot().rows,
+              id,
+            )
           }
         />
       )}
@@ -3344,7 +3423,13 @@ function ThreadMessages({
             // Every key is reader intent, including one message selection takes.
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
-            controller.flushPending(true);
+            const jump =
+              event.key === "Home" ||
+              event.key === "End" ||
+              (event.metaKey &&
+                (event.key === "ArrowUp" || event.key === "ArrowDown"));
+            if (jump) controller.prepareAbsoluteScroll();
+            else controller.flushPending(true);
             intent.current++;
             moveMessageSelection(event);
             if (event.defaultPrevented) {
@@ -3367,6 +3452,7 @@ function ThreadMessages({
                 " ",
               ].includes(event.key)
             ) {
+              if (!jump) controller.endJump();
               keepReadingPosition();
               if (
                 ["ArrowUp", "PageUp", "Home"].includes(event.key) ||

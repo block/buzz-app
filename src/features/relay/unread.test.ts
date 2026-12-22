@@ -1778,7 +1778,59 @@ it("activity previews use edited and unwrapped current message content and notif
   });
 });
 
-it("repair-retained reference-only edits admit a later deletion without seeding a window", async () => {
+it.each([
+  ["", 2_500_000, 0],
+  [" with a deletion sent during their read", 2_300_000, 200_000],
+])(
+  "a full window reads edits only after a pass that evicts nothing, and drops those that do not fit%s",
+  async (_, editSize, deletionSize) => {
+    const h = setup();
+    h.grant("room");
+    // Eight of these fit in the 8 MiB window; twelve arrive.
+    const rows = Array.from({ length: 12 }, (_, i) =>
+      message(h.alice, "room", "x".repeat(1_000_000), 11 + i),
+    );
+    const edit = signed(h.alice, {
+      kind: 40003,
+      content: "y".repeat(editSize),
+      tags: [
+        ["h", "room"],
+        ["e", rows.at(-1)?.id ?? ""],
+      ],
+    });
+    const deletion = signed(h.alice, {
+      kind: 5,
+      content: "z".repeat(deletionSize),
+      tags: [
+        ["h", "room"],
+        ["e", edit.id],
+      ],
+    });
+    h.emit(rows.slice(0, 4));
+    let found = rows.slice(4);
+    let editReads = 0;
+    h.query.mockImplementation(async (filters) => {
+      if (filters[0]?.kinds?.includes(9)) return found;
+      if (!filters[0]?.kinds?.includes(40003)) return [];
+      editReads++;
+      if (deletionSize) h.emit([deletion]);
+      return [edit];
+    });
+    await h.session.unread.ensure();
+    await flush();
+    const held = h.snapshot().observedCount;
+    expect(held).toBeLessThan(8);
+    expect(editReads).toBe(0);
+
+    found = [];
+    await h.session.unread.refresh();
+    await vi.waitFor(() => expect(editReads).toBe(1));
+    await flush();
+    expect(h.snapshot().observedCount).toBe(held);
+  },
+);
+
+it("repair-retained edits admit a later deletion without seeding a window", async () => {
   const h = setup();
   h.grant("room");
   const root = message(h.viewer, "room", "root", 10);
@@ -1788,14 +1840,27 @@ it("repair-retained reference-only edits admit a later deletion without seeding 
   const edit = signed(h.alice, {
     kind: 40003,
     content: "EDITED",
-    tags: [["e", reply.id]],
+    tags: [
+      ["h", "room"],
+      ["e", reply.id],
+    ],
   });
   h.query.mockImplementation(async (filters) =>
-    filters[0]?.kinds?.includes(9) ? [root, reply, edit] : [],
+    [root, reply, edit].filter(({ kind }) =>
+      filters.some(
+        (filter) =>
+          filter.kinds?.includes(kind) &&
+          (filter["#h"]?.includes("room") || filter["#e"]?.includes(reply.id)),
+      ),
+    ),
   );
 
   await h.session.unread.ensure();
-  expect(h.session.unread.activity("room").items?.[0]?.preview).toBe("EDITED");
+  await vi.waitFor(() =>
+    expect(h.session.unread.activity("room").items?.[0]?.preview).toBe(
+      "EDITED",
+    ),
+  );
   const window = h.session.channels.window("room");
   expect(window.rows).toHaveLength(0);
   const changes: ThreadActivitySnapshot[] = [];

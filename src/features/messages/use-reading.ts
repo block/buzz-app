@@ -236,10 +236,7 @@ export function useReading({
       const bounds = row.getBoundingClientRect();
       return (
         !covered(bounds, covers) &&
-        row.dataset.membershipRow === undefined &&
-        row.dataset.huddleRow === undefined &&
-        // A held root keeps its box but is out of sight.
-        !row.closest("[data-held-root]") &&
+        readable(row) &&
         bounds.height > 0 &&
         bounds.width > 0 &&
         bounds.top >= Math.max(viewport.top, 0) - 1 &&
@@ -247,6 +244,15 @@ export function useReading({
           Math.min(shownBottom(viewport), window.innerHeight) + 1 &&
         bounds.left >= Math.max(viewport.left, 0) - 1 &&
         bounds.right <= Math.min(viewport.right, window.innerWidth) + 1
+      );
+    }
+    /** Whether a person reads the row: not activity, and not out of sight. */
+    function readable(row: HTMLElement) {
+      return (
+        row.dataset.membershipRow === undefined &&
+        row.dataset.huddleRow === undefined &&
+        // A held root keeps its box but is out of sight.
+        !row.closest("[data-held-root]")
       );
     }
     // Overlapping by more than a pixel, like the edges above.
@@ -329,6 +335,7 @@ export function useReading({
       const bottom = Math.min(shownBottom(viewport), window.innerHeight);
       return (
         !covered(bounds, covers) &&
+        readable(row) &&
         bounds.height > bottom - top &&
         Math.min(bounds.bottom, bottom) - Math.max(bounds.top, top) >
           element.clientHeight / 2 &&

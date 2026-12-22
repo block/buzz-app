@@ -4019,9 +4019,13 @@ function Composer({
       return;
     }
     // The last target's tag goes at once, though this one's seed, as while the
-    // thread is loading, may come later or never.
-    if (retargeted && !seedSource && !submission && !sendPending && !accepted)
+    // thread is loading, may come later or never. Going back to that target
+    // tags again. A pending send keeps its draft, so this waits for it.
+    if (retargeted && !seedSource) {
+      if (submission || sendPending || accepted) return;
       withdrawPrefill();
+      seedApplied.current = undefined;
+    }
     seedTarget.current = replyParentId;
     if (
       seedClosed.current ||

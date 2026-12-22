@@ -11775,6 +11775,19 @@ it.each(["before", "after"] as const)(
   },
 );
 
+it("tags the agent again when its message is chosen again after a cancel while the thread is loading", () => {
+  const honey = {
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  };
+  const h = mount({ threadRootId: "root", ...honey });
+  h.setProfiles(honeyAgent);
+  h.retarget({ replyParentId: undefined, threadSeed: undefined });
+  expect(h.input()).toHaveValue("");
+  h.retarget(honey);
+  expect(h.input()).toHaveValue("@Honey ");
+});
+
 it("tags the thread's agent once its seed arrives after a target cancelled while loading", () => {
   const h = mount({
     threadRootId: "root",

@@ -35,7 +35,7 @@ export const sameAgent = (many = false) =>
 
 /** What becomes of a channel only the agent owns: see `removeAgentFromChannels`. */
 const takesOver =
-  "You'll become the owner of channels you're in that only it owns.";
+  "You'll become the owner of channels only it owns where you're a member or admin.";
 
 /** Delete, after a confirmation that says what it does. One that cannot
  * finish keeps the dialog open with what is left; the agent stays listed.

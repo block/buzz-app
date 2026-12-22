@@ -244,6 +244,14 @@ export async function removeAgentFromChannels(
       )
     : [];
   const removing = pending.filter((channel) => !selfLeaving.includes(channel));
+  const outbox = session.outbox;
+  if (removing.length) {
+    if (!outbox?.supports(9001))
+      throw new Error("This community cannot remove agents from channels.");
+    await outbox.ready();
+  }
+  signal.throwIfAborted();
+  // Only once removals can be sent, so no role changes for nothing.
   if (promote) {
     const refused = await Promise.all(
       pending
@@ -262,13 +270,6 @@ export async function removeAgentFromChannels(
     if (failed.length)
       throw new Error(`It couldn't make you the owner of ${failed.join("; ")}`);
   }
-  const outbox = session.outbox;
-  if (removing.length) {
-    if (!outbox?.supports(9001))
-      throw new Error("This community cannot remove agents from channels.");
-    await outbox.ready();
-  }
-  signal.throwIfAborted();
   // Nothing new is signed or published for a cancelled Delete.
   const active = () => !signal.aborted;
   const removal = (id: string) => (event: EventData) =>
@@ -379,11 +380,11 @@ async function takeOver(
 ) {
   let refusal: unknown;
   try {
-    signal.throwIfAborted();
     await publish(id);
   } catch (error) {
     refusal = error;
   }
+  signal.throwIfAborted();
   try {
     if ((await session.channelWrites.memberRole(id, owner, signal)) === "owner")
       return undefined;

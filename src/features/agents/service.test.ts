@@ -12522,6 +12522,16 @@ it("stops it first, and deletes its key only after it left its channels and was 
   expect(await native.list()).toEqual([]);
 });
 
+it("signs nothing with the key of an agent saved under another owner", async () => {
+  const { service, native } = await setup({
+    identities: [{ ...here(bot), name: "Echo", owner: "f".repeat(64) }],
+  });
+  await expect(service.remove(bot)).rejects.toThrow();
+  expect(leaveChannels).not.toHaveBeenCalled();
+  expect(native.publish).not.toHaveBeenCalled();
+  expect(native.forget).not.toHaveBeenCalled();
+});
+
 it("joins a Delete already running instead of starting another", async () => {
   const { service, native } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });

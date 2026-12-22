@@ -614,13 +614,20 @@ it.each(["member", "admin"])(
   async (role) => {
     const { fixture, instance, channel, makeOwner, remove } = owned({
       solely: { [agent.pubkey]: "owner", [viewer.pubkey]: role },
-      plain: { [agent.pubkey]: "bot", [viewer.pubkey]: "member" },
+      plain: {
+        [stranger.pubkey]: "owner",
+        [agent.pubkey]: "bot",
+        [viewer.pubkey]: "member",
+      },
     });
     await remove();
     expect(makeOwner.mock.calls).toEqual([[channel("solely")]]);
     expect(fixture.channelRoles).toEqual({
       [channel("solely")]: { [viewer.pubkey]: "owner" },
-      [channel("plain")]: { [viewer.pubkey]: "member" },
+      [channel("plain")]: {
+        [stranger.pubkey]: "owner",
+        [viewer.pubkey]: "member",
+      },
     });
     expect(Object.values(fixture.channels).flat()).not.toContain(agent.pubkey);
     expect(instance.session.outbox?.snapshot()).toEqual([]);

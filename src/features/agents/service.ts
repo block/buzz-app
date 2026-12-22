@@ -6987,8 +6987,8 @@ export class AgentsService extends Service implements Agents {
   }
   /** Keeps its key until each community it is in confirms it left every
    * channel and was archived, so nothing can import it back meanwhile, here
-   * or in another copy of the app. The owner signs each step, except that
-   * the agent leaves by itself a channel its owner isn't in. */
+   * or in another copy of the app. The owner signs each step, except those
+   * only the agent can: see `removeAgentFromChannels`. */
   private async removeLocal(pubkey: string) {
     const native = this.native;
     if (!native) throw new Error("Agents run only in the desktop app");

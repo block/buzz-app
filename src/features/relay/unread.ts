@@ -3622,7 +3622,7 @@ export function createUnread({
           bytes + listByteSize(edits) > EVIDENCE_BYTES
         )
           return;
-        accept(edits);
+        admit(edits);
       }
     } catch {
     } finally {
@@ -3980,8 +3980,11 @@ export function createUnread({
   }
   /** `added` collects the messages this adds. */
   function accept(received: readonly RelayEvent[], added?: Set<string>) {
+    return admit(withDeletions(received), added);
+  }
+  /** Adds exactly `batch`, so a caller can check first that it fits. */
+  function admit(batch: readonly RelayEvent[], added?: Set<string>) {
     if (closed) return false;
-    const batch = withDeletions(received);
     retract(batch);
     const changed = new Set<string>();
     const incoming = new Map(batch.map((event) => [event.id, event]));

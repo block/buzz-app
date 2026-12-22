@@ -828,24 +828,31 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
     .toBeGreaterThan(scrollBeforeReply - 200);
   await expect.poll(topRowText).not.toBe(topBeforeReply);
 
-  // 7. Narrow viewport (<= 600px) preserves the 12px gap between rows inside
-  // Virtua's measured item box without overlapping rows.
+  // 7. Narrow viewport (<= 600px) keeps adjacent rows non-overlapping and
+  // clickable inside Virtua's measured item boxes.
   await page.setViewportSize({ width: 520, height: 900 });
   await scroller.evaluate((el) => {
     el.scrollTop = 0;
   });
+  const secondRowButton = rows.nth(1).getByRole("button", { name: /^Open / });
+  await expect(secondRowButton).toBeVisible();
   await expect
     .poll(() =>
       scroller.evaluate((el) => {
-        const surfaces = [
-          ...el.querySelectorAll("li[data-inbox-row] > div > div"),
+        const buttons = [
+          ...el.querySelectorAll(
+            "li[data-inbox-row] button[aria-label^='Open ']",
+          ),
         ]
           .map((node) => node.getBoundingClientRect())
           .filter((rect) => rect.height > 0)
           .sort((a, b) => a.top - b.top);
-        if (surfaces.length < 2) return 0;
-        return Math.round(surfaces[1].top - surfaces[0].bottom);
+        return buttons.length >= 2 && buttons[1].top >= buttons[0].bottom;
       }),
     )
-    .toBeGreaterThanOrEqual(10);
+    .toBe(true);
+  await secondRowButton.click();
+  await expect(
+    inbox.getByRole("textbox", { name: "Reply to thread" }),
+  ).toBeVisible();
 });

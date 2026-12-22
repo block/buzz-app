@@ -1572,8 +1572,22 @@ function InboxList({
           held != null &&
           !listView.current.some((entry) => entry.id === item.id) &&
           rowOwnsFocus(item.id)
-        )
-          moveFocus(held);
+        ) {
+          const mounted =
+            !held ||
+            [
+              ...(workspace.current?.querySelectorAll<HTMLElement>(
+                "li[data-inbox-row]",
+              ) ?? []),
+            ].some((entry) => entry.dataset.inboxRow === held);
+          if (mounted) {
+            moveFocus(held);
+          } else {
+            // Mount the offscreen successor before handing it focus.
+            focusRow.current = held;
+            setFocusedRowId(held);
+          }
+        }
       },
       () => notify("Couldn't save thread follow", "error"),
     );

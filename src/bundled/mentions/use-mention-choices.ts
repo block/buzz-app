@@ -44,7 +44,7 @@ import { useNamesRevision } from "../../features/identity-names/react";
 import { splitChecked } from "../../features/search/checked-first";
 import {
   namesPending,
-  useVerifiedNames,
+  useVerifiedLookup,
   withVerifiedNames,
   type VerifiedPerson,
 } from "../../features/profiles/useVerifiedNames";
@@ -413,14 +413,27 @@ export function useMentionChoices(
     );
   }, [session, directory.people, carried, events]);
   // Searched people the community verified carry their verified names.
-  const verified = useVerifiedNames(session, read, {
-    key: query,
-    settled: !directory.loading,
-  });
+  const { names: verified, pending: verifying } = useVerifiedLookup(
+    session,
+    read,
+    { key: query, settled: !directory.loading },
+  );
   const preference = useNamePreference();
   const people = useMemo(
-    () => withVerifiedNames(read, verified, profiles, preference),
-    [read, verified, profiles, preference],
+    () =>
+      withVerifiedNames(
+        // Shown rows never move, so new people wait for their verified names,
+        // which can rank them first (README sections 4 and 6).
+        verifying
+          ? read.filter(({ pubkey }) =>
+              carried.some((person) => person.pubkey === pubkey),
+            )
+          : read,
+        verified,
+        profiles,
+        preference,
+      ),
+    [read, verifying, carried, verified, profiles, preference],
   );
   // Of the owner's agents from other communities, only an exact public key
   // changes which are offered, so other keystrokes keep the choice set.
@@ -745,7 +758,12 @@ export function useMentionChoices(
     });
     return {
       choices,
-      directory: { ...directory, people },
+      // People waiting for their names are still arriving.
+      directory: {
+        ...directory,
+        people,
+        loading: directory.loading || (verifying && !directory.error),
+      },
       profiles,
       managedBy,
       list,
@@ -779,6 +797,7 @@ export function useMentionChoices(
     rows,
     directory,
     people,
+    verifying,
     candidates,
     local,
     localKeys,

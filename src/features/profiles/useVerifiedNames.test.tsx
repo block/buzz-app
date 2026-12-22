@@ -9,6 +9,7 @@ import { setNamePreference } from "./name-preference";
 import {
   rememberVerified,
   searchedNames,
+  useVerifiedLookup,
   useVerifiedNames,
   withVerifiedNames,
   type VerifiedNamesSession,
@@ -205,6 +206,27 @@ it("asks every page of a longer list, and asks again once a lookup is stale", as
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("stops waiting when its read fails, and waits again for the next lookup of the same people", async () => {
+  const t = fake();
+  const people = [{ pubkey: key(1) }];
+  let shown: typeof people = people;
+  t.verified.mockRejectedValueOnce(new Error("offline"));
+  const hook = renderHook(() => useVerifiedLookup(t.session, shown));
+  expect(hook.result.current.pending).toBe(true);
+  await waitFor(() => expect(hook.result.current.pending).toBe(false));
+  expect(hook.result.current.names.size).toBe(0);
+  // The picker closes and reopens on the same page.
+  shown = [];
+  hook.rerender();
+  t.holdReads();
+  shown = people;
+  hook.rerender();
+  expect(hook.result.current.pending).toBe(true);
+  await act(async () => t.release());
+  expect(hook.result.current.pending).toBe(false);
+  expect(hook.result.current.names.get(key(1))?.displayName).toBe("v1");
 });
 
 it("starts no read until the list settles, and a new query cancels a held one", async () => {

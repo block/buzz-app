@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { PROFILE_CACHE_BASE } from "../relay/budget";
 import type { ProfileQueries } from "../relay/profile-directory";
 import {
@@ -91,10 +91,19 @@ function superseded(
  * returned until they are checked again.
  */
 export function useVerifiedNames(
+  ...lookup: Parameters<typeof useVerifiedLookup>
+): ReadonlyMap<string, VerifiedProfile> {
+  return useVerifiedLookup(...lookup).names;
+}
+/**
+ * `useVerifiedNames`, and whether this lookup may still name some of `people`.
+ * A read that fails ends only its own lookup: the next one waits again.
+ */
+export function useVerifiedLookup(
   session: VerifiedNamesSession,
   people: readonly { pubkey: string; isAgent?: boolean | undefined }[],
   { key = "", settled = true }: { key?: string; settled?: boolean } = {},
-): ReadonlyMap<string, VerifiedProfile> {
+): { names: ReadonlyMap<string, VerifiedProfile>; pending: boolean } {
   const { profiles } = session;
   const read = session.directMessages?.verified;
   const searched = session.directMessages?.searched;
@@ -113,6 +122,12 @@ export function useVerifiedNames(
   const subjects = people
     .flatMap(({ pubkey, isAgent }) => (isAgent ? [] : [pubkey]))
     .join(",");
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each change starts another lookup.
+  const lookup = useMemo(
+    () => ({ ended: false }),
+    [profiles, read, searched, authority, subjects, settled, key],
+  );
+  const [, setEnded] = useState<typeof lookup>();
   // biome-ignore lint/correctness/useExhaustiveDependencies: a changed key cancels the read.
   useEffect(() => {
     if (!settled || !authority || !read || !subjects) return;
@@ -132,7 +147,10 @@ export function useVerifiedNames(
           !profiles.verifiedHeld?.(pubkey),
       )
       .slice(0, PROFILE_CACHE_BASE);
-    if (!queue.length) return;
+    if (!queue.length) {
+      lookup.ended = true;
+      return;
+    }
     const controller = new AbortController();
     void (async () => {
       for (let start = 0; start < queue.length; start += BATCH) {
@@ -148,11 +166,15 @@ export function useVerifiedNames(
           return;
         rememberVerified(profiles, result, wanted, asked);
       }
-    })();
+    })().finally(() => {
+      if (controller.signal.aborted) return;
+      lookup.ended = true;
+      setEnded(lookup);
+    });
     return () => controller.abort();
-  }, [profiles, read, searched, authority, subjects, settled, key]);
+  }, [lookup]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a landed read moves the revision.
-  return useMemo(() => {
+  const names = useMemo(() => {
     const current = authority && lookups.get(profiles);
     if (!current || current.authority !== authority || !subjects) return none;
     const named = new Map<string, VerifiedProfile>();
@@ -163,6 +185,7 @@ export function useVerifiedNames(
     }
     return named.size ? named : none;
   }, [profiles, authority, subjects, landed, heads]);
+  return { names, pending: !lookup.ended && namesPending(session, people) };
 }
 
 let lookupVersion = 0;

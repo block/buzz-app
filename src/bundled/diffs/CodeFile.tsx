@@ -120,12 +120,17 @@ export function CodeFile({
         const root = node.shadowRoot;
         if (root?.querySelector("[data-error-wrapper]")) setFailed(true);
         const code = root?.querySelector("code");
-        if (code && !nested) {
-          // The code scrolls sideways on its own.
-          code.tabIndex = 0;
-          code.setAttribute("role", "region");
-          code.setAttribute("aria-label", label);
+        if (!code) return;
+        // Chromium makes a scroller with nothing focusable inside a tab stop
+        // unless it says otherwise.
+        if (nested) {
+          code.tabIndex = -1;
+          return;
         }
+        // The code scrolls sideways on its own.
+        code.tabIndex = 0;
+        code.setAttribute("role", "region");
+        code.setAttribute("aria-label", label);
       },
     };
     const file = virtualizer
@@ -197,8 +202,10 @@ export function CodeFile({
     return (
       <pre
         className={styles.raw}
-        // Keyboard-scrollable plain text while the highlighter loads.
-        {...(!nested && { tabIndex: 0, role: "region", "aria-label": label })}
+        // Plain text while the highlighter loads, scrolling like the code.
+        {...(nested
+          ? { tabIndex: -1 }
+          : { tabIndex: 0, role: "region", "aria-label": label })}
       >
         {start !== undefined && end !== undefined
           ? text

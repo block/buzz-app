@@ -2721,10 +2721,10 @@ it("finds the viewer's latest message beyond the loaded replies once, with its e
   expect(view.snapshot().replies.map((row) => row.id)).not.toContain(latest.id);
   await view.refresh();
   expect(lookups(h.requests)).toBe(1);
-  // One read finds it, and one gets its edits.
+  // One read finds it, and one gets its edits, not every candidate's.
   expect(
-    h.requests.filter(([f]) => f?.kinds?.includes(40003) && f["#e"]),
-  ).toHaveLength(1);
+    h.requests.flatMap(([f]) => (f?.kinds?.includes(40003) ? [f["#e"]] : [])),
+  ).toEqual([[latest.id]]);
   // Deleted while open: no longer known, and never asked again.
   h.traffic.receive([overlay(5, latest.id)]);
   expect(view.snapshot().earlierOwn).toBe("unknown");
@@ -2747,23 +2747,46 @@ it("shows the found message once when the pages reach it", async () => {
   ).toHaveLength(1);
 });
 
-it("asks again on the next refresh when the session cancelled the lookup", async () => {
-  const latest = mine("latest", 3);
-  let cancelled = false;
-  const h = await longThread([latest], async (found) => {
-    if (cancelled) return found;
-    cancelled = true;
-    throw new DOMException("Stream dropped", "AbortError");
-  });
-  const view = h.session.thread(channel, root.id, { reading: true });
-  await view.refresh();
-  await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
-  await view.refresh();
-  await vi.waitFor(() =>
-    expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
-  );
-  expect(lookups(h.requests)).toBe(2);
-});
+it.each([
+  { how: "the next refresh", live: false },
+  { how: "a reconnect that needs no refresh", live: true },
+])(
+  "asks again on $how when the session cancelled the lookup",
+  async ({ live }) => {
+    const latest = mine("latest", 3);
+    let cancelled = false;
+    const h = await longThread([latest], async (found) => {
+      if (cancelled) return found;
+      cancelled = true;
+      throw new DOMException("Stream dropped", "AbortError");
+    });
+    const connect = () => {
+      h.traffic.state({ status: "connected", routes: [] });
+      h.traffic.established(channel, undefined, [channel]);
+    };
+    connect();
+    const view = h.session.thread(channel, root.id, { reading: true });
+    await view.refresh();
+    await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
+    const windows = () => h.requests.filter(([f]) => f?.thread_window).length;
+    const before = windows();
+    if (live) {
+      h.traffic.state({ status: "retrying", routes: [] });
+      connect();
+    } else await view.refresh();
+    await vi.waitFor(() =>
+      expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+    );
+    expect(windows() - before).toBe(live ? 0 : 1);
+    if (live) {
+      h.traffic.state({ status: "retrying", routes: [] });
+      connect();
+    }
+    await view.refresh();
+    // Answered: another reconnect or refresh asks nothing.
+    expect(lookups(h.requests)).toBe(2);
+  },
+);
 
 it("tells a thread the viewer never posted in from a failed lookup", async () => {
   const none = await longThread([mine("nested", 4, reply(0).id)]);
@@ -2855,4 +2878,29 @@ it("looks for the viewer's latest message directly in an opened branch", async (
   await vi.waitFor(() =>
     expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
   );
+});
+
+it("stops after four pages of replies deleted since the relay answered", async () => {
+  // The relay stops returning a deleted reply; here each page races one.
+  let page = 0;
+  const h = await setup((f) => {
+    if (f.ids || f.thread_window)
+      return serving(Array.from({ length: 30 }, (_, n) => reply(n)))(f);
+    if (f.authors) {
+      const newest = 9_000 - 50 * page++;
+      return Array.from({ length: 50 }, (_, n) =>
+        mine(`deleted ${n}`, newest - n),
+      );
+    }
+    return (f["#e"] ?? []).map((id) => overlay(5, id));
+  });
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"), {
+    timeout: 4_000,
+  });
+  expect(lookups(h.requests)).toBe(4);
+  // Two reads of deletions a page: the newest reply's, then the others'.
+  expect(h.requests.filter(([f]) => f?.kinds?.includes(40003))).toHaveLength(8);
+  expect(view.snapshot().replies).toHaveLength(10);
 });

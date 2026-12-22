@@ -687,28 +687,31 @@ export function createThreadView({
             reference.parentId === level
           );
         });
-        const overlays = direct.length
-          ? await targetReader.read(
-              [
-                {
-                  kinds: [5, 9005, 40003],
-                  "#e": direct.map((event) => event.id),
-                  limit: 500,
-                },
-              ],
-              { signal },
-            )
-          : [];
-        if (signal.aborted) return;
-        for (const event of direct) {
-          own = [event, ...overlays];
-          publish();
-          if (typeof snapshot.earlierOwn !== "string") {
-            ownSettled = true;
-            return;
+        // The newest is nearly always the answer, and its edits must not share
+        // a read's limit with other messages'. The rest only matter if it was
+        // deleted since the relay answered.
+        for (const events of [direct.slice(0, 1), direct.slice(1)]) {
+          if (!events.length) break;
+          const overlays = await targetReader.read(
+            [
+              {
+                kinds: [5, 9005, 40003],
+                "#e": events.map((event) => event.id),
+                limit: 500,
+              },
+            ],
+            { signal },
+          );
+          if (signal.aborted) return;
+          for (const event of events) {
+            own = [event, ...overlays];
+            publish();
+            if (typeof snapshot.earlierOwn !== "string") {
+              ownSettled = true;
+              return;
+            }
+            own = undefined;
           }
-          // Deleted since the relay answered: the one before it is the latest.
-          own = undefined;
         }
         const last = newest.at(-1);
         if (!last || served.length < PAGE_SIZE) {

@@ -108,7 +108,7 @@ export class ThreadScrollController {
 
   private measurements: ThreadMeasurements | undefined;
   private browserHolds: BrowserHoldCollector | undefined;
-  private motion: ((intent: number) => void) | undefined;
+  private motion: ReturnType<typeof watchThreadMotion> | undefined;
 
   private nodes = new Map<string, HTMLElement>();
   private model: ThreadLayoutModel | undefined;
@@ -885,7 +885,7 @@ export class ThreadScrollController {
   private classify(reshown = false): number {
     const delta = this.takeMovement();
     if (!delta || reshown || this.mode === "positioning") return 0;
-    this.motion?.(this.intentGen);
+    this.motion?.record(this.intentGen);
     this.beginInput();
     this.followMovement(delta, this.effectiveRemaining());
     return delta;
@@ -1119,6 +1119,9 @@ export class ThreadScrollController {
     }
     const deferCorrection =
       !unlaidOut &&
+      // A page can arrive between thumb press and release. Expose its full
+      // range now so dragging to the top reaches the newly loaded rows.
+      !this.motion?.draggingScrollbar &&
       // A newly revealed root is outside the shifted list. Moving only
       // the replies would place them over the root.
       Math.abs(this.origin - oldOrigin) < 0.5 &&
@@ -1377,7 +1380,7 @@ export class ThreadScrollController {
     }
     if (!this.activeInput) {
       this.intentGen++;
-      this.motion?.(this.intentGen);
+      this.motion?.record(this.intentGen);
     }
     this.activeInput = true;
   }

@@ -16,7 +16,7 @@ export function watchThreadMotion(
   input: () => void,
   settle: (generation: number) => void,
   signal: AbortSignal,
-): (intent: number) => void {
+) {
   let wheel = 0;
   let offset = 0;
   let timer = 0;
@@ -25,6 +25,7 @@ export function watchThreadMotion(
   let pending = false;
   let generation = 0;
   const pointers = new Set<number>();
+  let scrollbarPointer: number | undefined;
 
   const delay = () => {
     const edge =
@@ -93,19 +94,25 @@ export function watchThreadMotion(
   pane.addEventListener(
     "pointerdown",
     (e) => {
-      if (e.button === 0) pointers.add(e.pointerId);
+      if (e.button === 0) {
+        pointers.add(e.pointerId);
+        if (e.target === pane && e.pointerType === "mouse")
+          scrollbarPointer = e.pointerId;
+      }
       input();
     },
     options,
   );
   const release = (e: PointerEvent) => {
     pointers.delete(e.pointerId);
+    if (scrollbarPointer === e.pointerId) scrollbarPointer = undefined;
     check();
   };
   window.addEventListener("pointerup", release, options);
   window.addEventListener("pointercancel", release, options);
   const clearPointers = () => {
     pointers.clear();
+    scrollbarPointer = undefined;
     check();
   };
   for (const event of ["blur", "contextmenu", "dragstart"]) {
@@ -145,11 +152,16 @@ export function watchThreadMotion(
     { once: true },
   );
 
-  return (intent: number) => {
-    generation = intent;
-    offset = performance.now();
-    pending = true;
-    check();
+  return {
+    get draggingScrollbar() {
+      return scrollbarPointer !== undefined;
+    },
+    record(intent: number) {
+      generation = intent;
+      offset = performance.now();
+      pending = true;
+      check();
+    },
   };
 }
 

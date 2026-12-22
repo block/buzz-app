@@ -645,11 +645,11 @@ for (const reading of [false, true, "exact"])
     }
   });
 
-for (const gesture of ["fling", "Home"])
+for (const gesture of ["fling", "Home", "scrollbar"])
   test(
     gesture === "fling"
       ? "a fling reaching the old top during a prepend keeps the page seam in view"
-      : "Home during a prepend reaches the new top",
+      : `${gesture} during a prepend reaches the new top`,
     async ({ page }) => {
       await page.goto("/tests/fixtures/messages.html?threadWindow=1");
       const history = page.getByRole("region", { name: "Thread messages" });
@@ -695,7 +695,19 @@ for (const gesture of ["fling", "Home"])
           event.preventDefault();
           pane.dispatchEvent(event);
         };
-        wheel();
+        const pointer = (type) =>
+          pane.dispatchEvent(
+            new PointerEvent(type, {
+              pointerId: 1,
+              pointerType: "mouse",
+              isPrimary: true,
+              button: 0,
+              buttons: type === "pointerdown" ? 1 : 0,
+              bubbles: true,
+            }),
+          );
+        if (gesture === "scrollbar") pointer("pointerdown");
+        else wheel();
         fixture.releaseOlderPage();
         do {
           await frame();
@@ -703,7 +715,10 @@ for (const gesture of ["fling", "Home"])
         } while (!byId(ids.at(-61)) && samples.length < 60);
         if (!byId(ids.at(-61))) throw new Error("Older page did not arrive");
         fixture.holdOlderPage();
-        if (gesture === "Home") {
+        if (gesture === "scrollbar") {
+          // The thumb is still down when the older page arrives.
+          pane.scrollTop = 0;
+        } else if (gesture === "Home") {
           pane.dispatchEvent(
             new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
           );
@@ -715,9 +730,10 @@ for (const gesture of ["fling", "Home"])
         for (let i = 0; i < 3; i++) {
           await frame();
           samples.push(
-            gesture === "Home" ? pane.scrollTop : y() - expected - step,
+            gesture === "fling" ? y() - expected - step : pane.scrollTop,
           );
         }
+        if (gesture === "scrollbar") pointer("pointerup");
         return samples;
       }, gesture);
       expect(

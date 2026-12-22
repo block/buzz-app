@@ -829,3 +829,174 @@ test.describe("Tall latest details remount", () => {
     expectNoThreadErrors(app);
   });
 });
+
+test("a text selection survives scrolling away and extending across a window boundary", async ({
+  page,
+  app,
+}) => {
+  const { scroller, topLevelIds } = await openLongThread(page, app, {
+    replies: 100,
+  });
+  const first = scroller.locator(`[data-message-id="${topLevelIds[0]}"]`);
+  const selected = await first.evaluate((row) => {
+    const selection = window.getSelection();
+    selection.selectAllChildren(row.querySelector("p"));
+    return selection.toString();
+  });
+  expect(selected.length).toBeGreaterThan(0);
+  await scroller.evaluate((pane) => {
+    pane.scrollTop += 4800;
+  });
+  await settle(page, scroller);
+  expect(await page.evaluate(() => getSelection().toString())).toBe(selected);
+  const target = await scroller.evaluate((pane) => {
+    const row = Array.from(pane.querySelectorAll("ol [data-message-id]")).find(
+      (node) =>
+        node.getBoundingClientRect().top >= pane.getBoundingClientRect().top,
+    );
+    getSelection().extend(row, row.childNodes.length);
+    return row.dataset.messageId;
+  });
+  const end = topLevelIds.indexOf(target);
+  expect(end).toBeGreaterThan(2);
+  const inSelection = () =>
+    scroller.evaluate((pane) => {
+      const range = getSelection().getRangeAt(0);
+      return Array.from(pane.querySelectorAll("ol [data-message-id]"))
+        .filter((row) => range.intersectsNode(row))
+        .map((row) => row.dataset.messageId);
+    });
+  await expect.poll(inSelection).toEqual(topLevelIds.slice(0, end + 1));
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await expect(first).toHaveCount(0);
+});
+
+test("a selection dragged past overscan keeps and copies every reply it covers", async ({
+  page,
+  app,
+}) => {
+  const { scroller, topLevelIds } = await openLongThread(page, app, {
+    replies: 120,
+  });
+  // Drag from inside the first reply, scrolling with the button held.
+  const from = await scroller
+    .locator(`[data-message-id="${topLevelIds[0]}"] li, p`)
+    .first()
+    .boundingBox();
+  const pane = await scroller.boundingBox();
+  await page.mouse.move(from.x + 40, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(pane.x + 160, pane.y + pane.height / 2, { steps: 4 });
+  for (let step = 0; step < 12; step++) {
+    await scroller.evaluate((el) => {
+      el.scrollTop += el.clientHeight;
+    });
+    await page.mouse.move(pane.x + 160 + step, pane.y + pane.height / 2);
+  }
+  await page.mouse.up();
+  await settle(page, scroller);
+
+  const copied = await scroller.evaluate(() => {
+    const data = new DataTransfer();
+    document.dispatchEvent(
+      new ClipboardEvent("copy", {
+        clipboardData: data,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    return data.getData("text/plain");
+  });
+  // Each full reply's own number is in its body; the last covered is partial.
+  const covered = [...copied.matchAll(/example\.com\/notes\/(\d+)/g)].map(
+    ([, n]) => Number(n),
+  );
+  const numbered = app.inboxWindow.replies
+    .map((event, n) => [event, n])
+    .filter(
+      ([event, n]) =>
+        topLevelIds.includes(event.id) && event.content.includes(`/notes/${n}`),
+    )
+    .map(([, n]) => n);
+  expect(covered.length).toBeGreaterThan(20);
+  expect(covered).toEqual(
+    numbered.slice(numbered.indexOf(covered[0])).slice(0, covered.length),
+  );
+  expect(covered[0]).toBeLessThan(2);
+
+  // Clearing the selection lets the thread unmount them again.
+  await page.evaluate(() => getSelection().removeAllRanges());
+  await expect
+    .poll(() => scroller.locator("ol [data-message-id]").count())
+    .toBeLessThan(MAX_BOUNDED_TOP_LEVEL / 2);
+  expectNoThreadErrors(app);
+});
+
+test("dragging to the end still shows replies after the last reply shrinks", async ({
+  page,
+  app,
+}) => {
+  const { scroller, extra: tail } = await openLongThread(page, app, {
+    mutateReplies: ({ root, replies }) => {
+      const event = app.append(
+        "primary",
+        THREAD_CHANNEL,
+        Array.from({ length: 48 }, (_, i) => `- Update ${i}`).join("\n"),
+        false,
+        true,
+        root.id,
+        undefined,
+        [],
+        replies.at(-1).created_at + 1,
+      );
+      replies.push(event);
+      return event;
+    },
+  });
+  await jumpToBottom(page, scroller, tail.id);
+  const row = scroller.locator(`[data-message-id="${tail.id}"]`);
+  const box = await scroller.boundingBox();
+  const height = (await row.boundingBox()).height;
+  expect(height).toBeGreaterThan(box.height);
+  // Simulate a thumb hold directly on the scrollport. A press on the
+  // track instead repeatedly pages up in WebKit.
+  await scroller.dispatchEvent("pointerdown", {
+    pointerId: 1,
+    pointerType: "mouse",
+    isPrimary: true,
+    button: 0,
+    buttons: 1,
+  });
+  try {
+    await scroller.evaluate((pane, h) => {
+      pane.scrollTop -= h + 180;
+    }, height);
+    await settle(page, scroller);
+    app.edit("primary", THREAD_CHANNEL, tail, "Short update");
+    await expect(row.getByText("Short update")).toBeAttached();
+    await settle(page, scroller);
+    // Keep the drag held and approach the old bottom before pointerup.
+    await scroller.evaluate((pane) => {
+      pane.scrollTop = pane.scrollHeight - pane.clientHeight - 120;
+    });
+    await settle(page, scroller);
+    expect(
+      await scroller.evaluate((pane) => {
+        const view = pane.getBoundingClientRect();
+        return Array.from(pane.querySelectorAll("ol [data-message-id]")).some(
+          (node) => {
+            const rect = node.getBoundingClientRect();
+            return rect.bottom > view.top && rect.top < view.bottom;
+          },
+        );
+      }),
+    ).toBe(true);
+  } finally {
+    await scroller.dispatchEvent("pointerup", {
+      pointerId: 1,
+      pointerType: "mouse",
+      isPrimary: true,
+      button: 0,
+    });
+  }
+});

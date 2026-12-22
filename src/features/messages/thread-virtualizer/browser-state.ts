@@ -168,8 +168,9 @@ export type BrowserHoldCollector = Readonly<{
 }>;
 
 /**
- * Collects browser-owned offscreen focus holds as display-unit indices
+ * Collects browser-owned offscreen holds as display-unit indices
  * strictly within `[0, layout.count)`:
+ * - The interval covered by a text selection crossing the list
  * - Native DOM focus inside `list` (plus ±1 adjacent selectable units so
  *   keyboard stepping never skips across an unmounted gap)
  * - Native DOM focus inside `[data-thread-root]` (holding the first selectable
@@ -263,6 +264,33 @@ export function createBrowserHoldCollector(
     { once: true },
   );
 
+  // DOM ranges lose an endpoint when its node is removed. Keep the whole
+  // selected interval, including rows between two disjoint mounted windows,
+  // so that native selection and Copy agree about the intervening text.
+  const selectedRange = () => {
+    const selection = doc.getSelection();
+    if (!selection?.rangeCount || selection.isCollapsed) return;
+    // A selection elsewhere (including Select All on the document) must
+    // not ask every open thread to render its entire history.
+    if (
+      !pane.contains(selection.anchorNode) &&
+      !pane.contains(selection.focusNode)
+    )
+      return;
+    const range = selection.getRangeAt(0);
+    if (range.intersectsNode(list)) return range;
+  };
+  let hadSelection = false;
+  doc.addEventListener(
+    "selectionchange",
+    () => {
+      const hasSelection = !!selectedRange();
+      if (hasSelection || hadSelection) onChange();
+      hadSelection = hasSelection;
+    },
+    { signal },
+  );
+
   const collect = (
     layout: ThreadGeometry,
     ownerOf?: ReadonlyMap<string, string>,
@@ -272,7 +300,23 @@ export function createBrowserHoldCollector(
     const count = layout.count;
     if (count === 0) return holds;
 
-    // 1. Native DOM focus hold (plus ±1 adjacent selectable units).
+    const range = selectedRange();
+    if (range) {
+      const boundary = (node: Node, offset: number, start: boolean) => {
+        const child =
+          node === list ? list.childNodes[offset - (start ? 0 : 1)] : node;
+        const owner = ownerElement(child ?? null);
+        const id =
+          owner && list.contains(owner) ? owner.dataset.owner : undefined;
+        const index = id && layout.indexOf(ownerOf?.get(id) ?? id);
+        return typeof index === "number" ? index : start ? 0 : count - 1;
+      };
+      const start = boundary(range.startContainer, range.startOffset, true);
+      const end = boundary(range.endContainer, range.endOffset, false);
+      for (let i = start; i <= end; i++) holds.add(i);
+    }
+
+    // Native DOM focus hold (plus ±1 adjacent selectable units).
     const active = doc.activeElement;
     const focusedOwner = ownerElement(active);
     const focusedId = focusedOwner?.dataset.owner;
@@ -297,7 +341,7 @@ export function createBrowserHoldCollector(
       }
     }
 
-    // 2. Portaled React-tree focus hold (e.g. row overflow / context menus).
+    // Portaled React-tree focus hold (e.g. row overflow / context menus).
     if (portalFocus) {
       if (
         portalFocus.element.isConnected &&

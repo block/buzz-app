@@ -668,18 +668,13 @@ export class ThreadScrollController {
     this.flushPending(true);
     const el = this.pane;
     if (!el || !this.shown()) return;
+    // The thumb can reach space left by a shrinking tail before pointerup.
+    // Release that height before picking rows for the viewport.
+    if (this.dragDeferredGeometry) this.applyHeight();
     const movement = this.classify();
-    if (el.scrollTop <= 0.5 && movement < -96 && this.scrollShift > 0) {
-      // A jump straight to scrollTop = 0 (Home, programmatic top, or dragging
-      // the thumb all the way to the top edge) intends the real top, not
-      // 0 + pending positive scrollShift.
-      this.scrollShift = 0;
-      if (!this.isUnlaidOut()) {
-        this.positionRows();
-        this.applyHeight(true);
-      }
-      this.ledger = { physical: el.scrollTop, maxScroll: this.max() };
-    } else if (
+    // A fling can reach the old physical top while a whole older page is
+    // deferred. Even a large wheel step must keep the page offset.
+    if (
       !this.activeInput ||
       this.mode === "positioning" ||
       this.nearShiftEdge()
@@ -692,6 +687,18 @@ export class ThreadScrollController {
     }
     this.publish();
   };
+
+  // Home, End and the scrollbar need the whole scroll range before the
+  // browser handles them. A subsequent scroll alone cannot tell us whether
+  // the reader asked for the top or just ran out of space mid-fling.
+  prepareAbsoluteScroll(): void {
+    this.flushPending(true);
+    if (!this.visible || (!this.scrollShift && !this.dragDeferredGeometry))
+      return;
+    this.flushShift();
+    if (this.dragDeferredGeometry) this.applyHeight(true);
+    this.publish();
+  }
 
   onReaderInput = (): void => {
     this.flushPending(true);
@@ -1112,6 +1119,9 @@ export class ThreadScrollController {
     }
     const deferCorrection =
       !unlaidOut &&
+      // A newly revealed root is outside the shifted list. Moving only
+      // the replies would place them over the root.
+      Math.abs(this.origin - oldOrigin) < 0.5 &&
       !anchor?.line &&
       model.deferScrollCorrection &&
       !!(ownerElement(row ?? null) || (!row && firstId));
@@ -1285,6 +1295,7 @@ export class ThreadScrollController {
       !this.list ||
       !this.pane ||
       this.legal() <= 0.5 ||
+      this.legal() + this.pane.clientHeight >= this.origin + naturalHeight ||
       this.nearShiftEdge()
     ) {
       return undefined;

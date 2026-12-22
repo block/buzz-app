@@ -644,3 +644,89 @@ for (const reading of [false, true, "exact"])
         .catch(() => {});
     }
   });
+
+for (const gesture of ["fling", "Home"])
+  test(
+    gesture === "fling"
+      ? "a fling reaching the old top during a prepend keeps the page seam in view"
+      : "Home during a prepend reaches the new top",
+    async ({ page }) => {
+      await page.goto("/tests/fixtures/messages.html?threadWindow=1");
+      const history = page.getByRole("region", { name: "Thread messages" });
+      await opened(page, history);
+      await reopen(page, 40);
+      await expect.poll(() => asked(page)).toBe(2);
+      await expect(reply(history, 302)).toBeInViewport();
+      await history.evaluate((pane) => {
+        window.messagesFixture.holdOlderPage();
+        pane.scrollTop = 0;
+        pane.dispatchEvent(
+          new WheelEvent("wheel", { bubbles: true, deltaY: -1 }),
+        );
+      });
+      await expect.poll(() => asked(page)).toBe(3);
+      await expect(reply(history, 243)).toBeInViewport();
+
+      await page.evaluate(() => document.fonts.ready);
+      await settle(page, history);
+      // Start just below the page seam. Model the compositor step separately
+      // from wheel dispatch so both engines deliver the same clamped distance.
+      const drift = await history.evaluate(async (pane, gesture) => {
+        const frame = () => new Promise(requestAnimationFrame);
+        const byId = (id) => pane.querySelector(`[data-message-id="${id}"]`);
+        const fixture = window.messagesFixture;
+        const ids = fixture.replyIds(fixture.report.rootId);
+        const anchor = byId(ids.at(-53));
+        const y = () => anchor.getBoundingClientRect().top;
+        pane.scrollTop = y() - pane.getBoundingClientRect().top;
+        await frame();
+        await frame();
+        const step = pane.scrollTop;
+        const expected = y();
+        const samples = [];
+        const wheel = () => {
+          const event = new WheelEvent("wheel", {
+            bubbles: true,
+            cancelable: true,
+            deltaY: -step,
+          });
+          // WebKit can start its own scroll for a synthetic wheel. Apply the
+          // whole step below, independently of the speed of the relay.
+          event.preventDefault();
+          pane.dispatchEvent(event);
+        };
+        wheel();
+        fixture.releaseOlderPage();
+        do {
+          await frame();
+          samples.push(y() - expected);
+        } while (!byId(ids.at(-61)) && samples.length < 60);
+        if (!byId(ids.at(-61))) throw new Error("Older page did not arrive");
+        fixture.holdOlderPage();
+        if (gesture === "Home") {
+          pane.dispatchEvent(
+            new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+          );
+          pane.scrollTop = 0;
+        } else {
+          wheel();
+          pane.scrollTop -= step;
+        }
+        for (let i = 0; i < 3; i++) {
+          await frame();
+          samples.push(
+            gesture === "Home" ? pane.scrollTop : y() - expected - step,
+          );
+        }
+        return samples;
+      }, gesture);
+      expect(
+        Math.max(...drift.map(Math.abs)),
+        JSON.stringify(drift),
+      ).toBeLessThan(2);
+      if (gesture === "fling") {
+        await expect(reply(history, 242)).toBeInViewport();
+        await expect(reply(history, 243)).toBeInViewport();
+      }
+    },
+  );

@@ -1086,45 +1086,44 @@ function ThreadMessages({
     return root ? [root, ...level] : level;
   }, [snapshot.root, snapshot.replies]);
   // A reply is addressed to the viewer's own agent whose message it answers.
-  // A chosen reply target that such an agent wrote tags that agent, under the
-  // target's key. With no target the box answers the root: remembered agents
-  // follow the viewer's latest message at this level, and before the viewer
-  // writes, a root one of their agents wrote tags that agent, whoever else
-  // has replied. That root seed is withdrawn, under the target's key, while
-  // the target is anyone else's message, and comes back when it is dropped.
-  // Rows resumed from a closed view, or missing older pages, may hide the
-  // viewer's own message, so they never seed the root's agent. Keyed by the
-  // root, so the agent's next reply doesn't bring back a tag the viewer
-  // removed. Undefined until the first page lands: the seeded root is not yet
-  // the thread.
+  // A chosen reply target decides alone, under its own key: one such an agent
+  // wrote tags that agent, and anyone else's tags no one, whatever the
+  // viewer's latest message tagged, so an untouched tag is withdrawn. With no
+  // target the box answers the root: remembered agents follow the viewer's
+  // latest message at this level, and before the viewer writes, a root one of
+  // their agents wrote tags that agent, whoever else has replied. Rows
+  // resumed from a closed view, or missing older pages, may hide the viewer's
+  // own message, so they never seed the root's agent. That seed is keyed by
+  // the root, so the agent's next reply doesn't bring back a tag the viewer
+  // removed. A level that tags no one says so with an empty seed, not none,
+  // so a dropped target's tag is withdrawn too. Undefined until the first
+  // page lands: the seeded root is not yet the thread.
   const threadSeed = useMemo(() => {
-    if (snapshot.status !== "ready") return undefined;
+    const root = snapshot.root;
+    if (snapshot.status !== "ready" || !root) return undefined;
     const ownAgent = (pubkey: string) =>
       agentChoices.identities.some(
         (choice) => choice.pubkey === pubkey && !choice.deleting,
       );
-    const root = snapshot.root;
-    const target = replyParent
-      ? snapshot.replies.find((row) => row.id === replyParent)
-      : undefined;
-    const targetKey = `${root?.id ?? ""}:${replyParent}`;
-    if (target && ownAgent(target.authorId))
-      return { id: targetKey, mentions: [target.authorId] };
+    if (replyParent) {
+      const author = snapshot.replies.find(
+        (row) => row.id === replyParent,
+      )?.authorId;
+      return {
+        id: `${root.id}:${replyParent}`,
+        mentions: author && ownAgent(author) ? [author] : [],
+      };
+    }
     const own = levelRows
       .filter((row) => row.authorId === session.viewer)
       .at(-1);
-    if (
-      own ||
-      !root ||
-      snapshot.canLoadMore ||
-      snapshot.limited ||
-      snapshot.resumed ||
-      !ownAgent(root.authorId)
-    )
-      return own;
-    return replyParent
-      ? { id: targetKey, mentions: [] }
-      : { id: root.id, mentions: [root.authorId] };
+    if (own) return own;
+    return !snapshot.canLoadMore &&
+      !snapshot.limited &&
+      !snapshot.resumed &&
+      ownAgent(root.authorId)
+      ? { id: root.id, mentions: [root.authorId] }
+      : { id: `${root.id}:`, mentions: [] };
   }, [
     snapshot.status,
     snapshot.root,

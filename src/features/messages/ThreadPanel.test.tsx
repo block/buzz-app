@@ -101,6 +101,7 @@ vi.mock("./MessageComposer", () => ({
     placeholder,
     focusRequest,
     threadSeed,
+    replyContext,
     shown,
   }: MessageComposerProps) => (
     <section
@@ -116,6 +117,7 @@ vi.mock("./MessageComposer", () => ({
       data-focus-request={focusRequest}
       data-shown={shown}
     >
+      {replyContext}
       <button type="button" onClick={() => onSend?.("own-reply")}>
         Send fixture reply
       </button>
@@ -2227,8 +2229,10 @@ it.each([
     );
   },
 );
+// A seed that tags no one reads as no seed: either way no one is tagged.
 const composerSeed = () =>
-  screen.getByRole("region", { name: "Composer" }).getAttribute("data-seed");
+  screen.getByRole("region", { name: "Composer" }).getAttribute("data-seed") ||
+  null;
 it("passes the viewer's latest message in the thread as the composer seed", () => {
   const h = messagesHarness();
   h.snapshot.root = { ...row, authorId: viewer, mentions: ["d".repeat(64)] };
@@ -2305,12 +2309,67 @@ it("seeds with the viewer's own agent in a thread that agent started, keyed by i
   h.render();
   expect(composer).toHaveAttribute("data-seed-id", row.id);
 });
-it("seeds the viewer's own agent whose message the reply targets, and no one for anyone else's", () => {
-  const other = "a".repeat(64);
+it.each([
+  { thread: "the viewer never wrote in", mine: false },
+  { thread: "the viewer's latest reply tagged another agent in", mine: true },
+])(
+  "seeds only the viewer's own agent whose message the reply targets, in a thread $thread",
+  ({ mine }) => {
+    const agent = "a".repeat(64);
+    const fallback = mine ? "f".repeat(64) : null;
+    const h = messagesHarness();
+    h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+    h.snapshot.replies = [
+      { ...row, id: "bob", content: "bob asks", createdAt: 2 },
+      {
+        ...row,
+        id: "agent",
+        content: "agent adds",
+        createdAt: 3,
+        authorId: agent,
+      },
+      ...(mine
+        ? [
+            {
+              ...row,
+              id: "mine",
+              createdAt: 4,
+              authorId: viewer,
+              mentions: ["f".repeat(64)],
+            },
+          ]
+        : []),
+    ];
+    h.render();
+    expect(composerSeed()).toBe(fallback);
+    const reply = (content: string) =>
+      fireEvent.click(
+        screen.getByRole("button", { name: `Reply to ${content}` }),
+      );
+    reply("agent adds");
+    expect(composerSeed()).toBe(agent);
+    // Switching to a person's message tags no one, under a new key, so the
+    // composer withdraws the agent it prefilled.
+    const composer = screen.getByRole("region", { name: "Composer" });
+    const targeted = composer.getAttribute("data-seed-id");
+    reply("bob asks");
+    expect(composerSeed()).toBeNull();
+    expect(composer.getAttribute("data-seed-id")).not.toBe(targeted);
+    // Dropping the target goes back to whom the thread tags, again under a
+    // key of its own even when that is no one.
+    reply("agent adds");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Cancel reply target" }),
+    );
+    expect(composerSeed()).toBe(fallback);
+    expect(composer.getAttribute("data-seed-id")).toBeTruthy();
+    expect(composer.getAttribute("data-seed-id")).not.toBe(targeted);
+  },
+);
+it("seeds the root's agent again once a reply to someone else's message is dropped", () => {
   const h = messagesHarness();
   h.agents.snapshot = readyAgentChoices([
     { pubkey: row.authorId, name: "Agent" },
-    { pubkey: other, name: "Other" },
   ]);
   h.snapshot.replies = [
     {
@@ -2320,45 +2379,13 @@ it("seeds the viewer's own agent whose message the reply targets, and no one for
       createdAt: 2,
       authorId: "e".repeat(64),
     },
-    {
-      ...row,
-      id: "other",
-      content: "other adds",
-      createdAt: 3,
-      authorId: other,
-    },
   ];
   h.render();
   expect(composerSeed()).toBe(row.authorId);
   fireEvent.click(screen.getByRole("button", { name: "Reply to bob asks" }));
-  expect(composerSeed()).toBe("");
-  fireEvent.click(screen.getByRole("button", { name: "Reply to other adds" }));
-  expect(composerSeed()).toBe(other);
-});
-it("seeds the targeted agent over the agents the viewer's latest reply tagged", () => {
-  const other = "a".repeat(64);
-  const h = messagesHarness();
-  h.agents.snapshot = readyAgentChoices([{ pubkey: other, name: "Other" }]);
-  h.snapshot.replies = [
-    {
-      ...row,
-      id: "mine",
-      createdAt: 2,
-      authorId: viewer,
-      mentions: ["f".repeat(64)],
-    },
-    {
-      ...row,
-      id: "other",
-      content: "other adds",
-      createdAt: 3,
-      authorId: other,
-    },
-  ];
-  h.render();
-  expect(composerSeed()).toBe("f".repeat(64));
-  fireEvent.click(screen.getByRole("button", { name: "Reply to other adds" }));
-  expect(composerSeed()).toBe(other);
+  expect(composerSeed()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Cancel reply target" }));
+  expect(composerSeed()).toBe(row.authorId);
 });
 it.each([
   { case: "another author", author: "e".repeat(64) },

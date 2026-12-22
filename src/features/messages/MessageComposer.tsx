@@ -3981,18 +3981,17 @@ function Composer({
       automaticTag.current === JSON.stringify(valueRef.current);
     if (setActive && (routing || automatic || untouchedDraft(valueRef.current)))
       return;
+    const withdrawPrefill = () => {
+      if (!automatic || !valueRef.current.recipients.length) return;
+      const empty = mentionDraft("");
+      valueRef.current = empty;
+      updateDraft(empty);
+      input.current?.reset(empty);
+      automaticTag.current = undefined;
+    };
     // Alone with agents, the toolbar holds them, never the text: a prefill
     // made before that was known is withdrawn.
-    if (routing) {
-      if (automatic && valueRef.current.recipients.length) {
-        const empty = mentionDraft("");
-        valueRef.current = empty;
-        updateDraft(empty);
-        input.current?.reset(empty);
-        automaticTag.current = undefined;
-      }
-      return;
-    }
+    if (routing) return withdrawPrefill();
     const retargeted = seedTarget.current !== replyParentId;
     if (!untouchedDraft(valueRef.current) && !automatic) {
       if (!setActive) seedClosed.current = true;
@@ -4003,12 +4002,14 @@ function Composer({
       // A swap that can't happen yet, as while a send is pending, is tried
       // again: the target counts as seen only once its swap is settled.
       if (!retargeted || submission) seedTarget.current = replyParentId;
-      else if (seedSource && !sendPending) {
-        const next = setActive
-          ? []
-          : seedMentions(session, seedSource).recipients.filter(
-              (item) => !kept.some((other) => other.pubkey === item.pubkey),
-            );
+      else if (!sendPending) {
+        // With no seed yet, no one is known to be tagged for this target.
+        const next =
+          setActive || !seedSource
+            ? []
+            : seedMentions(session, seedSource).recipients.filter(
+                (item) => !kept.some((other) => other.pubkey === item.pubkey),
+              );
         // Nothing of Buzz's is left in the draft: there is nothing to swap.
         const swaps = kept.length !== valueRef.current.recipients.length;
         if (!swaps || replaceRecipients([...kept, ...next])) {
@@ -4017,9 +4018,11 @@ function Composer({
       }
       return;
     }
-    // With no seed yet, the box may still hold the last target's tag, so text
-    // typed before the seed arrives must not settle this target.
-    if (seedSource) seedTarget.current = replyParentId;
+    // The last target's tag goes at once, though this one's seed, as while the
+    // thread is loading, may come later or never.
+    if (retargeted && !seedSource && !submission && !sendPending && !accepted)
+      withdrawPrefill();
+    seedTarget.current = replyParentId;
     if (
       seedClosed.current ||
       !seedSource ||

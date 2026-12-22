@@ -11756,21 +11756,36 @@ it("leaves a latest-message set empty in a thread only an agent wrote in, where 
   expect(h.input()).toHaveValue("@Ada ");
 });
 
-it("drops the last target's agent when the thread's seed arrives only after the viewer typed", async () => {
+it.each(["before", "after"] as const)(
+  "drops the last target's agent when the target is cancelled while the thread is loading, typed %s",
+  async (typed) => {
+    const h = mount({
+      threadRootId: "root",
+      replyParentId: "honey",
+      threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+    });
+    h.setProfiles(honeyAgent);
+    expect(h.input()).toHaveValue("@Honey ");
+    if (typed === "before") await h.user.type(h.input(), "thanks");
+    // Nothing says yet, or ever if the read fails, whom the thread tags.
+    h.retarget({ replyParentId: undefined, threadSeed: undefined });
+    if (typed === "after") await h.user.type(h.input(), "thanks");
+    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    expect(sentReply(h)).toMatchObject({ text: "thanks", mentions: [] });
+  },
+);
+
+it("tags the thread's agent once its seed arrives after a target cancelled while loading", () => {
   const h = mount({
     threadRootId: "root",
     replyParentId: "honey",
     threadSeed: { id: "root:honey", mentions: [first.pubkey] },
   });
   h.setProfiles(honeyAgent);
-  expect(h.input()).toHaveValue("@Honey ");
-  // The target is dropped while the thread is loading, so nothing says yet
-  // whom the thread itself tags.
   h.retarget({ replyParentId: undefined, threadSeed: undefined });
-  await h.user.type(h.input(), "thanks");
-  h.retarget({ threadSeed: { id: "root:", mentions: [] } });
-  await h.user.click(screen.getByRole("button", { name: "Send message" }));
-  expect(sentReply(h)).toMatchObject({ text: "thanks", mentions: [] });
+  expect(h.input()).toHaveValue("");
+  h.retarget({ threadSeed: { id: "root", mentions: [first.pubkey] } });
+  expect(h.input()).toHaveValue("@Honey ");
 });
 
 it("withdraws the agent Buzz tagged from a typed draft when the reply moves to someone else's message while a set is on", async () => {

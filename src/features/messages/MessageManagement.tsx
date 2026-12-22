@@ -32,7 +32,12 @@ import type { RelaySession } from "../relay/session";
 import type { MessageAttention } from "../relay/unread";
 import type { AgentOwnerAuthorization } from "../relay/messages";
 import type { OutgoingEvent } from "../relay/outbox";
-import { PIN_KIND, refusedPinCommand, UNPIN_KIND } from "../relay/pins";
+import {
+  PIN_KIND,
+  pinLists,
+  refusedPinCommand,
+  UNPIN_KIND,
+} from "../relay/pins";
 import { RefusedPin } from "./RefusedPin";
 import { followUpQueue } from "./follow-up-queue";
 import { usePinnedMessages } from "./use-pins";
@@ -216,8 +221,51 @@ export function useMessageKeyActions(session: RelaySession) {
             ),
           );
       },
+      canTogglePin(row: ChannelMessage) {
+        const channel = joined(row);
+        return (
+          !!channel &&
+          !channel.readOnly &&
+          !channel.archived &&
+          channel.channelType !== "solo" &&
+          !!session.outbox?.supports(PIN_KIND) &&
+          pinLists(session).snapshot(row.channelId).status === "ready" &&
+          !pinPending(management.operations, row.id)
+        );
+      },
+      togglePin(row: ChannelMessage) {
+        togglePin(row, session, management.report);
+      },
     };
   }, [management, editor, session]);
+}
+
+/** A pin or unpin of this message is still on its way to the relay. */
+const pinPending = (operations: readonly OutgoingEvent[], messageId: string) =>
+  operations.some(
+    (item) =>
+      ["sending", "accepted"].includes(item.delivery) &&
+      [PIN_KIND, UNPIN_KIND].includes(item.event.kind) &&
+      item.event.tags.some(([name, id]) => name === "e" && id === messageId),
+  );
+
+/** Pins the message, or unpins one the channel's list names. */
+function togglePin(
+  row: ChannelMessage,
+  session: RelaySession,
+  report: (error: string | undefined) => void,
+) {
+  report(undefined);
+  try {
+    const { set } = pinLists(session).snapshot(row.channelId);
+    session.messages.pin(row.channelId, row.id, !set.has(row.id));
+  } catch (cause) {
+    report(
+      cause instanceof Error
+        ? cause.message
+        : "Could not update the pin. Try again.",
+    );
+  }
 }
 
 /** Your own messages and coordination between agents are never unread, so
@@ -703,24 +751,8 @@ function PinMessageItem({
   if (!management || !canPin || pins.status !== "ready") return null;
   return (
     <MenuItem
-      disabled={management.operations.some(
-        (item) =>
-          ["sending", "accepted"].includes(item.delivery) &&
-          [PIN_KIND, UNPIN_KIND].includes(item.event.kind) &&
-          item.event.tags.some(([name, id]) => name === "e" && id === row.id),
-      )}
-      onClick={() => {
-        management.report(undefined);
-        try {
-          session.messages.pin(row.channelId, row.id, !pins.set.has(row.id));
-        } catch (cause) {
-          management.report(
-            cause instanceof Error
-              ? cause.message
-              : "Could not update the pin. Try again.",
-          );
-        }
-      }}
+      disabled={pinPending(management.operations, row.id)}
+      onClick={() => togglePin(row, session, management.report)}
     >
       <MenuIcon>{pins.set.has(row.id) ? <PinOffIcon /> : <PinIcon />}</MenuIcon>
       {`${pins.set.has(row.id) ? "Unpin from" : "Pin to"} ${dm ? "DM" : "channel"}`}

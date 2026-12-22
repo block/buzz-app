@@ -40,7 +40,12 @@ import {
   type OutboxStorage,
   type OutgoingEvent,
 } from "../relay/outbox";
-import { EXPIRED_PIN_RECOVERY, UNSUPPORTED_PIN_RECOVERY } from "../relay/pins";
+import {
+  EXPIRED_PIN_RECOVERY,
+  pinLists,
+  UNSUPPORTED_PIN_RECOVERY,
+} from "../relay/pins";
+import { usePinnedMessages } from "./use-pins";
 import { acceptPublish } from "../relay/transport";
 import {
   keypair,
@@ -1859,6 +1864,74 @@ it("offers no keyboard unread action on an agents-audience or own message, or on
     </MessageManagement>,
   );
   expect(seen.slice(-5)).toEqual([true, false, false, true, false]);
+});
+
+it("pins and unpins from the keyboard only where the menu would", async () => {
+  const setup = async (options: Parameters<typeof fixture>[9]) => {
+    const h = await fixture(
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      "member",
+      options,
+    );
+    cleanup();
+    const row = h.owner.session.channels.window("room").rows[0];
+    assert.exists(row);
+    let actions: ReturnType<typeof useMessageKeyActions>;
+    const Probe = () => {
+      actions = useMessageKeyActions(h.owner.session);
+      usePinnedMessages(h.owner.session, "room");
+      return null;
+    };
+    render(
+      <MessageManagement session={h.owner.session} channelId="room">
+        <Probe />
+      </MessageManagement>,
+    );
+    return {
+      ...h,
+      can: () => !!actions?.canTogglePin(row),
+      toggle: () => act(() => actions?.togglePin(row)),
+    };
+  };
+  const unpinned = await setup({ pins: () => [] });
+  await waitFor(() => expect(unpinned.can()).toBe(true));
+  unpinned.toggle();
+  // A second press while the first is on its way does nothing.
+  expect(unpinned.can()).toBe(false);
+  await waitFor(() => expect(unpinned.publications).toHaveLength(1));
+  expect(unpinned.publication(0).event.kind).toBe(40010);
+
+  const pinned = await setup({ pins: (original) => [original.id] });
+  await waitFor(() => expect(pinned.can()).toBe(true));
+  pinned.toggle();
+  await waitFor(() => expect(pinned.publications).toHaveLength(1));
+  expect(pinned.publication(0).event.kind).toBe(40011);
+
+  const solo = await setup({
+    pins: () => [],
+    channelTags: [
+      ["t", "stream"],
+      ["t", "buzz.solo"],
+    ],
+  });
+  await waitFor(() =>
+    expect(pinLists(solo.owner.session).snapshot("room").status).toBe("ready"),
+  );
+  await waitFor(() =>
+    expect(
+      solo.owner.session.channels
+        .list()
+        .channels.find((channel) => channel.id === "room")?.channelType,
+    ).toBe("solo"),
+  );
+  expect(solo.can()).toBe(false);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {

@@ -192,7 +192,13 @@ type Handoff = State & {
   rowButtons: ReturnType<typeof createRowButtons>;
   mute: ReturnType<typeof useOptimisticMute>;
   muteRecovery: RefObject<
-    { focus(channelId: string): void; closeMenu(): void } | undefined
+    | {
+        focus(channelId: string): void;
+        /** Reveals, holds and focuses the row where a move placed the channel. */
+        focusPlacement(channelId: string, saving: Promise<unknown>): void;
+        closeMenu(): void;
+      }
+    | undefined
   >;
   lifecycleCallbacks: RefObject<LifecycleCallbacks | undefined>;
   /** The Solo sidebar's shown chats nearest one, nearest first. */
@@ -230,9 +236,32 @@ export function ChannelNavigationProvider({
 }) {
   const connection = useRelayConnection(relay);
   const scope = connection.scope ?? "disconnected";
-  const mute = useOptimisticMute(connection.session.sidebarPreferences.setMute);
+  const saveMute = useCallback(
+    async (channelId: string, muted: boolean) => {
+      const { relayActivity, sidebarPreferences } = connection.session;
+      // While the relay's mutes decide, it gets the change even when the
+      // preferences already show it.
+      const relay = relayActivity?.muted() !== undefined;
+      await sidebarPreferences.setMute(channelId, muted);
+      if (!relay) return true;
+      const outcome = await relayActivity?.mute(channelId, muted);
+      // A later change replaced this one: neither saved nor failed.
+      if (outcome === "superseded") return false;
+      // "unknown" is saved here; the relay sync keeps retrying it.
+      if (outcome === "blocked" || outcome === "invalid")
+        throw new Error("The relay didn’t save this change.");
+      return true;
+    },
+    [connection.session],
+  );
+  const mute = useOptimisticMute(saveMute);
   const muteRecovery = useRef<
-    { focus(channelId: string): void; closeMenu(): void } | undefined
+    | {
+        focus(channelId: string): void;
+        focusPlacement(channelId: string, saving: Promise<unknown>): void;
+        closeMenu(): void;
+      }
+    | undefined
   >(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: retire all sidebar callbacks when the relay session or scope changes.
   const menuActions = useMemo(createMenuActions, [connection.session, scope]);
@@ -572,10 +601,11 @@ export function ChannelNavigationProvider({
                   consistency: "strong",
                 });
                 // Hide's effect is DM visibility, which the list does not read.
+                // Trailing: a pending writer read may predate the Hide.
                 if (failure.action === "hide")
                   void connection.session.channelLifecycle.refreshVisibility(
                     undefined,
-                    { consistency: "strong" },
+                    { consistency: "strong", trailing: true },
                   );
                 // Removing the toast drops its focus. Return it to the failed
                 // action unless the person is already elsewhere; Settings

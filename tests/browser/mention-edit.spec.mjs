@@ -175,9 +175,7 @@ test("Delete and Backspace step past the space after a selected name", async ({
   await page.keyboard.press("Backspace");
   await expect(input).toHaveJSProperty("value", "@Honey elp");
   await expect(input).toHaveJSProperty("selectionStart", 6);
-  await page
-    .getByRole("button", { name: "Send message", exact: true })
-    .click();
+  await page.getByRole("button", { name: "Send message", exact: true }).click();
   await expect
     .poll(() => page.evaluate(() => window.mentionFixture.publications.length))
     .toBe(1);

@@ -281,11 +281,16 @@ export function step(
   };
 }
 
+/** `failed` without checks also pending: GitHub can list a check's failed or
+ * cancelled run beside the run that is replacing it. */
+const notReplaced = (
+  failed: readonly string[],
+  { pending = [] }: PullSnapshot,
+) => failed.filter((name) => !pending.includes(name));
+
 /** What the agent was told of the failed checks on `snapshot`'s head. */
-function failuresTold(
-  prior: Watch,
-  { head, settled, failed, pending = [] }: PullSnapshot,
-) {
+function failuresTold(prior: Watch, snapshot: PullSnapshot) {
+  const { head, settled, failed } = snapshot;
   const told = prior.reported?.startsWith(`${head}:`)
     ? (prior.failing ?? [])
     : undefined;
@@ -300,9 +305,7 @@ function failuresTold(
   });
   return {
     failing: failing ?? prior.failing,
-    /** GitHub can list a check's cancelled run beside the run that replaced
-     * it, so one also pending has not failed yet. */
-    unheard: untold.some((name) => !pending.includes(name)),
+    unheard: notReplaced(untold, snapshot).length > 0,
     /** One it was told of is being run again. */
     rerun:
       !settled &&
@@ -376,12 +379,10 @@ const onHead = (head: string) =>
   /^[0-9a-f]+$/i.test(head) ? `on ${head.slice(0, 9)} ` : "";
 
 /** CI's result, what failed, and what is still pending. */
-function ciText(
-  url: string,
-  { head, failed, waiting, settled, pending }: PullSnapshot,
-) {
+function ciText(url: string, snapshot: PullSnapshot) {
+  const { head, failed, waiting, settled, pending } = snapshot;
   const sha = onHead(head);
-  const names = [...new Set(failed)];
+  const names = [...new Set(notReplaced(failed, snapshot))];
   const lines = names.length
     ? [
         `CI failed ${sha}for ${url}: ${plural(names.length, "check", "checks")} failed, as GitHub names them:`,
@@ -467,18 +468,13 @@ const MERGES: Record<string, string> = {
 function status(snapshot: PullSnapshot) {
   const sha = onHead(snapshot.head).trim();
   const { waiting } = snapshot;
-  const ci = snapshot.failed.length
-    ? "failed"
-    : snapshot.settled
-      ? "passed"
-      : "pending";
+  const failed = notReplaced(snapshot.failed, snapshot).length > 0;
+  const ci = failed ? "failed" : snapshot.settled ? "passed" : "pending";
   return `Now: ${[
     snapshot.draft ? "draft" : "open",
     DECISIONS[snapshot.decision ?? ""] ?? "no review decision",
     `CI ${ci}${sha ? ` ${sha}` : ""}`,
-    ...(snapshot.failed.length && !snapshot.settled
-      ? ["other checks pending"]
-      : []),
+    ...(failed && !snapshot.settled ? ["other checks pending"] : []),
     ...(waiting.length
       ? [`${plural(waiting.length, "check", "checks")} waiting on a person`]
       : []),

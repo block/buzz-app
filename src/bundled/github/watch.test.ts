@@ -107,6 +107,13 @@ describe("step", () => {
     // So does the same check failing again after a rerun.
     const rerun = step(failed.watch, snap({ running: true }), 2 * T);
     expect(news(step(rerun.watch, early, 3 * T).wake)).toMatch(/> unit/);
+    // One being run again is not told as failed, beside one that is or alone.
+    const partly = { ...early, failed: ["unit", "lint"] };
+    expect(step(base, partly, T).wake).toBe(failed.wake);
+    const comments = { feedback: [comment("1")], ids: ["1"] };
+    const noted = step(base, { ...replaced, ...comments }, T).watch;
+    const footer = step(noted, { ...replaced, ...comments }, T + QUIET_MS).wake;
+    expect(footer).toMatch(/\n\nNow: .*, CI pending on 111111111, no/);
     // GitHub can keep the old failure listed beside the new run, which failed
     // only if it is listed as failed too.
     const beside = step(failed.watch, replaced, 2 * T);

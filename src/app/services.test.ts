@@ -4,6 +4,11 @@ import type { Context } from "@deepseek-ai/cordis";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import type { Host } from "../features/host/service";
 import type { Seen } from "../features/seen/service";
+import {
+  keypair,
+  nativeSignatureChecks,
+  signed,
+} from "../features/relay/testing";
 import { createServices, type AppServices } from "./services";
 
 const plugin = vi.hoisted(() => ({
@@ -510,7 +515,7 @@ it("restores the selected native community and recovers discovery failure withou
   expect(fetch).not.toHaveBeenCalled();
 });
 
-it("retries a username link against its unselected community only on request", async () => {
+async function usernameLinkSetup(refused = false) {
   await services.dispose();
   vi.stubEnv("VITE_BUZZ_LIVE", "0");
   vi.mocked(isTauri).mockReturnValue(true);
@@ -528,14 +533,36 @@ it("retries a username link against its unselected community only on request", a
       selected,
     }),
   );
-  let deliver!: (links: string[]) => void;
+  let identify!: () => void;
+  const identity = new Promise<string>((resolve) => {
+    identify = () => resolve(viewer);
+  });
+  let deliver!: () => void;
   const queue = [
     new Promise<string[]>((resolve) => {
-      deliver = resolve;
+      deliver = () =>
+        resolve([
+          `buzz://dm/open?username=Avery&community=${encodeURIComponent(target)}`,
+        ]);
     }),
   ];
+  const relay = keypair();
+  const recipient = keypair().pubkey;
+  const profile = signed(relay, {
+    kind: 30382,
+    content: "",
+    tags: [
+      ["d", recipient],
+      ["p", recipient],
+      ["active", "true"],
+      ["display_name", "Avery"],
+      ["username", "avery"],
+      ["issuer_label", "Example"],
+      ["verified_at", "1000"],
+    ],
+  });
   const info = {
-    self: "b".repeat(64),
+    self: relay.pubkey,
     federated_identity: {
       public_profile: {
         kind: 30382,
@@ -544,9 +571,10 @@ it("retries a username link against its unselected community only on request", a
       },
     },
   };
-  let refused = true;
   vi.mocked(invoke).mockImplementation(async (command, args) => {
-    if (command === "identity_restore") return viewer;
+    if (command === "identity_restore") return identity;
+    if (command === "relay_verify_signatures")
+      return nativeSignatureChecks(args);
     if (command === "deep_link_take") return queue.shift() ?? [];
     if (command === "keep_awake_set") return null;
     if (command === "deep_link_watch") return null;
@@ -555,27 +583,54 @@ it("retries a username link against its unselected community only on request", a
       return null;
     }
     if (command === "relay_http") {
-      const request = args as { community: string; path: string };
+      const request = args as { community: string; path: string; body: string };
       if (request.community === target && request.path === "/query" && refused)
         return { status: 403, headers: {}, body: "evidence rejected\n" };
+      const match =
+        request.community === target &&
+        request.path === "/profiles/search" &&
+        JSON.parse(request.body).query === "avery";
       return {
         status: 200,
         headers: {},
-        body: JSON.stringify(request.path === "/" ? info : []),
+        body: JSON.stringify(
+          request.path === "/" ? info : match ? [profile] : [],
+        ),
       };
     }
     throw new Error("Fixture native capability unavailable");
   });
   services = createServices();
+  return { identify, deliver, selected, scope, recipient };
+}
+
+it("holds a startup username link until identity restores and addresses the verified recipient", async () => {
+  const { identify, deliver, scope, recipient } = await usernameLinkSetup();
+  deliver();
+  await vi.advanceTimersByTimeAsync(0);
+  const pending = services.navigation.snapshot();
+  expect(pending.entry.target.kind).toBe("home");
+  expect(pending.status).not.toBe("failed");
+  identify();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(services.navigation.snapshot().entry.target).toMatchObject({
+    kind: "page",
+    scope,
+    route: { params: { kind: "new-message", to: recipient } },
+  });
+});
+
+it("retries a username link against its unselected community only on request", async () => {
+  const { identify, deliver, selected, scope, recipient } =
+    await usernameLinkSetup(true);
+  identify();
   // The switcher's background connection has already been refused.
   await vi.advanceTimersByTimeAsync(BACKGROUND_JITTER_MS);
   expect(services.communities.retained(scope)).toMatchObject({
     status: "error",
     refusal: "sign-in",
   });
-  deliver([
-    `buzz://dm/open?username=avery&community=${encodeURIComponent(target)}`,
-  ]);
+  deliver();
   await vi.advanceTimersByTimeAsync(0);
   expect(services.communities.retained(scope)?.refusal).toBe("sign-in");
   expect(services.navigation.snapshot()).toMatchObject({
@@ -583,15 +638,14 @@ it("retries a username link against its unselected community only on request", a
     retryable: true,
     reason: "unavailable",
   });
-  const retry = services.navigation.retry();
+  expect(services.communities.snapshot().selected).toBe(selected);
+  void services.navigation.retry();
   await vi.advanceTimersByTimeAsync(0);
   expect(services.communities.retained(scope)?.status).toBe("ready");
-  // The lookup now reaches the empty directory.
-  await expect(retry).resolves.toMatchObject({
-    status: "failed",
-    reason: "not-found",
+  expect(services.navigation.snapshot().entry.target).toMatchObject({
+    scope,
+    route: { params: { kind: "new-message", to: recipient } },
   });
-  expect(services.communities.snapshot().selected).toBe(selected);
 });
 
 it("seeds a packaged native community after onboarding and preserves the user's selection on restart", async () => {

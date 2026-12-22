@@ -259,28 +259,6 @@ const usernameDm = {
   channelId: "avery-dm",
 } as const;
 
-it("waits for identity on launch and opens the verified recipient's scoped destination", async () => {
-  const resolve: NonNullable<DeepLinkHost["resolveUsernameMessage"]> = async (
-    link,
-    account,
-  ) => {
-    expect(link).toEqual({ username: "avery", communityOrigin: elsewhere });
-    expect(account).toBe(viewer);
-    return { open: usernameDm };
-  };
-  const t = harness(loading, [usernameLink], resolve);
-  try {
-    await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(1));
-    expect(t.host.navigation.snapshot().entry.target.kind).toBe("home");
-    t.become(ready);
-    await vi.waitFor(() =>
-      expect(t.host.navigation.snapshot().entry.target).toEqual(usernameDm),
-    );
-  } finally {
-    t.stop();
-  }
-});
-
 it.each([
   "buzz://dm/open?username=av&community=https%3A%2F%2Frelay.example",
   "buzz://dm/open?username=avery%40example.org&community=https%3A%2F%2Frelay.example",

@@ -1011,6 +1011,9 @@ export function createThreadView({
     const targetPages = replace ? Math.max(1, pages) : 1;
     let nextCursor = replace ? undefined : cursor;
     let nextPages = replace ? 0 : pages;
+    // Each page past the first toward a frontier asks for twice the replies. It
+    // counts as two pages, so a refresh re-reads the same range.
+    let span = 1;
     let fetched: readonly RelayEvent[] = [];
     let branchSelection: { revision: number; id: string } | undefined;
     // Repair retains already-verified presentation; only a new/unavailable
@@ -1045,7 +1048,7 @@ export function createThreadView({
             "#h": [channelId],
             "#e": [id],
             depth_limit: 100,
-            limit: nextPages === 0 ? INITIAL_WINDOW_SIZE : PAGE_SIZE,
+            limit: nextPages === 0 ? INITIAL_WINDOW_SIZE : PAGE_SIZE * span,
             include_aux: true,
             thread_window: true,
             ...(nextCursor
@@ -1262,7 +1265,8 @@ export function createThreadView({
         for (const event of replies)
           oldest = Math.min(oldest, event.created_at);
         nextCursor = next ?? undefined;
-        nextPages++;
+        nextPages += span;
+        if (through) span = 2;
         fetched = union(fetched, related(events));
         if (!retain(fetched, false)) return;
         // Only the signed bounds prove exhaustion, never a short page.

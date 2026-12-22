@@ -270,12 +270,21 @@ it("pages older to a read frontier in one read, revalidating the root once", asy
   await h.view.loadMore(() => 50);
   const read = h.requests.slice(before);
   expect(read[0]).toEqual([{ ids: [root.id], "#h": [channel], limit: 1 }]);
-  expect(read.slice(1).map(([f]) => f?.limit)).toEqual([50, 50, 50, 50]);
+  expect(read.slice(1).map(([f]) => f?.limit)).toEqual([50, 100, 100]);
   expect(h.view.snapshot()).toMatchObject({
     status: "ready",
     canLoadMore: true,
   });
   expect(h.view.snapshot().replies[0]?.createdAt).toBeLessThanOrEqual(50);
+  expect(h.view.snapshot().replies).toHaveLength(260);
+  // A refresh re-reads all of it, and the next page continues past it.
+  const refreshed = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(refreshed + 1).map(([f]) => f?.limit)).toEqual([
+    10, 50, 50, 50, 50, 50,
+  ]);
+  await h.view.loadMore();
+  expect(h.view.snapshot().replies).toHaveLength(303);
 });
 it("reads a shallow frontier without loading large older replies", async () => {
   const large = "x".repeat(30 * 1024);

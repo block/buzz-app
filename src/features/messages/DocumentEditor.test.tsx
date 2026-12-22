@@ -12,11 +12,11 @@ import userEvent from "@testing-library/user-event";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { createRef, useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  DocumentEditor,
-  type DocumentEditorHandle,
-  type DocumentEditorProps,
-} from "./DocumentEditor";
+import { DocumentEditor } from "./DocumentEditor";
+import type {
+  DocumentEditorHandle,
+  DocumentEditorProps,
+} from "./document-editor-contract";
 import type { ComposerInputElement } from "./composer-dom";
 import { composerDOMFixture } from "./composer-testing";
 

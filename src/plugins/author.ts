@@ -179,7 +179,7 @@ export type {
   DocumentEditorProps,
   DocumentEditorHandle,
   DocumentEditorSelection,
-} from "../features/messages/DocumentEditor";
+} from "../features/messages/document-editor-contract";
 export type {
   NewChatProps,
   ConversationWorkspaceProps,

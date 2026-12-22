@@ -82,10 +82,8 @@ import {
   ChannelGeneralAccess,
   type ChannelGeneralAccessProps,
 } from "../../bundled/channels/ChannelGeneralAccess";
-import {
-  DocumentEditor,
-  type DocumentEditorProps,
-} from "../messages/DocumentEditor";
+import { DocumentEditor } from "../messages/DocumentEditor";
+import type { DocumentEditorProps } from "../messages/document-editor-contract";
 
 /** A Solo chat's sidebar icon: what the plugin knows about the chat, or
  * `fallback` when it has nothing to show. */

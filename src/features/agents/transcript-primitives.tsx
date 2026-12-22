@@ -131,8 +131,9 @@ export function CodePanel({
 
 /** Single native disclosure primitive shared by clusters, thoughts, tools,
  * plans, prompts, answers, quiet turns, and raw JSON. Owns its DOM open state
- * once mounted and unmounts children while closed so collapsed work clusters
- * pay zero render cost on live updates. */
+ * once mounted, mounts children lazily on first open, and unmounts them when
+ * closed only when `unmountOnClose` is set (used by work clusters and quiet
+ * turns so collapsed groups pay zero render cost on live updates). */
 export function Disclosure({
   entryId,
   dataType,

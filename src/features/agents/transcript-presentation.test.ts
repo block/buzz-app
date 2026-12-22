@@ -87,6 +87,15 @@ describe("transcript-presentation", () => {
     expect(failed.excerpt).toBe(
       "TypeError: cannot read property 'id' of undefined",
     );
+
+    const python = extractFailureSummary(
+      tool({
+        status: "failed",
+        output:
+          'Traceback (most recent call last):\n  File "app.py", line 4, in <module>\nValueError: bad input\n',
+      }),
+    );
+    expect(python.excerpt).toBe("ValueError: bad input");
   });
 
   it("parses snippet diffs without fabricated line numbers and multi-file Codex patches via parsePatch", () => {
@@ -123,6 +132,16 @@ describe("transcript-presentation", () => {
               id: "fc",
               status: "completed",
               changes: [
+                {
+                  path: "src/empty.ts",
+                  kind: { type: "add" },
+                  diff: "",
+                },
+                {
+                  path: "src/moved-from.ts",
+                  kind: { type: "update", move_path: "src/moved-to.ts" },
+                  diff: "Moved to: src/moved-to.ts\n",
+                },
                 {
                   path: "src/fix.patch",
                   kind: { type: "add" },

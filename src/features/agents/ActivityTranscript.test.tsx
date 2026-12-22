@@ -13,6 +13,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { AgentsContext } from "./react";
 import type { Agents } from "./service";
 import { ActivityTranscript, TranscriptFocus } from "./ActivityTranscript";
+import { PaneShownScope } from "../panels/pane-shown";
 import { readerInputs } from "../profiles/target";
 import type { TranscriptTurn } from "./activity-transcript";
 import { activityTranscript } from "./activity-transcript";
@@ -1611,16 +1612,17 @@ it("preserves full thought text, literal prompt XML, and running-to-failed DOM i
   expect(rowASummary).toHaveFocus();
 });
 
-it("keeps cluster open/closed state across live updates, folding, shrinking, and splits", () => {
-  const at = Date.UTC(2026, 10, 5, 18, 0, 0);
-  const mkTool = (
-    id: string,
-    status: "completed" | "failed" | "in_progress" = "completed",
-  ) => ({
+const LIVE_AT = Date.UTC(2026, 10, 5, 18, 0, 0);
+
+function makeLiveTool(
+  id: string,
+  status: "completed" | "failed" | "in_progress" = "completed",
+) {
+  return {
     id,
     toolCallId: id,
-    at,
-    completedAt: at + 500,
+    at: LIVE_AT,
+    completedAt: LIVE_AT + 500,
     type: "tool" as const,
     title: `Run echo ${id}`,
     kind: "execute",
@@ -1630,8 +1632,11 @@ it("keeps cluster open/closed state across live updates, folding, shrinking, and
     paths: [],
     diffs: [],
     truncated: false,
-  });
-  const renderTurn = (items: TranscriptTurn["items"]) => (
+  };
+}
+
+function renderLiveTurn(items: TranscriptTurn["items"]) {
+  return (
     <ActivityTranscript
       transcript={{
         turns: [
@@ -1640,7 +1645,7 @@ it("keeps cluster open/closed state across live updates, folding, shrinking, and
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at,
+            startedAt: LIVE_AT,
             newSession: false,
             partial: false,
             config: [],
@@ -1652,132 +1657,19 @@ it("keeps cluster open/closed state across live updates, folding, shrinking, and
       state={() => "working"}
     />
   );
-  const toggle = (el: HTMLDetailsElement, open: boolean) => {
-    act(() => {
-      el.open = open;
-      fireEvent(el, new Event("toggle"));
-    });
-  };
+}
 
-  // Reader-opened cluster stays open when nested row closes, and closed when cluster closes
-  const { container, rerender } = render(
-    renderTurn(["a", "b", "c"].map((id) => mkTool(id))),
-  );
-  const details = () => [...container.querySelectorAll("details")];
-  toggle(details()[0] as HTMLDetailsElement, true);
-  toggle(details()[1] as HTMLDetailsElement, true);
-  rerender(renderTurn(["a", "b", "c", "x"].map((id) => mkTool(id))));
-  expect(details()[0]?.open).toBe(true);
-  toggle(details()[1] as HTMLDetailsElement, false);
-  rerender(renderTurn(["a", "b", "c", "x", "y"].map((id) => mkTool(id))));
-  expect(details()[0]?.open).toBe(true);
-  toggle(details()[1] as HTMLDetailsElement, true);
-  toggle(details()[0] as HTMLDetailsElement, false);
-  rerender(renderTurn(["a", "b", "c", "x", "y", "z"].map((id) => mkTool(id))));
-  expect(details()[0]?.open).toBe(false);
-  // Closed cluster unmounts hidden rows so background updates skip them
-  expect(container.querySelector('details[data-entry="item:a"]')).toBeNull();
+function toggleDetails(el: HTMLDetailsElement, open: boolean) {
+  act(() => {
+    el.open = open;
+    fireEvent(el, new Event("toggle"));
+  });
+}
 
-  // Live 3rd-sibling fold keeps opened row mounted and focused; shrinking 3->2 reopens flat run
-  const { container: foldBox, rerender: rerenderFold } = render(
-    renderTurn([mkTool("f1"), mkTool("f2")]),
-  );
-  const rowF1 = foldBox.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:f1"]',
-  );
-  if (!rowF1) throw new Error("Missing row f1");
-  toggle(rowF1, true);
-  const summaryF1 = rowF1.querySelector<HTMLElement>(":scope > summary");
-  summaryF1?.focus();
-  rerenderFold(renderTurn([mkTool("f1"), mkTool("f2"), mkTool("f3")]));
-  expect(
-    foldBox.querySelector<HTMLDetailsElement>('details[data-entry="item:f1"]'),
-  ).toBe(rowF1);
-  expect(summaryF1).toHaveFocus();
-  // Close cluster, then fail 3rd item so remaining 2 items become non-collapsible and visible again
-  const foldCluster = foldBox.querySelector<HTMLDetailsElement>("details");
-  if (!foldCluster) throw new Error("Missing fold cluster");
-  toggle(foldCluster, false);
-  expect(foldBox.querySelector('details[data-entry="item:f1"]')).toBeNull();
-  rerenderFold(
-    renderTurn([mkTool("f1"), mkTool("f2"), mkTool("f3", "failed")]),
-  );
-  expect(foldBox.querySelector('details[data-entry="item:f1"]')).not.toBeNull();
-
-  // Splitting an open 7-tool cluster on a middle failure keeps both halves open
-  const ids = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
-  const { container: splitBox, rerender: rerenderSplit } = render(
-    renderTurn(ids.map((id) => mkTool(id))),
-  );
-  toggle(splitBox.querySelector("details") as HTMLDetailsElement, true);
-  rerenderSplit(
-    renderTurn(
-      ids.map((id) => mkTool(id, id === "s4" ? "failed" : "completed")),
-    ),
-  );
-  const clusters = [
-    ...splitBox.querySelectorAll<HTMLDetailsElement>("details"),
-  ].filter(
-    (d) =>
-      !d.dataset.entry &&
-      !d.querySelector(":scope > summary")?.hasAttribute("aria-hidden"),
-  );
-  expect(clusters).toHaveLength(2);
-  expect(clusters[0]?.open).toBe(true);
-  expect(clusters[1]?.open).toBe(true);
-
-  // Opening a 4th running tool after a closed cluster keeps it mounted and open when it completes
-  const { container: runBox, rerender: rerenderRun } = render(
-    renderTurn([
-      mkTool("r1"),
-      mkTool("r2"),
-      mkTool("r3"),
-      mkTool("r4", "in_progress"),
-    ]),
-  );
-  const runRow = runBox.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:r4"]',
-  );
-  if (!runRow) throw new Error("Missing r4");
-  toggle(runRow, true);
-  rerenderRun(
-    renderTurn([
-      mkTool("r1"),
-      mkTool("r2"),
-      mkTool("r3"),
-      mkTool("r4", "completed"),
-    ]),
-  );
-  const runAfter = runBox.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:r4"]',
-  );
-  expect(runAfter).toBe(runRow);
-  expect(runAfter?.open).toBe(true);
-  expect(runAfter?.textContent).toContain("out-r4");
-
-  // Opening a finished singleton after a preceding running call keeps it mounted when the running call completes
-  const { container: parBox, rerender: rerenderPar } = render(
-    renderTurn([mkTool("p1", "in_progress"), mkTool("p2", "completed")]),
-  );
-  const rowP2 = parBox.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:p2"]',
-  );
-  if (!rowP2) throw new Error("Missing p2");
-  toggle(rowP2, true);
-  rerenderPar(
-    renderTurn([mkTool("p1", "completed"), mkTool("p2", "completed")]),
-  );
-  expect(
-    parBox.querySelector<HTMLDetailsElement>('details[data-entry="item:p2"]'),
-  ).toBe(rowP2);
-});
-
-it("collapses quiet automated turns cleanly, keeps them mounted across re-renders, opens them on focus, and expands turns with real outcomes", async () => {
-  const user = userEvent.setup();
-  const at = Date.UTC(2026, 10, 5, 21, 0, 0);
-  const timerPrompt = (id: string, body = "Prompt: Check rollout") => ({
+function makeTimerPrompt(id: string, body = "Prompt: Check rollout") {
+  return {
     id,
-    at,
+    at: LIVE_AT,
     type: "prompt" as const,
     text: "<context>\nScope: thread\n</context>",
     sections: [
@@ -1785,40 +1677,211 @@ it("collapses quiet automated turns cleanly, keeps them mounted across re-render
       { tag: "buzz-timer", body },
     ],
     steer: false,
-  });
-  const mkQuietTurn = (noteText: string): TranscriptTurn => ({
+  };
+}
+
+function makeQuietTurn(
+  noteText: string,
+  options?: { ended?: boolean },
+): TranscriptTurn {
+  const ended = options?.ended ?? true;
+  return {
     turnId: "t-quiet",
     channelId: "ch",
     threadRootId: null,
     triggeringEventIds: [],
-    startedAt: at,
-    endedAt: at + 1000,
+    startedAt: LIVE_AT,
+    ...(ended ? { endedAt: LIVE_AT + 1000 } : {}),
     newSession: false,
     partial: false,
     config: [],
     items: [
-      timerPrompt("p-q"),
+      makeTimerPrompt("p-q"),
       {
         id: "m-q",
-        at: at + 500,
+        at: LIVE_AT + 500,
         type: "message",
         messageId: "ev-inside-quiet",
         text: noteText,
         posted: false,
       },
     ],
-  });
+  };
+}
 
-  // Opening a quiet turn and a row inside it survives a brand-new turn object without remounting or losing focus
+it("keeps a reader-opened work cluster open across live updates and unmounts its rows when closed", () => {
+  const { container, rerender } = render(
+    renderLiveTurn(["a", "b", "c"].map((id) => makeLiveTool(id))),
+  );
+  const cluster = () =>
+    container.querySelector<HTMLDetailsElement>(
+      'details[data-type="cluster"]',
+    ) as HTMLDetailsElement;
+  toggleDetails(cluster(), true);
+  const firstRow = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:a"]',
+  ) as HTMLDetailsElement;
+  toggleDetails(firstRow, true);
+  rerender(renderLiveTurn(["a", "b", "c", "x"].map((id) => makeLiveTool(id))));
+  expect(cluster().open).toBe(true);
+  toggleDetails(firstRow, false);
+  rerender(
+    renderLiveTurn(["a", "b", "c", "x", "y"].map((id) => makeLiveTool(id))),
+  );
+  expect(cluster().open).toBe(true);
+  toggleDetails(firstRow, true);
+  toggleDetails(cluster(), false);
+  rerender(
+    renderLiveTurn(
+      ["a", "b", "c", "x", "y", "z"].map((id) => makeLiveTool(id)),
+    ),
+  );
+  expect(cluster().open).toBe(false);
+  expect(container.querySelector('details[data-entry="item:a"]')).toBeNull();
+});
+
+it("preserves an opened row and focus across live folding, and reopens the cluster when shrinking below threshold", () => {
+  const { container, rerender } = render(
+    renderLiveTurn([makeLiveTool("f1"), makeLiveTool("f2")]),
+  );
+  const rowF1 = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:f1"]',
+  );
+  if (!rowF1) throw new Error("Missing row f1");
+  toggleDetails(rowF1, true);
+  const summaryF1 = rowF1.querySelector<HTMLElement>(":scope > summary");
+  summaryF1?.focus();
+
+  rerender(
+    renderLiveTurn([
+      makeLiveTool("f1"),
+      makeLiveTool("f2"),
+      makeLiveTool("f3"),
+    ]),
+  );
+  expect(
+    container.querySelector<HTMLDetailsElement>(
+      'details[data-entry="item:f1"]',
+    ),
+  ).toBe(rowF1);
+  expect(summaryF1).toHaveFocus();
+
+  const cluster = container.querySelector<HTMLDetailsElement>(
+    'details[data-type="cluster"]',
+  );
+  if (!cluster) throw new Error("Missing fold cluster");
+  toggleDetails(cluster, false);
+  expect(cluster.open).toBe(false);
+  expect(container.querySelector('details[data-entry="item:f1"]')).toBeNull();
+
+  // Failing the 3rd item leaves 2 routine items, so the cluster stops being collapsible and must reopen.
+  rerender(
+    renderLiveTurn([
+      makeLiveTool("f1"),
+      makeLiveTool("f2"),
+      makeLiveTool("f3", "failed"),
+    ]),
+  );
+  expect(cluster.open).toBe(true);
+  expect(
+    container.querySelector('details[data-entry="item:f1"]'),
+  ).not.toBeNull();
+});
+
+it("keeps both halves open when a middle failure splits an open work cluster", () => {
+  const ids = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
+  const { container, rerender } = render(
+    renderLiveTurn(ids.map((id) => makeLiveTool(id))),
+  );
+  toggleDetails(
+    container.querySelector<HTMLDetailsElement>(
+      'details[data-type="cluster"]',
+    ) as HTMLDetailsElement,
+    true,
+  );
+  rerender(
+    renderLiveTurn(
+      ids.map((id) => makeLiveTool(id, id === "s4" ? "failed" : "completed")),
+    ),
+  );
+  const clusters = [
+    ...container.querySelectorAll<HTMLDetailsElement>(
+      'details[data-type="cluster"]',
+    ),
+  ].filter(
+    (d) => !d.querySelector(":scope > summary")?.hasAttribute("aria-hidden"),
+  );
+  expect(clusters).toHaveLength(2);
+  expect(clusters[0]?.open).toBe(true);
+  expect(clusters[1]?.open).toBe(true);
+});
+
+it("keeps an opened running tool mounted and open when it completes after a closed cluster", () => {
+  const { container, rerender } = render(
+    renderLiveTurn([
+      makeLiveTool("r1"),
+      makeLiveTool("r2"),
+      makeLiveTool("r3"),
+      makeLiveTool("r4", "in_progress"),
+    ]),
+  );
+  const runRow = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:r4"]',
+  );
+  if (!runRow) throw new Error("Missing r4");
+  toggleDetails(runRow, true);
+  rerender(
+    renderLiveTurn([
+      makeLiveTool("r1"),
+      makeLiveTool("r2"),
+      makeLiveTool("r3"),
+      makeLiveTool("r4", "completed"),
+    ]),
+  );
+  const runAfter = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:r4"]',
+  );
+  expect(runAfter).toBe(runRow);
+  expect(runAfter?.open).toBe(true);
+  expect(runAfter?.textContent).toContain("out-r4");
+});
+
+it("keeps an opened finished singleton mounted when a preceding running call completes", () => {
+  const { container, rerender } = render(
+    renderLiveTurn([
+      makeLiveTool("p1", "in_progress"),
+      makeLiveTool("p2", "completed"),
+    ]),
+  );
+  const rowP2 = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:p2"]',
+  );
+  if (!rowP2) throw new Error("Missing p2");
+  toggleDetails(rowP2, true);
+  rerender(
+    renderLiveTurn([
+      makeLiveTool("p1", "completed"),
+      makeLiveTool("p2", "completed"),
+    ]),
+  );
+  expect(
+    container.querySelector<HTMLDetailsElement>(
+      'details[data-entry="item:p2"]',
+    ),
+  ).toBe(rowP2);
+});
+
+it("keeps an expanded quiet automated turn mounted and focused across new turn objects", async () => {
+  const user = userEvent.setup();
   const { container, rerender } = render(
     <ActivityTranscript
-      transcript={{ turns: [mkQuietTurn("No change yet")] }}
+      transcript={{ turns: [makeQuietTurn("No change yet")] }}
       agentName="Atlas"
       state={() => "ended"}
     />,
   );
   const quietDetails = container.querySelector<HTMLDetailsElement>(
-    'article[data-entry="turn:t-quiet"] > details',
+    'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
   );
   if (!quietDetails) throw new Error("Missing quiet turn disclosure");
   expect(quietDetails.open).toBe(false);
@@ -1834,29 +1897,79 @@ it("collapses quiet automated turns cleanly, keeps them mounted across re-render
 
   rerender(
     <ActivityTranscript
-      transcript={{ turns: [mkQuietTurn("Still no change")] }}
+      transcript={{ turns: [makeQuietTurn("Still no change")] }}
       agentName="Atlas"
       state={() => "ended"}
     />,
   );
   expect(
-    container.querySelector('article[data-entry="turn:t-quiet"] > details'),
+    container.querySelector(
+      'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
+    ),
   ).toBe(quietDetails);
   expect(container.querySelector('details[data-entry="item:p-q"]')).toBe(
     innerPrompt,
   );
   expect(innerSummary).toHaveFocus();
+});
 
-  // Focus targeting an entry inside a quiet turn opens the enclosing quiet row
+it("keeps a live automated turn open and focused when it completes as quiet while a row is open", async () => {
+  const user = userEvent.setup();
+  const { container, rerender } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [makeQuietTurn("Checking rollout status", { ended: false })],
+      }}
+      agentName="Atlas"
+      state={() => "working"}
+    />,
+  );
+  const turnDetails = container.querySelector<HTMLDetailsElement>(
+    'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
+  );
+  const noteDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:m-q"]',
+  );
+  if (!turnDetails || !noteDetails)
+    throw new Error("Missing live turn or note");
+  const noteSummary =
+    noteDetails.querySelector<HTMLElement>(":scope > summary");
+  await user.click(noteSummary as HTMLElement);
+  noteSummary?.focus();
+  expect(noteDetails.open).toBe(true);
+
+  rerender(
+    <ActivityTranscript
+      transcript={{
+        turns: [makeQuietTurn("Checking rollout status", { ended: true })],
+      }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  expect(
+    container.querySelector(
+      'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
+    ),
+  ).toBe(turnDetails);
+  expect(turnDetails.open).toBe(true);
+  expect(container.querySelector('details[data-entry="item:m-q"]')).toBe(
+    noteDetails,
+  );
+  expect(noteDetails.open).toBe(true);
+  expect(noteSummary).toHaveFocus();
+});
+
+it("opens a quiet automated turn when focus targets an entry inside it", () => {
   const done = vi.fn();
   Element.prototype.scrollIntoView = () => {};
   try {
-    const { container: focusBox } = render(
+    const { container } = render(
       <TranscriptFocus.Provider
         value={{ events: ["ev-inside-quiet"], inputs: readerInputs(), done }}
       >
         <ActivityTranscript
-          transcript={{ turns: [mkQuietTurn("Focused quiet reply")] }}
+          transcript={{ turns: [makeQuietTurn("Focused quiet reply")] }}
           agentName="Atlas"
           state={() => "ended"}
         />
@@ -1864,33 +1977,57 @@ it("collapses quiet automated turns cleanly, keeps them mounted across re-render
     );
     expect(done).toHaveBeenCalledOnce();
     expect(
-      focusBox.querySelector('article[data-entry="turn:t-quiet"] > details'),
+      container.querySelector(
+        'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
+      ),
     ).toHaveProperty("open", true);
   } finally {
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   }
+});
 
-  // Automated turns with edits, failures, running tools, status rows, or stopReason interrupted stay full cards
-  const { container: nonQuietBox } = render(
+it("keeps automated turns expanded when they post a message, edit files, fail, have a running tool, show a status notice, or are interrupted", () => {
+  const { container } = render(
     <ActivityTranscript
       transcript={{
         turns: [
+          {
+            turnId: "t-posted",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              makeTimerPrompt("p-p"),
+              {
+                id: "m-p",
+                at: LIVE_AT + 200,
+                type: "message",
+                text: "Shipped the rollout alert",
+                posted: true,
+              },
+            ],
+          },
           {
             turnId: "t-edit",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at,
-            endedAt: at + 1000,
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
             newSession: false,
             partial: false,
             config: [],
             items: [
-              timerPrompt("p-e"),
+              makeTimerPrompt("p-e"),
               {
                 id: "e1",
                 toolCallId: "e1",
-                at: at + 200,
+                at: LIVE_AT + 200,
                 type: "tool",
                 title: "Edit src/a.ts",
                 kind: "edit",
@@ -1908,44 +2045,40 @@ it("collapses quiet automated turns cleanly, keeps them mounted across re-render
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at,
-            endedAt: at + 1000,
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
             newSession: false,
             partial: false,
             config: [],
-            items: [
-              timerPrompt("p-f"),
-              {
-                id: "f1",
-                toolCallId: "f1",
-                at: at + 200,
-                type: "tool",
-                title: "Run test",
-                kind: "execute",
-                status: "failed",
-                input: "{}",
-                output: "boom",
-                paths: [],
-                diffs: [],
-                truncated: false,
-              },
-            ],
+            items: [makeTimerPrompt("p-f"), makeLiveTool("f1", "failed")],
+          },
+          {
+            turnId: "t-running",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [makeTimerPrompt("p-r"), makeLiveTool("r1", "in_progress")],
           },
           {
             turnId: "t-status",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at,
-            endedAt: at + 1000,
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
             newSession: false,
             partial: false,
             config: [],
             items: [
-              timerPrompt("p-s"),
+              makeTimerPrompt("p-s"),
               {
                 id: "s1",
-                at: at + 200,
+                at: LIVE_AT + 200,
                 type: "status",
                 text: "The message above was not posted: relay unavailable",
               },
@@ -1956,13 +2089,13 @@ it("collapses quiet automated turns cleanly, keeps them mounted across re-render
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at,
-            endedAt: at + 1000,
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
             stopReason: "interrupted",
             newSession: false,
             partial: false,
             config: [],
-            items: [timerPrompt("p-i")],
+            items: [makeTimerPrompt("p-i")],
           },
         ],
       }}
@@ -1970,87 +2103,65 @@ it("collapses quiet automated turns cleanly, keeps them mounted across re-render
       state={() => "ended"}
     />,
   );
-  for (const id of ["t-edit", "t-fail", "t-status", "t-int"]) {
-    expect(
-      nonQuietBox.querySelector(`article[data-entry="turn:${id}"] > details`),
-    ).toBeNull();
+  for (const id of [
+    "t-posted",
+    "t-edit",
+    "t-fail",
+    "t-running",
+    "t-status",
+    "t-int",
+  ]) {
+    const details = container.querySelector<HTMLDetailsElement>(
+      `article[data-entry="turn:${id}"] > details[data-type="turn"]`,
+    );
+    expect(details?.open).toBe(true);
+    expect(details?.querySelector(":scope > summary")).toHaveAttribute(
+      "aria-hidden",
+      "true",
+    );
   }
 });
 
-it("keeps an opened trailing note mounted and visible when a new tool starts and caps large diffs with Show all", async () => {
+it("keeps an opened trailing note mounted and visible when a new tool starts", async () => {
   const user = userEvent.setup();
-  const at = Date.UTC(2026, 10, 5, 22, 0, 0);
-  const mkTool = (
-    id: string,
-    status: "completed" | "in_progress" = "completed",
-  ) => ({
-    id,
-    toolCallId: id,
-    at,
-    completedAt: at + 500,
-    type: "tool" as const,
-    title: `Run echo ${id}`,
-    kind: "execute",
-    status,
-    input: "{}",
-    output: `out-${id}`,
-    paths: [],
-    diffs: [],
-    truncated: false,
-  });
   const note = {
     id: "n1",
-    at: at + 1500,
+    at: LIVE_AT + 1500,
     type: "message" as const,
     text: "Checking the next step in detail",
   };
-  const renderNoteTurn = (items: TranscriptTurn["items"]) => (
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-note",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: at,
-            newSession: false,
-            partial: false,
-            config: [],
-            items,
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "working"}
-    />
+  const { container, rerender } = render(
+    renderLiveTurn([
+      makeLiveTool("c1"),
+      makeLiveTool("c2"),
+      makeLiveTool("c3"),
+      note,
+    ]),
   );
-
-  const { container: noteBox, rerender: rerenderNote } = render(
-    renderNoteTurn([mkTool("c1"), mkTool("c2"), mkTool("c3"), note]),
-  );
-  const noteDetails = noteBox.querySelector<HTMLDetailsElement>(
+  const noteDetails = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:n1"]',
   );
   if (!noteDetails) throw new Error("Missing note details");
   await user.click(noteDetails.querySelector("summary") as HTMLElement);
-  rerenderNote(
-    renderNoteTurn([
-      mkTool("c1"),
-      mkTool("c2"),
-      mkTool("c3"),
+  rerender(
+    renderLiveTurn([
+      makeLiveTool("c1"),
+      makeLiveTool("c2"),
+      makeLiveTool("c3"),
       note,
-      mkTool("c4", "in_progress"),
+      makeLiveTool("c4", "in_progress"),
     ]),
   );
-  const noteAfter = noteBox.querySelector<HTMLDetailsElement>(
+  const noteAfter = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:n1"]',
   );
   expect(noteAfter).toBe(noteDetails);
   expect(noteAfter?.open).toBe(true);
   expect(screen.getByText("Checking the next step in detail")).toBeVisible();
+});
 
-  // Large 250-line write diff caps initially at 200 lines and reveals the rest on Show all
+it("caps large write diffs at 200 lines and reveals the rest on Show all", async () => {
+  const user = userEvent.setup();
   const bigBody = Array.from({ length: 250 }, (_, i) => `line-${i + 1}`).join(
     "\n",
   );
@@ -2063,8 +2174,8 @@ it("keeps an opened trailing note mounted and visible when a new tool starts and
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at,
-            endedAt: at + 1000,
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
             newSession: false,
             partial: false,
             config: [],
@@ -2072,7 +2183,7 @@ it("keeps an opened trailing note mounted and visible when a new tool starts and
               {
                 id: "w-big",
                 toolCallId: "w-big",
-                at,
+                at: LIVE_AT,
                 type: "tool",
                 title: "Write src/big.ts",
                 kind: "edit",
@@ -2101,9 +2212,8 @@ it("keeps an opened trailing note mounted and visible when a new tool starts and
   expect(screen.getByText("+ line-250")).toBeVisible();
 });
 
-it("keeps full raw output accessible on structured edits and copy buttons on reply code blocks", async () => {
+it("keeps full raw output accessible on failed and succeeded structured edits", async () => {
   const user = userEvent.setup();
-  const at = Date.UTC(2026, 3, 18, 12, 0, 0);
   const fullDiagnostic =
     "Edit failed: old_string not found in src/auth.ts\n" +
     `${"x".repeat(160)}\nEND_OF_DIAGNOSTIC`;
@@ -2117,8 +2227,8 @@ it("keeps full raw output accessible on structured edits and copy buttons on rep
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at,
-            endedAt: at + 1000,
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
             newSession: false,
             partial: false,
             config: [],
@@ -2126,7 +2236,7 @@ it("keeps full raw output accessible on structured edits and copy buttons on rep
               {
                 id: "e-fail",
                 toolCallId: "e-fail",
-                at,
+                at: LIVE_AT,
                 type: "tool",
                 title: "Edit src/auth.ts",
                 kind: "edit",
@@ -2135,18 +2245,14 @@ it("keeps full raw output accessible on structured edits and copy buttons on rep
                 output: fullDiagnostic,
                 paths: ["src/auth.ts"],
                 diffs: [
-                  {
-                    path: "src/auth.ts",
-                    oldText: "old()",
-                    newText: "new()",
-                  },
+                  { path: "src/auth.ts", oldText: "old()", newText: "new()" },
                 ],
                 truncated: false,
               },
               {
                 id: "e-ok",
                 toolCallId: "e-ok",
-                at: at + 100,
+                at: LIVE_AT + 100,
                 type: "tool",
                 title: "Edit src/ok.ts",
                 kind: "edit",
@@ -2154,18 +2260,58 @@ it("keeps full raw output accessible on structured edits and copy buttons on rep
                 input: JSON.stringify({ file_path: "src/ok.ts" }),
                 output: "Applied edit cleanly to src/ok.ts",
                 paths: ["src/ok.ts"],
-                diffs: [
-                  {
-                    path: "src/ok.ts",
-                    oldText: "a()",
-                    newText: "b()",
-                  },
-                ],
+                diffs: [{ path: "src/ok.ts", oldText: "a()", newText: "b()" }],
                 truncated: false,
               },
+            ],
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+
+  const failDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:e-fail"]',
+  );
+  await user.click(failDetails?.querySelector("summary") as HTMLElement);
+  expect(screen.getByText(/END_OF_DIAGNOSTIC/)).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Copy output" }),
+  ).toBeInTheDocument();
+
+  const okDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:e-ok"]',
+  );
+  await user.click(okDetails?.querySelector("summary") as HTMLElement);
+  expect(
+    screen.queryByText("Applied edit cleanly to src/ok.ts"),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByText("Raw output"));
+  expect(screen.getByText("Applied edit cleanly to src/ok.ts")).toBeVisible();
+});
+
+it("exposes code-block copy actions inside transcript replies", async () => {
+  const user = userEvent.setup();
+  const { container } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-code",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
               {
                 id: "m-code",
-                at: at + 200,
+                at: LIVE_AT + 200,
                 type: "message",
                 text: "Run this:\n\n```sh\necho hello\n```",
               },
@@ -2177,29 +2323,6 @@ it("keeps full raw output accessible on structured edits and copy buttons on rep
       state={() => "ended"}
     />,
   );
-
-  // Failed structured edit shows full diagnostic immediately when expanded.
-  const failDetails = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:e-fail"]',
-  );
-  await user.click(failDetails?.querySelector("summary") as HTMLElement);
-  expect(screen.getByText(/END_OF_DIAGNOSTIC/)).toBeVisible();
-  expect(
-    screen.getByRole("button", { name: "Copy output" }),
-  ).toBeInTheDocument();
-
-  // Succeeded structured edit keeps raw output reachable behind Raw output disclosure.
-  const okDetails = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:e-ok"]',
-  );
-  await user.click(okDetails?.querySelector("summary") as HTMLElement);
-  expect(
-    screen.queryByText("Applied edit cleanly to src/ok.ts"),
-  ).not.toBeInTheDocument();
-  await user.click(screen.getByText("Raw output"));
-  expect(screen.getByText("Applied edit cleanly to src/ok.ts")).toBeVisible();
-
-  // Fenced code block inside reply exposes its copy action.
   const replyDetails = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:m-code"]',
   );
@@ -2208,4 +2331,114 @@ it("keeps full raw output accessible on structured edits and copy buttons on rep
   expect(
     within(replyDetails).getByRole("button", { name: /copy/i }),
   ).toBeInTheDocument();
+});
+
+it("renders a posted message inside a yielded script with agent attribution and Yielded status", async () => {
+  const user = userEvent.setup();
+  const { container } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-script",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: LIVE_AT,
+            endedAt: LIVE_AT + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "script-1",
+                toolCallId: "script-1",
+                at: LIVE_AT,
+                type: "tool",
+                title: "exec",
+                kind: "execute",
+                status: "yielded",
+                input: "{}",
+                output: "",
+                paths: [],
+                diffs: [],
+                truncated: false,
+                children: [
+                  {
+                    id: "nested-post",
+                    at: LIVE_AT + 100,
+                    type: "message",
+                    text: "Posted from inside a script",
+                    posted: true,
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  const scriptDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:script-1"]',
+  );
+  if (!scriptDetails) throw new Error("Missing script details");
+  expect(within(scriptDetails).getByText("Yielded")).toBeInTheDocument();
+  await user.click(scriptDetails.querySelector("summary") as HTMLElement);
+  const nestedMsg = scriptDetails.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:nested-post"]',
+  );
+  if (!nestedMsg) throw new Error("Missing nested posted message");
+  expect(within(nestedMsg).getByText("Atlas")).toBeInTheDocument();
+  expect(within(nestedMsg).getByText("Posted")).toBeInTheDocument();
+});
+
+it("pauses the live Working elapsed timer while the panel is covered", () => {
+  vi.useFakeTimers();
+  try {
+    const start = Date.UTC(2026, 10, 5, 18, 0, 0);
+    vi.setSystemTime(start + 2_000);
+    const turn: TranscriptTurn = {
+      turnId: "t-tick",
+      channelId: "ch",
+      threadRootId: null,
+      triggeringEventIds: [],
+      startedAt: start,
+      newSession: false,
+      partial: false,
+      config: [],
+      items: [],
+    };
+    const tree = (shown: boolean) => (
+      <PaneShownScope shown={shown}>
+        <ActivityTranscript
+          transcript={{ turns: [turn] }}
+          agentName="Atlas"
+          state={() => "working"}
+        />
+      </PaneShownScope>
+    );
+    const view = render(tree(true));
+    expect(screen.getByText("2.0s")).toBeInTheDocument();
+
+    act(() => {
+      vi.advanceTimersByTime(3_000);
+    });
+    expect(screen.getByText("5.0s")).toBeInTheDocument();
+
+    // Covering the panel stops the 1s timer from committing updates.
+    view.rerender(tree(false));
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(screen.getByText("5.0s")).toBeInTheDocument();
+
+    // Showing the panel again immediately reflects elapsed time and resumes ticking.
+    view.rerender(tree(true));
+    expect(screen.getByText("15s")).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
 });

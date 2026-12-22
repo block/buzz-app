@@ -8,10 +8,11 @@ import {
   renderHook,
   screen,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
 import { PaneShownScope } from "../panels/pane-shown";
+import { PanelWorkspace } from "../panels/PanelWorkspace";
 import { AgentsContext } from "./react";
 import { AgentsService, type Agents } from "./service";
 import { fakeCommunities, fakeNative, fakeRelay } from "./service-testing";
@@ -21,6 +22,7 @@ import { AgentSaveButton } from "./AgentSaveButton";
 import { useOpenTranscript } from "./OpenedConversation";
 import {
   LIVE_READ_MS,
+  reuseTurns,
   STEP_READ_MS,
   TranscriptPanel,
   TURN_LIMIT,
@@ -869,4 +871,131 @@ it("exposes TranscriptPanel stably on Agents.ui across renders", async () => {
     await runtime.dispose();
     await host.fiber.dispose();
   }
+});
+
+it("reuses unchanged item references when a live turn grows", () => {
+  const mkItem = (id: string, text: string): TranscriptItem => ({
+    id,
+    at: 1,
+    type: "message",
+    text,
+  });
+  const mkTurn = (items: TranscriptItem[]): TranscriptTurn => ({
+    turnId: "t1",
+    channelId: "ch",
+    threadRootId: null,
+    triggeringEventIds: [],
+    startedAt: 1,
+    newSession: false,
+    partial: false,
+    config: [],
+    items,
+  });
+  const prev: Transcript = {
+    turns: [mkTurn([mkItem("a", "first"), mkItem("b", "second")])],
+  };
+  const next: Transcript = {
+    turns: [
+      mkTurn([
+        mkItem("a", "first"),
+        mkItem("b", "updated"),
+        mkItem("c", "third"),
+      ]),
+    ],
+  };
+  const merged = reuseTurns(prev, next);
+  expect(merged.turns[0]).not.toBe(prev.turns[0]);
+  expect(merged.turns[0]?.items[0]).toBe(prev.turns[0]?.items[0]);
+  expect(merged.turns[0]?.items[1]).toBe(next.turns[0]?.items[1]);
+  expect(merged.turns[0]?.items[2]).toBe(next.turns[0]?.items[2]);
+});
+
+it("loads a transcript opened in a PanelWorkspace local tab and pauses when returning to the profile tab", async () => {
+  const read = vi.fn(async () => ({ turns: [] }));
+  const agent = {
+    key: "agent-1",
+    name: "Agent",
+    relay: "wss://relay.example",
+  } as Parameters<typeof TranscriptPanel>[0]["agent"];
+
+  function ProfileWithTranscript() {
+    const [open, setOpen] = useState(false);
+    return (
+      <div>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open transcript
+        </button>
+        {open && (
+          <PanelSubview
+            title="Transcript"
+            backLabel="Back"
+            onBack={() => setOpen(false)}
+          >
+            <TranscriptPanel
+              agent={agent}
+              read={read}
+              readKey="chan-1"
+              working
+              reading="Reading…"
+              missing={null}
+              failed="Failed"
+            />
+          </PanelSubview>
+        )}
+      </div>
+    );
+  }
+
+  const tree = (dockOpen: boolean) => (
+    <PaneShownScope shown={dockOpen}>
+      <PanelWorkspace
+        items={[
+          {
+            id: "profile",
+            label: "Profile",
+            content: <ProfileWithTranscript />,
+          },
+        ]}
+        value="profile"
+        select={() => {}}
+      />
+    </PaneShownScope>
+  );
+  const view = render(tree(true));
+
+  // Opening the local tab selects it (covering Profile) and triggers the first read immediately.
+  act(() => {
+    screen.getByRole("button", { name: "Open transcript" }).click();
+  });
+  await act(async () => {});
+  expect(read).toHaveBeenCalledTimes(1);
+
+  // While the transcript local tab stays selected, live polling runs.
+  await act(async () => {
+    vi.advanceTimersByTime(LIVE_READ_MS);
+  });
+  expect(read).toHaveBeenCalledTimes(2);
+
+  // Switching back to the Profile tab covers the local tab and pauses polling.
+  act(() => {
+    screen.getByRole("tab", { name: "Profile" }).click();
+  });
+  await act(async () => {
+    vi.advanceTimersByTime(LIVE_READ_MS * 3);
+  });
+  expect(read).toHaveBeenCalledTimes(2);
+
+  // Returning to the Transcript local tab resumes with a catch-up read.
+  act(() => {
+    screen.getByRole("tab", { name: "Transcript" }).click();
+  });
+  await act(async () => {});
+  expect(read).toHaveBeenCalledTimes(3);
+
+  // Collapsing the enclosing dock while the local tab stays selected pauses polling too.
+  view.rerender(tree(false));
+  await act(async () => {
+    vi.advanceTimersByTime(LIVE_READ_MS * 3);
+  });
+  expect(read).toHaveBeenCalledTimes(3);
 });

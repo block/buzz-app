@@ -41,6 +41,7 @@ import {
   sharedComponents,
 } from "../markdown/MarkdownDocument";
 import type { MarkdownProfile } from "../markdown/profiles";
+import { usePanelShown } from "../panels/pane-shown";
 import { readerInputs } from "../profiles/target";
 import { useAvatarPreview } from "../profiles/use-avatar-preview";
 import type { ProfileQueries } from "../relay/profile-directory";
@@ -407,6 +408,7 @@ function useTurnOpenState(turn: TranscriptTurn) {
     headerPrompt,
     segments: resolved.segments,
     openedItems,
+    openClusters,
     onToggleItem,
     onToggleCluster,
   };
@@ -549,8 +551,14 @@ function Turn({
     [turn.items],
   );
 
-  const { headerPrompt, segments, openedItems, onToggleItem, onToggleCluster } =
-    useTurnOpenState(turn);
+  const {
+    headerPrompt,
+    segments,
+    openedItems,
+    openClusters,
+    onToggleItem,
+    onToggleCluster,
+  } = useTurnOpenState(turn);
 
   const hasHeader =
     state !== "working" ||
@@ -677,22 +685,35 @@ function Turn({
     </>
   );
 
-  if (quietPreview && headerPrompt) {
-    return (
-      <article
-        className={styles.quietTurnArticle}
-        data-entry={`turn:${turn.turnId}`}
-        aria-label={
-          known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn"
+  const isQuiet = Boolean(quietPreview && headerPrompt);
+
+  return (
+    <article
+      className={styles.turnShell}
+      data-entry={`turn:${turn.turnId}`}
+      aria-label={
+        known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn"
+      }
+    >
+      <Disclosure
+        dataType="turn"
+        className={isQuiet ? styles.quietTurn : styles.turn}
+        summaryClassName={
+          isQuiet
+            ? `text-body-sm ${styles.quietTurnHead}`
+            : styles.hiddenSummary
         }
-      >
-        <Disclosure
-          className={styles.quietTurn}
-          summaryClassName={`text-body-sm ${styles.quietTurnHead}`}
-          bodyClassName={styles.quietTurnBody}
-          forceOpen={quietContainsFocused}
-          unmountOnClose
-          summary={
+        bodyClassName={isQuiet ? styles.quietTurnBody : styles.turnBody}
+        collapsible={isQuiet}
+        keepOpenOnCollapse={
+          openedItems.current.size > 0 ||
+          openClusters.current.size > 0 ||
+          quietContainsFocused
+        }
+        forceOpen={quietContainsFocused}
+        unmountOnClose
+        summary={
+          isQuiet && headerPrompt ? (
             <>
               <Caret />
               <PromptOriginHeader item={headerPrompt} />
@@ -706,23 +727,11 @@ function Turn({
                 <Stamp at={turn.endedAt ?? turn.startedAt} />
               </span>
             </>
-          }
-        >
-          {turnContent}
-        </Disclosure>
-      </article>
-    );
-  }
-
-  return (
-    <article
-      className={styles.turn}
-      data-entry={`turn:${turn.turnId}`}
-      aria-label={
-        known(turn.startedAt) ? `Turn ${time(turn.startedAt)}` : "Turn"
-      }
-    >
-      {turnContent}
+          ) : null
+        }
+      >
+        {turnContent}
+      </Disclosure>
     </article>
   );
 }
@@ -774,11 +783,13 @@ function TurnMetaBadges({ turn }: { turn: TranscriptTurn }) {
 }
 
 function LiveWorkingBar({ turn }: { turn: TranscriptTurn }) {
+  const shown = usePanelShown();
   const [, tick] = useState(0);
   useEffect(() => {
+    if (!shown) return;
     const id = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(id);
-  }, []);
+  }, [shown]);
 
   const activeTool = [...turn.items]
     .reverse()
@@ -981,6 +992,7 @@ const WorkCluster = memo(function WorkCluster({
 
   return (
     <Disclosure
+      dataType="cluster"
       className={segment.clustered ? styles.cluster : styles.flatRun}
       summaryClassName={
         segment.clustered
@@ -1055,7 +1067,7 @@ function ItemViewInner({
         key={child.id}
         item={child}
         agentName={agentName}
-        isFinalAnswer={false}
+        isFinalAnswer={child.type === "message" && child.posted !== false}
         onToggle={onToggle}
       />
     ),

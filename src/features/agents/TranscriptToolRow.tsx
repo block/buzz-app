@@ -53,7 +53,7 @@ const STATUS_BADGE: Record<string, string | undefined> = {
   in_progress: "Running",
   failed: "Failed",
   terminated: "Terminated",
-  yielded: "Running",
+  yielded: "Yielded",
 };
 
 function ToolInput({ text }: { text: string }) {
@@ -216,7 +216,7 @@ function ToolDetailBody({
         ))}
 
       {item.children && item.children.length > 0 && (
-        <div className={styles.childrenGroup}>
+        <div className={styles.nestedBox}>
           <p className="text-caption text-subtle m-0">
             {item.childrenLabel ?? "Calls recorded during this script"}
           </p>

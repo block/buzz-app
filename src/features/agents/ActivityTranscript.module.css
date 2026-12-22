@@ -30,28 +30,28 @@
 
 /* ---------- Turn Card ---------- */
 
-.turn {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+.turnShell {
   width: 100%;
   max-width: 52rem;
   margin-inline: auto;
-  padding: var(--space-2) var(--space-3);
+  min-width: 0;
+  contain: layout style;
+}
+
+.turn {
   border: 1px solid var(--border-standard);
   border-radius: var(--radius-panel);
   background: var(--surface-panel);
   box-sizing: border-box;
   min-width: 0;
-  contain: layout style;
 }
 
-.quietTurnArticle {
-  width: 100%;
-  max-width: 52rem;
-  margin-inline: auto;
+.turnBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
   min-width: 0;
-  contain: layout style;
 }
 
 .quietTurn {
@@ -687,7 +687,7 @@ html[data-keyboard-navigation]
 }
 
 @container transcript (max-width: 480px) {
-  .turn {
+  .turnBody {
     padding: var(--space-2);
   }
   .rail {

@@ -16,7 +16,7 @@ import {
 } from "../../shared/design-system/icons";
 import { Tabs, type TabAction } from "../../shared/design-system/ui/Tabs";
 import { PanelHeader } from "../../shared/design-system/ui/PanelHeader";
-import { PaneShownScope } from "./pane-shown";
+import { PaneShownScope, usePanelShown } from "./pane-shown";
 import styles from "./Panels.module.css";
 import type { TabDragHost } from "./useTabDrag";
 
@@ -52,6 +52,8 @@ type Close = (options?: { keepOwner?: boolean }) => void;
 type Local = { id: string; label: string; owner: string; close: Close };
 const TabHost = createContext<{
   owner: string;
+  selected: string | undefined;
+  workspaceShown: boolean;
   register(tab: Local): () => void;
   activate(owner: string, label: string): boolean;
   title(owner: string, identity: Identity | undefined): void;
@@ -155,6 +157,7 @@ export function PanelWorkspace({
   drag,
 }: PanelWorkspaceProps) {
   const prefix = useId();
+  const workspaceShown = usePanelShown();
   const panelId = (id: string) => `${prefix}-${id}`;
   const [titles, setTitles] = useState<Record<string, Identity | undefined>>(
     {},
@@ -555,6 +558,8 @@ export function PanelWorkspace({
           <TabScope
             key={item.id}
             owner={item.id}
+            selected={selected}
+            workspaceShown={workspaceShown}
             activate={activate}
             title={title}
             register={register}
@@ -603,6 +608,8 @@ export function PanelWorkspace({
 }
 function TabScope({
   owner,
+  selected,
+  workspaceShown,
   activate,
   title,
   register,
@@ -610,8 +617,16 @@ function TabScope({
   children,
 }: NonNullable<ReturnType<typeof usePanelTabHost>> & { children: ReactNode }) {
   const value = useMemo(
-    () => ({ owner, activate, title, register, slots }),
-    [owner, activate, title, register, slots],
+    () => ({
+      owner,
+      selected,
+      workspaceShown,
+      activate,
+      title,
+      register,
+      slots,
+    }),
+    [owner, selected, workspaceShown, activate, title, register, slots],
   );
   return <TabHost.Provider value={value}>{children}</TabHost.Provider>;
 }
@@ -668,11 +683,14 @@ export function PanelLocalTab({
     });
   }, [register, owner, id, title]);
   const slot = host?.slots.get(id);
+  const tabShown = Boolean(host?.workspaceShown && host.selected === id);
   return slot
     ? createPortal(
-        <section className={styles.tabDetail} aria-label={title}>
-          {children}
-        </section>,
+        <PaneShownScope shown={tabShown} reset>
+          <section className={styles.tabDetail} aria-label={title}>
+            {children}
+          </section>
+        </PaneShownScope>,
         slot,
       )
     : null;

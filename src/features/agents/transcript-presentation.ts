@@ -557,7 +557,7 @@ export function extractFailureSummary(item: ToolItem): FailureSummary {
 
   const errorLine =
     lines.find((l) =>
-      /\b(error|failed|fail|exception|panic|fatal|denied|not found|cannot|assert|typeerror|referenceerror|syntaxerror|enoent)\b/i.test(
+      /(?:Error:|Exception:|\b(?:error|failed|fail|exception|panic|fatal|denied|not found|cannot|assert|enoent)\b)/i.test(
         l,
       ),
     ) ?? lines[0];

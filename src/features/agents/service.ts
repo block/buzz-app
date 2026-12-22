@@ -7016,8 +7016,8 @@ export class AgentsService extends Service implements Agents {
   }
   /** Keeps its key until each community it is in confirms it left every
    * channel and was archived, so nothing can import it back meanwhile, here
-   * or in another copy of the app. The owner signs each step, except that
-   * the agent leaves by itself a channel its owner isn't in. */
+   * or in another copy of the app. The owner signs each step, except those
+   * only the agent can: see `removeAgentFromChannels`. */
   private async removeLocal(pubkey: string) {
     const native = this.native;
     if (!native) throw new Error("Agents run only in the desktop app");
@@ -7179,6 +7179,22 @@ export class AgentsService extends Service implements Agents {
             ? {
                 issue: this.authorize,
                 attest: () => native.publishProfile(member, true),
+              }
+            : undefined,
+          // A channel only it owns goes to its owner, and to nobody else.
+          member.owner === binding.viewer
+            ? {
+                owner: member.owner,
+                publish: (id) =>
+                  native.publish(member, {
+                    kind: 9000,
+                    content: "",
+                    tags: [
+                      ["h", id],
+                      ["p", member.owner],
+                      ["role", "owner"],
+                    ],
+                  }),
               }
             : undefined,
         );
@@ -10647,8 +10663,15 @@ async function leaveCommunity(
   signal: AbortSignal,
   leave: (channelId: string) => Promise<unknown>,
   owner?: OwnerConsent,
+  promote?: Parameters<typeof removeAgentFromChannels>[4],
 ) {
-  const result = await removeAgentFromChannels(session, pubkey, signal, leave);
+  const result = await removeAgentFromChannels(
+    session,
+    pubkey,
+    signal,
+    leave,
+    promote,
+  );
   await archiveAgent(session, pubkey, signal, owner);
   return result?.unchecked ?? [];
 }

@@ -15144,14 +15144,20 @@ describe("a turn closing or reloading the app stopped", () => {
       );
 
       it.each([
-        ["asks", true],
-        ["resumes one whose conversation did not go on", false],
-      ])("%s after a restart during the wait", async (_, corrected) => {
+        ["asks when a newer request ran", "ran"],
+        ["asks when a newer request was still queued", "queued"],
+        ["resumes one whose conversation did not go on", undefined],
+      ])("%s, after a restart during the wait", async (_, corrected) => {
         const { app, ask } = await open(true);
         flap(app);
         const first = await ask("Echo, deploy");
         app.run.mockImplementation(done);
+        if (corrected === "queued") {
+          app.run.mockImplementationOnce(() => new Promise(() => {}));
+          await ask("Echo, elsewhere");
+        }
         await ask("Echo, do not deploy", bot, corrected ? first.id : undefined);
+        expect(app.run).toHaveBeenCalledTimes(2);
         app.connect(false);
         // A client that predates this takes a top-level channel for a turn it
         // may resume without asking.
@@ -15172,8 +15178,8 @@ describe("a turn closing or reloading the app stopped", () => {
         expect(names(next.service.snapshot().interrupted)).toEqual(
           corrected ? ["Echo"] : [],
         );
-        expect(resumedOf(next.run)).toEqual(
-          corrected ? [] : ["Echo, deploy (resumed)"],
+        expect(resumedOf(next.run).includes("Echo, deploy (resumed)")).toBe(
+          !corrected,
         );
       });
 

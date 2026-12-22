@@ -5331,6 +5331,7 @@ export class AgentRunners {
     this.charged.set(job, rate.windowStart);
     if (runner.activityClaimed) this.showWork(runner, job);
     queue.push(job);
+    if (job.trigger.type === "mention") this.noteSuperseded(runner.key);
     void this.drain(runner);
     return true;
   }
@@ -6635,10 +6636,7 @@ export class AgentRunners {
           state: "working",
         }
       : undefined;
-    if (request) {
-      this.requests.set(at, request);
-      this.noteSuperseded(runner.key);
-    }
+    if (request) this.requests.set(at, request);
     const halted = runner.turns.signal;
     let stopped!: () => void;
     const settled = new Promise<void>((resolve) => {

@@ -2423,6 +2423,28 @@ it.each([
     expect(composerSeed()).toBeNull();
   },
 );
+it("seeds from the viewer's latest message beyond the loaded replies, and no one until it is known", () => {
+  const h = messagesHarness();
+  h.snapshot.root = { ...row, authorId: viewer, mentions: ["d".repeat(64)] };
+  h.snapshot.replies = [{ ...row, id: "r9", createdAt: 9 }];
+  h.snapshot.canLoadMore = true;
+  h.snapshot.earlierOwn = "unknown";
+  h.render();
+  expect(composerSeed()).toBeNull();
+  h.snapshot.earlierOwn = {
+    ...row,
+    id: "r2",
+    createdAt: 2,
+    authorId: viewer,
+    mentions: ["f".repeat(64)],
+  };
+  h.render();
+  expect(composerSeed()).toBe("f".repeat(64));
+  // No reply of theirs: the message they started the thread with is the latest.
+  h.snapshot.earlierOwn = "none";
+  h.render();
+  expect(composerSeed()).toBe("d".repeat(64));
+});
 it("passes no seed until the first page lands", () => {
   const h = messagesHarness();
   h.snapshot.status = "loading";

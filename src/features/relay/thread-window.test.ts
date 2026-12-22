@@ -2654,3 +2654,168 @@ it("retries a stream-drop cancelled older-page read immediately on explicit load
     view.dispose();
   }
 });
+
+const mine = (content: string, time: number, parent = root.id) =>
+  message(viewer, channel, content, time, [
+    ...(parent === root.id ? [] : [["e", root.id, "", "root"]]),
+    ["e", parent, "", "reply"],
+  ]);
+const overlay = (kind: number, target: string, content = "") =>
+  signed(viewer, {
+    kind,
+    created_at: 500,
+    content,
+    tags: [
+      ["h", channel],
+      ["e", target],
+    ],
+  });
+/** A thread of 30 replies by someone else, whose newest page holds none of the
+ * viewer's messages, on a relay that also answers ordinary filters. */
+function longThread(
+  held: readonly RelayEvent[],
+  lookup?: (events: readonly RelayEvent[]) => Promise<readonly RelayEvent[]>,
+) {
+  const events = [...Array.from({ length: 30 }, (_, n) => reply(n)), ...held];
+  return setup((f) => {
+    if (f.ids || f.thread_window) return serving(events)(f);
+    const found = events
+      .filter(
+        (event) =>
+          (!f.kinds || f.kinds.includes(event.kind)) &&
+          (!f.authors || f.authors.includes(event.pubkey)) &&
+          event.tags.some(
+            ([name, value]) => name === "e" && f["#e"]?.includes(value ?? ""),
+          ) &&
+          (f.until === undefined ||
+            event.created_at < f.until ||
+            (event.created_at === f.until && event.id > (f.before_id ?? ""))),
+      )
+      .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1))
+      .slice(0, f.limit);
+    return f.authors && lookup ? lookup(found) : found;
+  });
+}
+const lookups = (requests: readonly ReadFilter[][]) =>
+  requests.filter(([f]) => f?.authors?.includes(viewer.pubkey)).length;
+
+it("finds the viewer's latest message beyond the loaded replies once, with its edits, without showing it", async () => {
+  const older = mine("older", 2);
+  const latest = mine("latest", 3);
+  const nested = mine("nested", 4, reply(0).id);
+  const h = await longThread([
+    older,
+    latest,
+    nested,
+    overlay(40003, latest.id, "edited"),
+  ]);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBe("unknown");
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({
+      id: latest.id,
+      content: "edited",
+    }),
+  );
+  expect(view.snapshot().replies.map((row) => row.id)).not.toContain(latest.id);
+  await view.refresh();
+  expect(lookups(h.requests)).toBe(1);
+  // Deleted while open: no longer known, and never asked again.
+  h.traffic.receive([overlay(5, latest.id)]);
+  expect(view.snapshot().earlierOwn).toBe("unknown");
+  await view.refresh();
+  expect(lookups(h.requests)).toBe(1);
+});
+
+it("tells a thread the viewer never posted in from a failed lookup", async () => {
+  const none = await longThread([mine("nested", 4, reply(0).id)]);
+  const empty = none.session.thread(channel, root.id, { reading: true });
+  await empty.refresh();
+  await vi.waitFor(() => expect(empty.snapshot().earlierOwn).toBe("none"));
+  const failing = await longThread([mine("latest", 3)], async () => {
+    throw new ReadError("invalid-response", "refused");
+  });
+  const view = failing.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  await vi.waitFor(() => expect(lookups(failing.requests)).toBe(1));
+  await view.refresh();
+  expect(view.snapshot()).toMatchObject({
+    status: "ready",
+    earlierOwn: "unknown",
+  });
+  expect(lookups(failing.requests)).toBe(1);
+});
+
+it("asks nothing when the viewer's message or the whole thread is loaded", async () => {
+  const h = await longThread([mine("latest", 400)]);
+  const loaded = h.session.thread(channel, root.id, { reading: true });
+  await loaded.refresh();
+  expect(loaded.snapshot().canLoadMore).toBe(true);
+  expect(loaded.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(h.requests)).toBe(0);
+  const short = await setup(serving([reply(0)]));
+  const whole = short.session.thread(channel, root.id, { reading: true });
+  await whole.refresh();
+  expect(whole.snapshot().earlierOwn).toBeUndefined();
+  expect(lookups(short.requests)).toBe(0);
+});
+
+it("a message sent before the lookup answers settles it", async () => {
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const h = await longThread([mine("latest", 3)], async (found) => {
+    await waiting;
+    return found;
+  });
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBe("unknown");
+  h.traffic.receive([mine("sent now", 600)]);
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+  answer();
+  await view.refresh();
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+});
+
+it("looks for the viewer's latest message directly in an opened branch", async () => {
+  const anchor = reply(0);
+  const latest = mine("in branch", 40, anchor.id);
+  const inBranch = Array.from({ length: 12 }, (_, n) =>
+    message(author, channel, `branch ${n}`, 100 + n, [
+      ["e", root.id, "", "root"],
+      ["e", anchor.id, "", "reply"],
+    ]),
+  );
+  const events = [
+    anchor,
+    latest,
+    ...inBranch,
+    mine("deeper", 50, inBranch[0]?.id),
+    mine("in the thread", 60),
+  ];
+  const h = await setup((f) => {
+    if (f.ids)
+      return [root, ...events].filter((event) => f.ids?.includes(event.id));
+    if (f.thread_window) return serving(events)(f);
+    return events.filter(
+      (event) =>
+        !!f.kinds?.includes(event.kind) &&
+        (!f.authors || f.authors.includes(event.pubkey)) &&
+        event.tags.some(
+          ([name, value]) => name === "e" && f["#e"]?.includes(value ?? ""),
+        ),
+    );
+  });
+  const view = h.session.thread(channel, anchor.id, {
+    exact: true,
+    subthread: true,
+    reading: true,
+  });
+  await view.refresh({ messageId: anchor.id });
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+  );
+});

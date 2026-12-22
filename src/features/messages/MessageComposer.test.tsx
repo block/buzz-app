@@ -11410,6 +11410,17 @@ it("seeds when the thread finishes loading after the composer mounted", () => {
   expect(viewRevision("scope", "draft:channel:thread:root")).toBeNull();
 });
 
+it("leaves a reply typed before the viewer's latest message is known, and sends it to no one else", async () => {
+  const h = mount({ threadRootId: "root" });
+  h.setProfiles(honeyAgent);
+  h.fill("Typed first");
+  h.retarget({ threadSeed: editableMessage({ mentions: [first.pubkey] }) });
+  expect(h.input()).toHaveValue("Typed first");
+  h.submit();
+  await waitFor(() => expect(h.messages.reply).toHaveBeenCalled());
+  expect(h.messages.reply.mock.calls[0]?.[3]).toEqual([]);
+});
+
 it("seeds when the profiles arrive after the thread loaded into a mounted composer", async () => {
   // The profile subscription goes live with `threadSeed`, not at mount.
   const h = mount({ threadRootId: "root" });

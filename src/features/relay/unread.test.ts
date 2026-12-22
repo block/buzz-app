@@ -460,6 +460,35 @@ it.each([5, 9005])(
   },
 );
 
+it("drops the oldest remembered deletions first and all of them on a cache clear", async () => {
+  const h = setup();
+  h.grant("room");
+  const deleted = (at: number) => {
+    const row = message(h.alice, "room", `row ${at}`, at);
+    const deletion = signed(h.alice, {
+      kind: 5,
+      content: "x".repeat(240_000),
+      tags: [
+        ["h", "room"],
+        ["e", row.id],
+      ],
+    });
+    return { row, deletion };
+  };
+  const [oldest, next, newest] = [deleted(11), deleted(12), deleted(15)];
+  // Four fit in the byte limit; a fifth does not.
+  const four = [oldest, next, deleted(13), deleted(14)];
+  for (const { deletion } of [...four, oldest, newest]) h.emit([deletion]);
+  h.emit([oldest.row]);
+  expect(h.snapshot().observedCount).toBe(0);
+  h.emit([next.row]);
+  expect(h.snapshot().observedCount).toBe(1);
+  await h.clearCache();
+  h.grant("room");
+  h.emit([newest.row]);
+  expect(h.snapshot().observedCount).toBe(1);
+});
+
 it("a deletion cannot use revoked unread evidence to delete an accessible target", async () => {
   const h = setup();
   h.grant("room");

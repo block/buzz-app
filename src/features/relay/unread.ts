@@ -3134,6 +3134,7 @@ export function createUnread({
     // A revoke/regrant must not revive a transaction accepted under the old access epoch.
     epoch++;
     forget();
+    forgetDeletions();
     for (const channelId of channelReadGenerations.keys())
       if (!allowed(channelId)) channelReadGenerations.delete(channelId);
     for (const [key, lookup] of lookups)
@@ -3318,6 +3319,7 @@ export function createUnread({
     lookupEvents.clear();
     queued.clear();
     retracted.clear();
+    forgetDeletions();
     witnesses.clear();
     failures = 0;
     if (retry) clearTimeout(retry);
@@ -3838,44 +3840,48 @@ export function createUnread({
         bytes -= eventBytes(event);
       }
   }
-  /** Deletions as the relay sent them, by id. The session drops one whose
-   * target it does not hold, but a read sent before the deletion, or answered
-   * by a lagging replica, can still return that target. */
+  /** Deletions as the relay sent them, by id and by target. The session drops
+   * one whose target it does not hold, but a read sent before the deletion, or
+   * answered by a lagging replica, can still return that target. */
   const sentDeletions = new Map<string, RelayEvent>();
-  const deletionsByTarget = new Map<string, Set<string>>();
+  const deletionsByTarget = new Map<string, Set<RelayEvent>>();
   let deletionBytes = 0;
+  const deletionTargets = (event: RelayEvent) =>
+    event.tags.flatMap(([name, id]) => (name === "e" && id ? [id] : []));
+  function forgetDeletion(id: string) {
+    const event = sentDeletions.get(id);
+    if (!event) return;
+    sentDeletions.delete(id);
+    deletionBytes -= eventBytes(event);
+    for (const target of deletionTargets(event)) {
+      const held = deletionsByTarget.get(target);
+      held?.delete(event);
+      if (!held?.size) deletionsByTarget.delete(target);
+    }
+  }
+  function forgetDeletions() {
+    sentDeletions.clear();
+    deletionsByTarget.clear();
+    deletionBytes = 0;
+  }
   function rememberDeletions(sent: readonly RelayEvent[]) {
     for (const event of sent) {
       if (event.kind !== 5 && event.kind !== 9005) continue;
-      if (sentDeletions.has(event.id)) continue;
-      if (!event.tags.some(([name, id]) => name === "e" && id)) continue;
-      const size = eventBytes(event);
-      if (size > DELETION_BYTES) continue;
+      // One sent again becomes the newest.
+      forgetDeletion(event.id);
       sentDeletions.set(event.id, event);
-      deletionBytes += size;
-      for (const [name, id] of event.tags) {
-        if (name !== "e" || !id) continue;
-        let ids = deletionsByTarget.get(id);
-        if (!ids) {
-          ids = new Set();
-          deletionsByTarget.set(id, ids);
-        }
-        ids.add(event.id);
+      deletionBytes += eventBytes(event);
+      for (const target of deletionTargets(event)) {
+        const held = deletionsByTarget.get(target) ?? new Set();
+        deletionsByTarget.set(target, held.add(event));
       }
-      for (const oldest of sentDeletions.values()) {
+      for (const oldest of sentDeletions.keys()) {
         if (
           sentDeletions.size <= DELETION_EVENTS &&
           deletionBytes <= DELETION_BYTES
         )
           break;
-        sentDeletions.delete(oldest.id);
-        deletionBytes -= eventBytes(oldest);
-        for (const [name, id] of oldest.tags) {
-          if (name !== "e" || !id) continue;
-          const ids = deletionsByTarget.get(id);
-          ids?.delete(oldest.id);
-          if (!ids?.size) deletionsByTarget.delete(id);
-        }
+        forgetDeletion(oldest);
       }
     }
   }
@@ -3886,18 +3892,10 @@ export function createUnread({
       allowed,
       (id) => incoming.get(id) ?? events.get(id),
     );
-    const batch = [...received];
-    const seen = new Set<string>();
-    for (const target of incoming.keys()) {
-      const ids = deletionsByTarget.get(target);
-      if (!ids) continue;
-      for (const id of ids) {
-        if (incoming.has(id) || seen.has(id)) continue;
-        seen.add(id);
-        const deletion = sentDeletions.get(id);
-        if (deletion && visible(deletion)) batch.push(deletion);
-      }
-    }
+    for (const { id } of received)
+      for (const deletion of deletionsByTarget.get(id) ?? [])
+        if (visible(deletion)) incoming.set(deletion.id, deletion);
+    const batch = [...incoming.values()];
     retract(batch);
     const changed = new Set<string>();
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));

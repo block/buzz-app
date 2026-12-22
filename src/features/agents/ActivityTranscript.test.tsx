@@ -1396,6 +1396,5 @@ it("labels write diffs neutrally and omits phantom added lines on pure deletions
   expect(screen.getByText("Wrote src/a.ts")).toBeVisible();
   expect(screen.getByText("Changed src/b.ts")).toBeVisible();
   const secondDiff = container.querySelectorAll("figure")[1];
-  expect(secondDiff?.querySelectorAll('[class*="removed"]')).toHaveLength(1);
-  expect(secondDiff?.querySelectorAll('[class*="added"]')).toHaveLength(0);
+  expect(secondDiff?.querySelector("pre")?.textContent).toBe("- drop me\n");
 });

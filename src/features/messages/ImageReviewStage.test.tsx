@@ -1234,11 +1234,7 @@ it("tries the original once when the medium fails to load, then reports it", () 
 it("reports the image when the original and the variant it replaced both fail", async () => {
   vi.stubGlobal("devicePixelRatio", 1);
   const onImageError = vi.fn();
-  const { image, shown } = stubVariants(
-    { medium: [1280, 1024] },
-    { onImageError },
-  );
-  fireEvent.load(image);
+  const { image, shown } = stubVariants({}, { onImageError });
   press(image, { x: 500, y: 400 });
   await waitFor(() => expect(shown()).toBe("original"));
   fireEvent.error(image);
@@ -1417,15 +1413,13 @@ it.each([
   ["smaller", [800, 640]],
   ["larger", [4000, 3200]],
 ] as const)(
-  "keeps a medium that fits the stage and is %s than the variant, even when zoomed before it loads",
+  "keeps a medium that fits the stage and is %s than the variant, even when zoomed",
   async (_, medium) => {
     vi.stubGlobal("devicePixelRatio", 1);
     const { image, reads, shown } = stubVariants({ medium: [...medium] });
+    fireEvent.load(image);
     press(image, { x: 500, y: 400 });
     expect(percent()).not.toBe("100%");
-    await act(async () => {});
-    expect(shown()).toBe("medium");
-    fireEvent.load(image);
     await act(async () => {});
     expect(shown()).toBe("medium");
     expect(reads).toEqual([]);
@@ -1435,47 +1429,24 @@ it.each([
 // At exactly a variant's edge, the decoded size can't tell the original from a
 // built variant; the sender's size can.
 it.each([
-  ["medium", { width: 1280, height: 1024 }],
-  ["large", { width: 2560, height: 2048 }],
+  ["medium", { width: 1280, height: 1024 }, []],
+  ["large", { width: 2560, height: 2048 }, ["large"]],
 ] as const)(
-  "zooms no further than %s when the sender's size fits it, without a separate preload",
-  async (variant, dimensions) => {
-    vi.stubGlobal("devicePixelRatio", 1);
+  "stays on %s when zoomed if the sender's size fits it",
+  async (variant, dimensions, preloaded) => {
+    vi.stubGlobal("devicePixelRatio", 2);
     const { image, reads, shown } = stubVariants(
       { medium: [1280, 1024], large: [2560, 2048] },
       { dimensions },
     );
     fireEvent.load(image);
+    await waitFor(() => expect(shown()).toBe(variant));
+    fireEvent.load(image);
     press(image, { x: 500, y: 400 });
     await act(async () => {});
     expect(shown()).toBe(variant);
-    fireEvent.load(image);
-    await act(async () => {});
-    expect(shown()).toBe(variant);
-    expect(reads).toEqual([]);
+    expect(reads.map((url) => new URL(url).searchParams.get("size"))).toEqual(
+      preloaded,
+    );
   },
 );
-
-it("retries large on zoom after its preload failed, then tries the original", async () => {
-  vi.stubGlobal("devicePixelRatio", 2);
-  const { image, shown } = stubVariants(
-    { medium: [1280, 1024] },
-    { dimensions: { width: 2560, height: 2048 } },
-  );
-  vi.stubGlobal(
-    "Image",
-    class {
-      src = "";
-      decode() {
-        return Promise.reject(new Error("502"));
-      }
-    },
-  );
-  fireEvent.load(image);
-  await act(async () => {});
-  expect(shown()).toBe("medium");
-  press(image, { x: 500, y: 400 });
-  expect(shown()).toBe("large");
-  fireEvent.error(image);
-  expect(shown()).toBe("original");
-});

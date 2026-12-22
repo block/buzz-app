@@ -25,9 +25,8 @@ type Detail = {
   shown: number;
   /** The file on stage is drawn upscaled at fit. */
   upscaled: boolean;
-  /** The file on stage is already the original's pixels; unknown until it
-   * has loaded and been measured. */
-  complete?: boolean | undefined;
+  /** The file on stage is already the original's pixels. */
+  complete: boolean;
   /** The level drawn before the one on stage, to return to if the original
    * fails to load on stage. */
   fallback?: number;
@@ -40,13 +39,11 @@ type Detail = {
 };
 
 /**
- * Which file the gallery stage draws from `staged.levels`. It opens on medium,
- * which the timeline has already loaded and cached, moves to large when the
- * fitted stage draws medium upscaled, and to the original once zoomed past
- * fit. It never steps past the first file that holds every pixel the sender's
- * size says the original has, since a larger one adds nothing. The stage keeps
- * drawing the last file until the next has loaded, and it steps back down only
- * when the original fails to load.
+ * Which file the gallery stage draws, from `levels` (medium, large, original).
+ * It opens on medium, which the timeline has already loaded and cached, moves
+ * to large when the fitted stage draws medium upscaled, and to the original
+ * once zoomed past fit. The stage keeps drawing the last file until the next
+ * has loaded, and it steps back down only when the original fails to load.
  */
 export function useImageDetail(
   image: RefObject<HTMLImageElement | null>,
@@ -58,33 +55,22 @@ export function useImageDetail(
   const last = levels.length - 1;
   const [detail, setDetail] = useState(() => fresh(key, zoom));
   const opened = forImage(detail, key, zoom);
-  const zoomed = zoom > 1 && !opened.inherited;
-  const target = targetLevel(opened, zoomed, last, dimensions);
-  // The original, and any file a zoom asks for, goes straight onto the stage:
-  // browsers keep drawing the current file until a new src has loaded, a
-  // separate preload would download a file too big for the desktop media cache
-  // twice, and only a file on stage falls back when it fails.
+  const originalEdge = dimensions
+    ? Math.max(dimensions.width, dimensions.height)
+    : Infinity;
+  const target = targetLevel(opened, zoom, last, originalEdge);
+  // The original goes straight onto the stage: browsers keep drawing the
+  // current file until a new src has loaded, and a separate preload would
+  // download an original too big for the desktop media cache twice.
   const current =
-    (zoomed || target === last) && opened.shown < target
-      ? {
-          ...opened,
-          shown: target,
-          upscaled: false,
-          complete: undefined,
-          fallback: opened.shown,
-        }
+    target === last && opened.shown < last
+      ? { ...opened, shown: last, upscaled: false, fallback: opened.shown }
       : opened;
   if (detail !== current) setDetail(current);
   usePreload(target > current.shown ? levels[target] : undefined, () =>
     setDetail((value) =>
       value.key === key && value.shown < target
-        ? {
-            ...value,
-            shown: target,
-            upscaled: false,
-            complete: undefined,
-            fallback: value.shown,
-          }
+        ? { ...value, shown: target, upscaled: false, fallback: value.shown }
         : value,
     ),
   );
@@ -121,6 +107,7 @@ function fresh(key: string, zoom: number): Detail {
     key,
     shown: 0,
     upscaled: false,
+    complete: false,
     failed: false,
     inherited: zoom > 1,
   };
@@ -162,22 +149,20 @@ function usePreload(url: string | undefined, loaded: () => void) {
 }
 
 /** The level the stage should draw: the original past fit, large when medium
- * is drawn upscaled, never below the file already on stage, and never past
- * the first level that holds every pixel of an original of `dimensions`. */
+ * is drawn upscaled, and never below the file already on stage. It stays on a
+ * file that has every pixel of an original whose long edge is
+ * `originalEdge`. */
 function targetLevel(
   detail: Detail,
-  zoomed: boolean,
+  zoom: number,
   last: number,
-  dimensions: StagedImage["dimensions"],
+  originalEdge: number,
 ): number {
-  // Until the file on stage is measured, it may already be the original.
-  if (detail.complete !== false || detail.failed) return detail.shown;
+  if (detail.complete || detail.failed) return detail.shown;
+  if (originalEdge <= (VARIANT_EDGES[detail.shown] ?? 0)) return detail.shown;
+  const zoomed = zoom > 1 && !detail.inherited;
   const wanted = zoomed ? last : detail.shown + Number(detail.upscaled);
-  const edge = dimensions
-    ? Math.max(dimensions.width, dimensions.height)
-    : Infinity;
-  const sharpest = VARIANT_EDGES.filter((variant) => variant < edge).length;
-  return Math.max(detail.shown, Math.min(wanted, sharpest, last));
+  return Math.min(Math.max(detail.shown, wanted), last);
 }
 
 /** `detail` with the file on stage measured against `bounds`. */

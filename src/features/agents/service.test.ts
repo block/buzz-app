@@ -6623,6 +6623,200 @@ it.each([false, new Error("Custody unavailable")])(
   },
 );
 
+it("copies a session only into a Solo chat that its owner alone reads", async () => {
+  const fork = vi.fn<
+    NonNullable<NonNullable<AgentType<Config>["sessionControls"]>["fork"]>
+  >(async () => {});
+  const controls = { state: () => "idle" as const, run: async () => {} };
+  const f = await setup({
+    sessionControls: { ...controls, fork },
+    conversationFolders: true,
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  f.ctx.provide("host", { resolveDirectory: async (path: string) => path });
+  const source = { channelId: channel };
+  const target = { channelId: "11111111-1111-4111-8111-111111111111" };
+  const event = "e".repeat(64);
+  await vi.waitFor(() =>
+    expect(f.service.canForkSession(bot, source)).toBe(true),
+  );
+  // Any other channel could show the copied history to other members.
+  await expect(
+    f.service.forkSession(bot, source, target, event),
+  ).rejects.toThrow("that its owner alone reads");
+  const list = f.session.channels.list();
+  const [row] = list.channels;
+  if (!row) throw new Error("no channel");
+  const solo = {
+    ...row,
+    id: target.channelId,
+    channelType: "solo" as const,
+    creator: viewer,
+    private: true as const,
+    members: [viewer, bot],
+  };
+  const listed = vi.spyOn(f.session.channels, "list");
+  const lists = (channel: typeof solo) =>
+    listed.mockReturnValue({ ...list, channels: [...list.channels, channel] });
+  // A Solo chat can be shared, or be someone else's: others would read there.
+  for (const shared of [
+    { ...solo, members: [...solo.members, other] },
+    { ...solo, creator: other },
+    { ...solo, private: undefined },
+    { ...solo, members: undefined },
+    // Nor one known only from disk, or archived.
+    { ...solo, cached: true as const },
+    { ...solo, metadataCached: true as const },
+    { ...solo, archived: true as const },
+  ]) {
+    lists(shared as typeof solo);
+    await expect(
+      f.service.forkSession(bot, source, target, event),
+    ).rejects.toThrow("that its owner alone reads");
+  }
+  lists(solo);
+  // A community reconnecting shows what it last knew.
+  const snapshot = vi.spyOn(f.relay, "snapshot");
+  snapshot.mockReturnValue({ ...f.relay.snapshot(), cached: true });
+  await expect(
+    f.service.forkSession(bot, source, target, event),
+  ).rejects.toThrow("that its owner alone reads");
+  snapshot.mockRestore();
+  await expect(
+    f.service.forkSession(bot, source, target, "not an id"),
+  ).rejects.toThrow("named by its id");
+  // An agent on an execution target keeps its sessions there.
+  const { executions } = f.service as unknown as {
+    executions: {
+      inspect(key: string): Promise<unknown>;
+      read(key: string): unknown;
+    };
+  };
+  const bound = vi.spyOn(executions, "inspect");
+  bound.mockResolvedValue({ provider: "x/y" });
+  await expect(
+    f.service.forkSession(bot, source, target, event),
+  ).rejects.toThrow("on an execution target");
+  bound.mockRestore();
+  const read = vi.spyOn(executions, "read").mockReturnValue({});
+  expect(f.service.canForkSession(bot, source)).toBe(false);
+  read.mockRestore();
+  expect(fork).not.toHaveBeenCalled();
+  await f.plugin.agents.assignConversationFolder(bot, source, "/work/tree");
+  // A target the harness refuses is left as it was, with no folder.
+  fork.mockRejectedValueOnce(new Error("Wait for the active turn"));
+  await expect(
+    f.service.forkSession(bot, source, target, event),
+  ).rejects.toThrow("Wait for the active turn");
+  expect(f.service.conversationFolder(bot, target)).toBeUndefined();
+  fork.mockClear();
+  await f.service.forkSession(bot, source, target, event);
+  // The copy starts in the folder its source ran in.
+  expect(f.service.conversationFolder(bot, target)).toBe("/work/tree");
+  expect(fork).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ key: bot }),
+    source,
+    target,
+    event,
+  );
+});
+
+it("copies a session into a chat this device just started once the relay confirms it", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const fork = vi.fn<
+    NonNullable<NonNullable<AgentType<Config>["sessionControls"]>["fork"]>
+  >(async () => {});
+  const controls = { state: () => "idle" as const, run: async () => {} };
+  const f = await setup({ sessionControls: { ...controls, fork } });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  const source = { channelId: channel };
+  const target = { channelId: "11111111-1111-4111-8111-111111111111" };
+  const event = "e".repeat(64);
+  await vi.waitFor(() =>
+    expect(f.service.canForkSession(bot, source)).toBe(true),
+  );
+  const list = f.session.channels.list();
+  const [row] = list.channels;
+  if (!row) throw new Error("no channel");
+  // As a start lists it: this device's word for who is in it, not the relay's.
+  const started = {
+    ...row,
+    id: target.channelId,
+    channelType: "solo" as const,
+    creator: viewer,
+    members: [viewer, bot],
+    pending: true as const,
+  };
+  const listed = vi.spyOn(f.session.channels, "list");
+  const lists = (channel: object) =>
+    listed.mockReturnValue({
+      ...list,
+      channels: [...list.channels, channel as typeof row],
+    });
+  lists(started);
+  // One the relay never confirms gets no copy.
+  const unconfirmed = expect(
+    f.service.forkSession(bot, source, target, event),
+  ).rejects.toThrow("not confirmed by the community yet");
+  await vi.advanceTimersByTimeAsync(15_000);
+  await unconfirmed;
+  const copying = f.service.forkSession(bot, source, target, event);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(fork).not.toHaveBeenCalled();
+  // The relay's record can show someone else in it: still refused.
+  const confirmed = { ...started, pending: undefined, private: true as const };
+  lists({ ...confirmed, members: [viewer, bot, other] });
+  f.listing("ready");
+  await expect(copying).rejects.toThrow("that its owner alone reads");
+  lists(started);
+  const copied = f.service.forkSession(bot, source, target, event);
+  lists(confirmed);
+  f.listing("ready");
+  await copied;
+  expect(fork).toHaveBeenCalledOnce();
+});
+
+it("offers a session copy only for a harness that copies sessions and keeps one for each conversation", async () => {
+  const controls = { state: () => "idle" as const, run: async () => {} };
+  const fork = async () => {};
+  const source = { channelId: channel };
+  for (const sessionControls of [
+    controls,
+    { ...controls, fork, scope: () => "community" as const },
+  ]) {
+    const f = await setup({ sessionControls });
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    await vi.waitFor(() =>
+      expect(f.service.sessionState(bot, source)).toBe("idle"),
+    );
+    expect(f.service.canForkSession(bot, source)).toBe(false);
+    await expect(
+      f.service.forkSession(bot, source, { channelId: dm }, "e".repeat(64)),
+    ).rejects.toThrow("cannot be copied here");
+  }
+  // Nor for a protected agent: its history was reviewed where it ran.
+  const identities: AgentIdentity[] = [];
+  const f = await setup({
+    identities,
+    protection: true,
+    sessionControls: { ...controls, fork },
+  });
+  await f.service.create({ type: "example/echo", name: "Echo" });
+  await vi.waitFor(() =>
+    expect(f.service.canForkSession(bot, source)).toBe(true),
+  );
+  const [identity] = identities;
+  if (!identity) throw new Error("Missing native identity");
+  identities[0] = {
+    ...identity,
+    protection: { provider: "example", policy: {} },
+    protectionRevision: 1,
+  };
+  await f.service.refresh();
+  await vi.waitFor(() => expect(f.service.find(bot)?.protection).toBeDefined());
+  expect(f.service.canForkSession(bot, source)).toBe(false);
+});
+
 it("claims an agent as it comes into view, and releases it as it leaves, without waiting for a tick", async () => {
   const { service, native, connect } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });

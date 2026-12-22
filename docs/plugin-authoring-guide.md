@@ -301,6 +301,43 @@ Use `ctx.agents.registerMentionContext?.({ id, note })` to add a private note wh
 
 An in-memory Retry can read the startup note if the harness never took it or returned it because the prompt did not start. Buzz does not save startup notes, so a turn resumed after a reload has no startup note, even if the reload interrupted it before the harness took the notes. Replies and turns that land in an existing thread skip the hook. Solo chats, DMs, system channels, and channels with an unconfirmed roster or an unknown type also skip it.
 
+Use `ctx.agents.forkSession?.(agent, source, target, event)` to start another
+conversation of the owner's local agent from its session in `source`. The
+agent's first turn in `target` continues a copy of that session, ending with
+the turn that the message with id `event` began, steered or was posted in, so
+it knows what it knew then and nothing later. A message counts as posted in a
+turn when the agent sent it there with Buzz's own message tools: one that a
+subagent or a plugin's tool posted is not found. The session in `source` is
+left as it is, and the two go on apart. `source` and `target` name
+conversations as `{ channelId, root? }`.
+
+`target` must be a Solo chat with no session yet that the owner made and alone
+reads: private, with no one in it but the owner and their own agents. Only the
+community's own record of the chat says so: a chat known only from this
+device, or from before a reconnect, is refused. For a chat you just started,
+call once `start(...).ready` settles; the host waits up to 15 seconds for the
+community to confirm it. The host checks all this when you call, and nothing
+after: from then the chat is shared as any Solo chat is, so say in your plugin
+that people added to it read what the agent goes on to post from the copied
+session. The call authorizes nothing: the agent reads and posts in `target` as
+in any chat it was added to.
+
+`target` is given the folder `source` has, if any, and both conversations work
+in the same folder. Nothing is posted in `target`, and no members, Canvas,
+files or settings are copied; the copied session still holds what the agent
+was shown in `source`'s turns. The pending copy is kept on this device until a
+turn has finished in `target`, and a first turn cut short resumes the copy.
+Check `ctx.agents.canForkSession?.(agent, source) === true` before offering
+it: false means the agent's harness cannot copy a session, the agent is
+protected or on an execution target, it keeps one session for its whole
+community, or it runs in another copy of Buzz. The call rejects, with a
+message to show and `target` left as it was, when, for example, `target` is
+not such a chat, is archived or is still unconfirmed after the wait, `event`
+is not a message id, a turn is running in either conversation, `target`
+already has a session or another folder, `source` has no session, or the
+message is not in the session's history on this device, which a harness may
+delete after some weeks. Older hosts have neither method.
+
 When the first shown Solo region's source sets `composeWorkspaces: true`, it
 takes over the host's workspace sections: it gets `ui.Workspace`, `ui.Chats`
 and `ui.ChatList` and draws the person's ordinary Solo chats beside its own,

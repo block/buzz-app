@@ -22,9 +22,11 @@ import { ClaudeRuntime } from "./runtime";
 import { localSessions } from "./sessions";
 import {
   claudeTurns,
+  forkPoint,
   projectName,
   OVERSIZED_READ_MS,
   readLatestTurns,
+  readForkPoint,
   readTranscript,
   TURN_LIMIT,
   withNotices,
@@ -980,6 +982,156 @@ it("merges the agent's other sessions for the thread, oldest turn first", async 
     "unnamed",
     "session-1",
   ]);
+  // A copy made for another conversation opens as this one's sessions do.
+  const apart = await readTranscript(
+    native,
+    "~/.buzz",
+    { ...conversation, elsewhere: new Set(["unnamed"]) },
+    false,
+    signal,
+  );
+  expect(apart?.turns.map((turn) => turn.sessionId)).toEqual([
+    "earlier",
+    "session-1",
+  ]);
+});
+
+it("cuts a session at the end of the turn a message began, steered or was posted in", () => {
+  const [A, B, C, SENT] = [
+    "a".repeat(64),
+    "b".repeat(64),
+    "c".repeat(64),
+    "d".repeat(64),
+  ] as const;
+  const asks = (id: string, tag = "buzz-event") =>
+    `<context>\nScope: channel\n</context>\n\n<${tag}>\n${JSON.stringify({ id, content: "hi" })}\n</${tag}>`;
+  const record = (type: string, uuid: string, content: unknown, more = {}) =>
+    JSON.stringify({ type, uuid, message: { role: type, content }, ...more });
+  const call = (uuid: string, id: string, name = "Bash") =>
+    record("assistant", uuid, [{ type: "tool_use", id, name }]);
+  const result = (uuid: string, id: string, content = "ok") =>
+    record("user", uuid, [{ type: "tool_result", tool_use_id: id, content }]);
+  const says = (uuid: string, more = {}) =>
+    record("assistant", uuid, [{ type: "text", text: uuid }], more);
+  const session = [
+    record("user", "u1", asks(A)),
+    call("a1", "t1", "mcp__buzz__send"),
+    result("u2", "t1", `sent ${SENT} · link`),
+    says("side", { isSidechain: true }),
+    says("a2"),
+    record("user", "meta", "<system-reminder>\nnote\n</system-reminder>", {
+      isMeta: true,
+    }),
+    record("user", "u3", asks(B)),
+    says("a3"),
+    JSON.stringify({
+      type: "attachment",
+      uuid: "q1",
+      attachment: {
+        type: "queued_command",
+        prompt: asks(C, "new-message-arrived-while-you-were-working"),
+      },
+    }),
+    says("a4"),
+  ];
+  const point = (lines: string[], event: string) =>
+    forkPoint(lines.join("\n"), event);
+  // The message that began the first turn, and the reply posted in it.
+  expect(point(session, A)).toBe("a2");
+  expect(point(session, SENT)).toBe("a2");
+  // The latest turn, by its opening message and by a steer within it.
+  expect(point(session, B)).toBe("a4");
+  expect(point(session, C)).toBe("a4");
+  expect(point(session, "e".repeat(64))).toBeUndefined();
+  // A turn with no reply yet has nothing to end at.
+  const F = "f".repeat(64);
+  expect(point([...session, record("user", "u4", asks(F))], F)).toBeUndefined();
+  // A message asked again belongs to the attempt that answered: its latest
+  // turn, or the one before while that has no reply.
+  const again = [...session, record("user", "u4", asks(A))];
+  expect(point(again, A)).toBe("a2");
+  expect(point([...again, says("a5")], A)).toBe("a5");
+  // A turn that stopped on a tool call ends before it, so the copy never
+  // holds a call without its result.
+  const stopped = [record("user", "u5", asks(F)), says("a6"), call("a7", "t2")];
+  expect(point([...session, ...stopped], F)).toBe("a6");
+  expect(point([...session, ...stopped, result("u6", "t2")], F)).toBe("u6");
+  expect(
+    point([...session, ...stopped, result("u6", "t2"), says("a8")], F),
+  ).toBe("a8");
+  // A message marked final ends its turn at its own result, with no reply
+  // after it: the turn is whole there, by its prompt and by what it posted.
+  const G = "9".repeat(64);
+  const final = [
+    record("user", "u7", asks(F)),
+    call("a9", "t3", "mcp__buzz__send"),
+    result("u8", "t3", `sent ${G} · link`),
+    JSON.stringify({
+      type: "attachment",
+      uuid: "h1",
+      attachment: { type: "hook_stopped_continuation" },
+    }),
+  ];
+  expect(point([...session, ...final], F)).toBe("u8");
+  expect(point([...session, ...final], G)).toBe("u8");
+  expect(
+    point(
+      [...session, ...final, record("user", "u9", asks(B)), says("a10")],
+      G,
+    ),
+  ).toBe("u8");
+  // Of calls made together, the last result is where none is left open.
+  const pair = [
+    record("user", "u7", asks(F)),
+    call("a9", "t3"),
+    call("a10", "t4"),
+    result("u8", "t3"),
+  ];
+  expect(point([...session, ...pair], F)).toBeUndefined();
+  expect(point([...session, ...pair, result("u9", "t4")], F)).toBe("u9");
+  // A compaction's summary is no one's prompt: its turn goes on after it.
+  const compacted = [
+    record("user", "u5", asks(F)),
+    call("a6", "t2"),
+    result("u6", "t2"),
+    record("user", "summary", "This session is being continued…", {
+      isCompactSummary: true,
+    }),
+    says("a7"),
+  ];
+  expect(point([...session, ...compacted], F)).toBe("a7");
+  // Only Buzz's own tools say what was posted: the same words read from a
+  // file in a later turn do not move the cut there.
+  const read = [call("a9", "t3"), result("u7", "t3", `sent ${SENT} · link`)];
+  expect(
+    point(
+      [...session, record("user", "u6", asks(F)), ...read, says("a10")],
+      SENT,
+    ),
+  ).toBe("a2");
+});
+
+it("finds where a saved session is cut for a copy that ends at a message", async () => {
+  clock = 0;
+  const event = "f".repeat(64);
+  const { native } = host({
+    "./-Users-me--buzz/session-1.jsonl": [
+      line(
+        "user",
+        `<buzz-event>\n${JSON.stringify({ id: event, content: "hi" })}\n</buzz-event>`,
+      ),
+      line("assistant", [{ type: "text", text: "hello" }]),
+      line("user", prompt("later")),
+      line("assistant", [{ type: "text", text: "re: later" }]),
+    ].join("\n"),
+  });
+  const signal = new AbortController().signal;
+  const point = (session: string, id: string) =>
+    readForkPoint(native, "~/.buzz", session, id, signal);
+  await expect(point("session-1", event)).resolves.toBe("u2");
+  await expect(point("session-1", "e".repeat(64))).resolves.toBeUndefined();
+  // A session whose file is gone has nothing to copy.
+  await expect(point("deleted", event)).resolves.toBeUndefined();
 });
 
 it("finds a session by its own context, not one quoted in its thread context", async () => {

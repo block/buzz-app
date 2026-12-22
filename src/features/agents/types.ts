@@ -1300,6 +1300,21 @@ export type AgentType<Config = unknown> = {
       action: SessionControlAction,
       reset?: (change: () => Promise<void>) => Promise<void>,
     ): Promise<void>;
+    /** Makes `target`, another conversation of the agent's that has no
+     * session yet, start as a copy of its session in `source`, ending with
+     * the turn that Buzz event `event` began, steered or was posted in. The
+     * session in `source` is left as it is. Rejects when `target` has a
+     * session, `source` has none at rest, or the event is not in its history
+     * here. The host lets it be asked for only into a Solo chat that the
+     * agent's owner alone reads then; the copy starts with the first turn
+     * there, whoever reads the chat by then. Absent when the harness cannot
+     * copy a session. */
+    fork?(
+      agent: Agent<Config>,
+      source: SessionPlace,
+      target: SessionPlace,
+      event: string,
+    ): Promise<void>;
     subscribe(listener: () => void): () => void;
   };
   /** Read-only: snapshots of the sessions the agent ran from Buzz on this
@@ -2329,6 +2344,41 @@ export type Agents = {
     agent: AgentKey,
     place: SessionPlace,
     action: SessionControlAction,
+  ): Promise<void>;
+  /** Whether `forkSession` can copy the agent's session in `place`: its
+   * harness copies sessions, it runs in this copy of the app and not on an
+   * execution target, it is not protected, and it keeps a session for each
+   * conversation. It does not say the conversation has a session yet.
+   * Feature-detect on older hosts. */
+  canForkSession?(agent: AgentKey, place: SessionPlace): boolean;
+  /** Starts another conversation of the owner's local agent from its
+   * session in `source`: the agent's first turn in `target` continues a copy
+   * of that session, ending with the turn that message `event` (its id)
+   * began, steered or was posted in, so it knows what it knew then and
+   * nothing later. The session in `source` is unchanged, and the two go on
+   * apart. `target` is a Solo chat without a session that the owner made and
+   * alone reads: private, with no one in it but the owner and their own
+   * agents, by the community's own record of it. One this device just
+   * started is waited for, briefly, until the community confirms it.
+   * That is checked at this call and not after: from then the chat is
+   * shared as any Solo chat is, and whoever is added to it reads what the
+   * agent posts there from the copied session. `target` is given the folder
+   * `source` has, if any: a harness finds a session by the folder it ran
+   * in, and both conversations work there. Nothing is posted in `target`,
+   * and no members, Canvas, files or settings are copied; the copied
+   * session still holds what the agent was shown in `source`'s turns. The
+   * pending copy is kept on this device until a turn has finished in
+   * `target`. Rejects, changing nothing, when, for example,
+   * `canForkSession` is false, a turn is running in either conversation,
+   * `target` already has a session, or `event` is not in the session's
+   * history on this device, which a harness may delete after some weeks. It
+   * authorizes nothing: the agent reads and posts in `target` as it would
+   * in any conversation it was added to. Feature-detect on older hosts. */
+  forkSession?(
+    agent: AgentKey,
+    source: SessionPlace,
+    target: SessionPlace,
+    event: string,
   ): Promise<void>;
   /** Gives one conversation of the owner's local agent its own working
    * folder, before its first turn: its session starts there, with that

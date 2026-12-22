@@ -199,6 +199,14 @@ export function bindDeepLinks(
   // Whether the client has been ready since binding: the app is running.
   let running = isReady(client);
   let clientEpoch = 0;
+  // Links handled outside navigation can replace a pending username lookup
+  // or a failure card. Resume the interrupted visit and retire any stale Retry.
+  const resumeVisit = (): Promise<OpenResult> => {
+    const { ingress, entry, status } = host.navigation.snapshot();
+    return ingress || status === "superseded"
+      ? host.navigation.open(entry.target)
+      : Promise.resolve({ status: "cancelled" });
+  };
   // A malformed link in a running app explains itself over the page the user
   // is on. One that launched the app opens Inbox, or, with Inbox turned off,
   // explains itself over the start page. Until the client and Inbox both settle
@@ -224,14 +232,7 @@ export function bindDeepLinks(
         pageId: "inbox",
         scope,
       });
-    // An earlier link's failure card is superseded too: reopen the page under
-    // it, as its Go back does, so no Retry outlives the intent it recovers.
-    // A malformed link can also displace a pending username lookup.
-    // Resume the visit whose opening it interrupted.
-    const { ingress, entry, status } = host.navigation.snapshot();
-    return ingress || status === "superseded"
-      ? host.navigation.open(entry.target)
-      : Promise.resolve({ status: "cancelled" });
+    return resumeVisit();
   };
   const openHeld = (retry = false): Promise<OpenResult> => {
     if (closed || !held) return Promise.resolve({ status: "cancelled" });
@@ -254,7 +255,7 @@ export function bindDeepLinks(
     // Offered before any identity or client exists: first run needs neither.
     if (invite && host.firstRun?.offer(invite)) {
       clearHeld();
-      return Promise.resolve({ status: "cancelled" });
+      return resumeVisit();
     }
     if (client.status === "loading")
       return Promise.resolve({ status: "failed", reason: "unavailable" });
@@ -263,7 +264,7 @@ export function bindDeepLinks(
         return Promise.resolve({ status: "failed", reason: "unavailable" });
       clearHeld();
       host.authorize?.(incoming.authorization, client.viewer);
-      return Promise.resolve({ status: "cancelled" });
+      return resumeVisit();
     }
     if (invite && (!client.viewer || client.status !== "ready")) {
       // Retain the invite through identity setup and client restoration.

@@ -255,6 +255,7 @@ function harness(
 const inboxOn = { status: () => "on" as const, subscribe: () => () => {} };
 const ready: Client = { status: "ready", viewer, selected: origin };
 const loading: Client = { status: "loading", selected: null };
+const authorizationLink = `buzz://mcp-authorize?${new URLSearchParams({ version: "1", client: "Test app", callback: "http://127.0.0.1:1234/buzz/authorize", state: "A".repeat(43), scope: "read post", code_challenge: "A".repeat(43), code_challenge_method: "S256" })}`;
 
 const usernameLink = `buzz://dm/open?username=Avery&community=${encodeURIComponent(elsewhere)}`;
 const usernameDm = {
@@ -283,6 +284,7 @@ it.each([
 it.each([
   "a new link",
   "a malformed link",
+  "a consent request",
   "a user visit",
   "a community change",
   "a viewer change",
@@ -301,6 +303,7 @@ it.each([
     await vi.waitFor(() => expect(signal).toBeDefined());
     if (reason === "a new link") t.arrive("buzz://channel/general");
     if (reason === "a malformed link") t.arrive("buzz://dm/open?username=av");
+    if (reason === "a consent request") t.arrive(authorizationLink);
     if (reason === "a user visit")
       await t.host.navigation.open({ version: 1, kind: "settings" });
     if (reason === "a community change") t.become({ selected: elsewhere });
@@ -309,8 +312,9 @@ it.each([
     complete?.();
     await settle();
     expect(t.host.navigation.snapshot().entry.target).not.toEqual(usernameDm);
-    if (reason === "a malformed link") {
+    if (reason === "a malformed link")
       expect(t.rejectedLinks.snapshot()).toBeDefined();
+    if (reason === "a malformed link" || reason === "a consent request") {
       expect(t.host.navigation.snapshot()).toMatchObject({
         status: "opened",
         entry: { target: { kind: "home" } },
@@ -399,8 +403,7 @@ it("prefers a new OS link even when an earlier username lookup finishes first", 
 });
 
 it("holds external authorization through startup without adding handshake data to navigation", async () => {
-  const link = `buzz://mcp-authorize?${new URLSearchParams({ version: "1", client: "Test app", callback: "http://127.0.0.1:1234/buzz/authorize", state: "A".repeat(43), scope: "read post", code_challenge: "A".repeat(43), code_challenge_method: "S256" })}`;
-  const t = harness(loading, [link]);
+  const t = harness(loading, [authorizationLink]);
   try {
     await vi.waitFor(() => expect(t.take).toHaveBeenCalled());
     expect(t.host.authorize).not.toHaveBeenCalled();

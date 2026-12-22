@@ -1137,13 +1137,8 @@ export class ActivityStore {
         const merged = this.mergeRow(current, update);
         const baseline = prevUnread?.get(key) ?? current.unread;
         list.rows.set(key, merged);
-        // The page may hold a newer change than the mark, made elsewhere: the
-        // read that follows the mark asks for it again.
-        if (
-          update.definite?.state === "marked" &&
-          merged.unread !== current.unread
-        )
-          list.marker = marker;
+        // The page's row may be the newer one: the next read asks for it again.
+        if (merged !== current) list.marker = marker;
         list.adjustTotal(merged.kind, Number(merged.unread) - Number(baseline));
       } else if (page.totals !== null) {
         list.adjustTotal(

@@ -2671,10 +2671,10 @@ function ThreadMessages({
     dismissLatest();
     controller.jumpToLatest();
   }, [controller, dismissLatest, restSheet]);
-  const keepReadingPosition = () => {
+  const keepReadingPosition = (source?: "relative") => {
     intent.current++;
     olderDemand.current = true;
-    controller.onReaderInput();
+    controller.onReaderInput(source);
     if (!controller.landed && !routePending) controller.markLanded();
   };
   const rowRef = useCallback(
@@ -3323,18 +3323,17 @@ function ThreadMessages({
             keepReadingPosition();
             loadOlder();
           }}
-          onPointerDown={keepReadingPosition}
+          onPointerDown={() => keepReadingPosition()}
           onKeyDown={(event) => {
             // Every key is reader intent, including one message selection takes.
             // Selection scrolls the scroller itself, so it moves from the
             // place the reader sees only after waiting commits position.
-            if (
+            const jump =
               event.key === "Home" ||
               event.key === "End" ||
               (event.metaKey &&
-                (event.key === "ArrowUp" || event.key === "ArrowDown"))
-            )
-              controller.prepareAbsoluteScroll();
+                (event.key === "ArrowUp" || event.key === "ArrowDown"));
+            if (jump) controller.prepareAbsoluteScroll();
             else controller.flushPending(true);
             intent.current++;
             moveMessageSelection(event);
@@ -3358,7 +3357,8 @@ function ThreadMessages({
                 " ",
               ].includes(event.key)
             ) {
-              keepReadingPosition();
+              // A smaller step replaces a jump that has not settled.
+              keepReadingPosition(jump ? undefined : "relative");
               if (
                 ["ArrowUp", "PageUp", "Home"].includes(event.key) ||
                 (event.key === " " && event.shiftKey)

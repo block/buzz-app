@@ -4,7 +4,7 @@ import {
   type ThreadGeometry,
 } from "./geometry";
 import { ownerElement } from "./landmark";
-import type { LayoutItem } from "./types";
+import type { IndexRange, LayoutItem } from "./types";
 
 /**
  * Monitors native scroll motion and settles after 150ms of quiet plus 2
@@ -165,6 +165,7 @@ export type PortalFocusHold = Readonly<{
 export type BrowserHoldCollector = Readonly<{
   collect: (
     layout: ThreadGeometry,
+    visible: IndexRange,
     ownerOf?: ReadonlyMap<string, string>,
     items?: readonly LayoutItem[],
   ) => Set<number>;
@@ -297,6 +298,7 @@ export function createBrowserHoldCollector(
 
   const collect = (
     layout: ThreadGeometry,
+    visible: IndexRange,
     ownerOf?: ReadonlyMap<string, string>,
     items?: readonly LayoutItem[],
   ) => {
@@ -320,14 +322,14 @@ export function createBrowserHoldCollector(
         if (typeof index === "number") return index;
         // A selection begun in the original covers every reply below it.
         if (start && inThreadRoot(anchor)) return 0;
-        // Dragging past the pane's edge ends outside the rows. That reaches
-        // the rows mounted there, not replies the reader never scrolled to.
-        return indexOf(start ? list.firstElementChild : list.lastElementChild);
       };
       const start = boundary(range.startContainer, range.startOffset, true);
       const end = boundary(range.endContainer, range.endOffset, false);
-      if (typeof start === "number" && typeof end === "number")
-        for (let i = start; i <= end; i++) holds.add(i);
+      // Dragging past the pane's edge ends outside the rows. That reaches the
+      // rows in view, not a distant row that is mounted for another reason.
+      const from = start ?? Math.min(end ?? Infinity, visible.start);
+      const to = end ?? Math.max(from, visible.end - 1);
+      for (let i = from; i <= to; i++) holds.add(i);
     }
 
     // Native DOM focus hold (plus ±1 adjacent selectable units).

@@ -646,14 +646,12 @@ for (const reading of [false, true, "exact"])
   });
 
 const mac = process.platform === "darwin";
-const topKeys = mac ? ["Home", "Meta+ArrowUp"] : ["Home"];
-const endKeys = mac ? ["End", "Meta+ArrowDown"] : ["End"];
-const jumpKeys = [...topKeys, ...endKeys];
+const jumpKeys = mac ? ["Home", "Meta+ArrowUp"] : ["Home"];
 for (const gesture of ["fling", "scrollbar", ...jumpKeys])
   test(
     gesture === "fling"
       ? "a fling reaching the old top during a prepend keeps the page seam in view"
-      : `${gesture} during a prepend reaches the ${endKeys.includes(gesture) ? "end" : "new top"}`,
+      : `${gesture} during a prepend reaches the new top`,
     async ({ page, browserName }) => {
       await page.goto("/tests/fixtures/messages.html?threadWindow=1");
       const history = page.getByRole("region", { name: "Thread messages" });
@@ -796,15 +794,7 @@ for (const gesture of ["fling", "scrollbar", ...jumpKeys])
       }
       if (nativeDrag || jumpKeys.includes(gesture)) {
         await expect
-          .poll(() =>
-            history.evaluate(
-              (p, end) =>
-                end
-                  ? p.scrollHeight - p.clientHeight - p.scrollTop
-                  : p.scrollTop,
-              endKeys.includes(gesture),
-            ),
-          )
+          .poll(() => history.evaluate((p) => p.scrollTop))
           .toBeLessThan(2);
       }
       expect(
@@ -815,36 +805,53 @@ for (const gesture of ["fling", "scrollbar", ...jumpKeys])
         await expect(reply(history, 242)).toBeInViewport();
         await expect(reply(history, 243)).toBeInViewport();
       }
-      if (gesture === "Home") {
-        // The next page lands before the jump settles, while a selection keeps
-        // the old top reply mounted. The reader stays at the new top.
-        await expect.poll(() => asked(page)).toBe(4);
+      if (gesture !== "Home") return;
+      // The next page lands before the jump settles, while a selection keeps
+      // the old top reply mounted. The reader stays at the new top, or at the
+      // place a smaller step then took them to.
+      const top = () => history.evaluate((pane) => pane.scrollTop);
+      const height = () => history.evaluate((pane) => pane.scrollHeight);
+      const pointer = (type) =>
+        history.dispatchEvent(type, {
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          button: 0,
+        });
+      let pages = 4;
+      for (const step of [undefined, "ArrowDown"]) {
         await settle(page, history);
-        const pointer = (type) =>
-          history.dispatchEvent(type, {
-            pointerId: 1,
-            pointerType: "mouse",
-            isPrimary: true,
-            button: 0,
-          });
-        await history.evaluate((pane) =>
-          getSelection().selectAllChildren(
-            pane.querySelector("ol [data-message-id] p"),
-          ),
-        );
-        const height = await history.evaluate((pane) => pane.scrollHeight);
+        // The first reply can lose its author line. The second keeps its size.
+        const second = await history.evaluate((pane, step) => {
+          const rows = pane.querySelectorAll("ol [data-message-id]");
+          if (step) getSelection().removeAllRanges();
+          else getSelection().selectAllChildren(rows[0].querySelector("p"));
+          return rows[1].dataset.messageId;
+        }, step);
+        const row = history.locator(`[data-message-id="${second}"]`);
+        const before = await height();
         await pointer("pointerdown");
         await page.keyboard.press("Home");
+        if (step) {
+          // WebKit may not scroll at all for a key released at once.
+          await history.dispatchEvent("keydown", { key: step });
+          await history.evaluate((pane) => {
+            pane.scrollTop = 40;
+          });
+          await settle(page, history);
+        }
+        await expect.poll(() => asked(page)).toBe(pages++);
+        const place = (await row.boundingBox()).y;
         await page.evaluate(() => window.messagesFixture.releaseOlderPage());
-        await expect
-          .poll(() => history.evaluate((pane) => pane.scrollHeight))
-          .toBeGreaterThan(height + 1000);
+        await expect.poll(height).toBeGreaterThan(before + 1000);
+        await page.evaluate(() => window.messagesFixture.holdOlderPage());
         await pointer("pointerup");
         // Outlasts the 150ms of quiet that ends the jump.
         await settle(page, history);
-        expect(await history.evaluate((pane) => pane.scrollTop)).toBeLessThan(
-          2,
-        );
+        if (step) {
+          await expect(row).toBeInViewport();
+          expect(Math.abs((await row.boundingBox()).y - place)).toBeLessThan(2);
+        } else expect(await top()).toBeLessThan(2);
       }
     },
   );

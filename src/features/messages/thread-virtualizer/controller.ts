@@ -1469,6 +1469,7 @@ export class ThreadScrollController {
       const held =
         this.browserHolds?.collect(
           this.layout,
+          range,
           this.model?.ownerOf,
           this.applied?.items ?? this.model?.items,
         ) ?? new Set<number>();

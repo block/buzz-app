@@ -114,6 +114,27 @@ async function jumpToBottom(page, scroller, latestId) {
   await settle(page, scroller);
 }
 
+// Drags a selection from the first whole paragraph shown to `y`, outside the pane.
+async function dragSelectionTo(page, scroller, y) {
+  const row = await scroller.evaluate((el) => {
+    // A press on selected text would drag that text instead.
+    getSelection().removeAllRanges();
+    const view = el.getBoundingClientRect();
+    const box = Array.from(el.querySelectorAll("ol [data-message-id] p"))
+      .map((node) => node.getBoundingClientRect())
+      .find((box) => box.top > view.top + 20 && box.bottom < view.bottom - 20);
+    // Press the first line. Chromium cannot start a selection exactly between
+    // two lines, which is the middle of a two-line paragraph.
+    return { x: box.left + 30, y: box.top + 8 };
+  });
+  await page.mouse.move(row.x, row.y);
+  await page.mouse.down();
+  await page.mouse.move(row.x + 60, y, { steps: 8 });
+  await page.mouse.up();
+  await settle(page, scroller);
+  expect(await page.evaluate(() => getSelection().isCollapsed)).toBe(false);
+}
+
 test("bounded DOM on a 200-reply thread, gapless scrolling, and direct Jump to latest", async ({
   page,
   app,
@@ -539,6 +560,15 @@ test("offscreen playing inline video holds its row mounted until paused", async 
       .toBe(true);
   }
 
+  // Selecting past the pane's edge stops there, not at the pinned row.
+  const pane = await scroller.boundingBox();
+  await dragSelectionTo(page, scroller, pane.y + pane.height + 40);
+  await expect(videoRow).toHaveCount(1);
+  expect(await scroller.locator("ol [data-message-id]").count()).toBeLessThan(
+    MAX_BOUNDED_TOP_LEVEL / 2,
+  );
+  await page.evaluate(() => getSelection().removeAllRanges());
+
   // Pausing releases the media pin and unmounts the offscreen row.
   await video.evaluate((el) => {
     el.pause();
@@ -944,23 +974,7 @@ test("a selection dragged past overscan keeps and copies every reply it covers",
 
   // Releasing outside the pane must not select replies never scrolled to.
   for (const y of [pane.y - 30, pane.y + pane.height + 40]) {
-    const row = await scroller.evaluate((el) => {
-      // A press on selected text would drag that text instead.
-      getSelection().removeAllRanges();
-      const view = el.getBoundingClientRect();
-      const box = Array.from(el.querySelectorAll("ol [data-message-id] p"))
-        .map((node) => node.getBoundingClientRect())
-        .find(
-          (box) => box.top > view.top + 20 && box.bottom < view.bottom - 20,
-        );
-      return { x: box.left + 30, y: box.top + box.height / 2 };
-    });
-    await page.mouse.move(row.x, row.y);
-    await page.mouse.down();
-    await page.mouse.move(row.x + 60, y, { steps: 8 });
-    await page.mouse.up();
-    await settle(page, scroller);
-    expect(await page.evaluate(() => getSelection().isCollapsed)).toBe(false);
+    await dragSelectionTo(page, scroller, y);
     expect(await scroller.locator("ol [data-message-id]").count()).toBeLessThan(
       MAX_BOUNDED_TOP_LEVEL / 2,
     );
@@ -1047,3 +1061,68 @@ test("dragging to the end still shows replies after the last reply shrinks", asy
     });
   }
 });
+
+for (const key of process.platform === "darwin"
+  ? ["End", "Meta+ArrowDown"]
+  : ["End"])
+  test(`${key} reaches a reply that arrived while the list height was held`, async ({
+    page,
+    app,
+    browserName,
+  }) => {
+    test.skip(
+      key !== "End" && browserName !== "webkit",
+      "Chromium does not scroll the thread for this key",
+    );
+    const { root, scroller } = await openLongThread(page, app);
+    const newest = app.inboxWindow.replies.at(-1);
+    await jumpToBottom(page, scroller, newest.id);
+    await scroller.focus();
+    await scroller.evaluate((pane) => {
+      pane.scrollTop -= 1500;
+    });
+    await settle(page, scroller);
+    const height = () => scroller.evaluate((pane) => pane.scrollHeight);
+    const pointer = (type) =>
+      scroller.dispatchEvent(type, {
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: 0,
+      });
+    // Held input keeps the height, so the native end is short of the reply.
+    await pointer("pointerdown");
+    const held = await height();
+    const reply = app.append(
+      "primary",
+      THREAD_CHANNEL,
+      Array.from({ length: 12 }, (_, i) => `- Update ${i}`).join("\n"),
+      true,
+      false,
+      root.id,
+      undefined,
+      [],
+      newest.created_at + 1,
+    );
+    await expect(page.getByText("1 new message")).toBeVisible();
+    await settle(page, scroller);
+    expect(await height()).toBe(held);
+    await page.keyboard.press(key);
+    await expect
+      .poll(() =>
+        scroller.evaluate(
+          (pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop,
+        ),
+      )
+      .toBeLessThan(100);
+    await pointer("pointerup");
+    await settle(page, scroller);
+    await expect(
+      scroller.locator(`[data-message-id="${reply.id}"]`),
+    ).toBeInViewport();
+    expect(
+      await scroller.evaluate(
+        (pane) => pane.scrollHeight - pane.clientHeight - pane.scrollTop,
+      ),
+    ).toBeLessThan(2);
+  });

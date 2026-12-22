@@ -1485,9 +1485,13 @@ it("a tag makes later untagged replies count once the relay's list is read, exce
 });
 
 /** A connected session whose relay lists the read-state signal, after its
- * reconnect read. */
-async function signalled() {
+ * reconnect read. `random` fixes every random wait. */
+async function signalled(random?: number) {
   vi.useFakeTimers();
+  if (random !== undefined) {
+    const spy = vi.spyOn(Math, "random").mockReturnValue(random);
+    onTestFinished(() => spy.mockRestore());
+  }
   const relay = scriptedRelay({ readStateSignal: true });
   for (let at = 0; at < 20; at++)
     relay.read({ rows: [], totals: null, marker: `100.${at + 6}` });
@@ -1505,7 +1509,7 @@ async function signalled() {
   };
   await connect();
   h.follows[0]?.sink.eose();
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(12_000);
   return {
     ...h,
     relay,
@@ -1546,13 +1550,63 @@ it("a reconnect asks for the signal again and reads after the relay has it", asy
   h.follows[0]?.sink.closed("disconnected: live connection lost");
   await h.connect();
   expect(h.follows).toHaveLength(2);
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(12_000);
   const before = h.relay.reads().length;
   // A slow answer: the reconnect read ran before the signal was live.
   h.follows[1]?.sink.eose();
-  await vi.advanceTimersByTimeAsync(10_000);
+  await vi.advanceTimersByTimeAsync(12_000);
   expect(h.relay.reads()).toHaveLength(before + 1);
 });
+
+it.each(["before", "after"] as const)(
+  "a reconnect reads once when the signal is live just %s its other routes",
+  async (order) => {
+    // The shortest random wait: the first to settle must not read alone.
+    const h = await signalled(0);
+    const before = h.relay.reads().length;
+    h.state({ status: "retrying", routes: [] });
+    h.follows[0]?.sink.closed("disconnected: live connection lost");
+    await vi.advanceTimersByTimeAsync(0);
+    const live = async () => h.follows[1]?.sink.eose();
+    for (const settle of order === "before"
+      ? [live, h.connect]
+      : [h.connect, live]) {
+      await settle();
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(h.relay.reads()).toHaveLength(before + 1);
+  },
+);
+
+it.each([
+  ["before", 0.1],
+  ["after", 0.9],
+] as const)(
+  "a signal due %s the read that follows this client's marks shares it",
+  async (_, random) => {
+    const h = await signalled(random);
+    await h.session.unread.ensure();
+    h.receive([
+      roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 20),
+      metadata(h.relayKey, CHANNEL, CHANNEL, 20),
+    ]);
+    h.receive([message(h.peer, CHANNEL, "newer", 30)], {
+      phase: "live",
+      channelId: CHANNEL,
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    const before = h.relay.reads().length;
+    h.relay.write({ outcomes: ["applied"], rows: [], signal: "mine" });
+    await h.session.unread.markChannelRead(CHANNEL);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.relay.writes()).toHaveLength(1);
+    // Another write joined this one's signal, so its content matches neither.
+    h.signal("shared");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.relay.reads()).toHaveLength(before + 1);
+  },
+);
 
 it("a renewal, which replaces the socket without a reconnect, asks again", async () => {
   const h = await signalled();

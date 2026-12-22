@@ -23,6 +23,9 @@ import type { OwnFilter, OwnSink } from "./live";
 /** The longest a reconnect waits before its `since` read, so clients that
  * reconnect together after a relay restart spread their reads. */
 export const RECONNECT_JITTER_MS = 10_000;
+/** Added to that wait when the relay signals read state: the signal's REQ and
+ * the session's routes settle in either order, and one read follows both. */
+const RECONNECT_SETTLE_MS = 2_000;
 /** The longest a read-state signal waits before its `since` read. Signals
  * that arrive meanwhile share that read. */
 export const SIGNAL_JITTER_MS = 2_000;
@@ -109,6 +112,8 @@ function signalFollower(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let waiting: string[] = [];
+  /** `since` reads started before the latest signal; a later one covers it. */
+  let readsBefore = 0;
   const read = async () => {
     // A signal can arrive before the answer to the write that sent it. Slow
     // writes must not hold back another device's change.
@@ -123,8 +128,11 @@ function signalFollower(
     if (disposed) return;
     const signals = waiting;
     waiting = [];
-    if (!signals.every((signal) => store.sentSignal(signal)))
-      await store.sync();
+    if (
+      store.sinceReadStarted === readsBefore &&
+      !signals.every((signal) => store.sentSignal(signal))
+    )
+      await store.syncNow();
   };
   const connected = () => {
     if (disposed) return;
@@ -142,6 +150,7 @@ function signalFollower(
             return;
           // One more than the store remembers can't all be its own.
           if (waiting.length <= OWN_SIGNALS_MAX) waiting.push(event.content);
+          readsBefore = store.sinceReadStarted;
           timer ??= setTimeout(() => void read(), random() * SIGNAL_JITTER_MS);
         },
         eose: established,
@@ -219,7 +228,10 @@ export function bindRelayActivity({
   };
   const syncSoon = () => {
     clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(catchUp, random() * RECONNECT_JITTER_MS);
+    reconnectTimer = setTimeout(
+      catchUp,
+      (signals ? RECONNECT_SETTLE_MS : 0) + random() * RECONNECT_JITTER_MS,
+    );
   };
   const signals =
     follow && store.supportsReadStateSignal

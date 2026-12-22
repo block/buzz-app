@@ -1298,12 +1298,18 @@ export class ActivityStore {
    * read, plus one more after it when asked meanwhile. Waits out a backoff. */
   sync = (): Promise<void> => this.startSync(false);
 
+  /** `sync()` in place of the read scheduled after a write, unless your own
+   * message from elsewhere still needs time to settle on the relay. */
+  syncNow = (): Promise<void> => {
+    if (this.checkSettleAt <= this.now()) this.clearPendingSyncTimer();
+    return this.sync();
+  };
+
   /** Reads the rows a carry or a follow changed. That covers the read a mark
    * scheduled too, but not a check still settling. */
   refresh = () => {
     this.checkDueOnWriteFailure = false;
-    if (this.checkSettleAt <= this.now()) this.clearPendingSyncTimer();
-    void this.sync();
+    void this.syncNow();
   };
 
   /** Runs `sync()` immediately when no successful read landed within

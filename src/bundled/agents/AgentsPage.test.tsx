@@ -491,6 +491,8 @@ function setup(
       (_pubkey: string): ReturnType<Agents["memberships"]> => [],
     ),
     forget: vi.fn(),
+    removeFromDevice: vi.fn(),
+    promotions: async () => ({ count: 0, complete: true }),
     removeFromBuzz: vi.fn(),
     joinable: (): readonly Agent[] => [],
     join: vi.fn(),

@@ -134,6 +134,7 @@ import { attentionWakes } from "./attention-spend";
 import {
   INTERRUPTED_PREFIX,
   readInterrupted,
+  supersededEntry,
   writeInterrupted,
 } from "./interrupted";
 import { AUTO_RESUME_KEY, AUTO_RESUMED_PREFIX } from "./auto-resume";
@@ -15184,6 +15185,155 @@ describe("a turn closing or reloading the app stopped", () => {
       });
 
       it.each([
+        ["asks when a newer request there starts", true],
+        ["resumes when a newer request elsewhere starts", false],
+      ])(
+        "%s while the resume still reads after a restart",
+        async (_, there) => {
+          const { app, ask } = await open(true);
+          flap(app);
+          const first = await ask("Echo, deploy");
+          app.connect(false);
+          let answer = () => {};
+          const next = await setup({
+            storage: reopen(app.storage),
+            identities: [echo],
+            resumes: true,
+            history: app.history,
+            answer: done,
+            extend: ({ session }) => {
+              const read = vi.mocked(session.readRemote);
+              const found = read.getMockImplementation();
+              read.mockImplementation(async (...args) => {
+                if (args[0].some(({ ids }) => ids?.includes(first.id)))
+                  await new Promise<void>((resolve) => (answer = resolve));
+                return (await found?.(...args)) ?? [];
+              });
+            },
+          });
+          await vi.advanceTimersByTimeAsync(5_000);
+          expect(next.run).not.toHaveBeenCalled();
+          const newer = ownerMessage(
+            channel,
+            "Echo, do not deploy",
+            nowSeconds(),
+            [["p", bot], ...(there ? [["e", first.id, "", "reply"]] : [])],
+          );
+          next.history.push(newer);
+          next.emit({ events: [newer], channelId: channel });
+          await vi.advanceTimersByTimeAsync(1_000);
+          answer();
+          await vi.advanceTimersByTimeAsync(STEADY);
+          expect(resumedOf(next.run)).toEqual([
+            "Echo, do not deploy",
+            ...(there ? [] : ["Echo, deploy (resumed)"]),
+          ]);
+          expect(names(next.service.snapshot().interrupted)).toEqual(
+            there ? ["Echo"] : [],
+          );
+        },
+      );
+
+      it.each([
+        ["asks when that copy saw newer work", true],
+        ["resumes when it did not", false],
+      ])("%s, taking the agent over from another copy", async (_, newer) => {
+        const { app, ask } = await open(true);
+        flap(app);
+        const first = await ask("Echo, deploy");
+        app.connect(false);
+        const storage = reopen(app.storage);
+        const saved = readInterrupted(storage)[bot] ?? {};
+        // This copy starts while the other still holds the agent.
+        const next = await setup({
+          storage,
+          identities: [echo],
+          resumes: true,
+          history: app.history,
+          answer: done,
+          extend: ({ native }) => void native.claim.mockResolvedValue(false),
+        });
+        await vi.advanceTimersByTimeAsync(60_000);
+        const entry = saved[first.id];
+        if (entry === undefined) throw new Error("The turn was not saved");
+        await writeInterrupted(storage, bot, {
+          [first.id]: supersededEntry(entry, newer),
+        });
+        next.native.claim.mockResolvedValue(true);
+        await vi.advanceTimersByTimeAsync(2 * 60_000);
+        expect(resumedOf(next.run)).toEqual(
+          newer ? [] : ["Echo, deploy (resumed)"],
+        );
+        expect(names(next.service.snapshot().interrupted)).toEqual(
+          newer ? ["Echo"] : [],
+        );
+      });
+
+      it("asks when the newer request was itself given again", async () => {
+        let renew = () => {};
+        const { app, ask, offered } = await open(true, {
+          credentialsRenewed: (listener) => {
+            renew = listener;
+            return () => {};
+          },
+        });
+        flap(app);
+        const first = await ask("Echo, deploy");
+        app.run.mockImplementation(done);
+        app.run.mockImplementationOnce(({ workingUntil }) =>
+          workingUntil(
+            Promise.resolve({ ok: false, error: "Out", signedOut: true }),
+          ),
+        );
+        await ask("Echo, do not deploy", bot, first.id);
+        renew();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(runs(app).at(-1)).toBe("Echo, do not deploy (resumed)");
+        await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+        expect(offered()).toEqual(["Echo"]);
+        expect(runs(app)).toHaveLength(3);
+      });
+
+      it("asks for a newer request typed in the subthread it was routed to", async () => {
+        const { app, ask, offered } = await open(true, {
+          sessionControls: {
+            scope: () => "channel" as const,
+            state: () => "idle" as const,
+            run: async () => {},
+          },
+        });
+        const parent = "d".repeat(64);
+        await app.ctx
+          .extend({ pluginOwner: { id: "tasks", revision: "one" } })
+          .plugin((plugin) => {
+            plugin.agents.registerSessionRouter({
+              id: "tasks",
+              ready: async () => {},
+              matches: ({ source }) => source.root !== parent,
+              route: async ({ source }) => ({
+                root: source.root ?? "",
+                parent,
+              }),
+              prepare: async () => undefined,
+            });
+          })
+          .await();
+        app.run.mockImplementation(async (delivery) => {
+          const { trigger, routeConversation } = delivery;
+          if (trigger.type !== "mention") return;
+          const routed = trigger.event.content.includes("deploy it");
+          if (routed) await routeConversation?.(placementFor(trigger.event));
+          (routed ? fail : done)(delivery);
+        });
+        flap(app);
+        await ask("Echo, deploy it");
+        await ask("Echo, stop that", bot, parent);
+        await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+        expect(offered()).toEqual(["Echo"]);
+        expect(runs(app)).toHaveLength(2);
+      });
+
+      it.each([
         ["asks", "in a Huddle's chat", true],
         ["asks", "a plugin placed at the channel's top level", true],
         ["asks", "in an agent's one session for the channel", true],
@@ -15237,22 +15387,30 @@ describe("a turn closing or reloading the app stopped", () => {
     it("does not take reloading Buzz for a lost connection", async () => {
       const { app, ask, offered } = await open(true);
       await vi.advanceTimersByTimeAsync(10 * 60_000);
+      const ends: (() => void)[] = [];
+      const slow = ({ workingUntil }: Delivery<Config>) =>
+        workingUntil(
+          new Promise((resolve) =>
+            ends.push(() => resolve({ ok: false, error: "No" })),
+          ),
+        );
+      // One fails before the reload, one during it, and one once its session
+      // is ready but its socket still connects.
       await ask();
+      app.run.mockImplementation(slow);
+      await ask("Echo, two");
+      await ask("Echo, three");
       app.reload();
+      ends[0]?.();
       await vi.advanceTimersByTimeAsync(1_000);
+      app.live({ status: "connecting" });
       app.connect(true);
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(app.run).toHaveBeenCalledOnce();
-      // One that fails as it reloads is no different.
-      app.run.mockImplementationOnce((delivery) => {
-        app.reload();
-        fail(delivery);
-      });
-      await ask("Echo, again");
+      ends[1]?.();
       await vi.advanceTimersByTimeAsync(1_000);
-      app.connect(true);
+      app.live({ status: "connected" });
       await vi.advanceTimersByTimeAsync(STEADY + 1_000);
-      expect(app.run).toHaveBeenCalledTimes(2);
+      expect(app.run).toHaveBeenCalledTimes(3);
       expect(offered()).toEqual([]);
       expect(readInterrupted(app.storage)).toEqual({});
     });

@@ -3896,6 +3896,7 @@ export class AgentsService extends Service implements Agents {
         ),
       ]);
       if (!on) return { on, resuming: [] };
+      for (const { key } of fresh) runners.adoptSaved(key, saved[key] ?? {});
       const resuming = fresh.filter((agent, index) => {
         const ids = turns(agent);
         const still = saved[agent.key] ?? {};

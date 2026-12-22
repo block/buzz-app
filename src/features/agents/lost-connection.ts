@@ -21,8 +21,10 @@ const FAILURES_KEPT = 50;
 
 /** Where the relay connection stood as a turn failed. Times are in seconds. */
 export type RelayAtFailure = Readonly<{
-  /** `checking`: it looked connected, but had not answered a probe yet. */
-  relay: "connected" | "checking" | "down" | "reloading";
+  /** `checking`: it looked connected, but had not answered a probe yet.
+   * `connecting`: its session is new, as after a reload, and has not connected
+   * or dropped yet, which says nothing. */
+  relay: "connected" | "checking" | "down" | "connecting";
   /** When it last connected, while it is. */
   since?: number;
   /** When it last dropped, if it did in this session. */
@@ -59,11 +61,12 @@ export function relayAtFailure(
   /** When the turn started, in seconds. */
   started: number,
   now: number,
-  /** Its community reloads in place, so having no connection says nothing. */
+  /** Its community reloads in place. */
   reloading = false,
 ): RelayAtFailure {
-  if (!connection && reloading) return { relay: "reloading" };
   const { since, dropped } = connection ?? {};
+  if (since === undefined && (connection ? dropped === undefined : reloading))
+    return { relay: "connecting" };
   const last = dropped === undefined ? {} : { dropped };
   if (!connection || since === undefined) return { relay: "down", ...last };
   // The first connection of a session is a reconnect only for a turn that

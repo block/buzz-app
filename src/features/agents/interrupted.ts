@@ -29,11 +29,19 @@ type InterruptedEntry =
       /** Its conversation went on without it after a lost connection stopped
        * it, so it asks. */
       superseded?: true;
+      /** A lost connection stopped it, in this conversation
+       * (`RunnerHost.conversation`) when it was known. */
+      cutOff?: Readonly<{ conversation?: string }>;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
 
 const ID = /^[0-9a-f]{64}$/;
+
+const cutOffMark = (value: unknown) =>
+  !!value &&
+  typeof value === "object" &&
+  (!("conversation" in value) || typeof value.conversation === "string");
 
 function interruptedMention(value: unknown): value is InterruptedMention {
   if (!value || typeof value !== "object") return false;
@@ -63,6 +71,7 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
       (!("placement" in value) || value.placement === "pending") &&
       (!("switched" in value) || value.switched === true) &&
       (!("superseded" in value) || value.superseded === true) &&
+      (!("cutOff" in value) || cutOffMark(value.cutOff)) &&
       (!("mention" in value) || interruptedMention(value.mention)))
   );
 }
@@ -95,6 +104,17 @@ export function supersededEntry(
   const { superseded: _, ...rest } = entry;
   return rest;
 }
+/** How a lost connection stopped the turn, if one did. */
+export const interruptedCutOff = (entry: InterruptedEntry | undefined) =>
+  typeof entry === "object" ? entry.cutOff : undefined;
+/** The entry, marked as stopped by a lost connection. */
+export const cutOffEntry = (
+  entry: InterruptedEntry,
+  conversation: string | undefined,
+): InterruptedEntry => ({
+  ...(typeof entry === "string" ? { channel: entry } : entry),
+  cutOff: conversation === undefined ? {} : { conversation },
+});
 /** What a plugin gave the mention's turn, when anything. */
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;

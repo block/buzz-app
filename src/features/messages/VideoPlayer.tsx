@@ -581,7 +581,9 @@ export function VideoPlayer({
   // Callers render their unavailable state instead of a player when
   // `useMediaElementSource(source).unavailable`.
   const { src: elementSource } = useMediaElementSource(source);
+  const restored = useRef(false);
   useLayoutEffect(() => {
+    restored.current = false;
     // Autoplay can wait for a slow clip to buffer to the end. Request
     // playback as soon as the source is attached so pausing while it loads
     // (including to write a comment) cancels that same request.
@@ -632,9 +634,14 @@ export function VideoPlayer({
             );
             if (element.currentTime !== position)
               element.currentTime = position;
+            restored.current = true;
             onTime(element.currentTime);
           }}
-          onTimeUpdate={(event) => onTime(event.currentTarget.currentTime)}
+          onTimeUpdate={(event) => {
+            // Pausing before metadata can emit a timeupdate at zero. Do not
+            // overwrite the inline player's position before restoring it.
+            if (restored.current) onTime(event.currentTarget.currentTime);
+          }}
           onError={(event) => {
             if (!recoverMedia(event.currentTarget)) onError();
           }}

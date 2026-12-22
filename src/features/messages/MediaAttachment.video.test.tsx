@@ -181,6 +181,34 @@ it("tracks received video play, pause, time updates, and review handoff", () => 
   expect(preview).not.toHaveAttribute("data-playing");
 });
 
+it("keeps the inline position when fullscreen pauses before metadata", () => {
+  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
+  const { container } = render(
+    <MediaAttachment attachment={videoAttachment} media={media} />,
+  );
+  const inline = container.querySelector("video");
+  if (!inline) throw new Error("Missing inline video");
+  mockPlayback(inline);
+  inline.currentTime = 42;
+  fireEvent.timeUpdate(inline);
+  fireEvent.click(
+    screen.getByRole("button", { name: "Open video fullscreen" }),
+  );
+  const full = screen.getByRole("dialog").querySelector("video");
+  if (!full) throw new Error("Missing fullscreen video");
+
+  // Chromium sends a timeupdate at zero before the pause event.
+  fireEvent.timeUpdate(full);
+  fireEvent.pause(full);
+  expect(inline.currentTime).toBe(42);
+  fireEvent.loadedMetadata(full);
+  expect(full.currentTime).toBe(42);
+
+  full.currentTime = 0;
+  fireEvent.timeUpdate(full);
+  expect(inline.currentTime).toBe(0);
+});
+
 it("shows that a video is loading until it can play, and pausing it is no failure", async () => {
   vi.useFakeTimers();
   try {

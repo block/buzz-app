@@ -928,35 +928,42 @@ function holdReads(relay: ReturnType<typeof scriptedRelay>) {
   };
 }
 
-test("a message that arrives during a since read is read again, so an older response can't hide it", async () => {
-  const { relay, store } = loaded([conversationRow(CHANNEL)]);
-  await store.sync();
-  const gate = holdReads(relay);
-  relay.read({
+test("an older since response keeps a message that arrived during the read, and a later mark on it", async () => {
+  const older = {
     rows: [conversationRow(CHANNEL, { unread: false })],
     totals: totals(),
     marker: "100.6",
-  });
-  relay.read({
-    rows: [conversationRow(CHANNEL, { preview: hex("f") })],
-    totals: totals({ channel: 1 }),
-    marker: "100.7",
-  });
+  };
+  const { relay, store } = loaded([conversationRow(CHANNEL)]);
+  await store.sync();
+  const gate = holdReads(relay);
+  relay.read(older);
   const synced = store.sync();
   await gate.arrived();
   store.observe({ ...message, id: hex("f") });
   gate.release();
-  await gate.arrived();
-  // The second read merges what arrives during it, so it needs no third.
-  store.observe({ ...message, id: hex("9") });
-  gate.release();
   await synced;
   expect(row(store, `channel:${CHANNEL}`)).toMatchObject({
     unread: true,
-    preview: { id: hex("9") },
+    preview: { id: hex("f") },
   });
   expect(store.snapshot().totals?.channel).toBe(1);
-  expect(relay.reads()).toHaveLength(3);
+  expect(relay.reads()).toHaveLength(2);
+
+  relay.read(older);
+  void store.sync();
+  await gate.arrived();
+  store.observe({ ...message, id: hex("9") });
+  relay.write(applied(1));
+  await store.send([through(CHANNEL, hex("9"))]);
+  gate.release();
+  // The read that follows the mark: the older response has been applied.
+  await gate.arrived();
+  expect(row(store, `channel:${CHANNEL}`)).toMatchObject({
+    unread: false,
+    preview: { id: hex("9") },
+  });
+  expect(store.snapshot().totals?.channel).toBe(0);
 });
 
 test("a held since response preserves newer live updates and reconciles totals", async () => {

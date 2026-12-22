@@ -6299,6 +6299,7 @@ export function createRelaySession(
         liveSnapshot.status === "connected"
       ) {
         liveGeneration++;
+        relayBinding?.interrupted();
         // Reminder catch-up waits for the recovery read after re-establishment.
         reminders?.stale();
         retryAttended();

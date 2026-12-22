@@ -23,9 +23,9 @@ import type { OwnFilter, OwnSink } from "./live";
 /** The longest a reconnect waits before its `since` read, so clients that
  * reconnect together after a relay restart spread their reads. */
 export const RECONNECT_JITTER_MS = 10_000;
-/** Added to that wait when the relay signals read state: the signal's REQ and
- * the session's routes settle in either order, and one read follows both. */
-const RECONNECT_SETTLE_MS = 2_000;
+/** Added to that wait while the session's routes or the read-state signal's REQ
+ * are still settling, so one read follows both, or one that never settles. */
+const RECONNECT_SETTLE_MS = 10_000;
 /** The longest a read-state signal waits before its `since` read. Signals
  * that arrive meanwhile share that read. */
 export const SIGNAL_JITTER_MS = 2_000;
@@ -111,8 +111,9 @@ function signalFollower(
   let stop: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
+  let settled = false;
   let waiting: string[] = [];
-  /** `since` reads started before the latest signal; a later one covers it. */
+  /** Reads started before the waiting signals; a later one covers them. */
   let readsBefore = 0;
   const read = async () => {
     // A signal can arrive before the answer to the write that sent it. Slow
@@ -129,14 +130,15 @@ function signalFollower(
     const signals = waiting;
     waiting = [];
     if (
-      store.sinceReadStarted === readsBefore &&
+      store.syncReadsStarted === readsBefore &&
       !signals.every((signal) => store.sentSignal(signal))
     )
       await store.syncNow();
   };
   const connected = () => {
-    if (disposed) return;
-    stop ??= follow(
+    if (disposed || stop) return;
+    settled = false;
+    stop = follow(
       [{ kinds: [READ_STATE_SIGNAL_KIND], "#p": [viewer], limit: 0 }],
       {
         event(event) {
@@ -148,16 +150,21 @@ function signalFollower(
             !event.tags.some(([name, key]) => name === "p" && key === viewer)
           )
             return;
+          if (store.syncReadsStarted !== readsBefore) waiting = [];
+          readsBefore = store.syncReadsStarted;
           // One more than the store remembers can't all be its own.
           if (waiting.length <= OWN_SIGNALS_MAX) waiting.push(event.content);
-          readsBefore = store.sinceReadStarted;
           timer ??= setTimeout(() => void read(), random() * SIGNAL_JITTER_MS);
         },
-        eose: established,
+        eose() {
+          settled = true;
+          established();
+        },
         closed(reason) {
           stop = undefined;
           // A renewal replaces the socket without a reconnect.
           if (reason.startsWith("disconnected:")) queueMicrotask(connected);
+          else settled = true;
         },
       },
     );
@@ -165,6 +172,8 @@ function signalFollower(
   return {
     /** Subscribes, unless the REQ is already open or waiting for a socket. */
     connected,
+    /** The relay answered or refused the REQ. */
+    settled: () => settled,
     dispose() {
       disposed = true;
       clearTimeout(timer);
@@ -197,6 +206,7 @@ export function bindRelayActivity({
     random,
   });
   let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let routesSettled = false;
   let mutesReady = false;
   let lastSinceSeq = store.sinceReadCompleted;
   let carryScheduled = false;
@@ -221,16 +231,23 @@ export function bindRelayActivity({
   const catchUp = () => {
     followsDue = true;
     catchingUp = true;
-    void store.sync().then(() => {
-      catchingUp = false;
-      readFollows();
-    });
+    void store.sync().then(caughtUp);
   };
+  const caughtUp = () => {
+    catchingUp = false;
+    readFollows();
+  };
+  /** One read after a reconnect, unless another starts while it waits. */
   const syncSoon = () => {
+    const settled = routesSettled && signals?.settled() !== false;
+    const started = store.syncReadsStarted;
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(
-      catchUp,
-      (signals ? RECONNECT_SETTLE_MS : 0) + random() * RECONNECT_JITTER_MS,
+      () => {
+        const covered = store.syncReadsStarted !== started;
+        void (covered ? store.whenRead() : store.sync()).then(caughtUp);
+      },
+      (settled ? 0 : RECONNECT_SETTLE_MS) + random() * RECONNECT_JITTER_MS,
     );
   };
   const signals =
@@ -310,8 +327,16 @@ export function bindRelayActivity({
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>
       mutes.request(channelId, muted ? "muted" : "default"),
+    /** The connection dropped: `reconnect` follows once its routes settle. A
+     * renewal, which keeps them, does neither. */
+    interrupted() {
+      routesSettled = false;
+    },
     reconnect() {
+      routesSettled = true;
       signals?.connected();
+      followsDue = true;
+      catchingUp = true;
       syncSoon();
     },
     dispose() {

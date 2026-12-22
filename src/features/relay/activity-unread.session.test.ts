@@ -1559,10 +1559,10 @@ it("a reconnect asks for the signal again and reads after the relay has it", asy
 });
 
 it.each(["before", "after"] as const)(
-  "a reconnect reads once when the signal is live just %s its other routes",
+  "a reconnect reads once when the signal is live seconds %s its other routes",
   async (order) => {
-    // The shortest random wait: the first to settle must not read alone.
-    const h = await signalled(0);
+    // A short random wait: the first to settle must not read alone.
+    const h = await signalled(0.05);
     const before = h.relay.reads().length;
     h.state({ status: "retrying", routes: [] });
     h.follows[0]?.sink.closed("disconnected: live connection lost");
@@ -1572,12 +1572,30 @@ it.each(["before", "after"] as const)(
       ? [live, h.connect]
       : [h.connect, live]) {
       await settle();
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(3_000);
     }
-    await vi.advanceTimersByTimeAsync(12_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     expect(h.relay.reads()).toHaveLength(before + 1);
   },
 );
+
+it("a reconnect whose signal is never answered still reads, and a signal's read replaces it", async () => {
+  const h = await signalled(0.5);
+  const drop = async () => {
+    h.state({ status: "retrying", routes: [] });
+    h.follows.at(-1)?.sink.closed("disconnected: live connection lost");
+    await h.connect();
+  };
+  const before = h.relay.reads().length;
+  await drop();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(h.relay.reads()).toHaveLength(before + 1);
+  await drop();
+  h.follows.at(-1)?.sink.eose();
+  h.signal("elsewhere");
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(h.relay.reads()).toHaveLength(before + 2);
+});
 
 it.each([
   ["before", 0.1],
@@ -1603,6 +1621,9 @@ it.each([
     expect(h.relay.writes()).toHaveLength(1);
     // Another write joined this one's signal, so its content matches neither.
     h.signal("shared");
+    await vi.advanceTimersByTimeAsync(1_100);
+    // Late: a read that already covers "shared" is not repeated for it.
+    h.signal("mine");
     await vi.advanceTimersByTimeAsync(5_000);
     expect(h.relay.reads()).toHaveLength(before + 1);
   },

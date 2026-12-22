@@ -1137,7 +1137,9 @@ function WorkCluster({
             trackOpen(
               item.id,
               open,
-              item.type === "tool" && isToolRunning(item),
+              item.type === "tool" &&
+                (isToolRunning(item) ||
+                  (!segment.clustered && segment.items.length === 1)),
             )
           }
         />

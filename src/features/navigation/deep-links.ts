@@ -52,6 +52,7 @@ export type DeepLinkHost = Readonly<{
   >;
   authorize?: (request: ExternalAuthorization, viewer: string) => void;
   supersedeOpening?(): void;
+  onGuardedDeparture?(listener: () => void): () => void;
   resolveUsernameMessage?: (
     link: UsernameMessageLink,
     viewer: string,
@@ -199,6 +200,7 @@ export function bindDeepLinks(
   // Whether the client has been ready since binding: the app is running.
   let running = isReady(client);
   let clientEpoch = 0;
+  let departureEpoch = 0;
   // Links handled outside navigation can replace a pending username lookup
   // or a failure card. Resume the interrupted visit and retire any stale Retry.
   const resumeVisit = (): Promise<OpenResult> => {
@@ -366,6 +368,7 @@ export function bindDeepLinks(
       while (requested && !closed) {
         requested = false;
         const started = host.navigation.snapshot().attempt;
+        const departure = departureEpoch;
         const epoch = clientEpoch;
         const launch = !running;
         let urls: readonly string[];
@@ -376,7 +379,11 @@ export function bindDeepLinks(
             console.error("Could not read pending deep links", error);
           continue;
         }
-        if (closed || started.id !== host.navigation.snapshot().attempt.id)
+        if (
+          closed ||
+          departure !== departureEpoch ||
+          started.id !== host.navigation.snapshot().attempt.id
+        )
           continue;
         // Two ingress-only links name no destination; neither is held, bound
         // or rejected, and they follow different selection rules:
@@ -450,6 +457,12 @@ export function bindDeepLinks(
   });
   const stopInbox = host.inbox.subscribe(flush);
   const stopFirstRun = host.firstRun?.subscribe(flush);
+  // A discard prompt holds the newer destination without starting a visit.
+  // Retire both a lookup in progress and a link still being read from the OS.
+  const stopDeparture = host.onGuardedDeparture?.(() => {
+    departureEpoch++;
+    if (!held?.reported || held.resolving) clearHeld();
+  });
   const stopNavigation = host.navigation.subscribe(() => {
     const next = host.navigation.snapshot();
     // fail() emits synchronously; its ingress marker distinguishes our failure
@@ -471,6 +484,7 @@ export function bindDeepLinks(
     stopClient();
     stopInbox();
     stopFirstRun?.();
+    stopDeparture?.();
     stopNavigation();
     stopShell();
     clearHeld();

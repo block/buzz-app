@@ -180,6 +180,7 @@ function harness(
   const rejectedLinks = createRejectedLinks();
   const host = {
     supersedeOpening: controller.supersedeOpening,
+    onGuardedDeparture: controller.onGuardedDeparture,
     navigation: {
       ...controller.navigation,
       open: vi.fn(
@@ -326,7 +327,7 @@ it.each([
   }
 });
 
-it("supersedes a pending community switch while resolving a newer username link", async () => {
+function pendingUsernameLookup() {
   let finishLookup!: () => void;
   const t = harness(
     ready,
@@ -336,6 +337,45 @@ it("supersedes a pending community switch while resolving a newer username link"
         finishLookup = () => resolve({ open: usernameDm });
       }),
   );
+  return {
+    ...t,
+    async beginLookup() {
+      t.arrive(usernameLink);
+      await vi.waitFor(() => expect(finishLookup).toBeDefined());
+      return finishLookup;
+    },
+  };
+}
+
+it.each(["open", "back"])(
+  "keeps the newer %s destination when a username lookup finishes during Settings discard",
+  async (action) => {
+    const t = pendingUsernameLookup();
+    const nav = t.controller.navigation;
+    try {
+      await t.host.navigation.open({ version: 1, kind: "settings" });
+      let decide!: (proceed: boolean) => void;
+      t.controller.guardDeparture((_next, decision) => {
+        decide = decision;
+        return true;
+      });
+      const finishLookup = await t.beginLookup();
+      const home = { version: 1, kind: "home" } as const;
+      if (action === "open") void nav.open(home);
+      else nav.back();
+      finishLookup();
+      await settle();
+      expect(nav.snapshot().entry.target.kind).toBe("settings");
+      decide(true);
+      expect(nav.snapshot().entry.target).toEqual(home);
+    } finally {
+      t.stop();
+    }
+  },
+);
+
+it("supersedes a pending community switch while resolving a newer username link", async () => {
+  const t = pendingUsernameLookup();
   const nav = t.controller.navigation;
   try {
     await settle();
@@ -345,8 +385,7 @@ it("supersedes a pending community switch while resolving a newer username link"
       channelId: "general",
     });
     const previous = nav.snapshot();
-    t.arrive(usernameLink);
-    await vi.waitFor(() => expect(finishLookup).toBeDefined());
+    const finishLookup = await t.beginLookup();
     // The shell checks this signal before applying the visit's selection.
     expect(previous.attempt.signal.aborted).toBe(true);
     await expect(earlier).resolves.toEqual({ status: "superseded" });
@@ -1252,7 +1291,7 @@ it("reports a failing shell read without throwing and can drain on the next ping
   await vi.waitFor(() => expect(t.log).toEqual([channelOpen]));
   t.stop();
 });
-it.each(["navigation", "viewer", "selected"] as const)(
+it.each(["navigation", "guarded navigation", "viewer", "selected"] as const)(
   "discards a shell read completed after newer %s intent",
   async (change) => {
     const t = harness(ready);
@@ -1267,10 +1306,17 @@ it.each(["navigation", "viewer", "selected"] as const)(
       );
       t.arrive(messageLink);
       await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      let discard: ((proceed: boolean) => void) | undefined;
       try {
         if (change === "navigation")
           await t.host.navigation.open({ version: 1, kind: "home" });
-        else
+        else if (change === "guarded navigation") {
+          t.controller.guardDeparture((_next, decide) => {
+            discard = decide;
+            return true;
+          });
+          void t.controller.navigation.open({ version: 1, kind: "settings" });
+        } else
           t.become({
             [change]: change === "viewer" ? "f".repeat(64) : elsewhere,
           });
@@ -1281,6 +1327,11 @@ it.each(["navigation", "viewer", "selected"] as const)(
       t.take.mockResolvedValueOnce([]);
       t.arrive();
       await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(3));
+      if (change === "guarded navigation") {
+        discard?.(true);
+        expect(t.host.navigation.snapshot().entry.target.kind).toBe("settings");
+        return;
+      }
       expect(t.host.navigation.snapshot().entry.target).toEqual({
         version: 1,
         kind: "home",

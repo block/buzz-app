@@ -161,6 +161,7 @@ export function createNavigationController(
     }
   };
   const listeners = new Set<() => void>();
+  const guardedDepartures = new Set<() => void>();
   // Commit state and capture each caller's result before invoking external code.
   // Reentrant opens run against committed state and own their own result; deferred
   // abort/notification effects never resume a half-written state transition.
@@ -183,9 +184,9 @@ export function createNavigationController(
       }
     }
   }
-  const emit = () =>
+  const emit = (observers = listeners) =>
     effects.push(() => {
-      for (const listener of [...listeners]) {
+      for (const listener of [...observers]) {
         try {
           listener();
         } catch {
@@ -420,6 +421,8 @@ export function createNavigationController(
               resumeDeparture(pending);
           });
           if (blocked) {
+            if (departure === pending && !pending.proceed)
+              emit(guardedDepartures);
             history.returnTo(pending.from);
             return;
           }
@@ -509,7 +512,10 @@ export function createNavigationController(
               admittingOpen = false;
             }
           });
-          if (blocked) return result;
+          if (blocked) {
+            if (openingDecision === pending) emit(guardedDepartures);
+            return result;
+          }
           openingDecision = undefined;
         }
         try {
@@ -654,6 +660,13 @@ export function createNavigationController(
   );
   return {
     navigation,
+    /** A guard is awaiting a decision. The current presentation and attempt
+     * stay live, but this departure supersedes older incoming links. */
+    onGuardedDeparture(listener: () => void) {
+      if (disposed) return () => {};
+      guardedDepartures.add(listener);
+      return () => void guardedDepartures.delete(listener);
+    },
     /** Shell-owned draft guard; native traversal bounces before presentation unmounts. */
     guardDeparture(guard: NonNullable<typeof departureGuard>) {
       departureGuard = guard;
@@ -817,6 +830,7 @@ export function createNavigationController(
         const operation = active;
         effects.push(() => operation.controller.abort(NAVIGATION_ABORTED));
         listeners.clear();
+        guardedDepartures.clear();
         passing.clear();
         history.dispose();
       });

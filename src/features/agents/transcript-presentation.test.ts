@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { codexTurns } from "../../bundled/codex/transcript";
-import type {
-  ToolItem,
-  TranscriptItem,
-  TranscriptTurn,
+import { wakeSection } from "../agent-harness/plugin-wake";
+import {
+  promptSections,
+  type ToolItem,
+  type TranscriptItem,
+  type TranscriptTurn,
 } from "./activity-transcript";
 import {
-  collectMatchingItems,
   computeDiffSummary,
+  describePromptOrigin,
   extractFailureSummary,
   humanizeTool,
   segmentTurn,
@@ -351,12 +353,56 @@ describe("transcript-presentation", () => {
       title: "exec",
       children: [nestedEdit, nestedReply, nestedFailure],
     });
-    expect(collectMatchingItems([script], "replies")).toEqual([nestedReply]);
-    expect(collectMatchingItems([script], "edits")).toEqual([nestedEdit]);
-    expect(collectMatchingItems([script], "failed")).toEqual([nestedFailure]);
     expect(summarizeEditedFiles([script])).toEqual([
       { path: "src/nested.ts", file: "nested.ts", added: 1, removed: 1 },
     ]);
+
+    // Real wakeSection output extracts the actual message after Text: for both plugin wakes and self-handoffs
+    const pluginWake = wakeSection({
+      type: "plugin",
+      id: "w1",
+      channel: "ch-1",
+      plugin: "example.plugin",
+      text: "Check the failing deploy job",
+      at: 1_700_000_000_000,
+    });
+    expect(
+      describePromptOrigin({
+        id: "pw",
+        at: 1,
+        type: "prompt",
+        text: pluginWake,
+        sections: promptSections(pluginWake),
+        steer: false,
+      }),
+    ).toEqual({
+      kind: "wake",
+      label: "Wake",
+      preview: "Check the failing deploy job",
+    });
+
+    const handoffWake = wakeSection({
+      type: "plugin",
+      id: "w2",
+      channel: "ch-1",
+      from: { channel: "ch-1", root: "r-1" },
+      text: "Continue verifying PR #42",
+      at: 1_700_000_000_000,
+    });
+    expect(
+      describePromptOrigin({
+        id: "hw",
+        at: 1,
+        type: "prompt",
+        text: handoffWake,
+        sections: promptSections(handoffWake),
+        steer: false,
+      }),
+    ).toEqual({
+      kind: "handoff",
+      label: "Handoff",
+      preview: "Continue verifying PR #42",
+    });
   });
 
   it("attributes Codex added and updated files in multi-file fileChange and labels write-only edits without New/Create", () => {

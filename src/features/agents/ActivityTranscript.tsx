@@ -27,22 +27,18 @@ import {
   type TranscriptTurn,
 } from "./activity-transcript";
 import {
-  collectMatchingItems,
   computeDiffSummary,
   countFailedChildren,
   describePromptOrigin,
   extractFailureSummary,
   formatTokens,
   humanizeTool,
-  isFailureTurn,
   isToolOwnFailure,
   isToolRunning,
   segmentTurn,
   stripMarkdownPreview,
   summarizeEditedFiles,
   turnStatus,
-  walkItems,
-  type FilterMode,
   type ParsedDiff,
   type PromptOrigin,
   type TurnSegment,
@@ -98,8 +94,6 @@ import { useProfileGeneration } from "../relay/react";
 import type { ProfileQueries } from "../relay/profile-directory";
 
 type TurnState = "working" | "unknown" | "ended";
-type DensityMode = "summary" | "detailed";
-type DensityCommand = Readonly<{ mode: DensityMode; rev: number }>;
 
 const noSubscribe = () => () => {};
 const none = () => undefined;
@@ -288,21 +282,19 @@ class TranscriptTimeline extends Component<{
   }
 }
 
-/** Shows the focused entry once it is loaded (and any active filter has cleared),
- * opening enclosing disclosures imperatively so they stay open after focus clears. */
+/** Shows the focused entry once it is loaded, opening enclosing disclosures
+ * imperatively so they stay open after focus clears. */
 function useShowFocused(
   transcript: Transcript,
   timeline: { current: HTMLDivElement | null },
   following: { current: boolean },
   partial: boolean,
-  filter: FilterMode,
 ) {
   const focus = useContext(TranscriptFocus);
   const entry =
     !partial && focus ? focusedEntry(transcript, focus.events) : undefined;
   useLayoutEffect(() => {
-    // Wait for the filter reset to mount the target before scrolling/marking.
-    if (!focus || !entry || filter !== "all") return;
+    if (!focus || !entry) return;
     const element = [
       ...(timeline.current?.querySelectorAll<HTMLElement>("[data-entry]") ??
         []),
@@ -357,35 +349,8 @@ function useShowFocused(
       target.focus({ preventScroll: true });
     });
     focus.done();
-  }, [focus, entry, timeline, following, filter]);
+  }, [focus, entry, timeline, following]);
   return entry;
-}
-
-type TurnCounts = Readonly<{
-  replies: number;
-  edits: number;
-  failed: number;
-  tools: number;
-  thoughts: number;
-}>;
-const turnCountsCache = new WeakMap<TranscriptTurn, TurnCounts>();
-function countsForTurn(turn: TranscriptTurn): TurnCounts {
-  const cached = turnCountsCache.get(turn);
-  if (cached) return cached;
-  const replies = collectMatchingItems(turn.items, "replies").length;
-  const edits = collectMatchingItems(turn.items, "edits").length;
-  const failedItems = collectMatchingItems(turn.items, "failed").length;
-  let tools = 0;
-  let thoughts = 0;
-  walkItems(turn.items, (item) => {
-    if (item.type === "thought") thoughts++;
-    if (item.type === "tool") tools++;
-  });
-  const failed =
-    failedItems + (failedItems === 0 && isFailureTurn(turn) ? 1 : 0);
-  const counts: TurnCounts = { replies, edits, failed, tools, thoughts };
-  turnCountsCache.set(turn, counts);
-  return counts;
 }
 
 /** Single native disclosure primitive shared by clusters, thoughts, tools,
@@ -403,7 +368,6 @@ function Disclosure({
   keepOpenOnCollapse = false,
   initialOpen = false,
   forceOpen = false,
-  bulkOpen,
   onOpenChange,
   children,
 }: {
@@ -421,8 +385,6 @@ function Disclosure({
   initialOpen?: boolean;
   /** Rising edge only: opens the disclosure without ever closing it when cleared. */
   forceOpen?: boolean;
-  /** Explicit user bulk toggle (Summary / Detailed), applied only when `rev` increments. */
-  bulkOpen?: Readonly<{ open: boolean; rev: number }> | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
   children: ReactNode;
 }) {
@@ -430,7 +392,6 @@ function Disclosure({
   const [startOpen] = useState(!collapsible || initialOpen);
   const [isOpen, setIsOpen] = useState(startOpen || forceOpen);
   const [visited, setVisited] = useState(startOpen || forceOpen);
-  const lastBulkRev = useRef(bulkOpen?.rev ?? 0);
   const prevCollapsible = useRef(collapsible);
   const keepOpenRef = useRef(keepOpenOnCollapse);
   keepOpenRef.current = keepOpenOnCollapse;
@@ -476,18 +437,6 @@ function Disclosure({
       setIsOpen(true);
     }
   }, [forceOpen]);
-
-  useLayoutEffect(() => {
-    if (!collapsible || !bulkOpen || bulkOpen.rev === lastBulkRev.current)
-      return;
-    lastBulkRev.current = bulkOpen.rev;
-    if (ref.current) {
-      ref.current.open = bulkOpen.open;
-      setIsOpen(bulkOpen.open);
-      if (bulkOpen.open) setVisited(true);
-      onOpenChangeRef.current?.(bulkOpen.open);
-    }
-  }, [bulkOpen, collapsible]);
 
   return (
     <details
@@ -549,63 +498,13 @@ export function ActivityTranscript({
   community?: string | undefined;
 }) {
   const partial = transcript.partial === true;
-  const [filter, setFilter] = useState<FilterMode>("all");
-  const [density, setDensity] = useState<DensityCommand>({
-    mode: "summary",
-    rev: 0,
-  });
   const scroll = useFollowLatest(transcript, follow);
-
-  const sessionStats = useMemo(() => {
-    let replies = 0;
-    let edits = 0;
-    let failed = 0;
-    let totalTools = 0;
-    let totalThoughts = 0;
-    for (const turn of transcript.turns) {
-      const c = countsForTurn(turn);
-      replies += c.replies;
-      edits += c.edits;
-      failed += c.failed;
-      totalTools += c.tools;
-      totalThoughts += c.thoughts;
-    }
-    return {
-      turns: transcript.turns.length,
-      replies,
-      edits,
-      failed,
-      showToolbar:
-        totalTools >= 2 ||
-        failed > 0 ||
-        edits > 0 ||
-        (totalTools + totalThoughts >= 2 && transcript.turns.length >= 2) ||
-        transcript.turns.length >= 3,
-    };
-  }, [transcript.turns]);
-
-  // Fall back immediately to All when the current scope has no matches for the active filter.
-  const activeFilter: FilterMode =
-    (filter === "replies" && sessionStats.replies === 0) ||
-    (filter === "edits" && sessionStats.edits === 0) ||
-    (filter === "failed" && sessionStats.failed === 0)
-      ? "all"
-      : filter;
-
   const focused = useShowFocused(
     transcript,
     scroll.timeline,
     scroll.following,
     partial,
-    activeFilter,
   );
-
-  // Reset stored filter when its matches vanish or when a focus target arrives.
-  useEffect(() => {
-    if ((focused && filter !== "all") || activeFilter !== filter) {
-      setFilter("all");
-    }
-  }, [focused, filter, activeFilter]);
 
   const agents = useContext(AgentsContext);
   const relay = useSyncExternalStore(
@@ -640,85 +539,6 @@ export function ActivityTranscript({
           focused={focused !== undefined}
         >
           {before}
-          {sessionStats.showToolbar && (
-            <nav className={styles.toolbar} aria-label="Transcript filters">
-              <div className={styles.filterGroup}>
-                <Button
-                  size="xs"
-                  variant={activeFilter === "all" ? "subtle" : "outline-subtle"}
-                  aria-pressed={activeFilter === "all"}
-                  onClick={() => setFilter("all")}
-                >
-                  All ({sessionStats.turns}{" "}
-                  {sessionStats.turns === 1 ? "turn" : "turns"})
-                </Button>
-                {sessionStats.replies > 0 && (
-                  <Button
-                    size="xs"
-                    variant={
-                      activeFilter === "replies" ? "subtle" : "outline-subtle"
-                    }
-                    aria-pressed={activeFilter === "replies"}
-                    onClick={() => setFilter("replies")}
-                  >
-                    Replies ({sessionStats.replies})
-                  </Button>
-                )}
-                {sessionStats.edits > 0 && (
-                  <Button
-                    size="xs"
-                    variant={
-                      activeFilter === "edits" ? "subtle" : "outline-subtle"
-                    }
-                    aria-pressed={activeFilter === "edits"}
-                    onClick={() => setFilter("edits")}
-                  >
-                    Edits ({sessionStats.edits})
-                  </Button>
-                )}
-                {sessionStats.failed > 0 && (
-                  <Button
-                    size="xs"
-                    variant={
-                      activeFilter === "failed"
-                        ? "destructive"
-                        : "outline-subtle"
-                    }
-                    aria-pressed={activeFilter === "failed"}
-                    onClick={() => setFilter("failed")}
-                  >
-                    Failures ({sessionStats.failed})
-                  </Button>
-                )}
-              </div>
-              <div className={styles.filterGroup}>
-                <Button
-                  size="xs"
-                  variant={
-                    density.mode === "summary" ? "subtle" : "outline-subtle"
-                  }
-                  aria-pressed={density.mode === "summary"}
-                  onClick={() =>
-                    setDensity((d) => ({ mode: "summary", rev: d.rev + 1 }))
-                  }
-                >
-                  Summary
-                </Button>
-                <Button
-                  size="xs"
-                  variant={
-                    density.mode === "detailed" ? "subtle" : "outline-subtle"
-                  }
-                  aria-pressed={density.mode === "detailed"}
-                  onClick={() =>
-                    setDensity((d) => ({ mode: "detailed", rev: d.rev + 1 }))
-                  }
-                >
-                  Detailed
-                </Button>
-              </div>
-            </nav>
-          )}
           {!transcript.turns.length && (
             <p className="text-body text-secondary">
               No turns captured for this scope yet.
@@ -742,8 +562,6 @@ export function ActivityTranscript({
                 }
                 agentName={agentName}
                 openConversation={openConversation}
-                filter={activeFilter}
-                density={density}
               />
             </Fragment>
           ))}
@@ -758,15 +576,11 @@ function Turn({
   state,
   agentName,
   openConversation,
-  filter,
-  density,
 }: {
   turn: TranscriptTurn;
   state: TurnState;
   agentName: string;
   openConversation?: AgentViewProps["openConversation"];
-  filter: FilterMode;
-  density: DensityCommand;
 }) {
   useClockFormat();
   const { channelId, threadRootId } = turn;
@@ -846,26 +660,6 @@ function Turn({
     return resolved;
   }, [rawSegments]);
 
-  const visibleSegments = useMemo(() => {
-    if (filter === "all") return segments;
-    return collectMatchingItems(turn.items, filter).map((item) => ({
-      kind: "item" as const,
-      id: item.id,
-      item,
-      ...(filter === "replies" ? { isFinalAnswer: true } : {}),
-    }));
-  }, [segments, turn.items, filter]);
-
-  const clusterBulk = useMemo(
-    () => ({ open: density.mode === "detailed", rev: density.rev }),
-    [density],
-  );
-
-  const turnHasDirectError = filter === "failed" && isFailureTurn(turn);
-  if (filter !== "all" && visibleSegments.length === 0 && !turnHasDirectError) {
-    return null;
-  }
-
   const hasHeader =
     state !== "working" ||
     Boolean(headerPrompt) ||
@@ -918,7 +712,6 @@ function Turn({
             <PromptBody
               item={headerPrompt}
               initialOpen={openedIds.current.has(headerPrompt.id)}
-              bulkOpen={clusterBulk}
               onOpenChange={(open) => trackOpen(headerPrompt.id, open)}
             />
           )}
@@ -952,15 +745,14 @@ function Turn({
         </ul>
       )}
 
-      {visibleSegments.length > 0 && (
+      {segments.length > 0 && (
         <div className={styles.rail}>
-          {visibleSegments.map((segment) =>
+          {segments.map((segment) =>
             segment.kind === "work-group" ? (
               <WorkCluster
                 key={segment.id}
                 segment={segment}
                 agentName={agentName}
-                bulkOpen={clusterBulk}
                 openedIds={openedIds}
                 trackOpen={trackOpen}
                 openClusterIds={openClusterIds}
@@ -972,11 +764,7 @@ function Turn({
                 item={segment.item}
                 agentName={agentName}
                 isFinalAnswer={segment.isFinalAnswer}
-                initialOpen={
-                  openedIds.current.has(segment.item.id) ||
-                  (filter === "replies" && segment.item.type === "message")
-                }
-                bulkOpen={clusterBulk}
+                initialOpen={openedIds.current.has(segment.item.id)}
                 onOpenChange={(open) => trackOpen(segment.item.id, open)}
               />
             ),
@@ -1180,12 +968,10 @@ function PromptOriginHeader({
 function PromptBody({
   item,
   initialOpen = false,
-  bulkOpen,
   onOpenChange,
 }: {
   item: Extract<TranscriptItem, { type: "prompt" }>;
   initialOpen?: boolean;
-  bulkOpen?: Readonly<{ open: boolean; rev: number }> | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   const { focused } = useContext(RowContext);
@@ -1199,7 +985,6 @@ function PromptBody({
       bodyClassName={styles.nestedBox}
       initialOpen={initialOpen}
       forceOpen={isFocused}
-      bulkOpen={origin.kind === "compaction" ? undefined : bulkOpen}
       onOpenChange={onOpenChange}
       summary={(open) => (
         <>
@@ -1274,7 +1059,6 @@ function Sections({
 function WorkCluster({
   segment,
   agentName,
-  bulkOpen,
   openedIds,
   trackOpen,
   openClusterIds,
@@ -1284,7 +1068,6 @@ function WorkCluster({
     inheritedOpen?: boolean;
   };
   agentName: string;
-  bulkOpen: Readonly<{ open: boolean; rev: number }>;
   openedIds: { current: Set<string> };
   trackOpen: (id: string, isOpen: boolean, pinStandalone?: boolean) => void;
   openClusterIds: { current: Set<string> };
@@ -1297,7 +1080,6 @@ function WorkCluster({
   const containsOpened = segment.items.some((i) => openedIds.current.has(i.id));
   const shouldStartOpen =
     containsOpened ||
-    bulkOpen.open ||
     Boolean(segment.inheritedOpen) ||
     openClusterIds.current.has(segment.id);
   if (segment.clustered && shouldStartOpen) {
@@ -1319,12 +1101,10 @@ function WorkCluster({
       keepOpenOnCollapse={
         containsOpened ||
         containsFocused ||
-        bulkOpen.open ||
         openClusterIds.current.has(segment.id)
       }
       initialOpen={shouldStartOpen}
       forceOpen={containsFocused}
-      bulkOpen={bulkOpen}
       onOpenChange={(open) => trackClusterOpen(segment.id, open)}
       summary={
         segment.clustered ? (
@@ -1371,14 +1151,12 @@ function ItemView({
   agentName,
   isFinalAnswer = true,
   initialOpen = false,
-  bulkOpen,
   onOpenChange,
 }: {
   item: TranscriptItem;
   agentName: string;
   isFinalAnswer?: boolean | undefined;
   initialOpen?: boolean;
-  bulkOpen?: Readonly<{ open: boolean; rev: number }> | undefined;
   onOpenChange?: ((open: boolean) => void) | undefined;
 }) {
   useClockFormat();
@@ -1405,7 +1183,6 @@ function ItemView({
           <PromptBody
             item={item}
             initialOpen={initialOpen}
-            bulkOpen={bulkOpen}
             onOpenChange={onOpenChange}
           />
         </div>
@@ -1473,7 +1250,6 @@ function ItemView({
           bodyClassName={styles.clusterBody}
           initialOpen={initialOpen}
           forceOpen={isFocused}
-          bulkOpen={bulkOpen}
           onOpenChange={onOpenChange}
           summary={
             <>
@@ -1526,7 +1302,6 @@ function ItemView({
             bodyClassName={styles.nestedBox}
             initialOpen={initialOpen}
             forceOpen={isFocused}
-            bulkOpen={bulkOpen}
             onOpenChange={onOpenChange}
             summary={
               <>
@@ -1566,7 +1341,6 @@ function ItemView({
           bodyClassName={styles.answerBody}
           initialOpen={initialOpen}
           forceOpen={isFocused}
-          bulkOpen={bulkOpen}
           onOpenChange={onOpenChange}
           summary={(open) => (
             <>

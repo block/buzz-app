@@ -87,8 +87,6 @@ export type TurnSegment =
       hasFailure: boolean;
     };
 
-export type FilterMode = "all" | "replies" | "edits" | "failed";
-
 const ACTIONS: Record<string, string> = {
   execute: "Run",
   read: "Read",
@@ -124,6 +122,11 @@ export type PromptOrigin = Readonly<{
   label: string;
   preview: string;
 }>;
+
+const extractWakeText = (body: string) => {
+  const afterHeader = /(?:^|\n)Text:[ \t]*(?:\n([\s\S]+)|([^\n]+))/.exec(body);
+  return (afterHeader?.[1] ?? afterHeader?.[2] ?? body).trim();
+};
 
 /** Classifies a turn prompt by its Buzz framing sections (Attention timer/watch,
  * self-handoff, wake, compaction continuation, person, or generic request) and
@@ -172,15 +175,12 @@ export function describePromptOrigin(
 
   const handoff = byTag("self-handoff");
   if (handoff !== undefined) {
-    const lines = handoff
-      .split("\n")
-      .map((l) => l.trim())
-      .filter(Boolean);
-    const bodyLine = lines.length > 1 ? lines.slice(1).join(" ") : lines[0];
     return {
       kind: "handoff",
       label: "Handoff",
-      preview: stripMarkdownPreview(bodyLine || item.text, 140) || "Handoff",
+      preview:
+        stripMarkdownPreview(extractWakeText(handoff) || item.text, 140) ||
+        "Handoff",
     };
   }
 
@@ -189,7 +189,8 @@ export function describePromptOrigin(
     return {
       kind: "wake",
       label: "Wake",
-      preview: stripMarkdownPreview(wake || item.text, 140) || "Wake",
+      preview:
+        stripMarkdownPreview(extractWakeText(wake) || item.text, 140) || "Wake",
     };
   }
 
@@ -864,55 +865,12 @@ export function isToolRunning(item: ToolItem): boolean {
   return item.status === "in_progress" || item.status === "pending";
 }
 
-/** Shared predicates used identically by filter counts and turn/item filtering. */
-export function isFailureItem(item: TranscriptItem): boolean {
-  return (
-    item.type === "tool" &&
-    (isToolOwnFailure(item) || countFailedChildren(item) > 0)
-  );
-}
-
-export function isEditItem(item: TranscriptItem): boolean {
+function isEditItem(item: TranscriptItem): boolean {
   return item.type === "tool" && item.kind === "edit";
 }
 
-export function isReplyItem(item: TranscriptItem): boolean {
+function isReplyItem(item: TranscriptItem): boolean {
   return item.type === "message" && item.posted === true;
-}
-
-export function isFailureTurn(turn: TranscriptTurn): boolean {
-  return Boolean(turn.error) || turn.outcome === "error";
-}
-
-/** Collects items matching a filter in chronological order, traversing nested
- * script children (e.g. Codex CodeMode calls) so counts and filtered views match. */
-export function collectMatchingItems(
-  items: readonly TranscriptItem[],
-  filter: Exclude<FilterMode, "all">,
-): TranscriptItem[] {
-  const matched: TranscriptItem[] = [];
-  const visit = (list: readonly TranscriptItem[]) => {
-    for (const item of list) {
-      if (filter === "replies" && isReplyItem(item)) {
-        matched.push(item);
-      } else if (filter === "edits" && isEditItem(item)) {
-        matched.push(item);
-      } else if (
-        filter === "failed" &&
-        item.type === "tool" &&
-        isToolOwnFailure(item)
-      ) {
-        matched.push(item);
-        // The failed parent card already renders its nested children inline.
-        continue;
-      }
-      if (item.type === "tool" && item.children?.length) {
-        visit(item.children);
-      }
-    }
-  };
-  visit(items);
-  return matched;
 }
 
 function hasNestedReplyOrEdit(item: ToolItem): boolean {

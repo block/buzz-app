@@ -1497,8 +1497,8 @@ it("folds routine tool runs, surfaces inline failure reasons and diffs, and supp
   expect(screen.getByText("Claude Sonnet")).toBeVisible();
   expect(screen.getByText("50k / 200k")).toBeVisible();
 
-  // Detailed density opens the folded cluster and reveals unwrapped commands
-  await user.click(screen.getByRole("button", { name: "Detailed" }));
+  // Clicking the folded cluster reveals unwrapped commands
+  await user.click(screen.getByText("1 read · 1 search · 1 command"));
   expect(screen.getByText("git status")).toBeVisible();
 
   // Opening the failed command exposes full raw command & output
@@ -1509,13 +1509,8 @@ it("folds routine tool runs, surfaces inline failure reasons and diffs, and supp
     }),
   ).toBeVisible();
 
-  // Filtering to Failures hides non-failure rows while keeping the failure visible
-  await user.click(screen.getByRole("button", { name: "Failures (1)" }));
-  expect(screen.getByText("FAIL src/outbox.test.ts")).toBeVisible();
-  expect(screen.queryByText("Patched")).not.toBeInTheDocument();
-
-  // Returning to All restores the posted answer
-  await user.click(screen.getByRole("button", { name: "All (1 turn)" }));
+  // Opening the collapsed posted reply reveals the formatted Markdown body
+  await user.click(screen.getByText(/Patched/));
   expect(screen.getByText("outbox.ts", { selector: "code" })).toBeVisible();
 });
 
@@ -1628,53 +1623,6 @@ it("preserves full thought text, literal prompt text, and reader-opened disclosu
   expect(rowAAfter).toBe(rowA);
   expect(rowAAfter?.open).toBe(true);
   expect(rowASummary).toHaveFocus();
-
-  // Focus arriving while filtered clears the filter and marks the target
-  const done = vi.fn();
-  const focusedTurns = [
-    baseTurn([mkTool("f", "failed")], {
-      turnId: "t-fail",
-      endedAt: at + 5000,
-    }),
-    baseTurn(
-      [
-        {
-          id: "p2",
-          at: at + 6000,
-          type: "prompt",
-          author: "Elena",
-          text: "Target turn",
-          sections: [],
-          steer: false,
-        },
-      ],
-      { turnId: "t-ok", triggeringEventIds: ["ev-target"], endedAt: at + 7000 },
-    ),
-  ];
-  rerender(
-    <ActivityTranscript
-      transcript={{ turns: focusedTurns }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: /Failures/ }));
-  expect(screen.queryByText("Target turn")).not.toBeInTheDocument();
-
-  Element.prototype.scrollIntoView = () => {};
-  rerender(
-    <TranscriptFocus.Provider
-      value={{ events: ["ev-target"], inputs: 0, done }}
-    >
-      <ActivityTranscript
-        transcript={{ turns: focusedTurns }}
-        agentName="Atlas"
-        state={() => "ended"}
-      />
-    </TranscriptFocus.Provider>,
-  );
-  expect(done).toHaveBeenCalledOnce();
-  expect(screen.getByText("Target turn")).toBeVisible();
 });
 
 it("keeps cluster open/closed state under live updates when reader toggles nested rows or the cluster", () => {
@@ -1874,77 +1822,6 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
   expect(runRowAfter?.open).toBe(true);
   expect(runSummary).toHaveFocus();
   expect(runRowAfter?.textContent).toContain("out-r4");
-});
-
-it("falls back to All when an active filter loses all matches across scope changes", async () => {
-  const user = userEvent.setup();
-  const at = Date.UTC(2026, 10, 5, 20, 0, 0);
-  const failedTurn: TranscriptTurn = {
-    turnId: "t-fail",
-    channelId: "ch1",
-    threadRootId: null,
-    triggeringEventIds: [],
-    startedAt: at,
-    endedAt: at + 1000,
-    newSession: false,
-    partial: false,
-    config: [],
-    items: [
-      {
-        id: "f1",
-        toolCallId: "f1",
-        at,
-        type: "tool",
-        title: "Run pnpm test",
-        kind: "execute",
-        status: "failed",
-        input: "{}",
-        output: "Error: failed",
-        paths: [],
-        diffs: [],
-        truncated: false,
-      },
-    ],
-  };
-  const cleanTurn: TranscriptTurn = {
-    turnId: "t-clean",
-    channelId: "ch2",
-    threadRootId: null,
-    triggeringEventIds: [],
-    startedAt: at,
-    endedAt: at + 1000,
-    newSession: false,
-    partial: false,
-    config: [],
-    items: [
-      {
-        id: "m1",
-        at: at + 200,
-        type: "message",
-        text: "Clean scope answer",
-        posted: true,
-      },
-    ],
-  };
-  const { rerender } = render(
-    <ActivityTranscript
-      transcript={{ turns: [failedTurn, cleanTurn] }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
-  );
-  await user.click(screen.getByRole("button", { name: "Failures (1)" }));
-  expect(screen.queryByText("Clean scope answer")).not.toBeInTheDocument();
-
-  // Switching scope to a conversation with no failures must not leave the feed blank
-  rerender(
-    <ActivityTranscript
-      transcript={{ turns: [cleanTurn] }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
-  );
-  expect(screen.getByText("Clean scope answer")).toBeVisible();
 });
 
 it("starts prompts, plans, and replies collapsed with Attention origin badges for timers, watches, handoffs, and compaction", async () => {

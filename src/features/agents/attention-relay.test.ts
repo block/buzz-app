@@ -1371,3 +1371,49 @@ it("reports a partial card publication and keeps the accepted revisions", async 
   await publishChanges(r.io, await r.set(), edits.slice(2));
   expect(r.sent).toHaveLength(3);
 });
+
+it("keeps a moved timer's activity when a partial publication is mirrored before retry", async () => {
+  const r = relay();
+  const slug = "watch/first";
+  await publishChanges(r.io, await r.set(), [
+    { slug: "interest/x", value: interest },
+    { slug, value: timer },
+  ]);
+  const history = { [slug]: { lastWokeAt: 7200 } };
+  const before = {
+    ...mirrored(blank, await r.set(), 7400),
+    attentionHistory: history,
+  };
+  const moved = { ...timer, interval_secs: 7200 };
+  r.answer(() =>
+    r.sent.length === 3
+      ? {
+          status: "refused",
+          refusal: "invalid",
+          message: "invalid: interrupted",
+        }
+      : undefined,
+  );
+  await expect(
+    publishChanges(r.io, await r.set(), [
+      { slug, value: moved },
+      { slug: "watch/next", value: timer },
+    ]),
+  ).rejects.toThrow();
+  const partial = mirrored(before, await r.set(), 7401);
+  expect(partial.attention[slug]?.value).toEqual(moved);
+  expect(partial.attentionHistory).toEqual(history);
+  expect(partial.timers?.[slug]).toEqual(before.timers?.[slug]);
+  r.answer(undefined);
+  await publishChanges(r.io, await r.set(), [
+    { slug: "watch/next", value: timer },
+  ]);
+  const after = mirrored(partial, await r.set(), 7402);
+  expect(after.attentionHistory).toEqual(history);
+  await publishChanges(r.io, await r.set(), [
+    { slug, value: { ...moved, prompt: "Different job" } },
+  ]);
+  expect(
+    mirrored(after, await r.set(), 7403).attentionHistory?.[slug],
+  ).toBeUndefined();
+});

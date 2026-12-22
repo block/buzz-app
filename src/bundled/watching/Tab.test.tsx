@@ -2534,6 +2534,11 @@ it("reuses schedule IDs and start times after a partial publication", async () =
   const alert = dialog.getByRole("alert");
   expect(alert.closest("footer")).toBeTruthy();
   expect(alert.textContent).toContain("Closing won’t undo");
+  expect(alert.textContent).toContain("close and reopen");
+  expect(dialog.getByLabelText("Instructions").matches(":disabled")).toBe(true);
+  expect(
+    dialog.getByRole("button", { name: "Add schedule" }).matches(":disabled"),
+  ).toBe(true);
   expect(dialog.getByText("Publication interrupted")).toBeTruthy();
   expect(dialog.queryByRole("button", { name: "Cancel" })).toBeNull();
   expect(dialog.getByRole("button", { name: "Retry save" })).toBe(submit);

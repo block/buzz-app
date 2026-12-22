@@ -184,6 +184,32 @@ export function canonical(value: unknown): unknown {
     );
   return value;
 }
+/** A timing-only edit continues the same timer, including when a partial
+ * relay publication reaches this device through a fresh read before retry. */
+export function applyAttentionEdit(
+  record: AgentRecord,
+  slug: string,
+  value: AttentionValue | null,
+  now?: number,
+) {
+  const prior = record.attention[slug]?.value;
+  const next = setAttention(record, slug, value, now);
+  if (
+    !record.attentionHistory?.[slug] ||
+    prior?.type !== "timer" ||
+    value?.type !== "timer"
+  )
+    return next;
+  const {
+    schedule: _priorCalendar,
+    interval_secs: _priorInterval,
+    ...before
+  } = prior;
+  const { schedule: _calendar, interval_secs: _interval, ...after } = value;
+  return JSON.stringify(canonical(before)) === JSON.stringify(canonical(after))
+    ? { ...next, attentionHistory: record.attentionHistory }
+    : next;
+}
 /** `object-v1:` and the SHA-256 of the canonical object, or ABSENT. */
 export async function token(object: ShownObject | null) {
   if (!object) return ABSENT;

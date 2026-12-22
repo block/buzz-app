@@ -303,6 +303,8 @@ export function AttentionEditor({
   }, [expanded]);
   const [edits, setEdits] = React.useState<Record<string, Row>>({});
   const [failed, setFailed] = React.useState<Batch>();
+  const recovery =
+    failed && Object.keys(failed.attention).length > 1 ? failed : undefined;
   const notify = useToastNotification();
   const action = useAction();
   const now = Math.floor(Date.now() / 1000);
@@ -326,6 +328,7 @@ export function AttentionEditor({
   const changedParent = !equal(current, base) && !accepted(slug);
   if (
     !creating &&
+    !recovery &&
     changedParent &&
     !textChanged &&
     !action.pending &&
@@ -441,7 +444,7 @@ export function AttentionEditor({
               Runs independently outside a conversation.
             </p>
           )}
-          {open && !removed && !unavailable && (
+          {open && !removed && !unavailable && !recovery && (
             <div ref={controls} className="grid min-w-0 gap-3">
               <Schedule
                 key={JSON.stringify(object)}
@@ -499,17 +502,12 @@ export function AttentionEditor({
     expand(key);
   }
   async function save() {
-    const batch: Batch = {
+    // Keep the submitted IDs, versions and start times even if a relay
+    // refresh changes row order or returns only some of the new records.
+    const batch: Batch = recovery ?? {
       attentionExpected: expected,
       attention: { ...removals, ...changes },
     };
-    // A retry must address the same schedules, including the original start.
-    if (failed)
-      for (const [key, value] of Object.entries(batch.attention)) {
-        const sent = failed.attention[key];
-        if (value?.type === "timer" && sent?.type === "timer" && !expected[key])
-          batch.attention[key] = { ...value, armed_at: sent.armed_at };
-      }
     try {
       await agents.save(
         agent.key,
@@ -524,9 +522,12 @@ export function AttentionEditor({
     notify(creating ? "Attention created." : "Changes saved.", "success");
     close();
   }
-  const partial = failed && Object.keys(failed.attention).length > 1;
+
   const review =
-    changedParent && current?.value.type === "interest" && !creating;
+    !recovery &&
+    changedParent &&
+    current?.value.type === "interest" &&
+    !creating;
   const notice = conflict
     ? "A schedule changed or is no longer editable. Copy your changes and reopen this card."
     : changedParent
@@ -553,21 +554,24 @@ export function AttentionEditor({
       }
       actions={
         <>
-          {!action.pending && (notice || partial) && (
+          {!action.pending && (notice || recovery) && (
             <div
               role="alert"
               className="min-w-0 basis-full text-body-sm text-danger wrap-anywhere"
             >
               {notice && <p className="max-h-20 overflow-auto">{notice}</p>}
-              {partial && (
+              {recovery && (
                 <p>
-                  Some changes may already be saved. Closing won’t undo them.
+                  Some changes may already be saved. Closing won’t undo them.{" "}
+                  {!conflict &&
+                    !changedParent &&
+                    "Retry to finish saving these changes, or close and reopen to make more edits."}
                 </p>
               )}
             </div>
           )}
           <Button disabled={action.pending} onClick={close}>
-            {partial ? "Close" : "Cancel"}
+            {recovery ? "Close" : "Cancel"}
           </Button>
           <Button
             variant="primary"
@@ -592,7 +596,7 @@ export function AttentionEditor({
       }
     >
       <fieldset
-        disabled={action.pending}
+        disabled={action.pending || !!recovery}
         className="grid min-w-0 gap-3 text-body-sm"
       >
         {creating && (

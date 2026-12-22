@@ -278,7 +278,10 @@ import {
 } from "./turn-folder-fallback";
 import { INVOCATION_INTENT_VERSION } from "../relay/contracts";
 import { parseSlug, type AttentionObject, type TimerState } from "./attention";
-import type { ClassifierAvailability } from "./attention-objects";
+import {
+  applyAttentionEdit,
+  type ClassifierAvailability,
+} from "./attention-objects";
 import { excerpt, mentionFacts, type ClassifierContext } from "./classifier";
 import type { Decisions, DecisionProviderStatus } from "../decisions/service";
 import {
@@ -539,37 +542,17 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
   }
   for (const [slug, value] of Object.entries(change.attention ?? {})) {
     if (applied.has(slug)) continue;
-    const prior = change.attentionExpected?.[slug]?.value;
     const restart = change.restart?.includes(slug);
-    const history = next.attentionHistory;
-    next = setAttention(
-      next,
-      slug,
-      value,
-      undefined,
-      restart ? "restart" : undefined,
-    );
-    // A schedule edit continues the same timer. Replacements and restarts
-    // still start with an empty activity list.
-    if (
-      history?.[slug] &&
-      !restart &&
-      prior?.type === "timer" &&
-      value?.type === "timer"
-    ) {
-      const {
-        schedule: _oldSchedule,
-        interval_secs: _oldInterval,
-        ...before
-      } = prior;
-      const {
-        schedule: _newSchedule,
-        interval_secs: _newInterval,
-        ...after
-      } = value;
-      if (JSON.stringify(before) === JSON.stringify(after))
-        next = { ...next, attentionHistory: history };
-    }
+    next =
+      !restart && change.attentionExpected?.[slug]
+        ? applyAttentionEdit(next, slug, value)
+        : setAttention(
+            next,
+            slug,
+            value,
+            undefined,
+            restart ? "restart" : undefined,
+          );
   }
   for (const [slug, { enabled, expected }] of Object.entries(
     change.watchEnabled ?? {},

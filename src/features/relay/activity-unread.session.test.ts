@@ -1597,6 +1597,39 @@ it("a reconnect whose signal is never answered still reads, and a signal's read 
   expect(h.relay.reads()).toHaveLength(before + 2);
 });
 
+// Messages replayed before the other routes settle never reach the rows.
+it("a signal's read before the other routes settle does not replace the reconnect read", async () => {
+  const h = await signalled(0.5);
+  const before = h.relay.reads().length;
+  h.state({ status: "retrying", routes: [] });
+  h.follows[0]?.sink.closed("disconnected: live connection lost");
+  await vi.advanceTimersByTimeAsync(0);
+  h.follows[1]?.sink.eose();
+  h.signal("elsewhere");
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.relay.reads()).toHaveLength(before + 1);
+  await h.connect();
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(h.relay.reads()).toHaveLength(before + 2);
+});
+
+it("a signal is covered by the check for your own message from elsewhere", async () => {
+  const h = await signalled(0.9);
+  await h.session.unread.ensure();
+  h.receive([
+    roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 20),
+    metadata(h.relayKey, CHANNEL, CHANNEL, 20),
+  ]);
+  const live = { phase: "live", channelId: CHANNEL } as const;
+  h.receive([message(h.peer, CHANNEL, "newer", 30)], live);
+  await vi.advanceTimersByTimeAsync(5_000);
+  const before = h.relay.reads().length;
+  h.receive([message(h.viewer, CHANNEL, "from my phone", 40)], live);
+  h.signal("elsewhere");
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.relay.reads()).toHaveLength(before + 1);
+});
+
 it.each([
   ["before", 0.1],
   ["after", 0.9],

@@ -113,7 +113,8 @@ function signalFollower(
   let disposed = false;
   let settled = false;
   let waiting: string[] = [];
-  /** Reads started before the waiting signals; a later one covers them. */
+  /** The last read started before the waiting signals; a later one that
+   * applies covers them. */
   let readsBefore = 0;
   const read = async () => {
     // A signal can arrive before the answer to the write that sent it. Slow
@@ -130,7 +131,7 @@ function signalFollower(
     const signals = waiting;
     waiting = [];
     if (
-      store.syncReadsStarted === readsBefore &&
+      store.coveringRead <= readsBefore &&
       !signals.every((signal) => store.sentSignal(signal))
     )
       await store.syncNow();
@@ -150,8 +151,8 @@ function signalFollower(
             !event.tags.some(([name, key]) => name === "p" && key === viewer)
           )
             return;
-          if (store.syncReadsStarted !== readsBefore) waiting = [];
-          readsBefore = store.syncReadsStarted;
+          if (store.coveringRead > readsBefore) waiting = [];
+          readsBefore = store.lastReadStarted;
           // One more than the store remembers can't all be its own.
           if (waiting.length <= OWN_SIGNALS_MAX) waiting.push(event.content);
           timer ??= setTimeout(() => void read(), random() * SIGNAL_JITTER_MS);
@@ -237,15 +238,17 @@ export function bindRelayActivity({
     catchingUp = false;
     readFollows();
   };
-  /** One read after a reconnect, unless another starts while it waits. */
+  /** One read after a reconnect, unless another starts while it waits. Only
+   * one started after the signal and the other routes are live counts: a
+   * message replayed before then never reaches the rows. */
   const syncSoon = () => {
     const settled = routesSettled && signals?.settled() !== false;
-    const started = store.syncReadsStarted;
+    const readsBefore = store.lastReadStarted;
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(
       () => {
-        const covered = store.syncReadsStarted !== started;
-        void (covered ? store.whenRead() : store.sync()).then(caughtUp);
+        if (store.coveringRead > readsBefore) caughtUp();
+        else void store.sync().then(caughtUp);
       },
       (settled ? 0 : RECONNECT_SETTLE_MS) + random() * RECONNECT_JITTER_MS,
     );

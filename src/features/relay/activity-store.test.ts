@@ -966,6 +966,48 @@ test("an older since response keeps a message that arrived during the read, and 
   expect(store.snapshot().totals?.channel).toBe(0);
 });
 
+test("a mark during a read counts from the row's state before it", async () => {
+  // The answer omits the row, but its totals still count it as unread.
+  const { relay, store } = loaded([conversationRow(CHANNEL)]);
+  await store.sync();
+  const gate = holdReads(relay);
+  relay.read({ rows: [], totals: totals({ channel: 1 }), marker: "100.6" });
+  void store.sync();
+  await gate.arrived();
+  relay.write(applied(1));
+  await store.send([through(CHANNEL)]);
+  store.observe({ ...message, id: hex("f") });
+  gate.release();
+  await gate.arrived();
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  expect(store.snapshot().totals?.channel).toBe(1);
+});
+
+test("a read answered before a mark does not undo it, and the next one asks from before both", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL)]);
+  await store.sync();
+  const gate = holdReads(relay);
+  relay.read({
+    rows: [conversationRow(CHANNEL)],
+    totals: totals({ channel: 1 }),
+    marker: "100.6",
+  });
+  void store.sync();
+  await gate.arrived();
+  relay.write(applied(1));
+  await store.send([through(CHANNEL)]);
+  gate.release();
+  await gate.arrived();
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  expect(store.snapshot().totals?.channel).toBe(0);
+  // The answer may instead have been newer than the mark.
+  relay.read({ rows: [], totals: null, marker: "100.7" });
+  gate.release();
+  await vi.waitFor(() => expect(store.sinceReadCompleted).toBe(2));
+  const [, first, second] = relay.reads().map(({ path }) => path);
+  expect(second).toBe(first);
+});
+
 test("a held since response preserves newer live updates and reconciles totals", async () => {
   const mine = { ...message, id: hex("e"), pubkey: ME, own: true };
   const otherChannel = "22222222-2222-2222-2222-222222222222";

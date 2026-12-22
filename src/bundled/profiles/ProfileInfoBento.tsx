@@ -1,3 +1,4 @@
+import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { useId, type ReactNode } from "react";
 import { useClockPreference } from "../../shared/clock-preference";
 import { profileTimeZone } from "../../features/profiles/local-time";
@@ -28,7 +29,7 @@ function CopyTile({
   });
   return (
     <div>
-      <button
+      <SurfaceButton
         type="button"
         className={`${styles.tile} ${styles.copyTile}`}
         aria-describedby={valueId}
@@ -55,7 +56,7 @@ function CopyTile({
             failed={failed}
           />
         </span>
-      </button>
+      </SurfaceButton>
       {status}
     </div>
   );

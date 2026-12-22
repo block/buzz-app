@@ -532,6 +532,14 @@ for (const placement of ["inline", "side", "dialog"]) {
     page,
     browserName,
   }) => {
+    // Relay URLs need not reveal that the response is animated.
+    if (placement === "dialog")
+      await page.route("**/design-system/assets/avatar.png", (route) =>
+        route.fulfill({
+          path: "tests/fixtures/attachment-media/animated.gif",
+          contentType: "image/gif",
+        }),
+      );
     await page.addInitScript(
       (value) => localStorage.setItem("buzz-thread-placement.v1", value),
       placement === "dialog" ? "inline" : placement,
@@ -577,9 +585,22 @@ for (const placement of ["inline", "side", "dialog"]) {
     expect(await originals()).toBe(0);
     await enlarge.click();
     await expect.poll(originals).toBeGreaterThan(0);
-    await expect(
-      page.getByRole("img", { name: "Viewer", exact: true }),
-    ).toBeInViewport({ ratio: 0.9 });
+    const expanded = page.getByRole("img", { name: "Viewer", exact: true });
+    await expect(expanded).toBeInViewport({ ratio: 0.9 });
+    if (placement === "dialog") {
+      await expect(
+        expanded.locator('canvas[data-loaded="true"]'),
+      ).toBeVisible();
+      await page.emulateMedia({ reducedMotion: "no-preference" });
+      await expect(expanded.locator("img")).toBeVisible();
+      await page.evaluate(() => {
+        localStorage.setItem("buzz-animate-avatars.v1", "off");
+        window.dispatchEvent(new Event("buzz-animate-avatars-changed"));
+      });
+      await expect(
+        expanded.locator('canvas[data-loaded="true"]'),
+      ).toBeVisible();
+    }
     const closePhoto = page.getByRole("button", { name: "Close photo" });
     const closeDialog = page.getByRole("button", {
       name: "Close",

@@ -1,3 +1,5 @@
+import { useAvatarsStill } from "../../features/agents/PackedAgentAvatar";
+import { StillFrame } from "../../shared/design-system/ui/StillFrame";
 import {
   otherVerifiedName,
   verifiedLabel,
@@ -812,7 +814,8 @@ function ProfileDetails({
   const photoId = useId();
   const photoButton = useRef<HTMLButtonElement>(null);
   const photoClose = useRef<HTMLButtonElement>(null);
-  const expandedPhoto = useRef<HTMLImageElement>(null);
+  const expandedPhoto = useRef<HTMLDivElement>(null);
+  const avatarsStill = useAvatarsStill();
   const fullPhotoSource = photoOpen
     ? avatarSource(profile?.picture)
     : undefined;
@@ -842,6 +845,7 @@ function ProfileDetails({
       image.onload = null;
     };
   }, [fullPhoto]);
+  const photoSrc = fullPhoto && readyPhoto === fullPhoto ? fullPhoto : picture;
   const reducedMotion = useReducedMotion();
   const [keyboardPhoto, setKeyboardPhoto] = useState(false);
   const photoTransition = {
@@ -1147,7 +1151,7 @@ function ProfileDetails({
       {photoHost &&
         createPortal(
           <AnimatePresence>
-            {photoOpen && picture && (
+            {photoOpen && photoSrc && (
               <motion.div
                 className={styles.photoViewer}
                 style={photoBounds ?? {}}
@@ -1165,7 +1169,7 @@ function ProfileDetails({
                 }}
                 aria-label="Expanded profile photo"
               >
-                <motion.img
+                <motion.div
                   ref={expandedPhoto}
                   layoutId={photoId}
                   transition={photoTransition}
@@ -1183,11 +1187,15 @@ function ProfileDetails({
                         ? "blur(0px)"
                         : "blur(8px)",
                   }}
-                  src={
-                    fullPhoto && readyPhoto === fullPhoto ? fullPhoto : picture
-                  }
-                  alt={name}
-                />
+                  role="img"
+                  aria-label={name}
+                >
+                  {avatarsStill ? (
+                    <StillFrame key={photoSrc} src={photoSrc} />
+                  ) : (
+                    <img src={photoSrc} alt={name} />
+                  )}
+                </motion.div>
                 <div className={styles.photoClose}>
                   <Button
                     ref={photoClose}

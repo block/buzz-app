@@ -180,27 +180,34 @@ function item(
               ? str((kindVal as Json).move_path)
               : "";
           if (kindType === "add" || kindType === "delete") {
+            if (!filePath) return "";
             const body = diff ? diff.replace(/\n$/, "").split("\n") : [];
             if (kindType === "add") {
+              const header = `diff --git a/${filePath} b/${filePath}\nnew file mode 100644`;
+              if (body.length === 0) return header;
               const prefixed = body.map((l) => `+${l}`).join("\n");
-              return `diff --git a/${filePath} b/${filePath}\nnew file mode 100644\n--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${body.length} @@\n${prefixed}`;
+              return `${header}\n--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${body.length} @@\n${prefixed}`;
             }
+            const header = `diff --git a/${filePath} b/${filePath}\ndeleted file mode 100644`;
+            if (body.length === 0) return header;
             const prefixed = body.map((l) => `-${l}`).join("\n");
-            return `diff --git a/${filePath} b/${filePath}\ndeleted file mode 100644\n--- a/${filePath}\n+++ /dev/null\n@@ -1,${body.length} +0,0 @@\n${prefixed}`;
+            return `${header}\n--- a/${filePath}\n+++ /dev/null\n@@ -1,${body.length} +0,0 @@\n${prefixed}`;
           }
           const cleaned = diff
-            .replace(/\n\nMoved to: [^\n]*\n?$/, "")
+            .replace(/(?:\n\n|^)Moved to: [^\n]*\n?$/, "")
             .replace(/\n$/, "");
           const targetPath = movePath || filePath;
-          if (
-            filePath &&
-            /^@@\s+-\d+/m.test(cleaned) &&
-            !cleaned.startsWith("diff --git ")
-          ) {
-            return `diff --git a/${filePath} b/${targetPath}\n--- a/${filePath}\n+++ b/${targetPath}\n${cleaned}`;
+          if (filePath && !cleaned.startsWith("diff --git ")) {
+            if (/^@@\s+-\d+/m.test(cleaned)) {
+              return `diff --git a/${filePath} b/${targetPath}\n--- a/${filePath}\n+++ b/${targetPath}\n${cleaned}`;
+            }
+            if (movePath) {
+              return `diff --git a/${filePath} b/${movePath}\nrename from ${filePath}\nrename to ${movePath}`;
+            }
           }
-          return diff;
+          return cleaned;
         })
+        .filter(Boolean)
         .join("\n");
       return tool({
         title: "Edit files",

@@ -1130,6 +1130,21 @@ it("formats added and deleted Codex file changes as unified hunks even when cont
             status: "completed",
             changes: [
               {
+                path: "empty.ts",
+                kind: { type: "add" },
+                diff: "",
+              },
+              {
+                path: "empty-gone.ts",
+                kind: { type: "delete" },
+                diff: "",
+              },
+              {
+                path: "moved-only.ts",
+                kind: { type: "update", move_path: "moved-dest.ts" },
+                diff: "Moved to: moved-dest.ts\n",
+              },
+              {
                 path: "fix.patch",
                 kind: { type: "add" },
                 diff: "@@ -1 +1 @@\n-old\n+new\n",
@@ -1161,6 +1176,13 @@ it("formats added and deleted Codex file changes as unified hunks even when cont
   if (tool?.type !== "tool") return;
   expect(tool.output).toBe(
     [
+      "diff --git a/empty.ts b/empty.ts",
+      "new file mode 100644",
+      "diff --git a/empty-gone.ts b/empty-gone.ts",
+      "deleted file mode 100644",
+      "diff --git a/moved-only.ts b/moved-dest.ts",
+      "rename from moved-only.ts",
+      "rename to moved-dest.ts",
       "diff --git a/fix.patch b/fix.patch",
       "new file mode 100644",
       "--- /dev/null",

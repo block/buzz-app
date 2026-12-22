@@ -1570,11 +1570,11 @@ it("preserves scroll and restores interaction after dismissing an enlarged photo
     const user = userEvent.setup();
     await user.click(trigger);
     await waitFor(() =>
-      expect(screen.getByAltText("Photo person")).toBeVisible(),
+      expect(screen.getByRole("img", { name: "Photo person" })).toBeVisible(),
     );
     expect(scroller.scrollTop).toBe(240);
     expect(screen.getByRole("button", { name: "Close photo" })).toHaveFocus();
-    await user.click(screen.getByAltText("Photo person"));
+    await user.click(screen.getByRole("img", { name: "Photo person" }));
     expect(screen.getByRole("button", { name: "Close photo" })).toBeVisible();
     await user.click(document.body);
     await waitFor(() => expect(trigger.closest("[inert]")).toBeNull());

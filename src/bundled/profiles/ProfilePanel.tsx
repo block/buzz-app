@@ -1,4 +1,5 @@
 import { useAvatarsStill } from "../../features/agents/PackedAgentAvatar";
+import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { StillFrame } from "../../shared/design-system/ui/StillFrame";
 import {
   otherVerifiedName,
@@ -105,6 +106,7 @@ import { buzzLinkTarget } from "../../features/navigation/buzz-links";
 import type { NavigationScope } from "../../features/navigation/targets";
 import { avatarMedia, avatarSource } from "../../shared/avatar-source";
 
+const PhotoButton = motion.create(SurfaceButton);
 const noSubscribe = () => () => {};
 const emptyAgentTypes = Object.freeze([]);
 /** This session's community, which targets opened from the panel stay in. */
@@ -911,7 +913,7 @@ function ProfileDetails({
         >
           <ProfileBackdrop src={picture} panelArtwork />
           <ProfileStatusBubble session={session} pubkey={pubkey} />
-          <motion.button
+          <PhotoButton
             layoutId={photoId}
             transition={photoTransition}
             ref={photoButton}
@@ -939,7 +941,7 @@ function ProfileDetails({
               statusBadge={presence === "unknown" ? undefined : presence}
               {...(presenceLabel ? { statusTooltip: presenceLabel } : {})}
             />
-          </motion.button>
+          </PhotoButton>
           <div className={styles.identity}>
             <h2 className="text-heading">
               {displayAgent && <RobotIcon className={styles.agentIcon} />}
@@ -1193,7 +1195,7 @@ function ProfileDetails({
                   {avatarsStill ? (
                     <StillFrame key={photoSrc} src={photoSrc} />
                   ) : (
-                    <img src={photoSrc} alt={name} />
+                    <img src={photoSrc} alt="" />
                   )}
                 </motion.div>
                 <div className={styles.photoClose}>

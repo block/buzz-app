@@ -532,6 +532,8 @@ for (const placement of ["inline", "side", "dialog"]) {
     page,
     browserName,
   }) => {
+    if (placement === "side")
+      await page.emulateMedia({ reducedMotion: "no-preference" });
     // Relay URLs need not reveal that the response is animated.
     if (placement === "dialog")
       await page.route("**/design-system/assets/avatar.png", (route) =>
@@ -615,10 +617,11 @@ for (const placement of ["inline", "side", "dialog"]) {
       );
       await expect(closePhoto).toBeFocused();
       await expect(closeDialog).toBeHidden();
-    }
-    await closePhoto.click();
+      await page.keyboard.press("Enter");
+    } else await closePhoto.click();
     await expect(enlarge).toBeFocused();
     if (placement === "dialog") {
+      await expect(enlarge).toHaveCSS("outline-style", "solid");
       await closeDialog.click();
       await expect(enlarge).toBeHidden();
     }

@@ -950,7 +950,7 @@ it("loads a transcript opened in a PanelWorkspace local tab and pauses while cov
   expect(read).toHaveBeenCalledTimes(3);
 });
 
-it("shows every reply and person's prompt, or folds them once all are open", async () => {
+it("opens the newest three turns' replies and prompts, and shows or folds them all", async () => {
   const turn = (index: number): TranscriptTurn => ({
     turnId: `t${index}`,
     channelId: "ch",
@@ -967,7 +967,8 @@ it("shows every reply and person's prompt, or folds them once all are open", asy
         id: `p${index}`,
         at: index,
         type: "prompt",
-        author: "Sam",
+        // The name has not loaded yet.
+        authorPubkey: "a".repeat(64),
         text: "Ship it.",
         sections: [],
         steer: false,
@@ -995,6 +996,21 @@ it("shows every reply and person's prompt, or folds them once all are open", asy
       },
     ],
   });
+  // A timer's turn has nothing to read, so it doesn't count.
+  const quiet: TranscriptTurn = {
+    ...turn(0),
+    turnId: "quiet",
+    items: [
+      {
+        id: "timer",
+        at: 0,
+        type: "prompt",
+        text: "Timer fired.",
+        sections: [],
+        steer: false,
+      },
+    ],
+  };
   const { calls, read } = reads<Transcript>();
   render(
     <TranscriptPanel
@@ -1017,17 +1033,25 @@ it("shows every reply and person's prompt, or folds them once all are open", asy
       await vi.advanceTimersByTimeAsync(0);
     });
 
-  await settle(nth(calls, 0), { turns: [2, 3, 4, 5].map(turn) });
-  expect(open()).toEqual(["p3", "m3", "p4", "m4", "p5", "m5"]);
+  await settle(nth(calls, 0), {
+    turns: [turn(2), turn(3), turn(4), quiet, turn(5)],
+  });
+  const newest = ["p3", "m3", "p4", "m4", "p5", "m5"];
+  expect(open()).toEqual(newest);
+
+  // Rows already open stay open as more turns arrive.
+  await press("Refresh transcript");
+  await settle(nth(calls, 1), { turns: [2, 3, 4, 5, 6].map(turn) });
+  expect(open()).toEqual([...newest, "p6", "m6"]);
 
   await press("Show all replies");
-  const all = ["p2", "m2", "p3", "m3", "p4", "m4", "p5", "m5"];
+  const all = ["p2", "m2", ...newest, "p6", "m6"];
   expect(open()).toEqual(all);
   expect(screen.getByText("All replies shown")).toHaveRole("status");
 
   // Earlier turns loaded after that choice follow it.
   await press("Refresh transcript");
-  await settle(nth(calls, 1), { turns: [1, 2, 3, 4, 5].map(turn) });
+  await settle(nth(calls, 2), { turns: [1, 2, 3, 4, 5, 6].map(turn) });
   expect(open()).toEqual(["p1", "m1", ...all]);
 
   await press("Fold replies");
@@ -1035,8 +1059,8 @@ it("shows every reply and person's prompt, or folds them once all are open", asy
 
   // A reply that arrives later still opens, and leaves the rest to show.
   await press("Refresh transcript");
-  await settle(nth(calls, 2), { turns: [1, 2, 3, 4, 5, 6].map(turn) });
-  expect(open()).toEqual(["p6", "m6"]);
+  await settle(nth(calls, 3), { turns: [1, 2, 3, 4, 5, 6, 7].map(turn) });
+  expect(open()).toEqual(["p7", "m7"]);
   expect(
     screen.getByRole("button", { name: "Show all replies" }),
   ).toBeInTheDocument();

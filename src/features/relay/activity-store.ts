@@ -651,6 +651,9 @@ export class ActivityStore {
   /** Latest `readSeq` (`since` or `fill`) that updated each row key, preventing
    * a slower POST's echoed rows from overwriting a newer `since` read. */
   private readonly rowReadSeq = new Map<string, number>();
+  /** `readSeq` of the latest `fill`, which answers for every row, listed or
+   * not. */
+  private fillReadSeq = 0;
   // Only callers retain the marks whose outcomes they need.
   private readonly applied = new WeakSet<ReadIntent>();
 
@@ -1297,17 +1300,18 @@ export class ActivityStore {
       const retracted = this.list.retract(this.deleted);
       const accessChanged = this.hideLost();
       // Answered from before the loss: ask what is there now.
-      if (losses !== this.losses && (retracted || this.hidden.size))
-        this.again = true;
+      if (losses !== this.losses && retracted) this.again = true;
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
         for (const row of [...page.rows, ...page.removed])
           this.rowReadSeq.set(activityRowKey(row), readSeq);
+        // A conversation's threads leave with it.
+        for (const { kind, id } of page.removed)
+          if (kind !== "thread") this.rowReadSeq.set(`left:${id}`, readSeq);
       } else {
         this.rowReadSeq.clear();
-        for (const row of this.list.rows.values())
-          this.rowReadSeq.set(activityRowKey(row), readSeq);
+        this.fillReadSeq = readSeq;
       }
       this.readCounts[page ? "since" : "fill"]++;
       this.healthSeq++;
@@ -1581,6 +1585,23 @@ export class ActivityStore {
     }
   }
 
+  private readSeqOf(key: string) {
+    return Math.max(this.fillReadSeq, this.rowReadSeq.get(key) ?? 0);
+  }
+
+  /** The mark still waiting that `intent` repeats, unless a later one for the
+   * same row follows it. */
+  waiting(intent: ReadIntent): ReadIntent | undefined {
+    const scope = scopeKeyOf(intent.target);
+    const last = [...this.heldInFlight, ...this.held]
+      .filter((entry) => scopeKeyOf(entry.intent.target) === scope)
+      .at(-1)?.intent;
+    return last &&
+      JSON.stringify(intentWire(last)) === JSON.stringify(intentWire(intent))
+      ? last
+      : undefined;
+  }
+
   /** Resolves once every dispatched write currently in flight has settled. */
   whenFlushed = (): Promise<void> => this.writing.then(() => {});
 
@@ -1593,7 +1614,10 @@ export class ActivityStore {
     const applied: ActivityRow[] = [];
     for (const row of rows) {
       const key = activityRowKey(row);
-      const lastSeq = this.rowReadSeq.get(key) ?? 0;
+      const lastSeq = Math.max(
+        this.readSeqOf(key),
+        this.rowReadSeq.get(`left:${row.channelId}`) ?? 0,
+      );
       if (lastSeq > readSeqAtDispatch || !this.canRead(row.channelId)) continue;
       this.list.put(row, true);
       // Writes can keep deferring the list read that clears these timestamps.
@@ -1669,8 +1693,7 @@ export class ActivityStore {
             const row = this.list.rowFor(entry.intent);
             const newerRead =
               row !== undefined &&
-              (this.rowReadSeq.get(activityRowKey(row)) ?? 0) >
-                readSeqAtDispatch;
+              this.readSeqOf(activityRowKey(row)) > readSeqAtDispatch;
             if (newerRead || !this.list.matches(entry)) return;
             if (
               entry.intent.type === "mark_unread" &&

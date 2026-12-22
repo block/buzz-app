@@ -1109,13 +1109,14 @@ function unheld(
     message_id?: string;
   };
   const marks: Mark[] = [];
-  const relay = { refuses: false };
+  const relay = { refuses: false, fails: false };
   const activityApi: ActivityApiHost = {
     async request(_path, body) {
       if (body === undefined)
         return Response.json({ rows: [], totals: null, marker: "100.6" });
       const { intents } = body as { intents: Mark[] };
       marks.push(...intents);
+      if (relay.fails) return new Response(null, { status: 503 });
       if (relay.refuses)
         return Response.json({
           outcomes: intents.map(() => "blocked"),
@@ -1124,7 +1125,11 @@ function unheld(
       const echoed = intents.flatMap(({ type, target }) =>
         rows
           .filter(({ id }) => id === (target.root_id ?? target.channel_id))
-          .map((row) => ({ ...row, unread: type === "mark_unread" })),
+          .map((row) => ({
+            ...row,
+            // Reading one message leaves its row as it was.
+            unread: type === "mark_read" ? row.unread : type === "mark_unread",
+          })),
       );
       return Response.json(applied(intents.length, echoed));
     },
@@ -1272,9 +1277,11 @@ it.each([
     expect(others).toEqual([]);
     await h.session.unread.markReadThrough(item?.readThrough ?? []);
     await vi.waitFor(() =>
-      expect(h.marks).toMatchObject([
-        { target: { root_id: ROOT }, message_id: reply.id },
-      ]),
+      expect(h.marks.at(-1)).toMatchObject({
+        type: "mark_through",
+        target: { root_id: ROOT },
+        message_id: reply.id,
+      }),
     );
     expect(h.items().map(hasUnread)).toEqual([false]);
   },
@@ -1298,6 +1305,100 @@ it("Activity shows a thread whose first message is missing once when the relay p
   expect(item).toMatchObject({ preview: "newer", unreadCount: 2 });
   expect(others).toEqual([]);
   await h.session.unread.markReadThrough(item?.readThrough ?? []);
+  expect(h.items().map(hasUnread)).toEqual([false]);
+});
+
+it("Activity shows one item for a thread whose first message is missing, with every held reply, until the relay reads it", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+  const reply = (text: string, at: number, tagged: boolean) =>
+    message(peer, CHANNEL, text, at, [
+      ["e", ROOT, "", "reply"],
+      ...(tagged ? [["p", viewer.pubkey]] : []),
+    ]);
+  const replies = [
+    reply("first", 20, true),
+    reply("second", 21, true),
+    reply("third", 22, false),
+  ];
+  const latest = replies[2]?.id as string;
+  const h = unheld(
+    [
+      conversationRow(CHANNEL, { unread: false }),
+      threadRow(ROOT, CHANNEL, { preview: latest, text: "third" }),
+    ],
+    undefined,
+    viewer,
+  );
+  h.receive(replies);
+  await h.session.unread.ensure();
+  expect(h.items()).toMatchObject([
+    {
+      target: { kind: "thread", rootId: ROOT },
+      preview: "third",
+      messageId: replies[0]?.id,
+      messageIds: replies.map(({ id }) => id),
+      unreadCount: 3,
+      mention: { unreadCount: 2 },
+    },
+  ]);
+  await h.session.unread.markReadThrough(h.items()[0]?.readThrough ?? []);
+  expect(h.marks.at(-1)).toMatchObject({
+    type: "mark_through",
+    message_id: latest,
+  });
+  expect(h.items().map(hasUnread)).toEqual([false]);
+});
+
+it("Activity keeps one item for a held reply when the relay lists its thread later", async () => {
+  const viewer = keypair();
+  const rows: ReturnType<typeof threadRow>[] = [];
+  const h = unheld(rows, undefined, viewer);
+  h.receive([
+    message(h.peer, CHANNEL, "tagged", 20, [
+      ["e", ROOT, "", "reply"],
+      ["p", viewer.pubkey],
+    ]),
+  ]);
+  await h.session.unread.ensure();
+  const [held] = h.items();
+  expect(held).toMatchObject({ preview: "tagged" });
+  rows.push(threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "newer" }));
+  await h.session.unread.markReadThrough(held?.readThrough ?? []);
+  await vi.waitFor(() =>
+    expect(h.items()).toMatchObject([{ preview: "newer" }]),
+  );
+});
+
+it("reading a DM whose message is not held fails unless the relay applies it", async () => {
+  const h = unheld([
+    conversationRow(DM, { kind: "dm", preview: hex("1"), text: "hello" }),
+  ]);
+  await h.session.unread.ensure();
+  h.relay.refuses = true;
+  const read = h.session.unread.prepareChannelRead(DM);
+  await expect(read()).rejects.toThrow("hasn't saved");
+  expect(h.items().map(hasUnread)).toEqual([true]);
+  h.relay.refuses = false;
+  await read();
+  expect(h.items().map(hasUnread)).toEqual([false]);
+});
+
+it("repeating a mark that is still waiting sends it once", async () => {
+  const h = unheld([
+    threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "answer" }),
+  ]);
+  await h.session.unread.ensure();
+  const read = () =>
+    h.session.unread.markReadThrough(h.items()[0]?.readThrough ?? []);
+  vi.useFakeTimers();
+  h.relay.fails = true;
+  await expect(read()).rejects.toThrow("hasn't saved");
+  await expect(read()).rejects.toThrow("hasn't saved");
+  expect(h.marks).toHaveLength(1);
+  h.relay.fails = false;
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.marks).toHaveLength(2);
   expect(h.items().map(hasUnread)).toEqual([false]);
 });
 

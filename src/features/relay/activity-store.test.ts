@@ -2661,6 +2661,66 @@ test("a channel lost only here stays hidden and unsaved, and is back once it can
   expect(shown(restarted)).toContain(`dm:${DM}`);
 });
 
+test("a DM the channel list doesn't have yet when the first read answers shows once it does", async () => {
+  const relay = scriptedRelay();
+  let listed = false;
+  const storage = memoryStorage({
+    v: 1,
+    marker: "5",
+    rows: [conversationRow(CHANNEL)],
+    totals: totals(),
+  });
+  const store = createTestStore({
+    host: relay.host,
+    storage,
+    canRead: (id) => listed || id !== DM,
+  });
+  relay.read({
+    rows: [conversationRow(DM, { kind: "dm", text: "new" })],
+    totals: totals({ dm: 1 }),
+    marker: "6",
+  });
+  await store.sync();
+  expect(store.snapshot().rows.has(`dm:${DM}`)).toBe(false);
+  listed = true;
+  relay.read({ rows: [], totals: null, marker: "7" });
+  await store.sync();
+  expect(store.snapshot().rows.has(`dm:${DM}`)).toBe(true);
+  expect(relay.reads().at(-1)?.path).toContain("since=6");
+  expect(storage.value).not.toHaveProperty("partial");
+});
+
+test.each([
+  ["left its conversation", { removed: [{ kind: "channel", id: CHANNEL }] }],
+  ["is not in a full read", { reset: true }],
+])(
+  "a late write answer never brings back a thread that %s",
+  async (_, page) => {
+    const relay = scriptedRelay();
+    const rows = [conversationRow(CHANNEL), threadRow(ROOT, CHANNEL)];
+    const store = createTestStore({
+      host: relay.host,
+      storage: memoryStorage(),
+      carried: true,
+      nipRsSettled: true,
+    });
+    relay.read({ rows, totals: totals({ thread: 1 }), marker: "5" });
+    await store.sync();
+    const held = holdWrites(relay);
+    relay.write(applied(1, rows));
+    const target = { channelId: CHANNEL, rootId: ROOT };
+    const sending = store.send([{ type: "mark_unread", target }]);
+    await vi.waitFor(() => expect(held.waiting()).toBe(true));
+    relay.read({ rows: [], totals: totals(), marker: "6", ...page });
+    if ("reset" in page)
+      relay.read({ rows: [], totals: totals(), marker: "7" });
+    await store.sync();
+    held.release();
+    await sending;
+    expect([...store.snapshot().rows.keys()]).toEqual([]);
+  },
+);
+
 test.each(["send", "carry"] as const)(
   "a late answer to %s never brings back a deleted message or a lost channel",
   async (writer) => {

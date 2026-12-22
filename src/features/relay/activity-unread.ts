@@ -241,13 +241,6 @@ const readOnRelay = (row: ActivityRow | undefined) =>
 function itemReadOnRelay(item: InboxItem, index: RowIndex): boolean {
   if (item.target.kind === "thread")
     return readOnRelay(index.thread.get(item.target.rootId));
-  if (item.target.kind === "message" && item.rootUnknown) {
-    // Its thread's row, which previews it, not the channel's.
-    const thread = index.threads
-      .get(item.channelId)
-      ?.find(({ preview }) => preview?.id === item.latestMessageId);
-    if (thread) return readOnRelay(thread);
-  }
   const conversation = index.conversation.get(item.channelId);
   if (!readOnRelay(conversation)) return false;
   if (conversation?.kind !== "dm") return true;
@@ -848,6 +841,29 @@ class UnreadMarks {
   }
 }
 
+/** Sends marks no local read state shows, and fails unless the relay applied
+ * them. Run again, it sends none that was applied or is still waiting. */
+function relaySave(
+  store: ActivityStore,
+  sent: readonly ReadIntent[],
+  captured: ReadonlyMap<ReadIntent, CapturedRowPreview>,
+) {
+  let marks = sent;
+  return async () => {
+    const fresh: ReadIntent[] = [];
+    marks = marks.map((mark) => {
+      if (store.wasApplied(mark)) return mark;
+      const waiting = store.waiting(mark);
+      if (!waiting) fresh.push(mark);
+      return waiting ?? mark;
+    });
+    await store.send(fresh, captured);
+    await store.whenFlushed();
+    if (!marks.every((mark) => store.wasApplied(mark)))
+      throw new Error("The relay hasn't saved this yet. Try again.");
+  };
+}
+
 /** Saves a mark on the relay alone, for a row it lists whose messages this
  * device does not hold: they have no local read state. Throws when prepared,
  * and refuses when run, if the viewer may no longer read the channel; also
@@ -862,16 +878,13 @@ function relayOnlyMark(
   sent: readonly ReadIntent[],
 ) {
   base.prepareChannelRead?.(channelId);
-  const captured = captureRowPreviews(rows, sent);
+  const save = relaySave(store, sent, captureRowPreviews(rows, sent));
   const before = sent.map(({ target }) => marked.of(target));
   return async (): Promise<ReadMutationResult> => {
     base.prepareChannelRead?.(channelId);
     if (sent.some(({ target }, at) => marked.of(target) !== before[at]))
       throw new Error("Marked unread since this read was prepared");
-    await store.send(sent, captured);
-    await store.whenFlushed();
-    if (!sent.every((intent) => store.wasApplied(intent)))
-      throw new Error("The relay hasn't saved this yet. Try again.");
+    await save();
     return {
       operationId: `relay-only:${channelId}:${Date.now()}`,
       durability: "saved",
@@ -1023,6 +1036,29 @@ function rowMarks(
       return result;
     };
   };
+  /** `after`, but done only once the relay applied the marks for messages not
+   * held here, which the local save says nothing about. */
+  const afterRelay = (
+    run: () => Promise<ReadMutationResult>,
+    sent: readonly ReadIntent[],
+  ) => {
+    const unheld =
+      display === "relay" && rows.loaded()
+        ? sent.filter((mark) => "messageId" in mark && !event(mark.messageId))
+        : [];
+    const local = after(
+      run,
+      sent.filter((mark) => !unheld.includes(mark)),
+    );
+    if (!unheld.length) return local;
+    const save = relaySave(store, unheld, captureRowPreviews(rows, unheld));
+    return async () => {
+      for (const { target } of unheld) touchScope(target);
+      const result = await local();
+      await save();
+      return result;
+    };
+  };
   const relayOnlyThread = (channelId: string, rootId: string) => {
     if (display !== "relay" || !rows.loaded() || event(rootId)) return;
     const row = rows.row({ kind: "thread", channelId, rootId });
@@ -1042,7 +1078,7 @@ function rowMarks(
         intents.channel(channelId),
       )(),
     prepareChannelRead: (channelId: string, rootId?: string) =>
-      after(
+      afterRelay(
         base.prepareChannelRead(channelId, rootId),
         rootId
           ? intents.throughRow({ kind: "thread", channelId, rootId })

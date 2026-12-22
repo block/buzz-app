@@ -200,7 +200,7 @@ export function createChannelDetails({
       ? await rosterAuthors(id, signal)
       : [relayAuthor];
     const events = await reader.read(
-      currentStateFilters(id, relayAuthor, authors.length),
+      currentStateFilters(held, id, relayAuthor, authors),
       { signal, fresh: true, priority: "foreground" },
     );
     signal.throwIfAborted();

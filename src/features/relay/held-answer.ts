@@ -15,24 +15,36 @@ export type HeldAnswer = (id: string) =>
 export const MEMBERSHIP_UNCONFIRMED =
   "Channel membership is changing; refresh and retry";
 
+/** Whether `error` says a channel's membership has no final answer yet. The
+ * session throws it as a deferral a send can wait on, so its class differs. */
+export const membershipUnconfirmed = (error: unknown): error is Error =>
+  error instanceof Error && error.message === MEMBERSHIP_UNCONFIRMED;
+
 /** The reads a decision about a channel's permissions or roles is made from:
  * its metadata, its admin list, and its current kind:39002, all at writer
  * consistency. The roster read names no `authors`, so it returns the channel's
  * current list whoever signed it, and a replica that lags a handoff (or a
  * viewer demoted by the next authority) cannot stand in for it; a relay that
  * still keeps several lists returns them all, and discovery picks among them.
- * `authors` is only how many lists to ask for. */
+ * `authors` is then only how many lists to ask for. Without `held` no channel
+ * has an authority, and the read names `authors`: an older relay scans every
+ * channel's list for a read that names none. */
 export function currentStateFilters(
+  held: HeldAnswer | undefined,
   id: string,
   relayAuthor: string,
-  authors: number,
+  authors: readonly string[],
 ): ReadFilter[] {
   return [39000, 39001, 39002].map((kind) => ({
     kinds: [kind],
     consistency: "strong" as const,
-    ...(kind === 39002 ? {} : { authors: [relayAuthor] }),
+    ...(kind !== 39002
+      ? { authors: [relayAuthor] }
+      : held
+        ? {}
+        : { authors: [...authors] }),
     "#d": [id],
-    limit: kind === 39002 ? authors : 1,
+    limit: kind === 39002 ? authors.length : 1,
   }));
 }
 
@@ -71,9 +83,9 @@ export function settledRoster(
 
 /** Applies a response's metadata and roster, then returns its events with the
  * roster replaced by the one that counts, with that roster's signer, or
- * throws if the answer isn't final or the one that counts is not the newest
- * list the response returned. Without `held` (nothing to ask) the
- * response stands: its newest roster, from one of `authors`. */
+ * throws if the answer isn't final, the response returned no list, or the one
+ * that counts is older than the newest it returned. Without `held` (nothing to
+ * ask) the response stands: its newest roster, from one of `authors`. */
 export function decidedFrom(
   held: HeldAnswer | undefined,
   apply: (events: readonly RelayEvent[]) => void,
@@ -94,13 +106,14 @@ export function decidedFrom(
   const roster = settledRoster(held, id);
   // Discovery may not take the newest list the read returned (a handoff chain
   // this session missed, such as A to B and back to A), and then keeps an
-  // older one. That older list is not what the writer just answered: decide
-  // only when the settled roster is the newest returned, never from an older
-  // list than the read found.
+  // older one. That older list is not what the writer just answered, so it
+  // decides nothing. A newer one does: it arrived live while the read was in
+  // flight. A response with no list doesn't show the channel's roster to the
+  // viewer at all, whatever this session still holds.
   const returned = events
     .filter((event) => event.kind === 39002)
     .reduce<RelayEvent | undefined>(newer, undefined);
-  if (!roster || roster.id !== returned?.id)
+  if (!roster || !returned || newer(roster, returned) !== roster)
     throw new Error(MEMBERSHIP_UNCONFIRMED);
   return { events: [...others, roster], signer: roster.pubkey };
 }

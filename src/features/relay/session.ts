@@ -166,7 +166,7 @@ import type {
   LiveSubscription,
 } from "./live";
 import { RESUME_READ_AGE } from "./live";
-import type { HeldAnswer } from "./held-answer";
+import { MEMBERSHIP_UNCONFIRMED, type HeldAnswer } from "./held-answer";
 import {
   hasEventProof,
   hasTag,
@@ -3146,9 +3146,7 @@ export function createRelaySession(
     const answer = queries.membership(channelId);
     const current = queries.currentRoster(channelId);
     if (answer?.status !== "settled" || current?.status !== "settled")
-      throw new PublishDeferred(
-        "Channel membership is changing; refresh and retry",
-      );
+      throw new PublishDeferred(MEMBERSHIP_UNCONFIRMED);
     return { signer: answer.signer, authors: current.authors };
   }
   const channelWrites = createChannelWrites(

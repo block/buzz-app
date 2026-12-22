@@ -11,7 +11,7 @@ import { openMetadata } from "./discovery";
 import {
   currentStateFilters,
   decidedFrom,
-  MEMBERSHIP_UNCONFIRMED,
+  membershipUnconfirmed,
   newestRoster,
   settledRoster,
   type HeldAnswer,
@@ -254,12 +254,12 @@ export function createChannelLifecycle({
   async function readCurrentState(
     id: string,
     signal: AbortSignal,
-    authors: number,
+    authors: readonly string[],
   ) {
     if (!reader)
       throw new Error("Channel actions are unavailable on this connection");
     const events = await reader.read(
-      currentStateFilters(id, relayAuthor, authors),
+      currentStateFilters(held, id, relayAuthor, authors),
       { signal, fresh: true, priority: "foreground" },
     );
     signal.throwIfAborted();
@@ -281,7 +281,7 @@ export function createChannelLifecycle({
     // A handoff still being followed is no answer: unconfirmed, which
     // refreshing channels resolves, not a failure of the action.
     const unresolved = (error: unknown) =>
-      error instanceof Error && error.message === MEMBERSHIP_UNCONFIRMED
+      membershipUnconfirmed(error)
         ? new ChannelLifecycleStale(error.message)
         : error;
     const authors = rosterAuthors
@@ -293,8 +293,7 @@ export function createChannelLifecycle({
     // consistency without `authors`, and from the roster discovery holds once
     // the response is applied; a refused or changing answer is unconfirmed,
     // not a "no".
-    const read3 =
-      records ?? (await readCurrentState(id, signal, authors.length));
+    const read3 = records ?? (await readCurrentState(id, signal, authors));
     let decided: ReturnType<typeof decidedFrom>;
     try {
       decided = records
@@ -721,8 +720,9 @@ export function createChannelLifecycle({
               // returns only the former. The newest list is applied, an
               // omission included, and decides. The signer lookup can share a
               // read the session retires too, so it is part of the
-              // confirmation, not a step before it.
-              const [authors, events] = await reread(signal, async () => {
+              // confirmation, not a step before it. A handoff still being
+              // followed is no answer yet: the next check asks again.
+              const answer = await reread(signal, async () => {
                 if (held) {
                   const metadata = await read([39000], id, signal, false, true);
                   const channel = lifecycleRecord(
@@ -748,7 +748,12 @@ export function createChannelLifecycle({
                     asked,
                   ),
                 ] as const;
+              }).catch((error: unknown) => {
+                if (membershipUnconfirmed(error)) return undefined;
+                throw error;
               });
+              if (!answer) continue;
+              const [authors, events] = answer;
               const roster = newestRoster(events, id, authors);
               if (roster) {
                 acceptDiscovery([roster]);

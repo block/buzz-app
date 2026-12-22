@@ -233,8 +233,7 @@ it.each(["admin", "member", "guest", "remove"] as const)(
       [39000, 39001, 39002].map((kind) => ({
         kinds: [kind],
         consistency: "strong",
-        // The roster read names no authors: it returns the current list.
-        ...(kind === 39002 ? {} : { authors: [author] }),
+        authors: [author],
         "#d": [id],
         limit: 1,
       })),

@@ -2767,8 +2767,12 @@ it("reopens a long thread with the message found before, until it asks again", a
 });
 
 it("pages past the viewer's nested replies, even ones sent in the same second", async () => {
+  // On the first page, so the view doesn't page on to find it.
+  const parent = message(author, channel, "parent", 701, [
+    ["e", root.id, "", "reply"],
+  ]);
   const nested = Array.from({ length: 60 }, (_, n) =>
-    mine(`nested ${n}`, 700, reply(n % 9).id),
+    mine(`nested ${n}`, 700, parent.id),
   );
   // Sent in one second, so only the offset orders them. One of the others has
   // a lower ID, so the relay lists it first.
@@ -2784,11 +2788,11 @@ it("pages past the viewer's nested replies, even ones sent in the same second", 
         ["e", root.id, "", "reply"],
       ]),
     );
-  const h = await longThread([...nested, ...pair]);
+  const h = await longThread([parent, ...nested, ...pair]);
   const view = h.session.thread(channel, root.id, lookingUp);
   await view.refresh();
   // The newest page holds only nested replies of theirs, which settle nothing.
-  expect(view.snapshot().replies.every((row) => row.createdAt === 700)).toBe(
+  expect(view.snapshot().replies.every((row) => row.createdAt >= 700)).toBe(
     true,
   );
   await vi.waitFor(() =>

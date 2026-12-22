@@ -56,11 +56,16 @@ import {
   useUnreadFirstPreference,
 } from "../features/search/unread-first-preference";
 import {
+  setNewChannelsPrivatePreference,
+  useNewChannelsPrivatePreference,
+} from "../features/channels/new-channel-privacy-preference";
+import {
   setMessageSortPreference,
   useMessageSortPreference,
 } from "../features/search/message-sort-preference";
 import { macWebKit } from "../features/messages/mac-webkit";
 import { smoothWheelPreference } from "../features/messages/smooth-wheel-preference";
+import { animateAvatarsPreference } from "../features/profiles/animate-avatars-preference";
 import { SwitchPreferenceRow } from "../shared/design-system/ui/SwitchPreferenceRow";
 import {
   setOpenLinksInBrowser,
@@ -130,10 +135,13 @@ export function AppearanceSettings({
   const autocorrect = useMessageAutocorrectPreference();
   const smoothWheel = smoothWheelPreference.usePreference();
   const smoothWheelError = smoothWheelPreference.useSaveError();
+  const animateAvatars = animateAvatarsPreference.usePreference();
+  const animateAvatarsError = animateAvatarsPreference.useSaveError();
   const markdownAsTyped = useMarkdownAsTypedPreference();
   const emoticons = useEmoticonPreference();
   const unreadFirst = useUnreadFirstPreference();
   const linksInBrowser = useOpenLinksInBrowser();
+  const newChannelsPrivate = useNewChannelsPrivatePreference();
   const messageSort = useMessageSortPreference();
   const clock = useClockPreference();
   const names = useNamePreference();
@@ -366,6 +374,12 @@ export function AppearanceSettings({
             onCheckedChange={(localTimeDetails) =>
               setClockPreference({ localTimeDetails })
             }
+          />
+          <SwitchPreferenceRow
+            label="Animate avatars"
+            description="Agents’ animated pictures play once when they open or you point at them. Off keeps every avatar still, and so does Reduce motion."
+            checked={animateAvatars}
+            onCheckedChange={animateAvatarsPreference.set}
           />
           {smoothWheelAvailable && (
             <SwitchPreferenceRow
@@ -624,6 +638,33 @@ export function AppearanceSettings({
               onCheckedChange={setEmoticonPreference}
             />
             <SwitchPreferenceRow
+              label="Start new channels as private"
+              description="New channel opens with Private turned on, so only members you add have access. You can still turn it off before creating a channel."
+              checked={newChannelsPrivate.enabled}
+              onCheckedChange={setNewChannelsPrivatePreference}
+              feedback={
+                newChannelsPrivate.unsaved && (
+                  <>
+                    <p role="alert">
+                      This choice is active, but could not be saved on this
+                      device.
+                    </p>
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() =>
+                        setNewChannelsPrivatePreference(
+                          newChannelsPrivate.enabled,
+                        )
+                      }
+                    >
+                      Retry saving channel privacy preference
+                    </Button>
+                  </>
+                )
+              }
+            />
+            <SwitchPreferenceRow
               label="Show unread first in search"
               description="With nothing typed, search leads with unread channels and DMs and selects the newest."
               checked={unreadFirst.enabled}
@@ -721,6 +762,20 @@ export function AppearanceSettings({
               }
             >
               Retry saving spelling correction
+            </Button>
+          </ToastNotice>
+        )}
+        {active && animateAvatarsError && (
+          <ToastNotice
+            title="Avatar preference wasn’t saved"
+            description={animateAvatarsError}
+          >
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => animateAvatarsPreference.set(animateAvatars)}
+            >
+              Retry saving avatar animation
             </Button>
           </ToastNotice>
         )}

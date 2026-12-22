@@ -1,6 +1,7 @@
 import { test as appTest } from "./fixture.mjs";
 import { expect } from "./playwright-test.mjs";
 import {
+  clickSidebarHeadingAction,
   openPage,
   openSettings,
   closeSettings,
@@ -23,7 +24,7 @@ appTest.use({
 // Real menu hit targets and encrypted preference readback survive a full reload.
 appTest(
   "plugins decorate live rows and persist a custom section sort",
-  async ({ page, app }, testInfo) => {
+  async ({ page, app }) => {
     await page.goto(app.origin);
     await openPage(page, "Messages");
     const section = page.locator('[data-sidebar-section="channels"]');
@@ -37,9 +38,6 @@ appTest(
         )
         .toEqual(ids);
     await expectOrder(["alpha", "beta", "gamma"]);
-    await page.screenshot({
-      path: testInfo.outputPath("sidebar-rows-before.png"),
-    });
     await openSettings(page);
     await selectSettingsSection(page, "Manage plugins");
     await setPluginEnabled(page, "Host row fixture", true);
@@ -55,9 +53,6 @@ appTest(
       options.getByRole("menuitemcheckbox", { name: "Beta first" }),
     ).toBeVisible();
     await animationsSettled(options, { subtree: true });
-    await page.screenshot({
-      path: testInfo.outputPath("sidebar-rows-sort-menu.png"),
-    });
     const saved = page.waitForResponse("**/sidebar-sort");
     await options.getByRole("menuitemradio", { name: "Reverse name" }).click();
     const response = await saved;
@@ -71,9 +66,6 @@ appTest(
     await expect(betaFirst).toHaveAttribute("aria-checked", "true");
     await expectOrder(["beta", "gamma", "alpha"]);
     await animationsSettled(options, { subtree: true });
-    await page.screenshot({
-      path: testInfo.outputPath("sidebar-rows-sort-menu-stacked.png"),
-    });
     await closeMenus(page);
     await page.reload();
     await expectOrder(["beta", "gamma", "alpha"]);
@@ -106,9 +98,6 @@ appTest(
       if ((await toggle.getAttribute("aria-label"))?.startsWith("Show"))
         await toggle.click();
       await expect(beta).toBeVisible();
-      await page.screenshot({
-        path: testInfo.outputPath(`sidebar-rows-after-${width}-${mode}.png`),
-      });
     }
     await openSettings(page);
     await selectSettingsSection(page, "Manage plugins");
@@ -126,7 +115,7 @@ appTest.describe("ordinary Solo rows", () => {
   // its menu hit target and keyboard focus, rather than a substitute component.
   appTest(
     "decorates the complete Solo entry without replacing its host interactions",
-    async ({ page, app }, info) => {
+    async ({ page, app }) => {
       await page.goto(app.origin);
       await openPage(page, "Messages");
       const row = page.locator('[data-solo-destination-id="beta"]');
@@ -180,9 +169,6 @@ appTest.describe("ordinary Solo rows", () => {
         await expect(row).toBeVisible();
         await row.click({ button: "right" });
         await expect(actions).toBeVisible();
-        await page.screenshot({
-          path: info.outputPath(`solo-plugin-row-${width}-${mode}.png`),
-        });
         await page.keyboard.press("Escape");
         await expect(row).toBeFocused();
       }
@@ -331,3 +317,88 @@ appTest(
     await openNestedAndCheck(headerActions, "Text file", "beta:text", "left");
   },
 );
+
+appTest.describe("channel menu in a plugin page", () => {
+  appTest.use({
+    enabledPlugins: ["fixture.sidebar-rows", "fixture.page-placement"],
+  });
+
+  appTest(
+    "opens the Team menu even with its section collapsed",
+    async ({ page, app }) => {
+      await page.goto(app.origin);
+      await openPage(page, "Listed destination");
+      const trigger = page.getByRole("button", { name: "Saved channel" });
+      const section = page.locator('[data-sidebar-section="channels"]');
+      const beta = section.locator('[data-channel-id="beta"]');
+      const menu = page.getByRole("menu", {
+        name: "Actions for Beta",
+        exact: true,
+      });
+      const items = menu.getByRole("menuitem");
+      await beta.click({ button: "right" });
+      await expect(
+        menu.getByRole("menuitem", { name: "Export" }),
+      ).toBeVisible();
+      const expected = await items.allTextContents();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
+      await section.locator("summary").first().click();
+      await expect(beta).toBeHidden();
+      const before = app.report.sidebarPublications?.length ?? 0;
+      await trigger.click({ button: "right" });
+      await expect(menu).toBeVisible();
+      await expect(items).toHaveText(expected);
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+      await expect(
+        page.getByRole("heading", { name: "Listed destination" }),
+      ).toBeVisible();
+      await expect(beta).toBeHidden();
+      expect(app.report.sidebarPublications?.length ?? 0).toBe(before);
+      await trigger.press("Shift+F10");
+      await expect(items).toHaveText(expected);
+      await expect(
+        menu.getByRole("menuitem", { name: "Mark as unread", exact: true }),
+      ).toBeVisible();
+      await menu.getByRole("menuitem", { name: "Mute", exact: true }).click();
+      await expect(menu).toHaveCount(0);
+      await expect
+        .poll(() => app.report.sidebarPublications?.at(-1))
+        .toMatchObject({
+          coordinate: "channel-mutes",
+          blob: { channels: { beta: { muted: true } } },
+        });
+      await expect(trigger).toBeFocused();
+      await section.locator("summary").first().click();
+      await expect(beta).toBeVisible();
+      await clickSidebarHeadingAction(
+        page.getByRole("button", { name: "More actions for Team" }),
+      );
+      await page.getByRole("menuitem", { name: "Filter", exact: true }).click();
+      await page
+        .getByRole("menuitemradio", { name: "Unreads", exact: true })
+        .click();
+      await closeMenus(page);
+      await expect(beta).toBeHidden();
+      await trigger.press("ContextMenu");
+      await expect(
+        menu.getByRole("menuitem", { name: "Unmute", exact: true }),
+      ).toBeVisible();
+      await page.mouse.click(1200, 640);
+      await expect(menu).toHaveCount(0);
+      await expect(beta).toBeHidden();
+      await page.setViewportSize({ width: 390, height: 780 });
+      await page.evaluate(() =>
+        document.documentElement.setAttribute("data-color-mode", "dark"),
+      );
+      await settleShellToggle(page);
+      await trigger.click({ button: "right" });
+      await expect(
+        menu.getByRole("menuitem", { name: "Unmute", exact: true }),
+      ).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(trigger).toBeFocused();
+    },
+  );
+});

@@ -96,7 +96,10 @@ function relayQuery(
 }
 const owners: ReturnType<typeof createRelaySession>[] = [];
 const visitSnapshot = { entry: { id: "visit" }, attempt: {} };
-const threadVisitSnapshot = { entry: { id: "thread-visit" }, attempt: {} };
+const threadVisitSnapshot = {
+  entry: { id: "thread-visit", target: { kind: "conversation" } },
+  attempt: {},
+};
 beforeEach(() => {
   // jsdom has no layout/ResizeObserver. Only geometry is substituted; the page,
   // composer, session, tab store and menu interaction are production owners.
@@ -1860,6 +1863,7 @@ it("keeps a side tab's failed move recoverable after switching tabs", async () =
     undefined,
     {
       writable: true,
+      starWritable: true,
       snapshot: () => current,
       subscribe: (listener: () => void) => {
         listeners.add(listener);
@@ -1886,7 +1890,9 @@ it("keeps a side tab's failed move recoverable after switching tabs", async () =
   );
   (await screen.findByRole("menuitem", { name: "Move to" })).focus();
   await h.user.keyboard("{ArrowRight}");
-  await h.user.click(await screen.findByRole("menuitem", { name: "Work" }));
+  await h.user.click(
+    await screen.findByRole("menuitemradio", { name: "Work" }),
+  );
   expect(await screen.findByText("Chat wasn’t moved")).toBeVisible();
   // Gamma's toolbar unmounts, but the page still owns its recovery.
   await h.user.click(screen.getByRole("tab", { name: "Beta" }));
@@ -1956,6 +1962,7 @@ it("keeps a newer header move recoverable after an earlier one succeeds", async 
     undefined,
     {
       writable: true,
+      starWritable: true,
       snapshot: () => current,
       subscribe: (listener: () => void) => {
         listeners.add(listener);
@@ -1979,7 +1986,7 @@ it("keeps a newer header move recoverable after an earlier one succeeds", async 
     );
     (await screen.findByRole("menuitem", { name: "Move to" })).focus();
     await h.user.keyboard("{ArrowRight}");
-    await h.user.click(await screen.findByRole("menuitem", { name }));
+    await h.user.click(await screen.findByRole("menuitemradio", { name }));
   };
   await moveTo("Work");
   await moveTo("Home");
@@ -2118,6 +2125,112 @@ it("opens another conversation's tab in its channel, but not the current channel
       context: "channel",
     }),
   );
+});
+
+it("retains a pushed profile tab when navigation applies its visit and returns on close", async () => {
+  const host = createNavigationController(createMemoryHistory());
+  const h = await page("stream", host.navigation, true);
+  const initial = h.navigation;
+  if (!initial) throw new Error("Missing navigation");
+  const panel = h.panels.snapshot()[1];
+  if (!panel) throw new Error("Missing profile panel");
+  const agent = `buzz:agent-profile:${"a".repeat(64)}`;
+  const version = `${agent}#version=settings/${"b".repeat(64)}`;
+  Object.assign(panel, {
+    keepOpen: false,
+    addressable: true,
+    matches: (target: string) =>
+      target.startsWith("person:") || target.startsWith(agent),
+    component: Object.assign(
+      ({
+        target,
+        context,
+      }: import("../../features/panels/service").PanelProps) => (
+        <button type="button" onClick={() => context?.push?.("person:lead")}>
+          {target === "person:parent" ? "Open lead" : "Lead profile"}
+        </button>
+      ),
+      { profileHistory: true },
+    ),
+  });
+  const present = () => {
+    const { attempt } = host.navigation.snapshot();
+    h.present({
+      ...initial,
+      entryId: attempt.entry.id,
+      target: attempt.entry.target,
+      signal: attempt.signal,
+      ...(attempt.traversal && { traversal: attempt.traversal }),
+      complete: (result) => host.complete(attempt, result),
+      resolve: (target) => host.resolve(attempt, target),
+    });
+  };
+  act(
+    () =>
+      void host.navigation.open({
+        version: 1,
+        kind: "conversation",
+        scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+        channelId: "alpha",
+        detail: { target: "person:parent" },
+      }),
+  );
+  present();
+  await h.user.click(await screen.findByRole("button", { name: "Open lead" }));
+  present();
+  const state = renderHook(() => useChannelTabState(h.session, "alpha"));
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    "person:parent",
+    "person:lead",
+  ]);
+  const closes = screen.getAllByRole("button", { name: "Close App tab" });
+  const close = closes[1];
+  if (!close) throw new Error("Missing second tab close button");
+  await h.user.click(close);
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    "person:parent",
+  ]);
+  expect(
+    await screen.findByRole("button", { name: "Open lead" }),
+  ).toBeVisible();
+
+  const visit = (target: string) => {
+    act(
+      () =>
+        void host.navigation.open({
+          version: 1,
+          kind: "conversation",
+          scope: { viewer: h.viewer, communityOrigin: "https://relay.test" },
+          channelId: "alpha",
+          detail: { target },
+        }),
+    );
+    present();
+  };
+  const versions = `${agent}#versions`;
+  visit(versions);
+  visit(version);
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    version,
+  ]);
+  act(() => host.navigation.back());
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    versions,
+  ]);
+  // Reopen the bare profile from the thread after Back left the version list.
+  const rootId = h.root;
+  if (!rootId) throw new Error("Missing thread");
+  act(() => {
+    expect(
+      h.panels.requestOpen({ channelId: "alpha", rootId, target: agent }),
+    ).toBe(true);
+  });
+  present();
+  expect(state.result.current.entries.map((entry) => entry.target)).toEqual([
+    agent,
+  ]);
 });
 
 it("tells plugins the conversation in view, following side tabs, and opens one beside it", async () => {

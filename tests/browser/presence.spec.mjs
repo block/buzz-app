@@ -75,10 +75,15 @@ test("profile snapshot and same-socket renewal coexist with real chat while opti
     ).toBe(true);
     // One locator serves both checks, so a renamed label cannot leave the
     // held-state check matching nothing while the released check still passes.
-    const presenceLine = profile.getByText(/^(Online|Away|Offline)$/);
+    const presenceLine = profile.getByRole("img", {
+      name: /^Alice Fixture avatar, (online|away|offline)$/,
+    });
     await expect(presenceLine).toHaveCount(0);
     app.relay.releasePresence();
-    await expect(presenceLine).toHaveText("Online");
+    await expect(presenceLine).toHaveAttribute(
+      "aria-label",
+      "Alice Fixture avatar, online",
+    );
     await expect(presenceLine).toBeVisible();
     await expect(
       profile.getByRole("img", { name: "Alice Fixture avatar, online" }),
@@ -105,9 +110,6 @@ test("profile snapshot and same-socket renewal coexist with real chat while opti
         ),
       ),
     ).toBe(true);
-    await profile.screenshot({
-      path: test.info().outputPath("presence-profile.png"),
-    });
   } finally {
     app.relay.releasePresence();
   }
@@ -276,9 +278,7 @@ test.describe("human message bylines omit presence", () => {
     await expect(
       profile.getByRole("img", { name: "Alice Fixture avatar, online" }),
     ).toBeVisible();
-    await expect(profile.getByText("Online", { exact: true })).toBeVisible();
     app.presence("away");
-    await expect(profile.getByText("Away", { exact: true })).toBeVisible();
     await expect(
       profile.getByRole("img", { name: "Alice Fixture avatar, away" }),
     ).toBeVisible();
@@ -520,7 +520,6 @@ test("avatar choices publish through the existing socket and persist across relo
   await expect(ownRow).toBeVisible();
   const ownBadge = ownRow.locator(".buzz-avatar-status");
   const badge = avatar.locator(".buzz-avatar-status-dot");
-  const account = page.getByRole("menu", { name: "Fixture Reader" });
   const published = (status) =>
     app.report.presencePublications.filter(
       ({ event }) => event.content === status,
@@ -546,9 +545,6 @@ test("avatar choices publish through the existing socket and persist across relo
   await expect(badge).toHaveCSS("background-image", "none");
   await expect(badge).toHaveCSS("box-shadow", "none");
   await expect(badge).toHaveCSS("background-color", "rgb(33, 131, 88)");
-  await avatar.screenshot({
-    path: test.info().outputPath("avatar-online.png"),
-  });
   // Online UI can precede the socket's startup publication. Establish the
   // first send before measuring the explicit Away publication against it.
   await expect.poll(() => published("online")).toBeGreaterThan(0);
@@ -626,7 +622,6 @@ test("avatar choices publish through the existing socket and persist across relo
   ).toHaveCSS("color", "rgb(79, 52, 34)");
   await expect(badge).toHaveCSS("background-image", "none");
   await expect(badge).toHaveCSS("box-shadow", "none");
-  await avatar.screenshot({ path: test.info().outputPath("avatar-away.png") });
   await expect.poll(() => published("away")).toBeGreaterThan(0);
   const editor = page.getByRole("textbox", {
     name: "Message #Alpha",
@@ -651,9 +646,6 @@ test("avatar choices publish through the existing socket and persist across relo
   await expect(badge).toHaveCSS("background-color", "rgb(128, 128, 128)");
   await expect(badge).toHaveCSS("background-image", "none");
   await expect(badge).toHaveCSS("box-shadow", "none");
-  await avatar.screenshot({
-    path: test.info().outputPath("avatar-offline.png"),
-  });
   await avatar.click();
   await page.getByRole("button", { name: /^Availability:/ }).click();
   await expect(
@@ -667,7 +659,4 @@ test("avatar choices publish through the existing socket and persist across relo
     avatar.getByRole("img", { name: "Your status: Online" }),
   ).toBeVisible();
   await expect.poll(() => published("online")).toBeGreaterThan(before);
-  await account.screenshot({
-    path: test.info().outputPath("presence-controls.png"),
-  });
 });

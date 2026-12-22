@@ -331,15 +331,17 @@ it.each([
 it("prefers a new OS link even when an earlier username lookup finishes first", async () => {
   let finishLookup!: (result: { open: OpenTarget }) => void;
   let deliver!: (urls: readonly string[]) => void;
-  const resolve = vi.fn(
+  const t = harness(
+    ready,
+    [usernameLink],
     () =>
       new Promise<{ open: OpenTarget }>((done) => {
         finishLookup = done;
       }),
   );
-  const t = harness(ready, [usernameLink], resolve);
   try {
-    await vi.waitFor(() => expect(resolve).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(finishLookup).toBeDefined());
+    const home = t.host.navigation.snapshot().entry;
     t.take.mockImplementationOnce(
       () =>
         new Promise<readonly string[]>((done) => {
@@ -347,9 +349,10 @@ it("prefers a new OS link even when an earlier username lookup finishes first", 
         }),
     );
     t.arrive();
-    await vi.waitFor(() => expect(t.take).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(deliver).toBeDefined());
     finishLookup({ open: usernameDm });
     await settle();
+    expect(t.host.navigation.snapshot().entry).toEqual(home);
     deliver(["buzz://channel/general"]);
     await vi.waitFor(() =>
       expect(t.host.navigation.snapshot().entry.target).toMatchObject({
@@ -357,7 +360,9 @@ it("prefers a new OS link even when an earlier username lookup finishes first", 
         channelId: "general",
       }),
     );
-    expect(t.host.navigation.open).toHaveBeenCalledTimes(1);
+    // Back must skip the superseded DM and return directly to the original visit.
+    t.host.navigation.back();
+    expect(t.host.navigation.snapshot().entry).toEqual(home);
   } finally {
     t.stop();
   }

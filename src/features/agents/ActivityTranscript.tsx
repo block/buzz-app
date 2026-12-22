@@ -35,6 +35,10 @@ import { Badge } from "../../shared/design-system/ui/Badge";
 import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
 import { TypingDots } from "../../shared/design-system/ui/TypingDots";
 import referenceStyles from "../../shared/InlineReference.module.css";
+import {
+  flushOverflowChecks,
+  OverflowBatchContext,
+} from "../markdown/code-blocks";
 import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 import {
   MarkdownDocument,
@@ -232,11 +236,17 @@ class TranscriptTimeline extends Component<{
     return { view, candidates };
   }
 
+  // Before anything here or in the parent reads the rows' heights.
+  componentDidMount() {
+    flushOverflowChecks();
+  }
+
   componentDidUpdate(
     _previous: unknown,
     _state: unknown,
     anchor?: HistoryAnchor | null,
   ) {
+    flushOverflowChecks();
     if (!anchor) return;
     const top = anchor.view.getBoundingClientRect().top + anchor.view.clientTop;
     const target = anchor.candidates.find(({ row }) => row.isConnected);
@@ -481,39 +491,41 @@ export function ActivityTranscript({
   return (
     <PeopleContext.Provider value={peopleContext}>
       <RowContext.Provider value={rowContext}>
-        <TranscriptTimeline
-          scroll={scroll}
-          partial={partial}
-          focused={focused !== undefined}
-        >
-          {before}
-          {!transcript.turns.length && (
-            <p className="text-body text-secondary">
-              No turns captured for this scope yet.
-            </p>
-          )}
-          {transcript.turns.map((turn) => (
-            <Fragment key={turn.turnId}>
-              {(turn.newSession || turn.continued) && (
-                <p className={`text-caption ${styles.session}`}>
-                  {turn.newSession
-                    ? "New session"
-                    : "Session continued; earlier turns not shown"}
-                </p>
-              )}
-              <MemoizedTurn
-                turn={turn}
-                state={
-                  turn.endedAt || turn.outcome
-                    ? "ended"
-                    : (state(turn.turnId) ?? "unknown")
-                }
-                agentName={agentName}
-                openConversation={openConversation}
-              />
-            </Fragment>
-          ))}
-        </TranscriptTimeline>
+        <OverflowBatchContext value={true}>
+          <TranscriptTimeline
+            scroll={scroll}
+            partial={partial}
+            focused={focused !== undefined}
+          >
+            {before}
+            {!transcript.turns.length && (
+              <p className="text-body text-secondary">
+                No turns captured for this scope yet.
+              </p>
+            )}
+            {transcript.turns.map((turn) => (
+              <Fragment key={turn.turnId}>
+                {(turn.newSession || turn.continued) && (
+                  <p className={`text-caption ${styles.session}`}>
+                    {turn.newSession
+                      ? "New session"
+                      : "Session continued; earlier turns not shown"}
+                  </p>
+                )}
+                <MemoizedTurn
+                  turn={turn}
+                  state={
+                    turn.endedAt || turn.outcome
+                      ? "ended"
+                      : (state(turn.turnId) ?? "unknown")
+                  }
+                  agentName={agentName}
+                  openConversation={openConversation}
+                />
+              </Fragment>
+            ))}
+          </TranscriptTimeline>
+        </OverflowBatchContext>
       </RowContext.Provider>
     </PeopleContext.Provider>
   );
@@ -1301,14 +1313,14 @@ const transcriptMarkdownProfile: MarkdownProfile = {
 };
 
 const promptMarkdownProfile: MarkdownProfile = {
-  syntax: [remarkGfm, remarkBreaks],
-  transforms: [],
+  syntax: [remarkGfm],
+  transforms: [remarkBreaks],
   html: "literal",
 };
 
 const MARKDOWN_CAPABILITIES = { copy: true };
 
-function Reply({ text }: { text: string }) {
+const Reply = memo(function Reply({ text }: { text: string }) {
   if (!fitsDocumentRenderBudget(text, transcriptMarkdownProfile)) {
     return <p className={styles.plain}>{text}</p>;
   }
@@ -1322,11 +1334,11 @@ function Reply({ text }: { text: string }) {
       className={styles.markdown}
     />
   );
-}
+});
 
 /** Renders prompt text verbatim: keeps literal XML framing lines as plain text
  * (Markdown treats leading `<tag>` blocks as raw HTML) and preserves single line breaks. */
-function PromptText({ text }: { text: string }) {
+const PromptText = memo(function PromptText({ text }: { text: string }) {
   if (
     !fitsDocumentRenderBudget(text, promptMarkdownProfile) ||
     /^\s*<[a-z][\w-]*[\s>]/i.test(text)
@@ -1343,4 +1355,4 @@ function PromptText({ text }: { text: string }) {
       className={styles.markdown}
     />
   );
-}
+});

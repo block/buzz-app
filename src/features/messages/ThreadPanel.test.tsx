@@ -16,6 +16,7 @@ import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { ThreadPanel, type ThreadPanelProps } from "./ThreadPanel";
 import { setThreadTitlePresentation } from "./thread-title-preference";
+import { setRememberAgentsPreference } from "./mention-preferences";
 import { type SheetReveal, SheetRevealContext } from "./sheet-reveal";
 import { useMissingThreadRoot } from "./missing-thread-roots";
 import { selectNewestMessage } from "./message-selection";
@@ -2953,6 +2954,9 @@ it("passes readiness through to thread composition, and gives a Solo thread none
   // Only a panel with a reply box looks up whom it should address.
   const looksUp = () => h.thread.mock.lastCall?.[2].latestOwn();
   expect(looksUp()).toBe(true);
+  setRememberAgentsPreference(false);
+  expect(looksUp()).toBe(false);
+  setRememberAgentsPreference(true);
   // Solo agents answer at top level: its threads are read-only.
   view.rerender(<ThreadPanel {...h.props} soloConversation />);
   expect(looksUp()).toBe(false);

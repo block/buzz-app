@@ -12,7 +12,12 @@ import type { Priority, RelayReader } from "./reader";
 import { isSignInRefusal, type RecoveryStatus } from "./recovery";
 import { listByteSize } from "./budget";
 import { foldMessages } from "./fold";
-import { compareMessages, MessageClock } from "./message-order";
+import {
+  compareIds,
+  compareMessages,
+  eventMs,
+  MessageClock,
+} from "./message-order";
 import { shareMessageRows } from "./row-identity";
 import { RESUME_READ_AGE } from "./live";
 import { freezeArray } from "../../shared/freeze-array.ts";
@@ -64,8 +69,8 @@ export type ThreadSnapshot = Readonly<{
   /** The viewer's latest message directly in this thread (or branch), while
    * older replies are not loaded and no loaded reply settles it: `"pending"`
    * until the lookup ends, `"none"` when the relay holds no reply of theirs,
-   * `"unknown"` when the lookup could not tell. Absent when the loaded rows already answer. Never part of
-   * `replies`: the gap before it is not loaded. */
+   * `"unknown"` when the lookup could not tell. Absent when the loaded rows
+   * already answer. Never part of `replies`: the gap before it is not loaded. */
   earlierOwn?: ChannelMessage | "pending" | "none" | "unknown" | undefined;
 }>;
 /** What a closed ordinary thread last showed. A view opened from it shows
@@ -76,6 +81,8 @@ export type ThreadResume = Readonly<{
   replies: readonly ChannelMessage[];
   canLoadMore: boolean;
   limited: boolean;
+  /** The last answer about the viewer's latest message, until a new one. */
+  earlierOwn?: ChannelMessage | "none" | undefined;
 }>;
 /** Every ID a deletion among these events names, valid or not. */
 export function deletionTargets(events: Iterable<EventData>) {
@@ -95,9 +102,15 @@ export function resumeAfter(
   const deleted = deletionTargets(events);
   if (deleted.has(resume.root.id)) return undefined;
   const replies = resume.replies.filter((row) => !deleted.has(row.id));
-  return replies.length === resume.replies.length
+  const { earlierOwn } = resume;
+  const gone = typeof earlierOwn === "object" && deleted.has(earlierOwn.id);
+  return replies.length === resume.replies.length && !gone
     ? resume
-    : Object.freeze({ ...resume, replies });
+    : Object.freeze({
+        ...resume,
+        replies,
+        earlierOwn: gone ? undefined : earlierOwn,
+      });
 }
 export type ThreadRetarget =
   | "selected"
@@ -349,6 +362,19 @@ export function createThreadView({
   let ownLookup: AbortController | undefined;
   /** The lookup ended, with or without an answer. */
   let ownSettled = false;
+  /** What a closed view of this thread last answered, until this one does. */
+  let ownResumed: ThreadResume["earlierOwn"];
+  /** At the last publish: whether the loaded rows leave the question open, and
+   * the found message as folded, unless deleted. */
+  let ownWanted = false;
+  let ownRow: ChannelMessage | undefined;
+  function resetOwn() {
+    ownLookup?.abort();
+    ownLookup = undefined;
+    ownStaged = [];
+    ownSettled = false;
+    own = undefined;
+  }
   /** Replies whose edits and deletions are being read. Held so live ones find
    * their target meanwhile; never shown or answered with. */
   let ownStaged: readonly RelayEvent[] = [];
@@ -615,19 +641,27 @@ export function createThreadView({
         ? snapshot.replies
         : freezeArray(nextReplies);
     const { canLoadMore, limited } = { ...snapshot, ...patch };
+    ownWanted =
+      !!viewer &&
+      (canLoadMore || limited) &&
+      !replies.some(settlesOwn) &&
+      latestOwn();
+    ownRow = foldedRows.find((row) => row.id === earlier?.id);
+    if (
+      own === "none" ||
+      ownRow ||
+      (typeof ownResumed === "object" &&
+        deletionTargets(inputs.values()).has(ownResumed.id))
+    )
+      ownResumed = undefined;
     emit({
       ...snapshot,
       ...patch,
-      earlierOwn:
-        viewer &&
-        (canLoadMore || limited) &&
-        !replies.some(settlesOwn) &&
-        latestOwn()
-          ? own === "none"
-            ? "none"
-            : (foldedRows.find((row) => row.id === earlier?.id) ??
-              (ownSettled ? "unknown" : "pending"))
-          : undefined,
+      earlierOwn: ownWanted
+        ? own === "none"
+          ? "none"
+          : (ownRow ?? ownResumed ?? (ownSettled ? "unknown" : "pending"))
+        : undefined,
       root: nextRoot,
       rootVerified:
         nextRoot && nextRoot.id === verifiedRootId ? true : undefined,
@@ -635,10 +669,9 @@ export function createThreadView({
       resumed: shown ? true : undefined,
       ...(exact ? { target, targetStatus } : {}),
     });
-    // Whatever left it pending, such as a deletion of the loaded reply that
+    // Whatever left it open, such as a deletion of the loaded reply that
     // settled it, starts the lookup.
-    if (snapshot.earlierOwn === "pending" && !ownLookup)
-      queueMicrotask(lookUpOwn);
+    if (ownWanted && !ownLookup && !ownSettled) queueMicrotask(lookUpOwn);
   }
   /** A loaded reply of the viewer's, directly in this thread, that no unloaded
    * one can follow. A selected target older than the loaded range is not. */
@@ -664,7 +697,8 @@ export function createThreadView({
       !level ||
       ownLookup ||
       snapshot.status !== "ready" ||
-      !snapshot.earlierOwn ||
+      !ownWanted ||
+      !latestOwn() ||
       !canRefresh()
     )
       return;
@@ -689,18 +723,26 @@ export function createThreadView({
           { signal },
         );
         if (signal.aborted) return;
+        // Answered another way meanwhile, or no reply box is left to ask.
+        if (!ownWanted || !latestOwn()) {
+          resetOwn();
+          return publish();
+        }
         const newest = [...served].sort(
           (a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1),
         );
-        const direct = visible(newest).filter((event) => {
-          const reference = threadReference(event);
-          return (
-            isThreadContent(event) &&
-            inChannel(event, channelId) &&
-            reference?.rootId === root &&
-            reference.parentId === level
-          );
-        });
+        // The relay pages by second and ID; the thread shows the order sent.
+        const direct = visible(newest)
+          .filter((event) => {
+            const reference = threadReference(event);
+            return (
+              isThreadContent(event) &&
+              inChannel(event, channelId) &&
+              reference?.rootId === root &&
+              reference.parentId === level
+            );
+          })
+          .sort((a, b) => eventMs(b) - eventMs(a) || compareIds(b.id, a.id));
         // The newest is nearly always the answer, and its edits must not share
         // a read's limit with other messages'. The rest only matter if it was
         // deleted since the relay answered.
@@ -719,9 +761,17 @@ export function createThreadView({
           );
           if (signal.aborted) return;
           for (const event of events) {
-            own = [event, ...overlays];
+            own = visible([
+              event,
+              ...overlays.filter((overlay) =>
+                overlay.tags.some(
+                  ([name, value]) => name === "e" && value === event.id,
+                ),
+              ),
+            ]);
             publish();
-            if (typeof snapshot.earlierOwn !== "string") {
+            if (!ownWanted) return resetOwn();
+            if (ownRow) {
               ownSettled = true;
               return;
             }
@@ -737,9 +787,9 @@ export function createThreadView({
       }
     } catch (error) {
       if (signal.aborted) return;
-      // A read the session cancelled never ran. The loaded messages stand in,
-      // as after any failure, until the next refresh asks again.
-      if (readErrorKind(error) === "cancelled") ownLookup = undefined;
+      // The loaded messages stand in after a failure. One that may pass is
+      // asked again by the next refresh or reconnect.
+      if (isTransientThreadError(error)) ownLookup = undefined;
     } finally {
       if (!signal.aborted) ownStaged = [];
     }
@@ -766,6 +816,8 @@ export function createThreadView({
       retryAt = 0;
       denied = false;
       shown = undefined;
+      resetOwn();
+      ownResumed = undefined;
       if (exact) targetStatus = "error";
       publish({
         status: "error",
@@ -860,6 +912,7 @@ export function createThreadView({
   ) {
     rootId = messageId;
     shown = resume;
+    ownResumed = resume.earlierOwn;
     publish({
       status: "ready",
       direction: "older",
@@ -899,6 +952,7 @@ export function createThreadView({
       pages = 0;
       held = undefined;
       own = undefined;
+      ownResumed = undefined;
     } else {
       remote = visible(remote);
       if (own && own !== "none") {
@@ -1619,8 +1673,15 @@ export function createThreadView({
     resume(): ThreadResume | "keep" | undefined {
       if (controller || shown || selectedReply || failed || retryingRecovery)
         return "keep";
-      const { status, root, replies, direction, canLoadMore, limited } =
-        snapshot;
+      const {
+        status,
+        root,
+        replies,
+        direction,
+        canLoadMore,
+        limited,
+        earlierOwn,
+      } = snapshot;
       if (
         disposed ||
         rootId !== messageId ||
@@ -1636,6 +1697,11 @@ export function createThreadView({
         replies: replies.filter((row) => !row.delivery),
         canLoadMore,
         limited,
+        earlierOwn:
+          earlierOwn === "none" ||
+          (typeof earlierOwn === "object" && !earlierOwn.delivery)
+            ? earlierOwn
+            : undefined,
       });
     },
     /** The stream dropped: the replies held now are what its establishment

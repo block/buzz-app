@@ -12334,7 +12334,12 @@ it("seeds when the thread finishes loading after the composer mounted", () => {
 
 it("fills a latest-message set once the viewer's thread message is found, unless they typed first", () => {
   const h = mount({ threadRootId: "root" });
-  h.setProfiles(honeyAgent);
+  h.setProfiles(
+    new Map([
+      [first.pubkey, { name: "Honey", isAgent: true }],
+      [second.pubkey, { name: "Bea", isAgent: true }],
+    ]),
+  );
   h.setWorkspaceDefault({ source: "latest-message" });
   expect(h.input()).toHaveValue("");
   h.retarget({ threadSeed: startedSeed([first.pubkey]) });

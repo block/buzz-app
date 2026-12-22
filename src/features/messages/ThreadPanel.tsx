@@ -28,6 +28,7 @@ import { useWorkPlaces } from "../conversation/typing-presentation";
 import { RelayedRunPreview } from "./RelayedRunPreview";
 import { GutterMarkRun } from "./GutterMarkRun";
 import { useThreadTitlePresentation } from "./thread-title-preference";
+import { rememberAgentsPreference } from "./mention-preferences";
 import { DayDivider } from "./MessageTimestamp";
 import { MessageLoading } from "./MessageLoading";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
@@ -374,14 +375,16 @@ function threadAccess(
 }
 const isPreview = (access: ReturnType<typeof threadAccess>) =>
   access !== "member" && access !== "other";
-/** Whether this panel can show a reply box, asked as a lookup for it would
- * start: access and the kind of conversation can change while it is open. */
+/** Whether this panel can show a reply box that starts from the viewer's
+ * latest message, asked as a lookup for it would start: access, the preference
+ * and the kind of conversation can change while it is open. */
 function useReplyBox({
   session,
   channelId,
   soloConversation,
 }: Pick<ThreadPanelProps, "session" | "channelId" | "soloConversation">) {
   const read = () =>
+    rememberAgentsPreference() &&
     !soloConversation &&
     !isPreview(
       threadAccess(

@@ -197,6 +197,30 @@ it.each([
     }
   },
 );
+it("lets a DM opening time out while the shared partner profile is still loading", async () => {
+  let release!: () => void;
+  const t = setup({
+    profiles: () =>
+      new Promise<RelayEvent[]>((resolve) => {
+        release = () => resolve([]);
+      }),
+  });
+  const controller = new AbortController();
+  try {
+    const opening = t.dm.open([t.other.pubkey], controller.signal);
+    await vi.waitFor(() => expect(release).toBeDefined());
+    const shared = t.owner.session.profiles.ensure([t.other.pubkey]);
+    controller.abort(new DOMException("Link expired", "TimeoutError"));
+    await expect(opening).rejects.toMatchObject({ name: "TimeoutError" });
+    release();
+    await shared;
+    expect(t.owner.session.profiles.snapshot().has(t.other.pubkey)).toBe(true);
+  } finally {
+    release?.();
+    t.owner.dispose();
+  }
+});
+
 it("opens a DM before its signed discovery reaches the replica", async () => {
   const t = setup({ lagging: true });
   try {

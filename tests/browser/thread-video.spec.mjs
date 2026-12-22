@@ -59,6 +59,46 @@ test("channel thread hands off to a stable video viewer", async ({
   await expect(dialog).toHaveCount(0);
 });
 
+test("a cross-origin clip keeps its preview after releasing the player", async ({
+  page,
+  app,
+}) => {
+  const url = "https://clips.example/preview.mp4";
+  await page.route(url, (route) =>
+    route.fulfill({
+      path: fileURLToPath(
+        new URL(
+          "../fixtures/message-gallery/assets/sample.mp4",
+          import.meta.url,
+        ),
+      ),
+      contentType: "video/mp4",
+    }),
+  );
+  await open(page, app);
+  await page.mouse.move(0, 0);
+  const clip = app.append(
+    "primary",
+    "alpha",
+    "External clip",
+    true,
+    true,
+    undefined,
+    undefined,
+    [["imeta", `url ${url}`, "m video/mp4", "dim 320x180"]],
+  );
+  const tile = page.locator(
+    `[data-message-id="${clip.id}"] [data-video-preview]`,
+  );
+  await expect(tile.locator("img, canvas")).toBeVisible();
+  await expect(tile.locator("video")).not.toHaveAttribute("src");
+  await tile.hover();
+  await tile.getByRole("button", { name: "Play video", exact: true }).click();
+  await expect
+    .poll(() => tile.locator("video").evaluate((video) => video.currentTime))
+    .toBeGreaterThan(0.2);
+});
+
 // Hold speculative reads open. Choosing a clip should still play it, even
 // if the browser has not loaded a single poster in the grid.
 test("plays past stalled previews through the last clip of a gallery", async ({

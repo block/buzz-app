@@ -173,7 +173,9 @@ export function MediaAttachment({
   const captured = source ? openingFrame(source) : undefined;
   const openingSeek = useRef<{ time: number; capture: number }>(undefined);
   const encoding = useRef(false);
-  const [capturedPreview, setCapturedPreview] = useState(captured?.poster);
+  const [capturedPreview, setCapturedPreview] = useState<
+    string | HTMLCanvasElement | undefined
+  >(captured?.poster);
   const [measuredDimensions, setMeasuredDimensions] = useState<
     { width: number; height: number } | undefined
   >(captured && { width: captured.width, height: captured.height });
@@ -185,6 +187,8 @@ export function MediaAttachment({
       } as CSSProperties)
     : undefined;
   const visiblePreview = preview ?? capturedPreview;
+  const posterUrl =
+    typeof visiblePreview === "string" ? visiblePreview : undefined;
   useVideoPosition(video, seekTo, seekRequest, active && !compact);
   const element = useMediaElementSource(
     attachment.kind === "video" ? source : undefined,
@@ -455,7 +459,7 @@ export function MediaAttachment({
         source && isNativeMediaSource(source) ? "anonymous" : undefined
       }
       src={videoSource}
-      poster={visiblePreview}
+      poster={posterUrl}
       // Only "auto" makes WebKit load the opening frame a missing poster is
       // drawn from. Once there is one, "auto" would download the whole file.
       preload={preload === "auto" && visiblePreview ? "metadata" : preload}
@@ -493,10 +497,15 @@ export function MediaAttachment({
         openingSeek.current = undefined;
         if (
           !preview &&
-          !capturedPreview &&
+          typeof capturedPreview !== "string" &&
           !encoding.current &&
           element.videoWidth > 0
         ) {
+          let drawn: HTMLCanvasElement | undefined;
+          const failedExport = () => {
+            encoding.current = false;
+            if (drawn) setCapturedPreview(drawn);
+          };
           try {
             const canvas = document.createElement("canvas");
             const scale = Math.min(1, 640 / element.videoWidth);
@@ -506,7 +515,10 @@ export function MediaAttachment({
               Math.round(element.videoHeight * scale),
             );
             const context = canvas.getContext("2d");
-            context?.drawImage(element, 0, 0, canvas.width, canvas.height);
+            if (context) {
+              context.drawImage(element, 0, 0, canvas.width, canvas.height);
+              drawn = canvas;
+            }
             const { videoWidth: width, videoHeight: height } = element;
             // Only a drawn opening frame is shared; an explicit timecode seek
             // or a blank export stays with this mount.
@@ -523,17 +535,11 @@ export function MediaAttachment({
             encoding.current = true;
             canvas.toBlob(
               (blob) => {
-                if (!blob) {
-                  encoding.current = false;
-                  return;
-                }
+                if (!blob) return failedExport();
                 const reader = new FileReader();
                 reader.onloadend = () => {
                   const poster = reader.result;
-                  if (typeof poster !== "string") {
-                    encoding.current = false;
-                    return;
-                  }
+                  if (typeof poster !== "string") return failedExport();
                   if (shared && poster.startsWith("data:image/jpeg;"))
                     rememberOpeningFrame(
                       shared.source,
@@ -548,9 +554,11 @@ export function MediaAttachment({
               0.8,
             );
           } catch {
-            encoding.current = false;
-            // A decoded frame may still paint in the video when canvas export
-            // is unavailable; the poster capture is only a compatibility aid.
+            // Cross-origin frames can be drawn but cannot be exported. Keep
+            // the canvas on this tile only and release the preview player.
+            // Unlike a transient encode failure, a seek cannot change origin.
+            if (drawn) setCapturedPreview(drawn);
+            else encoding.current = false;
           }
         }
       }}
@@ -727,7 +735,7 @@ export function MediaAttachment({
               attachmentUrl={attachment.url}
               downloadName={attachment.name ?? ""}
               source={source}
-              poster={visiblePreview}
+              poster={posterUrl}
               videoRef={expandedVideo}
               initialTime={currentTime}
               onError={() => setFailed(true)}
@@ -750,9 +758,15 @@ const capturedPosters = {};
 
 /** A remount re-adopts the painted element: WebKit shows a new image element
  * empty for a frame, even a loaded, synchronously decoded one. */
-function CapturedPoster({ frame }: { frame: string }) {
+function CapturedPoster({ frame }: { frame: string | HTMLCanvasElement }) {
   const host = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
+    if (typeof frame !== "string") {
+      frame.className = styles.mediaPoster ?? "";
+      frame.setAttribute("aria-hidden", "true");
+      host.current?.append(frame);
+      return () => frame.remove();
+    }
     const capture = decodedImageCapture();
     const image =
       takeDecodedImage(capturedPosters, frame) ??

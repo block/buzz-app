@@ -1138,6 +1138,11 @@ function Composer({
       : [],
   );
   const seedTarget = useRef(replyParentId);
+  // A draft restored with the viewer's text no longer says which of its tags
+  // Buzz put in: the first seed for it claims the ones it would tag.
+  const seedRestored = useRef(
+    !initial.automatic && !untouchedDraft(initial.value),
+  );
   const chatCards = value.chatCards;
   const gifs = value.gifs;
   const editorDraft = useMemo(() => {
@@ -3734,6 +3739,16 @@ function Composer({
     }
     const retargeted = seedTarget.current !== replyParentId;
     seedTarget.current = replyParentId;
+    if (seedRestored.current && seedSource) {
+      seedRestored.current = false;
+      if (!retargeted)
+        seededKeys.current = valueRef.current.recipients
+          .filter(
+            (item) =>
+              !item.explicit && seedSource.mentions.includes(item.pubkey),
+          )
+          .map((item) => item.pubkey);
+    }
     if (!untouchedDraft(valueRef.current) && !automatic) {
       seedClosed.current = true;
       // The viewer's text stays, and so do the tags they picked. A new reply
@@ -5856,6 +5871,12 @@ function Composer({
                     if (seedSource) seedApplied.current = seedKey(seedSource);
                     automaticTag.current = undefined;
                     viewerEdited.current = draftKey;
+                    // A tag the viewer removed is theirs if it comes back.
+                    seededKeys.current = seededKeys.current.filter((key) =>
+                      next.recipients.some(
+                        (item) => item.pubkey === key && !item.explicit,
+                      ),
+                    );
                   }
                   saveDraft(next, "editor");
                   completion.observe(true);

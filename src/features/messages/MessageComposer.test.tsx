@@ -10860,6 +10860,53 @@ it("drops the agent Buzz tagged, and keeps the typed text, when the reply moves 
   });
 });
 
+const sentReply = (h: ReturnType<typeof mount>) => {
+  const [, , text, mentions, , parent] = h.messages.reply.mock.calls[0] ?? [];
+  return { text: String(text).trim(), mentions, parent };
+};
+it("drops the agent Buzz tagged from a typed draft restored when the thread is reopened", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey thanks",
+    recipients: [{ pubkey: first.pubkey, name: "Honey", start: 0, end: 6 }],
+  });
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  expect(h.input().value).toContain("@Honey");
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toEqual({ text: "thanks", mentions: [], parent: "bob" });
+});
+
+it("keeps an agent the viewer tagged again after removing Buzz's tag, when the reply moves to someone else's message", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  removeHoney();
+  act(() => {
+    h.commands().insertMention(first);
+  });
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [first.pubkey],
+    parent: "bob",
+  });
+});
+
 it.each(["idle", "loading", "error"] as const)(
   "withdraws the tagged agent for a reply to someone else's message while the agent list is %s",
   async (status) => {

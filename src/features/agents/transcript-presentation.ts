@@ -880,8 +880,9 @@ export function quietAutomatedTurnSummary(
   headerPrompt: Extract<TranscriptItem, { type: "prompt" }> | undefined,
   state: "working" | "unknown" | "ended",
 ): Readonly<{ origin: PromptOrigin; preview: string }> | undefined {
-  if (!headerPrompt || state === "working") return undefined;
-  if (turn.error || turn.outcome === "error") return undefined;
+  if (!headerPrompt || turnStatus(turn, state).status !== "completed") {
+    return undefined;
+  }
   const origin = describePromptOrigin(headerPrompt);
   if (!QUIET_ORIGIN_KINDS.has(origin.kind)) return undefined;
 

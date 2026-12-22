@@ -1007,7 +1007,10 @@ records. Docs does not migrate Canvas or the separate Shared notes format.
 
 Ask an agent to keep an eye on something, such as "tell me when CI finishes on
 this PR." The agent's **Attention** tab lists what it's following, and you can
-pause or delete each item there. Every wake-up costs model tokens. Agents see
+pause or delete each item there. For local agents, choose **Edit instructions**
+to update an Interest’s Markdown. For a recurring timer, open its status menu
+and choose **Edit schedule**. Calendar changes move the next run. Interval
+changes take effect after the pending run. Neither resets the run count. Every wake-up costs model tokens. Agents see
 how often each watch woke them in the last 7 days, and, while **Usage** is on,
 the cost of the turns it ran on its own.
 An agent watching a pull request hears about a failed check without waiting for

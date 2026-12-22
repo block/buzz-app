@@ -60,69 +60,15 @@ export function TimeZoneField({
 }) {
   const device = new Intl.DateTimeFormat().resolvedOptions().timeZone;
   const shown = value ?? fallback ?? device;
-  const zones = useMemo(
-    () => [
-      ...new Set([
-        shown,
-        device,
-        ...Intl.supportedValuesOf("timeZone"),
-        // Some engines leave UTC out of their list.
-        "UTC",
-      ]),
-    ],
-    [shown, device],
-  );
-  const [search, setSearch] = useState("");
   return (
     <div className="grid gap-2">
       <div className={styles.row}>
         <div className="min-w-0 flex-1">
-          <Combobox.Root
-            items={zones}
-            value={shown}
-            itemToStringLabel={zoneLabel}
-            filter={matches}
-            inputValue={search}
-            onInputValueChange={setSearch}
-            onOpenChange={(open) => {
-              if (open) setSearch("");
-            }}
-            autoHighlight
+          <TimeZonePicker
+            shown={shown}
             disabled={disabled || value === undefined}
-            onValueChange={(zone) => {
-              if (zone) onChange(zone);
-            }}
-          >
-            <Combobox.Trigger
-              label="Time zone"
-              disabled={disabled || value === undefined}
-            >
-              {zoneLabel(shown)}
-            </Combobox.Trigger>
-            <Combobox.Popup
-              search
-              size="compact"
-              side="bottom"
-              collisionAvoidance={{ side: "none", align: "shift" }}
-              empty="No matching time zones."
-            >
-              <Combobox.List>
-                {(zone: string) => (
-                  <Combobox.Item
-                    key={zone}
-                    value={zone}
-                    description={
-                      renamed[zone]
-                        ? `Now ${zoneLabel(renamed[zone])}`
-                        : undefined
-                    }
-                  >
-                    {zoneLabel(zone)}
-                  </Combobox.Item>
-                )}
-              </Combobox.List>
-            </Combobox.Popup>
-          </Combobox.Root>
+            onChange={onChange}
+          />
         </div>
         <div className={styles.visibility}>
           <Checkbox
@@ -140,5 +86,73 @@ export function TimeZoneField({
         </p>
       )}
     </div>
+  );
+}
+
+export function TimeZonePicker({
+  shown,
+  disabled = false,
+  onChange,
+}: {
+  shown: string;
+  disabled?: boolean;
+  onChange(value: string): void;
+}) {
+  const device = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const zones = useMemo(
+    () => [
+      ...new Set([
+        shown,
+        device,
+        ...Intl.supportedValuesOf("timeZone"),
+        // Some engines leave UTC out of their list.
+        "UTC",
+      ]),
+    ],
+    [shown, device],
+  );
+  const [search, setSearch] = useState("");
+  return (
+    <Combobox.Root
+      items={zones}
+      value={shown}
+      itemToStringLabel={zoneLabel}
+      filter={matches}
+      inputValue={search}
+      onInputValueChange={setSearch}
+      onOpenChange={(open) => {
+        if (open) setSearch("");
+      }}
+      autoHighlight
+      disabled={disabled}
+      onValueChange={(zone) => {
+        if (zone) onChange(zone);
+      }}
+    >
+      <Combobox.Trigger label="Time zone" disabled={disabled}>
+        {zoneLabel(shown)}
+      </Combobox.Trigger>
+      <Combobox.Popup
+        search
+        size="compact"
+        side="bottom"
+        collisionAvoidance={{ side: "none", align: "shift" }}
+        empty="No matching time zones."
+      >
+        <Combobox.List>
+          {(zone: string) => (
+            <Combobox.Item
+              key={zone}
+              value={zone}
+              description={
+                renamed[zone] ? `Now ${zoneLabel(renamed[zone])}` : undefined
+              }
+            >
+              {zoneLabel(zone)}
+            </Combobox.Item>
+          )}
+        </Combobox.List>
+      </Combobox.Popup>
+    </Combobox.Root>
   );
 }

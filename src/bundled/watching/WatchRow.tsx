@@ -1,3 +1,4 @@
+import type { EditTarget } from "./AttentionEditor";
 import { interestPaused } from "../../features/agents/attention";
 import * as React from "react";
 import type { Context } from "../../plugins/author";
@@ -52,6 +53,7 @@ export function createWatchComponents({
   const activity = createAttentionActivity(navigation);
   const { Destination, WatchActivity } = activity;
   function Subscription({
+    edit,
     agent,
     slug,
     watch,
@@ -62,6 +64,7 @@ export function createWatchComponents({
     returnFocus,
     readOnly = false,
   }: {
+    edit(target: EditTarget): void;
     agent: Agent;
     slug: string;
     watch: Watch;
@@ -400,6 +403,25 @@ export function createWatchComponents({
                 >
                   <MenuGroup>
                     <MenuGroupLabel>Trigger</MenuGroupLabel>
+                    {watch.type === "timer" &&
+                      watch.max_occurrences !== 1 &&
+                      !description.spent &&
+                      !uncertain && (
+                        <MenuItem
+                          disabled={action.pending}
+                          onClick={() => {
+                            const object = agent.attention[slug];
+                            if (object)
+                              edit({
+                                object,
+                                trigger: trigger.current,
+                                label: rowName,
+                              });
+                          }}
+                        >
+                          Edit schedule…
+                        </MenuItem>
+                      )}
                     <MenuItem
                       disabled={
                         action.pending ||

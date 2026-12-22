@@ -2036,6 +2036,9 @@ it("shows a hosted agent's attention from its provider, without controls", async
   expect(within(page).getAllByText("Active")).toHaveLength(2);
   // Its provider runs it: nothing here pauses or deletes it.
   expect(within(page).queryByRole("button", { name: /status for/ })).toBeNull();
+  expect(
+    within(page).queryByRole("button", { name: "Edit instructions" }),
+  ).toBeNull();
   // And it keeps no history to show for a watch.
   fireEvent.click(
     within(page).getAllByRole("button", {
@@ -2210,4 +2213,148 @@ it("hides a hosted agent's tab once its provider stops showing its attention", a
   } finally {
     now.mockRestore();
   }
+});
+
+function editingTab() {
+  const interest = {
+    slug: "interest/release",
+    modifiedAt: 1,
+    value: {
+      type: "interest",
+      title: "Release",
+      summary: "Track builds",
+      paused: true,
+      instructions: "Check **builds**.",
+    },
+  };
+  const timer = {
+    slug: "watch/evening",
+    modifiedAt: 1,
+    value: {
+      type: "timer",
+      interest_id: "release",
+      enabled: true,
+      prompt: "Run checks",
+      channel,
+      armed_at: Math.floor(Date.now() / 1000),
+      schedule: { time: "17:00", time_zone: "America/New_York" },
+      max_occurrences: null,
+      expires_at: null,
+    },
+  };
+  const morning = {
+    ...timer,
+    slug: "watch/morning",
+    value: {
+      ...timer.value,
+      schedule: { ...timer.value.schedule, time: "09:00" },
+    },
+  };
+  const agent = {
+    key: "local",
+    pubkey: "a",
+    owner: viewer,
+    relay: "wss://example.com",
+    name: "Ada",
+    attentionEnabled: true,
+    timers: {},
+    attention: {
+      [interest.slug]: interest,
+      [timer.slug]: timer,
+      [morning.slug]: morning,
+    },
+  };
+  const save = vi.fn().mockResolvedValue(undefined);
+  const snapshot = { status: "ready", running: [agent] };
+  const connection = { status: "disconnected", ...community };
+  const ctx = {
+    react: React,
+    agents: {
+      presentWatch: () => undefined,
+      snapshot: () => snapshot,
+      classifier: () => "unavailable",
+      subscribe: () => () => {},
+      save,
+    },
+    relay: { snapshot: () => connection, subscribe: () => () => {} },
+  } as unknown as Context;
+  const Tab = createTab(ctx);
+  const view = render(<Tab agent={{ key: agent.key }} />);
+  return {
+    save,
+    interest,
+    timer,
+    revise() {
+      agent.attention[interest.slug] = {
+        ...interest,
+        modifiedAt: 2,
+        value: {
+          ...interest.value,
+          paused: false,
+          instructions: "Latest instructions",
+        },
+      };
+      view.rerender(<Tab agent={{ key: agent.key }} />);
+      return agent.attention[interest.slug];
+    },
+  };
+}
+
+it("keeps the draft on failure and prevents overwriting a concurrent instruction edit", async () => {
+  const { save, interest, revise } = editingTab();
+  save.mockRejectedValueOnce(new Error("Offline"));
+  fireEvent.click(screen.getByRole("button", { name: /Edit instructions/i }));
+  const field = screen.getByRole("textbox") as HTMLTextAreaElement;
+  expect(field.value).toBe(interest.value.instructions);
+  fireEvent.change(field, { target: { value: "Only report failures." } });
+  const submit = screen.getByRole("button", { name: /^Save/ });
+  fireEvent.click(submit);
+  await screen.findByText("Offline");
+  expect(save).toHaveBeenCalledWith("local", {
+    attentionExpected: { [interest.slug]: interest },
+    attention: {
+      [interest.slug]: { ...interest.value, instructions: field.value },
+    },
+  });
+  const latest = revise();
+  expect(field.value).toBe("Only report failures.");
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: /Keep my draft/ }));
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(save).toHaveBeenLastCalledWith("local", {
+      attentionExpected: { [interest.slug]: latest },
+      attention: {
+        [interest.slug]: {
+          ...latest.value,
+          instructions: "Only report failures.",
+        },
+      },
+    }),
+  );
+});
+
+it("edits only the selected calendar timer and rejects an empty time", async () => {
+  const { timer, save } = editingTab();
+  fireEvent.click(
+    screen.getByRole("button", { name: /Watch status for .*17:00/ }),
+  );
+  fireEvent.click(screen.getByRole("menuitem", { name: /Edit schedule/ }));
+  const time = screen.getByLabelText(/^Time$/);
+  const submit = screen.getByRole("button", { name: /^Save/ });
+  fireEvent.change(time, { target: { value: "" } });
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(time, { target: { value: "18:00" } });
+  fireEvent.click(submit);
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith("local", {
+      attentionExpected: { [timer.slug]: timer },
+      attention: {
+        [timer.slug]: {
+          ...timer.value,
+          schedule: { ...timer.value.schedule, time: "18:00" },
+        },
+      },
+    }),
+  );
 });

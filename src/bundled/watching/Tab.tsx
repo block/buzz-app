@@ -24,6 +24,7 @@ import { title, heading, type Channel } from "./presentation";
 import { problem, useAction } from "./actions";
 import { AttentionSonar } from "./AttentionSonar";
 import { AttentionEmptyState } from "./AttentionEmptyState";
+import { AttentionEditor, type EditTarget } from "./AttentionEditor";
 import { createWatchComponents } from "./WatchRow";
 export { heading, describe } from "./presentation";
 import "./AttentionPage.css";
@@ -207,6 +208,7 @@ function createAttentionComponents({
   }
   function Interest({
     object,
+    edit,
     subscriptions,
     agent,
     name,
@@ -217,6 +219,7 @@ function createAttentionComponents({
     readOnly,
   }: {
     object: Agent["attention"][string];
+    edit(target: EditTarget): void;
     subscriptions: readonly WatchObject[];
     agent: Agent;
     name(id: string): string;
@@ -290,6 +293,7 @@ function createAttentionComponents({
           <ul className="attention-list" aria-label={`${label} watches`}>
             {subscriptions.map((object) => (
               <Subscription
+                edit={edit}
                 key={object.slug}
                 agent={agent}
                 slug={object.slug}
@@ -303,9 +307,19 @@ function createAttentionComponents({
               />
             ))}
           </ul>
-          <h5 className="attention-section-label text-caption text-subtle">
-            Instructions
-          </h5>
+          <div className="attention-section-label flex items-center justify-between">
+            <h5 className="text-caption text-subtle">Instructions</h5>
+            {!readOnly && interest.type === "interest" && (
+              <Button
+                {...button}
+                onClick={(event) =>
+                  edit({ object, trigger: event.currentTarget, label })
+                }
+              >
+                Edit instructions
+              </Button>
+            )}
+          </div>
           <Instructions instructions={instructions} />
         </section>
       </SettingsGroup>
@@ -330,6 +344,7 @@ function createAttentionComponents({
     const action = useAction();
     const find = (id: string) => channels.find((channel) => channel.id === id);
     const name = (id: string) => find(id)?.name ?? `Channel ${id.slice(0, 8)}`;
+    const [editing, edit] = React.useState<EditTarget>();
     const { interests, watches, orphans } = attentionOf(agent.attention);
     const skipped = Object.values(agent.skipped ?? {});
     const empty =
@@ -339,6 +354,15 @@ function createAttentionComponents({
       !skipped.length;
     return (
       <div className="attention-agent">
+        {!readOnly && editing && (
+          <AttentionEditor
+            target={editing}
+            agent={agent}
+            agents={agents}
+            close={() => edit(undefined)}
+            fallback={returnFocus}
+          />
+        )}
         <SettingsGroup layout="cards">
           <section
             className="attention-setting"
@@ -389,6 +413,7 @@ function createAttentionComponents({
         ))}
         {interests.map((object) => (
           <Interest
+            edit={edit}
             key={object.slug}
             object={object}
             agent={agent}
@@ -618,6 +643,7 @@ function createAttentionComponents({
                 />
               ) : (
                 <AgentPanel
+                  key={agent.key}
                   agent={agent}
                   returnFocus={page}
                   channels={channels}

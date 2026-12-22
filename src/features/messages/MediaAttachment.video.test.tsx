@@ -132,6 +132,30 @@ it.each(["loadedData", "playing"] as const)(
   },
 );
 
+it("keeps the source if the pointer leaves between Play and the play event", () => {
+  const { container } = render(
+    <MediaAttachment
+      attachment={{
+        ...videoAttachment,
+        previewUrl: "https://fixture.test/poster.jpg",
+        dimensions: { width: 320, height: 180 },
+      }}
+      media={media}
+    />,
+  );
+  const video = container.querySelector("video");
+  if (!video) throw new Error("Missing video element");
+  const play = vi.spyOn(video, "play").mockResolvedValue(undefined);
+  const button = screen.getByRole("button", { name: "Play video" });
+  expect(video).not.toHaveAttribute("src");
+  fireEvent.pointerOver(button);
+  expect(video).toHaveAttribute("src", media(videoAttachment.url));
+  fireEvent.click(button);
+  fireEvent.pointerOut(button);
+  expect(play).toHaveBeenCalledTimes(1);
+  expect(video).toHaveAttribute("src", media(videoAttachment.url));
+});
+
 it("tracks received video play, pause, time updates, and review handoff", () => {
   const onPlayback = vi.fn();
   const onOpenReview = vi.fn();

@@ -212,14 +212,16 @@ export function MediaAttachment({
   // Each loading video takes a connection and a decoder. A preview needs only
   // its picture and shape, so those near the screen load in turn, then hold
   // nothing until they are about to play. One with a position keeps its video.
-  const wanted =
+  const retained =
     requested ||
     preload !== "auto" ||
     started ||
     lent ||
     seekTo !== undefined ||
-    currentTime > OPENING_SECONDS ||
-    (near && engaged);
+    currentTime > OPENING_SECONDS;
+  // Hover can end before the browser delivers the play event. A click must
+  // retain the source even if the pointer has already brought it back.
+  const wanted = retained || (near && engaged);
   const turn = usePreviewTurn(
     attachment.kind === "video" &&
       active &&
@@ -696,7 +698,7 @@ export function MediaAttachment({
                 videoRef={controlled}
                 inline
                 preparePlay={
-                  borrowed || wanted ? undefined : () => setRequested(true)
+                  borrowed || retained ? undefined : () => setRequested(true)
                 }
               />
             )}

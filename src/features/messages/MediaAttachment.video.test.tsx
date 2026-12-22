@@ -205,6 +205,60 @@ it("tracks received video play, pause, time updates, and review handoff", () => 
   expect(preview).not.toHaveAttribute("data-playing");
 });
 
+it("lets waiting previews take over from stalled ones, and retries those", () => {
+  vi.useFakeTimers();
+  try {
+    const load = vi
+      .spyOn(HTMLMediaElement.prototype, "load")
+      .mockImplementation(() => {});
+    vi.spyOn(HTMLMediaElement.prototype, "networkState", "get").mockReturnValue(
+      HTMLMediaElement.NETWORK_LOADING,
+    );
+    const list = (names: string) =>
+      [...names].map((name) => (
+        <MediaAttachment
+          key={name}
+          attachment={{ ...videoAttachment, url: name }}
+          media={media}
+        />
+      ));
+    const { container, rerender } = render(list("abc"));
+    const loading = () =>
+      Array.from(container.querySelectorAll("video[src]"), (video) =>
+        video.getAttribute("src")?.at(-1),
+      ).join("");
+    const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+    // Nothing else needs the connections, so slow previews keep loading.
+    wait(60_000);
+    expect(loading()).toBe("abc");
+    rerender(list("abcd"));
+    expect(loading()).toBe("abc");
+    wait(5000);
+    expect(loading()).toBe("bcd");
+    // The stalled preview gets another turn.
+    wait(300_000);
+    expect(loading()).toHaveLength(3);
+    const seen = new Set(loading());
+    for (let i = 0; i < 100; i++) {
+      wait(5000);
+      for (const name of loading()) seen.add(name);
+    }
+    expect([...seen].sort().join("")).toBe("abcd");
+
+    // Unmounting releases what a preview holds and makes room for the next.
+    const first = container.querySelector("video[src]");
+    const name = first?.getAttribute("src")?.at(-1) ?? "";
+    load.mockClear();
+    rerender(list("abcd".replace(name, "")));
+    expect(first).not.toHaveAttribute("src");
+    expect(load.mock.contexts).toContain(first);
+    expect(loading()).toBe("abcd".replace(name, ""));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("keeps the inline position when fullscreen pauses before metadata", () => {
   vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   const { container } = render(
@@ -213,6 +267,7 @@ it("keeps the inline position when fullscreen pauses before metadata", () => {
   const inline = container.querySelector("video");
   if (!inline) throw new Error("Missing inline video");
   mockPlayback(inline);
+  fireEvent.pointerOver(inline);
   inline.currentTime = 42;
   fireEvent.timeUpdate(inline);
   fireEvent.click(
@@ -243,7 +298,7 @@ it("shows that a video is loading until it can play, and pausing it is no failur
     if (!video) throw new Error("Missing video element");
     const playback = mockPlayback(video);
     let reject: ((reason: unknown) => void) | undefined;
-    playback.play.mockImplementationOnce(() => {
+    const pending = () => {
       Object.defineProperty(video, "paused", {
         configurable: true,
         value: false,
@@ -252,7 +307,8 @@ it("shows that a video is loading until it can play, and pausing it is no failur
       return new Promise<void>((_, fail) => {
         reject = fail;
       });
-    });
+    };
+    playback.play.mockImplementationOnce(pending);
     const readyState = (value: number) =>
       Object.defineProperty(video, "readyState", {
         configurable: true,
@@ -263,6 +319,13 @@ it("shows that a video is loading until it can play, and pausing it is no failur
     fireEvent.click(screen.getByRole("button", { name: "Play video" }));
     act(() => vi.advanceTimersByTime(1000));
     expect(screen.getByRole("status")).toHaveTextContent("Loading video");
+
+    // A network failure reloads the clip: play is rejected with no pause event.
+    Object.defineProperty(video, "paused", { configurable: true, value: true });
+    await act(async () => reject?.(new DOMException("", "AbortError")));
+    expect(screen.getByText(/Playback paused/)).toBeInTheDocument();
+    playback.play.mockImplementationOnce(pending);
+    fireEvent.click(screen.getByRole("button", { name: "Play video" }));
 
     // Still offers pause, which rejects the pending play.
     fireEvent.click(screen.getByRole("button", { name: "Pause video" }));
@@ -351,6 +414,7 @@ it("offers inline seek, speed and volume controls and hands off the scrubbed pos
   mockPlayback(video);
   Object.defineProperty(video, "duration", { configurable: true, value: 90 });
   fireEvent.durationChange(video);
+  fireEvent.pointerOver(video);
   fireEvent.change(screen.getByRole("slider", { name: "Video progress" }), {
     target: { value: "32" },
   });
@@ -808,7 +872,11 @@ it("keeps fallback or valid geometry when decoded video dimensions are unavailab
   );
   const video = container.querySelector("video");
   if (!video) throw new Error("Missing video");
-  Object.defineProperty(video, "currentTime", { configurable: true, value: 1 });
+  Object.defineProperty(video, "currentTime", {
+    configurable: true,
+    value: 1,
+    writable: true,
+  });
   const dimensions = (width: number, height: number) => {
     Object.defineProperty(video, "videoWidth", {
       configurable: true,
@@ -931,6 +999,20 @@ it.each([
   expect(second.video).not.toHaveAttribute("poster");
   fireEvent.loadedData(second.video);
   expect(second.seek).toHaveBeenCalledWith(0.1);
+});
+
+it("captures a clip that starts above zero, and lets go of it", async () => {
+  stubCanvas(true);
+  const clip = mountCapturable("https://fixture.test/offset.mp4");
+  clip.video.currentTime = 0.5;
+  // Its own start, or a link's #t=, is no position the viewer chose.
+  fireEvent.timeUpdate(clip.video);
+  fireEvent.loadedData(clip.video);
+  expect(clip.seek).toHaveBeenLastCalledWith(0.6);
+  fireEvent.seeked(clip.video);
+  fireEvent.timeUpdate(clip.video);
+  await waitFor(() => expect(clip.video).toHaveAttribute("poster", FRAME));
+  expect(clip.video).not.toHaveAttribute("src");
 });
 
 it("keeps the opening frame when a later seek follows before its encode finishes", async () => {

@@ -5,6 +5,16 @@ import { open } from "./timeline.mjs";
 
 test.use({ developmentReact: true });
 
+// A broken image is visible too.
+const expectPoster = (scope) =>
+  expect
+    .poll(() =>
+      scope
+        .locator("[data-video-preview] img")
+        .evaluate((image) => image.naturalWidth),
+    )
+    .toBeGreaterThan(0);
+
 test("channel thread hands off to a stable video viewer", async ({
   page,
   app,
@@ -41,8 +51,11 @@ test("channel thread hands off to a stable video viewer", async ({
     exact: true,
   });
   await expect(thread.getByText("Thread video", { exact: true })).toBeVisible();
-  await expect(thread.locator("[data-video-preview] img")).toBeVisible();
+  await expectPoster(thread);
   await thread.locator("[data-video-preview]").hover();
+  await expect
+    .poll(() => thread.locator("video").evaluate((video) => video.readyState))
+    .toBeGreaterThanOrEqual(1);
   await thread.getByRole("button", { name: "Open video fullscreen" }).click();
   const dialog = page.getByRole("dialog", { name: "Video review" });
   await expect(dialog).toBeVisible();
@@ -258,7 +271,7 @@ test.describe("public channel preview", () => {
     await expect(
       thread.getByText("Public thread video", { exact: true }),
     ).toBeVisible();
-    await expect(thread.locator("[data-video-preview] img")).toBeVisible();
+    await expectPoster(thread);
     await thread.locator("[data-video-preview]").hover();
     await thread.getByRole("button", { name: "Open video fullscreen" }).click();
     const dialog = page.getByRole("dialog", { name: "Video review" });

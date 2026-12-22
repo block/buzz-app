@@ -15,7 +15,7 @@ const BUFFERING_DELAY_MS = 300;
 /** Previews loading at once. Browsers allow six connections to a host, so this
  * leaves room for the video being watched. */
 const PREVIEWS = 3;
-/** Abandon a stalled preview so the next one can use its connection. */
+/** How long a preview loads before one that waits can take its connection. */
 const TURN_MS = 5000;
 
 /** The `src` each released element had, for StrictMode, which detaches and
@@ -70,9 +70,10 @@ export function useNearScreen() {
 }
 
 let loading = 0;
-const queue = new Set<() => void>();
+/** What starts each waiting preview, and how long its turn is. */
+const queue = new Map<() => void, number>();
 function startNext() {
-  for (const start of queue) {
+  for (const start of queue.keys()) {
     if (loading >= PREVIEWS) return;
     queue.delete(start);
     start();
@@ -84,23 +85,33 @@ export function usePreviewTurn(wants: boolean) {
   const [turn, setTurn] = useState(false);
   useEffect(() => {
     if (!wants) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    let turnMs = TURN_MS;
+    let timer: ReturnType<typeof setInterval> | undefined;
     const end = () => {
       if (timer === undefined) return;
-      clearTimeout(timer);
+      clearInterval(timer);
       timer = undefined;
       loading--;
       startNext();
     };
     const start = () => {
+      let loadedMs = 0;
       loading++;
-      timer = setTimeout(() => {
+      timer = setInterval(() => {
+        loadedMs += TURN_MS;
+        // One that already had a turn waits longer for the next, so a single
+        // newcomer doesn't make every loading preview start over.
+        const due = [...queue.values()].some((ms) => ms <= loadedMs);
+        if (loadedMs < turnMs || !due) return;
+        // Its next load starts over. A longer turn lets a slow one finish.
+        turnMs = loadedMs * 2;
+        queue.set(start, turnMs);
         setTurn(false);
         end();
       }, TURN_MS);
       setTurn(true);
     };
-    queue.add(start);
+    queue.set(start, turnMs);
     startNext();
     return () => {
       queue.delete(start);

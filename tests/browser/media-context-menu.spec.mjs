@@ -75,7 +75,9 @@ for (const kind of ["image", "video"]) {
     if (kind === "image") {
       await expect(preview).toHaveAttribute("data-image-ready");
     } else {
-      await expect(preview.locator("img")).toBeVisible();
+      await expect
+        .poll(() => preview.locator("img").evaluate((el) => el.naturalWidth))
+        .toBeGreaterThan(0);
     }
     const rightClick = () => preview.click({ button: "right" });
     await rightClick();

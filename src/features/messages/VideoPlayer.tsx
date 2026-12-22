@@ -131,6 +131,7 @@ export function VideoControls({
     };
   }, []);
   const [notice, setNotice] = useState<string>();
+  const pausedPlay = useRef(false);
   const buffering = useVideoBuffering(videoRef, inline);
   useEffect(() => {
     const video = videoRef.current;
@@ -171,6 +172,7 @@ export function VideoControls({
       frame = requestAnimationFrame(tick);
     };
     const pause = () => {
+      pausedPlay.current = true;
       setPlaying(false);
       cancelAnimationFrame(frame);
       syncTime();
@@ -244,9 +246,12 @@ export function VideoControls({
     // Touch and keyboard activation can precede hover and intersection.
     // Attach the source while play still belongs to the user gesture.
     if (preparePlay) flushSync(preparePlay);
-    void video.play().catch((error: unknown) => {
-      // Pausing before it starts is the viewer's own choice.
-      if (error instanceof DOMException && error.name === "AbortError") return;
+    pausedPlay.current = false;
+    void video.play().catch(() => {
+      // Pausing before it starts is the viewer's own choice. A reload after a
+      // network failure also cancels play, but sends no pause event.
+      if (pausedPlay.current) return;
+      setPlaying(!video.paused);
       setNotice("Playback paused. Press play to try again.");
     });
   };

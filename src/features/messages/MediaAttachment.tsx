@@ -212,13 +212,14 @@ export function MediaAttachment({
   // Each loading video takes a connection and a decoder. A preview needs only
   // its picture and shape, so those near the screen load in turn, then hold
   // nothing until they are about to play. One with a position keeps its video.
+  const positioned = currentTime > OPENING_SECONDS;
   const retained =
     requested ||
     preload !== "auto" ||
     started ||
     lent ||
     seekTo !== undefined ||
-    currentTime > OPENING_SECONDS;
+    positioned;
   // Hover can end before the browser delivers the play event. A click must
   // retain the source even if the pointer has already brought it back.
   const wanted = retained || (near && engaged);
@@ -480,14 +481,13 @@ export function MediaAttachment({
           !started &&
           element.paused &&
           seekTo === undefined &&
-          element.currentTime === 0
+          !positioned
         ) {
           // WebKit often paints no frame at exactly zero. Seeking after actual
-          // frame data arrives forces a decodable opening frame.
-          const time = Math.min(
-            OPENING_SECONDS,
-            element.duration || OPENING_SECONDS,
-          );
+          // frame data arrives forces a decodable opening frame. Chromium
+          // starts a clip at its first timestamp, which can be above zero.
+          const opening = element.currentTime + OPENING_SECONDS;
+          const time = Math.min(opening, element.duration || opening);
           openingSeek.current = { time, capture: openingFrameCapture() };
           element.currentTime = time;
           return;
@@ -583,6 +583,8 @@ export function MediaAttachment({
         setFrameReady(true);
       }}
       onTimeUpdate={(event) => {
+        // A preview moves by itself, to its opening frame or a link's #t=.
+        if (!wanted) return;
         const seconds = event.currentTarget.currentTime;
         setCurrentTime(seconds);
         onPlayback?.({ attachmentUrl: attachment.url, seconds });
@@ -666,7 +668,8 @@ export function MediaAttachment({
           data-media-preview=""
           data-started={isStarted || undefined}
           data-playing={playing ? "true" : undefined}
-          onPointerEnter={() => setEngaged(true)}
+          // React misses pointerenter when the tile appears under the pointer.
+          onPointerOver={() => setEngaged(true)}
           onPointerLeave={() => setEngaged(false)}
           onFocus={() => setEngaged(true)}
           onBlur={(event) => {

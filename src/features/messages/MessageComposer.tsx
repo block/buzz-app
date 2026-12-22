@@ -308,7 +308,7 @@ import { avatarMedia } from "../../shared/avatar-source";
 import { followUpBehaviorPreference } from "./follow-up-preference";
 import { followUpQueue } from "./follow-up-queue";
 import { followUpMessage } from "./follow-up-message";
-import { heldBySendGate } from "./outgoing-message";
+import { heldBySendGate, requestOutgoingTitle } from "./outgoing-message";
 import { QueuedFollowUps } from "./QueuedFollowUps";
 import {
   carryHeldDraft,
@@ -4901,6 +4901,20 @@ function Composer({
       // A quiet name is a reference, unless the message also tags them
       // (mentions README §8).
       references = draftReferences(captured, recipients, references);
+      const title =
+        !threadRootId &&
+        !captured.forward &&
+        !replaced &&
+        host &&
+        requestOutgoingTitle(
+          extensions?.outgoingTitlePolicies,
+          host,
+          channelId,
+          recipients,
+          attempt.signal,
+        );
+      if (title) setSending(true);
+      const threadTitle = title && (await title);
       attempt.signal.throwIfAborted();
       if (sendingFiles().some((item) => item.status === "error")) return;
       if (
@@ -5033,6 +5047,7 @@ function Composer({
                 uploaded,
                 references,
                 sentPicks,
+                ...(threadTitle ? [true] : []),
               );
           if (replaced)
             return main.scheduledSends
@@ -5166,7 +5181,7 @@ function Composer({
               ...(mediaTargetUrl || broadcast ? [mediaTargetUrl] : []),
               ...(broadcast ? [true] : []),
             )
-          : references.length || tuned
+          : references.length || tuned || threadTitle
             ? sender.messages.send(
                 channelId,
                 content,
@@ -5174,7 +5189,8 @@ function Composer({
                 uploaded,
                 undefined,
                 references,
-                ...(tuned ? [sentPicks] : []),
+                ...(tuned || threadTitle ? [sentPicks] : []),
+                ...(threadTitle ? [true] : []),
               )
             : sender.messages.send(channelId, content, recipients, uploaded);
       }
@@ -5220,6 +5236,7 @@ function Composer({
                   ? { parentId: replyParentId }
                   : {}),
                 ...(broadcast ? { broadcast: true } : {}),
+                ...(threadTitle ? { threadTitle: true } : {}),
                 text: content,
                 recipients,
                 references,

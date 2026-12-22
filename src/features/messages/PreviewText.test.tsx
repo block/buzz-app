@@ -792,20 +792,22 @@ it("waits for a preview to near its scroll pane, not the window", () => {
   }
 });
 
-it("uses a marked data-preview-scroll ancestor without walking computed styles", () => {
-  let root: Element | null | undefined;
+it("defers binding offscreen previews inside a data-preview-scroll pane until they enter view", () => {
+  let notify: IntersectionObserverCallback | undefined;
+  let observed: Element | undefined;
   vi.stubGlobal(
     "IntersectionObserver",
     class {
-      constructor(_: unknown, options: IntersectionObserverInit) {
-        root = options.root as Element | null;
+      constructor(callback: IntersectionObserverCallback) {
+        notify = callback;
       }
-      observe() {}
+      observe(target: Element) {
+        observed = target;
+      }
       unobserve() {}
       disconnect() {}
     },
   );
-  const computed = vi.spyOn(window, "getComputedStyle");
   const rect = vi
     .spyOn(HTMLElement.prototype, "getBoundingClientRect")
     .mockImplementation(function (this: HTMLElement) {
@@ -827,10 +829,20 @@ it("uses a marked data-preview-scroll ancestor without walking computed styles",
       </div>,
     ).container;
     expect(chips(view)).toEqual([]);
-    expect(root).toBe(view.querySelector("[data-preview-scroll]"));
-    expect(computed).not.toHaveBeenCalled();
+    act(() => {
+      if (observed)
+        notify?.(
+          [
+            {
+              isIntersecting: true,
+              target: observed,
+            } as IntersectionObserverEntry,
+          ],
+          {} as IntersectionObserver,
+        );
+    });
+    expect(chips(view)).toEqual(["tomb"]);
   } finally {
-    computed.mockRestore();
     rect.mockRestore();
     vi.unstubAllGlobals();
   }

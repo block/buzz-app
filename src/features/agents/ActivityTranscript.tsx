@@ -86,6 +86,7 @@ import {
   Disclosure,
   duration,
   known,
+  RepliesShown,
   Stamp,
   time,
 } from "./transcript-primitives";
@@ -162,7 +163,7 @@ const END_SLACK = 32;
 
 /** Opens at the latest step and keeps it in view as the transcript grows,
  * unless the reader has scrolled up to read earlier turns. */
-function useFollowLatest(content: unknown, enabled: boolean) {
+function useFollowLatest(content: unknown, replies: unknown, enabled: boolean) {
   const timeline = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const restoredTop = useRef<number | undefined>(undefined);
@@ -179,11 +180,11 @@ function useFollowLatest(content: unknown, enabled: boolean) {
     view.addEventListener("scroll", read, { passive: true });
     return () => view.removeEventListener("scroll", read);
   }, [enabled]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: content is the change to follow.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: content and replies are the changes to follow.
   useLayoutEffect(() => {
     const view = enabled && following.current && scroller(timeline.current);
     if (view) view.scrollTop = view.scrollHeight;
-  }, [content, enabled]);
+  }, [content, replies, enabled]);
   return { timeline, following, restoredTop };
 }
 
@@ -193,15 +194,27 @@ type HistoryAnchor = {
 };
 
 /** Keeps the reader's visible row anchored when earlier history prepends above
- * a partial preview. */
+ * a partial preview, and when every reply opens or folds. */
 class TranscriptTimeline extends Component<{
   scroll: ReturnType<typeof useFollowLatest>;
   partial: boolean;
   focused: boolean;
+  replies: { open: boolean } | undefined;
   children: ReactNode;
 }> {
-  getSnapshotBeforeUpdate({ partial }: { partial: boolean }) {
-    if (!partial || this.props.partial || this.props.focused) return null;
+  getSnapshotBeforeUpdate({
+    partial,
+    replies,
+  }: {
+    partial: boolean;
+    replies: { open: boolean } | undefined;
+  }) {
+    const repliesChanged = replies !== this.props.replies;
+    if (
+      !repliesChanged &&
+      (!partial || this.props.partial || this.props.focused)
+    )
+      return null;
     const { timeline, following } = this.props.scroll;
     const body = timeline.current;
     const view = scroller(body);
@@ -227,15 +240,21 @@ class TranscriptTimeline extends Component<{
       ...body.querySelectorAll<HTMLElement>(":scope > article"),
     ].find((article) => visible(article.getBoundingClientRect()));
     if (!turn) return null;
+    // A long reply that folds comes back to the top instead of leaving view.
+    const least =
+      repliesChanged && !this.props.replies?.open
+        ? visibleTop - top
+        : Number.NEGATIVE_INFINITY;
+    const offset = (rect: DOMRect) => Math.max(rect.top - top, least);
     const candidates: HistoryAnchor["candidates"] = [];
     for (const row of turn.querySelectorAll<HTMLElement>("[data-entry]")) {
       const rect = row.getBoundingClientRect();
       if (rect.top >= bottom) break;
-      if (visible(rect)) candidates.push({ row, offset: rect.top - top });
+      if (visible(rect)) candidates.push({ row, offset: offset(rect) });
     }
     candidates.push({
       row: turn,
-      offset: turn.getBoundingClientRect().top - top,
+      offset: offset(turn.getBoundingClientRect()),
     });
     return { view, candidates };
   }
@@ -436,6 +455,7 @@ export function ActivityTranscript({
   state,
   before,
   follow = true,
+  replies,
   openConversation,
   agentPicture,
   agentKey,
@@ -449,6 +469,8 @@ export function ActivityTranscript({
   before?: ReactNode;
   /** Keep the latest step scrolled into view while the reader is at the end. */
   follow?: boolean;
+  /** The reader's last choice to show or fold every reply. */
+  replies?: { open: boolean } | undefined;
   /** Opens a turn's Buzz conversation when viewing activity across channels. */
   openConversation?: AgentViewProps["openConversation"];
   agentPicture?: string | undefined;
@@ -456,7 +478,7 @@ export function ActivityTranscript({
   community?: string | undefined;
 }) {
   const partial = transcript.partial === true;
-  const scroll = useFollowLatest(transcript, follow);
+  const scroll = useFollowLatest(transcript, replies, follow);
   const focused = useShowFocused(
     transcript,
     scroll.timeline,
@@ -500,42 +522,45 @@ export function ActivityTranscript({
   return (
     <PeopleContext.Provider value={peopleContext}>
       <RowContext.Provider value={rowContext}>
-        <OverflowBatchContext value={true}>
-          <TranscriptTimeline
-            scroll={scroll}
-            partial={partial}
-            focused={focused !== undefined}
-          >
-            {before}
-            {!transcript.turns.length && (
-              <p className="text-body text-secondary">
-                No turns captured for this scope yet.
-              </p>
-            )}
-            {transcript.turns.map((turn, index) => (
-              <Fragment key={turn.turnId}>
-                {(turn.newSession || turn.continued) && (
-                  <p className={`text-caption ${styles.session}`}>
-                    {turn.newSession
-                      ? "New session"
-                      : "Session continued; earlier turns not shown"}
-                  </p>
-                )}
-                <MemoizedTurn
-                  turn={turn}
-                  newest={index >= fullFrom}
-                  state={
-                    turn.endedAt || turn.outcome
-                      ? "ended"
-                      : (state(turn.turnId) ?? "unknown")
-                  }
-                  agentName={agentName}
-                  openConversation={openConversation}
-                />
-              </Fragment>
-            ))}
-          </TranscriptTimeline>
-        </OverflowBatchContext>
+        <RepliesShown value={replies}>
+          <OverflowBatchContext value={true}>
+            <TranscriptTimeline
+              scroll={scroll}
+              partial={partial}
+              focused={focused !== undefined}
+              replies={replies}
+            >
+              {before}
+              {!transcript.turns.length && (
+                <p className="text-body text-secondary">
+                  No turns captured for this scope yet.
+                </p>
+              )}
+              {transcript.turns.map((turn, index) => (
+                <Fragment key={turn.turnId}>
+                  {(turn.newSession || turn.continued) && (
+                    <p className={`text-caption ${styles.session}`}>
+                      {turn.newSession
+                        ? "New session"
+                        : "Session continued; earlier turns not shown"}
+                    </p>
+                  )}
+                  <MemoizedTurn
+                    turn={turn}
+                    newest={index >= fullFrom}
+                    state={
+                      turn.endedAt || turn.outcome
+                        ? "ended"
+                        : (state(turn.turnId) ?? "unknown")
+                    }
+                    agentName={agentName}
+                    openConversation={openConversation}
+                  />
+                </Fragment>
+              ))}
+            </TranscriptTimeline>
+          </OverflowBatchContext>
+        </RepliesShown>
       </RowContext.Provider>
     </PeopleContext.Provider>
   );
@@ -939,6 +964,7 @@ function PromptBody({
       bodyClassName={styles.nestedBox}
       // A person's recent ask reads in full; automated prompts stay folded.
       initialOpen={initialOpen || (readsInFull && origin.kind === "person")}
+      isReply={origin.kind === "person"}
       forceOpen={isFocused}
       onOpenChange={handleOpenChange}
       summary={(open) => (
@@ -1269,6 +1295,7 @@ function ItemViewInner({
           // A recent reply posted to Buzz is what a reader came for, so it opens,
           // including when the post is confirmed after the row first shows.
           forceOpen={isFocused || (readsInFull && item.posted === true)}
+          isReply={item.posted === true}
           onOpenChange={handleOpenChange}
           summary={(open) => (
             <>

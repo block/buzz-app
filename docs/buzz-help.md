@@ -579,7 +579,9 @@ if that desktop app is up and running.
   in turns that arrive while you watch; everything else starts collapsed, with
   edited-file summaries, origin badges (**Timer**, **Watch**, **Handoff**,
   **Wake**, **Compaction**) and inline failure excerpts. Open any row to inspect
-  its full details, or fold a prompt or reply you've read.
+  its full details, or fold a prompt or reply you've read. In a
+  transcript's header, **Show all replies** opens every loaded prompt and reply,
+  and **Fold replies** closes them.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each

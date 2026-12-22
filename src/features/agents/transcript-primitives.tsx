@@ -1,4 +1,11 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { writeClipboardText } from "../../shared/clipboard";
 import { useClockFormat } from "../../shared/clock-preference";
 import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
@@ -126,6 +133,12 @@ export function CodePanel({
   );
 }
 
+/** The reader's last choice to show or fold every reply and person's prompt;
+ * each choice is a new object. */
+export const RepliesShown = createContext<{ open: boolean } | undefined>(
+  undefined,
+);
+
 /** Single native disclosure primitive shared by clusters, thoughts, tools,
  * plans, prompts, answers, quiet turns, and raw JSON. Owns its DOM open state
  * once mounted, mounts children lazily on first open, and unmounts them when
@@ -144,6 +157,7 @@ export function Disclosure({
   initialOpen = false,
   forceOpen = false,
   unmountOnClose = false,
+  isReply = false,
   onOpenChange,
   children,
 }: {
@@ -163,20 +177,34 @@ export function Disclosure({
   forceOpen?: boolean;
   /** Unmount children whenever closed (used by work clusters and quiet turns). */
   unmountOnClose?: boolean;
+  /** Opens and folds with `RepliesShown`. */
+  isReply?: boolean;
   onOpenChange?: ((open: boolean) => void) | undefined;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDetailsElement>(null);
-  const [startOpen] = useState(!collapsible || initialOpen);
+  const replies = useContext(RepliesShown);
+  const [startOpen] = useState(
+    !collapsible || initialOpen || (isReply && replies?.open === true),
+  );
   const [isOpen, setIsOpen] = useState(startOpen || forceOpen);
   const [visited, setVisited] = useState(startOpen || forceOpen);
   const [wasForced, setWasForced] = useState(forceOpen);
+  const [lastReplies, setLastReplies] = useState(replies);
+  const appliedReplies = useRef(replies);
   const prevCollapsible = useRef(collapsible);
   const keepOpenRef = useRef(keepOpenOnCollapse);
   keepOpenRef.current = keepOpenOnCollapse;
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
 
+  if (replies !== lastReplies) {
+    setLastReplies(replies);
+    if (isReply && replies) {
+      setIsOpen(replies.open);
+      if (replies.open) setVisited(true);
+    }
+  }
   if (forceOpen !== wasForced) setWasForced(forceOpen);
   const opens = (forceOpen && !wasForced) || !collapsible;
   if (opens && !isOpen) setIsOpen(true);
@@ -213,6 +241,12 @@ export function Disclosure({
   }, [collapsible]);
 
   useLayoutEffect(() => {
+    if (appliedReplies.current === replies) return;
+    appliedReplies.current = replies;
+    if (isReply && replies && ref.current) ref.current.open = replies.open;
+  }, [isReply, replies]);
+
+  useLayoutEffect(() => {
     if (forceOpen && ref.current && !ref.current.open) {
       ref.current.open = true;
       setIsOpen(true);
@@ -231,6 +265,7 @@ export function Disclosure({
       data-type={dataType}
       data-entry={entryId}
       data-status={dataStatus}
+      data-reply={isReply || undefined}
       open={startOpen || undefined}
       onToggle={(event) => {
         if (!collapsible) return;

@@ -52,7 +52,10 @@ afterEach(() => {
 function setup(
   supported = true,
   uncertain = false,
-  { refuse = false, messages = true } = {},
+  {
+    refuse = false,
+    messages = true,
+  }: { refuse?: boolean | string; messages?: boolean } = {},
 ) {
   let type = "dm";
   let name = "Group DM (3)";
@@ -95,6 +98,8 @@ function setup(
   );
   const publish = vi.fn(async (event: RelayEvent) => {
     validateDetailsTemplate(event);
+    // The relay refuses for its own reason and the conversation stays a DM.
+    if (typeof refuse === "string") throw new PublishRejected(refuse);
     if (refuse) {
       // Another member's conversion landed first.
       type = "stream";
@@ -365,6 +370,23 @@ it("closes when another member converted first, leaving no button that repeats t
   await waitFor(() => expect(close).toHaveBeenCalled());
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   // Refused whole: the notice went nowhere else.
+  expect(publish).toHaveBeenCalledOnce();
+});
+
+it("stays open and shows the relay's reason when the relay refuses a DM it cannot convert", async () => {
+  const user = userEvent.setup();
+  const reason = "The relay's own reason";
+  const { session, publish } = setup(true, false, { refuse: reason });
+  const close = vi.fn();
+  render(<ConvertDirectMessage session={session} id={id} close={close} />);
+  await user.type(screen.getByRole("textbox", { name: /Name/ }), "launch");
+  await user.click(screen.getByRole("button", { name: "Convert to channel" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(reason);
+  expect(close).not.toHaveBeenCalled();
+  // Nothing converted, so the person can still change the name and try again.
+  expect(
+    screen.getByRole("button", { name: "Convert to channel" }),
+  ).toBeEnabled();
   expect(publish).toHaveBeenCalledOnce();
 });
 

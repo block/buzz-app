@@ -849,9 +849,9 @@ export type RunnerHost = RunnerHandleHost & {
     changed(): void;
     /** Turns of the agent resumed without asking. */
     resumed?(key: AgentKey): void;
-    /** These agents, with no other turns offered, have turns that failed
-     * signed out offered now: they may resume without asking once more. */
-    renewed?(keys: readonly AgentKey[]): void;
+    /** These turns failed signed out or as the connection was lost, and are
+     * offered now: they may resume without asking. */
+    renewed?(turns: ReadonlyMap<AgentKey, readonly string[]>): void;
   };
   /** Keeps where the relay stood as a turn of the agent failed. */
   failed?(key: AgentKey, failure: TurnFailure): void;
@@ -1162,10 +1162,10 @@ export class AgentRunners {
   private readonly stopped: Interrupted;
   /** The agents whose `left` the owner chose to resume. */
   private resuming = new Set<string>();
-  /** Those resuming without asking, as the owner chose in Settings: a turn
-   * whose sender can no longer direct the agent, or that is old, is left for
-   * the owner to answer. */
-  private readonly automatic = new Set<string>();
+  /** Those resuming without asking, as the owner chose in Settings, each with
+   * the turns that may. Its others are left for the owner to answer, as is
+   * one whose sender can no longer direct the agent, or that is old. */
+  private readonly automatic = new Map<AgentKey, ReadonlySet<string>>();
   /** Failed automatic tries of each agent, until it settles or asks. */
   private readonly autoTries = new Map<string, number>();
   /** Automatic agents a try already gave turns to, and ones a try left
@@ -1339,8 +1339,10 @@ export class AgentRunners {
     );
   }
   /** Whether a change of harness stopped some of `key`'s interrupted turns. */
-  interruptedBySwitch(key: AgentKey) {
-    return Object.values(this.left[key] ?? {}).some(interruptedBySwitch);
+  interruptedBySwitch(key: AgentKey, ids?: ReadonlySet<string>) {
+    return Object.entries(this.left[key] ?? {}).some(
+      ([id, entry]) => (!ids || ids.has(id)) && interruptedBySwitch(entry),
+    );
   }
   /** Whether `key`'s interrupted turns failed as their harness signed out. */
   interruptedBySignIn(key: AgentKey) {
@@ -1368,12 +1370,23 @@ export class AgentRunners {
     return interruptedChannels(this.left[key]);
   }
   /** Gives each of `keys` again the turns it was left working on, once
-   * its community is connected. `automatic` gives only the turns that may
-   * resume without asking (`autoResumable`); the others wait for the owner. */
-  resumeInterrupted(keys: readonly AgentKey[], automatic = false) {
+   * its community is connected. `automatic` names the only turns that may
+   * resume without asking, if `autoResumable`; the others wait for the
+   * owner. */
+  resumeInterrupted(
+    keys: readonly AgentKey[],
+    automatic?: ReadonlyMap<AgentKey, readonly string[]>,
+  ) {
     for (const key of keys) {
       this.resuming.add(key);
-      if (automatic) this.automatic.add(key);
+      if (automatic)
+        this.automatic.set(
+          key,
+          new Set([
+            ...(this.automatic.get(key) ?? []),
+            ...(automatic.get(key) ?? []),
+          ]),
+        );
       else this.automatic.delete(key);
     }
     this.holdFollowUps(keys);
@@ -1385,9 +1398,11 @@ export class AgentRunners {
   holdFollowUps(keys: readonly AgentKey[], chats?: ReadonlySet<string>) {
     for (const key of keys) {
       const agent = this.host.agent(key);
+      const given = this.automatic.get(key);
       const turns = Object.fromEntries(
         Object.entries(interruptedChannels(this.left[key])).filter(
-          ([, channel]) => !chats || chats.has(channel),
+          ([id, channel]) =>
+            (!chats || chats.has(channel)) && (!given || given.has(id)),
         ),
       );
       if (!agent || !Object.keys(turns).length) continue;
@@ -1397,14 +1412,15 @@ export class AgentRunners {
     }
   }
   /** Follow-ups queued in `chats` before the restart wait for the owner's
-   * Send instead of going once another agent's turn there ends: `keys`'
-   * stopped turns there still ask. */
+   * Send instead of going once another turn there ends: `keys`' stopped
+   * turns there still ask, but for those resuming without asking. */
   pauseFollowUps(keys: readonly AgentKey[], chats: ReadonlySet<string>) {
     for (const key of keys) {
       const agent = this.host.agent(key);
+      const given = this.automatic.get(key);
       const turns = Object.fromEntries(
         Object.entries(interruptedChannels(this.left[key])).filter(
-          ([, channel]) => chats.has(channel),
+          ([id, channel]) => chats.has(channel) && !given?.has(id),
         ),
       );
       if (agent && Object.keys(turns).length)
@@ -1504,7 +1520,7 @@ export class AgentRunners {
     const keys = new Set([
       ...Object.keys(this.left),
       ...this.resuming,
-      ...this.automatic,
+      ...this.automatic.keys(),
       ...this.autoTries.keys(),
       ...this.resumeRetries.keys(),
       ...this.autoKept,
@@ -2939,13 +2955,18 @@ export class AgentRunners {
    * stays saved until the harness that starts it takes over recovery. A
    * failed read leaves the missing mentions for the next try. */
   private resumeTurns(runner: Runner) {
-    const saved = this.left[runner.key];
+    const given = this.automatic.get(runner.key);
+    const saved = Object.entries(this.left[runner.key] ?? {});
+    // Without the owner's click, turns that ask stay in `left` throughout.
+    let left: InterruptedTurns = Object.fromEntries(
+      saved.filter(([id]) => !given || given.has(id)),
+    );
     const agent = this.host.ready(runner.key);
     const community = agent && this.host.community(agent);
     const retry = this.resumeRetries.get(runner.key);
     if (
       !this.resuming.has(runner.key) ||
-      !saved ||
+      !Object.keys(left).length ||
       !this.runs(runner.key) ||
       !agent ||
       !runner.type ||
@@ -2956,9 +2977,11 @@ export class AgentRunners {
     )
       return;
     const generation = this.custodyGeneration(runner.key);
-    let left = saved;
     const { [runner.key]: _, ...rest } = this.left;
-    this.left = rest;
+    const asking = saved.filter(([id]) => !(id in left));
+    this.left = asking.length
+      ? { ...rest, [runner.key]: Object.fromEntries(asking) }
+      : rest;
     const switched = new Set(
       Object.keys(left).filter((id) => interruptedBySwitch(left[id])),
     );
@@ -2976,9 +2999,22 @@ export class AgentRunners {
       );
     }
     const ids = Object.keys(channels);
-    if (!ids.length) return;
-    const automatic = this.automatic.has(runner.key);
+    if (!ids.length) {
+      if (asking.length) {
+        this.forgetResume(runner.key);
+        this.host.interrupted.changed();
+      }
+      return;
+    }
+    const automatic = !!given;
     this.host.resumeFollowUps?.(agent, channels);
+    // Follow-ups in a chat where another turn asks wait for the owner's Send,
+    // even once these turns end: paused now, before any can.
+    if (automatic)
+      this.pauseFollowUps(
+        [...this.automatic.keys()],
+        new Set(Object.values(channels).filter(Boolean)),
+      );
     const { signal } = community.controller;
     const { connection } = community;
     const { epoch } = connection;
@@ -3116,6 +3152,7 @@ export class AgentRunners {
                     (event) =>
                       channels[event.id] !== undefined &&
                       (!this.autoResumable(agent, event) ||
+                        interruptedCutOff(left[event.id])?.again ||
                         // Its conversation went on without it.
                         this.superseded(runner, event.id, left[event.id])),
                   )
@@ -3130,6 +3167,8 @@ export class AgentRunners {
             Object.fromEntries(back.map((id) => [id, left[id] ?? ""])),
           );
         if (asks.size) this.autoAsked.add(runner.key);
+        // What a try gave back, and turns that asked from the start.
+        const waits = !!this.left[runner.key];
         // Once nothing is left to read, the notice asks about them. Their
         // chats' follow-ups wait for the owner's Send, not for an answer that
         // may never come; they still need Send after the owner's Resume.
@@ -3140,7 +3179,7 @@ export class AgentRunners {
               Object.fromEntries(back.map((id) => [id, channels[id] ?? ""])),
             );
           this.automatic.delete(runner.key);
-          if (back.length) {
+          if (waits) {
             this.resuming.delete(runner.key);
             this.host.interrupted.changed();
           }
@@ -3173,7 +3212,7 @@ export class AgentRunners {
           if (
             this.autoKept.has(runner.key) &&
             !this.autoAsked.has(runner.key) &&
-            !back.length
+            !waits
           )
             this.host.interrupted.resumed?.(runner.key);
           this.autoKept.delete(runner.key);
@@ -3300,7 +3339,7 @@ export class AgentRunners {
     waiting: Map<AgentKey, { ids: Set<string> }>,
     why: Set<string>,
   ) {
-    const offered: AgentKey[] = [];
+    const offered = new Map<AgentKey, readonly string[]>();
     for (const key of keys) {
       const kept = waiting.get(key);
       waiting.delete(key);
@@ -3311,7 +3350,7 @@ export class AgentRunners {
         if (entry !== undefined) turns[id] = entry;
       }
       if (!Object.keys(turns).length) continue;
-      if (!Object.keys(this.left[key] ?? {}).length) offered.push(key);
+      offered.set(key, Object.keys(turns));
       for (const id of Object.keys(turns)) why.add(`${key}:${id}`);
       this.left = { ...this.left, [key]: { ...turns, ...this.left[key] } };
       // Asked again, though the owner resumed earlier turns.
@@ -3343,10 +3382,11 @@ export class AgentRunners {
     key: AgentKey,
     id: string,
     conversation: string | undefined,
+    again = false,
   ) {
     const entry = this.turns[key]?.[id];
     if (entry !== undefined)
-      void this.mark(key, id, cutOffEntry(entry, conversation));
+      void this.mark(key, id, cutOffEntry(entry, conversation, again));
   }
   /** Takes on what another copy that held the agent since this one read its
    * turns found out about them. */
@@ -3355,10 +3395,9 @@ export class AgentRunners {
       Object.fromEntries(
         Object.entries(turns).map(([id, entry]) => {
           const cut = interruptedCutOff(saved[id]);
-          const next =
-            cut && !interruptedCutOff(entry)
-              ? cutOffEntry(entry, cut.conversation)
-              : entry;
+          const next = cut
+            ? cutOffEntry(entry, cut.conversation, cut.again)
+            : entry;
           return [
             id,
             interruptedSuperseded(saved[id])
@@ -3510,9 +3549,14 @@ export class AgentRunners {
   }
   /** Asks the owner about a turn that failed again once it was given back
    * after a lost connection: it never comes back twice by itself. */
-  private askAgain(key: AgentKey, id: string) {
-    // Still marked, so it asks after a restart too.
-    this.markCutOff(key, id, this.requests.get(`${key}:${id}`)?.conversation);
+  private askAgain(key: AgentKey, id: string, again = true) {
+    // Saved so, whoever gave it again: it asks after a restart too.
+    this.markCutOff(
+      key,
+      id,
+      this.requests.get(`${key}:${id}`)?.conversation,
+      again,
+    );
     const entry = this.turns[key]?.[id];
     if (entry === undefined) return;
     this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
@@ -5654,7 +5698,7 @@ export class AgentRunners {
     job.work?.remove();
     this.host.abandonFollowUps?.(agent, interruptedChannels({ [id]: entry }));
     void this.mark(key, id, supersededEntry(entry, true));
-    this.askAgain(key, id);
+    this.askAgain(key, id, false);
     return true;
   }
   /** The membership's gateway route, this turn's context and its harness's
@@ -6622,7 +6666,9 @@ export class AgentRunners {
     const givenAgain =
       trigger.type === "mention" &&
       !!trigger.resumed &&
-      this.offeredReconnected.has(`${runner.key}:${trigger.event.id}`);
+      (this.offeredReconnected.has(`${runner.key}:${trigger.event.id}`) ||
+        // Cut off before this start.
+        !!interruptedCutOff(this.turns[runner.key]?.[trigger.event.id]));
     let savedNative: Promise<void> | undefined;
     let typing: (() => void) | undefined;
     // The turn's place, once the run has worked it out.

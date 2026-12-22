@@ -31,7 +31,11 @@ type InterruptedEntry =
       superseded?: true;
       /** A lost connection stopped it, in this conversation
        * (`RunnerHost.conversation`) when it was known. */
-      cutOff?: Readonly<{ conversation?: string }>;
+      cutOff?: Readonly<{
+        conversation?: string;
+        /** Given again, it failed once more, so it asks. */
+        again?: true;
+      }>;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
@@ -41,7 +45,8 @@ const ID = /^[0-9a-f]{64}$/;
 const cutOffMark = (value: unknown) =>
   !!value &&
   typeof value === "object" &&
-  (!("conversation" in value) || typeof value.conversation === "string");
+  (!("conversation" in value) || typeof value.conversation === "string") &&
+  (!("again" in value) || value.again === true);
 
 function interruptedMention(value: unknown): value is InterruptedMention {
   if (!value || typeof value !== "object") return false;
@@ -111,16 +116,20 @@ export const interruptedCutOff = (entry: InterruptedEntry | undefined) =>
 export const cutOffEntry = (
   entry: InterruptedEntry,
   conversation: string | undefined,
+  again = false,
 ): InterruptedEntry => ({
   ...(typeof entry === "string" ? { channel: entry } : entry),
-  cutOff: conversation === undefined ? {} : { conversation },
+  cutOff: {
+    ...(conversation === undefined ? {} : { conversation }),
+    ...(again ? { again } : {}),
+  },
 });
 /** What a plugin gave the mention's turn, when anything. */
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;
 
-/** A switch-stopped or superseded turn is saved wrapped, without a top-level
- * channel, so a client that predates it skips the turn rather than taking it
+/** A switch-stopped turn, or a cut off one that asks, is saved wrapped,
+ * without a top-level channel, so a client that predates it skips the turn rather than taking it
  * for one Buzz closing stopped, which it may resume without asking. */
 function savedEntry(entry: InterruptedEntry) {
   if (typeof entry !== "object") return entry;
@@ -128,8 +137,8 @@ function savedEntry(entry: InterruptedEntry) {
     const { switched: _, ...turn } = entry;
     return { switched: turn };
   }
-  return interruptedSuperseded(entry)
-    ? { superseded: supersededEntry(entry, false) }
+  return interruptedSuperseded(entry) || entry.cutOff?.again
+    ? { asks: entry }
     : entry;
 }
 function readEntry(value: unknown): InterruptedEntry | undefined {
@@ -148,13 +157,11 @@ function readEntry(value: unknown): InterruptedEntry | undefined {
   if (
     value &&
     typeof value === "object" &&
-    "superseded" in value &&
-    value.superseded &&
-    typeof value.superseded === "object"
+    "asks" in value &&
+    value.asks &&
+    typeof value.asks === "object"
   )
-    return interruptedEntry(value.superseded)
-      ? supersededEntry(value.superseded, true)
-      : undefined;
+    return interruptedEntry(value.asks) ? value.asks : undefined;
   return interruptedEntry(value) ? value : undefined;
 }
 

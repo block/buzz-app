@@ -182,11 +182,10 @@ export function useComposerFixture(
   const { initialDraft, ...props } = options;
   useState(() => {
     if (initialDraft !== undefined)
-      writeView(
-        scope,
-        `draft:${props.channelId ?? "buzz-design"}`,
-        initialDraft,
-      );
+      writeView(scope, `draft:${props.channelId ?? "buzz-design"}`, {
+        text: initialDraft,
+        privateReaders: "public",
+      });
   });
   return {
     session,

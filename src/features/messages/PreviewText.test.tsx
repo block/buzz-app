@@ -792,6 +792,50 @@ it("waits for a preview to near its scroll pane, not the window", () => {
   }
 });
 
+it("uses a marked data-preview-scroll ancestor without walking computed styles", () => {
+  let root: Element | null | undefined;
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(_: unknown, options: IntersectionObserverInit) {
+        root = options.root as Element | null;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const computed = vi.spyOn(window, "getComputedStyle");
+  const rect = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockImplementation(function (this: HTMLElement) {
+      return (
+        "previewScroll" in this.dataset
+          ? { top: 0, bottom: 160 }
+          : { top: 700, bottom: 720 }
+      ) as DOMRect;
+    });
+  try {
+    const view = render(
+      <div data-preview-scroll="">
+        <PreviewText
+          text="ugh @tomb"
+          mentions={{ content: "ugh @tomb", mentions: [tomb] }}
+          session={session}
+          channelId="room"
+        />
+      </div>,
+    ).container;
+    expect(chips(view)).toEqual([]);
+    expect(root).toBe(view.querySelector("[data-preview-scroll]"));
+    expect(computed).not.toHaveBeenCalled();
+  } finally {
+    computed.mockRestore();
+    rect.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("shows a mentioned profile's safe avatar in a preview chip and keeps the icon otherwise", () => {
   const pictured = new Map<string, Profile>([
     [

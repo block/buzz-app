@@ -305,9 +305,12 @@ for (const variant of Object.keys(titles))
     const row = rows.filter({
       hasText: offscreen ? "Beta mention 24" : "Beta mention 3",
     });
-    await expect(rows).toHaveCount(28);
+    await expect(rows.first()).toHaveAttribute("aria-setsize", "28");
     if (!offscreen) {
       await expect(row).not.toBeInViewport();
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
       await row.scrollIntoViewIfNeeded();
     }
     await row.getByRole("button", { name: /^Open / }).click();
@@ -322,7 +325,7 @@ for (const variant of Object.keys(titles))
     }
     if (variant === "drifted") {
       seed(25, 20, true);
-      await expect(rows).toHaveCount(48);
+      await expect(rows.first()).toHaveAttribute("aria-setsize", "48");
       await expect(row).not.toBeInViewport();
     }
     const top = () => scroller.evaluate((element) => element.scrollTop);
@@ -434,7 +437,8 @@ for (const variant of Object.keys(titles))
       await expect(row).toBeInViewport();
       return;
     }
-    if (variant === "shifted") await expect(rows).toHaveCount(29);
+    if (variant === "shifted")
+      await expect(rows.first()).toHaveAttribute("aria-setsize", "29");
     await expect.poll(top).toBeGreaterThanOrEqual(offset - 1);
     expect(await top()).toBeLessThanOrEqual(offset + 1);
     if (offscreen) await expect(row).not.toBeInViewport();
@@ -643,4 +647,99 @@ test.describe("reaction conversation targets", () => {
       ).toHaveCount(0);
     }
   });
+});
+
+// Browser-only: Virtua layout, ResizeObserver measurement, scroll anchoring,
+// and wheel-scroll focus retention require a real browser viewport.
+test("virtualized Activity restores scroll position, anchors live arrivals, and preserves focus across scrolling", async ({
+  page,
+  app,
+}) => {
+  const seed = (from, count, deliver) => {
+    for (let index = from; index < from + count; index++) {
+      const root = app.append(
+        "primary",
+        "beta",
+        `Beta root ${index}`,
+        deliver,
+        false,
+      );
+      app.append(
+        "primary",
+        "beta",
+        `Beta mention ${index}`,
+        deliver,
+        false,
+        root.id,
+        undefined,
+        [["p", app.viewer]],
+      );
+    }
+  };
+  seed(0, 60, false);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await open(page, app);
+  await openPage(page, "Activity");
+  const inbox = page.getByRole("region", { name: "Activity", exact: true });
+  await expect(inbox.getByText("Checking recent activity…")).toHaveCount(0);
+  const list = inbox.getByRole("list", { name: "Activity", exact: true });
+  const scroller = list.locator("xpath=..");
+  const rows = list.getByRole("listitem");
+  await expect(rows.first()).toHaveAttribute("aria-setsize", "63");
+
+  const topRowText = () =>
+    scroller.evaluate((el) => {
+      const bounds = el.getBoundingClientRect();
+      const visible = [...el.querySelectorAll("li[data-inbox-row]")]
+        .map((node) => [node, node.getBoundingClientRect()])
+        .filter(
+          ([, rect]) =>
+            rect.bottom > bounds.top + 1 && rect.top < bounds.bottom,
+        )
+        .sort((a, b) => a[1].top - b[1].top);
+      return (
+        visible[0]?.[0].textContent?.match(/Beta mention \d+/)?.[0] ?? null
+      );
+    });
+
+  // 1. Scroll down, leave Activity, return: top visible row matches.
+  await scroller.evaluate((el) => {
+    el.scrollTop = 1600;
+  });
+  await expect.poll(topRowText).not.toBeNull();
+  const topBeforeLeave = await topRowText();
+  await page.locator('button[data-channel-id="alpha"]').first().click();
+  await expect(inbox).toHaveCount(0);
+  await openPage(page, "Activity");
+  await expect(inbox.getByText("Checking recent activity…")).toHaveCount(0);
+  await expect.poll(topRowText).toBe(topBeforeLeave);
+
+  // 2. Live arrivals above a scrolled viewport keep the top visible row anchored.
+  seed(60, 4, true);
+  await expect(rows.first()).toHaveAttribute("aria-setsize", "67");
+  await expect.poll(topRowText).toBe(topBeforeLeave);
+
+  // 3. Focusing a row and scrolling far away keeps it mounted and focused.
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect(rows.first()).toBeVisible();
+  const focusedLabel = await scroller.evaluate((el) => {
+    const button = el.querySelectorAll("li[data-inbox-row] button")[2];
+    button.focus();
+    return button.closest("li[data-inbox-row]")?.dataset.inboxRow ?? null;
+  });
+  expect(focusedLabel).toBeTruthy();
+  await scroller.evaluate((el) => {
+    el.scrollTop = 2800;
+  });
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.activeElement?.closest("li[data-inbox-row]")?.dataset
+            .inboxRow ?? null,
+      ),
+    )
+    .toBe(focusedLabel);
 });

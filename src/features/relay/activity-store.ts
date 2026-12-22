@@ -44,8 +44,8 @@ export const LIST_MAX_ROWS = 5_000;
 /** The first-page fill stops at the row cap; `since` keeps what it holds current. */
 const FILL_PAGES = LIST_MAX_ROWS / ACTIVITY_PAGE_LIMIT;
 /** The saved list's format. Bump it when the relay changes how it computes
- * rows or totals in a way `since` does not report, so each client reads page
- * one once. 2: block/buzz#10591 and #10592. */
+ * rows or totals in a way `since` does not report, so each client refills
+ * the list once. 2: block/buzz#10591 and #10592. */
 const SAVED_LIST_VERSION = 2;
 const SETTLE_SAMPLES_MAX = 200;
 
@@ -128,8 +128,9 @@ function retryAfter(response: Response, now: number) {
 function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
   try {
     const raw = rawValue as Record<string, unknown> | undefined;
-    if (raw?.v !== SAVED_LIST_VERSION || typeof raw.marker !== "string") return;
-    return parseActivityPage(
+    if (raw?.v !== SAVED_LIST_VERSION && raw?.v !== 1) return;
+    if (typeof raw.marker !== "string") return;
+    const page = parseActivityPage(
       {
         rows: raw.rows,
         totals: raw.totals,
@@ -137,6 +138,8 @@ function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
       },
       LIST_MAX_ROWS,
     );
+    // Keep saved threads available to Mark as read while the full list reloads.
+    return raw.v === 1 ? { ...page, marker: null } : page;
   } catch {
     return;
   }
@@ -1230,7 +1233,10 @@ export class ActivityStore {
     this.healthSeq++;
     const wait = retryDelay(error, this.failures, this.random);
     this.retryAt = this.now() + wait;
-    const known = this.list.rows.size || this.list.marker !== null;
+    const known =
+      this.list.rows.size ||
+      this.list.marker !== null ||
+      this.list.totals !== null;
     this.status = known ? "stale" : "empty";
     clearTimeout(this.retryTimer);
     // Timers can fire a little early against the clock: this read is due.

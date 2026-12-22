@@ -593,6 +593,7 @@ export class ActivityStore {
   private readonly appliedThrough = new WeakSet<ReadIntent>();
 
   private ownSignals: readonly string[] = [];
+  private sendingFollows: Promise<unknown> = Promise.resolve();
   private readonly inFlight = new Set<ReadIntent>();
   /** Intents already counted once toward `writeOutcomes.unknown` so backoff
    * retries during an outage never multiply `unknown` counts. */
@@ -733,7 +734,11 @@ export class ActivityStore {
 
   /** Sends follows beside the mark queue, so neither waits for the other. The
    * rows they change are left to the caller's next `refresh()`. */
-  sendFollows = (intents: readonly ReadIntent[]) => this.write(intents);
+  sendFollows = (intents: readonly ReadIntent[]) => {
+    const sent = this.write(intents);
+    this.sendingFollows = sent;
+    return sent;
+  };
 
   /** Whether the relay advertised `buzz-v1-read-state-signal` in NIP-11. */
   get supportsReadStateSignal() {
@@ -1567,7 +1572,9 @@ export class ActivityStore {
   }
 
   /** Resolves once every dispatched write currently in flight has settled. */
-  whenFlushed = (): Promise<void> => this.writing.then(() => {});
+  whenFlushed = async (): Promise<void> => {
+    await Promise.all([this.writing, this.sendingFollows]);
+  };
 
   /** Resolves once the running reads, if any, have settled. */
   whenRead = async (): Promise<void> => this.reading?.catch(() => {});

@@ -219,27 +219,31 @@ export function bindRelayActivity({
   let followsDue = false;
   let focused = false;
   let catchingUp = false;
+  /** A reconnect's read of the follows is due after its wait, unless another
+   * one runs meanwhile. */
+  let reconnected = false;
   /** With the channels known, so a later one is a join. */
   const followsReady = () =>
     store.relayStatus === "ready" && source.confirmed();
   const readFollows = () => {
     if (!followsDue && !focused) return;
     if (catchingUp || !followsReady()) return;
-    if (followsDue) void followRelay.read();
-    else if (focused) followRelay.readIfStale();
+    if (followsDue) {
+      reconnected = false;
+      void followRelay.read();
+    } else if (focused) followRelay.readIfStale();
     followsDue = false;
     focused = false;
   };
   /** The list, then one read of the follows for every catch-up meanwhile. When
    * the list read fails, the store's own retry gets there. */
-  const catchUp = () => {
+  const catchUp = (readList = store.sync) => {
     followsDue = true;
     catchingUp = true;
-    void store.sync().then(caughtUp);
-  };
-  const caughtUp = () => {
-    catchingUp = false;
-    readFollows();
+    void readList().then(() => {
+      catchingUp = false;
+      readFollows();
+    });
   };
   /** One read after a reconnect, unless another starts while it waits. Only
    * one started after the signal and the other routes are live counts: a
@@ -250,8 +254,10 @@ export function bindRelayActivity({
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(
       () => {
-        if (store.coveringRead > readsBefore) caughtUp();
-        else void store.sync().then(caughtUp);
+        const covered = store.coveringRead > readsBefore;
+        const readList = covered ? store.whenRead : store.sync;
+        if (reconnected) catchUp(readList);
+        else void readList();
       },
       (settled ? 0 : RECONNECT_SETTLE_MS) + random() * RECONNECT_JITTER_MS,
     );
@@ -340,9 +346,8 @@ export function bindRelayActivity({
     },
     reconnect() {
       routesSettled = true;
+      reconnected = true;
       signals?.connected();
-      followsDue = true;
-      catchingUp = true;
       syncSoon();
     },
     dispose() {

@@ -55,7 +55,7 @@ function setup(own: boolean, reply = vi.fn()) {
     remove: vi.fn(),
     canMarkUnread: () => true,
     markUnread: vi.fn(),
-    canTogglePin: () => own,
+    canTogglePin: () => false,
     togglePin: vi.fn(),
     composer: () => null,
     canQuote: vi.fn(() => false),
@@ -67,9 +67,8 @@ function setup(own: boolean, reply = vi.fn()) {
   return { controller, reply };
 }
 
-const press = (key: string, modifiers: KeyboardEventInit = {}) => {
+const press = (key: string) => {
   const event = new KeyboardEvent("keydown", {
-    ...modifiers,
     key,
     bubbles: true,
     cancelable: true,
@@ -78,21 +77,13 @@ const press = (key: string, modifiers: KeyboardEventInit = {}) => {
   return event.defaultPrevented;
 };
 
-it("deletes, marks unread, pins and replies to the selected message with its keys", () => {
+it("deletes, marks unread and replies to the selected message with Slack's keys", () => {
   const { controller, reply } = setup(true);
   expect(press("Backspace")).toBe(true);
   expect(press("Delete")).toBe(true);
   expect(controller.remove).toHaveBeenCalledTimes(2);
   expect(press("u")).toBe(true);
   expect(controller.markUnread).toHaveBeenCalledWith({ id: "one" });
-  // Plain P is too easy to press by accident for a pin everyone sees.
-  expect(press("p")).toBe(false);
-  expect(controller.togglePin).not.toHaveBeenCalled();
-  expect(press("p", { ctrlKey: true, altKey: true })).toBe(true);
-  // What Option+P reports on a US Mac layout.
-  expect(press("π", { ctrlKey: true, altKey: true })).toBe(true);
-  expect(controller.togglePin).toHaveBeenCalledTimes(2);
-  expect(controller.togglePin).toHaveBeenCalledWith({ id: "one" });
   expect(press("t")).toBe(true);
   expect(press("ArrowRight")).toBe(true);
   expect(reply).toHaveBeenCalledTimes(2);

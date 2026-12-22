@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { schnorr } from "@noble/curves/secp256k1.js";
 import { bytesToHex } from "nostr-tools/utils";
-import { afterEach, assert, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import { composerDOMFixture } from "./composer-testing";
 import type { ComposerInputElement } from "./composer-dom";
@@ -15,7 +15,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
+import { Context } from "@deepseek-ai/cordis";
+import { useRef, useSyncExternalStore } from "react";
+import { registerAppShortcuts } from "../../app/shortcuts";
+import { createAppearance } from "../../shared/theme/service";
+import { createShortcutBindings } from "../shortcuts/preferences";
+import { ShortcutsService } from "../shortcuts/service";
 import { ConversationPresentation } from "../conversation/ConversationPresentation";
 import {
   MenuRoot,
@@ -45,6 +50,8 @@ import {
   pinLists,
   UNSUPPORTED_PIN_RECOVERY,
 } from "../relay/pins";
+import { selectMessage } from "./message-selection";
+import { useMessageSelection } from "./use-message-selection";
 import { usePinnedMessages } from "./use-pins";
 import { acceptPublish } from "../relay/transport";
 import {
@@ -1867,6 +1874,20 @@ it("offers no keyboard unread action on an agents-audience or own message, or on
 });
 
 it("pins and unpins from the keyboard only where the menu would", async () => {
+  const root = new Context();
+  root.provide("pluginStatus", {
+    isActive: () => true,
+    subscribe: () => () => {},
+  });
+  onTestFinished(
+    registerAppShortcuts(
+      new ShortcutsService(root, window, createShortcutBindings(window)),
+      createAppearance(window),
+      () => {},
+      true,
+      () => {},
+    ),
+  );
   const setup = async (options: Parameters<typeof fixture>[9]) => {
     const h = await fixture(
       false,
@@ -1883,30 +1904,42 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
     cleanup();
     const row = h.owner.session.channels.window("room").rows[0];
     assert.exists(row);
-    let actions: ReturnType<typeof useMessageKeyActions>;
-    const Probe = () => {
-      actions = useMessageKeyActions(h.owner.session);
+    const List = () => {
+      const list = useRef<HTMLElement>(null);
+      useMessageSelection(list, [row], h.owner.session, "room");
       usePinnedMessages(h.owner.session, "room");
-      return null;
+      return (
+        <section ref={list}>
+          <div data-message-id={row.id}>{row.content}</div>
+        </section>
+      );
     };
     render(
       <MessageManagement session={h.owner.session} channelId="room">
-        <Probe />
+        <List />
       </MessageManagement>,
     );
-    return {
-      ...h,
-      can: () => !!actions?.canTogglePin(row),
-      toggle: () => act(() => actions?.togglePin(row)),
-    };
+    await waitFor(() =>
+      expect(pinLists(h.owner.session).snapshot("room").status).toBe("ready"),
+    );
+    return h;
   };
+  /** Presses a key on the selected message; true when Buzz took it. */
+  const press = (key: string, modifiers: KeyboardEventInit = {}) => {
+    const row = document.querySelector<HTMLElement>("[data-message-id]");
+    assert.exists(row);
+    act(() => void selectMessage(row));
+    assert.exists(document.activeElement);
+    return !fireEvent.keyDown(document.activeElement, { key, ...modifiers });
+  };
+  const chord = { ctrlKey: true, altKey: true };
   const unpinned = await setup({ pins: () => [] });
-  await waitFor(() => expect(unpinned.can()).toBe(true));
-  unpinned.toggle();
+  // Plain P is too easy to press by accident for a pin everyone sees.
+  expect(press("p")).toBe(false);
+  expect(press("p", chord)).toBe(true);
   await waitFor(() => expect(unpinned.publications).toHaveLength(1));
   // A second press while the first is on its way is taken but sends nothing.
-  expect(unpinned.can()).toBe(true);
-  unpinned.toggle();
+  expect(press("p", chord)).toBe(true);
   expect(
     unpinned.owner.session.outbox
       ?.snapshot()
@@ -1915,8 +1948,8 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
   expect(unpinned.publication(0).event.kind).toBe(40010);
 
   const pinned = await setup({ pins: (original) => [original.id] });
-  await waitFor(() => expect(pinned.can()).toBe(true));
-  pinned.toggle();
+  // What Option+P reports on a US Mac layout.
+  expect(press("π", chord)).toBe(true);
   await waitFor(() => expect(pinned.publications).toHaveLength(1));
   expect(pinned.publication(0).event.kind).toBe(40011);
 
@@ -1928,16 +1961,14 @@ it("pins and unpins from the keyboard only where the menu would", async () => {
     ],
   });
   await waitFor(() =>
-    expect(pinLists(solo.owner.session).snapshot("room").status).toBe("ready"),
-  );
-  await waitFor(() =>
     expect(
       solo.owner.session.channels
         .list()
         .channels.find((channel) => channel.id === "room")?.channelType,
     ).toBe("solo"),
   );
-  expect(solo.can()).toBe(false);
+  expect(press("p", chord)).toBe(false);
+  expect(solo.publications).toHaveLength(0);
 });
 
 async function heldUnreadAction(action: "read" | "unread") {

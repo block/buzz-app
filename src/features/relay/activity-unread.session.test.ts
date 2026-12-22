@@ -1510,9 +1510,9 @@ async function signalled() {
     ...h,
     relay,
     connect,
-    signal: (content: string) =>
+    signal: (content: string, author = h.relayKey) =>
       h.follows.at(-1)?.sink.event(
-        signed(h.relayKey, {
+        signed(author, {
           kind: 24260,
           created_at: 1,
           tags: [["p", h.viewer.pubkey]],
@@ -1528,6 +1528,9 @@ it("a read-state signal reads the list within two seconds, once for a burst", as
     [{ kinds: [24260], "#p": [h.viewer.pubkey], limit: 0 }],
   ]);
   const before = h.relay.reads().length;
+  h.signal("forged", h.peer);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.relay.reads()).toHaveLength(before);
   h.signal("elsewhere-1");
   h.signal("elsewhere-2");
   await vi.advanceTimersByTimeAsync(2_000);
@@ -1556,9 +1559,13 @@ it("a renewal, which replaces the socket without a reconnect, asks again", async
   h.follows[0]?.sink.closed("disconnected: live connection lost");
   await vi.advanceTimersByTimeAsync(0);
   expect(h.follows).toHaveLength(2);
+  h.follows[1]?.sink.closed("disconnected: live connection lost");
+  h.dispose();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.follows).toHaveLength(2);
 });
 
-it("the signal of this client's own mark adds no read, even before the answer", async () => {
+it("a slow answer to this client's own mark holds back its own signal, not another device's", async () => {
   const h = await signalled();
   await h.session.unread.ensure();
   let answer = () => {};
@@ -1585,13 +1592,25 @@ it("the signal of this client's own mark adds no read, even before the answer", 
   await h.session.unread.markChannelRead(CHANNEL);
   await vi.advanceTimersByTimeAsync(0);
   h.signal("mine");
-  await vi.advanceTimersByTimeAsync(3_000);
+  await vi.advanceTimersByTimeAsync(1_900);
   expect(h.relay.reads()).toHaveLength(before);
   answer();
   // Only the read that follows every write.
   await vi.advanceTimersByTimeAsync(5_000);
   expect(h.relay.writes()).toHaveLength(1);
   expect(h.relay.reads()).toHaveLength(before + 1);
+
+  h.relay.write({ outcomes: ["applied"], rows: [], signal: "mine-2" });
+  h.receive([message(h.peer, CHANNEL, "newest", 40)], {
+    phase: "live",
+    channelId: CHANNEL,
+  });
+  await h.session.unread.markChannelRead(CHANNEL);
+  await vi.advanceTimersByTimeAsync(0);
+  // Never answered.
+  for (let at = 0; at < 40; at++) h.signal(`elsewhere-${at}`);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(h.relay.reads()).toHaveLength(before + 2);
 });
 
 it("does not ask for the signal on a relay that does not list it", async () => {

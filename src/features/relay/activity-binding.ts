@@ -14,7 +14,7 @@ import {
 } from "./activity-carryover";
 import { createFollowRelay, type FollowChoices } from "./activity-follows";
 import { READ_STATE_SIGNAL_KIND } from "./activity-api";
-import type { ActivityStore } from "./activity-store";
+import { OWN_SIGNALS_MAX, type ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
 import type { CarryoverChannel } from "./unread";
@@ -26,6 +26,9 @@ export const RECONNECT_JITTER_MS = 10_000;
 /** The longest a read-state signal waits before its `since` read. Signals
  * that arrive meanwhile share that read. */
 export const SIGNAL_JITTER_MS = 2_000;
+/** The longest a signal then waits for this client's own writes, whose answers
+ * tell which signals are its own. */
+export const OWN_WRITE_WAIT_MS = 2_000;
 /** Minimum gap after a successful read before a window `focus` event triggers
  * another `since` read, preventing rapid alt-tab bursts from spending shared
  * API quota. */
@@ -46,6 +49,8 @@ export type RelayActivityBinding = Readonly<{
   followerMuted?: () => ReadonlySet<string> | undefined;
   subscribeRoster(listener: () => void): () => void;
   subscribeMuted(listener: () => void): () => void;
+  /** The relay's own key, which signs the read-state signal. */
+  relayAuthor?: string | undefined;
   /** A live-only REQ on the current connection; undefined without one. */
   follow?: (
     filters: readonly OwnFilter[],
@@ -94,6 +99,7 @@ function joinWatcher(
 function signalFollower(
   store: ActivityStore,
   viewer: string,
+  relayAuthor: string | undefined,
   follow: NonNullable<RelayActivityBinding["follow"]>,
   random: () => number,
   /** The REQ is live: a read from now on misses nothing. */
@@ -101,22 +107,41 @@ function signalFollower(
 ) {
   let stop: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
   let waiting: string[] = [];
   const read = async () => {
-    // A signal can arrive before the answer to the write that sent it.
-    await store.whenFlushed();
+    // A signal can arrive before the answer to the write that sent it. Slow
+    // writes must not hold back another device's change.
+    await Promise.race([
+      store.whenFlushed(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, OWN_WRITE_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(timer);
     timer = undefined;
+    if (disposed) return;
     const signals = waiting;
     waiting = [];
     if (!signals.every((signal) => store.sentSignal(signal)))
       await store.sync();
   };
   const connected = () => {
+    if (disposed) return;
     stop ??= follow(
       [{ kinds: [READ_STATE_SIGNAL_KIND], "#p": [viewer], limit: 0 }],
       {
         event(event) {
-          waiting.push(event.content);
+          // A relay that lets anyone publish this kind could pass on a forged
+          // one, and each signal costs a read.
+          if (
+            event.kind !== READ_STATE_SIGNAL_KIND ||
+            event.pubkey !== relayAuthor ||
+            !event.tags.some(([name, key]) => name === "p" && key === viewer)
+          )
+            return;
+          // One more than the store remembers can't all be its own.
+          if (waiting.length <= OWN_SIGNALS_MAX) waiting.push(event.content);
           timer ??= setTimeout(() => void read(), random() * SIGNAL_JITTER_MS);
         },
         eose: established,
@@ -132,6 +157,7 @@ function signalFollower(
     /** Subscribes, unless the REQ is already open or waiting for a socket. */
     connected,
     dispose() {
+      disposed = true;
       clearTimeout(timer);
       stop?.();
     },
@@ -148,6 +174,7 @@ export function bindRelayActivity({
   followerMuted,
   subscribeRoster,
   subscribeMuted,
+  relayAuthor,
   follow,
   random = Math.random,
   target = typeof window === "undefined" ? undefined : window,
@@ -196,7 +223,14 @@ export function bindRelayActivity({
   };
   const signals =
     follow && store.supportsReadStateSignal
-      ? signalFollower(store, source.viewer, follow, random, syncSoon)
+      ? signalFollower(
+          store,
+          source.viewer,
+          relayAuthor,
+          follow,
+          random,
+          syncSoon,
+        )
       : undefined;
   /** Trigger `mutes.follow()` only on the transition into ready-after-move or when an
    * unsettled mute outcome gets a new post-write `since` read, avoiding a full

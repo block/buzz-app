@@ -94,7 +94,7 @@ export const POST_WRITE_SYNC_DEBOUNCE_MS = 1_000;
 const CHECK_MAX_WAIT_FACTOR = 1.5;
 /** Signals of this client's latest writes it remembers, so it can tell them
  * from another device's; forgetting one costs one extra read. */
-const OWN_SIGNALS_MAX = 16;
+export const OWN_SIGNALS_MAX = 16;
 const CONVERSATIONS = new Set(["channel", "dm", "solo"]);
 
 export const activityRowKey = (row: Pick<ActivityRow, "kind" | "id">) =>

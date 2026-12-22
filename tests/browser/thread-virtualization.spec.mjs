@@ -869,6 +869,18 @@ test("a text selection survives scrolling away and extending across a window bou
   await expect.poll(inSelection).toEqual(topLevelIds.slice(0, end + 1));
   await page.evaluate(() => getSelection().removeAllRanges());
   await expect(first).toHaveCount(0);
+
+  // Selecting the whole page is not a selection in this thread.
+  await page.evaluate(() => getSelection().selectAllChildren(document.body));
+  for (const end of [false, true]) {
+    await scroller.evaluate((pane, end) => {
+      pane.scrollTop = end ? pane.scrollHeight : 0;
+    }, end);
+    await settle(page, scroller);
+  }
+  expect(
+    await scroller.locator("ol [data-message-id]").count(),
+  ).toBeLessThanOrEqual(MAX_BOUNDED_TOP_LEVEL);
 });
 
 test("a selection dragged past overscan keeps and copies every reply it covers", async ({
@@ -929,6 +941,30 @@ test("a selection dragged past overscan keeps and copies every reply it covers",
   await expect
     .poll(() => scroller.locator("ol [data-message-id]").count())
     .toBeLessThan(MAX_BOUNDED_TOP_LEVEL / 2);
+
+  // Releasing outside the pane must not select replies never scrolled to.
+  for (const y of [pane.y - 30, pane.y + pane.height + 40]) {
+    const row = await scroller.evaluate((el) => {
+      // A press on selected text would drag that text instead.
+      getSelection().removeAllRanges();
+      const view = el.getBoundingClientRect();
+      const box = Array.from(el.querySelectorAll("ol [data-message-id] p"))
+        .map((node) => node.getBoundingClientRect())
+        .find(
+          (box) => box.top > view.top + 20 && box.bottom < view.bottom - 20,
+        );
+      return { x: box.left + 30, y: box.top + box.height / 2 };
+    });
+    await page.mouse.move(row.x, row.y);
+    await page.mouse.down();
+    await page.mouse.move(row.x + 60, y, { steps: 8 });
+    await page.mouse.up();
+    await settle(page, scroller);
+    expect(await page.evaluate(() => getSelection().isCollapsed)).toBe(false);
+    expect(await scroller.locator("ol [data-message-id]").count()).toBeLessThan(
+      MAX_BOUNDED_TOP_LEVEL / 2,
+    );
+  }
   expectNoThreadErrors(app);
 });
 
@@ -976,21 +1012,32 @@ test("dragging to the end still shows replies after the last reply shrinks", asy
     await expect(row.getByText("Short update")).toBeAttached();
     await settle(page, scroller);
     // Keep the drag held and approach the old bottom before pointerup.
-    await scroller.evaluate((pane) => {
-      pane.scrollTop = pane.scrollHeight - pane.clientHeight - 120;
-    });
-    await settle(page, scroller);
-    expect(
-      await scroller.evaluate((pane) => {
+    const visible = (drag) =>
+      scroller.evaluate(async (pane, drag) => {
+        if (drag) {
+          pane.scrollTop = pane.scrollHeight - pane.clientHeight - 120;
+          // Read once the frame that handles this scroll has painted.
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => {
+              const channel = new MessageChannel();
+              channel.port1.onmessage = resolve;
+              channel.port2.postMessage(null);
+            }),
+          );
+        }
         const view = pane.getBoundingClientRect();
-        return Array.from(pane.querySelectorAll("ol [data-message-id]")).some(
-          (node) => {
+        return Array.from(pane.querySelectorAll("ol [data-message-id]"))
+          .filter((node) => {
             const rect = node.getBoundingClientRect();
             return rect.bottom > view.top && rect.top < view.bottom;
-          },
-        );
-      }),
-    ).toBe(true);
+          })
+          .map((node) => node.dataset.messageId);
+      }, drag);
+    const painted = await visible(true);
+    expect(painted.length).toBeGreaterThan(0);
+    await settle(page, scroller);
+    // Rows picked for the old height would leave part of that frame blank.
+    expect(painted).toEqual(await visible(false));
   } finally {
     await scroller.dispatchEvent("pointerup", {
       pointerId: 1,

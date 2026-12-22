@@ -1277,6 +1277,8 @@ export class ThreadScrollController {
     if (isFollowing && this.followGap === 0 && !anchor?.line) {
       this.anchor = undefined;
     } else if (
+      // The jump skipped this correction. Its settle must not apply it late.
+      this.activeInput === "jump" ||
       movement ||
       snapped ||
       !anchor ||

@@ -306,18 +306,28 @@ export function createBrowserHoldCollector(
 
     const range = selectedRange();
     if (range) {
-      const boundary = (node: Node, offset: number, start: boolean) => {
-        const child =
-          node === list ? list.childNodes[offset - (start ? 0 : 1)] : node;
-        const owner = ownerElement(child ?? null);
+      const anchor = doc.getSelection()?.anchorNode ?? null;
+      const indexOf = (node: Node | null | undefined) => {
+        const owner = ownerElement(node ?? null);
         const id =
           owner && list.contains(owner) ? owner.dataset.owner : undefined;
-        const index = id && layout.indexOf(ownerOf?.get(id) ?? id);
-        return typeof index === "number" ? index : start ? 0 : count - 1;
+        return id && layout.indexOf(ownerOf?.get(id) ?? id);
+      };
+      const boundary = (node: Node, offset: number, start: boolean) => {
+        const index = indexOf(
+          node === list ? list.childNodes[offset - (start ? 0 : 1)] : node,
+        );
+        if (typeof index === "number") return index;
+        // A selection begun in the original covers every reply below it.
+        if (start && inThreadRoot(anchor)) return 0;
+        // Dragging past the pane's edge ends outside the rows. That reaches
+        // the rows mounted there, not replies the reader never scrolled to.
+        return indexOf(start ? list.firstElementChild : list.lastElementChild);
       };
       const start = boundary(range.startContainer, range.startOffset, true);
       const end = boundary(range.endContainer, range.endOffset, false);
-      for (let i = start; i <= end; i++) holds.add(i);
+      if (typeof start === "number" && typeof end === "number")
+        for (let i = start; i <= end; i++) holds.add(i);
     }
 
     // Native DOM focus hold (plus ±1 adjacent selectable units).

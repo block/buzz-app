@@ -2285,7 +2285,7 @@ function editingTab() {
     interest,
     timer,
     revise() {
-      agent.attention[interest.slug] = {
+      const latest = {
         ...interest,
         modifiedAt: 2,
         value: {
@@ -2294,8 +2294,9 @@ function editingTab() {
           instructions: "Latest instructions",
         },
       };
+      agent.attention[interest.slug] = latest;
       view.rerender(<Tab agent={{ key: agent.key }} />);
-      return agent.attention[interest.slug];
+      return latest;
     },
   };
 }

@@ -15,7 +15,7 @@ import type { Agents } from "./service";
 import { ActivityTranscript, TranscriptFocus } from "./ActivityTranscript";
 import { PaneShownScope } from "../panels/pane-shown";
 import { readerInputs } from "../profiles/target";
-import type { TranscriptTurn } from "./activity-transcript";
+import type { ToolItem, TranscriptTurn } from "./activity-transcript";
 import { activityTranscript } from "./activity-transcript";
 import { withSessionPrompts } from "./session-prompts";
 import { eventBody } from "../agent-harness/turn-records";
@@ -1367,130 +1367,146 @@ it("shows an over-budget agent reply as its exact source instead of Markdown", a
   expect(container.querySelector("table")).toBeNull();
 });
 
-it("folds routine runs, surfaces inline failure reasons, and keeps full raw command and reply details reachable", async () => {
-  const at = Date.UTC(2026, 10, 5, 16, 0, 0);
-  const turn: TranscriptTurn = {
-    turnId: "t-hybrid",
-    channelId: "ch",
-    threadRootId: null,
-    triggeringEventIds: [],
-    newSession: true,
-    config: ["Claude Sonnet"],
-    context: { used: 50_000, size: 200_000 },
-    startedAt: at,
-    endedAt: at + 30_000,
-    outcome: "ended",
-    partial: false,
-    items: [
+const LIVE_AT = Date.UTC(2026, 10, 5, 18, 0, 0);
+
+const mkTool = (id: string, patch: Partial<ToolItem> = {}): ToolItem => ({
+  id,
+  toolCallId: id,
+  at: LIVE_AT,
+  completedAt: LIVE_AT + 500,
+  type: "tool",
+  title: `Run echo ${id}`,
+  kind: "execute",
+  status: "completed",
+  input: "{}",
+  output: `out-${id}`,
+  paths: [],
+  diffs: [],
+  truncated: false,
+  ...patch,
+});
+
+const mkTurn = (
+  items: TranscriptTurn["items"],
+  patch: Partial<TranscriptTurn> = {},
+): TranscriptTurn => ({
+  turnId: "t-live",
+  channelId: "ch",
+  threadRootId: null,
+  triggeringEventIds: [],
+  startedAt: LIVE_AT,
+  newSession: false,
+  partial: false,
+  config: [],
+  items,
+  ...patch,
+});
+
+const renderTurn = (
+  items: TranscriptTurn["items"],
+  state: "working" | "ended" = "working",
+  patch?: Partial<TranscriptTurn>,
+) => (
+  <ActivityTranscript
+    transcript={{ turns: [mkTurn(items, patch)] }}
+    agentName="Atlas"
+    state={() => state}
+  />
+);
+
+const toggleDetails = (el: HTMLDetailsElement, open: boolean) => {
+  act(() => {
+    el.open = open;
+    fireEvent(el, new Event("toggle"));
+  });
+};
+
+const timerPrompt = (id: string) => ({
+  id,
+  at: LIVE_AT,
+  type: "prompt" as const,
+  text: "<context>\nScope: thread\n</context>",
+  sections: [
+    { tag: "context", body: "Scope: thread" },
+    { tag: "buzz-timer", body: "Prompt: Check rollout" },
+  ],
+  steer: false,
+});
+
+const quietTurn = (noteText: string, ended = true): TranscriptTurn =>
+  mkTurn(
+    [
+      timerPrompt("p-q"),
       {
-        id: "p1",
-        at,
-        type: "prompt",
-        author: "Morgan",
-        text: "Fix the failing outbox test",
-        sections: [],
-        steer: false,
-      },
-      {
-        id: "r1",
-        toolCallId: "r1",
-        at: at + 1000,
-        completedAt: at + 1500,
-        type: "tool",
-        title: "Read /Users/dev/work/app/src/outbox.ts",
-        kind: "read",
-        status: "completed",
-        input: "{}",
-        output: "code",
-        paths: ["/Users/dev/work/app/src/outbox.ts"],
-        diffs: [],
-        truncated: false,
-      },
-      {
-        id: "r2",
-        toolCallId: "r2",
-        at: at + 2000,
-        completedAt: at + 2500,
-        type: "tool",
-        title: "Search retry",
-        kind: "search",
-        status: "completed",
-        input: "{}",
-        output: "match",
-        paths: [],
-        diffs: [],
-        truncated: false,
-      },
-      {
-        id: "r3",
-        toolCallId: "r3",
-        at: at + 3000,
-        completedAt: at + 4000,
-        type: "tool",
-        title: "Run zsh -lc 'cd /Users/dev/work/app && git status'",
-        kind: "execute",
-        status: "completed",
-        input: "{}",
-        output: "clean",
-        paths: [],
-        diffs: [],
-        truncated: false,
-      },
-      {
-        id: "f1",
-        toolCallId: "f1",
-        at: at + 5000,
-        completedAt: at + 9000,
-        type: "tool",
-        title: "Run zsh -lc 'cd /Users/dev/work/app && pnpm test'",
-        kind: "execute",
-        status: "failed",
-        input: "{}",
-        output: "FAIL src/outbox.test.ts\nCommand exited with code 1",
-        paths: [],
-        diffs: [],
-        truncated: false,
-      },
-      {
-        id: "e1",
-        toolCallId: "e1",
-        at: at + 10_000,
-        completedAt: at + 11_000,
-        type: "tool",
-        title: "Edit /Users/dev/work/app/src/outbox.ts",
-        kind: "edit",
-        status: "completed",
-        input: JSON.stringify({
-          file_path: "/Users/dev/work/app/src/outbox.ts",
-        }),
-        output: "ok",
-        paths: ["/Users/dev/work/app/src/outbox.ts"],
-        diffs: [
-          {
-            path: "/Users/dev/work/app/src/outbox.ts",
-            oldText: "old()",
-            newText: "new1()\nnew2()",
-          },
-        ],
-        truncated: false,
-      },
-      {
-        id: "m1",
-        at: at + 25_000,
+        id: "m-q",
+        at: LIVE_AT + 500,
         type: "message",
-        text: "Patched `outbox.ts` and tests pass.",
-        posted: true,
+        messageId: "ev-inside-quiet",
+        text: noteText,
+        posted: false,
       },
     ],
-  };
+    { turnId: "t-quiet", ...(ended ? { endedAt: LIVE_AT + 1000 } : {}) },
+  );
 
+it("folds routine runs, surfaces inline failure reasons, and keeps raw commands and reply code copy reachable", async () => {
   const user = userEvent.setup();
-  render(
-    <ActivityTranscript
-      transcript={{ turns: [turn] }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
+  const { container } = render(
+    renderTurn(
+      [
+        {
+          id: "p1",
+          at: LIVE_AT,
+          type: "prompt",
+          author: "Morgan",
+          text: "Fix the failing outbox test",
+          sections: [],
+          steer: false,
+        },
+        mkTool("r1", {
+          title: "Read /Users/dev/work/app/src/outbox.ts",
+          kind: "read",
+          paths: ["/Users/dev/work/app/src/outbox.ts"],
+        }),
+        mkTool("r2", { title: "Search retry", kind: "search" }),
+        mkTool("r3", {
+          title: "Run zsh -lc 'cd /Users/dev/work/app && git status'",
+        }),
+        mkTool("f1", {
+          title: "Run zsh -lc 'cd /Users/dev/work/app && pnpm test'",
+          status: "failed",
+          output: "FAIL src/outbox.test.ts\nCommand exited with code 1",
+        }),
+        mkTool("e1", {
+          title: "Edit /Users/dev/work/app/src/outbox.ts",
+          kind: "edit",
+          paths: ["/Users/dev/work/app/src/outbox.ts"],
+          diffs: [
+            {
+              path: "/Users/dev/work/app/src/outbox.ts",
+              oldText: "old()",
+              newText: "new1()\nnew2()",
+            },
+          ],
+        }),
+        {
+          id: "m1",
+          at: LIVE_AT + 25_000,
+          type: "message",
+          text: "Patched `outbox.ts`.\n\n```sh\npnpm test\n```",
+          posted: true,
+        },
+      ],
+      "ended",
+      {
+        turnId: "t-hybrid",
+        newSession: true,
+        config: ["Claude Sonnet"],
+        context: { used: 50_000, size: 200_000 },
+        endedAt: LIVE_AT + 30_000,
+        outcome: "ended",
+      },
+    ),
   );
 
   expect(screen.getByText("1 read · 1 search · 1 command")).toBeVisible();
@@ -1510,82 +1526,54 @@ it("folds routine runs, surfaces inline failure reasons, and keeps full raw comm
     }),
   ).toBeVisible();
 
-  await user.click(screen.getByText(/Patched/));
+  const reply = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:m1"]',
+  );
+  if (!reply) throw new Error("Missing reply");
+  await user.click(reply.querySelector("summary") as HTMLElement);
   expect(screen.getByText("outbox.ts", { selector: "code" })).toBeVisible();
+  expect(
+    within(reply).getByRole("button", { name: /copy/i }),
+  ).toBeInTheDocument();
 });
 
 it("preserves full thought text, literal prompt XML, and running-to-failed DOM identity", async () => {
   const user = userEvent.setup();
-  const at = Date.UTC(2026, 10, 5, 17, 0, 0);
   const longFirstLine = `${"Checking ".repeat(20)}ENDMARKER`;
-  const mkTool = (id: string, status = "completed", output = `out-${id}`) => ({
-    id,
-    toolCallId: id,
-    at,
-    completedAt: at + 500,
-    type: "tool" as const,
-    title: `Run echo ${id}`,
-    kind: "execute",
-    status,
-    input: "{}",
-    output,
-    paths: [],
-    diffs: [],
-    truncated: false,
-  });
-  const baseTurn = (items: TranscriptTurn["items"]): TranscriptTurn => ({
-    turnId: "t-live",
-    channelId: "ch",
-    threadRootId: null,
-    triggeringEventIds: [],
-    newSession: false,
-    partial: false,
-    config: [],
-    startedAt: at,
-    items,
-  });
-
-  const promptItem = {
-    id: "p",
-    at,
-    type: "prompt" as const,
-    author: "Sam",
-    text: "<context>\nkeep me\n</context>\nContent: keep line\nnext line",
-    sections: [],
-    steer: false,
-  };
-  const thoughtItem = {
-    id: "th",
-    at: at + 100,
-    type: "thought" as const,
-    text: `${longFirstLine}\n\nsecond paragraph`,
-  };
-
   const { container, rerender } = render(
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          baseTurn([promptItem, thoughtItem, mkTool("a", "in_progress")]),
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "working"}
-    />,
+    renderTurn([
+      {
+        id: "p",
+        at: LIVE_AT,
+        type: "prompt",
+        author: "Sam",
+        text: "<context>\nkeep me\n</context>\nContent: keep line\nnext line",
+        sections: [],
+        steer: false,
+      },
+      {
+        id: "th",
+        at: LIVE_AT + 100,
+        type: "thought",
+        text: `${longFirstLine}\n\nsecond paragraph`,
+      },
+      mkTool("a", { status: "in_progress" }),
+    ]),
   );
 
-  const promptDetails = container.querySelector<HTMLDetailsElement>(
+  const promptEl = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:p"]',
   );
-  await user.click(promptDetails?.querySelector("summary") as HTMLElement);
-  expect(promptDetails?.textContent).toContain("<context>");
-  expect(promptDetails?.textContent).toContain("Content: keep line");
+  await user.click(promptEl?.querySelector("summary") as HTMLElement);
+  expect(promptEl?.textContent).toContain("<context>");
+  expect(promptEl?.textContent).toContain("Content: keep line");
 
-  const thoughtDetails = container.querySelector<HTMLDetailsElement>(
+  const thoughtEl = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:th"]',
   );
-  await user.click(thoughtDetails?.querySelector("summary") as HTMLElement);
-  expect(thoughtDetails?.textContent).toContain("ENDMARKER");
-  expect(thoughtDetails?.textContent).toContain("second paragraph");
+  await user.click(thoughtEl?.querySelector("summary") as HTMLElement);
+  expect(thoughtEl?.textContent).toContain("ENDMARKER");
+  expect(thoughtEl?.textContent).toContain("second paragraph");
 
   const rowA = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:a"]',
@@ -1596,13 +1584,7 @@ it("preserves full thought text, literal prompt XML, and running-to-failed DOM i
   expect(screen.getByText("out-a")).toBeVisible();
 
   rerender(
-    <ActivityTranscript
-      transcript={{
-        turns: [baseTurn([mkTool("a", "failed"), mkTool("b"), mkTool("c")])],
-      }}
-      agentName="Atlas"
-      state={() => "working"}
-    />,
+    renderTurn([mkTool("a", { status: "failed" }), mkTool("b"), mkTool("c")]),
   );
   const rowAAfter = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:a"]',
@@ -1612,106 +1594,9 @@ it("preserves full thought text, literal prompt XML, and running-to-failed DOM i
   expect(rowASummary).toHaveFocus();
 });
 
-const LIVE_AT = Date.UTC(2026, 10, 5, 18, 0, 0);
-
-function makeLiveTool(
-  id: string,
-  status: "completed" | "failed" | "in_progress" = "completed",
-) {
-  return {
-    id,
-    toolCallId: id,
-    at: LIVE_AT,
-    completedAt: LIVE_AT + 500,
-    type: "tool" as const,
-    title: `Run echo ${id}`,
-    kind: "execute",
-    status,
-    input: "{}",
-    output: `out-${id}`,
-    paths: [],
-    diffs: [],
-    truncated: false,
-  };
-}
-
-function renderLiveTurn(items: TranscriptTurn["items"]) {
-  return (
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-live",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            newSession: false,
-            partial: false,
-            config: [],
-            items,
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "working"}
-    />
-  );
-}
-
-function toggleDetails(el: HTMLDetailsElement, open: boolean) {
-  act(() => {
-    el.open = open;
-    fireEvent(el, new Event("toggle"));
-  });
-}
-
-function makeTimerPrompt(id: string, body = "Prompt: Check rollout") {
-  return {
-    id,
-    at: LIVE_AT,
-    type: "prompt" as const,
-    text: "<context>\nScope: thread\n</context>",
-    sections: [
-      { tag: "context", body: "Scope: thread" },
-      { tag: "buzz-timer", body },
-    ],
-    steer: false,
-  };
-}
-
-function makeQuietTurn(
-  noteText: string,
-  options?: { ended?: boolean },
-): TranscriptTurn {
-  const ended = options?.ended ?? true;
-  return {
-    turnId: "t-quiet",
-    channelId: "ch",
-    threadRootId: null,
-    triggeringEventIds: [],
-    startedAt: LIVE_AT,
-    ...(ended ? { endedAt: LIVE_AT + 1000 } : {}),
-    newSession: false,
-    partial: false,
-    config: [],
-    items: [
-      makeTimerPrompt("p-q"),
-      {
-        id: "m-q",
-        at: LIVE_AT + 500,
-        type: "message",
-        messageId: "ev-inside-quiet",
-        text: noteText,
-        posted: false,
-      },
-    ],
-  };
-}
-
 it("keeps a reader-opened work cluster open across live updates and unmounts its rows when closed", () => {
   const { container, rerender } = render(
-    renderLiveTurn(["a", "b", "c"].map((id) => makeLiveTool(id))),
+    renderTurn(["a", "b", "c"].map((id) => mkTool(id))),
   );
   const cluster = () =>
     container.querySelector<HTMLDetailsElement>(
@@ -1722,27 +1607,20 @@ it("keeps a reader-opened work cluster open across live updates and unmounts its
     'details[data-entry="item:a"]',
   ) as HTMLDetailsElement;
   toggleDetails(firstRow, true);
-  rerender(renderLiveTurn(["a", "b", "c", "x"].map((id) => makeLiveTool(id))));
+  rerender(renderTurn(["a", "b", "c", "x"].map((id) => mkTool(id))));
   expect(cluster().open).toBe(true);
   toggleDetails(firstRow, false);
-  rerender(
-    renderLiveTurn(["a", "b", "c", "x", "y"].map((id) => makeLiveTool(id))),
-  );
+  rerender(renderTurn(["a", "b", "c", "x", "y"].map((id) => mkTool(id))));
   expect(cluster().open).toBe(true);
-  toggleDetails(firstRow, true);
   toggleDetails(cluster(), false);
-  rerender(
-    renderLiveTurn(
-      ["a", "b", "c", "x", "y", "z"].map((id) => makeLiveTool(id)),
-    ),
-  );
+  rerender(renderTurn(["a", "b", "c", "x", "y", "z"].map((id) => mkTool(id))));
   expect(cluster().open).toBe(false);
   expect(container.querySelector('details[data-entry="item:a"]')).toBeNull();
 });
 
-it("preserves an opened row and focus across live folding, and reopens the cluster when shrinking below threshold", () => {
+it("preserves an opened row and focus across live folding, and reopens when shrinking below threshold", () => {
   const { container, rerender } = render(
-    renderLiveTurn([makeLiveTool("f1"), makeLiveTool("f2")]),
+    renderTurn([mkTool("f1"), mkTool("f2")]),
   );
   const rowF1 = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:f1"]',
@@ -1752,18 +1630,8 @@ it("preserves an opened row and focus across live folding, and reopens the clust
   const summaryF1 = rowF1.querySelector<HTMLElement>(":scope > summary");
   summaryF1?.focus();
 
-  rerender(
-    renderLiveTurn([
-      makeLiveTool("f1"),
-      makeLiveTool("f2"),
-      makeLiveTool("f3"),
-    ]),
-  );
-  expect(
-    container.querySelector<HTMLDetailsElement>(
-      'details[data-entry="item:f1"]',
-    ),
-  ).toBe(rowF1);
+  rerender(renderTurn([mkTool("f1"), mkTool("f2"), mkTool("f3")]));
+  expect(container.querySelector('details[data-entry="item:f1"]')).toBe(rowF1);
   expect(summaryF1).toHaveFocus();
 
   const cluster = container.querySelector<HTMLDetailsElement>(
@@ -1771,15 +1639,13 @@ it("preserves an opened row and focus across live folding, and reopens the clust
   );
   if (!cluster) throw new Error("Missing fold cluster");
   toggleDetails(cluster, false);
-  expect(cluster.open).toBe(false);
   expect(container.querySelector('details[data-entry="item:f1"]')).toBeNull();
 
-  // Failing the 3rd item leaves 2 routine items, so the cluster stops being collapsible and must reopen.
   rerender(
-    renderLiveTurn([
-      makeLiveTool("f1"),
-      makeLiveTool("f2"),
-      makeLiveTool("f3", "failed"),
+    renderTurn([
+      mkTool("f1"),
+      mkTool("f2"),
+      mkTool("f3", { status: "failed" }),
     ]),
   );
   expect(cluster.open).toBe(true);
@@ -1791,7 +1657,7 @@ it("preserves an opened row and focus across live folding, and reopens the clust
 it("keeps both halves open when a middle failure splits an open work cluster", () => {
   const ids = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
   const { container, rerender } = render(
-    renderLiveTurn(ids.map((id) => makeLiveTool(id))),
+    renderTurn(ids.map((id) => mkTool(id))),
   );
   toggleDetails(
     container.querySelector<HTMLDetailsElement>(
@@ -1800,8 +1666,10 @@ it("keeps both halves open when a middle failure splits an open work cluster", (
     true,
   );
   rerender(
-    renderLiveTurn(
-      ids.map((id) => makeLiveTool(id, id === "s4" ? "failed" : "completed")),
+    renderTurn(
+      ids.map((id) =>
+        mkTool(id, { status: id === "s4" ? "failed" : "completed" }),
+      ),
     ),
   );
   const clusters = [
@@ -1811,93 +1679,73 @@ it("keeps both halves open when a middle failure splits an open work cluster", (
   ].filter(
     (d) => !d.querySelector(":scope > summary")?.hasAttribute("aria-hidden"),
   );
-  expect(clusters).toHaveLength(2);
-  expect(clusters[0]?.open).toBe(true);
-  expect(clusters[1]?.open).toBe(true);
+  expect(clusters.map((c) => c.open)).toEqual([true, true]);
 });
 
-it("keeps an opened running tool mounted and open when it completes after a closed cluster", () => {
-  const { container, rerender } = render(
-    renderLiveTurn([
-      makeLiveTool("r1"),
-      makeLiveTool("r2"),
-      makeLiveTool("r3"),
-      makeLiveTool("r4", "in_progress"),
+it("keeps opened live and trailing singleton tools mounted when running calls complete", () => {
+  const runView = render(
+    renderTurn([
+      mkTool("r1"),
+      mkTool("r2"),
+      mkTool("r3"),
+      mkTool("r4", { status: "in_progress" }),
     ]),
   );
-  const runRow = container.querySelector<HTMLDetailsElement>(
+  const runRow = runView.container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:r4"]',
   );
   if (!runRow) throw new Error("Missing r4");
   toggleDetails(runRow, true);
-  rerender(
-    renderLiveTurn([
-      makeLiveTool("r1"),
-      makeLiveTool("r2"),
-      makeLiveTool("r3"),
-      makeLiveTool("r4", "completed"),
-    ]),
+  runView.rerender(
+    renderTurn([mkTool("r1"), mkTool("r2"), mkTool("r3"), mkTool("r4")]),
   );
-  const runAfter = container.querySelector<HTMLDetailsElement>(
+  const runAfter = runView.container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:r4"]',
   );
   expect(runAfter).toBe(runRow);
   expect(runAfter?.open).toBe(true);
   expect(runAfter?.textContent).toContain("out-r4");
-});
 
-it("keeps an opened finished singleton mounted when a preceding running call completes", () => {
-  const { container, rerender } = render(
-    renderLiveTurn([
-      makeLiveTool("p1", "in_progress"),
-      makeLiveTool("p2", "completed"),
-    ]),
+  const parView = render(
+    renderTurn([mkTool("p1", { status: "in_progress" }), mkTool("p2")]),
   );
-  const rowP2 = container.querySelector<HTMLDetailsElement>(
+  const rowP2 = parView.container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:p2"]',
   );
   if (!rowP2) throw new Error("Missing p2");
   toggleDetails(rowP2, true);
-  rerender(
-    renderLiveTurn([
-      makeLiveTool("p1", "completed"),
-      makeLiveTool("p2", "completed"),
-    ]),
+  parView.rerender(renderTurn([mkTool("p1"), mkTool("p2")]));
+  expect(parView.container.querySelector('details[data-entry="item:p2"]')).toBe(
+    rowP2,
   );
-  expect(
-    container.querySelector<HTMLDetailsElement>(
-      'details[data-entry="item:p2"]',
-    ),
-  ).toBe(rowP2);
 });
 
 it("keeps an expanded quiet automated turn mounted and focused across new turn objects", async () => {
   const user = userEvent.setup();
   const { container, rerender } = render(
     <ActivityTranscript
-      transcript={{ turns: [makeQuietTurn("No change yet")] }}
+      transcript={{ turns: [quietTurn("No change yet")] }}
       agentName="Atlas"
       state={() => "ended"}
     />,
   );
-  const quietDetails = container.querySelector<HTMLDetailsElement>(
+  const turnEl = container.querySelector<HTMLDetailsElement>(
     'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
   );
-  if (!quietDetails) throw new Error("Missing quiet turn disclosure");
-  expect(quietDetails.open).toBe(false);
-  await user.click(quietDetails.querySelector("summary") as HTMLElement);
-  const innerPrompt = container.querySelector<HTMLDetailsElement>(
+  if (!turnEl) throw new Error("Missing quiet turn");
+  expect(turnEl.open).toBe(false);
+  await user.click(turnEl.querySelector("summary") as HTMLElement);
+  const promptEl = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:p-q"]',
   );
-  if (!innerPrompt) throw new Error("Missing inner prompt");
-  const innerSummary =
-    innerPrompt.querySelector<HTMLElement>(":scope > summary");
-  await user.click(innerSummary as HTMLElement);
-  innerSummary?.focus();
+  const promptSummary =
+    promptEl?.querySelector<HTMLElement>(":scope > summary");
+  await user.click(promptSummary as HTMLElement);
+  promptSummary?.focus();
 
   rerender(
     <ActivityTranscript
-      transcript={{ turns: [makeQuietTurn("Still no change")] }}
+      transcript={{ turns: [quietTurn("Still no change")] }}
       agentName="Atlas"
       state={() => "ended"}
     />,
@@ -1906,44 +1754,37 @@ it("keeps an expanded quiet automated turn mounted and focused across new turn o
     container.querySelector(
       'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
     ),
-  ).toBe(quietDetails);
+  ).toBe(turnEl);
   expect(container.querySelector('details[data-entry="item:p-q"]')).toBe(
-    innerPrompt,
+    promptEl,
   );
-  expect(innerSummary).toHaveFocus();
+  expect(promptSummary).toHaveFocus();
 });
 
 it("keeps a live automated turn open when it completes as quiet while a row is open, even after focus leaves", async () => {
   const user = userEvent.setup();
   const { container, rerender } = render(
     <ActivityTranscript
-      transcript={{
-        turns: [makeQuietTurn("Checking rollout status", { ended: false })],
-      }}
+      transcript={{ turns: [quietTurn("Checking rollout", false)] }}
       agentName="Atlas"
       state={() => "working"}
     />,
   );
-  const turnDetails = container.querySelector<HTMLDetailsElement>(
+  const turnEl = container.querySelector<HTMLDetailsElement>(
     'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
   );
-  const noteDetails = container.querySelector<HTMLDetailsElement>(
+  const noteEl = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:m-q"]',
   );
-  if (!turnDetails || !noteDetails)
-    throw new Error("Missing live turn or note");
-  const noteSummary =
-    noteDetails.querySelector<HTMLElement>(":scope > summary");
+  if (!turnEl || !noteEl) throw new Error("Missing live turn or note");
+  const noteSummary = noteEl.querySelector<HTMLElement>(":scope > summary");
   await user.click(noteSummary as HTMLElement);
   noteSummary?.blur();
-  expect(noteDetails.open).toBe(true);
-  expect(turnDetails.contains(document.activeElement)).toBe(false);
+  expect(turnEl.contains(document.activeElement)).toBe(false);
 
   rerender(
     <ActivityTranscript
-      transcript={{
-        turns: [makeQuietTurn("Checking rollout status", { ended: true })],
-      }}
+      transcript={{ turns: [quietTurn("Checking rollout", true)] }}
       agentName="Atlas"
       state={() => "ended"}
     />,
@@ -1952,12 +1793,12 @@ it("keeps a live automated turn open when it completes as quiet while a row is o
     container.querySelector(
       'article[data-entry="turn:t-quiet"] > details[data-type="turn"]',
     ),
-  ).toBe(turnDetails);
-  expect(turnDetails.open).toBe(true);
+  ).toBe(turnEl);
+  expect(turnEl.open).toBe(true);
   expect(container.querySelector('details[data-entry="item:m-q"]')).toBe(
-    noteDetails,
+    noteEl,
   );
-  expect(noteDetails.open).toBe(true);
+  expect(noteEl.open).toBe(true);
 });
 
 it("opens a quiet automated turn when focus targets an entry inside it", () => {
@@ -1969,7 +1810,7 @@ it("opens a quiet automated turn when focus targets an entry inside it", () => {
         value={{ events: ["ev-inside-quiet"], inputs: readerInputs(), done }}
       >
         <ActivityTranscript
-          transcript={{ turns: [makeQuietTurn("Focused quiet reply")] }}
+          transcript={{ turns: [quietTurn("Focused quiet reply")] }}
           agentName="Atlas"
           state={() => "ended"}
         />
@@ -1986,133 +1827,65 @@ it("opens a quiet automated turn when focus targets an entry inside it", () => {
   }
 });
 
-it("keeps automated turns expanded when they post a message, edit files, fail, have a running tool, show a status notice, or are interrupted", () => {
+it("keeps automated turns expanded when they post, edit, fail, have a running tool, show a status notice, or are interrupted", () => {
+  const ended = { endedAt: LIVE_AT + 1000 };
+  const turns: TranscriptTurn[] = [
+    mkTurn(
+      [
+        timerPrompt("p-p"),
+        {
+          id: "m-p",
+          at: LIVE_AT + 200,
+          type: "message",
+          text: "Alert",
+          posted: true,
+        },
+      ],
+      { turnId: "t-posted", ...ended },
+    ),
+    mkTurn(
+      [
+        timerPrompt("p-e"),
+        mkTool("e1", {
+          title: "Edit src/a.ts",
+          kind: "edit",
+          paths: ["src/a.ts"],
+          diffs: [{ path: "src/a.ts", oldText: "a", newText: "b" }],
+        }),
+      ],
+      { turnId: "t-edit", ...ended },
+    ),
+    mkTurn([timerPrompt("p-f"), mkTool("f1", { status: "failed" })], {
+      turnId: "t-fail",
+      ...ended,
+    }),
+    mkTurn([timerPrompt("p-r"), mkTool("r1", { status: "in_progress" })], {
+      turnId: "t-running",
+      ...ended,
+    }),
+    mkTurn(
+      [
+        timerPrompt("p-s"),
+        { id: "s1", at: LIVE_AT + 200, type: "status", text: "Not posted" },
+      ],
+      { turnId: "t-status", ...ended },
+    ),
+    mkTurn([timerPrompt("p-i")], {
+      turnId: "t-int",
+      stopReason: "interrupted",
+      ...ended,
+    }),
+  ];
   const { container } = render(
     <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-posted",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              makeTimerPrompt("p-p"),
-              {
-                id: "m-p",
-                at: LIVE_AT + 200,
-                type: "message",
-                text: "Shipped the rollout alert",
-                posted: true,
-              },
-            ],
-          },
-          {
-            turnId: "t-edit",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              makeTimerPrompt("p-e"),
-              {
-                id: "e1",
-                toolCallId: "e1",
-                at: LIVE_AT + 200,
-                type: "tool",
-                title: "Edit src/a.ts",
-                kind: "edit",
-                status: "completed",
-                input: "{}",
-                output: "",
-                paths: ["src/a.ts"],
-                diffs: [{ path: "src/a.ts", oldText: "a", newText: "b" }],
-                truncated: false,
-              },
-            ],
-          },
-          {
-            turnId: "t-fail",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [makeTimerPrompt("p-f"), makeLiveTool("f1", "failed")],
-          },
-          {
-            turnId: "t-running",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [makeTimerPrompt("p-r"), makeLiveTool("r1", "in_progress")],
-          },
-          {
-            turnId: "t-status",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              makeTimerPrompt("p-s"),
-              {
-                id: "s1",
-                at: LIVE_AT + 200,
-                type: "status",
-                text: "The message above was not posted: relay unavailable",
-              },
-            ],
-          },
-          {
-            turnId: "t-int",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            stopReason: "interrupted",
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [makeTimerPrompt("p-i")],
-          },
-        ],
-      }}
+      transcript={{ turns }}
       agentName="Atlas"
       state={() => "ended"}
     />,
   );
-  for (const id of [
-    "t-posted",
-    "t-edit",
-    "t-fail",
-    "t-running",
-    "t-status",
-    "t-int",
-  ]) {
+  for (const t of turns) {
     const details = container.querySelector<HTMLDetailsElement>(
-      `article[data-entry="turn:${id}"] > details[data-type="turn"]`,
+      `article[data-entry="turn:${t.turnId}"] > details[data-type="turn"]`,
     );
     expect(details?.open).toBe(true);
     expect(details?.querySelector(":scope > summary")).toHaveAttribute(
@@ -2131,32 +1904,24 @@ it("keeps an opened trailing note mounted and visible when a new tool starts", a
     text: "Checking the next step in detail",
   };
   const { container, rerender } = render(
-    renderLiveTurn([
-      makeLiveTool("c1"),
-      makeLiveTool("c2"),
-      makeLiveTool("c3"),
-      note,
-    ]),
+    renderTurn([mkTool("c1"), mkTool("c2"), mkTool("c3"), note]),
   );
-  const noteDetails = container.querySelector<HTMLDetailsElement>(
+  const noteEl = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:n1"]',
   );
-  if (!noteDetails) throw new Error("Missing note details");
-  await user.click(noteDetails.querySelector("summary") as HTMLElement);
+  if (!noteEl) throw new Error("Missing note");
+  await user.click(noteEl.querySelector("summary") as HTMLElement);
   rerender(
-    renderLiveTurn([
-      makeLiveTool("c1"),
-      makeLiveTool("c2"),
-      makeLiveTool("c3"),
+    renderTurn([
+      mkTool("c1"),
+      mkTool("c2"),
+      mkTool("c3"),
       note,
-      makeLiveTool("c4", "in_progress"),
+      mkTool("c4", { status: "in_progress" }),
     ]),
   );
-  const noteAfter = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:n1"]',
-  );
-  expect(noteAfter).toBe(noteDetails);
-  expect(noteAfter?.open).toBe(true);
+  expect(container.querySelector('details[data-entry="item:n1"]')).toBe(noteEl);
+  expect(noteEl.open).toBe(true);
   expect(screen.getByText("Checking the next step in detail")).toBeVisible();
 });
 
@@ -2166,44 +1931,20 @@ it("caps large write diffs at 200 lines and reveals the rest on Show all", async
     "\n",
   );
   render(
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-big",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              {
-                id: "w-big",
-                toolCallId: "w-big",
-                at: LIVE_AT,
-                type: "tool",
-                title: "Write src/big.ts",
-                kind: "edit",
-                status: "completed",
-                input: JSON.stringify({
-                  file_path: "src/big.ts",
-                  content: bigBody,
-                }),
-                output: "",
-                paths: ["src/big.ts"],
-                diffs: [{ path: "src/big.ts", newText: bigBody }],
-                truncated: false,
-              },
-            ],
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
+    renderTurn(
+      [
+        mkTool("w-big", {
+          title: "Write src/big.ts",
+          kind: "edit",
+          input: JSON.stringify({ file_path: "src/big.ts", content: bigBody }),
+          output: "",
+          paths: ["src/big.ts"],
+          diffs: [{ path: "src/big.ts", newText: bigBody }],
+        }),
+      ],
+      "ended",
+      { endedAt: LIVE_AT + 1000 },
+    ),
   );
   await user.click(screen.getByText("big.ts", { selector: "summary span" }));
   expect(screen.getByText("+ line-200")).toBeVisible();
@@ -2214,77 +1955,44 @@ it("caps large write diffs at 200 lines and reveals the rest on Show all", async
 
 it("keeps full raw output accessible on failed and succeeded structured edits", async () => {
   const user = userEvent.setup();
-  const fullDiagnostic =
-    "Edit failed: old_string not found in src/auth.ts\n" +
-    `${"x".repeat(160)}\nEND_OF_DIAGNOSTIC`;
-
+  const fullDiagnostic = `Edit failed: old_string not found\n${"x".repeat(160)}\nEND_OF_DIAGNOSTIC`;
   const { container } = render(
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-edit-out",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              {
-                id: "e-fail",
-                toolCallId: "e-fail",
-                at: LIVE_AT,
-                type: "tool",
-                title: "Edit src/auth.ts",
-                kind: "edit",
-                status: "failed",
-                input: JSON.stringify({ file_path: "src/auth.ts" }),
-                output: fullDiagnostic,
-                paths: ["src/auth.ts"],
-                diffs: [
-                  { path: "src/auth.ts", oldText: "old()", newText: "new()" },
-                ],
-                truncated: false,
-              },
-              {
-                id: "e-ok",
-                toolCallId: "e-ok",
-                at: LIVE_AT + 100,
-                type: "tool",
-                title: "Edit src/ok.ts",
-                kind: "edit",
-                status: "completed",
-                input: JSON.stringify({ file_path: "src/ok.ts" }),
-                output: "Applied edit cleanly to src/ok.ts",
-                paths: ["src/ok.ts"],
-                diffs: [{ path: "src/ok.ts", oldText: "a()", newText: "b()" }],
-                truncated: false,
-              },
-            ],
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
+    renderTurn(
+      [
+        mkTool("e-fail", {
+          title: "Edit src/auth.ts",
+          kind: "edit",
+          status: "failed",
+          output: fullDiagnostic,
+          paths: ["src/auth.ts"],
+          diffs: [{ path: "src/auth.ts", oldText: "old()", newText: "new()" }],
+        }),
+        mkTool("e-ok", {
+          title: "Edit src/ok.ts",
+          kind: "edit",
+          output: "Applied edit cleanly to src/ok.ts",
+          paths: ["src/ok.ts"],
+          diffs: [{ path: "src/ok.ts", oldText: "a()", newText: "b()" }],
+        }),
+      ],
+      "ended",
+      { endedAt: LIVE_AT + 1000 },
+    ),
   );
 
-  const failDetails = container.querySelector<HTMLDetailsElement>(
+  const failEl = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:e-fail"]',
   );
-  await user.click(failDetails?.querySelector("summary") as HTMLElement);
+  await user.click(failEl?.querySelector("summary") as HTMLElement);
   expect(screen.getByText(/END_OF_DIAGNOSTIC/)).toBeVisible();
   expect(
     screen.getByRole("button", { name: "Copy output" }),
   ).toBeInTheDocument();
 
-  const okDetails = container.querySelector<HTMLDetailsElement>(
+  const okEl = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:e-ok"]',
   );
-  await user.click(okDetails?.querySelector("summary") as HTMLElement);
+  await user.click(okEl?.querySelector("summary") as HTMLElement);
   expect(
     screen.queryByText("Applied edit cleanly to src/ok.ts"),
   ).not.toBeInTheDocument();
@@ -2292,102 +2000,37 @@ it("keeps full raw output accessible on failed and succeeded structured edits", 
   expect(screen.getByText("Applied edit cleanly to src/ok.ts")).toBeVisible();
 });
 
-it("exposes code-block copy actions inside transcript replies", async () => {
-  const user = userEvent.setup();
-  const { container } = render(
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-code",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              {
-                id: "m-code",
-                at: LIVE_AT + 200,
-                type: "message",
-                text: "Run this:\n\n```sh\necho hello\n```",
-              },
-            ],
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
-  );
-  const replyDetails = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:m-code"]',
-  );
-  if (!replyDetails) throw new Error("Missing reply details");
-  await user.click(replyDetails.querySelector("summary") as HTMLElement);
-  expect(
-    within(replyDetails).getByRole("button", { name: /copy/i }),
-  ).toBeInTheDocument();
-});
-
 it("renders a posted message inside a yielded script with agent attribution and Yielded status", async () => {
   const user = userEvent.setup();
   const { container } = render(
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-script",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: LIVE_AT,
-            endedAt: LIVE_AT + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              {
-                id: "script-1",
-                toolCallId: "script-1",
-                at: LIVE_AT,
-                type: "tool",
-                title: "exec",
-                kind: "execute",
-                status: "yielded",
-                input: "{}",
-                output: "",
-                paths: [],
-                diffs: [],
-                truncated: false,
-                children: [
-                  {
-                    id: "nested-post",
-                    at: LIVE_AT + 100,
-                    type: "message",
-                    text: "Posted from inside a script",
-                    posted: true,
-                  },
-                ],
-              },
-            ],
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
+    renderTurn(
+      [
+        mkTool("script-1", {
+          title: "exec",
+          status: "yielded",
+          output: "",
+          children: [
+            {
+              id: "nested-post",
+              at: LIVE_AT + 100,
+              type: "message",
+              text: "Posted from inside a script",
+              posted: true,
+            },
+          ],
+        }),
+      ],
+      "ended",
+      { endedAt: LIVE_AT + 1000 },
+    ),
   );
-  const scriptDetails = container.querySelector<HTMLDetailsElement>(
+  const scriptEl = container.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:script-1"]',
   );
-  if (!scriptDetails) throw new Error("Missing script details");
-  expect(within(scriptDetails).getByText("Yielded")).toBeInTheDocument();
-  await user.click(scriptDetails.querySelector("summary") as HTMLElement);
-  const nestedMsg = scriptDetails.querySelector<HTMLDetailsElement>(
+  if (!scriptEl) throw new Error("Missing script");
+  expect(within(scriptEl).getByText("Yielded")).toBeInTheDocument();
+  await user.click(scriptEl.querySelector("summary") as HTMLElement);
+  const nestedMsg = scriptEl.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:nested-post"]',
   );
   if (!nestedMsg) throw new Error("Missing nested posted message");
@@ -2398,44 +2041,20 @@ it("renders a posted message inside a yielded script with agent attribution and 
 it("pauses the live Working elapsed timer while the panel is covered", () => {
   vi.useFakeTimers();
   try {
-    const start = Date.UTC(2026, 10, 5, 18, 0, 0);
-    vi.setSystemTime(start + 2_000);
-    const turn: TranscriptTurn = {
-      turnId: "t-tick",
-      channelId: "ch",
-      threadRootId: null,
-      triggeringEventIds: [],
-      startedAt: start,
-      newSession: false,
-      partial: false,
-      config: [],
-      items: [],
-    };
+    vi.setSystemTime(LIVE_AT + 2_000);
     const tree = (shown: boolean) => (
-      <PaneShownScope shown={shown}>
-        <ActivityTranscript
-          transcript={{ turns: [turn] }}
-          agentName="Atlas"
-          state={() => "working"}
-        />
-      </PaneShownScope>
+      <PaneShownScope shown={shown}>{renderTurn([], "working")}</PaneShownScope>
     );
     const view = render(tree(true));
     expect(screen.getByText("2.0s")).toBeInTheDocument();
 
-    act(() => {
-      vi.advanceTimersByTime(3_000);
-    });
+    act(() => vi.advanceTimersByTime(3_000));
     expect(screen.getByText("5.0s")).toBeInTheDocument();
 
-    // Covering the panel stops the 1s timer from committing updates.
     view.rerender(tree(false));
-    act(() => {
-      vi.advanceTimersByTime(10_000);
-    });
+    act(() => vi.advanceTimersByTime(10_000));
     expect(screen.getByText("5.0s")).toBeInTheDocument();
 
-    // Showing the panel again immediately reflects elapsed time and resumes ticking.
     view.rerender(tree(true));
     expect(screen.getByText("15s")).toBeInTheDocument();
   } finally {

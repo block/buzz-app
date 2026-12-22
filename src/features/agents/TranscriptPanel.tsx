@@ -7,8 +7,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { ArrowsClockwiseIcon } from "../../shared/design-system/icons";
-import { Button } from "../../shared/design-system/ui/Button";
+import {
+  ArrowsClockwiseIcon,
+  FoldIcon,
+  UnfoldIcon,
+} from "../../shared/design-system/icons";
 import { InlineHeader } from "../../shared/design-system/ui/Header";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
@@ -471,18 +474,19 @@ function RepliesButton({
     return () => element.removeEventListener("toggle", read, true);
   }, [panel, transcript]);
   if (allOpen === undefined) return null;
+  const label = allOpen ? "Fold replies" : "Show all replies";
+  const Icon = allOpen ? FoldIcon : UnfoldIcon;
   return (
     <>
-      <Button
-        variant="ghost"
-        size="xs"
+      <IconButton
+        aria-label={label}
+        title={label}
+        icon={<Icon size="1rem" aria-hidden="true" />}
         onClick={() => {
           onShow(!allOpen);
           setSaid(allOpen ? "Replies folded" : "All replies shown");
         }}
-      >
-        {allOpen ? "Fold replies" : "Show all replies"}
-      </Button>
+      />
       <span className="sr-only" role="status">
         {said}
       </span>

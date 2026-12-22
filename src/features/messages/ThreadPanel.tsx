@@ -1150,8 +1150,9 @@ function ThreadMessages({
   // target the box answers the root: remembered agents follow the viewer's
   // latest message at this level, and before the viewer writes, a root one of
   // their agents wrote tags that agent, whoever else has replied. Rows
-  // resumed from a closed view, or missing older pages, may hide the viewer's
-  // own message, so they never seed the root's agent. That seed is keyed by
+  // resumed from a closed view may hide the viewer's own message, and so may
+  // missing older pages unless the lookup found none of theirs, so they never
+  // seed the root's agent. That seed is keyed by
   // the root, so the agent's next reply doesn't bring back a tag the viewer
   // removed. A level that tags no one says so with an empty seed, not none,
   // so a dropped target's tag is withdrawn too. Undefined until the first
@@ -1184,9 +1185,8 @@ function ThreadMessages({
       };
     }
     if (own) return own;
-    return earlier !== "pending" &&
-      !snapshot.canLoadMore &&
-      !snapshot.limited &&
+    return (earlier === "none" ||
+      (earlier !== "pending" && !snapshot.canLoadMore && !snapshot.limited)) &&
       !snapshot.resumed &&
       ownAgent(root.authorId)
       ? { id: root.id, mentions: [root.authorId], standIn: true }
@@ -1209,6 +1209,7 @@ function ThreadMessages({
     ...new Set([
       ...rows.flatMap(rowProfileIds),
       ...(threadSeed?.mentions ?? []),
+      ...(threadSeed?.latest?.mentions ?? []),
     ]),
   ]
     .sort()

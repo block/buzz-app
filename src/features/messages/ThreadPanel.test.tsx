@@ -2588,6 +2588,47 @@ it("seeds from the viewer's latest message beyond the loaded replies, and no one
     expect(composerSeed()).toBe("d".repeat(64));
   }
 });
+it("asks for the names the viewer's unloaded latest message tags while a reply target is chosen", () => {
+  const h = messagesHarness();
+  h.snapshot.replies = [
+    { ...row, id: "bob", content: "bob asks", createdAt: 9 },
+  ];
+  h.snapshot.canLoadMore = true;
+  h.snapshot.earlierOwn = "pending";
+  h.render();
+  fireEvent.click(screen.getByRole("button", { name: "Reply to bob asks" }));
+  h.snapshot.earlierOwn = {
+    ...row,
+    id: "r2",
+    createdAt: 2,
+    authorId: viewer,
+    mentions: ["f".repeat(64)],
+  };
+  h.render();
+  expect(composerSeed()).toBeNull();
+  expect(h.ensure).toHaveBeenLastCalledWith(
+    expect.arrayContaining(["f".repeat(64)]),
+    "background",
+    { withStatuses: true },
+  );
+});
+it("tags the agent that started a partly loaded thread only once the viewer is known not to have written there", () => {
+  const h = messagesHarness();
+  h.agents.snapshot = readyAgentChoices([
+    { pubkey: row.authorId, name: "Agent" },
+  ]);
+  h.snapshot.replies = [{ ...row, id: "r9", createdAt: 9 }];
+  h.snapshot.canLoadMore = true;
+  for (const [answer, seed] of [
+    ["pending", null],
+    ["unknown", null],
+    ["none", row.authorId],
+  ] as const) {
+    h.snapshot.earlierOwn = answer;
+    h.render();
+    expect(composerSeed()).toBe(seed);
+  }
+});
 it("passes no seed until the first page lands", () => {
   const h = messagesHarness();
   h.snapshot.status = "loading";

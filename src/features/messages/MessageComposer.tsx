@@ -3688,7 +3688,12 @@ function Composer({
       const key = routedKey(agents);
       seededRoute.current = key;
       if (routedKey(routed) !== key)
-        setRouted(agents.map((agent) => ({ ...agent, automatic: true })));
+        setRouted(
+          agents.map(({ seeded: _seeded, ...agent }) => ({
+            ...agent,
+            automatic: true,
+          })),
+        );
     };
     const suggested = () =>
       recipientSetRecipients(seedSource ?? awaitedLatest, rememberAgentHistory);
@@ -3966,12 +3971,16 @@ function Composer({
       return;
     }
     if (conflict || editing.target || completion.composing.current) return;
-    if (recipientSet || recipientSetActive.current) return;
+    // A set decides whom an untouched box tags. It leaves a typed draft alone,
+    // so a new reply target still withdraws what Buzz tagged there before it.
+    const setActive = !!recipientSet || recipientSetActive.current;
     // Content the user put in, unlike this effect's own prefill, closes the
     // seed until the composer is shown again, even once it is cleared.
     const automatic =
       automaticTag.current !== undefined &&
       automaticTag.current === JSON.stringify(valueRef.current);
+    if (setActive && (routing || automatic || untouchedDraft(valueRef.current)))
+      return;
     // Alone with agents, the toolbar holds them, never the text: a prefill
     // made before that was known is withdrawn.
     if (routing) {
@@ -3986,7 +3995,7 @@ function Composer({
     }
     const retargeted = seedTarget.current !== replyParentId;
     if (!untouchedDraft(valueRef.current) && !automatic) {
-      seedClosed.current = true;
+      if (!setActive) seedClosed.current = true;
       // The viewer's text stays, and so do the tags they picked. A new reply
       // target still answers someone else, so the tags Buzz put in itself are
       // swapped for that target's.
@@ -3995,9 +4004,11 @@ function Composer({
       // again: the target counts as seen only once its swap is settled.
       if (!retargeted || submission) seedTarget.current = replyParentId;
       else if (seedSource && !sendPending) {
-        const next = seedMentions(session, seedSource).recipients.filter(
-          (item) => !kept.some((other) => other.pubkey === item.pubkey),
-        );
+        const next = setActive
+          ? []
+          : seedMentions(session, seedSource).recipients.filter(
+              (item) => !kept.some((other) => other.pubkey === item.pubkey),
+            );
         // Nothing of Buzz's is left in the draft: there is nothing to swap.
         const swaps = kept.length !== valueRef.current.recipients.length;
         if (!swaps || replaceRecipients([...kept, ...next])) {

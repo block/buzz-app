@@ -226,7 +226,7 @@ export function mentionDraft(value: unknown): MentionDraft {
           ...(explicit === true ? { explicit } : {}),
           ...(agent === true ? { agent } : {}),
           ...(automatic === true ? { automatic } : {}),
-          ...(seeded === true ? { seeded } : {}),
+          ...(seeded === true && automatic !== true ? { seeded } : {}),
         }),
       ),
     ...(named.length

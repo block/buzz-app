@@ -1468,7 +1468,11 @@ it("folds routine runs, surfaces inline failure reasons, and keeps raw commands 
           kind: "read",
           paths: ["/Users/dev/work/app/src/outbox.ts"],
         }),
-        mkTool("r2", { title: "Search retry", kind: "search" }),
+        mkTool("r2", {
+          title: "Search retry",
+          kind: "search",
+          paths: ["/Users/dev/work/app/src/retry.ts"],
+        }),
         mkTool("r3", {
           title: "Run zsh -lc 'cd /Users/dev/work/app && git status'",
         }),
@@ -1518,6 +1522,10 @@ it("folds routine runs, surfaces inline failure reasons, and keeps raw commands 
 
   await user.click(screen.getByText("1 read · 1 search · 1 command"));
   expect(screen.getByText("git status")).toBeVisible();
+  await user.click(screen.getByText("retry"));
+  expect(
+    screen.getByText("/Users/dev/work/app/src/retry.ts", { selector: "pre" }),
+  ).toBeVisible();
 
   await user.click(screen.getByText("pnpm test"));
   expect(

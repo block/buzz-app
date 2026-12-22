@@ -121,6 +121,13 @@ function ToolDetailBody({
   const ownFailed = isToolOwnFailure(item);
   const showInput =
     Boolean(item.input) && item.input !== "{}" && !redundantCommandInput;
+  const missingPaths = item.paths.filter(
+    (path) =>
+      path &&
+      !(showRawTitle && item.title.includes(path)) &&
+      !(showInput && !hasStructuredDiff && item.input.includes(path)) &&
+      !diffSummary.hunks.some((diff) => diff.path === path),
+  );
   const outputPanel = item.output ? (
     <CodePanel
       title={item.truncated ? "Output (truncated)" : "Output"}
@@ -157,14 +164,14 @@ function ToolDetailBody({
         </CodePanel>
       )}
 
-      {item.paths.length > 0 && !item.input && !hasStructuredDiff && (
+      {missingPaths.length > 0 && (
         <CodePanel
-          title="Path"
-          copyText={item.paths.join("\n")}
-          copyLabel="Copy path"
+          title={missingPaths.length === 1 ? "Path" : "Paths"}
+          copyText={missingPaths.join("\n")}
+          copyLabel={missingPaths.length === 1 ? "Copy path" : "Copy paths"}
         >
           <pre className={`${styles.mono} ${styles.pre}`}>
-            {item.paths.join("\n")}
+            {missingPaths.join("\n")}
           </pre>
         </CodePanel>
       )}

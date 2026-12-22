@@ -42,6 +42,7 @@ import { signMessageTokens } from "../messages/message-tokens";
 import {
   draftTeams,
   hasDraftContent,
+  joinDrafts,
   mentionDraft,
   type MentionDraft,
 } from "../messages/mention-draft";
@@ -67,6 +68,10 @@ import type { PageNavigation } from "../navigation/service";
 import styles from "./NewMessage.module.css";
 
 const recoveryKey = "direct-message:new";
+/** The send too old to retry whose message is already in its draft. */
+const STALE_KEPT = "direct-message:stale-kept";
+const DRAFT_NOT_KEPT =
+  "Your draft couldn’t be kept for its recipients. Try again.";
 /** Where the draft to `people` is kept, shown or not. A draft to nobody yet,
  * which only earlier builds saved, keeps the page's former single key. */
 const draftKeyFor = ([first, ...rest]: readonly Recipient[]) =>
@@ -490,20 +495,50 @@ export function NewMessage({
         "A selected agent is no longer available. Remove it or refresh its details and try again.",
       );
   }
-  // A send too old to retry may hold the only copy of its message, if the
-  // draft was never saved. Sending to other people releases it, so before the
-  // page moves on, the message is kept as the draft to its own recipients.
-  function keepStale() {
-    if (!stale || !pending || draftKey !== draftKeyFor(pending.people)) return;
-    // Attaching saves an empty draft, which holds no more than none does.
-    if (hasDraftContent(mentionDraft(readView(scope, draftKey, "")))) return;
-    const files = keptFiles(keeping, draftKey);
-    if (!files.snapshot().length)
-      for (const upload of imetaAttachments(pending.attachments))
+  // A send too old to retry may hold the only full copy of its message, if a
+  // draft save failed, while the saved draft may hold a newer edit. Once per
+  // send, before it can be edited or released, its own recipients' draft gets
+  // everything in both.
+  function staleDraft() {
+    if (!stale || !pending || readView(scope, STALE_KEPT, "") === pending.id)
+      return;
+    const { id, people, attachments, draft } = pending;
+    const own = draftKeyFor(people);
+    const joined = joinDrafts(draft, mentionDraft(readView(scope, own, "")));
+    const keep = () => {
+      const files = keptFiles(keeping, own);
+      for (const upload of imetaAttachments(attachments))
         files.addUploaded(upload);
-    if (!writeView(scope, draftKey, pending.draft))
-      throw new Error("Draft not saved");
+      const uploaded = files
+        .snapshot()
+        .flatMap((file) => (file.uploaded ? [file.uploaded] : []));
+      if (
+        // Too long together to be read back.
+        mentionDraft(joined).text !== joined.text ||
+        !writeView(scope, own, joined) ||
+        (uploaded.length && !writeView(scope, `${own}:files`, uploaded)) ||
+        !writeView(scope, STALE_KEPT, id)
+      )
+        throw new Error(DRAFT_NOT_KEPT);
+    };
+    return { own, joined, keep };
   }
+  // biome-ignore lint/correctness/useExhaustiveDependencies: Once, when a send turns out too old to retry and the page unlocks.
+  useEffect(() => {
+    if (!ready || busy) return;
+    const kept = staleDraft();
+    if (!kept) return;
+    // Shown even if it can't be saved; leaving it or its send then tries again.
+    if (kept.own === draftKey) {
+      setRestoredDraft(kept.joined);
+      setDraftRevision((revision) => revision + 1);
+    }
+    try {
+      kept.keep();
+    } catch {
+      /* The send still holds it. */
+    }
+  }, [ready, busy, stale, pending?.id]);
   // Each draft is kept under its recipients, listed in Drafts & sent, and the
   // page shows the one to the people in To. Choosing someone to message, or
   // to start a new message, shows their draft, or an empty one. Editing To
@@ -518,11 +553,11 @@ export function NewMessage({
     const to = draftKeyFor(next);
     if (to !== draftKey) {
       try {
-        keepStale();
+        staleDraft()?.keep();
         if (!written(keeping, to) && (!chosen || !draftFor.length))
           moveDraft(keeping, draftKey, to);
       } catch {
-        setError("Your draft couldn’t be kept for its recipients. Try again.");
+        setError(DRAFT_NOT_KEPT);
         return;
       }
       draftEdited(undefined);
@@ -627,6 +662,7 @@ export function NewMessage({
             "Retry the earlier message to confirm its delivery before editing.",
           );
         validateAgents();
+        if (current.recipients !== key) staleDraft()?.keep();
         await outbox?.dismiss(
           current.id,
           record?.recovery?.key === recoveryKey ? record.recovery : undefined,

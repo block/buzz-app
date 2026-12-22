@@ -358,6 +358,14 @@ it("looks past the viewer's message in an older stretch of history, and falls ba
   await vi.waitFor(() =>
     expect(failing.latest()).toMatchObject({ id: older.id }),
   );
+
+  // One that answers but can't tell is no reason to use the older message.
+  const unsure = controlled(async () => replies(50, 950));
+  unsure.show({ rows: [unsure.row(older)], hasNewer: true });
+  unsure.subscribe();
+  await vi.waitFor(() => expect(unsure.latest()).toBe("unknown"));
+  h.own.receive([overlay(5, latest.id)]);
+  expect(h.latest()).toBe("unknown");
 });
 
 it("holds no answer once the viewer posts a later message, even mid-lookup, but keeps it for an older one", async () => {

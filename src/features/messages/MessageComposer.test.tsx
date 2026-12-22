@@ -12411,11 +12411,6 @@ it.each(["channel", "Solo chat"])(
     });
     find(found(second.pubkey, "1".repeat(64)));
     expect(recipients()).toEqual([second.pubkey]);
-    // No loaded message may name the agent it tagged.
-    expect(session.profiles.ensure).toHaveBeenCalledWith(
-      [second.pubkey],
-      "background",
-    );
     if (place === "Solo chat") return;
     h.fill("");
     find(found(first.pubkey, "2".repeat(64)));
@@ -12425,6 +12420,39 @@ it.each(["channel", "Solo chat"])(
     expect(h.input()).toHaveValue("Typed first");
   },
 );
+
+it("loads the name of the agent tagged in the viewer's unloaded message, and tags it", async () => {
+  const viewer = "e".repeat(64);
+  const h = mount({}, undefined, viewer);
+  h.setLibrary([]);
+  const session = h.current();
+  const latest = editableMessage({
+    authorId: viewer,
+    mentions: [second.pubkey],
+  });
+  h.retarget({
+    session: {
+      ...session,
+      channels: {
+        ...session.channels,
+        latestOwn: () => latest,
+        subscribeLatestOwn: () => () => {},
+      },
+      profiles: {
+        ...session.profiles,
+        // The relay's answer to a profile read.
+        ensure: async (pubkeys: readonly string[]) => {
+          if (pubkeys.includes(second.pubkey))
+            h.setProfiles(
+              new Map([[second.pubkey, { name: "Bea", isAgent: true }]]),
+            );
+        },
+      },
+    } as unknown as RelaySession,
+  });
+  h.setWorkspaceDefault({ source: "latest-message" });
+  await waitFor(() => expect(h.input()).toHaveValue("@Bea "));
+});
 
 it("leaves a reply typed before the viewer's latest message is known, and sends it to no one else", async () => {
   const h = mount({ threadRootId: "root" });

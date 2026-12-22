@@ -104,6 +104,8 @@ type Entry = {
   /** Messages whose edits and deletions are being read, with the live ones. */
   staged: readonly RelayEvent[];
   answer: LatestOwn;
+  /** The lookup behind an `"unknown"` answer failed. */
+  failed?: boolean;
   /** When the last lookup started, unless the stream dropped since. */
   readAt: number;
   /** Not asked yet, cut short, failed or too old. */
@@ -176,11 +178,14 @@ export function createOwnMessages({
   }
   function snapshot(channelId: string): LatestOwn {
     const held = loaded(channelId);
-    const found = entries.get(channelId)?.answer ?? "pending";
+    const entry = entries.get(channelId);
+    const found = entry?.answer ?? "pending";
+    // After a failure a loaded message stands in, even one from an older
+    // stretch. A lookup that could not tell says a later one may exist.
     if (held === undefined)
-      return typeof found === "object" || found === "pending"
-        ? found
-        : (latestOwnMessage(viewer, window(channelId).rows) ?? found);
+      return found === "unknown" && entry?.failed
+        ? (latestOwnMessage(viewer, window(channelId).rows) ?? found)
+        : found;
     // A message found stands while history loads again or fails to, and loaded
     // messages can be an older stretch of history than it.
     return typeof found === "object" &&
@@ -206,6 +211,7 @@ export function createOwnMessages({
     entry.readAt = now();
     const ask: Read = (filters) => read(channelId, filters, signal);
     let answer: LatestOwn = "unknown";
+    let failed = false;
     try {
       const page = await readOwnPage(
         ask,
@@ -265,11 +271,13 @@ export function createOwnMessages({
     } catch {
       if (signal.aborted) return;
       // The next message box opened here, or a reconnect, asks again.
+      failed = true;
       entry.stale = true;
       hold(entry, { events: [], staged: [] });
     }
     entry.lookup = undefined;
     entry.answer = answer;
+    entry.failed = failed;
     publish(entry);
   }
   function stop(entry: Entry) {

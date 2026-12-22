@@ -585,6 +585,11 @@ it("reads follows after a working list read, on each reconnect and join, and on 
   roster();
   await settle();
   expect(reads().slice(5)).toEqual(["0"]);
+  // A list read that replaces the reconnect's own does not drop its follow read.
+  bound.reconnect();
+  void store.sync();
+  await settle();
+  expect(reads().slice(6)).toEqual(["3"]);
   bound.dispose();
 });
 

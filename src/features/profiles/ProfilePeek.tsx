@@ -24,6 +24,7 @@ import {
 import { AvatarArtworkContext } from "../../shared/design-system/ui/Avatar";
 import { usePlayWhilePointedAt } from "./use-pointed-play";
 import { usePresenceStatus } from "../presence/react";
+import { useProfileGeneration } from "../relay/react";
 import { useMessageDensity } from "../../shared/theme/message-density";
 import type { RelaySession } from "../relay/session";
 import { ProfileStatusBubble } from "./ProfileStatusBubble";
@@ -136,6 +137,16 @@ function ProfilePeekContent({
     pubkey,
     true,
   );
+  // A person found through search may not be in the directory yet, and their
+  // time zone and status live in their profile.
+  const profiles = open ? session?.profiles : undefined;
+  const profileGeneration = useProfileGeneration(profiles);
+  useEffect(() => {
+    void profileGeneration;
+    void profiles
+      ?.ensure([pubkey], "background", { withStatuses: true })
+      .catch(() => {});
+  }, [profiles, pubkey, profileGeneration]);
   const message = useProfileMessage({
     session,
     pubkey,

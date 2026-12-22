@@ -1100,3 +1100,29 @@ test.describe("large recipient directory", () => {
     ).toBeVisible();
   });
 });
+
+test("a To chip previews its person on hover and opens their profile over the page", async ({
+  page,
+  app,
+}) => {
+  await open(page, app);
+  await page.getByRole("option", { name: "Avery Chen", exact: true }).click();
+  const recipients = page.getByRole("combobox", { name: "Message recipients" });
+  await recipients.press("Escape");
+  const chip = page.getByRole("button", { name: "Avery Chen", exact: true });
+  await chip.hover();
+  await expect(
+    page.getByRole("dialog", { name: "Avery Chen profile preview" }),
+  ).toBeVisible();
+  await chip.click();
+  const profile = page.getByRole("dialog", { name: "Profile", exact: true });
+  await expect(profile).toBeVisible();
+  await profile.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(profile).toHaveCount(0);
+  // Still addressed to Avery: opening the profile chose nobody else.
+  await expect(
+    page.getByRole("textbox", { name: "Message Avery Chen", exact: true }),
+  ).toBeVisible();
+  expect(app.commands).toHaveLength(0);
+  expect(app.errors.unexplained()).toEqual([]);
+});

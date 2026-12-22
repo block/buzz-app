@@ -39,6 +39,8 @@ import {
 import type { VerifiedProfile } from "../relay/verified-profile";
 import { peopleRelationships } from "../profiles/relationships";
 import { useChipRemoval } from "./useChipRemoval";
+import { ProfilePeek } from "../profiles/ProfilePeek";
+import { profileTarget } from "../profiles/target";
 import styles from "./NewMessage.module.css";
 import { avatarMedia } from "../../shared/avatar-source";
 
@@ -92,6 +94,7 @@ export function RecipientPicker({
   onChange,
   onComplete,
   onTyped,
+  onOpenProfile,
 }: {
   session: RelaySession;
   /** View-state partition whose DM visits and earlier choices rank people. */
@@ -115,6 +118,9 @@ export function RecipientPicker({
   onComplete(): void;
   /** Whether the To field holds text that is not a recipient yet. */
   onTyped(typed: boolean): void;
+  /** With it, a chip's name previews that person's profile on hover and opens
+   * it on click. */
+  onOpenProfile?: ((target: string) => boolean) | undefined;
 }) {
   const [query, setQuery] = useState("");
   const [open, setOpen] = useState(initiallyOpen);
@@ -543,7 +549,13 @@ export function RecipientPicker({
         <div
           ref={anchor}
           className={styles.toField}
-          onClick={focus}
+          onClick={(event) => {
+            // A chip's name opens its profile, not the field.
+            if (
+              !(event.target as Element).closest?.("[data-recipient-profile]")
+            )
+              focus();
+          }}
           onKeyDown={(event) => {
             // Escape closes an open list; otherwise it is the host's.
             if (event.key === "Escape" && visible) {
@@ -600,7 +612,39 @@ export function RecipientPicker({
                   <XIcon size={12} aria-hidden="true" />
                 </span>
               </button>
-              <span className={styles.chipName}>{person.name}</span>
+              {onOpenProfile && profileTarget(person.pubkey) ? (
+                <ProfilePeek
+                  trigger={
+                    // The chip's remove button is its stop in the To field's
+                    // tab order; the new message's profile cards are the
+                    // keyboard route to a profile.
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      data-recipient-profile=""
+                      className={`${styles.chipName} ${styles.chipProfile}`}
+                    >
+                      {person.name}
+                    </button>
+                  }
+                  name={person.name}
+                  picture={avatarMedia(person.picture, session.media)}
+                  avatarSource={person.picture}
+                  pubkey={person.pubkey}
+                  agent={!!person.isAgent}
+                  session={session}
+                  channelId=""
+                  viewer={session.viewer}
+                  target={
+                    profileTarget(person.pubkey, {
+                      agent: !!person.isAgent,
+                    }) ?? ""
+                  }
+                  onOpen={onOpenProfile}
+                />
+              ) : (
+                <span className={styles.chipName}>{person.name}</span>
+              )}
               {discriminator(person) && (
                 <span className={styles.agent}>{discriminator(person)}</span>
               )}

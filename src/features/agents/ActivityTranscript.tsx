@@ -37,6 +37,7 @@ import {
   isToolOwnFailure,
   isToolRunning,
   segmentTurn,
+  shouldCollapsePrompt,
   stripMarkdownPreview,
   summarizeEditedFiles,
   turnStatus,
@@ -903,20 +904,11 @@ function Turn({
           </div>
 
           {headerPrompt && (
-            <div
-              className={styles.turnPromptBody}
-              data-entry={`item:${headerPrompt.id}`}
-            >
-              <div className="text-message" data-arrival-surface>
-                <PromptText text={headerPrompt.text} />
-              </div>
-              {headerPrompt.sections.length > 1 && (
-                <Sections
-                  title="Prompt context"
-                  sections={headerPrompt.sections}
-                />
-              )}
-            </div>
+            <PromptBody
+              item={headerPrompt}
+              initialOpen={openedIds.current.has(headerPrompt.id)}
+              onOpenChange={(open) => trackOpen(headerPrompt.id, open)}
+            />
           )}
         </header>
       )}
@@ -1136,6 +1128,66 @@ function CopyTextButton({
   );
 }
 
+function PromptBody({
+  item,
+  initialOpen = false,
+  onOpenChange,
+}: {
+  item: Extract<TranscriptItem, { type: "prompt" }>;
+  initialOpen?: boolean;
+  onOpenChange?: ((open: boolean) => void) | undefined;
+}) {
+  const { focused } = useContext(RowContext);
+  const isFocused = focused === `item:${item.id}`;
+  if (shouldCollapsePrompt(item)) {
+    const preview =
+      stripMarkdownPreview(item.text, 120) ||
+      (item.author ? `${item.author} prompt` : "Request");
+    return (
+      <Disclosure
+        entryId={`item:${item.id}`}
+        dataType="prompt"
+        summaryClassName={`text-body-sm ${styles.stepRow}`}
+        bodyClassName={styles.nestedBox}
+        initialOpen={initialOpen}
+        forceOpen={isFocused}
+        onOpenChange={onOpenChange}
+        summary={
+          <>
+            <CaretRightIcon
+              size={14}
+              className={styles.caret}
+              aria-hidden="true"
+            />
+            <span className={`text-secondary ${styles.stepText}`}>
+              {preview}
+            </span>
+          </>
+        }
+      >
+        <div className={styles.detailStack}>
+          <div className="text-message" data-arrival-surface>
+            <PromptText text={item.text} />
+          </div>
+          {item.sections.length > 1 && (
+            <Sections title="Prompt context" sections={item.sections} />
+          )}
+        </div>
+      </Disclosure>
+    );
+  }
+  return (
+    <div className={styles.turnPromptBody} data-entry={`item:${item.id}`}>
+      <div className="text-message" data-arrival-surface>
+        <PromptText text={item.text} />
+      </div>
+      {item.sections.length > 1 && (
+        <Sections title="Prompt context" sections={item.sections} />
+      )}
+    </div>
+  );
+}
+
 function Sections({
   title,
   sections,
@@ -1296,22 +1348,17 @@ function ItemView({
     case "prompt": {
       const name = item.author || "Request";
       return (
-        <div
-          className={styles.promptCard}
-          data-type="prompt"
-          data-entry={`item:${item.id}`}
-        >
+        <div className={styles.promptCard} data-type="prompt">
           <div className={styles.cardHead}>
             <PersonAvatar name={name} pubkey={item.authorPubkey} />
             <span className="text-label-sm">{name}</span>
             {item.steer && <Badge tone="warning">Steer</Badge>}
           </div>
-          <div className="text-message" data-arrival-surface>
-            <PromptText text={item.text} />
-          </div>
-          {item.sections.length > 1 && (
-            <Sections title="Prompt context" sections={item.sections} />
-          )}
+          <PromptBody
+            item={item}
+            initialOpen={initialOpen}
+            onOpenChange={onOpenChange}
+          />
         </div>
       );
     }

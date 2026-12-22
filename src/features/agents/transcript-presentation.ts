@@ -110,6 +110,32 @@ export function formatTokens(count: number): string {
   return String(count);
 }
 
+const PROMPT_INLINE_MAX_CHARS = 240;
+const PROMPT_INLINE_MAX_LINES = 3;
+
+/** Collapses harness-injected requests (compaction summaries, raw XML framing)
+ * and long prompts so they stay compact instead of dominating the viewport. */
+export function shouldCollapsePrompt(
+  item: Extract<TranscriptItem, { type: "prompt" }>,
+): boolean {
+  const trimmed = item.text.trim();
+  if (!trimmed) return false;
+  if (
+    /^<[a-z][\w-]*[\s>]/i.test(trimmed) ||
+    trimmed.startsWith("This session is being continued")
+  ) {
+    return true;
+  }
+  if (trimmed.length > PROMPT_INLINE_MAX_CHARS) return true;
+  let newlines = 0;
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === "\n" && ++newlines >= PROMPT_INLINE_MAX_LINES) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Strips Markdown syntax for single-line previews without mutating raw text. */
 export function stripMarkdownPreview(raw: string, maxLen = 120): string {
   const firstLine =

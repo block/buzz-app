@@ -1901,3 +1901,106 @@ it("falls back to All when an active filter loses all matches across scope chang
   );
   expect(screen.getByText("Clean scope answer")).toBeVisible();
 });
+
+it("collapses compaction summaries, raw XML framing, and long prompts while keeping short requests inline", async () => {
+  const user = userEvent.setup();
+  const at = Date.UTC(2026, 10, 5, 21, 0, 0);
+  const { container } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-compact",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at,
+            endedAt: at + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "p-compact",
+                at,
+                type: "prompt",
+                text: "This session is being continued from a previous conversation.\nHidden compaction detail line.",
+                sections: [
+                  { tag: "context", body: "Scope: thread" },
+                  { tag: "summary", body: "Details" },
+                ],
+                steer: false,
+              },
+            ],
+          },
+          {
+            turnId: "t-xml",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at + 2000,
+            endedAt: at + 3000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "p-xml",
+                at: at + 2000,
+                type: "prompt",
+                text: "<context>\nScope: standalone\n</context>",
+                sections: [],
+                steer: false,
+              },
+            ],
+          },
+          {
+            turnId: "t-short",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at + 4000,
+            endedAt: at + 5000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "p-short",
+                at: at + 4000,
+                type: "prompt",
+                author: "Sam",
+                text: "Short inline question?",
+                sections: [],
+                steer: false,
+              },
+            ],
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+
+  // Short prompt is immediately visible inline; compaction and raw XML requests start collapsed
+  expect(screen.getByText("Short inline question?")).toBeVisible();
+  const compactDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:p-compact"]',
+  );
+  const xmlDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:p-xml"]',
+  );
+  expect(compactDetails).toHaveProperty("open", false);
+  expect(xmlDetails).toHaveProperty("open", false);
+  expect(
+    screen.queryByText(/Hidden compaction detail line/),
+  ).not.toBeInTheDocument();
+
+  // Clicking opens the full verbatim compaction prompt without losing text
+  const summary = compactDetails?.querySelector("summary");
+  if (!summary) throw new Error("Missing collapsed prompt summary");
+  await user.click(summary);
+  expect(compactDetails).toHaveProperty("open", true);
+  expect(screen.getByText(/Hidden compaction detail line/)).toBeVisible();
+});

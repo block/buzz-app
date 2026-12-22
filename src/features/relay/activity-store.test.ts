@@ -928,6 +928,37 @@ function holdReads(relay: ReturnType<typeof scriptedRelay>) {
   };
 }
 
+test("a message that arrives during a since read is read again, so an older response can't hide it", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL)]);
+  await store.sync();
+  const gate = holdReads(relay);
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false })],
+    totals: totals(),
+    marker: "100.6",
+  });
+  relay.read({
+    rows: [conversationRow(CHANNEL, { preview: hex("f") })],
+    totals: totals({ channel: 1 }),
+    marker: "100.7",
+  });
+  const synced = store.sync();
+  await gate.arrived();
+  store.observe({ ...message, id: hex("f") });
+  gate.release();
+  await gate.arrived();
+  // The second read merges what arrives during it, so it needs no third.
+  store.observe({ ...message, id: hex("9") });
+  gate.release();
+  await synced;
+  expect(row(store, `channel:${CHANNEL}`)).toMatchObject({
+    unread: true,
+    preview: { id: hex("9") },
+  });
+  expect(store.snapshot().totals?.channel).toBe(1);
+  expect(relay.reads()).toHaveLength(3);
+});
+
 test("a held since response preserves newer live updates and reconciles totals", async () => {
   const mine = { ...message, id: hex("e"), pubkey: ME, own: true };
   const otherChannel = "22222222-2222-2222-2222-222222222222";

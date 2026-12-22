@@ -1899,6 +1899,9 @@ export class ActivityStore {
     for (const entry of covering)
       Object.assign(entry, capturePreview(this.list.rowFor(entry.intent)));
     this.emit();
+    // The response of a read already running can predate this message and
+    // overwrite its row. A check merges it instead, so it asks only once.
+    if (!message.own && this.reading && !live) this.scheduleCheck();
     if (!elsewhere) return;
     const shown = this.snapshot().rows;
     if (rows.some((row) => shown.get(activityRowKey(row))?.unread))

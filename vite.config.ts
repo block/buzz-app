@@ -227,7 +227,11 @@ export default defineConfig(async ({ command, mode }) => {
     ),
     process.env.BUZZ_DEFAULT_COMMUNITY_URL ?? "",
   );
-  const plugins: PluginOption[] = [react(), linguiPlugin(), secretEntryPolicy()];
+  const plugins: PluginOption[] = [
+    react(),
+    linguiPlugin(),
+    secretEntryPolicy(),
+  ];
   if (command === "serve")
     plugins.push(
       (await import("./scripts/developer-settings.ts")).developerSettingsPlugin(

@@ -1130,6 +1130,14 @@ function Composer({
   const automaticTag = useRef<string | undefined>(
     initial.automatic ? JSON.stringify(initial.value) : undefined,
   );
+  // Whom this composer last tagged by itself, and the reply target it did so
+  // for: a new target swaps those tags even in a draft the viewer has typed in.
+  const seededKeys = useRef<readonly string[]>(
+    initial.automatic
+      ? initial.value.recipients.map((item) => item.pubkey)
+      : [],
+  );
+  const seedTarget = useRef(replyParentId);
   const chatCards = value.chatCards;
   const gifs = value.gifs;
   const editorDraft = useMemo(() => {
@@ -3724,8 +3732,34 @@ function Composer({
       }
       return;
     }
+    const retargeted = seedTarget.current !== replyParentId;
+    seedTarget.current = replyParentId;
     if (!untouchedDraft(valueRef.current) && !automatic) {
       seedClosed.current = true;
+      // The viewer's text stays, and so do the tags they picked. A new reply
+      // target still answers someone else, so the tags Buzz put in itself are
+      // swapped for that target's.
+      const stale = new Set(seededKeys.current);
+      const kept = valueRef.current.recipients.filter(
+        (item) => item.explicit || !stale.has(item.pubkey),
+      );
+      if (
+        retargeted &&
+        seedSource &&
+        !submission &&
+        !sendPending &&
+        kept.length !== valueRef.current.recipients.length
+      ) {
+        const next = seedMentions(session, seedSource).recipients.filter(
+          (item) => !kept.some((other) => other.pubkey === item.pubkey),
+        );
+        if (
+          replaceRecipients(
+            [...kept, ...next].map(({ pubkey, name }) => ({ pubkey, name })),
+          )
+        )
+          seededKeys.current = next.map((item) => item.pubkey);
+      }
       return;
     }
     if (
@@ -3751,11 +3785,14 @@ function Composer({
     const seed = seedMentions(session, seedSource);
     const settled = seedEvidenceSettled(session, seedSource);
     if (settled) seedApplied.current = key;
-    if (!seed.recipients.length && !settled) return;
+    // A message that tagged no one has nothing to wait for.
+    if (!seed.recipients.length && !settled && seedSource.mentions.length)
+      return;
     if (JSON.stringify(seed) === JSON.stringify(valueRef.current)) return;
     valueRef.current = seed;
     updateDraft(seed);
     input.current?.reset(seed);
+    seededKeys.current = seed.recipients.map((item) => item.pubkey);
     automaticTag.current = seed.recipients.length
       ? JSON.stringify(seed)
       : undefined;
@@ -3781,6 +3818,7 @@ function Composer({
    * a clear back to it: settled for the latest message like an edit, so only
    * a newer one of the viewer's seeds over it. */
   const adoptPrefill = (next: MentionDraft) => {
+    seededKeys.current = next.recipients.map((item) => item.pubkey);
     automaticTag.current = next.recipients.length
       ? JSON.stringify(next)
       : undefined;

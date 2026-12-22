@@ -295,7 +295,7 @@ if that desktop app is up and running.
   a message from one of your agents mentions that agent. Otherwise a thread
   starts with the agents your last message there mentioned or, before you've
   written in it, your agent that started the thread. Replying to someone
-  else's message mentions no one new. Remove the mention to drop it, or turn
+  else's message mentions no one. Remove the mention to drop it, or turn
   this off with **Remember mentioned agents** in Settings.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,

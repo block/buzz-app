@@ -10838,6 +10838,55 @@ it("withdraws an untouched thread prefill when the thread's seed changes to one 
   expect(h.input()).toHaveValue("@Honey ");
 });
 
+it("drops the agent Buzz tagged, and keeps the typed text, when the reply moves to someone else's message", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  await h.user.type(h.input(), "thanks");
+  expect(h.input().value).toContain("@Honey");
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  const [, , text, mentions, , parent] = h.messages.reply.mock.calls[0] ?? [];
+  expect({ text: String(text).trim(), mentions, parent }).toEqual({
+    text: "thanks",
+    mentions: [],
+    parent: "bob",
+  });
+});
+
+it.each(["idle", "loading", "error"] as const)(
+  "withdraws the tagged agent for a reply to someone else's message while the agent list is %s",
+  async (status) => {
+    const h = mount({
+      threadRootId: "root",
+      replyParentId: "honey",
+      threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+    });
+    h.setLibrary([], status);
+    h.setProfiles(honeyAgent);
+    expect(h.input()).toHaveValue("@Honey ");
+    h.retarget({
+      replyParentId: "bob",
+      threadSeed: { id: "root:bob", mentions: [] },
+    });
+    expect(h.input()).toHaveValue("");
+    await h.user.type(h.input(), "thanks");
+    await h.user.click(screen.getByRole("button", { name: "Send message" }));
+    const [, , text, mentions, , parent] = h.messages.reply.mock.calls[0] ?? [];
+    expect({ text, mentions, parent }).toEqual({
+      text: "thanks",
+      mentions: [],
+      parent: "bob",
+    });
+  },
+);
+
 it("starts a workspace's thread composer addressed to its composerDefault, whoever the viewer's latest reply tagged", () => {
   const h = mount({
     threadRootId: "channel-id",

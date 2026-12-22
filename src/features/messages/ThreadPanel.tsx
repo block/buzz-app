@@ -1106,13 +1106,15 @@ function ThreadMessages({
         (choice) => choice.pubkey === pubkey && !choice.deleting,
       );
     if (replyParent) {
-      const author = snapshot.replies.find(
-        (row) => row.id === replyParent,
-      )?.authorId;
-      return {
-        id: `${root.id}:${replyParent}`,
-        mentions: author && ownAgent(author) ? [author] : [],
-      };
+      const target = snapshot.replies.find((row) => row.id === replyParent);
+      // A target not loaded yet, or deleted, tags no one under a key of its
+      // own, so the target's seed still applies once it is here.
+      return target
+        ? {
+            id: `${root.id}:${replyParent}`,
+            mentions: ownAgent(target.authorId) ? [target.authorId] : [],
+          }
+        : { id: `${root.id}:${replyParent}:`, mentions: [] };
     }
     const own = levelRows
       .filter((row) => row.authorId === session.viewer)

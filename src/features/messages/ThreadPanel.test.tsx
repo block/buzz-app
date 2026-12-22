@@ -2366,6 +2366,33 @@ it.each([
     expect(composer.getAttribute("data-seed-id")).not.toBe(targeted);
   },
 );
+it("seeds the targeted agent once its message loads, under a key of its own", () => {
+  const agent = "a".repeat(64);
+  const h = messagesHarness();
+  h.agents.snapshot = readyAgentChoices([{ pubkey: agent, name: "Agent" }]);
+  const target = {
+    ...row,
+    id: "agent",
+    content: "agent adds",
+    createdAt: 2,
+    authorId: agent,
+  };
+  h.snapshot.replies = [target];
+  h.render();
+  fireEvent.click(screen.getByRole("button", { name: "Reply to agent adds" }));
+  const composer = screen.getByRole("region", { name: "Composer" });
+  const loaded = composer.getAttribute("data-seed-id");
+  expect(composerSeed()).toBe(agent);
+  // Reopened before the target's page lands: no one yet, then the agent.
+  h.snapshot.replies = [];
+  h.render();
+  expect(composerSeed()).toBeNull();
+  expect(composer.getAttribute("data-seed-id")).not.toBe(loaded);
+  h.snapshot.replies = [target];
+  h.render();
+  expect(composerSeed()).toBe(agent);
+  expect(composer).toHaveAttribute("data-seed-id", loaded);
+});
 it("seeds the root's agent again once a reply to someone else's message is dropped", () => {
   const h = messagesHarness();
   h.agents.snapshot = readyAgentChoices([

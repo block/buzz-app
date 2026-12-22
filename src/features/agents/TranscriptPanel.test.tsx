@@ -11,6 +11,7 @@ import {
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PluginRuntime } from "../../plugins/runtime";
+import { PaneShownScope } from "../panels/pane-shown";
 import { AgentsContext } from "./react";
 import { AgentsService, type Agents } from "./service";
 import { fakeCommunities, fakeNative, fakeRelay } from "./service-testing";
@@ -206,7 +207,7 @@ it("reads for the agent's steps a second after a read, only while working", asyn
   expect(steps.size).toBe(0);
 });
 
-it("does not poll while the window is hidden", async () => {
+it("does not poll while the window is hidden or the panel is covered", async () => {
   const { calls, view } = setup();
   await settle(nth(calls, 0), "a");
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
@@ -217,6 +218,34 @@ it("does not poll while the window is hidden", async () => {
   act(() => document.dispatchEvent(new Event("visibilitychange")));
   expect(calls).toHaveLength(2);
   hidden.mockRestore();
+
+  // A covered tab also pauses live polling and catches up once when shown again
+  let panelShown = true;
+  const covered = reads();
+  const coveredView = renderHook(
+    ({ working }: { working: boolean }) =>
+      useLiveTranscript({
+        read: covered.read("covered") as never,
+        key: "covered",
+        again: "",
+        working,
+        agentKey: "agent",
+      }),
+    {
+      initialProps: { working: true },
+      wrapper: ({ children }) => (
+        <PaneShownScope shown={panelShown}>{children}</PaneShownScope>
+      ),
+    },
+  );
+  await settle(nth(covered.calls, 0), "first");
+  panelShown = false;
+  coveredView.rerender({ working: true });
+  act(() => vi.advanceTimersByTime(LIVE_READ_MS * 10));
+  expect(covered.calls).toHaveLength(1);
+  panelShown = true;
+  coveredView.rerender({ working: true });
+  expect(covered.calls).toHaveLength(2);
 });
 
 it("ignores a slow read that finishes after switching conversations", async () => {

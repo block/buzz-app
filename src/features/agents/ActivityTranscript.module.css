@@ -381,10 +381,6 @@
   min-width: 0;
 }
 
-.answerCard[open] > .answerSummary > .answerPreview {
-  display: none;
-}
-
 .answerBody {
   display: flex;
   flex-direction: column;
@@ -564,15 +560,21 @@
 }
 
 .diffLine {
-  display: grid;
-  grid-template-columns: 1rem minmax(0, 1fr);
-  gap: var(--space-1);
   padding-inline: var(--space-2);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 .diffLine[data-numbered="true"] {
+  display: grid;
   grid-template-columns: 2.5rem 2.5rem 1rem minmax(0, 1fr);
+  gap: var(--space-1);
+}
+.diffMore {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-1) var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-inset-subtle);
 }
 .diffLine[data-kind="add"] {
   background: var(--affordance-success);

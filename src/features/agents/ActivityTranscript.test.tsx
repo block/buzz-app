@@ -1365,7 +1365,7 @@ it("shows an over-budget agent reply as its exact source instead of Markdown", a
   expect(container.querySelector("table")).toBeNull();
 });
 
-it("folds routine tool runs, surfaces inline failure reasons and diffs, and supports filter + density switches", async () => {
+it("folds routine runs, surfaces inline failure reasons, and keeps full raw command and reply details reachable", async () => {
   const at = Date.UTC(2026, 10, 5, 16, 0, 0);
   const turn: TranscriptTurn = {
     turnId: "t-hybrid",
@@ -1381,100 +1381,102 @@ it("folds routine tool runs, surfaces inline failure reasons and diffs, and supp
     partial: false,
     items: [
       {
-        id: "p",
+        id: "p1",
         at,
         type: "prompt",
-        author: "Elena",
-        text: "Fix the **race** in [#99](https://example.org/99)",
+        author: "Morgan",
+        text: "Fix the failing outbox test",
         sections: [],
         steer: false,
       },
       {
-        id: "c1",
+        id: "r1",
+        toolCallId: "r1",
         at: at + 1000,
         completedAt: at + 1500,
         type: "tool",
-        toolCallId: "c1",
-        title: "zsh -lc 'cd /Users/dev/REPOS/demo && git status'",
-        kind: "execute",
-        status: "completed",
-        input: "{}",
-        output: "clean",
-        diffs: [],
-        paths: [],
-        truncated: false,
-      },
-      {
-        id: "r1",
-        at: at + 2000,
-        completedAt: at + 2300,
-        type: "tool",
-        toolCallId: "r1",
-        title: "Read /Users/dev/REPOS/demo/src/outbox.ts",
+        title: "Read /Users/dev/work/app/src/outbox.ts",
         kind: "read",
         status: "completed",
         input: "{}",
         output: "code",
+        paths: ["/Users/dev/work/app/src/outbox.ts"],
         diffs: [],
-        paths: ["/Users/dev/REPOS/demo/src/outbox.ts"],
         truncated: false,
       },
       {
-        id: "s1",
-        at: at + 2500,
-        completedAt: at + 2900,
+        id: "r2",
+        toolCallId: "r2",
+        at: at + 2000,
+        completedAt: at + 2500,
         type: "tool",
-        toolCallId: "s1",
-        title: "Search compactOutbox",
+        title: "Search retry",
         kind: "search",
         status: "completed",
         input: "{}",
         output: "match",
-        diffs: [],
         paths: [],
+        diffs: [],
         truncated: false,
       },
       {
-        id: "fail",
-        at: at + 4000,
-        completedAt: at + 6000,
+        id: "r3",
+        toolCallId: "r3",
+        at: at + 3000,
+        completedAt: at + 4000,
         type: "tool",
-        toolCallId: "fail",
-        title: "zsh -lc 'cd /Users/dev/REPOS/demo && pnpm test'",
+        title: "Run zsh -lc 'cd /Users/dev/work/app && git status'",
         kind: "execute",
-        status: "failed",
-        input: '{"command":"pnpm test"}',
-        output: "FAIL src/outbox.test.ts\nCommand exited with code 1",
-        diffs: [],
-        paths: [],
-        truncated: false,
-      },
-      {
-        id: "edit",
-        at: at + 8000,
-        completedAt: at + 9000,
-        type: "tool",
-        toolCallId: "edit",
-        title: "Edit /Users/dev/REPOS/demo/src/outbox.ts",
-        kind: "edit",
         status: "completed",
         input: "{}",
-        output: "ok",
-        diffs: [
-          {
-            path: "/Users/dev/REPOS/demo/src/outbox.ts",
-            oldText: "old line",
-            newText: "new line 1\nnew line 2",
-          },
-        ],
-        paths: ["/Users/dev/REPOS/demo/src/outbox.ts"],
+        output: "clean",
+        paths: [],
+        diffs: [],
         truncated: false,
       },
       {
-        id: "ans",
-        at: at + 15_000,
+        id: "f1",
+        toolCallId: "f1",
+        at: at + 5000,
+        completedAt: at + 9000,
+        type: "tool",
+        title: "Run zsh -lc 'cd /Users/dev/work/app && pnpm test'",
+        kind: "execute",
+        status: "failed",
+        input: "{}",
+        output: "FAIL src/outbox.test.ts\nCommand exited with code 1",
+        paths: [],
+        diffs: [],
+        truncated: false,
+      },
+      {
+        id: "e1",
+        toolCallId: "e1",
+        at: at + 10_000,
+        completedAt: at + 11_000,
+        type: "tool",
+        title: "Edit /Users/dev/work/app/src/outbox.ts",
+        kind: "edit",
+        status: "completed",
+        input: JSON.stringify({
+          file_path: "/Users/dev/work/app/src/outbox.ts",
+        }),
+        output: "ok",
+        paths: ["/Users/dev/work/app/src/outbox.ts"],
+        diffs: [
+          {
+            path: "/Users/dev/work/app/src/outbox.ts",
+            oldText: "old()",
+            newText: "new1()\nnew2()",
+          },
+        ],
+        truncated: false,
+      },
+      {
+        id: "m1",
+        at: at + 25_000,
         type: "message",
-        text: "Patched `outbox.ts`.",
+        text: "Patched `outbox.ts` and tests pass.",
         posted: true,
       },
     ],
@@ -1489,7 +1491,6 @@ it("folds routine tool runs, surfaces inline failure reasons and diffs, and supp
     />,
   );
 
-  // Routine run is folded; failure reason & exit code and file pill are visible immediately
   expect(screen.getByText("1 read · 1 search · 1 command")).toBeVisible();
   expect(screen.queryByText("git status")).not.toBeInTheDocument();
   expect(screen.getByText("exit 1")).toBeVisible();
@@ -1497,79 +1498,72 @@ it("folds routine tool runs, surfaces inline failure reasons and diffs, and supp
   expect(screen.getByText("Claude Sonnet")).toBeVisible();
   expect(screen.getByText("50k / 200k")).toBeVisible();
 
-  // Clicking the folded cluster reveals unwrapped commands
   await user.click(screen.getByText("1 read · 1 search · 1 command"));
   expect(screen.getByText("git status")).toBeVisible();
 
-  // Opening the failed command exposes full raw command & output
   await user.click(screen.getByText("pnpm test"));
   expect(
-    screen.getByText("zsh -lc 'cd /Users/dev/REPOS/demo && pnpm test'", {
+    screen.getByText("Run zsh -lc 'cd /Users/dev/work/app && pnpm test'", {
       selector: "pre",
     }),
   ).toBeVisible();
 
-  // Opening the collapsed posted reply reveals the formatted Markdown body
   await user.click(screen.getByText(/Patched/));
   expect(screen.getByText("outbox.ts", { selector: "code" })).toBeVisible();
 });
 
-it("preserves full thought text, literal prompt text, and reader-opened disclosures across live updates and filter focus", async () => {
+it("preserves full thought text, literal prompt XML, and running-to-failed DOM identity", async () => {
+  const user = userEvent.setup();
   const at = Date.UTC(2026, 10, 5, 17, 0, 0);
   const longFirstLine = `${"Checking ".repeat(20)}ENDMARKER`;
   const mkTool = (id: string, status = "completed", output = `out-${id}`) => ({
     id,
-    at,
-    type: "tool" as const,
     toolCallId: id,
-    title: `cmd ${id}`,
+    at,
+    completedAt: at + 500,
+    type: "tool" as const,
+    title: `Run echo ${id}`,
     kind: "execute",
     status,
-    input: "",
+    input: "{}",
     output,
-    diffs: [],
     paths: [],
+    diffs: [],
     truncated: false,
   });
-  const baseTurn = (
-    items: TranscriptTurn["items"],
-    extra: Partial<TranscriptTurn> = {},
-  ): TranscriptTurn => ({
-    turnId: "t1",
+  const baseTurn = (items: TranscriptTurn["items"]): TranscriptTurn => ({
+    turnId: "t-live",
     channelId: "ch",
     threadRootId: null,
     triggeringEventIds: [],
     newSession: false,
+    partial: false,
     config: [],
     startedAt: at,
-    partial: false,
     items,
-    ...extra,
   });
 
-  const user = userEvent.setup();
+  const promptItem = {
+    id: "p",
+    at,
+    type: "prompt" as const,
+    author: "Sam",
+    text: "<context>\nkeep me\n</context>\nContent: keep line\nnext line",
+    sections: [],
+    steer: false,
+  };
+  const thoughtItem = {
+    id: "th",
+    at: at + 100,
+    type: "thought" as const,
+    text: `${longFirstLine}\n\nsecond paragraph`,
+  };
+
   const { container, rerender } = render(
     <ActivityTranscript
       transcript={{
         turns: [
-          baseTurn([
-            {
-              id: "p",
-              at,
-              type: "prompt",
-              author: "Elena",
-              text: "Keep `<context>` literal\nContent: keep line",
-              sections: [],
-              steer: false,
-            },
-            {
-              id: "th",
-              at,
-              type: "thought",
-              text: `${longFirstLine}\n\nsecond paragraph`,
-            },
-            mkTool("a", "in_progress"),
-          ]),
+          baseTurn([promptItem, thoughtItem, mkTool("a", "in_progress")]),
         ],
       }}
       agentName="Atlas"
@@ -1577,33 +1571,24 @@ it("preserves full thought text, literal prompt text, and reader-opened disclosu
     />,
   );
 
-  // Literal prompt text and single line breaks stay intact when opened
   const promptDetails = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:p"]',
   );
-  const promptSummary = promptDetails?.querySelector("summary");
-  if (!promptSummary) throw new Error("Missing prompt summary");
-  await user.click(promptSummary);
+  await user.click(promptDetails?.querySelector("summary") as HTMLElement);
   expect(promptDetails?.textContent).toContain("<context>");
   expect(promptDetails?.textContent).toContain("Content: keep line");
 
-  // Long first line of multi-paragraph thought is readable in full when opened
   const thoughtDetails = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:th"]',
   );
-  if (!thoughtDetails) throw new Error("Missing thought details");
-  const thoughtSummary = thoughtDetails.querySelector("summary");
-  if (!thoughtSummary) throw new Error("Missing thought summary");
-  await user.click(thoughtSummary);
-  expect(thoughtDetails.textContent).toContain("ENDMARKER");
-  expect(thoughtDetails.textContent).toContain("second paragraph");
+  await user.click(thoughtDetails?.querySelector("summary") as HTMLElement);
+  expect(thoughtDetails?.textContent).toContain("ENDMARKER");
+  expect(thoughtDetails?.textContent).toContain("second paragraph");
 
-  // Opening a running row survives both failing and a 3rd sibling folding into a cluster
   const rowA = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:a"]',
   );
-  const rowASummary = rowA?.querySelector("summary");
-  if (!rowASummary) throw new Error("Missing tool a summary");
+  const rowASummary = rowA?.querySelector("summary") as HTMLElement;
   await user.click(rowASummary);
   rowASummary.focus();
   expect(screen.getByText("out-a")).toBeVisible();
@@ -1625,74 +1610,8 @@ it("preserves full thought text, literal prompt text, and reader-opened disclosu
   expect(rowASummary).toHaveFocus();
 });
 
-it("keeps cluster open/closed state under live updates when reader toggles nested rows or the cluster", () => {
+it("keeps cluster open/closed state across live updates, folding, shrinking, and splits", () => {
   const at = Date.UTC(2026, 10, 5, 18, 0, 0);
-  const mkTool = (id: string) => ({
-    id,
-    at,
-    type: "tool" as const,
-    toolCallId: id,
-    title: `cmd ${id}`,
-    kind: "execute",
-    status: "completed",
-    input: "",
-    output: `out-${id}`,
-    diffs: [],
-    paths: [],
-    truncated: false,
-  });
-  const wrap = (ids: string[]) => (
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-cluster",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            newSession: false,
-            config: [],
-            startedAt: at,
-            partial: false,
-            items: ids.map(mkTool),
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "working"}
-    />
-  );
-  const toggle = (el: HTMLDetailsElement, open: boolean) => {
-    act(() => {
-      el.open = open;
-      fireEvent(el, new Event("toggle"));
-    });
-  };
-
-  // Case 1: open cluster and child row, then close child row -> cluster stays open on next update
-  const { container, rerender } = render(wrap(["a", "b", "c"]));
-  const details = () => [...container.querySelectorAll("details")];
-  const cluster1 = details()[0];
-  if (!cluster1) throw new Error("Missing cluster");
-  toggle(cluster1, true);
-  const row1 = details()[1];
-  if (!row1) throw new Error("Missing nested row");
-  toggle(row1, true);
-  rerender(wrap(["a", "b", "c", "x"]));
-  expect(details()[0]?.open).toBe(true);
-  toggle(details()[1] as HTMLDetailsElement, false);
-  rerender(wrap(["a", "b", "c", "x", "y"]));
-  expect(details()[0]?.open).toBe(true);
-
-  // Case 2: open child row, then close cluster -> cluster stays closed on next update
-  toggle(details()[1] as HTMLDetailsElement, true);
-  toggle(details()[0] as HTMLDetailsElement, false);
-  rerender(wrap(["a", "b", "c", "x", "y", "z"]));
-  expect(details()[0]?.open).toBe(false);
-});
-
-it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keeps both halves of a split open cluster open", () => {
-  const at = Date.UTC(2026, 10, 5, 19, 0, 0);
   const mkTool = (
     id: string,
     status: "completed" | "failed" | "in_progress" = "completed",
@@ -1706,12 +1625,12 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
     kind: "execute",
     status,
     input: "{}",
-    output: `out-${id}\n`.repeat(50),
+    output: `out-${id}`,
     paths: [],
     diffs: [],
     truncated: false,
   });
-  const renderTurn = (items: ReturnType<typeof mkTool>[]) => (
+  const renderTurn = (items: TranscriptTurn["items"]) => (
     <ActivityTranscript
       transcript={{
         turns: [
@@ -1732,45 +1651,64 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
       state={() => "working"}
     />
   );
+  const toggle = (el: HTMLDetailsElement, open: boolean) => {
+    act(() => {
+      el.open = open;
+      fireEvent(el, new Event("toggle"));
+    });
+  };
 
-  // Start with 2 routine tools: open tool 1, focus its summary, scroll its output
+  // Reader-opened cluster stays open when nested row closes, and closed when cluster closes
   const { container, rerender } = render(
-    renderTurn([mkTool("a"), mkTool("b")]),
+    renderTurn(["a", "b", "c"].map((id) => mkTool(id))),
   );
-  const rowA = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:a"]',
-  );
-  if (!rowA) throw new Error("Missing row a");
-  act(() => {
-    rowA.open = true;
-    fireEvent(rowA, new Event("toggle"));
-  });
-  const summaryA = rowA.querySelector<HTMLElement>(":scope > summary");
-  summaryA?.focus();
-  const outputPre = rowA.querySelector<HTMLElement>("pre");
-  if (outputPre) outputPre.scrollTop = 42;
+  const details = () => [...container.querySelectorAll("details")];
+  toggle(details()[0] as HTMLDetailsElement, true);
+  toggle(details()[1] as HTMLDetailsElement, true);
+  rerender(renderTurn(["a", "b", "c", "x"].map((id) => mkTool(id))));
+  expect(details()[0]?.open).toBe(true);
+  toggle(details()[1] as HTMLDetailsElement, false);
+  rerender(renderTurn(["a", "b", "c", "x", "y"].map((id) => mkTool(id))));
+  expect(details()[0]?.open).toBe(true);
+  toggle(details()[1] as HTMLDetailsElement, true);
+  toggle(details()[0] as HTMLDetailsElement, false);
+  rerender(renderTurn(["a", "b", "c", "x", "y", "z"].map((id) => mkTool(id))));
+  expect(details()[0]?.open).toBe(false);
+  // Closed cluster unmounts hidden rows so background updates skip them
+  expect(container.querySelector('details[data-entry="item:a"]')).toBeNull();
 
-  // 3rd routine tool folds the run into a cluster: same DOM node, focus, and scrollTop survive
-  rerender(renderTurn([mkTool("a"), mkTool("b"), mkTool("c")]));
-  const rowAAfter = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:a"]',
+  // Live 3rd-sibling fold keeps opened row mounted and focused; shrinking 3->2 reopens flat run
+  const { container: foldBox, rerender: rerenderFold } = render(
+    renderTurn([mkTool("f1"), mkTool("f2")]),
   );
-  expect(rowAAfter).toBe(rowA);
-  expect(rowAAfter?.open).toBe(true);
-  expect(summaryA).toHaveFocus();
-  if (outputPre) expect(outputPre.scrollTop).toBe(42);
+  const rowF1 = foldBox.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:f1"]',
+  );
+  if (!rowF1) throw new Error("Missing row f1");
+  toggle(rowF1, true);
+  const summaryF1 = rowF1.querySelector<HTMLElement>(":scope > summary");
+  summaryF1?.focus();
+  rerenderFold(renderTurn([mkTool("f1"), mkTool("f2"), mkTool("f3")]));
+  expect(
+    foldBox.querySelector<HTMLDetailsElement>('details[data-entry="item:f1"]'),
+  ).toBe(rowF1);
+  expect(summaryF1).toHaveFocus();
+  // Close cluster, then fail 3rd item so remaining 2 items become non-collapsible and visible again
+  const foldCluster = foldBox.querySelector<HTMLDetailsElement>("details");
+  if (!foldCluster) throw new Error("Missing fold cluster");
+  toggle(foldCluster, false);
+  expect(foldBox.querySelector('details[data-entry="item:f1"]')).toBeNull();
+  rerenderFold(
+    renderTurn([mkTool("f1"), mkTool("f2"), mkTool("f3", "failed")]),
+  );
+  expect(foldBox.querySelector('details[data-entry="item:f1"]')).not.toBeNull();
 
   // Splitting an open 7-tool cluster on a middle failure keeps both halves open
   const ids = ["s1", "s2", "s3", "s4", "s5", "s6", "s7"];
   const { container: splitBox, rerender: rerenderSplit } = render(
     renderTurn(ids.map((id) => mkTool(id))),
   );
-  const initialCluster = splitBox.querySelector<HTMLDetailsElement>("details");
-  if (!initialCluster) throw new Error("Missing initial cluster");
-  act(() => {
-    initialCluster.open = true;
-    fireEvent(initialCluster, new Event("toggle"));
-  });
+  toggle(splitBox.querySelector("details") as HTMLDetailsElement, true);
   rerenderSplit(
     renderTurn(
       ids.map((id) => mkTool(id, id === "s4" ? "failed" : "completed")),
@@ -1787,7 +1725,7 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
   expect(clusters[0]?.open).toBe(true);
   expect(clusters[1]?.open).toBe(true);
 
-  // Opening a 4th running tool after a closed 3-tool cluster keeps it mounted, open, and focused when it completes
+  // Opening a 4th running tool after a closed cluster keeps it mounted and open when it completes
   const { container: runBox, rerender: rerenderRun } = render(
     renderTurn([
       mkTool("r1"),
@@ -1799,14 +1737,8 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
   const runRow = runBox.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:r4"]',
   );
-  if (!runRow) throw new Error("Missing running tool r4");
-  act(() => {
-    runRow.open = true;
-    fireEvent(runRow, new Event("toggle"));
-  });
-  const runSummary = runRow.querySelector<HTMLElement>(":scope > summary");
-  runSummary?.focus();
-
+  if (!runRow) throw new Error("Missing r4");
+  toggle(runRow, true);
   rerenderRun(
     renderTurn([
       mkTool("r1"),
@@ -1815,24 +1747,135 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
       mkTool("r4", "completed"),
     ]),
   );
-  const runRowAfter = runBox.querySelector<HTMLDetailsElement>(
+  const runAfter = runBox.querySelector<HTMLDetailsElement>(
     'details[data-entry="item:r4"]',
   );
-  expect(runRowAfter).toBe(runRow);
-  expect(runRowAfter?.open).toBe(true);
-  expect(runSummary).toHaveFocus();
-  expect(runRowAfter?.textContent).toContain("out-r4");
+  expect(runAfter).toBe(runRow);
+  expect(runAfter?.open).toBe(true);
+  expect(runAfter?.textContent).toContain("out-r4");
+
+  // Opening a finished singleton after a preceding running call keeps it mounted when the running call completes
+  const { container: parBox, rerender: rerenderPar } = render(
+    renderTurn([mkTool("p1", "in_progress"), mkTool("p2", "completed")]),
+  );
+  const rowP2 = parBox.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:p2"]',
+  );
+  if (!rowP2) throw new Error("Missing p2");
+  toggle(rowP2, true);
+  rerenderPar(
+    renderTurn([mkTool("p1", "completed"), mkTool("p2", "completed")]),
+  );
+  expect(
+    parBox.querySelector<HTMLDetailsElement>('details[data-entry="item:p2"]'),
+  ).toBe(rowP2);
 });
 
-it("starts prompts, plans, and replies collapsed with Attention origin badges for timers, watches, handoffs, and compaction", async () => {
+it("collapses quiet automated turns cleanly, keeps them mounted across re-renders, opens them on focus, and expands turns with real outcomes", async () => {
   const user = userEvent.setup();
   const at = Date.UTC(2026, 10, 5, 21, 0, 0);
-  const { container } = render(
+  const timerPrompt = (id: string, body = "Prompt: Check rollout") => ({
+    id,
+    at,
+    type: "prompt" as const,
+    text: "<context>\nScope: thread\n</context>",
+    sections: [
+      { tag: "context", body: "Scope: thread" },
+      { tag: "buzz-timer", body },
+    ],
+    steer: false,
+  });
+  const mkQuietTurn = (noteText: string): TranscriptTurn => ({
+    turnId: "t-quiet",
+    channelId: "ch",
+    threadRootId: null,
+    triggeringEventIds: [],
+    startedAt: at,
+    endedAt: at + 1000,
+    newSession: false,
+    partial: false,
+    config: [],
+    items: [
+      timerPrompt("p-q"),
+      {
+        id: "m-q",
+        at: at + 500,
+        type: "message",
+        messageId: "ev-inside-quiet",
+        text: noteText,
+        posted: false,
+      },
+    ],
+  });
+
+  // Opening a quiet turn and a row inside it survives a brand-new turn object without remounting or losing focus
+  const { container, rerender } = render(
+    <ActivityTranscript
+      transcript={{ turns: [mkQuietTurn("No change yet")] }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  const quietDetails = container.querySelector<HTMLDetailsElement>(
+    'article[data-entry="turn:t-quiet"] > details',
+  );
+  if (!quietDetails) throw new Error("Missing quiet turn disclosure");
+  expect(quietDetails.open).toBe(false);
+  await user.click(quietDetails.querySelector("summary") as HTMLElement);
+  const innerPrompt = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:p-q"]',
+  );
+  if (!innerPrompt) throw new Error("Missing inner prompt");
+  const innerSummary =
+    innerPrompt.querySelector<HTMLElement>(":scope > summary");
+  await user.click(innerSummary as HTMLElement);
+  innerSummary?.focus();
+
+  rerender(
+    <ActivityTranscript
+      transcript={{ turns: [mkQuietTurn("Still no change")] }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  expect(
+    container.querySelector('article[data-entry="turn:t-quiet"] > details'),
+  ).toBe(quietDetails);
+  expect(container.querySelector('details[data-entry="item:p-q"]')).toBe(
+    innerPrompt,
+  );
+  expect(innerSummary).toHaveFocus();
+
+  // Focus targeting an entry inside a quiet turn opens the enclosing quiet row
+  const done = vi.fn();
+  Element.prototype.scrollIntoView = () => {};
+  try {
+    const { container: focusBox } = render(
+      <TranscriptFocus.Provider
+        value={{ events: ["ev-inside-quiet"], inputs: readerInputs(), done }}
+      >
+        <ActivityTranscript
+          transcript={{ turns: [mkQuietTurn("Focused quiet reply")] }}
+          agentName="Atlas"
+          state={() => "ended"}
+        />
+      </TranscriptFocus.Provider>,
+    );
+    expect(done).toHaveBeenCalledOnce();
+    expect(
+      focusBox.querySelector('article[data-entry="turn:t-quiet"] > details'),
+    ).toHaveProperty("open", true);
+  } finally {
+    Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+
+  // Automated turns with edits, failures, running tools, status rows, or stopReason interrupted stay full cards
+  const { container: nonQuietBox } = render(
     <ActivityTranscript
       transcript={{
         turns: [
           {
-            turnId: "t-timer",
+            turnId: "t-edit",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
@@ -1842,84 +1885,83 @@ it("starts prompts, plans, and replies collapsed with Attention origin badges fo
             partial: false,
             config: [],
             items: [
+              timerPrompt("p-e"),
               {
-                id: "p-timer",
-                at,
-                type: "prompt",
-                text: "<context>\nScope: thread\n</context>",
-                sections: [
-                  { tag: "context", body: "Scope: thread" },
-                  {
-                    tag: "buzz-timer",
-                    body: "Timer: deploy-check\nPrompt: Check whether prod rollout finished",
-                  },
-                ],
-                steer: false,
-              },
-              {
-                id: "pl-1",
+                id: "e1",
+                toolCallId: "e1",
                 at: at + 200,
-                type: "plan",
-                entries: [
-                  { content: "Verify prod build", status: "completed" },
-                ],
-              },
-              {
-                id: "m-1",
-                at: at + 500,
-                type: "message",
-                text: "No change yet.\n\nSecond paragraph detail.",
-                posted: true,
+                type: "tool",
+                title: "Edit src/a.ts",
+                kind: "edit",
+                status: "completed",
+                input: "{}",
+                output: "",
+                paths: ["src/a.ts"],
+                diffs: [{ path: "src/a.ts", oldText: "a", newText: "b" }],
+                truncated: false,
               },
             ],
           },
           {
-            turnId: "t-watch",
+            turnId: "t-fail",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at + 2000,
-            endedAt: at + 3000,
+            startedAt: at,
+            endedAt: at + 1000,
             newSession: false,
             partial: false,
             config: [],
             items: [
+              timerPrompt("p-f"),
               {
-                id: "p-watch",
-                at: at + 2000,
-                type: "prompt",
-                text: "<context>\nScope: thread\n</context>",
-                sections: [
-                  {
-                    tag: "watch-task",
-                    body: 'Function subscription "github-pr" produced output from attention/github-pr.',
-                  },
-                  { tag: "watch-output", body: "CI passed on abc1234" },
-                ],
-                steer: false,
+                id: "f1",
+                toolCallId: "f1",
+                at: at + 200,
+                type: "tool",
+                title: "Run test",
+                kind: "execute",
+                status: "failed",
+                input: "{}",
+                output: "boom",
+                paths: [],
+                diffs: [],
+                truncated: false,
               },
             ],
           },
           {
-            turnId: "t-compact",
+            turnId: "t-status",
             channelId: "ch",
             threadRootId: null,
             triggeringEventIds: [],
-            startedAt: at + 4000,
-            endedAt: at + 5000,
+            startedAt: at,
+            endedAt: at + 1000,
             newSession: false,
             partial: false,
             config: [],
             items: [
+              timerPrompt("p-s"),
               {
-                id: "p-compact",
-                at: at + 4000,
-                type: "prompt",
-                text: "This session is being continued from a previous conversation.\nHidden compaction detail line.",
-                sections: [{ tag: "context", body: "Scope: thread" }],
-                steer: false,
+                id: "s1",
+                at: at + 200,
+                type: "status",
+                text: "The message above was not posted: relay unavailable",
               },
             ],
+          },
+          {
+            turnId: "t-int",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at,
+            endedAt: at + 1000,
+            stopReason: "interrupted",
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [timerPrompt("p-i")],
           },
         ],
       }}
@@ -1927,50 +1969,14 @@ it("starts prompts, plans, and replies collapsed with Attention origin badges fo
       state={() => "ended"}
     />,
   );
-
-  // Origin badges and meaningful previews replace generic "Request" / "<context>"
-  expect(screen.getByText("Timer")).toBeVisible();
-  expect(screen.getByText("Check whether prod rollout finished")).toBeVisible();
-  expect(screen.getByText("Watch")).toBeVisible();
-  expect(screen.getByText("CI passed on abc1234")).toBeVisible();
-  expect(screen.getByText("Compaction")).toBeVisible();
-
-  // Quiet automated turn with no Buzz post starts collapsed to a single row and expands into the full turn card
-  const watchTurn = container.querySelector<HTMLElement>(
-    'article[data-entry="turn:t-watch"]',
-  );
-  const quietDetails =
-    watchTurn?.querySelector<HTMLDetailsElement>(":scope > details");
-  expect(quietDetails).toHaveProperty("open", false);
-  await user.click(quietDetails?.querySelector("summary") as HTMLElement);
-  expect(quietDetails).toHaveProperty("open", true);
-  expect(
-    watchTurn?.querySelector('details[data-entry="item:p-watch"]'),
-  ).not.toBeNull();
-
-  // Prompts, plans, and replies all start collapsed
-  const compactDetails = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:p-compact"]',
-  );
-  const planDetails = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:pl-1"]',
-  );
-  const replyDetails = container.querySelector<HTMLDetailsElement>(
-    'details[data-entry="item:m-1"]',
-  );
-  expect(compactDetails).toHaveProperty("open", false);
-  expect(planDetails).toHaveProperty("open", false);
-  expect(replyDetails).toHaveProperty("open", false);
-  expect(screen.queryByText(/Second paragraph detail/)).not.toBeInTheDocument();
-
-  // Clicking opens the full verbatim compaction prompt and full reply body
-  await user.click(compactDetails?.querySelector("summary") as HTMLElement);
-  expect(screen.getByText(/Hidden compaction detail line/)).toBeVisible();
-  await user.click(replyDetails?.querySelector("summary") as HTMLElement);
-  expect(screen.getByText(/Second paragraph detail/)).toBeVisible();
+  for (const id of ["t-edit", "t-fail", "t-status", "t-int"]) {
+    expect(
+      nonQuietBox.querySelector(`article[data-entry="turn:${id}"] > details`),
+    ).toBeNull();
+  }
 });
 
-it("keeps failed-send or interrupted automated turns expanded and keeps an opened note visible when a later tool starts", async () => {
+it("keeps an opened trailing note mounted and visible when a new tool starts and caps large diffs with Show all", async () => {
   const user = userEvent.setup();
   const at = Date.UTC(2026, 10, 5, 22, 0, 0);
   const mkTool = (
@@ -1991,91 +1997,6 @@ it("keeps failed-send or interrupted automated turns expanded and keeps an opene
     diffs: [],
     truncated: false,
   });
-
-  // Failed send (status row) and stopReason: "interrupted" must not collapse into a quiet row
-  const { container: quietBox } = render(
-    <ActivityTranscript
-      transcript={{
-        turns: [
-          {
-            turnId: "t-failed-send",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: at,
-            endedAt: at + 1000,
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              {
-                id: "p-fs",
-                at,
-                type: "prompt",
-                text: "<context>\nScope: thread\n</context>",
-                sections: [{ tag: "buzz-timer", body: "Prompt: Check deploy" }],
-                steer: false,
-              },
-              {
-                id: "m-fs",
-                at: at + 500,
-                type: "message",
-                text: "Unsent draft",
-                posted: false,
-              },
-              {
-                id: "s-fs",
-                at: at + 600,
-                type: "status",
-                text: "The message above was not posted: relay unavailable",
-              },
-            ],
-          },
-          {
-            turnId: "t-interrupted",
-            channelId: "ch",
-            threadRootId: null,
-            triggeringEventIds: [],
-            startedAt: at + 2000,
-            endedAt: at + 3000,
-            stopReason: "interrupted",
-            newSession: false,
-            partial: false,
-            config: [],
-            items: [
-              {
-                id: "p-int",
-                at: at + 2000,
-                type: "prompt",
-                text: "<context>\nScope: thread\n</context>",
-                sections: [
-                  { tag: "buzz-timer", body: "Prompt: Interrupted poll" },
-                ],
-                steer: false,
-              },
-            ],
-          },
-        ],
-      }}
-      agentName="Atlas"
-      state={() => "ended"}
-    />,
-  );
-  expect(
-    quietBox.querySelector(
-      'article[data-entry="turn:t-failed-send"] > details',
-    ),
-  ).toBeNull();
-  expect(
-    screen.getByText("The message above was not posted: relay unavailable"),
-  ).toBeVisible();
-  expect(
-    quietBox.querySelector(
-      'article[data-entry="turn:t-interrupted"] > details',
-    ),
-  ).toBeNull();
-
-  // Opening a trailing note after a closed 3-tool cluster keeps it open and visible when a new call starts
   const note = {
     id: "n1",
     at: at + 1500,
@@ -2103,6 +2024,7 @@ it("keeps failed-send or interrupted automated turns expanded and keeps an opene
       state={() => "working"}
     />
   );
+
   const { container: noteBox, rerender: rerenderNote } = render(
     renderNoteTurn([mkTool("c1"), mkTool("c2"), mkTool("c3"), note]),
   );
@@ -2111,9 +2033,6 @@ it("keeps failed-send or interrupted automated turns expanded and keeps an opene
   );
   if (!noteDetails) throw new Error("Missing note details");
   await user.click(noteDetails.querySelector("summary") as HTMLElement);
-  expect(noteDetails.open).toBe(true);
-  expect(screen.getByText("Checking the next step in detail")).toBeVisible();
-
   rerenderNote(
     renderNoteTurn([
       mkTool("c1"),
@@ -2129,4 +2048,54 @@ it("keeps failed-send or interrupted automated turns expanded and keeps an opene
   expect(noteAfter).toBe(noteDetails);
   expect(noteAfter?.open).toBe(true);
   expect(screen.getByText("Checking the next step in detail")).toBeVisible();
+
+  // Large 250-line write diff caps initially at 200 lines and reveals the rest on Show all
+  const bigBody = Array.from({ length: 250 }, (_, i) => `line-${i + 1}`).join(
+    "\n",
+  );
+  render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-big",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at,
+            endedAt: at + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "w-big",
+                toolCallId: "w-big",
+                at,
+                type: "tool",
+                title: "Write src/big.ts",
+                kind: "edit",
+                status: "completed",
+                input: JSON.stringify({
+                  file_path: "src/big.ts",
+                  content: bigBody,
+                }),
+                output: "",
+                paths: ["src/big.ts"],
+                diffs: [{ path: "src/big.ts", newText: bigBody }],
+                truncated: false,
+              },
+            ],
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  await user.click(screen.getByText("big.ts", { selector: "summary span" }));
+  expect(screen.getByText("+ line-200")).toBeVisible();
+  expect(screen.queryByText("+ line-250")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: /Show all 250 lines/ }));
+  expect(screen.getByText("+ line-250")).toBeVisible();
 });

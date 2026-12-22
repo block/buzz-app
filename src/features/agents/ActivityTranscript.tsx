@@ -15,8 +15,37 @@ import {
 } from "react";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import { useClockFormat } from "../../shared/clock-preference";
 import {
-  buzzToolTitle,
+  ArrowsInIcon,
+  ArrowsLeftRightIcon,
+  BellIcon,
+  BulbIcon,
+  CheckCircleIcon,
+  ClockIcon,
+  DotsThreeIcon,
+  FileCodeIcon,
+  FileTextIcon,
+  ListChecksIcon,
+  QuestionIcon,
+  XCircleIcon,
+} from "../../shared/design-system/icons/index";
+import { Avatar } from "../../shared/design-system/ui/Avatar";
+import { Badge } from "../../shared/design-system/ui/Badge";
+import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
+import { TypingDots } from "../../shared/design-system/ui/TypingDots";
+import referenceStyles from "../../shared/InlineReference.module.css";
+import { fitsDocumentRenderBudget } from "../markdown/document-profile";
+import {
+  MarkdownDocument,
+  sharedComponents,
+} from "../markdown/MarkdownDocument";
+import type { MarkdownProfile } from "../markdown/profiles";
+import { readerInputs } from "../profiles/target";
+import { useAvatarPreview } from "../profiles/use-avatar-preview";
+import type { ProfileQueries } from "../relay/profile-directory";
+import { useProfileGeneration } from "../relay/react";
+import {
   promptEventIds,
   sectionTitle,
   sentEventIds,
@@ -26,74 +55,37 @@ import {
   type TranscriptItem,
   type TranscriptTurn,
 } from "./activity-transcript";
+import styles from "./ActivityTranscript.module.css";
+import { bundledPoster } from "./avatar-packs";
+import { AgentsContext } from "./react";
+import type { AgentViewProps } from "./service";
 import {
-  computeDiffSummary,
-  countFailedChildren,
   describePromptOrigin,
-  extractFailureSummary,
   formatTokens,
   humanizeTool,
-  isToolOwnFailure,
   isToolRunning,
-  quietAutomatedTurnSummary,
+  previewText,
+  quietAutomatedTurnPreview,
   segmentTurn,
-  stripMarkdownPreview,
   summarizeEditedFiles,
   turnStatus,
   walkItems,
-  type ParsedDiff,
   type PromptOrigin,
   type TurnSegment,
 } from "./transcript-presentation";
-import { fitsDocumentRenderBudget } from "../markdown/document-profile";
 import {
-  MarkdownDocument,
-  sharedComponents,
-} from "../markdown/MarkdownDocument";
-import type { MarkdownProfile } from "../markdown/profiles";
-import {
-  ArrowsInIcon,
-  ArrowsLeftRightIcon,
-  BellIcon,
-  BulbIcon,
-  CaretRightIcon,
-  CheckCircleIcon,
-  ClockIcon,
-  CopyIcon,
-  DotsThreeIcon,
-  EyeIcon,
-  FileCodeIcon,
-  FileTextIcon,
-  GlobeIcon,
-  ListChecksIcon,
-  MagnifyingGlassIcon,
-  PencilSimpleIcon,
-  QuestionIcon,
-  ShieldIcon,
-  TerminalWindowIcon,
-  TrashIcon,
-  WarningCircleIcon,
-  WrenchIcon,
-  XCircleIcon,
-} from "../../shared/design-system/icons/index";
-import { formatFullTimestamp, formatTime } from "../../shared/datetime";
-import { useClockFormat } from "../../shared/clock-preference";
-import { writeClipboardText } from "../../shared/clipboard";
-import { CopyLabel, useCopyFeedback } from "../../shared/CopyFeedback";
-import styles from "./ActivityTranscript.module.css";
-import referenceStyles from "../../shared/InlineReference.module.css";
-import type { AgentViewProps } from "./service";
-import { TypingDots } from "../../shared/design-system/ui/TypingDots";
-import { ShimmerText } from "../../shared/design-system/ui/ShimmerText";
-import { Avatar } from "../../shared/design-system/ui/Avatar";
-import { Badge } from "../../shared/design-system/ui/Badge";
-import { Button } from "../../shared/design-system/ui/Button";
-import { readerInputs } from "../profiles/target";
-import { useAvatarPreview } from "../profiles/use-avatar-preview";
-import { bundledPoster } from "./avatar-packs";
-import { AgentsContext } from "./react";
-import { useProfileGeneration } from "../relay/react";
-import type { ProfileQueries } from "../relay/profile-directory";
+  Caret,
+  CodePanel,
+  DiffCounts,
+  Disclosure,
+  duration,
+  known,
+  Stamp,
+  time,
+} from "./transcript-primitives";
+import { ToolRow } from "./TranscriptToolRow";
+
+export { duration };
 
 type TurnState = "working" | "unknown" | "ended";
 
@@ -117,7 +109,10 @@ export const TranscriptFocus = createContext<
   { events: readonly string[]; inputs: number; done(): void } | undefined
 >(undefined);
 
+/** The item, else the turn, that the first of `events` it has began or
+ * posted, so a reply shows itself before the prompt it answered. */
 function focusedEntry(transcript: Transcript, events: readonly string[]) {
+  // Newest first: a retried request's latest attempt is the one that answered.
   const turns = [...transcript.turns].reverse();
   for (const event of events)
     for (const turn of turns) {
@@ -128,6 +123,8 @@ function focusedEntry(transcript: Transcript, events: readonly string[]) {
   return undefined;
 }
 
+/** Whether `item` began or posted `event`: a prompt for it, the reply it
+ * is, or a call whose result, or a call its script made, names it as sent. */
 function shows(item: TranscriptItem, event: string): boolean {
   switch (item.type) {
     case "prompt":
@@ -144,41 +141,18 @@ function shows(item: TranscriptItem, event: string): boolean {
   }
 }
 
-const ICONS: Record<string, typeof WrenchIcon> = {
-  execute: TerminalWindowIcon,
-  read: EyeIcon,
-  edit: PencilSimpleIcon,
-  delete: TrashIcon,
-  move: PencilSimpleIcon,
-  search: MagnifyingGlassIcon,
-  fetch: GlobeIcon,
-  think: BulbIcon,
-};
-
-const STATUS_BADGE: Record<string, string> = {
-  pending: "Pending",
-  in_progress: "Running",
-  failed: "Failed",
-  terminated: "Terminated",
-  yielded: "Yielded",
-};
-
-const time = (at: number) => formatTime(at / 1000);
-const known = (at: number) => !!at && !Number.isNaN(new Date(at).getTime());
-
-export function duration(ms: number) {
-  if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)}s`;
-  const minutes = Math.floor(ms / 60_000);
-  return `${minutes}m ${Math.floor((ms % 60_000) / 1000)}s`;
-}
-
+/** The nearest ancestor that scrolls, which the host supplies. */
 function scroller(element: HTMLElement | null) {
   for (let node = element?.parentElement; node; node = node.parentElement)
     if (/auto|scroll/.test(getComputedStyle(node).overflowY)) return node;
   return undefined;
 }
+
+/** How near the end still counts as reading the latest. */
 const END_SLACK = 32;
 
+/** Opens at the latest step and keeps it in view as the transcript grows,
+ * unless the reader has scrolled up to read earlier turns. */
 function useFollowLatest(content: unknown, enabled: boolean) {
   const timeline = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -209,6 +183,8 @@ type HistoryAnchor = {
   candidates: { row: HTMLElement; offset: number }[];
 };
 
+/** Keeps the reader's visible row anchored when earlier history prepends above
+ * a partial preview. */
 class TranscriptTimeline extends Component<{
   scroll: ReturnType<typeof useFollowLatest>;
   partial: boolean;
@@ -260,16 +236,14 @@ class TranscriptTimeline extends Component<{
     _state: unknown,
     anchor?: HistoryAnchor | null,
   ) {
-    const { timeline, restoredTop } = this.props.scroll;
-    const body = timeline.current;
-    const survivor = anchor?.candidates.find(({ row }) => body?.contains(row));
-    if (!anchor || !survivor) return;
-    const { view } = anchor;
-    const { row, offset } = survivor;
-    const top = view.getBoundingClientRect().top + view.clientTop;
-    const shift = row.getBoundingClientRect().top - top - offset;
-    view.scrollTop += shift;
-    restoredTop.current = view.scrollTop;
+    if (!anchor) return;
+    const top = anchor.view.getBoundingClientRect().top + anchor.view.clientTop;
+    const target = anchor.candidates.find(({ row }) => row.isConnected);
+    if (!target) return;
+    const { restoredTop } = this.props.scroll;
+    anchor.view.scrollTop +=
+      target.row.getBoundingClientRect().top - top - target.offset;
+    restoredTop.current = anchor.view.scrollTop;
   }
 
   render() {
@@ -285,7 +259,8 @@ class TranscriptTimeline extends Component<{
 }
 
 /** Shows the focused entry once it is loaded, opening enclosing disclosures
- * imperatively so they stay open after focus clears. */
+ * imperatively so they stay open after focus clears, and moving focus only if
+ * the reader has not interacted since opening. */
 function useShowFocused(
   transcript: Transcript,
   timeline: { current: HTMLDivElement | null },
@@ -355,125 +330,86 @@ function useShowFocused(
   return entry;
 }
 
-/** Single native disclosure primitive shared by clusters, thoughts, tools,
- * plans, prompt sections, and raw JSON. Owns its own open state once mounted
- * so live updates and cleared focus never collapse what the reader opened. */
-function Disclosure({
-  entryId,
-  dataType,
-  dataStatus,
-  className,
-  summaryClassName,
-  bodyClassName,
-  summary,
-  collapsible = true,
-  keepOpenOnCollapse = false,
-  initialOpen = false,
-  forceOpen = false,
-  onOpenChange,
-  children,
-}: {
-  entryId?: string | undefined;
-  dataType?: string | undefined;
-  dataStatus?: string | undefined;
-  className?: string | undefined;
-  summaryClassName?: string | undefined;
-  bodyClassName?: string | undefined;
-  summary: ReactNode | ((open: boolean) => ReactNode);
-  /** When false, stays open with a hidden summary so child DOM nodes keep identity across live folding. */
-  collapsible?: boolean;
-  /** Evaluated when transitioning from flat (`collapsible: false`) to collapsible (`collapsible: true`). */
-  keepOpenOnCollapse?: boolean;
-  initialOpen?: boolean;
-  /** Rising edge only: opens the disclosure without ever closing it when cleared. */
-  forceOpen?: boolean;
-  onOpenChange?: ((open: boolean) => void) | undefined;
-  children: ReactNode;
-}) {
-  const ref = useRef<HTMLDetailsElement>(null);
-  const [startOpen] = useState(!collapsible || initialOpen);
-  const [isOpen, setIsOpen] = useState(startOpen || forceOpen);
-  const [visited, setVisited] = useState(startOpen || forceOpen);
-  const prevCollapsible = useRef(collapsible);
-  const keepOpenRef = useRef(keepOpenOnCollapse);
-  keepOpenRef.current = keepOpenOnCollapse;
-  const onOpenChangeRef = useRef(onOpenChange);
-  onOpenChangeRef.current = onOpenChange;
+/** Single owner of a turn's reader-opened state and stable cluster keys. All
+ * mutations happen in event callbacks or layout effects, never during render. */
+function useTurnOpenState(turn: TranscriptTurn) {
+  const openedItems = useRef(new Set<string>());
+  const pinnedItems = useRef(new Set<string>());
+  const openClusters = useRef(new Set<string>());
+  const itemToCluster = useRef(new Map<string, string>());
 
-  if ((forceOpen || !collapsible) && !visited) setVisited(true);
-  if ((forceOpen || !collapsible) && !isOpen) setIsOpen(true);
-
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el) {
-      prevCollapsible.current = collapsible;
-      return;
-    }
-    if (!prevCollapsible.current && collapsible) {
-      const hasFocus =
-        document.activeElement instanceof Node &&
-        el.contains(document.activeElement);
-      const sel = window.getSelection();
-      const hasSelection =
-        Boolean(sel && !sel.isCollapsed) &&
-        Boolean(
-          (sel?.anchorNode && el.contains(sel.anchorNode)) ||
-            (sel?.focusNode && el.contains(sel.focusNode)),
-        );
-      const keepOpen = hasFocus || hasSelection || keepOpenRef.current;
-      el.open = keepOpen;
-      setIsOpen(keepOpen);
-      if (keepOpen) setVisited(true);
-      onOpenChangeRef.current?.(keepOpen);
-    } else if (prevCollapsible.current && !collapsible) {
-      el.open = true;
-      setIsOpen(true);
-      setVisited(true);
-    }
-    prevCollapsible.current = collapsible;
-  }, [collapsible]);
-
-  useLayoutEffect(() => {
-    if (forceOpen && ref.current && !ref.current.open) {
-      ref.current.open = true;
-      setIsOpen(true);
-    }
-  }, [forceOpen]);
-
-  return (
-    <details
-      ref={ref}
-      className={
-        className ? `${styles.disclosure} ${className}` : styles.disclosure
+  const onToggleItem = useCallback(
+    (id: string, open: boolean, pinStandalone = false) => {
+      if (open) {
+        openedItems.current.add(id);
+        if (pinStandalone) pinnedItems.current.add(id);
+      } else {
+        openedItems.current.delete(id);
       }
-      data-type={dataType}
-      data-entry={entryId}
-      data-status={dataStatus}
-      open={startOpen || undefined}
-      onToggle={(event) => {
-        if (!collapsible) return;
-        const nextOpen = event.currentTarget.open;
-        setIsOpen(nextOpen);
-        if (nextOpen) setVisited(true);
-        onOpenChange?.(nextOpen);
-      }}
-    >
-      <summary
-        className={summaryClassName}
-        aria-hidden={collapsible ? undefined : true}
-        tabIndex={collapsible ? undefined : -1}
-      >
-        {typeof summary === "function" ? summary(isOpen) : summary}
-      </summary>
-      {visited &&
-        children &&
-        (bodyClassName ? (
-          <div className={bodyClassName}>{children}</div>
-        ) : (
-          children
-        ))}
-    </details>
+    },
+    [],
   );
+
+  const onToggleCluster = useCallback((id: string, open: boolean) => {
+    if (open) openClusters.current.add(id);
+    else openClusters.current.delete(id);
+  }, []);
+
+  const { headerPrompt, segments: rawSegments } = useMemo(
+    () => segmentTurn(turn, pinnedItems.current),
+    [turn],
+  );
+
+  const resolved = useMemo(() => {
+    const nextItemMap = new Map<string, string>();
+    const usedKeys = new Set<string>();
+    const inheritedOpenIds: string[] = [];
+    const segments = rawSegments.map((seg) => {
+      if (seg.kind !== "work-group") return seg;
+      let inherited: string | undefined;
+      let prevClusterId: string | undefined;
+      for (const item of seg.items) {
+        const candidate = itemToCluster.current.get(item.id);
+        if (candidate) {
+          prevClusterId ??= candidate;
+          if (!usedKeys.has(candidate)) {
+            inherited = candidate;
+            break;
+          }
+        }
+      }
+      const stableId = inherited ?? seg.id;
+      usedKeys.add(stableId);
+      const splitFromOpen =
+        !inherited &&
+        prevClusterId !== undefined &&
+        openClusters.current.has(prevClusterId);
+      if (splitFromOpen) inheritedOpenIds.push(stableId);
+      for (const item of seg.items) nextItemMap.set(item.id, stableId);
+      return {
+        ...seg,
+        id: stableId,
+        startOpen:
+          splitFromOpen ||
+          openClusters.current.has(stableId) ||
+          seg.items.some((i) => openedItems.current.has(i.id)),
+      };
+    });
+    return { segments, nextItemMap, inheritedOpenIds };
+  }, [rawSegments]);
+
+  useLayoutEffect(() => {
+    itemToCluster.current = resolved.nextItemMap;
+    for (const id of resolved.inheritedOpenIds) openClusters.current.add(id);
+  }, [resolved]);
+
+  return {
+    headerPrompt,
+    segments: resolved.segments,
+    openedItems,
+    onToggleItem,
+    onToggleCluster,
+  };
 }
 
 /** Turn-by-turn transcript of the loaded activity, oldest first, opened at
@@ -492,8 +428,12 @@ export function ActivityTranscript({
   transcript: Transcript & { partial?: true };
   agentName: string;
   state: (turnId: string) => TurnState | undefined;
+  /** Content rendered inside the timeline above the first turn, such as a
+   * partial-history notice. */
   before?: ReactNode;
+  /** Keep the latest step scrolled into view while the reader is at the end. */
   follow?: boolean;
+  /** Opens a turn's Buzz conversation when viewing activity across channels. */
   openConversation?: AgentViewProps["openConversation"];
   agentPicture?: string | undefined;
   agentKey?: string;
@@ -527,13 +467,17 @@ export function ActivityTranscript({
     community,
     "small",
   );
+  const peopleContext = useMemo(
+    () => ({ profiles, community }),
+    [profiles, community],
+  );
   const rowContext = useMemo(
     () => ({ picture: poster ?? picture, focused }),
     [poster, picture, focused],
   );
 
   return (
-    <PeopleContext.Provider value={{ profiles, community }}>
+    <PeopleContext.Provider value={peopleContext}>
       <RowContext.Provider value={rowContext}>
         <TranscriptTimeline
           scroll={scroll}
@@ -585,6 +529,7 @@ function Turn({
   openConversation?: AgentViewProps["openConversation"];
 }) {
   useClockFormat();
+  const { focused } = useContext(RowContext);
   const { channelId, threadRootId } = turn;
   const openPlace =
     openConversation && channelId && threadRootId !== undefined
@@ -603,66 +548,10 @@ function Turn({
     () => summarizeEditedFiles(turn.items),
     [turn.items],
   );
-  // Remember which items and clusters the reader explicitly opened so folding,
-  // live completion, and splits preserve state without remounting rows.
-  const openedIds = useRef(new Set<string>());
-  const pinnedStandaloneIds = useRef(new Set<string>());
-  const trackOpen = useCallback(
-    (id: string, isOpen: boolean, pinStandalone = false) => {
-      if (isOpen) {
-        openedIds.current.add(id);
-        if (pinStandalone) pinnedStandaloneIds.current.add(id);
-      } else {
-        openedIds.current.delete(id);
-      }
-    },
-    [],
-  );
-  const openClusterIds = useRef(new Set<string>());
-  const trackClusterOpen = useCallback((id: string, isOpen: boolean) => {
-    if (isOpen) openClusterIds.current.add(id);
-    else openClusterIds.current.delete(id);
-  }, []);
 
-  const { headerPrompt, segments: rawSegments } = useMemo(
-    () => segmentTurn(turn, pinnedStandaloneIds.current),
-    [turn],
-  );
+  const { headerPrompt, segments, openedItems, onToggleItem, onToggleCluster } =
+    useTurnOpenState(turn);
 
-  // Preserve unique stable React keys for work clusters across prepends, appends, and splits.
-  const clusterKeys = useRef(new Map<string, string>());
-  const segments = useMemo(() => {
-    const nextMap = new Map<string, string>();
-    const usedKeys = new Set<string>();
-    const resolved = rawSegments.map((seg) => {
-      if (seg.kind !== "work-group") return seg;
-      let inherited: string | undefined;
-      let prevClusterId: string | undefined;
-      for (const item of seg.items) {
-        const candidate = clusterKeys.current.get(item.id);
-        if (candidate) {
-          prevClusterId ??= candidate;
-          if (!usedKeys.has(candidate)) {
-            inherited = candidate;
-            break;
-          }
-        }
-      }
-      const stableId = inherited ?? seg.id;
-      usedKeys.add(stableId);
-      const splitFromOpen =
-        !inherited &&
-        prevClusterId !== undefined &&
-        openClusterIds.current.has(prevClusterId);
-      if (splitFromOpen) openClusterIds.current.add(stableId);
-      for (const item of seg.items) nextMap.set(item.id, stableId);
-      return { ...seg, id: stableId, inheritedOpen: splitFromOpen };
-    });
-    clusterKeys.current = nextMap;
-    return resolved;
-  }, [rawSegments]);
-
-  const { focused } = useContext(RowContext);
   const hasHeader =
     state !== "working" ||
     Boolean(headerPrompt) ||
@@ -670,22 +559,19 @@ function Turn({
     turn.config.length > 0 ||
     Boolean(turn.context);
 
-  const quietTurn = useMemo(
-    () =>
-      openedIds.current.size > 0
-        ? undefined
-        : quietAutomatedTurnSummary(turn, headerPrompt, state),
+  const quietPreview = useMemo(
+    () => quietAutomatedTurnPreview(turn, headerPrompt, state),
     [turn, headerPrompt, state],
   );
   const quietContainsFocused = useMemo(() => {
-    if (!quietTurn || !focused || focused === `turn:${turn.turnId}`)
+    if (!quietPreview || !focused || focused === `turn:${turn.turnId}`)
       return false;
     let found = false;
     walkItems(turn.items, (item) => {
       if (`item:${item.id}` === focused) found = true;
     });
     return found;
-  }, [quietTurn, focused, turn.turnId, turn.items]);
+  }, [quietPreview, focused, turn.turnId, turn.items]);
 
   const turnContent = (
     <>
@@ -725,8 +611,8 @@ function Turn({
           {headerPrompt && (
             <PromptBody
               item={headerPrompt}
-              initialOpen={openedIds.current.has(headerPrompt.id)}
-              onOpenChange={(open) => trackOpen(headerPrompt.id, open)}
+              initialOpen={openedItems.current.has(headerPrompt.id)}
+              onToggle={onToggleItem}
             />
           )}
         </header>
@@ -748,12 +634,7 @@ function Turn({
             >
               <FileCodeIcon size={13} aria-hidden="true" />
               <span className={styles.filePillName}>{file.file}</span>
-              {file.added > 0 && (
-                <span className={styles.diffAdded}>+{file.added}</span>
-              )}
-              {file.removed > 0 && (
-                <span className={styles.diffRemoved}>-{file.removed}</span>
-              )}
+              <DiffCounts added={file.added} removed={file.removed} />
             </li>
           ))}
         </ul>
@@ -767,10 +648,9 @@ function Turn({
                 key={segment.id}
                 segment={segment}
                 agentName={agentName}
-                openedIds={openedIds}
-                trackOpen={trackOpen}
-                openClusterIds={openClusterIds}
-                trackClusterOpen={trackClusterOpen}
+                openedItems={openedItems}
+                onToggleItem={onToggleItem}
+                onToggleCluster={onToggleCluster}
               />
             ) : (
               <ItemView
@@ -778,14 +658,9 @@ function Turn({
                 item={segment.item}
                 agentName={agentName}
                 isFinalAnswer={segment.isFinalAnswer}
-                initialOpen={openedIds.current.has(segment.item.id)}
-                onOpenChange={(open) =>
-                  trackOpen(
-                    segment.item.id,
-                    open,
-                    segment.item.type === "message",
-                  )
-                }
+                initialOpen={openedItems.current.has(segment.item.id)}
+                pinOnOpen={segment.item.type === "message"}
+                onToggle={onToggleItem}
               />
             ),
           )}
@@ -802,7 +677,7 @@ function Turn({
     </>
   );
 
-  if (quietTurn && headerPrompt) {
+  if (quietPreview && headerPrompt) {
     return (
       <article
         className={styles.quietTurnArticle}
@@ -816,33 +691,19 @@ function Turn({
           summaryClassName={`text-body-sm ${styles.quietTurnHead}`}
           bodyClassName={styles.quietTurnBody}
           forceOpen={quietContainsFocused}
+          unmountOnClose
           summary={
             <>
-              <CaretRightIcon
-                size={14}
-                className={styles.caret}
-                aria-hidden="true"
-              />
+              <Caret />
               <PromptOriginHeader item={headerPrompt} />
               <span className={`text-secondary ${styles.stepText}`}>
-                {quietTurn.preview}
+                {quietPreview}
               </span>
               <span className={`text-caption ${styles.stepMeta}`}>
                 {durationMs !== undefined && durationMs > 0 && (
                   <span>{duration(durationMs)}</span>
                 )}
-                {known(turn.endedAt ?? turn.startedAt) && (
-                  <time
-                    dateTime={new Date(
-                      turn.endedAt ?? turn.startedAt,
-                    ).toISOString()}
-                    title={formatFullTimestamp(
-                      (turn.endedAt ?? turn.startedAt) / 1000,
-                    )}
-                  >
-                    {time(turn.endedAt ?? turn.startedAt)}
-                  </time>
-                )}
+                <Stamp at={turn.endedAt ?? turn.startedAt} />
               </span>
             </>
           }
@@ -882,16 +743,10 @@ function StatusIndicator({
       ? CheckCircleIcon
       : status === "failed"
         ? XCircleIcon
-        : status === "working"
-          ? null
-          : QuestionIcon;
+        : QuestionIcon;
   return (
     <span className={`text-caption ${styles.statusDot}`} data-status={status}>
-      {status === "working" ? (
-        <TypingDots size="small" />
-      ) : (
-        Icon && <Icon size={14} aria-hidden="true" />
-      )}
+      <Icon size={14} aria-hidden="true" />
       <span>{label}</span>
       {durationMs !== undefined && durationMs > 0 && (
         <span>· {duration(durationMs)}</span>
@@ -901,32 +756,30 @@ function StatusIndicator({
 }
 
 function TurnMetaBadges({ turn }: { turn: TranscriptTurn }) {
-  useClockFormat();
   return (
     <span className={`text-caption ${styles.metaCluster}`}>
-      {turn.config.map((cfg) => (
-        <Badge key={cfg} tone="neutral">
-          {cfg}
+      {turn.config.map((value) => (
+        <Badge key={value} tone="neutral">
+          {value}
         </Badge>
       ))}
       {turn.context && turn.context.size > 0 && (
         <Badge tone="neutral">
-          {formatTokens(turn.context.used)} / {formatTokens(turn.context.size)}
+          {`${formatTokens(turn.context.used)} / ${formatTokens(turn.context.size)}`}
         </Badge>
       )}
-      {turn.endedAt !== undefined && known(turn.endedAt) && (
-        <time
-          dateTime={new Date(turn.endedAt).toISOString()}
-          title={formatFullTimestamp(turn.endedAt / 1000)}
-        >
-          {time(turn.endedAt)}
-        </time>
-      )}
+      {turn.endedAt !== undefined && <Stamp at={turn.endedAt} />}
     </span>
   );
 }
 
 function LiveWorkingBar({ turn }: { turn: TranscriptTurn }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+
   const activeTool = [...turn.items]
     .reverse()
     .find((i): i is ToolItem => i.type === "tool" && isToolRunning(i));
@@ -935,20 +788,22 @@ function LiveWorkingBar({ turn }: { turn: TranscriptTurn }) {
         const h = humanizeTool(activeTool);
         return h.target ? `${h.verb} ${h.target}` : h.verb;
       })()
-    : "";
+    : undefined;
+  const elapsed =
+    known(turn.startedAt) && Date.now() > turn.startedAt
+      ? Date.now() - turn.startedAt
+      : undefined;
+
   return (
     <div className={`text-body-sm ${styles.liveBar}`}>
-      <span className={styles.liveLabel} role="status">
+      <span role="status" className={styles.liveLabel}>
         <TypingDots size="small" />
-        <ShimmerText>Working</ShimmerText>
+        <ShimmerText active>Working</ShimmerText>
       </span>
-      {detail && (
-        <span
-          className={`${styles.mono} ${styles.liveDetail}`}
-          title={detail}
-          aria-hidden="true"
-        >
-          {detail}
+      {detail && <span className={styles.liveDetail}>{detail}</span>}
+      {elapsed !== undefined && elapsed > 1000 && (
+        <span className={`text-caption ${styles.stepMeta}`}>
+          {duration(elapsed)}
         </span>
       )}
     </div>
@@ -979,39 +834,6 @@ function PersonAvatar({
     <span className={styles.avatarBox}>
       <Avatar src={picture} alt="" fallback={name} size="fill" />
     </span>
-  );
-}
-
-function CopyTextButton({
-  text,
-  label = "Copy",
-}: {
-  text: string;
-  label?: string;
-}) {
-  const feedback = useCopyFeedback({ reportsRefusal: true });
-  return (
-    <>
-      <Button
-        size="xs"
-        variant="outline-subtle"
-        aria-label={label}
-        focusableWhenDisabled
-        disabled={feedback.pending}
-        onClick={(event) => {
-          event.stopPropagation();
-          void feedback.copy(() => writeClipboardText(text));
-        }}
-      >
-        <CopyLabel
-          label={label}
-          icon={<CopyIcon size={12} aria-hidden="true" />}
-          copied={feedback.copied}
-          failed={feedback.failed}
-        />
-      </Button>
-      {feedback.status}
-    </>
   );
 }
 
@@ -1051,15 +873,19 @@ function PromptOriginHeader({
 function PromptBody({
   item,
   initialOpen = false,
-  onOpenChange,
+  onToggle,
 }: {
   item: Extract<TranscriptItem, { type: "prompt" }>;
   initialOpen?: boolean;
-  onOpenChange?: ((open: boolean) => void) | undefined;
+  onToggle: (id: string, open: boolean, pinStandalone?: boolean) => void;
 }) {
   const { focused } = useContext(RowContext);
   const isFocused = focused === `item:${item.id}`;
   const origin = useMemo(() => describePromptOrigin(item), [item]);
+  const handleOpenChange = useCallback(
+    (open: boolean) => onToggle(item.id, open),
+    [onToggle, item.id],
+  );
   return (
     <Disclosure
       entryId={`item:${item.id}`}
@@ -1068,14 +894,10 @@ function PromptBody({
       bodyClassName={styles.nestedBox}
       initialOpen={initialOpen}
       forceOpen={isFocused}
-      onOpenChange={onOpenChange}
+      onOpenChange={handleOpenChange}
       summary={(open) => (
         <>
-          <CaretRightIcon
-            size={14}
-            className={styles.caret}
-            aria-hidden="true"
-          />
+          <Caret />
           <span className={`text-secondary ${styles.stepText}`}>
             {open
               ? origin.kind === "person"
@@ -1114,11 +936,7 @@ function Sections({
       bodyClassName={styles.nestedBox}
       summary={
         <>
-          <CaretRightIcon
-            size={14}
-            className={styles.caret}
-            aria-hidden="true"
-          />
+          <Caret />
           <FileTextIcon size={14} aria-hidden="true" />
           <span>
             {title} · {sections.length} sections
@@ -1128,46 +946,38 @@ function Sections({
     >
       {sections.map((section, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: sections are positional, immutable prompt parses.
-        <section key={index} className={styles.codePanel}>
-          <div className={`text-caption ${styles.codePanelHead}`}>
-            <span>{sectionTitle(section.tag)}</span>
-          </div>
+        <CodePanel key={index} title={sectionTitle(section.tag)}>
           <pre className={`${styles.mono} ${styles.pre}`}>{section.body}</pre>
-        </section>
+        </CodePanel>
       ))}
     </Disclosure>
   );
 }
 
-function WorkCluster({
+const WorkCluster = memo(function WorkCluster({
   segment,
   agentName,
-  openedIds,
-  trackOpen,
-  openClusterIds,
-  trackClusterOpen,
+  openedItems,
+  onToggleItem,
+  onToggleCluster,
 }: {
   segment: Extract<TurnSegment, { kind: "work-group" }> & {
-    inheritedOpen?: boolean;
+    startOpen: boolean;
   };
   agentName: string;
-  openedIds: { current: Set<string> };
-  trackOpen: (id: string, isOpen: boolean, pinStandalone?: boolean) => void;
-  openClusterIds: { current: Set<string> };
-  trackClusterOpen: (id: string, isOpen: boolean) => void;
+  openedItems: { current: Set<string> };
+  onToggleItem: (id: string, open: boolean, pinStandalone?: boolean) => void;
+  onToggleCluster: (id: string, open: boolean) => void;
 }) {
   const { focused } = useContext(RowContext);
   const containsFocused =
     focused !== undefined &&
     segment.items.some((i) => `item:${i.id}` === focused);
-  const containsOpened = segment.items.some((i) => openedIds.current.has(i.id));
-  const shouldStartOpen =
-    containsOpened ||
-    Boolean(segment.inheritedOpen) ||
-    openClusterIds.current.has(segment.id);
-  if (segment.clustered && shouldStartOpen) {
-    openClusterIds.current.add(segment.id);
-  }
+  const isSingletonFlat = !segment.clustered && segment.items.length === 1;
+  const handleClusterToggle = useCallback(
+    (open: boolean) => onToggleCluster(segment.id, open),
+    [onToggleCluster, segment.id],
+  );
 
   return (
     <Disclosure
@@ -1181,22 +991,15 @@ function WorkCluster({
         segment.clustered ? styles.clusterBody : styles.flatRunBody
       }
       collapsible={segment.clustered}
-      keepOpenOnCollapse={
-        containsOpened ||
-        containsFocused ||
-        openClusterIds.current.has(segment.id)
-      }
-      initialOpen={shouldStartOpen}
+      keepOpenOnCollapse={segment.startOpen || containsFocused}
+      initialOpen={segment.startOpen}
       forceOpen={containsFocused}
-      onOpenChange={(open) => trackClusterOpen(segment.id, open)}
+      unmountOnClose
+      onOpenChange={handleClusterToggle}
       summary={
         segment.clustered ? (
           <>
-            <CaretRightIcon
-              size={14}
-              className={styles.caret}
-              aria-hidden="true"
-            />
+            <Caret />
             <span className={`text-primary ${styles.clusterText}`}>
               {segment.summary}
             </span>
@@ -1216,38 +1019,48 @@ function WorkCluster({
           item={item}
           agentName={agentName}
           isFinalAnswer={false}
-          initialOpen={openedIds.current.has(item.id)}
-          onOpenChange={(open) =>
-            trackOpen(
-              item.id,
-              open,
-              item.type === "tool" &&
-                (isToolRunning(item) ||
-                  (!segment.clustered && segment.items.length === 1)),
-            )
-          }
+          initialOpen={openedItems.current.has(item.id)}
+          pinOnOpen={item.type === "tool" && isSingletonFlat}
+          onToggle={onToggleItem}
         />
       ))}
     </Disclosure>
   );
-}
+});
 
-function ItemView({
+function ItemViewInner({
   item,
   agentName,
   isFinalAnswer = true,
   initialOpen = false,
-  onOpenChange,
+  pinOnOpen = false,
+  onToggle,
 }: {
   item: TranscriptItem;
   agentName: string;
   isFinalAnswer?: boolean | undefined;
   initialOpen?: boolean;
-  onOpenChange?: ((open: boolean) => void) | undefined;
+  pinOnOpen?: boolean;
+  onToggle: (id: string, open: boolean, pinStandalone?: boolean) => void;
 }) {
-  useClockFormat();
   const { picture: avatarSource, focused } = useContext(RowContext);
   const isFocused = focused === `item:${item.id}`;
+  const handleOpenChange = useCallback(
+    (open: boolean) => onToggle(item.id, open, pinOnOpen),
+    [onToggle, item.id, pinOnOpen],
+  );
+  const renderChild = useCallback(
+    (child: TranscriptItem) => (
+      <ItemView
+        key={child.id}
+        item={child}
+        agentName={agentName}
+        isFinalAnswer={false}
+        onToggle={onToggle}
+      />
+    ),
+    [agentName, onToggle],
+  );
 
   switch (item.type) {
     case "system":
@@ -1269,13 +1082,13 @@ function ItemView({
           <PromptBody
             item={item}
             initialOpen={initialOpen}
-            onOpenChange={onOpenChange}
+            onToggle={onToggle}
           />
         </div>
       );
 
     case "thought": {
-      const preview = stripMarkdownPreview(item.text, 120) || "Thinking";
+      const preview = previewText(item.text, 120) || "Thinking";
       return (
         <Disclosure
           entryId={`item:${item.id}`}
@@ -1284,26 +1097,17 @@ function ItemView({
           bodyClassName={styles.nestedBox}
           initialOpen={initialOpen}
           forceOpen={isFocused}
-          onOpenChange={onOpenChange}
+          onOpenChange={handleOpenChange}
           summary={(open) => (
             <>
-              <CaretRightIcon
-                size={14}
-                className={styles.caret}
-                aria-hidden="true"
-              />
+              <Caret />
               <BulbIcon size={15} aria-label="Thought" />
               <span className={`text-secondary ${styles.stepText}`}>
                 {open ? "Thought" : preview}
               </span>
               {known(item.at) && (
                 <span className={`text-caption ${styles.stepMeta}`}>
-                  <time
-                    dateTime={new Date(item.at).toISOString()}
-                    title={formatFullTimestamp(item.at / 1000)}
-                  >
-                    {time(item.at)}
-                  </time>
+                  <Stamp at={item.at} />
                 </span>
               )}
             </>
@@ -1318,10 +1122,11 @@ function ItemView({
       return (
         <ToolRow
           item={item}
-          agentName={agentName}
           initialOpen={initialOpen}
           forceOpen={isFocused}
-          onOpenChange={onOpenChange}
+          pinOnOpen={pinOnOpen}
+          onToggle={onToggle}
+          renderChild={renderChild}
         />
       );
 
@@ -1336,14 +1141,10 @@ function ItemView({
           bodyClassName={styles.clusterBody}
           initialOpen={initialOpen}
           forceOpen={isFocused}
-          onOpenChange={onOpenChange}
+          onOpenChange={handleOpenChange}
           summary={
             <>
-              <CaretRightIcon
-                size={14}
-                className={styles.caret}
-                aria-hidden="true"
-              />
+              <Caret />
               <ListChecksIcon size={15} aria-hidden="true" />
               <span className="text-primary">Plan</span>
               <span className="text-caption text-subtle">
@@ -1378,7 +1179,7 @@ function ItemView({
     }
 
     case "message": {
-      const preview = stripMarkdownPreview(item.text, 160);
+      const preview = previewText(item.text, 160);
       if (!isFinalAnswer) {
         return (
           <Disclosure
@@ -1388,25 +1189,16 @@ function ItemView({
             bodyClassName={styles.nestedBox}
             initialOpen={initialOpen}
             forceOpen={isFocused}
-            onOpenChange={onOpenChange}
+            onOpenChange={handleOpenChange}
             summary={(open) => (
               <>
-                <CaretRightIcon
-                  size={14}
-                  className={styles.caret}
-                  aria-hidden="true"
-                />
+                <Caret />
                 <span className={`text-secondary ${styles.stepText}`}>
                   {open ? "Note" : preview || agentName}
                 </span>
                 {known(item.at) && (
                   <span className={`text-caption ${styles.stepMeta}`}>
-                    <time
-                      dateTime={new Date(item.at).toISOString()}
-                      title={formatFullTimestamp(item.at / 1000)}
-                    >
-                      {time(item.at)}
-                    </time>
+                    <Stamp at={item.at} />
                   </span>
                 )}
               </>
@@ -1427,15 +1219,11 @@ function ItemView({
           bodyClassName={styles.answerBody}
           initialOpen={initialOpen}
           forceOpen={isFocused}
-          onOpenChange={onOpenChange}
+          onOpenChange={handleOpenChange}
           summary={(open) => (
             <>
               <span className={styles.cardHead}>
-                <CaretRightIcon
-                  size={14}
-                  className={styles.caret}
-                  aria-hidden="true"
-                />
+                <Caret />
                 <span className={styles.avatarBox}>
                   <Avatar
                     src={avatarSource}
@@ -1447,16 +1235,11 @@ function ItemView({
                 </span>
                 <span className="text-label-sm text-primary">{agentName}</span>
                 {item.posted && <Badge tone="success">Posted</Badge>}
-                {known(item.at) && (
-                  <time
-                    className="text-caption text-subtle"
-                    style={{ marginInlineStart: "auto" }}
-                    dateTime={new Date(item.at).toISOString()}
-                    title={formatFullTimestamp(item.at / 1000)}
-                  >
-                    {time(item.at)}
-                  </time>
-                )}
+                <Stamp
+                  at={item.at}
+                  className="text-caption text-subtle"
+                  alignEnd
+                />
               </span>
               {!open && preview && (
                 <span className={`text-body-sm ${styles.answerPreview}`}>
@@ -1487,458 +1270,47 @@ function ItemView({
   }
 }
 
-/** Unified tool row for routine, edit, and failed tools so status transitions
- * (e.g. running -> failed) preserve the exact `<details>` element and open state. */
-function ToolRow({
-  item,
-  agentName,
-  initialOpen,
-  forceOpen,
-  onOpenChange,
-}: {
-  item: ToolItem;
-  agentName: string;
-  initialOpen: boolean;
-  forceOpen: boolean;
-  onOpenChange?: ((open: boolean) => void) | undefined;
-}) {
-  useClockFormat();
-  const h = useMemo(() => humanizeTool(item), [item]);
-  const ownFailed = isToolOwnFailure(item);
-  const isEdit = item.kind === "edit";
-  const failedKids = countFailedChildren(item);
-  const statusLabel = STATUS_BADGE[item.status];
-  const failure = useMemo(
-    () => (ownFailed ? extractFailureSummary(item) : undefined),
-    [ownFailed, item],
-  );
-  const diff = useMemo(
-    () => (isEdit ? computeDiffSummary(item) : undefined),
-    [isEdit, item],
-  );
-  const elapsed =
-    item.completedAt !== undefined && item.completedAt > item.at
-      ? item.completedAt - item.at
-      : undefined;
-  const Icon = ownFailed ? WarningCircleIcon : (ICONS[item.kind] ?? WrenchIcon);
+const ItemView = memo(ItemViewInner);
 
-  const cardClass = ownFailed
-    ? styles.failureCard
-    : isEdit
-      ? styles.editCard
-      : undefined;
-  const summaryClass = ownFailed
-    ? `text-body-sm ${styles.failureSummary}`
-    : isEdit
-      ? `text-body-sm ${styles.clusterHead}`
-      : `text-body-sm ${styles.stepRow}`;
-  const bodyClass = ownFailed || isEdit ? styles.clusterBody : styles.nestedBox;
-
-  const headerLine = (
-    <>
-      <CaretRightIcon size={14} className={styles.caret} aria-hidden="true" />
-      <Icon
-        size={15}
-        aria-hidden="true"
-        className={
-          ownFailed
-            ? "text-danger"
-            : isToolRunning(item)
-              ? "text-accent"
-              : "text-secondary"
-        }
-      />
-      <span className={styles.stepText}>
-        <span
-          className={
-            ownFailed
-              ? "text-danger"
-              : isEdit
-                ? "text-secondary"
-                : "text-primary"
-          }
-        >
-          {h.verb}
-        </span>
-        {h.target && (
-          <>
-            {" "}
-            <span
-              className={
-                item.kind === "execute"
-                  ? `${styles.mono} ${ownFailed ? "text-danger" : "text-secondary"}`
-                  : isEdit
-                    ? "text-primary"
-                    : "text-secondary"
-              }
-            >
-              {h.target}
-            </span>
-          </>
-        )}
-        {failedKids > 0 && (
-          <span className="text-danger">
-            {" "}
-            · {failedKids} failed {failedKids === 1 ? "call" : "calls"}
-          </span>
-        )}
-      </span>
-      {h.cwd && (
-        <span className={`text-caption ${styles.cwdTag}`} title={h.cwd}>
-          {h.cwd}
-        </span>
-      )}
-      {item.permission && (
-        <span
-          className="text-caption text-secondary"
-          title={`Permission options: ${item.permission.options.join(", ")}`}
-        >
-          <ShieldIcon size={13} aria-hidden="true" />{" "}
-          {item.permission.outcome ?? "Permission requested"}
-        </span>
-      )}
-      {diff && (diff.added > 0 || diff.removed > 0) && (
-        <span className={`text-caption ${styles.diffCounts}`}>
-          {diff.added > 0 && (
-            <span className={styles.diffAdded}>+{diff.added}</span>
-          )}
-          {diff.removed > 0 && (
-            <span className={styles.diffRemoved}>-{diff.removed}</span>
-          )}
-        </span>
-      )}
-      {statusLabel &&
-        !(item.status === "failed" && failure?.exitCode !== undefined) && (
-          <Badge tone={ownFailed ? "danger" : "neutral"}>{statusLabel}</Badge>
-        )}
-      {failure?.exitCode !== undefined && (
-        <span className={`text-caption ${styles.exitTag}`}>
-          exit {failure.exitCode}
-        </span>
-      )}
-      {(elapsed !== undefined || known(item.at)) && (
-        <span className={`text-caption ${styles.stepMeta}`}>
-          {elapsed !== undefined && <span>{duration(elapsed)}</span>}
-          {known(item.at) && (
-            <time
-              dateTime={new Date(item.at).toISOString()}
-              title={formatFullTimestamp(item.at / 1000)}
-            >
-              {time(item.at)}
-            </time>
-          )}
-        </span>
-      )}
-    </>
-  );
-
-  return (
-    <Disclosure
-      entryId={`item:${item.id}`}
-      dataType="tool"
-      dataStatus={item.status}
-      className={cardClass}
-      summaryClassName={summaryClass}
-      bodyClassName={bodyClass}
-      initialOpen={initialOpen}
-      forceOpen={forceOpen}
-      onOpenChange={onOpenChange}
-      summary={
-        ownFailed ? (
-          <>
-            <span className={styles.failureTop}>{headerLine}</span>
-            {failure?.excerpt && (
-              <span className={`${styles.mono} ${styles.failureExcerptLine}`}>
-                {failure.excerpt}
-              </span>
-            )}
-          </>
-        ) : (
-          headerLine
-        )
-      }
-    >
-      <ToolDetailBody item={item} agentName={agentName} />
-    </Disclosure>
-  );
-}
-
-function ToolInput({ text }: { text: string }) {
-  const content: ReactNode[] = [];
-  let end = 0;
-  for (const match of text.matchAll(/\btools\.[A-Za-z_$][\w$]*(?=\s*\()/g)) {
-    content.push(
-      text.slice(end, match.index),
-      <span key={match.index} className="text-accent">
-        {match[0]}
-      </span>,
-    );
-    end = match.index + match[0].length;
-  }
-  content.push(text.slice(end));
-  return <pre className={`${styles.mono} ${styles.pre}`}>{content}</pre>;
-}
-
-function DiffBlock({ diff }: { diff: ParsedDiff }) {
-  const rawPatch = useMemo(
-    () =>
-      diff.lines
-        .map((l) =>
-          l.kind === "add"
-            ? `+ ${l.text}`
-            : l.kind === "remove"
-              ? `- ${l.text}`
-              : `  ${l.text}`,
-        )
-        .join("\n"),
-    [diff.lines],
-  );
-  return (
-    <figure className={styles.diffPanel}>
-      <figcaption className={`text-caption ${styles.diffHead}`}>
-        <span className={styles.diffPath} title={diff.path}>
-          <FileCodeIcon size={14} aria-hidden="true" />
-          <span className={styles.diffFileName}>{diff.file}</span>
-          {diff.dir && <span className={styles.diffDirName}>{diff.dir}</span>}
-          {diff.isNew && <Badge tone="success">New</Badge>}
-        </span>
-        <span className={styles.diffCounts}>
-          {diff.added > 0 && (
-            <span className={styles.diffAdded}>+{diff.added}</span>
-          )}
-          {diff.removed > 0 && (
-            <span className={styles.diffRemoved}>-{diff.removed}</span>
-          )}
-          <CopyTextButton text={rawPatch} label="Copy diff" />
-        </span>
-      </figcaption>
-      <div className={`${styles.mono} ${styles.diffBody}`}>
-        {diff.lines.map((line, idx) => (
-          <div
-            // biome-ignore lint/suspicious/noArrayIndexKey: positional immutable diff lines
-            key={idx}
-            className={styles.diffLine}
-            data-kind={line.kind}
-            data-numbered={diff.hasLineNumbers || undefined}
-          >
-            {diff.hasLineNumbers && (
-              <>
-                <span className={styles.diffNum}>{line.oldLine ?? ""}</span>
-                <span className={styles.diffNum}>{line.newLine ?? ""}</span>
-              </>
-            )}
-            <span className={styles.diffSign}>
-              {line.kind === "add" ? "+" : line.kind === "remove" ? "-" : " "}
-            </span>
-            <span>{line.text}</span>
-          </div>
-        ))}
-      </div>
-    </figure>
-  );
-}
-
-/** Lossless raw details for any tool call: full command/title/path, input, diffs, output, nested children. */
-function ToolDetailBody({
-  item,
-  agentName,
-}: {
-  item: ToolItem;
-  agentName: string;
-}) {
-  const diffSummary = useMemo(() => computeDiffSummary(item), [item]);
-  const humanized = useMemo(() => humanizeTool(item), [item]);
-  const elapsed =
-    item.completedAt !== undefined && item.completedAt > item.at
-      ? item.completedAt - item.at
-      : undefined;
-
-  const redundantCommandInput = useMemo(() => {
-    if (!item.input || item.input === "{}") return true;
-    try {
-      const parsed = JSON.parse(item.input) as Record<string, unknown>;
-      const keys = Object.keys(parsed);
-      return (
-        keys.length === 1 &&
-        keys[0] === "command" &&
-        typeof parsed.command === "string" &&
-        item.title.includes(parsed.command)
-      );
-    } catch {
-      return false;
-    }
-  }, [item.input, item.title]);
-
-  // Show the raw title whenever summarizing shortened or renamed it, so full
-  // commands, search queries, paths and line ranges are always reachable.
-  const displayedSummary = humanized.target
-    ? `${humanized.verb} ${humanized.target}`
-    : humanized.verb;
-  const showRawTitle =
-    Boolean(item.title) &&
-    (!diffSummary.hunks.length || item.kind !== "edit") &&
-    (item.kind === "execute" ||
-      item.title.includes("\n") ||
-      Boolean(buzzToolTitle(item)) ||
-      Boolean(humanized.rawName) ||
-      item.title.trim() !== displayedSummary);
-
-  return (
-    <div className={styles.detailStack}>
-      {showRawTitle && (
-        <section className={styles.codePanel}>
-          <div className={`text-caption ${styles.codePanelHead}`}>
-            <span>
-              {humanized.rawName
-                ? `Raw tool: ${humanized.rawName}`
-                : item.kind === "execute"
-                  ? "Full command"
-                  : "Call title"}
-              {elapsed !== undefined ? ` · ${duration(elapsed)}` : ""}
-            </span>
-            <CopyTextButton
-              text={item.title}
-              label={item.kind === "execute" ? "Copy command" : "Copy title"}
-            />
-          </div>
-          <pre className={`${styles.mono} ${styles.pre}`}>{item.title}</pre>
-        </section>
-      )}
-
-      {item.paths.length > 0 && !item.input && !diffSummary.hunks.length && (
-        <section className={styles.codePanel}>
-          <div className={`text-caption ${styles.codePanelHead}`}>
-            <span>Path</span>
-            <CopyTextButton text={item.paths.join("\n")} label="Copy path" />
-          </div>
-          <pre className={`${styles.mono} ${styles.pre}`}>
-            {item.paths.join("\n")}
-          </pre>
-        </section>
-      )}
-
-      {item.permission && (
-        <div className={`text-caption ${styles.metaCluster}`}>
-          <ShieldIcon size={14} aria-hidden="true" />
-          <span>
-            Permission: {item.permission.outcome ?? "Requested"} (
-            {item.permission.options.join(", ")})
-          </span>
-        </div>
-      )}
-
-      {diffSummary.hunks.map((hunk, idx) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: positional diff hunks
-        <DiffBlock key={idx} diff={hunk} />
-      ))}
-
-      {item.output && (
-        <section className={styles.codePanel}>
-          <div className={`text-caption ${styles.codePanelHead}`}>
-            <span>Output</span>
-            <CopyTextButton text={item.output} label="Copy output" />
-          </div>
-          <pre className={`${styles.mono} ${styles.pre}`}>{item.output}</pre>
-        </section>
-      )}
-
-      {item.input && item.input !== "{}" && !redundantCommandInput && (
-        <section className={styles.codePanel}>
-          <div className={`text-caption ${styles.codePanelHead}`}>
-            <span>Input</span>
-            <CopyTextButton text={item.input} label="Copy input" />
-          </div>
-          <ToolInput text={item.input} />
-        </section>
-      )}
-
-      {item.input && redundantCommandInput && item.input !== "{}" && (
-        <Disclosure
-          summaryClassName={`text-caption text-subtle ${styles.stepRow}`}
-          summary={
-            <>
-              <CaretRightIcon
-                size={12}
-                className={styles.caret}
-                aria-hidden="true"
-              />
-              <span>Raw JSON input</span>
-            </>
-          }
-        >
-          <section className={styles.codePanel}>
-            <ToolInput text={item.input} />
-          </section>
-        </Disclosure>
-      )}
-
-      {item.truncated && (
-        <p className="text-caption text-secondary m-0">
-          Part of this tool call was too large and was elided by the agent.
-        </p>
-      )}
-
-      {item.children && item.children.length > 0 && (
-        <div className={styles.nestedBox}>
-          <p className="text-caption text-secondary m-0">
-            {item.childrenLabel || "Calls recorded during this script"}
-          </p>
-          {item.children.map((child) => (
-            <ItemView key={child.id} item={child} agentName={agentName} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-const REPLY_PROFILE: MarkdownProfile = {
+const transcriptMarkdownProfile: MarkdownProfile = {
   syntax: [remarkGfm],
   transforms: [],
   html: "literal",
 };
-const PROMPT_PROFILE: MarkdownProfile = {
+
+const promptMarkdownProfile: MarkdownProfile = {
   syntax: [remarkGfm, remarkBreaks],
   transforms: [],
   html: "literal",
 };
-const CAPABILITIES = { copy: true };
 
-/** Prompts preserve single line breaks and raw literal text verbatim. */
-function PromptText({ text }: { text: string }) {
-  const bounded = useMemo(
-    () =>
-      !/^\s*<[a-z][a-z0-9-]*(?:\s[^>]*)?>/i.test(text) &&
-      fitsDocumentRenderBudget(text, PROMPT_PROFILE),
-    [text],
-  );
-  if (!bounded) return <p className={`m-0 ${styles.plain}`}>{text}</p>;
+function Reply({ text }: { text: string }) {
+  if (!fitsDocumentRenderBudget(text)) {
+    return <p className={styles.plain}>{text}</p>;
+  }
   return (
     <MarkdownDocument
       content={text}
-      profile={PROMPT_PROFILE}
-      components={sharedComponents}
-      capabilities={CAPABILITIES}
       scale="message"
+      profile={transcriptMarkdownProfile}
+      components={sharedComponents}
       className={styles.markdown}
     />
   );
 }
 
-/** Agent replies and thoughts are Markdown; remote images stay unloaded. */
-function Reply({ text }: { text: string }) {
-  const bounded = useMemo(
-    () => fitsDocumentRenderBudget(text, REPLY_PROFILE),
-    [text],
-  );
-  if (!bounded) return <div className={styles.plain}>{text}</div>;
+/** Renders prompt text verbatim: keeps literal XML framing lines as plain text
+ * (Markdown treats leading `<tag>` blocks as raw HTML) and preserves single line breaks. */
+function PromptText({ text }: { text: string }) {
+  if (!fitsDocumentRenderBudget(text) || /^\s*<[a-z][\w-]*[\s>]/i.test(text)) {
+    return <p className={styles.plain}>{text}</p>;
+  }
   return (
     <MarkdownDocument
       content={text}
-      profile={REPLY_PROFILE}
-      components={sharedComponents}
-      capabilities={CAPABILITIES}
       scale="message"
+      profile={promptMarkdownProfile}
+      components={sharedComponents}
       className={styles.markdown}
     />
   );

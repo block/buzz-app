@@ -159,7 +159,9 @@ it.each([
     });
     render(<ActivityPanel agent={agent} activity={activity} />);
     expect(screen.getByText(label, { exact: true })).toBeVisible();
-    expect(screen.getByText("Partial response")).toBeVisible();
+    expect(
+      screen.getByText("Partial response", { selector: "summary span" }),
+    ).toBeVisible();
   },
 );
 it("shows this agent's published turns, leaving the feed's lease to the plugin", async () => {
@@ -190,7 +192,9 @@ it("shows this agent's published turns, leaving the feed's lease to the plugin",
     screen.getByRole("button", { name: `Thread ${root.slice(0, 8)}` }),
   );
   expect(openConversation).toHaveBeenCalledExactlyOnceWith("alpha", root);
-  expect(screen.getByText("Deployed the fix")).toBeInTheDocument();
+  expect(
+    screen.getByText("Deployed the fix", { selector: "summary span" }),
+  ).toBeInTheDocument();
   expect(screen.queryByText("Someone else's work")).not.toBeInTheDocument();
   expect(screen.getByText("Working")).toBeInTheDocument();
   expect(screen.queryByText(/Remote workspace/)).not.toBeInTheDocument();
@@ -236,12 +240,17 @@ it("shows every conversation's turns when not opened from one", () => {
     ] as unknown as Snapshot["records"],
   });
   render(<ActivityPanel agent={agent} activity={activity} />);
-  expect(screen.getByText("In the thread")).toBeInTheDocument();
-  expect(screen.getByText("In beta")).toBeInTheDocument();
+  expect(
+    screen.getByText("In the thread", { selector: "summary span" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText("In beta", { selector: "summary span" }),
+  ).toBeInTheDocument();
   expect(screen.queryByRole("button")).not.toBeInTheDocument();
 });
 
-const turnText = (text: string) => screen.queryByText(text);
+const turnText = (text: string) =>
+  screen.queryByText(text, { selector: "summary span" });
 
 it("opens on the conversation it was opened from, and widens to all", async () => {
   const user = userEvent.setup();
@@ -390,5 +399,7 @@ it("names the person whose message prompted a turn", () => {
   } as unknown as IdentityNameView;
   render(<ActivityPanel agent={agent} activity={activity} names={names} />);
   expect(screen.getByText("Salman")).toBeInTheDocument();
-  expect(screen.getByText("go")).toBeInTheDocument();
+  expect(
+    screen.getByText("go", { selector: "summary span" }),
+  ).toBeInTheDocument();
 });

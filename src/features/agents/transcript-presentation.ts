@@ -1,3 +1,5 @@
+import { parsePatch } from "../../shared/diffs/parse";
+import { plainText, shortText } from "../markdown/plain-text";
 import {
   buzzToolTitle,
   type ToolDiff,
@@ -6,7 +8,7 @@ import {
   type TranscriptTurn,
 } from "./activity-transcript";
 
-export type ToolCategory =
+type ToolCategory =
   | "execute"
   | "read"
   | "edit"
@@ -15,15 +17,14 @@ export type ToolCategory =
   | "mcp"
   | "other";
 
-export type ParsedCommand = Readonly<{
+type ParsedCommand = Readonly<{
   command: string;
   cwd?: string;
 }>;
 
-export type SummarizedPath = Readonly<{
+type SummarizedPath = Readonly<{
   file: string;
   dir: string;
-  full: string;
 }>;
 
 export type HumanizedTool = Readonly<{
@@ -34,7 +35,7 @@ export type HumanizedTool = Readonly<{
   category: ToolCategory;
 }>;
 
-export type FailureSummary = Readonly<{
+type FailureSummary = Readonly<{
   exitCode?: number;
   excerpt?: string;
 }>;
@@ -87,27 +88,6 @@ export type TurnSegment =
       hasFailure: boolean;
     };
 
-const ACTIONS: Record<string, string> = {
-  execute: "Run",
-  read: "Read",
-  edit: "Edit",
-  delete: "Delete",
-  move: "Move",
-  search: "Search",
-  fetch: "Fetch",
-  think: "Think",
-};
-
-const BARE_SEARCH_NAMES = new Set(["grep", "glob", "search"]);
-const BARE_FETCH_NAMES = new Set(["webfetch", "websearch", "fetch"]);
-const BARE_READ_NAMES = new Set(["read"]);
-
-export function formatTokens(count: number): string {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
-  if (count >= 1_000) return `${Math.round(count / 1_000)}k`;
-  return String(count);
-}
-
 export type PromptOriginKind =
   | "person"
   | "timer"
@@ -122,6 +102,33 @@ export type PromptOrigin = Readonly<{
   label: string;
   preview: string;
 }>;
+
+const BARE_SEARCH_NAMES = new Set(["grep", "glob", "search"]);
+const BARE_FETCH_NAMES = new Set(["webfetch", "websearch", "fetch"]);
+const BARE_READ_NAMES = new Set(["read"]);
+const PREVIEW_SLICE_LIMIT = 4_096;
+
+export function formatTokens(count: number): string {
+  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 1_000) return `${Math.round(count / 1_000)}k`;
+  return String(count);
+}
+
+/** Bounded single-line preview built on the shared Markdown flattener. */
+export function previewText(raw: string, limit = 120): string {
+  const firstLine =
+    raw
+      .slice(0, PREVIEW_SLICE_LIMIT)
+      .split("\n")
+      .map((line) => line.trim())
+      .find(
+        (line) => line.length > 0 && !/^```/.test(line) && !/^---+$/.test(line),
+      ) ?? "";
+  if (!firstLine) return "";
+  return (
+    plainText(firstLine, { limit, gfm: true }) || shortText(firstLine, limit)
+  );
+}
 
 const extractWakeText = (body: string) => {
   const afterHeader = /(?:^|\n)Text:[ \t]*(?:\n([\s\S]+)|([^\n]+))/.exec(body);
@@ -142,7 +149,7 @@ export function describePromptOrigin(
     const promptLine = /^Prompt:\s*(.+)$/m.exec(timerBody)?.[1]?.trim();
     const timerName = /^Timer:\s*(.+)$/m.exec(timerBody)?.[1]?.trim();
     const preview =
-      stripMarkdownPreview(promptLine || timerName || item.text, 140) ||
+      previewText(promptLine || timerName || item.text, 140) ||
       "Scheduled timer";
     return { kind: "timer", label: "Timer", preview };
   }
@@ -166,7 +173,7 @@ export function describePromptOrigin(
       watchTask,
     )?.[1];
     const preview =
-      stripMarkdownPreview(
+      previewText(
         watchOutput || decodedObserved || watchName || watchTask,
         140,
       ) || "Attention watch";
@@ -179,8 +186,7 @@ export function describePromptOrigin(
       kind: "handoff",
       label: "Handoff",
       preview:
-        stripMarkdownPreview(extractWakeText(handoff) || item.text, 140) ||
-        "Handoff",
+        previewText(extractWakeText(handoff) || item.text, 140) || "Handoff",
     };
   }
 
@@ -189,8 +195,7 @@ export function describePromptOrigin(
     return {
       kind: "wake",
       label: "Wake",
-      preview:
-        stripMarkdownPreview(extractWakeText(wake) || item.text, 140) || "Wake",
+      preview: previewText(extractWakeText(wake) || item.text, 140) || "Wake",
     };
   }
 
@@ -199,7 +204,7 @@ export function describePromptOrigin(
     return {
       kind: "compaction",
       label: "Compaction",
-      preview: stripMarkdownPreview(trimmed, 140) || "Continued session",
+      preview: previewText(trimmed, 140) || "Continued session",
     };
   }
 
@@ -207,39 +212,15 @@ export function describePromptOrigin(
     return {
       kind: "person",
       label: item.author,
-      preview: stripMarkdownPreview(trimmed, 140) || item.author,
+      preview: previewText(trimmed, 140) || item.author,
     };
   }
 
   return {
     kind: "request",
     label: "Request",
-    preview: stripMarkdownPreview(trimmed, 140) || "Request",
+    preview: previewText(trimmed, 140) || "Request",
   };
-}
-
-/** Strips Markdown syntax for single-line previews without mutating raw text. */
-export function stripMarkdownPreview(raw: string, maxLen = 120): string {
-  const firstLine =
-    raw
-      .split("\n")
-      .map((l) => l.trim())
-      .find((l) => l.length > 0 && !/^```/.test(l) && !/^---+$/.test(l)) ?? "";
-  const cleaned = firstLine
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/^#{1,6}\s+/, "")
-    .replace(/^>\s*/, "")
-    .replace(/^[-*+]\s+(?:\[[ xX]\]\s+)?/, "")
-    .replace(/\*\*([^*]+)\*\*/g, "$1")
-    .replace(/__([^_]+)__/g, "$1")
-    .replace(/\*([^*]+)\*/g, "$1")
-    .replace(/~~([^~]+)~~/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (cleaned.length <= maxLen) return cleaned;
-  return `${cleaned.slice(0, maxLen - 1).trimEnd()}…`;
 }
 
 /** Finds the matching closing quote for a single- or double-quoted shell string starting at `start`. */
@@ -250,7 +231,6 @@ function scanQuoted(text: string, start: number): number {
   while (i < text.length) {
     if (quote === "'") {
       if (text[i] === "'") {
-        // Handle '\'' or '"'"' escaped single quotes inside single-quoted shell strings
         if (text.startsWith(`'\\''`, i)) {
           i += 4;
           continue;
@@ -280,6 +260,20 @@ function unescapeShellQuoted(body: string, quote: "'" | '"'): string {
     : body.replace(/\\([\\"$`])/g, "$1");
 }
 
+function parseCdPrefix(
+  line: string,
+): { cwd: string; rest: string } | undefined {
+  const match =
+    /^cd\s+(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))(?:\s*(?:&&|;)\s*([\s\S]*)|\s*\\?)?$/.exec(
+      line.trim(),
+    );
+  if (!match) return undefined;
+  const rawDir = match[1] ?? match[2] ?? match[3] ?? "";
+  const parts = rawDir.replace(/\/+$/, "").split("/").filter(Boolean);
+  const rest = (match[4] ?? "").trim();
+  return { cwd: parts.at(-1) || rawDir, rest: rest === "\\" ? "" : rest };
+}
+
 /** Unwraps multi-line `zsh -lc '...'` / `bash -lc "..."` wrappers and extracts leading `cd <dir>`. */
 export function unwrapShellCommand(raw: string): ParsedCommand {
   let command = raw.trim();
@@ -304,65 +298,32 @@ export function unwrapShellCommand(raw: string): ParsedCommand {
   }
 
   let cwd: string | undefined;
-  const extractCd = (text: string): string => {
-    const m =
-      /^cd\s+(?:'([^']+)'|"([^"]+)"|([^\s;&|\n]+))\s*(?:&&|;|\n)\s*([\s\S]*)$/.exec(
-        text.trim(),
-      );
-    if (!m) return text;
-    const rawDir = m[1] ?? m[2] ?? m[3] ?? "";
-    const parts = rawDir.replace(/\/+$/, "").split("/").filter(Boolean);
-    cwd = parts.at(-1) || rawDir;
-    return (m[4] ?? "").trim();
-  };
-
-  // Skip leading shell boilerplate lines (`set -e`, `set -euo pipefail`, comments) and `cd`
-  const lines = command.split("\n");
-  const kept: string[] = [];
-  let inHeader = true;
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#")) continue;
-    if (inHeader) {
-      if (line === "\\" || /^set\s+-[a-z]+(?:\s+-o\s+\w+)*$/i.test(line)) {
-        continue;
-      }
-      const cdOnly =
-        /^cd\s+(?:'([^']+)'|"([^"]+)"|([^\s;&|]+))\s*(?:(?:&&|;)\s*\\?|\\)?$/.exec(
-          line,
-        );
-      if (cdOnly) {
-        const rawDir = cdOnly[1] ?? cdOnly[2] ?? cdOnly[3] ?? "";
-        const parts = rawDir.replace(/\/+$/, "").split("/").filter(Boolean);
-        cwd = parts.at(-1) || rawDir;
-        continue;
-      }
-      inHeader = false;
-    }
-    kept.push(line);
-  }
-
   let first = "";
-  for (const candidate of kept) {
-    const stripped = extractCd(
-      cwd ? candidate.replace(/^(?:&&|;)\s*/, "") : candidate,
-    );
-    if (stripped && stripped !== "\\") {
-      first = stripped;
+  for (const rawLine of command.split("\n")) {
+    let line = rawLine.trim();
+    if (!line || line.startsWith("#") || line === "\\") continue;
+    if (/^set\s+-[a-z]+(?:\s+(?:-o\s+)?\w+)*$/i.test(line)) continue;
+    if (cwd) line = line.replace(/^(?:&&|;)\s*/, "").trim();
+    const cd = parseCdPrefix(line);
+    if (cd) {
+      cwd = cd.cwd;
+      if (!cd.rest) continue;
+      first = cd.rest;
       break;
     }
+    first = line;
+    break;
   }
-  if (!first) first = command.trim();
 
-  return { command: first, ...(cwd ? { cwd } : {}) };
+  return { command: first || command.trim(), ...(cwd ? { cwd } : {}) };
 }
 
 /** Splits an absolute or deep file path into prominent filename + concise parent directory. */
-export function summarizePath(fullPath: string): SummarizedPath {
+function summarizePath(fullPath: string): SummarizedPath {
   const normalized = fullPath.replace(/\\/g, "/").trim();
   const segments = normalized.split("/").filter(Boolean);
   const file = segments.at(-1) ?? normalized;
-  if (segments.length <= 1) return { file, dir: "", full: fullPath };
+  if (segments.length <= 1) return { file, dir: "" };
 
   const anchorIdx = segments.findIndex((s) =>
     [
@@ -381,11 +342,7 @@ export function summarizePath(fullPath: string): SummarizedPath {
       ? segments.slice(anchorIdx, -1)
       : segments.slice(Math.max(0, segments.length - 3), -1);
 
-  return {
-    file,
-    dir: dirSegments.join("/"),
-    full: fullPath,
-  };
+  return { file, dir: dirSegments.join("/") };
 }
 
 function parseJsonInput(input: string): Record<string, unknown> | undefined {
@@ -551,15 +508,10 @@ export function humanizeTool(item: ToolItem): HumanizedTool {
     };
   }
 
-  const action = ACTIONS[item.kind];
-  if (action) {
-    const detail = firstLine.replace(
-      new RegExp(`^${action}(?:\\s+|$)`, "i"),
-      "",
-    );
+  if (item.kind === "think") {
     return {
-      verb: action,
-      target: detail,
+      verb: "Think",
+      target: firstLine.replace(/^Think(?:\s+|$)/i, ""),
       category: "other",
     };
   }
@@ -598,14 +550,14 @@ export function extractFailureSummary(item: ToolItem): FailureSummary {
     .filter(
       (l) =>
         l.length > 0 &&
+        !/^[-─═]+$/.test(l) &&
         !EXIT_ONLY_LINE_RE.test(l) &&
-        !/^stderr:?$/i.test(l) &&
-        !/^stdout:?$/i.test(l),
+        !/^Process completed with exit code\s+-?\d+\.?$/i.test(l),
     );
 
   const errorLine =
     lines.find((l) =>
-      /(?:^FAIL\b|Error:|AssertionError|TypeError|SyntaxError|TS\d{4}:|ENOENT|cannot find|expected\s+.+to\s+)/i.test(
+      /\b(error|failed|fail|exception|panic|fatal|denied|not found|cannot|assert|typeerror|referenceerror|syntaxerror|enoent)\b/i.test(
         l,
       ),
     ) ?? lines[0];
@@ -624,16 +576,14 @@ export function extractFailureSummary(item: ToolItem): FailureSummary {
   };
 }
 
-function splitLines(text: string): string[] {
-  if (!text) return [];
-  return text.replace(/\n$/, "").split("\n");
-}
+const splitLines = (text: string) =>
+  text === "" ? [] : text.replace(/\n$/, "").split("\n");
 
-/** Parses a snippet ToolDiff without fabricating file line numbers. */
+/** Builds a ParsedDiff from a structured ToolDiff snippet without fabricating file line numbers. */
 function parseToolDiff(diff: ToolDiff): ParsedDiff {
   const summary = summarizePath(diff.path);
-  const isNew = diff.oldText === undefined;
-  const before = isNew ? [] : splitLines(diff.oldText ?? "");
+  const isWriteOnly = diff.oldText === undefined;
+  const before = isWriteOnly ? [] : splitLines(diff.oldText ?? "");
   const after = splitLines(diff.newText);
 
   let head = 0;
@@ -685,151 +635,74 @@ function parseToolDiff(diff: ToolDiff): ParsedDiff {
   };
 }
 
-/** Parses one or more unified diffs from tool output, preserving hunk line numbers and `---`/`+++` content lines. */
-function parseUnifiedDiffsFromOutput(item: ToolItem): ParsedDiff[] {
-  if (!item.output || !/^@@\s+-\d+/m.test(item.output)) return [];
-  const rawLines = item.output.split("\n");
+/** Parses unified patch output via the shared `parsePatch` parser. */
+function parseUnifiedDiffs(item: ToolItem): ParsedDiff[] {
+  const trimmed = item.output.trimStart();
+  if (!trimmed || !/^@@\s+-\d+/m.test(trimmed)) return [];
+  const fallbackPath = item.paths[0] ?? "patch";
+  const source =
+    trimmed.startsWith("diff --git ") || trimmed.startsWith("--- ")
+      ? trimmed
+      : `--- a/${fallbackPath}\n+++ b/${fallbackPath}\n${trimmed}`;
+  const files = parsePatch(source);
+  if (!files?.length) return [];
+
   const result: ParsedDiff[] = [];
-
-  type Builder = {
-    path: string;
-    isNew: boolean;
-    added: number;
-    removed: number;
-    lines: DiffLine[];
-  };
-
-  let current: Builder | undefined;
-  let inHunk = false;
-  let oldLine = 1;
-  let newLine = 1;
-  let oldRemaining = 0;
-  let newRemaining = 0;
-  let fileIndex = 0;
-
-  const ensureCurrent = (path?: string) => {
-    if (!current) {
-      const resolved =
-        path ?? item.paths[fileIndex] ?? item.paths[0] ?? "patch";
-      current = {
-        path: resolved,
-        isNew: false,
-        added: 0,
-        removed: 0,
-        lines: [],
-      };
-    }
-    return current;
-  };
-
-  const flush = () => {
-    if (!current || (!current.added && !current.removed)) {
-      current = undefined;
-      return;
-    }
-    const summary = summarizePath(current.path);
-    result.push({
-      path: current.path,
-      file: summary.file,
-      dir: summary.dir,
-      isNew: current.isNew,
-      hasLineNumbers: true,
-      added: current.added,
-      removed: current.removed,
-      lines: current.lines,
-    });
-    fileIndex++;
-    current = undefined;
-  };
-
-  for (let i = 0; i < rawLines.length; i++) {
-    const raw = rawLines[i] ?? "";
-    const next = rawLines[i + 1];
-    const remainingInHunk = inHunk && (oldRemaining > 0 || newRemaining > 0);
-
-    if (!remainingInHunk && raw.startsWith("diff --git ")) {
-      flush();
-      inHunk = false;
-      continue;
-    }
-
-    if (
-      !remainingInHunk &&
-      raw.startsWith("--- ") &&
-      next?.startsWith("+++ ")
-    ) {
-      flush();
-      inHunk = false;
-      const oldPath = raw.slice(4).trim().replace(/^a\//, "");
-      const newPath = next.slice(4).trim().replace(/^b\//, "");
-      const isNew = raw.trim() === "--- /dev/null";
-      const targetPath = next.trim() === "+++ /dev/null" ? oldPath : newPath;
-      current = {
-        path: targetPath || (item.paths[fileIndex] ?? "patch"),
-        isNew,
-        added: 0,
-        removed: 0,
-        lines: [],
-      };
-      i++;
-      continue;
-    }
-
-    if (!remainingInHunk) {
-      const hunk = /^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@/.exec(
-        raw,
-      );
-      if (hunk) {
-        ensureCurrent();
-        oldLine = Number.parseInt(hunk[1] ?? "1", 10);
-        oldRemaining = hunk[2] !== undefined ? Number.parseInt(hunk[2], 10) : 1;
-        newLine = Number.parseInt(hunk[3] ?? "1", 10);
-        newRemaining = hunk[4] !== undefined ? Number.parseInt(hunk[4], 10) : 1;
-        inHunk = true;
-        continue;
+  for (const file of files) {
+    const isNew = file.type === "add" || file.oldPath === "/dev/null";
+    const rawPath =
+      file.newPath && file.newPath !== "/dev/null"
+        ? file.newPath
+        : file.oldPath || fallbackPath;
+    let added = 0;
+    let removed = 0;
+    const lines: DiffLine[] = [];
+    for (const hunk of file.hunks) {
+      for (const change of hunk.changes) {
+        if (change.type === "insert") {
+          added++;
+          lines.push({
+            kind: "add",
+            newLine: change.lineNumber,
+            text: change.content,
+          });
+        } else if (change.type === "delete") {
+          removed++;
+          lines.push({
+            kind: "remove",
+            oldLine: change.lineNumber,
+            text: change.content,
+          });
+        } else {
+          lines.push({
+            kind: "context",
+            oldLine: change.oldLineNumber,
+            newLine: change.newLineNumber,
+            text: change.content,
+          });
+        }
       }
     }
-
-    if (!inHunk) continue;
-    if (raw === "\\ No newline at end of file") continue;
-
-    const target = ensureCurrent();
-    if (raw.startsWith("+")) {
-      target.added++;
-      target.lines.push({
-        kind: "add",
-        newLine: newLine++,
-        text: raw.slice(1),
-      });
-      if (newRemaining > 0) newRemaining--;
-    } else if (raw.startsWith("-")) {
-      target.removed++;
-      target.lines.push({
-        kind: "remove",
-        oldLine: oldLine++,
-        text: raw.slice(1),
-      });
-      if (oldRemaining > 0) oldRemaining--;
-    } else if (raw.startsWith(" ")) {
-      target.lines.push({
-        kind: "context",
-        oldLine: oldLine++,
-        newLine: newLine++,
-        text: raw.slice(1),
-      });
-      if (oldRemaining > 0) oldRemaining--;
-      if (newRemaining > 0) newRemaining--;
-    }
+    if (!added && !removed) continue;
+    const summary = summarizePath(rawPath);
+    result.push({
+      path: rawPath,
+      file: summary.file,
+      dir: summary.dir,
+      isNew,
+      hasLineNumbers: true,
+      added,
+      removed,
+      lines,
+    });
   }
-
-  flush();
   return result;
 }
 
 export function computeDiffSummary(item: ToolItem): DiffSummary {
   const hunks: ParsedDiff[] = item.diffs.map(parseToolDiff);
   if (!hunks.length && item.kind === "edit") {
-    hunks.push(...parseUnifiedDiffsFromOutput(item));
+    hunks.push(...parseUnifiedDiffs(item));
   }
   const added = hunks.reduce((sum, h) => sum + h.added, 0);
   const removed = hunks.reduce((sum, h) => sum + h.removed, 0);
@@ -872,14 +745,14 @@ const QUIET_ORIGIN_KINDS = new Set<PromptOriginKind>([
   "wake",
 ]);
 
-/** Summarizes an automated turn (timer, watch, handoff, or wake) that finished
- * cleanly without posting to Buzz, editing files, or failing so it can start
- * collapsed as a single expandable row instead of a full turn card. */
-export function quietAutomatedTurnSummary(
+/** Returns a single-line summary when an automated turn (timer, watch, handoff,
+ * or wake) finished cleanly without posting to Buzz, editing files, failing, or
+ * showing a status notice, so it can start collapsed as one expandable row. */
+export function quietAutomatedTurnPreview(
   turn: TranscriptTurn,
   headerPrompt: Extract<TranscriptItem, { type: "prompt" }> | undefined,
   state: "working" | "unknown" | "ended",
-): Readonly<{ origin: PromptOrigin; preview: string }> | undefined {
+): string | undefined {
   if (
     !headerPrompt ||
     turnStatus(turn, state).status !== "completed" ||
@@ -911,26 +784,22 @@ export function quietAutomatedTurnSummary(
   });
   if (hasVisibleOutcome) return undefined;
 
-  const preview =
-    (lastUnpostedMessage
-      ? stripMarkdownPreview(lastUnpostedMessage, 140)
-      : "") || origin.preview;
-  return { origin, preview };
-}
-
-function isEditItem(item: TranscriptItem): boolean {
-  return item.type === "tool" && item.kind === "edit";
-}
-
-function isReplyItem(item: TranscriptItem): boolean {
-  return item.type === "message" && item.posted === true;
+  return (
+    (lastUnpostedMessage ? previewText(lastUnpostedMessage, 140) : "") ||
+    origin.preview
+  );
 }
 
 function hasNestedReplyOrEdit(item: ToolItem): boolean {
   if (!item.children?.length) return false;
   let found = false;
   walkItems(item.children, (child) => {
-    if (isReplyItem(child) || isEditItem(child)) found = true;
+    if (
+      (child.type === "message" && child.posted === true) ||
+      (child.type === "tool" && child.kind === "edit")
+    ) {
+      found = true;
+    }
   });
   return found;
 }
@@ -1042,7 +911,7 @@ function summarizeWorkGroup(items: readonly TranscriptItem[]): {
  * Segments a turn's items in strict chronological order:
  * - Only promotes a leading non-steer prompt (at index 0 or immediately after a leading system prompt) when `!turn.partial`.
  * - Folds consecutive runs of 3+ routine items (with >=2 tools) into a `work-group`.
- * - Keeps all edits, own failures, scripts with failed children, prompts, plans, messages, and system prompts in place.
+ * - Keeps edits, failures, running tools, pinned items, scripts with failed/nested edits or replies, prompts, plans, final/posted messages, and system prompts visible in place.
  */
 export function segmentTurn(
   turn: TranscriptTurn,
@@ -1137,7 +1006,6 @@ export function segmentTurn(
       return;
     }
 
-    // system, prompt (steer or partial), plan, status stay strictly in chronological order
     flushWork();
     segments.push({ kind: "item", id: item.id, item });
   });

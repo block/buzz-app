@@ -2762,9 +2762,13 @@ export function createUnread({
       return;
     const readTo = shown ?? unread[0] ?? (rootless ? rows[0] : undefined);
     const held = shown && byId.get(shown.preview.id)?.event;
+    const inThread =
+      !!known?.thread ||
+      [shown, copy, ...unread].some((row) => row && listedRoot(row));
     if (
       last &&
       last.known === known &&
+      last.item.thread === inThread &&
       last.shown === shown &&
       last.held === held &&
       last.threadOnly === threadOnly &&
@@ -2826,6 +2830,18 @@ export function createUnread({
             channelId,
             messageId: face.latestMessageId,
           });
+    const through = (
+      steps: InboxItem["readThrough"] = [],
+      messageId: string | undefined,
+    ) =>
+      freezeArray(
+        messageId
+          ? [
+              ...steps,
+              Object.freeze({ target: Object.freeze(target), messageId }),
+            ]
+          : [...steps],
+      );
     const item: InboxItem = Object.freeze({
       mentioned: false,
       messages: freezeArray([]),
@@ -2852,21 +2868,23 @@ export function createUnread({
             }),
           }
         : {}),
-      thread:
-        !!known?.thread ||
-        [shown, ...unread].some((row) => row && listedRoot(row)),
+      thread: inThread,
       unreadCount: (known?.unreadCount ?? 0) + unread.length,
-      readThrough: freezeArray([
-        ...(known?.readThrough ?? []),
-        ...(thread && readTo
-          ? [
-              Object.freeze({
-                target: Object.freeze(target),
-                messageId: readTo.preview.id,
-              }),
-            ]
-          : []),
-      ]),
+      readThrough: through(
+        known?.readThrough,
+        thread ? readTo?.preview.id : undefined,
+      ),
+      ...(rootless && known.mention
+        ? {
+            mention: Object.freeze({
+              ...known.mention,
+              readThrough: through(
+                known.mention.readThrough,
+                known.mention.latestMessageId,
+              ),
+            }),
+          }
+        : {}),
     });
     const same = last && inboxJson(last.item) === JSON.stringify(item);
     return {

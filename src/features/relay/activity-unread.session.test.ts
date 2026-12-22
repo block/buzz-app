@@ -1299,6 +1299,15 @@ it.each([
     if (!item) throw new Error("not listed");
     await h.session.unread.markUnreadLocal(item.target);
     await vi.waitFor(() => expect(h.items().map(hasUnread)).toEqual([true]));
+    // The Mentions filter shows the mark, and reads the thread.
+    const mention = () => h.items()[0]?.mention;
+    if (tagged) {
+      expect(mention()).toMatchObject({ unreadCount: 1 });
+      await h.session.unread.markReadThrough(mention()?.readThrough ?? []);
+      expect(h.items().map(hasUnread)).toEqual([false]);
+      expect(mention()).toMatchObject({ unreadCount: 0 });
+      await h.session.unread.markUnreadLocal(item.target);
+    }
     // So does a read the relay refuses.
     h.relay.refuses = true;
     const again = () =>
@@ -1638,6 +1647,7 @@ it.each([
     expect(item).toMatchObject({ messageIds: [hex("3")], unreadCount: 1 });
     expect(item).not.toHaveProperty("moreUnread");
     expect(!!item?.threadOnly).toBe(!unread);
+    expect(item?.thread).toBe(true);
     await h.session.unread.prepareChannelRead(DM)();
     expect(h.items().map(hasUnread)).toEqual([false]);
     expect(h.marks.some(({ target }) => target.root_id === ROOT)).toBe(true);

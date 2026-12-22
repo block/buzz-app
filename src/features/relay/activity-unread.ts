@@ -258,13 +258,17 @@ const locallyUnread = (item: InboxItem) =>
 
 /** A DM item shown unread once the relay lists its row (or a DM thread row) as
  * unread, as when another device flagged it: local evidence alone has it read.
- * Only a DM item targets its channel. So is a thread whose root is missing:
- * only the relay can mark it unread. */
+ * Only a DM item targets its channel. So is a thread whose root is missing,
+ * with its mention: only the relay can mark it unread. */
 function relayUnread(item: InboxItem, index: RowIndex): InboxItem {
   if (locallyUnread(item)) return item;
   if (item.target.kind === "thread")
     return item.rootUnknown && index.thread.get(item.target.rootId)?.unread
-      ? Object.freeze({ ...item, unreadCount: 1 })
+      ? Object.freeze({
+          ...item,
+          unreadCount: 1,
+          mention: item.mention && relayUnread(item.mention, index),
+        })
       : item;
   if (item.target.kind !== "channel") return item;
   const conversation = index.conversation.get(item.channelId);

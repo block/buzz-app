@@ -1189,6 +1189,8 @@ it("a follow commit reloads the other window's owner, without an echo", async ()
   };
   await a.set(K, false);
   await vi.waitFor(() => expect(b.read().get(K)).toBe(false));
+  // Only the window it was made in sends it to the relay at once.
+  expect([a.own().size, b.own().size]).toEqual([1, 0]);
   // Anything b posted while reloading is delivered before this marker.
   barrier.postMessage("barrier");
   await done;

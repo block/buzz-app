@@ -5614,6 +5614,7 @@ export function createRelaySession(
             .map((channel) => ({
               id: channel.id,
               dm: channel.channelType === "dm",
+              ...(channel.pending ? { pending: true as const } : {}),
             })),
         // Wait for a complete roster AND all channel metadata so archived/hidden
         // status is known before carryover commits.

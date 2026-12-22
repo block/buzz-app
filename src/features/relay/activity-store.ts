@@ -25,7 +25,6 @@ import {
   type ActivityTotals,
   type IntentOutcome,
   type ReadIntent,
-  type RelayFollow,
 } from "./activity-api";
 import type { ActivityFlagStorage, ActivityStorage } from "./activity-storage";
 
@@ -48,11 +47,8 @@ const SETTLE_SAMPLES_MAX = 200;
 
 export type CarryResult = Readonly<{
   outcomes: readonly IntentOutcome[];
-  follows: readonly RelayFollow[];
   retryAfterMs: number;
   failed: boolean;
-  /** What failed it. */
-  error?: unknown;
   /** `sinceReadStarted` observed right when the write settled, before any
    * post-write `sync()` begins, so callers can require a read started *after*
    * the write to confirm an `"unknown"` outcome. */
@@ -720,6 +716,10 @@ export class ActivityStore {
   /** The viewer's thread follows that changed after `after`. */
   readFollows = async (after: number) =>
     parseFollowPage(await this.request(followsQuery(after)));
+
+  /** Sends follows beside the mark queue, so neither waits for the other. The
+   * rows they change are left to the caller's next `sync()`. */
+  sendFollows = (intents: readonly ReadIntent[]) => this.write(intents);
 
   /** Whether a `carry_state` import was already saved, here or by another
    * window; if so, the carried mutes still pending in shared storage become the
@@ -1693,7 +1693,7 @@ export class ActivityStore {
     await this.writing;
   };
 
-  /** `carry_unread`, `carry_state`, `set_state`, `set_follow`, and whole-thread
+  /** `carry_unread`, `carry_state`, `set_state`, and whole-thread
    * `mark_unread` (sent by carryover after `carry_unread` settles) only: never
    * held by the carryover gate, and returns each intent's outcome plus any
    * `Retry-After` wait so callers stop immediately on rate-limit/error
@@ -1705,7 +1705,6 @@ export class ActivityStore {
     if (this.closed || !intents.length)
       return {
         outcomes: [],
-        follows: [],
         retryAfterMs: 0,
         failed: false,
         sinceReadStarted: this.sinceStarted,
@@ -1714,13 +1713,12 @@ export class ActivityStore {
       intent.type === "carry_unread" ||
       intent.type === "carry_state" ||
       intent.type === "set_state" ||
-      intent.type === "set_follow" ||
       (intent.type === "mark_unread" &&
         Boolean(intent.target.rootId) &&
         intent.messageId === undefined);
     if (!intents.every(early))
       throw new Error(
-        "Only carryover, mute, follow, and manual thread unread intents skip the hold",
+        "Only carryover, mute, and manual thread unread intents skip the hold",
       );
     const epoch = this.epoch;
     this.carrying++;
@@ -1728,21 +1726,18 @@ export class ActivityStore {
     const job = async (): Promise<CarryResult> => {
       try {
         const outcomes: IntentOutcome[] = [];
-        const follows: RelayFollow[] = [];
         const gone = () => this.closed || epoch !== this.epoch;
         // Never treat an HTTP error (including request-level 400) as settled
         // carryover: the failed batch and the rest come back `unknown`, so
         // carryover retries instead of closing without carries.
-        const stop = (retryAfterMs: number, error?: unknown): CarryResult => {
+        const stop = (retryAfterMs: number): CarryResult => {
           outcomes.push(
             ...intents.slice(outcomes.length).map(() => "unknown" as const),
           );
           return {
             outcomes,
-            follows,
             retryAfterMs,
             failed: true,
-            error,
             sinceReadStarted: this.sinceStarted,
           };
         };
@@ -1772,13 +1767,11 @@ export class ActivityStore {
           if (echoed.length || stated) this.persist();
           this.emit();
           if (write.failed || write.retryAfterMs > 0)
-            return stop(write.retryAfterMs, write.error);
+            return stop(write.retryAfterMs);
           outcomes.push(...write.outcomes);
-          follows.push(...write.follows);
         }
         return {
           outcomes,
-          follows,
           retryAfterMs: 0,
           failed: false,
           sinceReadStarted: this.sinceStarted,

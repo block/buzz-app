@@ -266,6 +266,8 @@ export function createThreadFollowSync({
   let merged: ThreadFollows | undefined;
   /** The relay's own copy of the choices (`/buzz/v1`), when it keeps one. */
   let relay: RelayFollows | undefined;
+  /** The choices made in this window, which the relay sync sends at once. */
+  const tapped = new Map<string, FollowEntry>();
   let snapshot: FollowSyncSnapshot = { status: "loading", complete: false };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let sending: Promise<void> | undefined;
@@ -438,18 +440,15 @@ export function createThreadFollowSync({
   const NOT_READY = "Follow choices are not ready. Connect and try again.";
   const INCOMPLETE =
     "Follow choices can't sync without a complete read of this account";
-  /** The slots this installation owns. */
-  const ownCoordinates = (current: StoredFollows = stored) =>
-    current.slots.map(
-      (slot) =>
-        new Map(
-          Object.entries(slotPayload(current.state, slot, clientId).threads),
-        ) as ReadonlyMap<string, FollowEntry>,
-    );
   /** Every coordinate's choices. Each owned slot is its own source, so slots
    * merge by the protocol rule, never by iteration order. */
   function coordinates(current: StoredFollows = stored) {
-    const sources = ownCoordinates(current);
+    const sources: ReadonlyMap<string, FollowEntry>[] = current.slots.map(
+      (slot) =>
+        new Map(
+          Object.entries(slotPayload(current.state, slot, clientId).threads),
+        ),
+    );
     for (const head of Object.values(current.peers ?? {}))
       if (head.payload)
         sources.push(
@@ -813,13 +812,14 @@ export function createThreadFollowSync({
     read: choices,
     /** The synced choices with their times, for the relay's copy. */
     entries: () => mergeEntries(coordinates()),
-    /** The ones made on this device. */
-    own: () => mergeEntries(ownCoordinates()),
+    /** The ones made in this window. */
+    own: (): ReadonlyMap<string, FollowEntry> => tapped,
     /** Replaces what is known of the relay's copy. Unshown, it only dates a
      * new choice. Listeners hear only of a choice that shows differently. */
     setRelay(next: RelayFollows) {
-      const before = choices();
+      const before = showRelay ? choices() : undefined;
       relay = next;
+      if (!before) return;
       merged = undefined;
       const after = choices();
       if (
@@ -850,7 +850,7 @@ export function createThreadFollowSync({
         // gap: a later full recovery can retire it if the bounded read missed
         // a newer own head.
         if (!ready && snapshotted()) throw new Error(NOT_READY);
-        await save((current, journal) => {
+        const saved = await save((current, journal) => {
           if (ownUnreadable(current)) throw new Error(UNREADABLE);
           const placed = place(shared(current, journal), key, follow);
           // Later than the choice it replaces, even one from a faster clock
@@ -874,6 +874,8 @@ export function createThreadFollowSync({
             ),
           };
         });
+        const edit = saved.follows?.state.edits[key];
+        if (edit) tapped.set(key, edit.entry);
         settled();
         schedule();
       })();

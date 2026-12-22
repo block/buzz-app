@@ -55,7 +55,12 @@ import {
 } from "./quiet-agents";
 
 /** One active member channel evaluated by `unread.planCarryover`. */
-export type CarryoverChannel = Readonly<{ id: string; dm: boolean }>;
+export type CarryoverChannel = Readonly<{
+  id: string;
+  dm: boolean;
+  /** A Solo chat started here that the relay has not confirmed yet. */
+  pending?: true;
+}>;
 
 /** Engine-owned carryover plan result:
  * - `wait`: passive wait for engine signals (`subscribeEvidence`, roster, sync)

@@ -15,6 +15,7 @@ import { createFollowRelay, type FollowChoices } from "./activity-follows";
 import type { ActivityStore } from "./activity-store";
 import { liveMessage } from "./activity-unread";
 import type { RelayEvent } from "./events";
+import type { CarryoverChannel } from "./unread";
 
 /** The longest a reconnect waits before its `since` read, so clients that
  * reconnect together after a relay restart spread their reads. */
@@ -64,22 +65,17 @@ function liveObserver(
   };
 }
 
-/** Calls `gained` with the member channels just added, `loading` until the
- * list was once complete: these are not joins. */
+/** Calls `gained` with the member channels just added. */
 function joinWatcher(
   source: CarryoverSource,
-  gained: (ids: ReadonlySet<string>, loading: boolean) => void,
+  gained: (channels: readonly CarryoverChannel[]) => void,
 ) {
-  const ids = () => new Set(source.channels().map((channel) => channel.id));
-  let members = ids();
-  let loading = !source.confirmed();
+  let members = new Set(source.channels().map((channel) => channel.id));
   return () => {
-    const next = ids();
-    const added = new Set([...next].filter((id) => !members.has(id)));
-    const wasLoading = loading;
-    if (loading) loading = !source.confirmed();
-    members = next;
-    if (added.size) gained(added, wasLoading);
+    const channels = source.channels();
+    const added = channels.filter((channel) => !members.has(channel.id));
+    members = new Set(channels.map((channel) => channel.id));
+    if (added.length) gained(added);
   };
 }
 
@@ -111,8 +107,11 @@ export function bindRelayActivity({
   let closed = false;
   const sync = () => void store.sync();
   let followsDue = false;
+  /** With the channels known, so a later one is a join. */
+  const followsReady = () =>
+    store.relayStatus === "ready" && source.confirmed();
   const readFollows = () => {
-    if (!followsDue || store.relayStatus !== "ready") return;
+    if (!followsDue || !followsReady()) return;
     followsDue = false;
     void followRelay.read();
   };
@@ -147,9 +146,12 @@ export function bindRelayActivity({
       void carryover.run().then(checkMutesReady);
     });
   };
-  const joined = joinWatcher(source, (ids, loading) => {
+  const joined = joinWatcher(source, (added) => {
     sync();
-    followRelay.gained(ids, loading);
+    // A Solo chat started here has no earlier follows to read.
+    const joins = added.filter((channel) => !channel.pending);
+    if (joins.length)
+      followRelay.joined(new Set(joins.map((channel) => channel.id)));
   });
   const stops = [
     store.subscribe(() => {
@@ -162,6 +164,7 @@ export function bindRelayActivity({
     }),
     subscribeRoster(() => {
       joined();
+      readFollows();
       if (!store.isCarried) carry();
     }),
     subscribeMuted(() => {
@@ -174,7 +177,7 @@ export function bindRelayActivity({
   ];
   const onFocus = () => {
     void store.syncIfStale(FOCUS_SYNC_FLOOR_MS);
-    if (store.relayStatus === "ready") void followRelay.readIfStale();
+    if (followsReady()) void followRelay.readIfStale();
   };
   target?.addEventListener("focus", onFocus);
   catchUp();

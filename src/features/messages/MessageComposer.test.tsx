@@ -9062,7 +9062,9 @@ it("opens a draft mention’s identity actions from the editor keyboard", async 
   const reference = `[Honey](${profileTarget(first.pubkey)})`;
   h.fill(`${reference} hello`);
   expect(
-    within(editor).getByRole("img", { name: "Person Honey" }),
+    within(editor).getByRole("img", {
+      name: "Person Honey, won't be notified",
+    }),
   ).toBeVisible();
   act(() => editor.setSelectionRange(0, reference.length));
   fireEvent.keyDown(editor, { key: "F10", shiftKey: true });

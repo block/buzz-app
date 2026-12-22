@@ -15508,6 +15508,148 @@ describe("a turn closing or reloading the app stopped", () => {
       ]);
     });
 
+    it("asks about a turn its owner resumed after a change of harness that then failed signed out", async () => {
+      const identities: AgentIdentity[] = [echo];
+      const { app, ask, offered } = await open(true, { identities });
+      let renew = () => {};
+      const other = vi.fn(({ workingUntil }: Delivery<Config>) =>
+        workingUntil(
+          Promise.resolve({ ok: false, error: "Out", signedOut: true }),
+        ),
+      );
+      const register = (ctx: typeof app.ctx) =>
+        ctx
+          .extend({
+            pluginOwner: Object.freeze({ id: "other", revision: "one" }),
+          })
+          .agents.register<Config>({
+            id: "relay",
+            title: "Relay",
+            resumes: true,
+            credentialsRenewed: (listener) => {
+              renew = listener;
+              return () => {};
+            },
+            defaults: () => ({ config: { reply: "" } }),
+            run: other,
+          });
+      register(app.ctx);
+      app.live({ status: "retrying" });
+      await ask();
+      identities[0] = { ...echo, type: "other/relay" };
+      await app.service.refresh();
+      app.live({ status: "connected" });
+      await vi.advanceTimersByTimeAsync(STEADY);
+      expect(offered()).toEqual(["Echo"]);
+      expect(other).not.toHaveBeenCalled();
+      app.service.resumeInterrupted();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(other).toHaveBeenCalledOnce();
+      renew();
+      await vi.advanceTimersByTimeAsync(STEADY);
+      expect(offered()).toEqual(["Echo"]);
+      expect(other).toHaveBeenCalledOnce();
+      app.connect(false);
+      const next = await setup({
+        storage: reopen(app.storage),
+        identities,
+        resumes: true,
+        history: app.history,
+      });
+      register(next.ctx);
+      await vi.advanceTimersByTimeAsync(STEADY + 60_000);
+      expect(other).toHaveBeenCalledOnce();
+      expect(names(next.service.snapshot().interrupted)).toEqual(["Echo"]);
+    });
+
+    it.each([
+      ["with it", 0],
+      ["a minute before Buzz finds the relay down", 60_000],
+    ])(
+      "asks about a turn closing the app stopped, that its owner resumed and that failed %s",
+      async (_, before) => {
+        const { app, ask } = await open(false);
+        app.run.mockImplementation(({ workingUntil }) =>
+          workingUntil(new Promise(() => {})),
+        );
+        await ask();
+        app.connect(false);
+        const next = await setup({
+          storage: reopen(app.storage),
+          identities: [echo],
+          resumes: true,
+          history: app.history,
+          answer: fail,
+        });
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        if (!before)
+          next.run.mockImplementationOnce((delivery) => {
+            next.live({ status: "retrying" });
+            fail(delivery);
+          });
+        next.service.resumeInterrupted();
+        await vi.advanceTimersByTimeAsync(1_000 + before);
+        expect(next.run).toHaveBeenCalledOnce();
+        await next.storage.set(AUTO_RESUME_KEY, "on");
+        next.live({ status: "retrying" });
+        next.live({ status: "connected" });
+        await vi.advanceTimersByTimeAsync(STEADY + 1_000);
+        expect(next.run).toHaveBeenCalledOnce();
+        expect(names(next.service.snapshot().interrupted)).toEqual(["Echo"]);
+      },
+    );
+
+    it("remembers a turn it resumes though a newer request held it for a moment", async () => {
+      const { app, ask } = await open(true);
+      const random = vi.spyOn(Math, "random").mockReturnValue(0);
+      try {
+        app.live({ status: "retrying" });
+        app.live({ status: "connected" });
+        const first = await ask();
+        await vi.advanceTimersByTimeAsync(RELAY_STEADY_MS - 2_000);
+        // The lane is taken, so the next request waits, its thread unknown.
+        let handed = () => {};
+        app.run.mockImplementation(({ workingUntil }) =>
+          workingUntil(new Promise(() => {})),
+        );
+        app.run.mockImplementationOnce(
+          () => new Promise<void>((resolve) => (handed = resolve)),
+        );
+        await ask("Echo, one");
+        let scanned = () => {};
+        const scan = app.storage.scan.bind(app.storage);
+        vi.spyOn(app.storage, "scan").mockImplementationOnce(
+          async (...args) => {
+            await new Promise<void>((resolve) => (scanned = resolve));
+            return scan(...args);
+          },
+        );
+        let answer = () => {};
+        const read = vi.mocked(app.session.readRemote);
+        const found = read.getMockImplementation();
+        read.mockImplementation(async (...args) => {
+          if (args[0].some(({ ids }) => ids?.includes(first.id)))
+            await new Promise<void>((resolve) => (answer = resolve));
+          return (await found?.(...args)) ?? [];
+        });
+        await vi.advanceTimersByTimeAsync(3_000);
+        await ask("Echo, two");
+        scanned();
+        await vi.advanceTimersByTimeAsync(100);
+        // Both turn out to be in threads of their own.
+        handed();
+        await vi.advanceTimersByTimeAsync(1_000);
+        answer();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(resumedOf(app.run).at(-1)).toBe("Echo, go on (resumed)");
+        expect(
+          JSON.parse(app.storage.get(`${AUTO_RESUMED_PREFIX}${bot}`) ?? "[]"),
+        ).toContain(first.id);
+      } finally {
+        random.mockRestore();
+      }
+    });
+
     it("goes on resuming a turn not found yet when another fails again meanwhile", async () => {
       const { app, ask, offered } = await open(true);
       app.live({ status: "retrying" });

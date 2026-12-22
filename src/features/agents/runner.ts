@@ -441,6 +441,8 @@ type FailedTurn = {
   readonly entry: InterruptedTurns[string];
   /** When it failed, in seconds. */
   readonly at: number;
+  /** Given again already, so it asks if it was cut off. */
+  readonly resumed: boolean;
   /** It counts as cut off by a lost connection. */
   kept?: true;
 };
@@ -1667,6 +1669,7 @@ export class AgentRunners {
         continue;
       void this.mark(key, id, turn.entry);
       this.keepCutOff(turn);
+      if (turn.resumed) this.noteFailedAgain(key, id);
       this.host.failed?.(key, {
         ...relayAtFailure(connection, false, turn.at, now),
         at: turn.at,
@@ -3578,10 +3581,13 @@ export class AgentRunners {
    * after a lost connection, whoever resumed it: it never comes back twice by
    * itself, nor after a restart. */
   private askAgain(key: AgentKey, id: string) {
+    this.noteFailedAgain(key, id);
+    this.offerAgain(key, id);
+  }
+  private noteFailedAgain(key: AgentKey, id: string) {
     this.markCutOff(key, id, this.requests.get(`${key}:${id}`)?.conversation);
     this.alwaysAsk.add(`${key}:${id}`);
     this.setAsks(key, id, true);
-    this.offerAgain(key, id);
   }
   private offerAgain(key: AgentKey, id: string) {
     const entry = this.turns[key]?.[id];
@@ -6812,9 +6818,14 @@ export class AgentRunners {
       if (request) request.state = "settled";
       if (switched && mentionId)
         this.leave(runner.key, mentionId, entry(!!job.nativePlacement));
-      else if (resumable && signedOut && !outcome.ok)
+      else if (resumable && signedOut && !outcome.ok) {
         this.keepSignedOut(runner.key, resumable);
-      else if (resumable && failure && givenAgain)
+        if (givenAgain) this.noteFailedAgain(runner.key, resumable);
+      } else if (
+        resumable &&
+        failure &&
+        (givenAgain || (resumed && failure === "lost"))
+      )
         this.askAgain(runner.key, resumable);
       else if (resumable && failure) {
         const turn: FailedTurn = {
@@ -6823,6 +6834,7 @@ export class AgentRunners {
           type: runner.type?.key,
           entry: this.turns[runner.key]?.[resumable] ?? entry(true),
           at: seconds(),
+          resumed,
         };
         if (failure === "failed") this.unmark(runner.key, [resumable]);
         this.failedTurns.set(`${runner.key}:${resumable}`, turn);

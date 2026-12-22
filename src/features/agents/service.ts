@@ -3957,12 +3957,14 @@ export class AgentsService extends Service implements Agents {
           if (!next) return [];
           const still = saved[key] ?? {};
           return [
-            this.changeAsking(key, (before) => [
-              ...[...before].filter(
+            this.changeAsking(key, (before) => {
+              const kept = [...before].filter(
                 (id) => id in still || this.askingAdded.has(`${key}:${id}`),
-              ),
-              ...next,
-            ]),
+              );
+              // Resumed now, they stay, also ones that asked for a while.
+              for (const id of next) this.askingAdded.delete(`${key}:${id}`);
+              return [...kept, ...next];
+            }),
           ];
         }),
       );

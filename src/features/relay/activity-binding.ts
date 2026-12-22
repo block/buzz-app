@@ -113,6 +113,7 @@ export function bindRelayActivity({
   const followsReady = () =>
     store.relayStatus === "ready" && source.confirmed();
   const readFollows = () => {
+    if (!followsDue && !focused) return;
     if (catchingUp || !followsReady()) return;
     if (followsDue) void followRelay.read();
     else if (focused) followRelay.readIfStale();

@@ -346,10 +346,11 @@ it("a join during a read is followed by one from the start", async () => {
   expect(h.known()).toEqual({ [KEY]: { follow: "followed", at: 1 } });
 });
 
-it("a join during a read or an import sends nothing more before its own read", async () => {
+it("a join during a read or an import pauses the import until its own read", async () => {
   const roots = Array.from({ length: 101 }, (_, index) =>
     index.toString(16).padStart(64, "0"),
   );
+  const last = roots[100] as string;
   const h = harness(
     Object.fromEntries(
       roots.map((root) => [`${CHANNEL}:${root}`, { follow: true, at: 80 }]),
@@ -363,20 +364,57 @@ it("a join during a read or an import sends nothing more before its own read", a
   await reading;
   await h.settle();
   expect(h.sent()).toEqual([]);
-  // Its own read, then a second join while the first batch is out.
+  // Its own read, then a second join and its read while the first batch is out.
   const held = holdWrites(h.relay);
   h.relay.read(page([], 3));
   await h.follows.read();
   await held.arrived();
   h.follows.joined(new Set([CHANNEL]));
+  let answer = () => {};
+  vi.spyOn(h.store, "readFollows").mockReturnValueOnce(
+    new Promise((resolve) => {
+      answer = () =>
+        resolve({
+          follows: [
+            { channelId: CHANNEL, rootId: last, follow: "followed", at: 80 },
+          ],
+          next: 4,
+          more: false,
+          reset: false,
+        });
+    }),
+  );
+  const rereading = h.follows.read();
   h.relay.write({ outcomes: Array(100).fill("applied"), rows: [] });
   held.release();
   await h.settle();
   expect(held.waiting()).toBe(false);
-  h.relay.read(page([wire("followed", 80, roots[100])], 4));
+  answer();
+  await rereading;
+  await h.settle();
+  expect(held.waiting()).toBe(false);
+  expect(h.sent()).toHaveLength(1);
+});
+
+it("after a join, only a choice made here goes out before the read from the start", async () => {
+  const joined = `${DM}:${ROOT}`;
+  const peer = `${CHANNEL}:${hex("1")}`;
+  const h = harness({ [joined]: { follow: true, at: 80 } });
+  h.relay.read(page([], 3));
+  await h.follows.read();
+  h.channels.push({ id: DM, dm: false });
+  h.follows.joined(new Set([DM]));
+  h.peer(peer, { follow: true, at: 80 });
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  h.choose(KEY, { follow: false, at: 90 });
+  await h.settle();
+  expect(h.sent()).toEqual([[intent("unfollowed", 90)]]);
+  expect(h.paths()).toHaveLength(1);
+  h.relay.read(page([], 4));
+  h.relay.write({ outcomes: ["applied", "applied"], rows: [] });
   await h.follows.read();
   await h.settle();
-  expect(h.sent()).toHaveLength(1);
+  expect(h.sent()[1]).toHaveLength(2);
 });
 
 it("sends nothing to a relay that does not sync follows", async () => {

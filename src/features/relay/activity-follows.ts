@@ -76,6 +76,8 @@ export function createFollowRelay({
    * `invalid` mid-rollout goes out with the next session. */
   const refused = new Map<string, FollowEntry & { blocked: boolean }>();
   let after = 0;
+  /** A join's read from the start is due. Until it starts, only choices made
+   * in this window go out. */
   let restart = false;
   let loaded = false;
   /** Something learned is not published yet, maybe from a read cut short. */
@@ -158,9 +160,12 @@ export function createFollowRelay({
     sending = true;
     let sent = false;
     try {
-      // A join meanwhile waits for its own read.
-      for (let batch = due(from); loaded && batch.length; batch = due(from)) {
-        batch = batch.slice(0, ACTIVITY_MAX_INTENTS);
+      while (loaded) {
+        const batch = due(restart ? choices.own() : from).slice(
+          0,
+          ACTIVITY_MAX_INTENTS,
+        );
+        if (!batch.length) break;
         const result = await store.sendFollows(
           batch.map(({ intent }) => intent),
         );
@@ -198,11 +203,14 @@ export function createFollowRelay({
     if (closed || !loaded || reading || sending || timer) return;
     const own = choices.own();
     if (due(own).length) void send(own);
-    else if (due(choices.entries()).length) void read();
+    else if (!restart && due(choices.entries()).length) void read();
   }
 
   async function pages() {
-    if (restart) after = 0;
+    if (restart) {
+      after = 0;
+      loaded = false;
+    }
     restart = false;
     for (let page = 0; page < READ_PAGES; page++) {
       const read = await store.readFollows(after);
@@ -218,7 +226,7 @@ export function createFollowRelay({
       after = read.next;
       if (!read.more) break;
     }
-    loaded = !restart;
+    loaded = true;
     readAt = now();
     publish();
   }
@@ -262,13 +270,11 @@ export function createFollowRelay({
     readIfStale: () =>
       reading || now() - readAt < FOLLOWS_READ_FLOOR_MS ? check() : void read(),
     /** The viewer joined these. Earlier choices in them are behind the
-     * position already read, so the next read is from the start,
-     * and nothing is sent before it. */
+     * position already read, so the next read is from the start. */
     joined(channelIds: ReadonlySet<string>) {
       for (const [key, { blocked }] of refused)
         if (blocked && channelIds.has(channelOf(key))) refused.delete(key);
       restart = true;
-      loaded = false;
     },
     dispose() {
       closed = true;

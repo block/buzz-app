@@ -1810,8 +1810,20 @@ export function EditableInput({
       if (
         existing.size === requested.size &&
         [...existing].every((key) => requested.has(key))
-      )
+      ) {
+        // The same people, now a set's: marked where they are, which is not an
+        // edit for Undo to take back.
+        if (!recipients.every((person) => person.automatic)) return true;
+        const tr = editor.state.tr;
+        for (const { node, from } of source.tokens)
+          if (node.attrs.recipient && !node.attrs.recipient.automatic)
+            tr.setNodeAttribute(from, "recipient", {
+              ...node.attrs.recipient,
+              automatic: true,
+            });
+        if (tr.docChanged) editor.dispatch(tr.setMeta("addToHistory", false));
         return true;
+      }
       const added = recipients.filter((person) => !existing.has(person.pubkey));
       const tr = closeHistory(editor.state.tr);
       deleteMentions(tr, source, (pubkey) => !requested.has(pubkey));

@@ -264,7 +264,8 @@ export function addressingOnly(value: MentionDraft): boolean {
     return false;
   return !withoutSpans(value.text, value.recipients).trim();
 }
-/** Prefill exact, already-selected identities; never infer recipients from prose. */
+/** Prefill exact, already-selected identities; never infer recipients from prose.
+ * Whoever a set suggested stays suggested, unless the viewer tagged them too. */
 export function followupDraft(
   recipients: readonly MentionRecipient[],
 ): MentionDraft {
@@ -276,7 +277,16 @@ export function followupDraft(
     const text = `@${name} `;
     if (start + text.length > 16000) break;
     next.text += text;
-    spans.push({ pubkey, name, start, end: next.text.length - 1 });
+    const automatic = recipients.every(
+      (item) => item.pubkey !== pubkey || item.automatic,
+    );
+    spans.push({
+      pubkey,
+      name,
+      start,
+      end: next.text.length - 1,
+      ...(automatic ? { automatic } : {}),
+    });
   }
   return mentionDraft({ text: next.text, recipients: spans });
 }

@@ -8,7 +8,12 @@ import {
 import { composerMarkdown } from "./composer-markdown";
 import { profileMentionParts } from "./profile-mentions";
 import { profileTarget } from "../profiles/target";
-import { mentionDraft } from "./mention-draft";
+import {
+  mentionDraft,
+  type MentionDraft,
+  type MentionRecipient,
+} from "./mention-draft";
+import type { Node as EditorNode } from "prosemirror-model";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
@@ -20,6 +25,7 @@ const paragraph = (...children: ReturnType<typeof schema.text>[]) =>
 const bold = (text: string) => schema.text(text, [schema.marks.bold.create()]);
 const doc = (...blocks: ReturnType<typeof paragraph>[]) =>
   schema.nodes.doc.create(null, blocks);
+const chipText = (node: EditorNode) => String(node.attrs.source);
 const serialize = (...children: ReturnType<typeof schema.text>[]) =>
   composerMarkdown(projectComposerDocument(doc(paragraph(...children))).draft);
 
@@ -105,7 +111,11 @@ describe("composer document boundary", () => {
       { ...dan, start: 10, end: 14 },
     ]);
     expect(mixedDraft.quiet).toEqual([{ ...bea, start: 19, end: 23 }]);
-    expect(readComposerDocument(mixedDraft, []).eq(mixed)).toBe(true);
+    // A suggested tag edited as text comes back as its chip, with its text.
+    const reopened = readComposerDocument(mixedDraft, []);
+    expect(reopened.textBetween(0, reopened.content.size, "\n", chipText)).toBe(
+      mixedDraft.text,
+    );
     expect(composerMarkdown(mixedDraft)).toBe("@Ada @Cam @Dan ask @Bea");
   });
   it("uses document text as authoritative and rejects malformed snapshots", () => {
@@ -855,3 +865,82 @@ it.each(["chat", "document"] as const)(
     expect(readComposerDocument(draft, []).eq(original)).toBe(true);
   },
 );
+
+describe("a tag a set suggested", () => {
+  const ada = { pubkey: "a".repeat(64), name: "Ada" };
+  const bea = { pubkey: "b".repeat(64), name: "Bea" };
+  const chip = (recipient: MentionRecipient) =>
+    schema.nodes.token.create({
+      source: `@${recipient.name}`,
+      recipient,
+    });
+  const draftOf = (...content: (string | EditorNode)[]) =>
+    projectComposerDocument(
+      doc(
+        paragraph(
+          ...content.map((item) =>
+            typeof item === "string" ? schema.text(item) : item,
+          ),
+        ),
+      ),
+    ).draft;
+  /** What a build that drops attributes it doesn't know reads. */
+  const earlierBuild = (draft: MentionDraft) =>
+    mentionDraft(
+      JSON.parse(JSON.stringify(draft), (key, value) =>
+        key === "suggestion" || key === "automatic" ? undefined : value,
+      ),
+    );
+
+  it.each<[string, (string | EditorNode)[]]>([
+    ["before the words", [chip({ ...ada, automatic: true }), " please look"]],
+    [
+      "inside a sentence",
+      ["ask ", chip({ ...ada, automatic: true }), " about it"],
+    ],
+    ["after the words", ["for ", chip({ ...ada, automatic: true })]],
+  ])(
+    "reopens as it was, and an earlier build reads only its text: %s",
+    (_where, content) => {
+      const draft = draftOf(...content);
+      const reopened = mentionDraft(JSON.parse(JSON.stringify(draft)));
+      expect(reopened.text).toBe(draft.text);
+      expect(reopened.recipients).toEqual(draft.recipients);
+      expect(reopened.recipients[0]?.automatic).toBe(true);
+      const earlier = earlierBuild(draft);
+      expect(earlier.text).toBe(draft.text);
+      expect(earlier.recipients).toEqual([]);
+    },
+  );
+
+  it("keeps the words of a suggested tag the viewer edited, notifying no one it no longer names", () => {
+    const mark = schema.marks.recipient.create({ ...ada, automatic: true });
+    const edited = draftOf("ask ", schema.text("@Ad", [mark]), " about it");
+    for (const draft of [
+      mentionDraft(JSON.parse(JSON.stringify(edited))),
+      earlierBuild(edited),
+    ]) {
+      expect(draft.text).toBe("ask @Ad about it");
+      expect(draft.recipients).toEqual([]);
+    }
+  });
+
+  it("leaves tags from the viewer and the history to every build", () => {
+    const draft = draftOf(
+      chip({ ...ada, automatic: true }),
+      " and ",
+      chip(bea),
+    );
+    expect(earlierBuild(draft).recipients.map(({ pubkey }) => pubkey)).toEqual([
+      bea.pubkey,
+    ]);
+    expect(
+      mentionDraft(JSON.parse(JSON.stringify(draft))).recipients.map(
+        ({ pubkey, automatic }) => [pubkey, !!automatic],
+      ),
+    ).toEqual([
+      [ada.pubkey, true],
+      [bea.pubkey, false],
+    ]);
+  });
+});

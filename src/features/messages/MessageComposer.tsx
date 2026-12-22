@@ -3738,11 +3738,11 @@ function Composer({
     recipientSetActive.current = true;
     const recipients = suggested();
     if (routing) showRoute(recipients);
-    else if (
-      routedKey(valueRef.current.recipients) !== routedKey(recipients) ||
-      // Seeded another way, as by a send: mark them as the set's.
-      valueRef.current.recipients.some((person) => !person.automatic)
-    ) {
+    else if (routedKey(valueRef.current.recipients) === routedKey(recipients)) {
+      // Seeded another way, as by the history: they are the set's now.
+      if (valueRef.current.recipients.some((person) => !person.automatic))
+        prefill(() => replaceRecipients(recipients));
+    } else {
       // Rebuild our own tags through the editor's prefill path: its ordinary
       // replacement keeps existing keys, including their old names and order.
       prefill(() => replaceRecipients([]) && replaceRecipients(recipients));

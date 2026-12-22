@@ -11541,6 +11541,63 @@ it("leaves a latest-message set empty in a thread only an agent wrote in, where 
   expect(h.input()).toHaveValue("@Ada ");
 });
 
+it("restores cleared text with one Undo after a set matches the tag already there", async () => {
+  const viewer = "e".repeat(64);
+  const defaults = pluginDefault();
+  const h = mount({ extensions: defaults.extensions }, undefined, viewer);
+  h.setProfiles(new Map([[first.pubkey, { name: "Ada", isAgent: true }]]));
+  h.setRows([editableMessage({ authorId: viewer, mentions: [first.pubkey] })]);
+  expect(h.input()).toHaveValue("@Ada ");
+  act(() => {
+    h.input().focus();
+    h.input().setSelectionRange(5, 5);
+  });
+  await h.user.keyboard("My words");
+  defaults.answer({ source: "latest-message" });
+  await h.user.keyboard("{Control>}a{/Control}{Backspace}");
+  expect(h.input()).toHaveValue("@Ada ");
+  act(() => h.input().undo(false));
+  expect(h.input()).toHaveValue("@Ada My words");
+});
+
+it.each(["before", "after"])(
+  "reopens a draft with text typed %s a set's tag unchanged, and Undo leaves it alone",
+  (where) => {
+    const h = mount();
+    h.setProfiles(new Map([[first.pubkey, { name: "Ada", isAgent: true }]]));
+    h.setWorkspaceDefault([first.pubkey]);
+    const at = where === "before" ? 0 : 5;
+    act(() => {
+      h.input().setSelectionRange(at, at);
+      h.commands().insertText(where === "before" ? "Ask " : "please look");
+    });
+    const text = where === "before" ? "Ask @Ada " : "@Ada please look";
+    expect(h.input()).toHaveValue(text);
+    h.remount();
+    expect(h.input()).toHaveValue(text);
+    expect(h.commands().recipients.map(({ pubkey }) => pubkey)).toEqual([
+      first.pubkey,
+    ]);
+    act(() => h.input().undo(false));
+    expect(h.input()).toHaveValue(text);
+  },
+);
+
+it("keeps the tag left after a send a suggestion while its set has not answered again", () => {
+  const ada = { pubkey: first.pubkey, name: "Ada" };
+  const bea = { pubkey: second.pubkey, name: "Bea" };
+  expect(
+    followupDraft([
+      { ...ada, automatic: true },
+      { ...bea, automatic: true },
+      bea,
+    ]).recipients.map(({ name, automatic }) => [name, !!automatic]),
+  ).toEqual([
+    ["Ada", true],
+    ["Bea", false],
+  ]);
+});
+
 it("edits the last message with Up from an untouched recipient set, then follows later answers", () => {
   const viewer = "e".repeat(64);
   const own = editableMessage({

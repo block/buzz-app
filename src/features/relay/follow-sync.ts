@@ -340,34 +340,24 @@ export function mergeEntries(
     }
   return best;
 }
-/** What the relay's own copy of the choices holds. */
-export type RelayFollows = Readonly<{
-  follows: ReadonlyMap<string, RelayFollow>;
-  /** Whether the relay can hold a choice. Set once it has been read and sent
-   * every choice it lacked, so it alone decides those. */
-  holds?: (key: string, entry: FollowEntry) => boolean;
-}>;
+/** The relay's own copy of the choices, by `channel:root`. */
+export type RelayFollows = ReadonlyMap<string, RelayFollow>;
 /** Whether a choice is newer than the relay's: unfollow on ties. */
 export const outdates = (entry: FollowEntry, relay: RelayFollow | undefined) =>
   !relay ||
   entry.at > relay.at ||
   (entry.at === relay.at && !entry.follow && relay.follow !== "unfollowed");
-/** The relay's choices, with the ones made on this device that it has not
- * confirmed and those it cannot hold. Until it `holds` any, every newer synced
- * choice, so none vanish before the first import. */
+/** The newest choice of each thread, from the relay or synced. */
 export function relayChoices(
-  { follows, holds }: RelayFollows,
+  follows: RelayFollows,
   synced: ReadonlyMap<string, FollowEntry>,
-  own: ReadonlyMap<string, FollowEntry>,
 ): Map<string, boolean> {
   const out = new Map<string, boolean>();
   // `auto` is no choice, but outdates the ones before it.
   for (const [key, { follow }] of follows)
     if (follow !== "auto") out.set(key, follow === "followed");
-  for (const [key, entry] of synced) {
-    const shown = holds?.(key, entry) ? own.get(key) : entry;
-    if (shown && outdates(shown, follows.get(key))) out.set(key, shown.follow);
-  }
+  for (const [key, entry] of synced)
+    if (outdates(entry, follows.get(key))) out.set(key, entry.follow);
   return out;
 }
 export const mergeFollows = (

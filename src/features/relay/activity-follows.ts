@@ -91,43 +91,16 @@ export function createFollowRelay({
   /** Keeps the newer choice: a read and a write's answer can cross. */
   const learn = (follow: RelayFollow) => {
     const key = keyOf(follow);
-    const have = known.get(key);
-    const stands =
-      have &&
-      (have.at > follow.at ||
-        (have.at === follow.at &&
-          (have.follow === follow.follow || have.follow === "unfollowed")));
-    if (stands || !dated(follow.at)) return;
+    const entry = { follow: follow.follow !== "unfollowed", at: follow.at };
+    if (!outdates(entry, known.get(key)) || !dated(follow.at)) return;
     known.set(key, follow);
     changed = true;
-  };
-  /** Whether the relay can hold this choice: in a channel the viewer is in,
-   * and not a DM, where it takes no unfollow. */
-  const holder = () => {
-    const dm = new Map(channels().map((channel) => [channel.id, channel.dm]));
-    return (key: string, entry: FollowEntry) => {
-      const channelId = channelOf(key);
-      return (
-        dm.get(channelId) === false &&
-        isActivityChannelUuid(channelId) &&
-        dated(entry.at) &&
-        refused.get(key)?.at !== entry.at
-      );
-    };
   };
 
   const publish = () => {
     if (!changed) return;
     changed = false;
-    choices.setRelay({
-      follows: new Map(known),
-      ...(settled ? { holds: holder() } : {}),
-    });
-  };
-  const settle = (next: boolean) => {
-    if (settled === next) return;
-    settled = next;
-    changed = true;
+    choices.setRelay(new Map(known));
   };
   /** One timer for both directions: a retry reads, then sends. A refusal for
    * good sends nothing more until a later trigger reads. */
@@ -148,16 +121,23 @@ export function createFollowRelay({
     );
   };
 
-  /** The choices among `entries` that the relay could hold and lacks. */
+  /** The choices among `entries` that the relay lacks and could hold: in a
+   * channel the viewer is in, and not a DM, where it takes no unfollow. */
   function due(entries: ReadonlyMap<string, FollowEntry>) {
     const candidates = [...entries].filter(([key, entry]) =>
       outdates(entry, known.get(key)),
     );
     if (!candidates.length) return [];
-    const holds = holder();
+    const dm = new Map(channels().map((channel) => [channel.id, channel.dm]));
     return candidates.flatMap(([key, entry]) => {
-      if (!holds(key, entry)) return [];
       const [channelId = "", rootId = ""] = key.split(":");
+      if (
+        dm.get(channelId) !== false ||
+        !isActivityChannelUuid(channelId) ||
+        !dated(entry.at) ||
+        refused.get(key)?.at === entry.at
+      )
+        return [];
       const intent = {
         type: "set_follow",
         target: { channelId, rootId },
@@ -188,10 +168,8 @@ export function createFollowRelay({
           if (outcome === "unknown") unknown = true;
           else if (outcome === "applied")
             learn({ ...intent.target, follow: intent.follow, at: intent.at });
-          else {
+          else
             refused.set(key, { at: intent.at, blocked: outcome === "blocked" });
-            changed = true;
-          }
         });
         // A newer choice made elsewhere may have stood instead.
         result.follows.forEach(learn);
@@ -200,7 +178,7 @@ export function createFollowRelay({
       }
       // Only here: a read that works says nothing about a write that fails.
       failures = 0;
-      if (entries === choices.entries) settle(true);
+      if (entries === choices.entries) settled = true;
     } finally {
       sending = false;
       if (!closed) publish();
@@ -239,7 +217,7 @@ export function createFollowRelay({
         after = 0;
         known.clear();
         changed = true;
-        settle(false);
+        settled = false;
         continue;
       }
       read.follows.forEach(learn);
@@ -289,7 +267,7 @@ export function createFollowRelay({
      * joins: the first read covers them. Earlier choices in one just joined
      * are behind the position already read, so this reads from the start. */
     gained(channelIds: ReadonlySet<string>, loading: boolean) {
-      settle(false);
+      settled = false;
       if (loading) return check();
       for (const [key, { blocked }] of refused)
         if (blocked && channelIds.has(channelOf(key))) refused.delete(key);

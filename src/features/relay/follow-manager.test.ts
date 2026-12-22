@@ -1206,11 +1206,9 @@ it.each([true, false])(
     const sync = setup(r, { now: 1000 }, { showRelay });
     await sync.refresh();
     const [channelId = "", rootId = ""] = K.split(":");
-    sync.setRelay({
-      follows: new Map([
-        [K, { channelId, rootId, follow: "followed", at: 1040 }],
-      ]),
-    });
+    sync.setRelay(
+      new Map([[K, { channelId, rootId, follow: "followed", at: 1040 }]]),
+    );
     expect(sync.read().get(K)).toBe(showRelay ? true : undefined);
     // The relay's copy is not a choice of this device's own.
     expect(sync.entries().size).toBe(0);
@@ -1219,6 +1217,13 @@ it.each([true, false])(
     expect(sync.entries().get(K)).toMatchObject({ follow: false, at: 1041 });
     await sync.set(K, true);
     expect(sync.entries().get(K)).toMatchObject({ follow: true, at: 1042 });
+    // The relay confirming it changes nothing on screen.
+    const heard = vi.fn();
+    sync.subscribe(heard);
+    sync.setRelay(
+      new Map([[K, { channelId, rootId, follow: "followed", at: 1042 }]]),
+    );
+    expect(heard).not.toHaveBeenCalled();
     // The event itself is still stamped by the clock.
     await sync.flush();
     expect(r.published[0]?.created_at).toBeLessThan(1040);

@@ -87,16 +87,14 @@ function harness(
     published: () => seen.length,
     known: () =>
       Object.fromEntries(
-        [...(seen.at(-1)?.follows ?? [])].map(([key, { follow, at }]) => [
+        [...(seen.at(-1) ?? [])].map(([key, { follow, at }]) => [
           key,
           { follow, at },
         ]),
       ),
     /** What the app shows. */
     shown: () =>
-      Object.fromEntries(
-        relayChoices(seen.at(-1) ?? { follows: new Map() }, entries, own),
-      ),
+      Object.fromEntries(relayChoices(seen.at(-1) ?? new Map(), entries)),
     choose(key: string, entry: FollowEntry) {
       own.set(key, entry);
       entries.set(key, entry);
@@ -182,15 +180,19 @@ it("sends a live choice once, and takes the newer one the relay kept", async () 
   expect(h.known()).toEqual({ [KEY]: { follow: "unfollowed", at: 90 } });
 });
 
-it.each([80, 90])(
-  "a write's older answer does not undo an unfollow read meanwhile (at %i)",
-  async (at) => {
+it.each([
+  ["unfollowed", 80],
+  ["unfollowed", 90],
+  ["auto", 80],
+])(
+  "a write's older answer does not undo a choice read meanwhile (%s at %i)",
+  async (follow, at) => {
     const h = harness({ [KEY]: { follow: true, at: 80 } });
     const held = holdWrites(h.relay);
     h.relay.read(page([], 3));
     await h.follows.read();
     await held.arrived();
-    h.relay.read(page([wire("unfollowed", at)], 5));
+    h.relay.read(page([wire(follow, at)], 5));
     await h.follows.read();
     h.relay.write({
       outcomes: ["applied"],
@@ -199,7 +201,7 @@ it.each([80, 90])(
     });
     held.release();
     await h.settle();
-    expect(h.known()).toEqual({ [KEY]: { follow: "unfollowed", at } });
+    expect(h.known()).toEqual({ [KEY]: { follow, at } });
     expect(h.sent()).toHaveLength(1);
   },
 );
@@ -448,7 +450,7 @@ it("reads follows after a working list read, on each reconnect and join, and on 
   bound.dispose();
 });
 
-it("shows synced choices until the import is done, then the relay's and this device's own", async () => {
+it("shows the newest choice, the relay's or a synced one", async () => {
   const [other, dm] = ["1", "2"].map(hex) as [string, string];
   const OTHER = `${CHANNEL}:${other}`;
   const h = harness({ [KEY]: { follow: true, at: 10 } });
@@ -490,12 +492,16 @@ it("reads for a choice from another device, and sends it only if the relay lacks
   expect(h.sent()).toEqual([]);
   expect(h.shown()).toEqual({ [KEY]: true });
 
-  h.relay.read(page([], 5));
-  h.relay.write({ outcomes: ["applied"], rows: [] });
+  h.relay.read({}, { status: 503 });
   h.peer(KEY, { follow: false, at: 60 });
   await h.settle();
-  expect(h.sent()).toEqual([[intent("unfollowed", 60)]]);
+  // Shown though the read for it failed.
   expect(h.shown()).toEqual({ [KEY]: false });
+  expect(h.sent()).toEqual([]);
+  h.relay.read(page([], 5));
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.sent()).toEqual([[intent("unfollowed", 60)]]);
 });
 
 it("does not publish a read that brings nothing new", async () => {

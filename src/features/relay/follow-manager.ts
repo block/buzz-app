@@ -461,16 +461,12 @@ export function createThreadFollowSync({
     return sources;
   }
   /** Merged choices of every coordinate (rules: greater `at`, unfollow ties),
-   * or the relay's when shown. */
+   * and the relay's when shown. */
   function choices(): ThreadFollows {
     if (merged) return merged;
     const out =
       showRelay && relay
-        ? relayChoices(
-            relay,
-            mergeEntries(coordinates()),
-            mergeEntries(ownCoordinates()),
-          )
+        ? relayChoices(relay, mergeEntries(coordinates()))
         : mergeFollows(coordinates());
     // Before the first complete load, device-local choices still apply.
     if (!stored.imported)
@@ -820,10 +816,17 @@ export function createThreadFollowSync({
     /** The ones made on this device. */
     own: () => mergeEntries(ownCoordinates()),
     /** Replaces what is known of the relay's copy. Unshown, it only dates a
-     * new choice. */
+     * new choice. Listeners hear only of a choice that shows differently. */
     setRelay(next: RelayFollows) {
+      const before = choices();
       relay = next;
-      if (showRelay) emit();
+      merged = undefined;
+      const after = choices();
+      if (
+        after.size !== before.size ||
+        [...after].some(([key, follow]) => before.get(key) !== follow)
+      )
+        emit();
     },
     /** Legacy whole-map write: unsupported once synced. */
     write(next: ThreadFollows) {
@@ -854,7 +857,7 @@ export function createThreadFollowSync({
           // or this same second, so it wins the merge everywhere.
           const replaced = Math.max(
             mergeEntries(coordinates(current)).get(key)?.at ?? -1,
-            relay?.follows.get(key)?.at ?? -1,
+            relay?.get(key)?.at ?? -1,
           );
           const at = now();
           return {

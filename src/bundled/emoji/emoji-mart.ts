@@ -277,6 +277,16 @@ export function mountEmojiMart({
   const themeObserver = new MutationObserver(syncAppearance);
   // Like the legacy picker, own search focus/corrections after async shadow render.
   const root = picker.shadowRoot;
+  // A failed thumbnail can stay mounted across opens, even if the request
+  // finishes while the picker is detached. Retry only on the next open.
+  let failedThumbnail = false;
+  root?.addEventListener(
+    "error",
+    (event) => {
+      if (event.target instanceof HTMLImageElement) failedThumbnail = true;
+    },
+    true,
+  );
   const navigationStyle = doc.createElement("style");
   navigationStyle.textContent = `
     :host {
@@ -958,6 +968,17 @@ ${[1, 2, 3, 4, 5, 6].map((tone) => `    .menu .skin-tone-${tone}::before { conte
     container.appendChild(picker);
     const input = searchInput();
     if (component && input) {
+      if (failedThumbnail) {
+        failedThumbnail = false;
+        for (const image of root?.querySelectorAll("img") ?? []) {
+          const src = image.getAttribute("src");
+          if (src && image.complete && !image.naturalWidth) {
+            // WebKit ignores a direct reassignment of the same URL.
+            image.removeAttribute("src");
+            image.src = src;
+          }
+        }
+      }
       const menuRoot = root?.querySelector<HTMLElement>("#root");
       for (const name of toneOptions) menuRoot?.style.removeProperty(name);
       input.value = "";

@@ -1199,7 +1199,9 @@ export class ActivityStore {
       if (live.size) {
         for (const [key, update] of live) {
           const current = filled.rows.get(key);
-          if (!current) continue;
+          // The page may hold a newer change than a mark, made elsewhere. The
+          // read that follows the mark brings it if the page is older.
+          if (!current || update.definite?.state === "marked") continue;
           filled.put(this.mergeRow(current, update), true);
         }
         filled.trim();

@@ -1008,6 +1008,35 @@ test("a read answered before a mark does not undo it, and the next one asks from
   expect(second).toBe(first);
 });
 
+test("a list read from page one replaces a mark made meanwhile, and the next read settles it", async () => {
+  const { relay, store } = loaded([conversationRow(CHANNEL)]);
+  await store.sync();
+  relay.read({ rows: [], reset: true, marker: null });
+  const gate = holdReads(relay);
+  void store.sync();
+  await gate.arrived();
+  gate.release();
+  relay.read(firstPage([conversationRow(CHANNEL)], { marker: "300.0" }));
+  await gate.arrived();
+  relay.write(applied(1));
+  await store.send([through(CHANNEL)]);
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false);
+  gate.release();
+  await gate.arrived();
+  // Another device may have marked it unread after this mark.
+  expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(true);
+  relay.read({
+    rows: [conversationRow(CHANNEL, { unread: false })],
+    totals: totals(),
+    marker: "300.1",
+  });
+  gate.release();
+  await vi.waitFor(() =>
+    expect(row(store, `channel:${CHANNEL}`)?.unread).toBe(false),
+  );
+  expect(relay.reads().at(-1)?.path).toContain("since=300.0");
+});
+
 test("a held since response preserves newer live updates and reconciles totals", async () => {
   const mine = { ...message, id: hex("e"), pubkey: ME, own: true };
   const otherChannel = "22222222-2222-2222-2222-222222222222";

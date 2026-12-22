@@ -292,7 +292,8 @@ function failuresTold(prior: Watch, { head, settled, failed }: PullSnapshot) {
     ? (prior.failing ?? [])
     : undefined;
   // One that is no longer failed is told again if it fails again. Workflows
-  // can share a check name, so each one told accounts for one failure.
+  // can share a check name, so each one told accounts for one failure. Names
+  // alone miss one that fails in the read where its told namesake recovers.
   const unheard = [...failed];
   const failing = told?.filter((name) => {
     const at = unheard.indexOf(name);

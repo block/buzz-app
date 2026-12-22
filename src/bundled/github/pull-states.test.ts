@@ -1275,6 +1275,11 @@ it.each([
     { failed: ["gate"], finished: ["gate", "gate"], pending: ["gate"] },
   ],
   [
+    "a failure of another check in an older run",
+    [ran(1, "lint", "FAILURE"), ran(2, "unit", "SUCCESS")],
+    { failed: ["lint"], finished: ["lint", "unit"], pending: [] },
+  ],
+  [
     "a failure whose newer run skipped the check",
     [ran(1, "unit", "FAILURE"), ran(2, "unit", "SKIPPED")],
     { failed: ["unit"], finished: ["unit", "unit"], pending: [] },

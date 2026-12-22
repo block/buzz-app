@@ -500,7 +500,11 @@ function runOf(node: Node) {
 
 /** `contexts` without what a newer run of the same check replaced: GitHub
  * keeps listing an older run's failed or cancelled check. A run that skipped
- * the check replaces nothing, and one run can list a name twice. */
+ * the check replaces nothing, and one run can list a name twice.
+ *
+ * The newest run is not always the one that counts: an older run can be rerun
+ * after it, and another pull request on the same commit has runs of its own.
+ * A failure in the older one is then missed. */
 function latestOf(contexts: readonly Node[]) {
   const latest = new Map<string, number>();
   for (const node of contexts) {

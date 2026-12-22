@@ -515,7 +515,7 @@ it("restores the selected native community and recovers discovery failure withou
   expect(fetch).not.toHaveBeenCalled();
 });
 
-async function usernameLinkSetup(refused = false) {
+async function usernameLinkSetup(failure?: "sign-in" | "roster") {
   await services.dispose();
   vi.stubEnv("VITE_BUZZ_LIVE", "0");
   vi.mocked(isTauri).mockReturnValue(true);
@@ -579,13 +579,23 @@ async function usernameLinkSetup(refused = false) {
     if (command === "keep_awake_set") return null;
     if (command === "deep_link_watch") return null;
     if (command === "federated_identity_ask_again") {
-      if (args && "relay" in args && args.relay === target) refused = false;
+      if (
+        args &&
+        "relay" in args &&
+        args.relay === target &&
+        failure === "sign-in"
+      )
+        failure = undefined;
       return null;
     }
     if (command === "relay_http") {
       const request = args as { community: string; path: string; body: string };
-      if (request.community === target && request.path === "/query" && refused)
-        return { status: 403, headers: {}, body: "evidence rejected\n" };
+      if (request.community === target && request.path === "/query") {
+        if (failure === "sign-in")
+          return { status: 403, headers: {}, body: "evidence rejected\n" };
+        if (failure === "roster")
+          return { status: 200, headers: {}, body: "{}" };
+      }
       const match =
         request.community === target &&
         request.path === "/profiles/search" &&
@@ -601,7 +611,16 @@ async function usernameLinkSetup(refused = false) {
     throw new Error("Fixture native capability unavailable");
   });
   services = createServices();
-  return { identify, deliver, selected, scope, recipient };
+  return {
+    identify,
+    deliver,
+    selected,
+    scope,
+    recipient,
+    repairRoster() {
+      failure = undefined;
+    },
+  };
 }
 
 it("holds a startup username link until identity restores and addresses the verified recipient", async () => {
@@ -622,7 +641,7 @@ it("holds a startup username link until identity restores and addresses the veri
 
 it("retries a username link against its unselected community only on request", async () => {
   const { identify, deliver, selected, scope, recipient } =
-    await usernameLinkSetup(true);
+    await usernameLinkSetup("sign-in");
   identify();
   // The switcher's background connection has already been refused.
   await vi.advanceTimersByTimeAsync(BACKGROUND_JITTER_MS);
@@ -642,6 +661,36 @@ it("retries a username link against its unselected community only on request", a
   void services.navigation.retry();
   await vi.advanceTimersByTimeAsync(0);
   expect(services.communities.retained(scope)?.status).toBe("ready");
+  expect(services.navigation.snapshot().entry.target).toMatchObject({
+    scope,
+    route: { params: { kind: "new-message", to: recipient } },
+  });
+});
+
+it("retries a username link after a bad roster response on a connected community", async () => {
+  const { identify, deliver, scope, recipient, repairRoster } =
+    await usernameLinkSetup("roster");
+  identify();
+  deliver();
+  await vi.advanceTimersByTimeAsync(0);
+  const connection = services.communities.retained(scope);
+  expect(connection?.status).toBe("ready");
+  expect(connection?.session.channels.list().status).toBe("error");
+  expect(services.navigation.snapshot()).toMatchObject({
+    ingress: true,
+    retryable: true,
+    reason: "unavailable",
+  });
+  // A second invalid response must offer another retry, even with the same error.
+  const stillBroken = services.navigation.retry();
+  await vi.advanceTimersByTimeAsync(0);
+  await expect(stillBroken).resolves.toMatchObject({
+    status: "failed",
+    reason: "unavailable",
+  });
+  repairRoster();
+  void services.navigation.retry();
+  await vi.advanceTimersByTimeAsync(0);
   expect(services.navigation.snapshot().entry.target).toMatchObject({
     scope,
     route: { params: { kind: "new-message", to: recipient } },

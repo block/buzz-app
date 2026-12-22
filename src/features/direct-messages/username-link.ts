@@ -115,10 +115,31 @@ export async function resolveUsernameMessageLink(
   const { session } = connection;
   // Cold-start roster admission invalidates in-flight reads. Wait for a
   // complete roster before looking up this person or deciding to draft.
-  const { channels } = session;
-  await waitFor(
+  const { channels, live } = session;
+  // A connection can be healthy even though its roster failed. ensureList
+  // joins an in-flight read and respects the relay's cooldown. It may start
+  // asynchronously, so ignore the old failure until the new read starts.
+  const previousFailure =
+    retry && channels.list().status === "error"
+      ? live.snapshot().roster
+      : undefined;
+  if (previousFailure) {
+    signal.throwIfAborted();
+    if (communities.retained(scope)?.session !== session)
+      return { fail: "unavailable" };
+    channels.ensureList();
+  }
+  const ready = await waitFor(
     () => {
       const list = channels.list();
+      const { roster } = live.snapshot();
+      if (
+        list.status === "error" &&
+        roster !== previousFailure &&
+        roster.state === "error" &&
+        !roster.transient
+      )
+        return false;
       if (
         list.status === "ready" &&
         list.coverage !== "partial" &&
@@ -127,10 +148,17 @@ export async function resolveUsernameMessageLink(
       )
         return true;
     },
-    channels.subscribeList,
+    (check) => {
+      const stopList = channels.subscribeList(check);
+      const stopLive = live.subscribe(check);
+      return () => {
+        stopList();
+        stopLive();
+      };
+    },
     signal,
   );
-  if (communities.retained(scope)?.session !== session)
+  if (!ready || communities.retained(scope)?.session !== session)
     return { fail: "unavailable" };
   const pubkey = await session.uniqueVerifiedUsername(username, signal);
   signal.throwIfAborted();

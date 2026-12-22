@@ -118,8 +118,23 @@ function ToolDetailBody({
       item.title.trim() !== displayedSummary);
 
   const hasStructuredDiff = diffSummary.hunks.length > 0;
+  const ownFailed = isToolOwnFailure(item);
   const showInput =
     Boolean(item.input) && item.input !== "{}" && !redundantCommandInput;
+  const outputPanel = item.output ? (
+    <CodePanel
+      title={item.truncated ? "Output (truncated)" : "Output"}
+      copyText={item.output}
+      copyLabel="Copy output"
+    >
+      <pre className={`${styles.mono} ${styles.pre}`}>{item.output}</pre>
+    </CodePanel>
+  ) : null;
+  const inputPanel = showInput ? (
+    <CodePanel title="Input" copyText={item.input} copyLabel="Copy input">
+      <ToolInput text={item.input} />
+    </CodePanel>
+  ) : null;
 
   return (
     <div className={styles.detailStack}>
@@ -162,17 +177,27 @@ function ToolDetailBody({
         />
       ))}
 
-      {item.output && (!hasStructuredDiff || item.kind !== "edit") && (
-        <CodePanel
-          title={item.truncated ? "Output (truncated)" : "Output"}
-          copyText={item.output}
-          copyLabel="Copy output"
-        >
-          <pre className={`${styles.mono} ${styles.pre}`}>{item.output}</pre>
-        </CodePanel>
-      )}
+      {outputPanel &&
+        (hasStructuredDiff && item.kind === "edit" && !ownFailed ? (
+          <Disclosure
+            summaryClassName={`text-caption text-subtle ${styles.stepRow}`}
+            bodyClassName={styles.nestedBox}
+            summary={
+              <>
+                <Caret />
+                <span>
+                  {item.truncated ? "Raw output (truncated)" : "Raw output"}
+                </span>
+              </>
+            }
+          >
+            {outputPanel}
+          </Disclosure>
+        ) : (
+          outputPanel
+        ))}
 
-      {showInput &&
+      {inputPanel &&
         (hasStructuredDiff ? (
           <Disclosure
             summaryClassName={`text-caption text-subtle ${styles.stepRow}`}
@@ -184,18 +209,10 @@ function ToolDetailBody({
               </>
             }
           >
-            <CodePanel
-              title="Input"
-              copyText={item.input}
-              copyLabel="Copy input"
-            >
-              <ToolInput text={item.input} />
-            </CodePanel>
+            {inputPanel}
           </Disclosure>
         ) : (
-          <CodePanel title="Input" copyText={item.input} copyLabel="Copy input">
-            <ToolInput text={item.input} />
-          </CodePanel>
+          inputPanel
         ))}
 
       {item.children && item.children.length > 0 && (

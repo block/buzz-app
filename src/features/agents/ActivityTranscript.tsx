@@ -1284,8 +1284,10 @@ const promptMarkdownProfile: MarkdownProfile = {
   html: "literal",
 };
 
+const MARKDOWN_CAPABILITIES = { copy: true };
+
 function Reply({ text }: { text: string }) {
-  if (!fitsDocumentRenderBudget(text)) {
+  if (!fitsDocumentRenderBudget(text, transcriptMarkdownProfile)) {
     return <p className={styles.plain}>{text}</p>;
   }
   return (
@@ -1294,6 +1296,7 @@ function Reply({ text }: { text: string }) {
       scale="message"
       profile={transcriptMarkdownProfile}
       components={sharedComponents}
+      capabilities={MARKDOWN_CAPABILITIES}
       className={styles.markdown}
     />
   );
@@ -1302,7 +1305,10 @@ function Reply({ text }: { text: string }) {
 /** Renders prompt text verbatim: keeps literal XML framing lines as plain text
  * (Markdown treats leading `<tag>` blocks as raw HTML) and preserves single line breaks. */
 function PromptText({ text }: { text: string }) {
-  if (!fitsDocumentRenderBudget(text) || /^\s*<[a-z][\w-]*[\s>]/i.test(text)) {
+  if (
+    !fitsDocumentRenderBudget(text, promptMarkdownProfile) ||
+    /^\s*<[a-z][\w-]*[\s>]/i.test(text)
+  ) {
     return <p className={styles.plain}>{text}</p>;
   }
   return (
@@ -1311,6 +1317,7 @@ function PromptText({ text }: { text: string }) {
       scale="message"
       profile={promptMarkdownProfile}
       components={sharedComponents}
+      capabilities={MARKDOWN_CAPABILITIES}
       className={styles.markdown}
     />
   );

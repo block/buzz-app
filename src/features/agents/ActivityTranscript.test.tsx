@@ -6,6 +6,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -2098,4 +2099,113 @@ it("keeps an opened trailing note mounted and visible when a new tool starts and
   expect(screen.queryByText("+ line-250")).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: /Show all 250 lines/ }));
   expect(screen.getByText("+ line-250")).toBeVisible();
+});
+
+it("keeps full raw output accessible on structured edits and copy buttons on reply code blocks", async () => {
+  const user = userEvent.setup();
+  const at = Date.UTC(2026, 3, 18, 12, 0, 0);
+  const fullDiagnostic =
+    "Edit failed: old_string not found in src/auth.ts\n" +
+    `${"x".repeat(160)}\nEND_OF_DIAGNOSTIC`;
+
+  const { container } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          {
+            turnId: "t-edit-out",
+            channelId: "ch",
+            threadRootId: null,
+            triggeringEventIds: [],
+            startedAt: at,
+            endedAt: at + 1000,
+            newSession: false,
+            partial: false,
+            config: [],
+            items: [
+              {
+                id: "e-fail",
+                toolCallId: "e-fail",
+                at,
+                type: "tool",
+                title: "Edit src/auth.ts",
+                kind: "edit",
+                status: "failed",
+                input: JSON.stringify({ file_path: "src/auth.ts" }),
+                output: fullDiagnostic,
+                paths: ["src/auth.ts"],
+                diffs: [
+                  {
+                    path: "src/auth.ts",
+                    oldText: "old()",
+                    newText: "new()",
+                  },
+                ],
+                truncated: false,
+              },
+              {
+                id: "e-ok",
+                toolCallId: "e-ok",
+                at: at + 100,
+                type: "tool",
+                title: "Edit src/ok.ts",
+                kind: "edit",
+                status: "completed",
+                input: JSON.stringify({ file_path: "src/ok.ts" }),
+                output: "Applied edit cleanly to src/ok.ts",
+                paths: ["src/ok.ts"],
+                diffs: [
+                  {
+                    path: "src/ok.ts",
+                    oldText: "a()",
+                    newText: "b()",
+                  },
+                ],
+                truncated: false,
+              },
+              {
+                id: "m-code",
+                at: at + 200,
+                type: "message",
+                text: "Run this:\n\n```sh\necho hello\n```",
+              },
+            ],
+          },
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+
+  // Failed structured edit shows full diagnostic immediately when expanded.
+  const failDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:e-fail"]',
+  );
+  await user.click(failDetails?.querySelector("summary") as HTMLElement);
+  expect(screen.getByText(/END_OF_DIAGNOSTIC/)).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "Copy output" }),
+  ).toBeInTheDocument();
+
+  // Succeeded structured edit keeps raw output reachable behind Raw output disclosure.
+  const okDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:e-ok"]',
+  );
+  await user.click(okDetails?.querySelector("summary") as HTMLElement);
+  expect(
+    screen.queryByText("Applied edit cleanly to src/ok.ts"),
+  ).not.toBeInTheDocument();
+  await user.click(screen.getByText("Raw output"));
+  expect(screen.getByText("Applied edit cleanly to src/ok.ts")).toBeVisible();
+
+  // Fenced code block inside reply exposes its copy action.
+  const replyDetails = container.querySelector<HTMLDetailsElement>(
+    'details[data-entry="item:m-code"]',
+  );
+  if (!replyDetails) throw new Error("Missing reply details");
+  await user.click(replyDetails.querySelector("summary") as HTMLElement);
+  expect(
+    within(replyDetails).getByRole("button", { name: /copy/i }),
+  ).toBeInTheDocument();
 });

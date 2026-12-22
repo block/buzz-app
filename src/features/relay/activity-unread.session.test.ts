@@ -1109,12 +1109,18 @@ function unheld(
     message_id?: string;
   };
   const marks: Mark[] = [];
+  const relay = { refuses: false };
   const activityApi: ActivityApiHost = {
     async request(_path, body) {
       if (body === undefined)
         return Response.json({ rows: [], totals: null, marker: "100.6" });
       const { intents } = body as { intents: Mark[] };
       marks.push(...intents);
+      if (relay.refuses)
+        return Response.json({
+          outcomes: intents.map(() => "blocked"),
+          rows: [],
+        });
       const echoed = intents.flatMap(({ type, target }) =>
         rows
           .filter(({ id }) => id === (target.root_id ?? target.channel_id))
@@ -1157,7 +1163,7 @@ function unheld(
     ]);
   const items = () => h.session.unread.inbox().items;
   const saved = () => JSON.stringify(storage.value ?? null);
-  return { ...h, query, marks, items, saved };
+  return { ...h, query, marks, relay, items, saved };
 }
 
 it("Activity lists the relay's unread conversations whose messages are not held, and reads them there", async () => {
@@ -1255,11 +1261,14 @@ it.each([
       ...(tagged ? [["p", viewer.pubkey]] : []),
     ]);
     const row = threadRow(ROOT, CHANNEL, { preview: reply.id, text: "answer" });
-    const h = unheld([row], undefined, viewer);
+    // The channel's own row is read: only the thread's says it is unread.
+    const read = conversationRow(CHANNEL, { unread: false });
+    const h = unheld([read, row], undefined, viewer);
     h.receive([reply]);
     await h.session.unread.ensure();
     const [item, ...others] = h.items();
     expect(item).toMatchObject({ preview: "answer", messageId: reply.id });
+    expect(h.items().map(hasUnread)).toEqual([true]);
     expect(others).toEqual([]);
     await h.session.unread.markReadThrough(item?.readThrough ?? []);
     await vi.waitFor(() =>
@@ -1270,6 +1279,56 @@ it.each([
     expect(h.items().map(hasUnread)).toEqual([false]);
   },
 );
+
+it("Activity shows a thread whose first message is missing once when the relay previews another reply", async () => {
+  const viewer = keypair();
+  const h = unheld(
+    [threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "newer" })],
+    undefined,
+    viewer,
+  );
+  h.receive([
+    message(h.peer, CHANNEL, "tagged", 20, [
+      ["e", ROOT, "", "reply"],
+      ["p", viewer.pubkey],
+    ]),
+  ]);
+  await h.session.unread.ensure();
+  const [item, ...others] = h.items();
+  expect(item).toMatchObject({ preview: "newer", unreadCount: 2 });
+  expect(others).toEqual([]);
+  await h.session.unread.markReadThrough(item?.readThrough ?? []);
+  expect(h.items().map(hasUnread)).toEqual([false]);
+});
+
+it("Activity shows a thread unread for a late reply its author's clock made older", async () => {
+  const viewer = keypair();
+  const root = message(viewer, CHANNEL, "mine", 12);
+  const row = threadRow(root.id, CHANNEL, { preview: hex("3"), text: "late" });
+  Object.assign(row.preview as object, { created_at: 5 });
+  const h = unheld([row], undefined, viewer);
+  const reply = message(h.peer, CHANNEL, "read here", 20, [
+    ["e", root.id, "", "reply"],
+  ]);
+  h.receive([root, reply]);
+  await h.session.unread.ensure();
+  const target = {
+    kind: "thread" as const,
+    channelId: CHANNEL,
+    rootId: root.id,
+  };
+  h.relay.refuses = true;
+  await h.session.unread.markThrough(target, reply.id);
+  await vi.waitFor(() =>
+    expect(h.items()).toMatchObject([{ preview: "read here", unreadCount: 1 }]),
+  );
+  h.relay.refuses = false;
+  const [item] = h.items();
+  // Reading it covers the late reply, which arrived last.
+  await h.session.unread.markReadThrough(item?.readThrough ?? []);
+  expect(h.marks.at(-1)).toMatchObject({ message_id: hex("3") });
+  expect(h.items().map(hasUnread)).toEqual([false]);
+});
 
 it("Activity leaves out a relay thread the viewer unfollowed", async () => {
   const h = unheld([
@@ -1322,9 +1381,12 @@ it("Activity shows a listed row's newer message once the relay sends it", async 
   );
 });
 
-it("Activity leaves out a quiet agent's listed thread while its channel is listed as quiet", async () => {
+it("Activity leaves out a quiet agent's listed thread, also after its channel leaves the quiet list or its message loads", async () => {
   const agent = keypair();
-  const row = threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "built" });
+  const built = message(agent, CHANNEL, "built", 20, [
+    ["e", ROOT, "", "reply"],
+  ]);
+  const row = threadRow(ROOT, CHANNEL, { preview: built.id, text: "built" });
   let conversations = [{ channelId: CHANNEL }];
   let listChanged = () => {};
   const quiet = createQuietAgentRegistry({
@@ -1363,7 +1425,13 @@ it("Activity leaves out a quiet agent's listed thread while its channel is liste
   expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
   conversations = [];
   listChanged();
-  expect(h.items().map(({ preview }) => preview)).toEqual(["built", "hi"]);
+  h.receive([message(h.peer, CHANNEL, "chatter", 21)]);
+  expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
+  // Losing another channel indexes every message again.
+  h.receive([roster(h.relayKey, DM, [h.peer.pubkey], 50)]);
+  expect(h.items()).toEqual([]);
+  h.receive([built]);
+  expect(h.items()).toEqual([]);
 });
 
 it("Activity shows a DM's unread main chat and thread as one row that counts both", async () => {
@@ -1449,7 +1517,7 @@ it("Activity forgets a listed message's text once it is deleted, or its channel 
   expect(h.saved()).not.toContain("lost text");
 });
 
-it("a relay-only read is refused after a newer Mark as unread, a lost channel or a thread listed elsewhere", async () => {
+it("a relay-only read fails unless the relay applies it, and is refused after a newer Mark as unread, a lost channel or a thread listed elsewhere", async () => {
   const h = unheld([
     threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "answer" }),
   ]);
@@ -1460,6 +1528,13 @@ it("a relay-only read is refused after a newer Mark as unread, a lost channel or
     messageId: hex("3"),
   });
   expect(() => unread.prepareReadThrough([step(DM)])).toThrow();
+
+  h.relay.refuses = true;
+  await expect(unread.markReadThrough([step(CHANNEL)])).rejects.toThrow(
+    "hasn't saved",
+  );
+  h.relay.refuses = false;
+  h.marks.length = 0;
 
   const [older] = unread.prepareReadThrough([step(CHANNEL)]);
   await unread.markUnreadLocal(step(CHANNEL).target);

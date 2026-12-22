@@ -1327,8 +1327,11 @@ export function createUnread({
     pruneRoots();
     for (const event of events.values())
       if (contentKind(event) && !tombstones.has(event.id)) indexContent(event);
-    for (const id of [...quietAgentIds.keys()])
-      if (!events.has(id)) quietAgentIds.delete(id);
+    if (quietAgentIds.size) {
+      const previewed = new Set(listed().map((row) => row.preview?.id));
+      for (const id of [...quietAgentIds.keys()])
+        if (!events.has(id) && !previewed.has(id)) quietAgentIds.delete(id);
+    }
     for (const { channelId, evidence } of lookups.values()) {
       const event =
         evidence === undefined ? undefined : witnesses.get(evidence);
@@ -2599,8 +2602,21 @@ export function createUnread({
     const entry = byId.get(preview.id);
     return entry
       ? entry.quiet || quietAgentRow(preview.id)
-      : quietAgents?.match(channelId, rootId ?? preview.id) &&
-          profiles?.snapshot().get(preview.pubkey)?.isAgent;
+      : quietPreview({ channelId, preview, ...row });
+  }
+  /** Whether a listed message not held here is a quiet agent's. Remembered,
+   * as a held one is, so it stays quiet once its conversation leaves the
+   * list or it is held. */
+  function quietPreview({ channelId, preview, ...row }: ListedRow) {
+    if (quietAgentIds.has(preview.id)) return true;
+    const match = quietAgents?.match(
+      channelId,
+      row.kind === "thread" ? row.id : preview.id,
+    );
+    if (!match || !profiles?.snapshot().get(preview.pubkey)?.isAgent)
+      return false;
+    quietAgentIds.set(preview.id, match.mentions);
+    return true;
   }
   /** Whether the viewer follows a thread as far as this device can tell. */
   function followedHere(channelId: string, rootId: string) {
@@ -2643,8 +2659,6 @@ export function createUnread({
         last.generation === indexGeneration &&
         last.count === count &&
         !changed(channel.id) &&
-        // Its agents can become known without a change here.
-        !quietAgents?.names(channel.id) &&
         last.rows.length === rows.length &&
         last.rows.every((row, index) => row === rows[index])
           ? last.made
@@ -2675,12 +2689,13 @@ export function createUnread({
   ) {
     // A DM is one item, whichever of its rows are listed.
     const groups = new Map<string, [ListedRow, ...ListedRow[]]>();
+    const orphans = dm ? undefined : orphanReplies(rows, known);
     for (const row of rows) {
       if (tombstones.has(row.preview.id) || (!dm && omitted(row))) continue;
       const root = dm ? undefined : listedRoot(row);
-      // A held reply whose root is missing has a row of its own.
-      if (root && known(`${row.channelId}:${row.preview.id}`)) continue;
-      const id = `${row.channelId}:${root || row.channelId}`;
+      const id =
+        (root && orphans?.get(root)) ??
+        `${row.channelId}:${root ?? row.channelId}`;
       const group = groups.get(id);
       if (group) group.push(row);
       else groups.set(id, [row]);
@@ -2691,6 +2706,28 @@ export function createUnread({
       if (item) made.set(id, item);
     }
     return made;
+  }
+  /** The local item of each listed thread's newest held reply, where the
+   * thread's root is missing: such a reply has an item of its own. */
+  function orphanReplies(
+    rows: readonly ListedRow[],
+    known: (id: string) => InboxItem | undefined,
+  ) {
+    const orphans = new Map<string, string>();
+    const [row] = rows;
+    if (!row || !rows.some(listedRoot)) return orphans;
+    const newest = new Map<string, RelayEvent>();
+    for (const { event, parentId, rootId } of byChannel.get(row.channelId) ??
+      []) {
+      if (!parentId || rootId) continue;
+      const root = threadReference(event)?.rootId;
+      const id = `${row.channelId}:${event.id}`;
+      const last = root && newest.get(root);
+      if (!root || (last && order(last, event) > 0) || !known(id)) continue;
+      newest.set(root, event);
+      orphans.set(root, id);
+    }
+    return orphans;
   }
   /** One conversation's item from its relay rows, over its local item if
    * `known`, or undefined when the rows add nothing. */
@@ -2703,16 +2740,14 @@ export function createUnread({
   ): ListedItem | undefined {
     const newer = ({ preview }: ListedRow) =>
       !known || preview.createdAt >= known.createdAt;
-    const knownRoot =
-      known && byId.get(known.previewMessageId ?? known.messageId)?.rootId;
-    // Rows whose message the local item lacks. One older than the item's own
-    // counts only from another of the DM's conversations.
+    // Rows whose message the local item lacks. The relay goes by arrival, so
+    // an unread one counts even if its author's clock makes it older.
     const missing = known
       ? rows.filter(
           (row) =>
             !byId.has(row.preview.id) &&
             row.preview.pubkey !== viewer &&
-            (newer(row) || (dm && listedRoot(row) !== knownRoot)),
+            (row.unread || newer(row)),
         )
       : rows;
     const unread = missing.filter((row) => row.unread);
@@ -2785,6 +2820,7 @@ export function createUnread({
     }
     const [{ channelId }] = rows;
     const thread = dm ? undefined : listedRoot(rows[0]);
+    const readTo = shown ?? unread[0];
     const target: ReadTarget = dm
       ? { kind: "channel", channelId }
       : thread
@@ -2827,11 +2863,11 @@ export function createUnread({
       unreadCount: (known?.unreadCount ?? 0) + unread.length,
       readThrough: freezeArray([
         ...(known?.readThrough ?? []),
-        ...(thread && shown
+        ...(thread && readTo
           ? [
               Object.freeze({
                 target: Object.freeze(target),
-                messageId: shown.preview.id,
+                messageId: readTo.preview.id,
               }),
             ]
           : []),
@@ -3346,6 +3382,15 @@ export function createUnread({
    * published too, since whether those count follows the current list. */
   function reclassifyQuietAgents(listChanged: boolean) {
     if (closed || !quietAgents) return;
+    const changed = new Set<string>();
+    for (const row of listed() as readonly ListedRow[])
+      if (
+        quietAgents.names(row.channelId) &&
+        !quietAgentIds.has(row.preview.id) &&
+        !byId.has(row.preview.id) &&
+        quietPreview(row)
+      )
+        changed.add(row.channelId);
     // A stale index reclassifies everything when next read; cached
     // projections must not outlive that.
     if (!indexed) {
@@ -3362,14 +3407,12 @@ export function createUnread({
         }
         publish();
       } else {
-        const named = new Set(
-          [...byChannel.keys()].filter((id) => quietAgents.names(id)),
-        );
-        if (named.size) publish(named);
+        for (const id of byChannel.keys())
+          if (quietAgents.names(id)) changed.add(id);
+        if (changed.size) publish(changed);
       }
       return;
     }
-    const changed = new Set<string>();
     for (const [channelId, rows] of byChannel) {
       const named = quietAgents.names(channelId);
       if (!named && !listChanged) continue;
@@ -3389,13 +3432,7 @@ export function createUnread({
         }
       }
     }
-    // A channel that just left the list is no longer named.
-    if (listChanged && listed().length) publish();
-    else if (
-      changed.size ||
-      listed().some((row) => quietAgents.names(row.channelId))
-    )
-      publish(changed);
+    if (changed.size) publish(changed);
   }
   const stopQuietAgents = quietAgents?.subscribe(() =>
     reclassifyQuietAgents(true),

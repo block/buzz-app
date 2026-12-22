@@ -241,6 +241,13 @@ const readOnRelay = (row: ActivityRow | undefined) =>
 function itemReadOnRelay(item: InboxItem, index: RowIndex): boolean {
   if (item.target.kind === "thread")
     return readOnRelay(index.thread.get(item.target.rootId));
+  if (item.target.kind === "message" && item.rootUnknown) {
+    // Its thread's row, which previews it, not the channel's.
+    const thread = index.threads
+      .get(item.channelId)
+      ?.find(({ preview }) => preview?.id === item.latestMessageId);
+    if (thread) return readOnRelay(thread);
+  }
   const conversation = index.conversation.get(item.channelId);
   if (!readOnRelay(conversation)) return false;
   if (conversation?.kind !== "dm") return true;
@@ -755,7 +762,7 @@ function relayReading(
         shown &&
         index > 0 &&
         (!row?.unread ||
-          (preview && !shown.has(preview) && store.throughApplied(previous)))
+          (preview && !shown.has(preview) && store.wasApplied(previous)))
       )
         continue;
       fresh.push({ type, target, messageId });
@@ -844,7 +851,8 @@ class UnreadMarks {
 /** Saves a mark on the relay alone, for a row it lists whose messages this
  * device does not hold: they have no local read state. Throws when prepared,
  * and refuses when run, if the viewer may no longer read the channel; also
- * refuses after a newer Mark as unread. */
+ * refuses after a newer Mark as unread. Nothing is saved here, so it is done
+ * only once the relay applied it. */
 function relayOnlyMark(
   base: UnreadCapability,
   rows: RelayRows,
@@ -861,6 +869,9 @@ function relayOnlyMark(
     if (sent.some(({ target }, at) => marked.of(target) !== before[at]))
       throw new Error("Marked unread since this read was prepared");
     await store.send(sent, captured);
+    await store.whenFlushed();
+    if (!sent.every((intent) => store.wasApplied(intent)))
+      throw new Error("The relay hasn't saved this yet. Try again.");
     return {
       operationId: `relay-only:${channelId}:${Date.now()}`,
       durability: "saved",
@@ -1107,7 +1118,10 @@ function rowMarks(
               !relayOnlySolo(channelId, target.messageId)
         )
           throw error;
-        if (target.kind === "message") marked.add(activityTarget(target));
+        if (target.kind === "message") {
+          touchScope(activityTarget(target));
+          marked.add(activityTarget(target));
+        }
         return relayOnlyMark(base, rows, store, marked, channelId, [
           { type: "mark_unread", target: activityTarget(target) },
         ])();

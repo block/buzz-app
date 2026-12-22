@@ -2299,6 +2299,7 @@ export function createRelaySession(
           storage: options.activityStorage ?? browserActivityStorage(readScope),
           // Only Activity's relay rows show it.
           saveText: activityMode === "on",
+          canRead: (id) => canAccess(id),
         })
       : undefined;
   if (relayActivity) {
@@ -2321,7 +2322,7 @@ export function createRelaySession(
       })
     : unread.capability;
   if (relayActivity && activityMode === "on") {
-    revokeListed = () => relayActivity.revoke(canAccess);
+    revokeListed = () => relayActivity.revoke();
     listedRows = () => {
       const { status, rows } = relayActivity.snapshot();
       return relayActivity.isCarried &&

@@ -2578,7 +2578,7 @@ test("a failed IndexedDB open keeps the legacy list and retries, and a purge rem
   expect(ls.has(`buzz-activity-flags-v1:${scope}`)).toBe(false);
 });
 
-test("drops a lost channel's rows from memory and disk, even one a running read brings back, then reads in full", async () => {
+test("drops a lost channel's rows from memory and disk, even ones a running read brings back, and keeps its marker", async () => {
   const relay = scriptedRelay();
   const rows = [
     conversationRow(CHANNEL),
@@ -2591,21 +2591,111 @@ test("drops a lost channel's rows from memory and disk, even one a running read 
     rows,
     totals: totals({ dm: 1 }),
   });
-  const store = createTestStore({ host: relay.host, storage });
   const saves = vi.spyOn(storage, "save");
+  const store = createTestStore({
+    host: relay.host,
+    storage,
+    canRead: (id) => id !== DM,
+  });
   // Answered before the relay knew of the loss.
   relay.read({ rows: rows.slice(2), totals: null, marker: "6" });
-  relay.read({ rows: rows.slice(0, 1), totals: totals(), marker: "7" });
+  relay.read({
+    rows: [],
+    removed: [{ kind: "dm", id: DM }],
+    totals: totals(),
+    marker: "7",
+  });
   const reading = store.sync();
-  store.revoke((id) => id !== DM);
+  store.revoke();
   expect([...store.snapshot().rows.keys()]).toEqual([`channel:${CHANNEL}`]);
-  expect(storage.value).toBeUndefined();
+  expect(storage.value).toMatchObject({ marker: "5", rows: [{}] });
   await reading;
   expect(storage.value).toMatchObject({ marker: "7", rows: [{}] });
   expect([...store.snapshot().rows.keys()]).toEqual([`channel:${CHANNEL}`]);
   expect(JSON.stringify(saves.mock.calls)).not.toContain("lost");
-  expect(relay.reads()).toHaveLength(2);
-  expect(relay.reads().at(-1)?.path).not.toContain("since");
+  expect(relay.reads().map(({ path }) => path)).toEqual([
+    expect.stringContaining("since=5"),
+    expect.stringContaining("since=6"),
+  ]);
+});
+
+test.each(["send", "carry"] as const)(
+  "a late answer to %s never brings back a deleted message or a lost channel",
+  async (writer) => {
+    const relay = scriptedRelay();
+    const rows = [
+      threadRow(ROOT, CHANNEL, { preview: hex("1"), text: "deleted" }),
+      conversationRow(DM, { kind: "dm", text: "lost" }),
+    ];
+    const storage = memoryStorage();
+    const lost = new Set<string>();
+    const store = createTestStore({
+      host: relay.host,
+      storage,
+      carried: true,
+      nipRsSettled: true,
+      canRead: (id) => !lost.has(id),
+    });
+    relay.read({ rows, totals: totals({ dm: 1, thread: 1 }), marker: "5" });
+    await store.sync();
+    const target = { channelId: CHANNEL, rootId: ROOT };
+    const held = holdWrites(relay);
+    // Answered before the relay deleted the message or knew of the loss; the
+    // reads after that fail.
+    relay.write(applied(1, rows));
+    const sending = store[writer]([{ type: "mark_unread", target }]);
+    await vi.waitFor(() => expect(held.waiting()).toBe(true));
+    store.retract(hex("1"), CHANNEL);
+    lost.add(DM);
+    store.revoke();
+    const saves = vi.spyOn(storage, "save");
+    held.release();
+    await sending;
+    expect([...store.snapshot().rows.keys()]).toEqual([`thread:${ROOT}`]);
+    expect(JSON.stringify([...store.snapshot().rows])).not.toContain("deleted");
+    expect(saves).toHaveBeenCalled();
+    expect(JSON.stringify(saves.mock.calls)).not.toMatch(/deleted|lost/);
+  },
+);
+
+test("a message deleted from a saved list without a marker leaves the disk", () => {
+  const storage = memoryStorage({
+    v: 1,
+    marker: "5",
+    // Its read row has no text, so the list is read in full again.
+    rows: [
+      { ...threadRow(ROOT, CHANNEL), preview: null },
+      conversationRow(DM, { kind: "dm", preview: hex("1"), text: "deleted" }),
+      {
+        ...conversationRow("chat", { kind: "solo" }),
+        preview: { id: hex("2"), pubkey: OTHER, created_at: 1 },
+      },
+    ],
+    totals: totals(),
+  });
+  const store = createTestStore({ host: scriptedRelay().host, storage });
+  store.retract(hex("1"), DM);
+  expect(JSON.stringify(storage.value ?? null)).not.toContain("deleted");
+});
+
+test("keeps the same rows while only the status changes, with a mark waiting", async () => {
+  const relay = scriptedRelay();
+  const store = createTestStore({
+    host: relay.host,
+    storage: memoryStorage(),
+    carried: false,
+  });
+  relay.read({
+    rows: [conversationRow(CHANNEL)],
+    totals: totals({ channel: 1 }),
+    marker: "5",
+  });
+  await store.sync();
+  await store.send([through(CHANNEL)]);
+  const { rows } = store.snapshot();
+  await store.sync();
+  expect(store.relayStatus).toBe("stale");
+  expect(store.snapshot().rows).toBe(rows);
 });
 
 test("neither saves the text nor reads in full for it when told not to", async () => {

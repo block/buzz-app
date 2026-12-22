@@ -291,8 +291,12 @@ function createHarness(options?: {
     };
   }
   owners.push(owner);
-  if (options?.gutterMode === false) {
-    setThreadTitlePresentation(SCOPE, CHANNEL, "rows");
+  if (options?.gutterMode !== undefined) {
+    setThreadTitlePresentation(
+      SCOPE,
+      CHANNEL,
+      options.gutterMode ? "gutter" : "rows",
+    );
   }
   const initialRows = options?.initialRows ?? [
     makeMessage("seed-1", { createdAt: 1792152000, content: "Earlier chat" }),
@@ -416,7 +420,6 @@ it("shows a renderer's badge and title on arrival and opens its full card from t
 });
 
 it("opens a multiline renderer inline without threads and refreshes its title and eligibility", () => {
-  setThreadTitlePresentation(SCOPE, CHANNEL, "rows");
   let title = "Rain tomorrow";
   let refresh = () => {};
   let handled = true;
@@ -461,7 +464,6 @@ it("opens a multiline renderer inline without threads and refreshes its title an
 it.each(["rows", "gutter"] as const)(
   "keeps a viewer's messages and response controls visible until a policy clears in %s",
   (mode) => {
-    setThreadTitlePresentation(SCOPE, CHANNEL, mode);
     let active = true;
     const listeners = new Set<() => void>();
     const additions: Partial<ConversationExtensions> = {
@@ -553,7 +555,6 @@ it.each(["rows", "gutter"] as const)(
 it.each(["rows", "gutter"] as const)(
   "opens a plain Solo title inline after the viewer responds in %s",
   async (mode) => {
-    setThreadTitlePresentation(SCOPE, CHANNEL, mode);
     let pending = true;
     let refresh = () => {};
     const message = makeMessage("b".repeat(64), {
@@ -693,7 +694,6 @@ it("lets a matching mark handle a plain Solo title and falls back inline on erro
 });
 
 it("leaves an ineligible card full size and falls back through a failed title, badge and policy", () => {
-  setThreadTitlePresentation(SCOPE, CHANNEL, "rows");
   const fail = (): never => {
     throw new Error("Unavailable");
   };

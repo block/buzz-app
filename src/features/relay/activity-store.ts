@@ -643,13 +643,15 @@ export class ActivityStore {
   /** Messages the relay deleted, with their channels: an answer to an older
    * request can still hold their text. */
   private readonly deleted = new Map<string, string | undefined>();
+  /** The ones deleted since the running read started. */
+  private readonly deletedSince = new Map<string, string | undefined>();
   /** Listed channels the viewer can't read here: their rows are neither shown
    * nor saved. They stay in `list` until the relay removes them, because
    * `since` doesn't send them again when only this device lost sight of the
    * channel. */
   private hidden: ReadonlySet<string> = new Set();
-  /** Counts deletions and lost channels, so a load or read can tell whether
-   * its answer may be from before one. */
+  /** Counts deletions and lost channels, so a load can tell whether what it
+   * read may be from before one. */
   private losses = 0;
   private staleSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private staleSyncAt = 0;
@@ -1284,7 +1286,7 @@ export class ActivityStore {
       return;
     }
     const writeSeqAtStart = this.writeSeq;
-    const { losses } = this;
+    this.deletedSince.clear();
     try {
       const { list, sinceSeq, readSeq, page, dropped } = await this.readOnce(
         this.list,
@@ -1312,9 +1314,8 @@ export class ActivityStore {
       this.holdMarker();
       this.list.retract(this.deleted);
       const accessChanged = this.hideLost();
-      // Answered from before the loss: ask what is there now.
-      if (losses !== this.losses && this.list.previews(this.deleted))
-        this.again = true;
+      // Answered from before a deletion: ask what is there now.
+      if (this.list.previews(this.deletedSince)) this.again = true;
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -2014,6 +2015,7 @@ export class ActivityStore {
     for (const [id, channelId] of deleted) {
       this.deleted.delete(id);
       this.deleted.set(id, channelId);
+      if (this.reading) this.deletedSince.set(id, channelId);
       if (this.deleted.size > DELETED_LIMIT)
         this.deleted.delete(this.deleted.keys().next().value as string);
     }

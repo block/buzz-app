@@ -2878,6 +2878,12 @@ export function createUnread({
         ? {
             mention: Object.freeze({
               ...known.mention,
+              // Marked unread on this device, as only its message is held.
+              target: Object.freeze({
+                kind: "message" as const,
+                channelId,
+                messageId: known.mention.latestMessageId,
+              }),
               readThrough: through(
                 known.mention.readThrough,
                 known.mention.latestMessageId,

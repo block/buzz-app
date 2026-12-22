@@ -238,9 +238,13 @@ const readOnRelay = (row: ActivityRow | undefined) =>
 /** Whether an Inbox item is read on the relay. A non-broadcast reply in a DM
  * thread leaves the DM conversation row read while flagging its thread row
  * unread, so DM items must also check their matching (or listed) thread rows. */
-function itemReadOnRelay(item: InboxItem, index: RowIndex): boolean {
-  if (item.target.kind === "thread")
-    return readOnRelay(index.thread.get(item.target.rootId));
+function itemReadOnRelay(
+  item: InboxItem,
+  index: RowIndex,
+  target: ReadTarget,
+): boolean {
+  if (target.kind === "thread")
+    return readOnRelay(index.thread.get(target.rootId));
   const conversation = index.conversation.get(item.channelId);
   if (!readOnRelay(conversation)) return false;
   if (conversation?.kind !== "dm") return true;
@@ -258,17 +262,13 @@ const locallyUnread = (item: InboxItem) =>
 
 /** A DM item shown unread once the relay lists its row (or a DM thread row) as
  * unread, as when another device flagged it: local evidence alone has it read.
- * Only a DM item targets its channel. So is a thread whose root is missing,
- * with its mention: only the relay can mark it unread. */
+ * Only a DM item targets its channel. So is a thread whose root is missing:
+ * only the relay can mark it unread. Its mention keeps its own read state. */
 function relayUnread(item: InboxItem, index: RowIndex): InboxItem {
   if (locallyUnread(item)) return item;
   if (item.target.kind === "thread")
     return item.rootUnknown && index.thread.get(item.target.rootId)?.unread
-      ? Object.freeze({
-          ...item,
-          unreadCount: 1,
-          mention: item.mention && relayUnread(item.mention, index),
-        })
+      ? Object.freeze({ ...item, unreadCount: 1 })
       : item;
   if (item.target.kind !== "channel") return item;
   const conversation = index.conversation.get(item.channelId);
@@ -288,10 +288,19 @@ function relayRead(
   index: RowIndex,
   isMarked: (channelId: string, messageId: string) => boolean,
   projection?: MessageProjectionLookup,
+  target = item.target,
 ): InboxItem {
   const mention =
-    item.mention && relayRead(item.mention, index, isMarked, projection);
-  if (!itemReadOnRelay(item, index) || !locallyUnread(item))
+    item.mention &&
+    relayRead(
+      item.mention,
+      index,
+      isMarked,
+      projection,
+      // With the root missing, a mention targets its message, not the thread.
+      item.rootUnknown ? target : item.mention.target,
+    );
+  if (!itemReadOnRelay(item, index, target) || !locallyUnread(item))
     return mention === item.mention
       ? item
       : Object.freeze({ ...item, mention });
@@ -318,7 +327,9 @@ function relayRead(
       ...baseRest
     } = rest;
     const repRoot =
-      item.target.kind === "thread" ? item.target.rootId : rep.rootId;
+      item.target.kind === "thread" && !item.rootUnknown
+        ? item.target.rootId
+        : rep.rootId;
     const dm = item.target.kind === "channel";
     const threadOnly =
       dm &&
@@ -928,7 +939,17 @@ function readMarks(
   type Steps = Parameters<UnreadCapability["prepareReadThrough"]>[0];
   const prepareReadThrough = (steps: Steps) =>
     steps.map((step) => {
-      const sent = intents.through(step.target, step.messageId);
+      // A thread's own step reads its messages on the relay too.
+      const sent = intents
+        .through(step.target, step.messageId)
+        .filter(
+          ({ type, target: { rootId } }) =>
+            type !== "mark_read" ||
+            !steps.some(
+              ({ target }) =>
+                target.kind === "thread" && target.rootId === rootId,
+            ),
+        );
       let run: (() => Promise<ReadMutationResult>) | undefined;
       try {
         [run] = base.prepareReadThrough([step]);

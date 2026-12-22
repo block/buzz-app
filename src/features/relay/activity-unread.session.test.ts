@@ -1134,13 +1134,19 @@ function unheld(
       const refused = ({ message_id }: Mark) =>
         relay.refuses === true || relay.refuses === message_id;
       const kept = intents.filter((intent) => !refused(intent));
-      const echoed = kept.flatMap(({ type, target }) =>
+      const echoed = kept.flatMap(({ type, target, message_id }) =>
         rows
           .filter(({ id }) => id === (target.root_id ?? target.channel_id))
           .map((row) => ({
             ...row,
-            // Reading one message leaves its row as it was.
-            unread: type === "mark_read" ? row.unread : type === "mark_unread",
+            // Reading one message, or up to an older one, leaves its row as
+            // it was.
+            unread:
+              type === "mark_read" ||
+              (type === "mark_through" &&
+                message_id !== (row.preview as { id: string }).id)
+                ? row.unread
+                : type === "mark_unread",
           })),
       );
       return Response.json({
@@ -1305,15 +1311,6 @@ it.each([
     if (!item) throw new Error("not listed");
     await h.session.unread.markUnreadLocal(item.target);
     await vi.waitFor(() => expect(h.items().map(hasUnread)).toEqual([true]));
-    // The Mentions filter shows the mark, and reads the thread.
-    const mention = () => h.items()[0]?.mention;
-    if (tagged) {
-      expect(mention()).toMatchObject({ unreadCount: 1 });
-      await h.session.unread.markReadThrough(mention()?.readThrough ?? []);
-      expect(h.items().map(hasUnread)).toEqual([false]);
-      expect(mention()).toMatchObject({ unreadCount: 0 });
-      await h.session.unread.markUnreadLocal(item.target);
-    }
     // So does a read the relay refuses.
     h.relay.refuses = true;
     const again = () =>
@@ -1325,6 +1322,52 @@ it.each([
     expect(h.items().map(hasUnread)).toEqual([false]);
   },
 );
+
+it("a mention whose thread's first message is missing keeps its own read state, and one mark reads the thread up to it", async () => {
+  const viewer = keypair();
+  const peer = keypair();
+  const root = message(peer, CHANNEL, "first", 10);
+  const tagged = message(peer, CHANNEL, "tagged", 20, [
+    ["e", root.id, "", "reply"],
+    ["p", viewer.pubkey],
+  ]);
+  // Someone's newer reply is unread behind the viewer's own latest one.
+  const row = threadRow(root.id, CHANNEL, { preview: hex("3"), text: "mine" });
+  Object.assign(row.preview as object, { pubkey: viewer.pubkey });
+  const h = unheld(
+    [conversationRow(CHANNEL, { unread: false }), row],
+    undefined,
+    viewer,
+  );
+  h.receive([tagged]);
+  await h.session.unread.ensure();
+  const mention = () => {
+    const found = h.items()[0]?.mention;
+    if (!found) throw new Error("no mention");
+    return found;
+  };
+  const read = () => h.session.unread.markReadThrough(mention().readThrough);
+  expect(hasUnread(mention())).toBe(true);
+  await read();
+  expect(h.marks).toEqual([
+    {
+      type: "mark_through",
+      target: { channel_id: CHANNEL, root_id: root.id },
+      message_id: tagged.id,
+    },
+  ]);
+  expect(h.items().map(hasUnread)).toEqual([true]);
+  expect(hasUnread(mention())).toBe(false);
+
+  await h.session.unread.markUnreadLocal(mention().target);
+  expect(hasUnread(mention())).toBe(true);
+  expect(h.items()).toMatchObject([{ rootUnknown: true }]);
+  await read();
+  expect(hasUnread(mention())).toBe(false);
+  await h.session.unread.markUnreadLocal(mention().target);
+  h.receive([root]);
+  expect(hasUnread(mention())).toBe(true);
+});
 
 it("Activity shows a thread whose first message is missing once when the relay previews another reply", async () => {
   const viewer = keypair();
@@ -1782,34 +1825,44 @@ it.each([
     await h.session.unread.ensure();
     vi.useFakeTimers();
     await vi.advanceTimersByTimeAsync(0);
-    h.requests.read = 0;
-    let respond = (_rows: ReturnType<typeof conversationRow>[]) => {};
-    h.relay.page = new Promise((resolve) => {
-      respond = resolve;
-    });
-    h.establish(undefined, { route: "membership", continuous: true });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(h.requests.read).toBe(1);
-    h.relay.page = undefined;
-    h.receive(
-      [
-        signed(h.peer, {
-          kind: 5,
-          created_at: 40,
-          content: "",
-          tags: [
-            ["h", DM],
-            ["e", hex("1")],
-          ],
-        }),
-      ],
-      { phase: "replay", channelId: DM },
-    );
-    expect(h.saved()).not.toContain('"one"');
-    respond(answer ? [conversationRow(DM, { kind: "dm", ...answer })] : []);
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(h.saved()).not.toContain('"one"');
-    expect(h.requests.read).toBe(reads);
+    /** The reads made when `id`'s deletion is replayed during a reconnect's. */
+    const readsFor = async (id: string, rows: typeof listed) => {
+      h.requests.read = 0;
+      let respond = () => {};
+      h.relay.page = new Promise((resolve) => {
+        respond = () => resolve(rows);
+      });
+      h.establish(undefined, { route: "membership", continuous: false });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h.requests.read).toBe(1);
+      h.relay.page = undefined;
+      h.receive(
+        [
+          signed(h.peer, {
+            kind: 5,
+            created_at: 40,
+            content: id,
+            tags: [
+              ["h", DM],
+              ["e", id],
+            ],
+          }),
+        ],
+        { phase: "replay", channelId: DM },
+      );
+      expect(h.saved()).not.toContain('"one"');
+      respond();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(h.saved()).not.toContain('"one"');
+      return h.requests.read;
+    };
+    const listed = answer
+      ? [conversationRow(DM, { kind: "dm", ...answer })]
+      : [];
+    expect(await readsFor(hex("1"), listed)).toBe(reads);
+    // The row may still name the deleted message: another's deletion is not
+    // a reason to ask again.
+    expect(await readsFor(hex("9"), [])).toBe(1);
   },
 );
 

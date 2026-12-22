@@ -164,11 +164,40 @@ function item(
       const changes = (
         Array.isArray(value.changes) ? value.changes : []
       ) as Json[];
+      const multi = changes.length > 1;
+      const output = changes
+        .map((change) => {
+          const filePath = str(change.path);
+          const diff = str(change.diff);
+          const kindVal = change.kind;
+          const kindType =
+            typeof kindVal === "string"
+              ? kindVal
+              : kindVal && typeof kindVal === "object"
+                ? str((kindVal as Json).type)
+                : "";
+          if (
+            !/^@@\s+-\d+/m.test(diff) &&
+            (kindType === "add" || kindType === "delete")
+          ) {
+            const body = diff ? diff.replace(/\n$/, "").split("\n") : [];
+            if (kindType === "add") {
+              const prefixed = body.map((l) => `+${l}`).join("\n");
+              return `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${body.length} @@\n${prefixed}`;
+            }
+            const prefixed = body.map((l) => `-${l}`).join("\n");
+            return `--- a/${filePath}\n+++ /dev/null\n@@ -1,${body.length} +0,0 @@\n${prefixed}`;
+          }
+          return multi && filePath
+            ? `--- a/${filePath}\n+++ b/${filePath}\n${diff}`
+            : diff;
+        })
+        .join("\n");
       return tool({
         title: "Edit files",
         kind: "edit",
         paths: changes.map((change) => str(change.path)),
-        output: changes.map((change) => str(change.diff)).join("\n"),
+        output,
       });
     }
     case "mcpToolCall":

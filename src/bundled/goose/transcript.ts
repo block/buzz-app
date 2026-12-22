@@ -8,6 +8,7 @@ import {
   promptMessage,
   promptSections,
   STEER,
+  type ToolDiff,
   type ToolItem,
   type Transcript,
   type TranscriptItem,
@@ -78,6 +79,23 @@ const KINDS: Record<string, string> = {
   tree: "search",
   read_image: "read",
 };
+
+function toolDiffs(name: string, input: Json, path: string): ToolDiff[] {
+  if (!path) return [];
+  if (name === "edit" && typeof input.after === "string") {
+    return [
+      {
+        path,
+        ...(typeof input.before === "string" ? { oldText: input.before } : {}),
+        newText: input.after,
+      },
+    ];
+  }
+  if (name === "write" && typeof input.content === "string") {
+    return [{ path, newText: input.content }];
+  }
+  return [];
+}
 
 /** A person's display name, if known. */
 type Names = (pubkey: string) => string | undefined;
@@ -304,7 +322,7 @@ export function gooseTurns(
           status: call?.status === "error" ? "failed" : "in_progress",
           input: JSON.stringify(input, null, 2),
           output: call?.status === "error" ? str(call.error) : "",
-          diffs: [],
+          diffs: toolDiffs(name, input, path),
           paths: path ? [path] : [],
           truncated: false,
         };

@@ -5,6 +5,7 @@ import type { ClientSnapshot } from "../communities/service";
 import {
   bindDeepLinks,
   createDeepLinkShell,
+  createRejectedLinks,
   deepLinkStep,
   type DeepLinkHost,
   type DeepLinkShell,
@@ -176,6 +177,7 @@ function harness(
   let inboxStatus: "loading" | "on" | "off" = "on";
   const inboxListeners = new Set<() => void>();
   const controller = createNavigationController(createMemoryHistory());
+  const rejectedLinks = createRejectedLinks();
   const host = {
     navigation: {
       ...controller.navigation,
@@ -196,6 +198,7 @@ function harness(
     }),
     rejected: vi.fn(() => {
       log.push("rejected");
+      rejectedLinks.reject();
     }),
     inbox: {
       status: vi.fn((): "loading" | "on" | "off" => inboxStatus),
@@ -206,7 +209,7 @@ function harness(
         };
       },
     },
-    accepted: vi.fn(),
+    accepted: vi.fn(() => rejectedLinks.clear()),
     authorize: vi.fn(),
     ...(resolveUsernameMessage && { resolveUsernameMessage }),
   };
@@ -226,6 +229,7 @@ function harness(
   return {
     controller,
     host,
+    rejectedLinks,
     take,
     log,
     stop() {
@@ -267,8 +271,9 @@ it.each([
 ])("rejects malformed username links at desktop ingress: %s", async (link) => {
   const t = harness(ready, [link], async () => ({ open: usernameDm }));
   try {
-    await vi.waitFor(() => expect(t.host.rejected).toHaveBeenCalled());
-    expect(t.host.navigation.snapshot().entry.target.kind).toBe("home");
+    const home = t.host.navigation.snapshot().entry;
+    await vi.waitFor(() => expect(t.rejectedLinks.snapshot()).toBeDefined());
+    expect(t.host.navigation.snapshot().entry).toEqual(home);
   } finally {
     t.stop();
   }

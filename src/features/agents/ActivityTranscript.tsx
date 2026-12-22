@@ -753,12 +753,18 @@ function StatusIndicator({
       : status === "failed"
         ? XCircleIcon
         : QuestionIcon;
+  // Completed is the expected outcome, so it shows as a quiet check and the
+  // duration; its name stays available to assistive technology.
+  const quiet = status === "completed";
   return (
     <span className={`text-caption ${styles.statusDot}`} data-status={status}>
       <Icon size={14} aria-hidden="true" />
-      <span>{label}</span>
+      <span className={quiet ? "sr-only" : undefined}>{label}</span>
       {durationMs !== undefined && durationMs > 0 && (
-        <span>· {duration(durationMs)}</span>
+        <span>
+          {quiet ? "" : "· "}
+          {duration(durationMs)}
+        </span>
       )}
     </span>
   );
@@ -768,14 +774,14 @@ function TurnMetaBadges({ turn }: { turn: TranscriptTurn }) {
   return (
     <span className={`text-caption ${styles.metaCluster}`}>
       {turn.config.map((value) => (
-        <Badge key={value} tone="neutral">
+        <span key={value} className={styles.metaDetail}>
           {value}
-        </Badge>
+        </span>
       ))}
       {turn.context && turn.context.size > 0 && (
-        <Badge tone="neutral">
+        <span className={styles.metaDetail}>
           {`${formatTokens(turn.context.used)} / ${formatTokens(turn.context.size)}`}
-        </Badge>
+        </span>
       )}
       {turn.endedAt !== undefined && <Stamp at={turn.endedAt} />}
     </span>
@@ -903,7 +909,8 @@ function PromptBody({
       dataType="prompt"
       summaryClassName={`text-body-sm ${styles.stepRow}`}
       bodyClassName={styles.nestedBox}
-      initialOpen={initialOpen}
+      // A person's ask reads in full; automated prompts stay folded.
+      initialOpen={initialOpen || origin.kind === "person"}
       forceOpen={isFocused}
       onOpenChange={handleOpenChange}
       summary={(open) => (
@@ -1230,7 +1237,9 @@ function ItemViewInner({
           summaryClassName={styles.answerSummary}
           bodyClassName={styles.answerBody}
           initialOpen={initialOpen}
-          forceOpen={isFocused}
+          // A reply posted to Buzz is what a reader came for, so it opens,
+          // including when the post is confirmed after the row first shows.
+          forceOpen={isFocused || item.posted === true}
           onOpenChange={handleOpenChange}
           summary={(open) => (
             <>
@@ -1246,8 +1255,13 @@ function ItemViewInner({
                   />
                 </span>
                 <span className="text-label-sm text-primary">{agentName}</span>
-                {item.posted && <Badge tone="success">Posted</Badge>}
-                <Stamp at={item.at} className="text-caption text-subtle" />
+                {item.posted && (
+                  <span className="text-caption text-subtle">Posted</span>
+                )}
+                <Stamp
+                  at={item.at}
+                  className={`text-caption text-subtle ${styles.cardTime}`}
+                />
               </span>
               {!open && preview && (
                 <span className={`text-body-sm ${styles.answerPreview}`}>

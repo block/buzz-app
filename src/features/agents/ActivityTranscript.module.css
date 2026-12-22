@@ -120,9 +120,6 @@
   font-weight: var(--type-weight-medium);
   white-space: nowrap;
 }
-.statusDot[data-status="completed"] {
-  color: var(--text-success);
-}
 .statusDot[data-status="failed"] {
   color: var(--text-danger);
 }
@@ -290,6 +287,15 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* A row's clock time is secondary: it shows when the row is pointed at or
+ * focused, and the duration stays. */
+.stepMeta > time {
+  display: none;
+}
+summary:is(:hover, :focus-visible) .stepMeta > time {
+  display: inline;
+}
+
 .failureSummary {
   display: flex;
   flex-direction: column;
@@ -378,7 +384,7 @@
   gap: var(--space-2);
   min-width: 0;
 }
-.cardHead > time {
+.cardTime {
   margin-inline-start: auto;
 }
 
@@ -396,16 +402,6 @@
   max-width: 12rem;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.exitTag {
-  color: var(--text-danger);
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--affordance-danger);
-  font-weight: var(--type-weight-medium);
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .errorNote {
@@ -662,7 +658,8 @@ html[data-keyboard-navigation]
 }
 
 @container transcript (max-width: 520px) {
-  .cwdTag {
+  .cwdTag,
+  .metaDetail {
     display: none;
   }
 }
@@ -679,17 +676,17 @@ html[data-keyboard-navigation]
     padding-inline: var(--space-1);
     gap: var(--space-1);
   }
-  .clusterHead {
-    padding: var(--space-2);
-  }
+  /* Every row's caret sits on one left edge. */
+  .clusterHead,
   .failureSummary {
-    padding: var(--space-2);
+    padding-inline: var(--space-1);
+    gap: var(--space-1);
+  }
+  .failureTop {
+    gap: var(--space-1);
   }
   .failureExcerptLine {
     padding-inline-start: 0;
-  }
-  .stepMeta > time {
-    display: none;
   }
 }
 

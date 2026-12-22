@@ -1538,7 +1538,6 @@ it("folds routine runs, surfaces inline failure reasons, and keeps raw commands 
     'details[data-entry="item:m1"]',
   );
   if (!reply) throw new Error("Missing reply");
-  await user.click(reply.querySelector("summary") as HTMLElement);
   expect(screen.getByText("outbox.ts", { selector: "code" })).toBeVisible();
   expect(
     within(reply).getByRole("button", { name: /copy/i }),
@@ -1572,7 +1571,7 @@ it("preserves full thought text, literal prompt XML, and running-to-failed DOM i
   const promptEl = container.querySelector<HTMLDetailsElement>(
     '[data-entry="item:p"]',
   );
-  await user.click(promptEl?.querySelector("summary") as HTMLElement);
+  expect(promptEl?.open).toBe(true);
   expect(promptEl?.textContent).toContain("<context>");
   expect(promptEl?.textContent).toContain("Content: keep line");
 
@@ -2004,7 +2003,7 @@ it("keeps full raw output accessible on failed and succeeded structured edits", 
   expect(
     screen.queryByText("Applied edit cleanly to src/ok.ts"),
   ).not.toBeInTheDocument();
-  await user.click(screen.getByText("Raw output"));
+  await user.click(within(okDetails as HTMLElement).getByText("Raw data"));
   expect(screen.getByText("Applied edit cleanly to src/ok.ts")).toBeVisible();
 });
 

@@ -3178,10 +3178,11 @@ it("keeps withdrawn plugin actions in place, unavailable, until their menu opens
       const { version, without, relabel } = (snapshot.model ?? {
         version: 1,
       }) as Offer;
+      const offers = (id: string) => without !== id && without !== "all";
       const run = (id: string) => () => ran(id, version);
       const label = (id: string) => (id === relabel ? `${id} all` : id);
       const actions = ["remind", "review", "discard"]
-        .filter((id) => id !== without)
+        .filter((id) => offers(id))
         .map((id) => ({
           id,
           label: label(id),
@@ -3189,18 +3190,16 @@ it("keeps withdrawn plugin actions in place, unavailable, until their menu opens
           onSelect: run(id),
         }));
       const header = {
-        headerLeading:
-          without === "summary"
-            ? undefined
-            : {
-                icon: null,
-                label: label("summary"),
-                onActivate: run("summary"),
-              },
-        headerCreateAction:
-          without === "create"
-            ? undefined
-            : { label: label("create"), onActivate: run("create") },
+        headerLeading: !offers("summary")
+          ? undefined
+          : {
+              icon: null,
+              label: label("summary"),
+              onActivate: run("summary"),
+            },
+        headerCreateAction: !offers("create")
+          ? undefined
+          : { label: label("create"), onActivate: run("create") },
         headerMenuActions: actions,
       };
       return (
@@ -3275,6 +3274,15 @@ it("keeps withdrawn plugin actions in place, unavailable, until their menu opens
     expect(
       reopened.getByRole("menuitem", { name: `${relabel} all` }),
     ).not.toHaveAttribute("aria-disabled", "true");
+
+    // Withdrawing every action leaves them all in place too.
+    const all = reopened.getAllByRole("menuitem");
+    await offer({ version: 3, without: "all" });
+    expect(reopened.getAllByRole("menuitem")).toEqual(all);
+    expect(reopened.getByRole("menuitem", { name: "review" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   }

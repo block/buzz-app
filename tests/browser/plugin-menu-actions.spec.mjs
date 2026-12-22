@@ -35,8 +35,8 @@ async function openRegion(page, app) {
 
 const unavailable = (menu, name) =>
   expect(
-    menu.getByRole("menuitem", { name, disabled: false, exact: true }),
-  ).toHaveCount(0);
+    menu.getByRole("menuitem", { name, disabled: true, exact: true }),
+  ).toHaveCount(1);
 
 // Real hit testing and focus: jsdom has no layout for a press to land on.
 test("a click on a plugin action withdrawn under the pointer runs nothing", async ({

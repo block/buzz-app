@@ -656,6 +656,7 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
   app,
 }) => {
   const seed = (from, count, deliver) => {
+    const roots = [];
     for (let index = from; index < from + count; index++) {
       const root = app.append(
         "primary",
@@ -674,9 +675,11 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
         undefined,
         [["p", app.viewer]],
       );
+      roots.push(root);
     }
+    return roots;
   };
-  seed(0, 60, false);
+  const seededRoots = seed(0, 60, false);
   await page.setViewportSize({ width: 1280, height: 900 });
   await open(page, app);
   await openPage(page, "Activity");
@@ -801,4 +804,48 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
   );
   await activityTab.click();
   await expect.poll(topRowText).toBe(topBeforeCover);
+
+  // 6. A new reply on the top visible row itself moves that row to the top
+  // without dragging the scrolled viewport up to scrollTop 0.
+  const topBeforeReply = await topRowText();
+  const topIndex = Number(topBeforeReply?.match(/\d+/)?.[0]);
+  expect(Number.isInteger(topIndex)).toBe(true);
+  const topRoot = seededRoots[topIndex];
+  expect(topRoot).toBeTruthy();
+  const scrollBeforeReply = await scroller.evaluate((el) => el.scrollTop);
+  app.append(
+    "primary",
+    "beta",
+    `Fresh reply on ${topIndex}`,
+    true,
+    false,
+    topRoot.id,
+    undefined,
+    [["p", app.viewer]],
+  );
+  await expect
+    .poll(() => scroller.evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(scrollBeforeReply - 200);
+  await expect.poll(topRowText).not.toBe(topBeforeReply);
+
+  // 7. Narrow viewport (<= 600px) preserves the 12px gap between rows inside
+  // Virtua's measured item box without overlapping rows.
+  await page.setViewportSize({ width: 520, height: 900 });
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await expect
+    .poll(() =>
+      scroller.evaluate((el) => {
+        const surfaces = [
+          ...el.querySelectorAll("li[data-inbox-row] > div > div"),
+        ]
+          .map((node) => node.getBoundingClientRect())
+          .filter((rect) => rect.height > 0)
+          .sort((a, b) => a.top - b.top);
+        if (surfaces.length < 2) return 0;
+        return Math.round(surfaces[1].top - surfaces[0].bottom);
+      }),
+    )
+    .toBeGreaterThanOrEqual(10);
 });

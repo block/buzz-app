@@ -122,6 +122,10 @@
 }
 
 .row {
+  min-width: 0;
+}
+
+.rowBody {
   box-sizing: border-box;
   min-width: 0;
   padding-inline: var(--space-row-gap);
@@ -147,7 +151,8 @@
 }
 
 @media (max-width: 600px) {
-  .row {
+  /* Placed inside the <li> so Virtua's contentRect.height includes the gap. */
+  .rowBody {
     padding-bottom: var(--space-3);
   }
 }

@@ -233,19 +233,62 @@ const selections = new WeakMap<
     scrollTop?: number | undefined;
     /** Whether the selected row overlapped the list's visible box. */
     selectedShown?: boolean | undefined;
-    /** Measured virtualizer heights, reused when returning to the same list. */
-    cache?: VirtualizerHandle["cache"] | undefined;
-    count?: number | undefined;
-    topId?: string | undefined;
+    /** Measured row heights keyed by row id, reused even when rows shift while away. */
+    rowSizes?: Map<string, number> | undefined;
+    defaultSize?: number | undefined;
   }
 >();
 /** Whether the selected row overlaps the list's visible box, once rendered. */
-function selectedInView(list: HTMLElement) {
+function selectedInView(
+  list: HTMLElement,
+  handle?: VirtualizerHandle | null,
+  selectedIndex = -1,
+) {
+  if (handle && selectedIndex >= 0 && list.clientHeight > 0) {
+    const top = handle.getItemOffset(selectedIndex);
+    const bottom = top + handle.getItemSize(selectedIndex);
+    return bottom > list.scrollTop && top < list.scrollTop + list.clientHeight;
+  }
   const row = list.querySelector("li[data-selected]");
   if (!row) return undefined;
   const bounds = list.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
   return rect.bottom > bounds.top && rect.top < bounds.bottom;
+}
+function mergeRowSizes(
+  existing: Map<string, number> | undefined,
+  handle: VirtualizerHandle | null,
+  rows: readonly { item: { id: string } }[],
+) {
+  if (!handle) return existing;
+  const [sizes] = handle.cache;
+  const next = existing ?? new Map<string, number>();
+  for (let i = 0; i < rows.length && i < sizes.length; i++) {
+    const size = sizes[i];
+    const row = rows[i];
+    if (row && size !== undefined && size > 0) next.set(row.item.id, size);
+  }
+  return next;
+}
+function saveScrollPosition(
+  session: RelaySession,
+  list: HTMLElement,
+  handle: VirtualizerHandle | null,
+  rows: readonly { item: { id: string } }[],
+  selectedIndex: number,
+  includeSelected: boolean,
+) {
+  const prev = selections.get(session);
+  selections.set(session, {
+    ...prev,
+    scrollTop: list.scrollTop,
+    rowSizes: mergeRowSizes(prev?.rowSizes, handle, rows),
+    defaultSize: handle?.cache[1] ?? prev?.defaultSize,
+    ...(includeSelected &&
+      !covered(list) && {
+        selectedShown: selectedInView(list, handle, selectedIndex),
+      }),
+  });
 }
 /** Initial row height estimate before Virtua measures rows (matches ~68px rows). */
 const ESTIMATED_ROW_HEIGHT = 68;
@@ -328,7 +371,7 @@ function VirtualListItem({
       data-action={meta?.readable || undefined}
       data-selected={meta?.selected || undefined}
     >
-      {children}
+      <div className={styles.rowBody}>{children}</div>
     </li>
   );
 }
@@ -961,85 +1004,106 @@ function InboxList({
     () => () => {
       const list = scroller.current;
       if (!list || covered(list)) return;
-      const currentRows = rowsRef.current;
-      selections.set(session, {
-        ...selections.get(session),
-        scrollTop: list.scrollTop,
-        cache: virtualizer.current?.cache,
-        count: currentRows.length,
-        topId: currentRows[0]?.item.id,
-      });
+      saveScrollPosition(
+        session,
+        list,
+        virtualizer.current,
+        rowsRef.current,
+        -1,
+        false,
+      );
     },
     [session],
   );
   useLayoutEffect(() => {
     const list = scroller.current;
+    const handle = virtualizer.current;
     // A covered list skips layout: measuring it forces that layout, and
     // revealing a row in it scrolls nothing. It is placed on the commit that
     // uncovers it; what showed before it was covered still holds.
     if (!list || covered(list)) return;
     // Compositor scrolling may update the position before its scroll event.
-    if (placed.current !== list && visible.length && list.scrollTop === 0) {
+    if (placed.current !== list && rows.length && list.scrollTop === 0) {
       const saved = selections.get(session);
       if (saved?.scrollTop) list.scrollTop = saved.scrollTop;
-      if (saved?.selectedShown && selectedInView(list) === false) {
-        if (selectedIndex >= 0 && virtualizer.current)
-          virtualizer.current.scrollToIndex(selectedIndex, {
-            align: "nearest",
-          });
-        else
+      if (
+        saved?.selectedShown &&
+        selectedInView(list, handle, selectedIndex) === false
+      ) {
+        if (handle && selectedIndex >= 0 && list.clientHeight > 0) {
+          const itemTop = handle.getItemOffset(selectedIndex);
+          const itemBottom = itemTop + handle.getItemSize(selectedIndex);
+          if (itemTop < list.scrollTop) list.scrollTop = itemTop;
+          else if (itemBottom > list.scrollTop + list.clientHeight)
+            list.scrollTop = Math.max(0, itemBottom - list.clientHeight);
+        } else {
           list
             .querySelector("li[data-selected]")
             ?.scrollIntoView({ block: "nearest" });
+        }
       }
     }
-    if (visible.length) placed.current = list;
+    if (rows.length) placed.current = list;
     // Selecting a row, or rows arriving above it, moves nothing the scroll
     // handler sees, so record whether it shows after each commit too.
-    const shown = selectedInView(list);
+    const shown = selectedInView(list, handle, selectedIndex);
     if (typeof shown === "boolean")
       selections.set(session, {
         ...selections.get(session),
         selectedShown: shown,
       });
   });
-  // Keep the top visible row anchored when live arrivals insert rows above a
-  // scrolled viewport (Virtua positions items absolutely, so browser scroll
-  // anchoring cannot compensate for insertions above).
-  const scrollAnchor = useRef<{ id: string; delta: number } | undefined>(
-    undefined,
-  );
+  // Keep the visible window anchored when live arrivals or deletions shift rows
+  // above a scrolled viewport. Capture several top visible rows with their
+  // createdAt so a row that itself received new activity and jumped to the top
+  // is skipped in favor of the next visible row that kept its place.
+  const scrollAnchors = useRef<
+    { id: string; createdAt: number; delta: number }[]
+  >([]);
   const recordAnchor = () => {
     const handle = virtualizer.current;
     const list = scroller.current;
     if (!handle || !list || list.scrollTop <= 0) {
-      scrollAnchor.current = undefined;
+      scrollAnchors.current = [];
       return;
     }
-    const index = handle.findItemIndex(list.scrollTop);
-    const row = rowsRef.current[index];
-    scrollAnchor.current = row && {
-      id: row.item.id,
-      delta: list.scrollTop - handle.getItemOffset(index),
-    };
+    const start = handle.findItemIndex(list.scrollTop);
+    const captured: { id: string; createdAt: number; delta: number }[] = [];
+    for (let i = start; i < Math.min(rowsRef.current.length, start + 4); i++) {
+      const row = rowsRef.current[i];
+      if (!row) continue;
+      captured.push({
+        id: row.item.id,
+        createdAt: row.item.createdAt,
+        delta: list.scrollTop - handle.getItemOffset(i),
+      });
+    }
+    scrollAnchors.current = captured;
   };
   const rowOrder = rows.map((row) => row.item.id).join("\0");
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-anchor only when the row order changes.
   useLayoutEffect(() => {
     const handle = virtualizer.current;
     const list = scroller.current;
-    const held = scrollAnchor.current;
+    const held = scrollAnchors.current;
     if (
       handle &&
       list &&
-      held &&
+      held.length > 0 &&
       placed.current === list &&
       list.scrollTop > 0
     ) {
-      const index = rows.findIndex((row) => row.item.id === held.id);
-      if (index >= 0) {
-        const nextTop = Math.max(0, handle.getItemOffset(index) + held.delta);
+      for (const candidate of held) {
+        const index = rows.findIndex((row) => row.item.id === candidate.id);
+        const match = index >= 0 ? rows[index] : undefined;
+        // Skip a row whose own createdAt advanced (it moved to the top).
+        if (!match || match.item.createdAt > candidate.createdAt) continue;
+        const nextTop = Math.max(
+          0,
+          handle.getItemOffset(index) + candidate.delta,
+        );
         if (Math.abs(list.scrollTop - nextTop) > 1) list.scrollTop = nextTop;
+        break;
       }
     }
     recordAnchor();
@@ -1546,12 +1610,14 @@ function InboxList({
     if (focusedIndex >= 0) indices.add(focusedIndex);
     return indices.size ? [...indices].sort((a, b) => a - b) : noKeepMounted;
   }, [selectedIndex, menuIndex, focusIndex, focusedIndex]);
-  const restoredCache =
-    initialSaved.current?.cache &&
-    rows.length > 0 &&
-    initialSaved.current.count === rows.length &&
-    initialSaved.current.topId === rows[0]?.item.id
-      ? initialSaved.current.cache
+  const restoredCache: VirtualizerHandle["cache"] | undefined =
+    initialSaved.current?.rowSizes && rows.length > 0
+      ? [
+          rows.map(
+            (row) => initialSaved.current?.rowSizes?.get(row.item.id) ?? -1,
+          ),
+          initialSaved.current.defaultSize ?? ESTIMATED_ROW_HEIGHT,
+        ]
       : undefined;
   const virtualContext: InboxVirtualContextValue = {
     listRef,
@@ -1780,16 +1846,14 @@ function InboxList({
                     // which saves only the offset.
                     const list = event.currentTarget;
                     recordAnchor();
-                    selections.set(session, {
-                      ...selections.get(session),
-                      scrollTop: list.scrollTop,
-                      cache: virtualizer.current?.cache,
-                      count: rows.length,
-                      topId: rows[0]?.item.id,
-                      ...(!covered(list) && {
-                        selectedShown: selectedInView(list),
-                      }),
-                    });
+                    saveScrollPosition(
+                      session,
+                      list,
+                      virtualizer.current,
+                      rows,
+                      selectedIndex,
+                      true,
+                    );
                   }}
                 />
               }

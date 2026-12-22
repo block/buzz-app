@@ -96,13 +96,23 @@ export function useVerifiedNames(
   return useVerifiedLookup(...lookup).names;
 }
 /**
- * `useVerifiedNames`, and whether this lookup may still name some of `people`.
- * A read that fails ends only its own lookup: the next one waits again.
+ * `useVerifiedNames`, and whether this lookup may still name some of `people`
+ * for the first time: an expired answer still names its person while it is read
+ * again. A read that fails ends only its own lookup: the next one waits again.
  */
 export function useVerifiedLookup(
   session: VerifiedNamesSession,
   people: readonly { pubkey: string; isAgent?: boolean | undefined }[],
-  { key = "", settled = true }: { key?: string; settled?: boolean } = {},
+  {
+    key = "",
+    settled = true,
+    priority,
+  }: {
+    key?: string;
+    settled?: boolean;
+    /** "foreground" when rows wait for the names. */
+    priority?: "foreground" | "background";
+  } = {},
 ): { names: ReadonlyMap<string, VerifiedProfile>; pending: boolean } {
   const { profiles } = session;
   const read = session.directMessages?.verified;
@@ -156,7 +166,7 @@ export function useVerifiedLookup(
       for (let start = 0; start < queue.length; start += BATCH) {
         const wanted = queue.slice(start, start + BATCH);
         const asked = profiles.verifiedRevision?.() ?? 0;
-        const result = await read(wanted, controller.signal).catch(
+        const result = await read(wanted, controller.signal, priority).catch(
           // A failed read checked nothing, like a changed authority: the pass
           // ends, and the rows keep their profile names until asked again.
           () => undefined,
@@ -185,7 +195,10 @@ export function useVerifiedLookup(
     }
     return named.size ? named : none;
   }, [profiles, authority, subjects, landed, heads]);
-  return { names, pending: !lookup.ended && namesPending(session, people) };
+  return {
+    names,
+    pending: !lookup.ended && namesPending(session, people, Infinity),
+  };
 }
 
 let lookupVersion = 0;
@@ -251,12 +264,13 @@ export function rememberVerified(
 /**
  * Whether some of `people` still wait for their verified names under the
  * current authority: neither the shared profiles nor these lookups have
- * answered for them lately, or a search answered since their lookup. Until
- * then a namesake check over them is incomplete.
+ * answered for them within `freshMs`, or a search answered since their lookup.
+ * Until then a namesake check over them is incomplete.
  */
 export function namesPending(
   session: VerifiedNamesSession,
   people: readonly { pubkey: string; isAgent?: boolean | undefined }[],
+  freshMs = FRESH_MS,
 ) {
   const { profiles } = session;
   const authority = profiles.verifiedAuthority?.();
@@ -272,7 +286,7 @@ export function namesPending(
       !profiles.verifiedHeld?.(pubkey) &&
       (!(
         current?.authority === authority &&
-        now - (current.found.get(pubkey)?.at ?? -Infinity) < FRESH_MS
+        now - (current.found.get(pubkey)?.at ?? -Infinity) < freshMs
       ) ||
         !!searched?.(pubkey, authority)),
   );

@@ -420,11 +420,20 @@ export function useMentionChoices(
     {
       key: query,
       settled: !directory.loading,
+      priority: "foreground",
     },
   );
+  // Of the owner's agents from other communities, only an exact public key
+  // changes which are offered, so other keystrokes keep the choice set.
+  const typedKey = typedPublicKey(query);
   // Only a query that can be a whole username, which has no spaces, can rank
-  // someone first by it. Enter waits for just these (see `spacePending`).
-  const verifying = unread && !/\s/.test(query) && pendingMentionQuery(query);
+  // someone first by it, and a public key finds one person. Enter waits for
+  // just these (see `spacePending`).
+  const verifying =
+    unread &&
+    typedKey === undefined &&
+    !/\s/.test(query) &&
+    pendingMentionQuery(query);
   const preference = useNamePreference();
   const people = useMemo(
     () =>
@@ -442,9 +451,6 @@ export function useMentionChoices(
       ),
     [read, verifying, carried, verified, profiles, preference],
   );
-  // Of the owner's agents from other communities, only an exact public key
-  // changes which are offered, so other keystrokes keep the choice set.
-  const typedKey = typedPublicKey(query);
   const current = useCallback(
     () =>
       namedCandidates(

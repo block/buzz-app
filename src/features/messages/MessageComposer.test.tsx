@@ -22691,6 +22691,15 @@ it.each([
   },
 );
 
+it("shows a pasted public key's person without waiting for their verified name", async () => {
+  const h = mountVerifiedMention();
+  pasteText(h.input(), `@${"c".repeat(64)}`);
+  await waitFor(() => expect(h.people).toHaveBeenCalled());
+  await h.release({ ...h.page, people: h.page.people.slice(1) });
+  await waitFor(() => expect(h.reads).toHaveLength(1));
+  expect(screen.getByRole("option")).toHaveTextContent("Kelsey");
+});
+
 it("waits for verified names again when the mention popup reopens after a failed read", async () => {
   const h = mountVerifiedMention();
   await h.user.type(h.input(), "@kel");

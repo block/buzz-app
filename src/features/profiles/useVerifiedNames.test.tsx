@@ -40,7 +40,11 @@ function fake(shared = new Map<string, { verified?: VerifiedProfile }>()) {
   let release = () => {};
   let hold = false;
   const verified = vi.fn(
-    async (subjects: readonly string[], signal: AbortSignal) => {
+    async (
+      subjects: readonly string[],
+      signal: AbortSignal,
+      _priority?: string,
+    ) => {
       reads.push({ subjects, signal });
       const asked = authority;
       if (hold) await new Promise<void>((resolve) => (release = resolve));
@@ -227,6 +231,29 @@ it("stops waiting when its read fails, and waits again for the next lookup of th
   await act(async () => t.release());
   expect(hook.result.current.pending).toBe(false);
   expect(hook.result.current.names.get(key(1))?.displayName).toBe("v1");
+});
+
+it("keeps an expired name without waiting while it is read again", async () => {
+  const t = fake();
+  const people = [{ pubkey: key(1) }];
+  const options = { priority: "foreground" } as const;
+  const first = renderHook(() => useVerifiedLookup(t.session, people, options));
+  await waitFor(() => expect(first.result.current.pending).toBe(false));
+  first.unmount();
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 6 * 60_000);
+  try {
+    t.holdReads();
+    const later = renderHook(() =>
+      useVerifiedLookup(t.session, people, options),
+    );
+    expect(t.reads).toHaveLength(2);
+    expect(t.verified.mock.lastCall?.[2]).toBe("foreground");
+    expect(later.result.current.pending).toBe(false);
+    expect(later.result.current.names.get(key(1))?.displayName).toBe("v1");
+    await act(async () => t.release());
+  } finally {
+    now.mockRestore();
+  }
 });
 
 it("starts no read until the list settles, and a new query cancels a held one", async () => {

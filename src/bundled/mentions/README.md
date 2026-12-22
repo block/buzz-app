@@ -245,10 +245,10 @@ Remove choices that do not match. Sort the rest by the first rule that differs:
 1. Everyone in this community before the viewer's agents from their other
    communities.
 2. Members and the viewer's own agents here before other outside choices.
-3. **Leading** choices before the others. Only a choice whose label matches
-   the query (section 3, any tier) can lead, and only its aliases decide it,
-   never generated label parts such as an owner prefix or key qualifier. A
-   person leads when an alias equals the query. An agent that the viewer owns
+3. **Leading** choices before the others. Except by a community-verified
+   username (below), only a choice whose label matches the query (section 3,
+   any tier) can lead, and only its aliases decide it, never generated label
+   parts such as an owner prefix or key qualifier. A person leads when an alias equals the query. An agent that the viewer owns
    leads when an alias equals the query or is longer and continues it with a
    new word: the next code point after the query is not a letter, mark or
    digit, so `Sol 6` and `Sol-6` continue `sol` but `Solana` does not. Compare
@@ -492,12 +492,18 @@ These rules keep a row from moving under the user's pointer or keyboard.
   last finished search. It MAY cache finished searches for the session. It MUST
   NOT cache failures or searches that find no one. A new opening of the chooser
   searches again for such a query.
-- Directory people whose community-verified names are still being read SHOULD
-  wait for that read when the query can be a username, which can rank them
-  first (section 4). Until it ends the search is still running (section 5), and
-  Enter MUST NOT fall through to Send. A query with a space, or that ends in
-  punctuation, does not wait. A read that fails ends only its own wait: the
-  people show by their profile names, and the next opening waits again.
+- Directory people whose community-verified names are being read for the first
+  time SHOULD wait for that read when the query can be a username, which can
+  rank them first (section 4). Until it ends the search is still running
+  (section 5), and Enter MUST NOT fall through to Send. A query with a space,
+  that ends in punctuation, or that is an exact public key (Terms) does not
+  wait. A read that fails ends only its own wait: the people show by their
+  profile names, and the next opening waits again.
+- Known limit: people kept from the last finished search show before the
+  people a longer query's own search adds, even one whose verified username
+  equals the query. After a pause at `ke`, which is too short to search
+  verified usernames, typing `l` lists the matches kept from `ke` above
+  `Kim Ellis`, verified as `kel`.
 - A finished search that reports no more pages holds every match for a longer
   query that starts with its query, because the relay matches names by prefix.
   A client MAY answer such a longer query from that page, filtered by section 3,

@@ -733,13 +733,15 @@ export function createThreadView({
           resetOwn();
           return publish();
         }
-        const direct = found.events;
         // The newest is nearly always the answer, and its edits must not share
         // a read's limit with other messages'. The rest only matter if it was
         // deleted since the relay answered.
-        ownStaged = direct;
-        for (const events of [direct.slice(0, 1), direct.slice(1)]) {
+        for (const newest of [true, false]) {
+          if (!found.latest) break;
+          const events = newest ? [found.latest] : await found.others();
+          if (signal.aborted) return;
           if (!events.length) break;
+          ownStaged = found.candidates();
           const overlays = await readOverlays(read, events);
           if (signal.aborted) return;
           for (const event of events) {

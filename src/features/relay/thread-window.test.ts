@@ -3033,6 +3033,8 @@ it("stops after four pages of replies deleted since the relay answered", async (
   const h = await setup((f) => {
     if (f.ids || f.thread_window)
       return serving(Array.from({ length: 30 }, (_, n) => reply(n)))(f);
+    // The rest of the second a page ends in.
+    if (f.since !== undefined) return [];
     if (f.authors) {
       const newest = 9_000 - 50 * page++;
       return Array.from({ length: 50 }, (_, n) =>
@@ -3046,7 +3048,9 @@ it("stops after four pages of replies deleted since the relay answered", async (
   await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"), {
     timeout: 4_000,
   });
-  expect(lookups(h.requests)).toBe(4);
+  expect(
+    h.requests.filter(([f]) => f?.authors && f.since === undefined),
+  ).toHaveLength(4);
   // Two reads of deletions a page: the newest reply's, then the others'.
   expect(h.requests.filter(([f]) => f?.kinds?.includes(40003))).toHaveLength(8);
   expect(view.snapshot().replies).toHaveLength(10);

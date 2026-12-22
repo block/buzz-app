@@ -14,10 +14,10 @@ const OVERLAY_KINDS = [5, 9005, 40003];
 
 type Read = (filters: readonly ReadFilter[]) => Promise<readonly RelayEvent[]>;
 
-/** One page of a person's newest messages: the ones `accept` keeps, latest
- * first in the order sent, and where the next page starts if there is one. The
- * relay orders a second's messages by ID, so when the page ends within the
- * second of the latest one kept, the rest of that second is read too. */
+/** One page of a person's newest messages: the latest that `accept` keeps, in
+ * the order sent, the others in case it was deleted, and where the next page
+ * starts if there is one. The relay orders a second's messages by ID, so before
+ * one in the page's last second is used, the rest of that second is read. */
 export async function readOwnPage(
   read: Read,
   filter: Omit<ReadFilter, "limit">,
@@ -29,18 +29,31 @@ export async function readOwnPage(
   );
   const last = served.length < PAGE_SIZE ? undefined : newest.at(-1);
   const next = last && { until: last.created_at, before_id: last.id };
-  let kept = accept(newest);
-  if (next && kept[0]?.created_at === next.until)
-    kept = accept([
+  const keep = (events: readonly RelayEvent[]) =>
+    [...accept(events)].sort(
+      (a, b) => eventMs(b) - eventMs(a) || compareIds(b.id, a.id),
+    );
+  const splits = (event: RelayEvent | undefined) =>
+    !!next && event?.created_at === next.until;
+  const whole = async () =>
+    keep([
       ...newest,
       ...(await read([
-        { ...filter, ...next, since: next.until, limit: PAGE_SIZE },
+        { ...filter, ...next, since: last?.created_at ?? 0, limit: PAGE_SIZE },
       ])),
     ]);
+  let kept = keep(newest);
+  const complete = splits(kept[0]);
+  if (complete) kept = await whole();
+  const [latest] = kept;
   return {
-    events: [...kept].sort(
-      (a, b) => eventMs(b) - eventMs(a) || compareIds(b.id, a.id),
-    ),
+    latest,
+    /** Every candidate read so far. */
+    candidates: () => kept,
+    async others() {
+      if (!complete && kept.some(splits)) kept = await whole();
+      return kept.filter(({ id }) => id !== latest?.id);
+    },
     next,
   };
 }
@@ -215,10 +228,15 @@ export function createOwnMessages({
       // a read's limit with other messages'. The rest only matter if it was
       // deleted since the relay answered.
       let kept: readonly RelayEvent[] = [];
-      for (const events of [page.events.slice(0, 1), page.events.slice(1)]) {
-        if (!events.length || typeof answer === "object") break;
+      for (const newest of [true, false]) {
+        if (!page.latest || typeof answer === "object") break;
+        const events = newest ? [page.latest] : await page.others();
+        if (signal.aborted) return;
+        if (!events.length) break;
         // Live edits and deletions find their target while these are read.
-        hold(entry, { staged: events });
+        hold(entry, {
+          staged: [...new Set([...entry.staged, ...page.candidates()])],
+        });
         const overlays = await readOverlays(ask, events);
         if (signal.aborted) return;
         for (const event of events) {
@@ -226,7 +244,11 @@ export function createOwnMessages({
             event,
             ...new Map(
               [...overlays, ...entry.staged]
-                .filter((overlay) => about(overlay, event.id))
+                .filter(
+                  (overlay) =>
+                    OVERLAY_KINDS.includes(overlay.kind) &&
+                    about(overlay, event.id),
+                )
                 .map((overlay) => [overlay.id, overlay]),
             ).values(),
           ];
@@ -362,7 +384,10 @@ export function createOwnMessages({
         const found = next !== entry.events;
         hold(entry, { events: next, staged });
         if (!found) continue;
-        entry.answer = rowOf(channelId, next) ?? "unknown";
+        const row = rowOf(channelId, next);
+        entry.answer = row ?? "unknown";
+        // The next message box opened here looks for an earlier one.
+        if (!row) entry.stale = true;
         publish(entry);
       }
     },

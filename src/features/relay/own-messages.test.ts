@@ -272,6 +272,7 @@ function controlled(answer: () => Promise<RelayEvent[]>) {
       hasMore: true,
     } as Partial<ChannelWindow>,
     answer,
+    overlays: async (): Promise<RelayEvent[]> => [],
   };
   const windowListeners = new Set<() => void>();
   const row = ({ id, pubkey, created_at }: RelayEvent) =>
@@ -283,11 +284,23 @@ function controlled(answer: () => Promise<RelayEvent[]>) {
       windowListeners.add(listener);
       return () => windowListeners.delete(listener);
     },
-    read: async (_id, [filter]) => (filter?.authors ? state.answer() : []),
+    read: async (_id, [filter]) =>
+      filter?.authors ? state.answer() : state.overlays(),
     canRead: () => true,
     canAccess: () => true,
     visible: (events) => events,
-    fold: (_id, events) => events.map(row),
+    fold: (_id, events) =>
+      events
+        .filter(
+          ({ id, kind }) =>
+            kind === 9 &&
+            !events.some(
+              (event) =>
+                event.kind === 5 &&
+                event.tags.some(([, value]) => value === id),
+            ),
+        )
+        .map(row),
     maxAge: 1000,
     now: () => state.time,
     notify: (listener) => listener(),
@@ -372,4 +385,58 @@ it("holds no answer once the viewer posts a later message, even mid-lookup, but 
   h.own.receive([last]);
   release([later]);
   await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: last.id }));
+});
+
+it("asks again when a message box reopens after the found message was deleted", async () => {
+  const earlier = mine("earlier", 2);
+  const latest = mine("latest", 3);
+  let found = [latest, earlier];
+  const h = await open([latest, earlier], async () => found);
+  const stop = h.subscribe();
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: latest.id }));
+  h.live.receive([overlay(5, latest.id)]);
+  expect(h.latest()).toBe("unknown");
+  stop();
+  found = [earlier];
+  h.subscribe();
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: earlier.id }));
+});
+
+it("takes the later of two in the page's last second when the newest message was deleted, and never a deleted one", async () => {
+  let pair: RelayEvent[];
+  let salt = 0;
+  do
+    pair = ["1", "900"].map((ms) =>
+      mine(`at ${ms}${" ".repeat(salt++)}`, 3, [["ms", ms]]),
+    );
+  while ((pair[0]?.id ?? "") > (pair[1]?.id ?? ""));
+  const deleted = mine("deleted", 5);
+  // Also gone, and it names the first with a plain tag, which is no reply.
+  const naming = mine("names it", 4, [["e", deleted.id]]);
+  const h = await open([
+    deleted,
+    naming,
+    ...replies(47, 4),
+    ...pair,
+    overlay(5, deleted.id),
+    overlay(5, naming.id),
+  ]);
+  h.subscribe();
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: pair[1]?.id }));
+});
+
+it("skips messages deleted while the newest one's edits are read", async () => {
+  const [oldest, older, latest] = [mine("a", 2), mine("b", 3), mine("c", 4)];
+  const h = controlled(async () => [latest, older, oldest] as RelayEvent[]);
+  let answer!: () => void;
+  h.state.overlays = () =>
+    new Promise((resolve) => {
+      answer = () => resolve([]);
+    });
+  h.subscribe();
+  await vi.waitFor(() => expect(answer).toBeDefined());
+  h.state.overlays = async () => [];
+  h.own.receive([overlay(5, latest?.id ?? ""), overlay(5, older?.id ?? "")]);
+  answer();
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: oldest?.id }));
 });

@@ -12401,8 +12401,21 @@ it.each(["channel", "Solo chat"])(
     expect(recipients()).toEqual([]);
     find("unknown");
     expect(recipients()).toEqual([]);
+    // Nor while the viewer keeps Buzz from remembering agents.
+    act(() => {
+      setRememberAgentsPreference(false);
+    });
+    expect(listeners.size).toBe(0);
+    act(() => {
+      setRememberAgentsPreference(true);
+    });
     find(found(second.pubkey, "1".repeat(64)));
     expect(recipients()).toEqual([second.pubkey]);
+    // No loaded message may name the agent it tagged.
+    expect(session.profiles.ensure).toHaveBeenCalledWith(
+      [second.pubkey],
+      "background",
+    );
     if (place === "Solo chat") return;
     h.fill("");
     find(found(first.pubkey, "2".repeat(64)));

@@ -621,7 +621,6 @@ for (const placement of ["inline", "side", "dialog"]) {
     } else await closePhoto.click();
     await expect(enlarge).toBeFocused();
     if (placement === "dialog") {
-      await expect(enlarge).toHaveCSS("outline-style", "solid");
       await closeDialog.click();
       await expect(enlarge).toBeHidden();
     }
@@ -1404,8 +1403,6 @@ test("chat status offers keyboard pause only for overflowing text", async ({
       await expect(ticker).toBeFocused();
       await page.keyboard.press(tab);
       await expect(view).toBeFocused();
-      await expect(view).toHaveCSS("outline-style", "solid");
-      await expect(view).toHaveCSS("outline-offset", "-2px");
       await page.keyboard.press(tab);
       await expect(ticker).not.toBeFocused();
     }

@@ -301,10 +301,6 @@ function VirtualListContainer({
             .inboxRow;
         if (id) onFocusRow?.(id);
       }}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget as Node | null))
-          onFocusRow?.(undefined);
-      }}
     >
       {children}
     </ul>
@@ -1038,7 +1034,6 @@ function InboxList({
       list &&
       held &&
       placed.current === list &&
-      !covered(list) &&
       list.scrollTop > 0
     ) {
       const index = rows.findIndex((row) => row.item.id === held.id);

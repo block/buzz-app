@@ -742,4 +742,59 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
       ),
     )
     .toBe(focusedLabel);
+
+  // 4. Opening a row's context menu, scrolling far away, and dismissing with
+  // Escape returns focus to that row's button instead of falling to body.
+  await scroller.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  const menuRowButton = list
+    .locator(`li[data-inbox-row="${focusedLabel}"]`)
+    .getByRole("button", { name: /^Open / });
+  await menuRowButton.focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.locator("[data-preview-scroll]").evaluate((el) => {
+    el.scrollTop = 2800;
+  });
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(menuRowButton).toBeFocused();
+
+  // 5. Live arrivals while another tab covers the scrolled Activity list keep
+  // the top visible row anchored when returning to the Activity tab.
+  await list
+    .getByRole("listitem")
+    .first()
+    .getByRole("button", { name: /^Open / })
+    .click();
+  await expect(
+    inbox.getByRole("textbox", { name: "Reply to thread" }),
+  ).toBeVisible();
+  await inbox
+    .getByRole("tablist", { name: "Panel tabs" })
+    .getByRole("tab")
+    .focus();
+  await page.keyboard.press("Alt+Shift+ArrowLeft");
+  const mainTabs = inbox.getByRole("tablist", { name: "Activity tabs" });
+  const activityTab = mainTabs.getByRole("tab", {
+    name: "Activity",
+    exact: true,
+  });
+  const threadTab = mainTabs.getByRole("tab", {
+    name: "Thread · Beta",
+    exact: true,
+  });
+  await activityTab.click();
+  await scroller.evaluate((el) => {
+    el.scrollTop = 1600;
+  });
+  await expect.poll(topRowText).not.toBeNull();
+  const topBeforeCover = await topRowText();
+  await threadTab.click();
+  await expect(activityTab).toHaveAttribute("aria-selected", "false");
+  seed(64, 4, true);
+  await activityTab.click();
+  await expect(rows.first()).toHaveAttribute("aria-setsize", "71");
+  await expect.poll(topRowText).toBe(topBeforeCover);
 });

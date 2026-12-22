@@ -1108,7 +1108,9 @@ test("a To chip previews its person on hover and opens their profile over the pa
   await open(page, app);
   await page.getByRole("option", { name: "Avery Chen", exact: true }).click();
   const recipients = page.getByRole("combobox", { name: "Message recipients" });
-  await recipients.press("Escape");
+  // Choosing keeps the list open for the next person; resting on the new chip
+  // still shows who they are.
+  await expect(recipients).toHaveAttribute("aria-expanded", "true");
   const chip = page.getByRole("button", { name: "Avery Chen", exact: true });
   await chip.hover();
   await expect(
@@ -1116,6 +1118,14 @@ test("a To chip previews its person on hover and opens their profile over the pa
   ).toBeVisible();
   await chip.click();
   const profile = page.getByRole("dialog", { name: "Profile", exact: true });
+  await expect(profile).toBeVisible();
+  await profile.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(profile).toHaveCount(0);
+  // The keyboard reaches the same profile from the To field.
+  await recipients.focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(chip).toBeFocused();
+  await page.keyboard.press("Enter");
   await expect(profile).toBeVisible();
   await profile.getByRole("button", { name: "Close", exact: true }).click();
   await expect(profile).toHaveCount(0);

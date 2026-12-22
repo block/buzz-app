@@ -615,12 +615,8 @@ export function RecipientPicker({
               {onOpenProfile && profileTarget(person.pubkey) ? (
                 <ProfilePeek
                   trigger={
-                    // The chip's remove button is its stop in the To field's
-                    // tab order; the new message's profile cards are the
-                    // keyboard route to a profile.
                     <button
                       type="button"
-                      tabIndex={-1}
                       data-recipient-profile=""
                       className={`${styles.chipName} ${styles.chipProfile}`}
                     >
@@ -635,6 +631,11 @@ export function RecipientPicker({
                   session={session}
                   channelId=""
                   viewer={session.viewer}
+                  // The open list would cover the card, so a chip being looked
+                  // at sets aside the search for the next person.
+                  onOpenChange={(next) => {
+                    if (next) setOpen(false);
+                  }}
                   target={
                     profileTarget(person.pubkey, {
                       agent: !!person.isAgent,

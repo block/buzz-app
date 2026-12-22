@@ -53,6 +53,7 @@ type ProfilePeekProps = {
   target: string;
   onOpen(target: string): boolean;
   onFocusChange?(focused: boolean): void;
+  onOpenChange?(open: boolean): void;
 };
 
 /** The verified name this reader does not go by. Mounted only in an open
@@ -314,6 +315,7 @@ export function ProfilePeek({
   channelId,
   viewer,
   onFocusChange,
+  onOpenChange,
 }: ProfilePeekProps) {
   const [open, setOpen] = useState(false);
   const compact = useMessageDensity() === "compact";
@@ -454,6 +456,7 @@ export function ProfilePeek({
           setHandedOff(false);
         }
         setOpen(next);
+        onOpenChange?.(next);
       }}
       side="right"
       className={[styles.card, handedOff && styles.handedOff]

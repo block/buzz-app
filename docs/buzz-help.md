@@ -194,7 +194,9 @@ if that desktop app is up and running.
   right-click it and choose **Quit Buzz**; the first close says so in a
   notification. On Linux, click the icon and choose **Open Buzz** or **Quit
   Buzz**. Where the Linux desktop shows no tray icons, closing the window
-  quits Buzz as before.
+  quits Buzz as before. To have closing quit Buzz, turn off **Settings →
+  Notifications → Keep Buzz running when its window is closed**; the tray
+  icon goes away with it.
 - **Settings** (⌘,, or **Buzz → Settings…** in the Mac app; Ctrl+, elsewhere)
   groups:
   - **Community**: **Profile**, **Local settings** (community address,

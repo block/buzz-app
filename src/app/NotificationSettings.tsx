@@ -6,6 +6,10 @@ import { Button } from "../shared/design-system/ui/Button";
 import { PreferenceRow } from "../shared/design-system/ui/PreferenceRow";
 import { Select } from "../shared/design-system/ui/Select";
 import { UnreadIndicatorSettings } from "./UnreadIndicatorSettings";
+import {
+  closeToTrayAvailable,
+  closeToTrayPreference,
+} from "../features/notifications/close-to-tray";
 import { usePermissionCheck } from "./usePermissionCheck";
 import {
   useCallback,
@@ -87,10 +91,14 @@ function AlertSoundRow({
 export function NotificationSettings({
   notifications,
   active = true,
+  closeToTray = closeToTrayAvailable(),
 }: {
   notifications: NotificationsService;
   active?: boolean;
+  /** Only the Windows and Linux apps close to a tray icon. */
+  closeToTray?: boolean;
 }) {
+  const keepRunning = closeToTrayPreference.usePreference();
   const state = useSyncExternalStore(
     notifications.subscribe,
     notifications.snapshot,
@@ -294,6 +302,14 @@ export function NotificationSettings({
                   </div>
                 )}
               </div>
+            )}
+            {closeToTray && (
+              <SwitchPreferenceRow
+                label="Keep Buzz running when its window is closed"
+                description="Alerts keep arriving and agents keep working. Reopen or quit Buzz from its tray icon."
+                checked={keepRunning}
+                onCheckedChange={closeToTrayPreference.set}
+              />
             )}
           </SettingsGroup>
         </section>

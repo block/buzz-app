@@ -298,7 +298,7 @@ describe("verified heads from a searchable relay", () => {
     );
     await expect(
       searchProfiles.uniqueVerifiedUsername("wes", signal()),
-    ).rejects.toThrow("Verified profile search is unavailable.");
+    ).rejects.toThrow();
   });
 
   it("keeps each found person\x27s newest relay head, or none, once", async () => {

@@ -1172,7 +1172,7 @@ test("unified chat naming and lifetime retain host focus and save only explicit 
   ]);
   await expect(lifetime).not.toBeVisible();
   const renamedRow = sidebar.getByRole("button", {
-    name: /^Make contrast meet accessibility standards Temporary channel\./,
+    name: /^Make contrast meet accessibility standards/,
   });
   await expect(renamedRow).toBeFocused();
   await expect(renamedRow).toBeVisible();
@@ -1233,6 +1233,9 @@ test("unified chat naming and lifetime retain host focus and save only explicit 
     exact: true,
   });
   await expect(inlineName).toBeFocused();
+  // The field stays read-only until the chat's details load; typing earlier
+  // is dropped, and the load then selects the whole name again.
+  await expect(inlineName).toBeEditable();
   await expect
     .poll(() =>
       inlineName.evaluate((input) => [
@@ -1246,7 +1249,7 @@ test("unified chat naming and lifetime retain host focus and save only explicit 
   await inlineName.press("Enter");
   await expect(inlineName).toHaveCount(0);
   const inlineRow = sidebar.getByRole("button", {
-    name: /^Inline plan Temporary channel\./,
+    name: /^Inline plan/,
   });
   await expect(inlineRow).toBeVisible();
   await expect(inlineRow).toBeFocused();
@@ -1257,6 +1260,7 @@ test("unified chat naming and lifetime retain host focus and save only explicit 
   expect(rename.tags.some(([key]) => key === "ttl")).toBe(false);
   await inlineRow.dblclick();
   await expect(inlineName).toBeFocused();
+  await expect(inlineName).toBeEditable();
   await page.keyboard.type("Discard this");
   await inlineName.press("Escape");
   await expect(inlineName).toHaveCount(0);

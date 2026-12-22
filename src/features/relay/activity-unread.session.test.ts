@@ -1738,6 +1738,45 @@ it("a slow answer to this client's own mark holds back its own signal, not anoth
   expect(h.relay.reads()).toHaveLength(before + 2);
 });
 
+it("this client's own signal waits for its answer when it arrives during a read an earlier signal waits for", async () => {
+  const h = await signalled(0.9);
+  await h.session.unread.ensure();
+  h.receive([
+    roster(h.relayKey, CHANNEL, [h.viewer.pubkey], 20),
+    metadata(h.relayKey, CHANNEL, CHANNEL, 20),
+  ]);
+  await vi.advanceTimersByTimeAsync(5_000);
+  const before = h.relay.reads().length;
+  const { request } = h.relay.host;
+  let writeTakes = 0;
+  h.relay.host.request = async (...args) => {
+    const answer = await request(...args);
+    const takes = args[1] === undefined ? 2_000 : writeTakes;
+    await new Promise((done) => setTimeout(done, takes));
+    return answer;
+  };
+  const mark = async (text: string, at: number, signal: string) => {
+    h.relay.write({ outcomes: ["applied"], rows: [], signal });
+    h.receive([message(h.peer, CHANNEL, text, at)], {
+      phase: "live",
+      channelId: CHANNEL,
+    });
+    await h.session.unread.markChannelRead(CHANNEL);
+  };
+  h.signal("elsewhere");
+  // The read after this mark covers that signal, and runs as it is due.
+  await mark("newer", 30, "mine-1");
+  await vi.advanceTimersByTimeAsync(2_500);
+  expect(h.relay.reads()).toHaveLength(before + 1);
+  writeTakes = 1_500;
+  await mark("newest", 40, "mine-2");
+  h.signal("mine-2");
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(h.relay.writes()).toHaveLength(2);
+  // Only the read after each mark.
+  expect(h.relay.reads()).toHaveLength(before + 2);
+});
+
 it("does not ask for the signal on a relay that does not list it", async () => {
   vi.useFakeTimers();
   const h = setup();

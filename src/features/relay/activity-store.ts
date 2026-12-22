@@ -1137,8 +1137,14 @@ export class ActivityStore {
         const merged = this.mergeRow(current, update);
         const baseline = prevUnread?.get(key) ?? current.unread;
         list.rows.set(key, merged);
-        // The page's row may be the newer one: the next read asks for it again.
-        if (merged !== current) list.marker = marker;
+        // The page may hold a newer change than the mark, made elsewhere: the
+        // read that follows the mark asks for it again. A newer message needs no
+        // help: the relay repeats recent ones.
+        if (
+          update.definite?.state === "marked" &&
+          merged.unread !== current.unread
+        )
+          list.marker = marker;
         list.adjustTotal(merged.kind, Number(merged.unread) - Number(baseline));
       } else if (page.totals !== null) {
         list.adjustTotal(
@@ -1564,7 +1570,7 @@ export class ActivityStore {
   whenFlushed = (): Promise<void> => this.writing.then(() => {});
 
   /** Resolves once the running reads, if any, have settled. */
-  whenRead = async (): Promise<void> => this.reading;
+  whenRead = async (): Promise<void> => this.reading?.catch(() => {});
 
   /** Keeps a mark that just changed `previous` into `row` over the answer of a
    * read in flight, unless a live message arrived after what it covers. */

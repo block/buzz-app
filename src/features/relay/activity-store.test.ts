@@ -966,35 +966,6 @@ test("an older since response keeps a message that arrived during the read, and 
   expect(store.snapshot().totals?.channel).toBe(0);
 });
 
-test("a newer since response than a message that arrived during the read is asked for again", async () => {
-  const newer = {
-    rows: [conversationRow(CHANNEL, { unread: false, preview: hex("9") })],
-    totals: totals(),
-    marker: "100.6",
-  };
-  const { relay, store } = loaded([conversationRow(CHANNEL)]);
-  await store.sync();
-  const gate = holdReads(relay);
-  relay.read(newer);
-  const synced = store.sync();
-  await gate.arrived();
-  store.observe({ ...message, id: hex("f") });
-  gate.release();
-  await synced;
-  relay.read(newer);
-  const again = store.sync();
-  await gate.arrived();
-  gate.release();
-  await again;
-  const [, first, second] = relay.reads().map(({ path }) => path);
-  expect(second).toBe(first);
-  expect(row(store, `channel:${CHANNEL}`)).toMatchObject({
-    unread: false,
-    preview: { id: hex("9") },
-  });
-  expect(store.snapshot().totals?.channel).toBe(0);
-});
-
 test("a mark during a read counts from the row's state before it", async () => {
   // The answer omits the row, but its totals still count it as unread.
   const { relay, store } = loaded([conversationRow(CHANNEL)]);

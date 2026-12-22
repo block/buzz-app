@@ -1316,6 +1316,7 @@ it("edits give way to message reads, and are not read after a repair that evicts
   h.upstream.held = new Promise((resolve) => {
     releaseIds = resolve;
   });
+  h.state({ status: "connected", routes: [] });
   await h.session.unread.ensure();
   await vi.waitFor(() => expect(h.edited).toEqual([[found.id]]));
 
@@ -1328,14 +1329,24 @@ it("edits give way to message reads, and are not read after a repair that evicts
   await vi.waitFor(() => expect(h.edited).toHaveLength(2));
   expect(h.edited[1]).toEqual(expect.arrayContaining([found.id, h.dm.id]));
 
-  // So does a repair.
+  // A dropped connection cancels that read; its edits wait for the next repair.
+  h.state({ status: "retrying", routes: [] });
+  await settle();
+  expect(h.edited).toHaveLength(2);
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: true });
+  await vi.waitFor(() => expect(h.edited).toHaveLength(3));
+  expect(h.edited[2]).toEqual(expect.arrayContaining([found.id, h.dm.id]));
+
+  // A repair takes the slot too.
   h.upstream.heldSample = new Promise((resolve) => {
     releaseSample = resolve;
   });
+  const { samples } = h.upstream;
   const repair = h.session.unread.refresh();
-  await vi.waitFor(() => expect(h.upstream.samples).toBe(2));
+  await vi.waitFor(() => expect(h.upstream.samples).toBe(samples + 1));
   await settle();
-  expect(h.edited).toHaveLength(2);
+  expect(h.edited).toHaveLength(3);
   h.upstream.heldEdits = undefined;
   releaseSample();
   await repair;
@@ -1344,7 +1355,7 @@ it("edits give way to message reads, and are not read after a repair that evicts
       expect.objectContaining({ channelId: DM, preview: "quiet hello" }),
     ),
   );
-  expect(h.edited).toHaveLength(3);
+  expect(h.edited).toHaveLength(4);
 
   // Eight of these fit in the 8 MiB window; twelve arrive.
   const large = Array.from({ length: 12 }, (_, i) =>
@@ -1354,5 +1365,5 @@ it("edits give way to message reads, and are not read after a repair that evicts
   h.upstream.sample = large.slice(4);
   await h.session.unread.refresh();
   await settle();
-  expect(h.edited).toHaveLength(3);
+  expect(h.edited).toHaveLength(4);
 });

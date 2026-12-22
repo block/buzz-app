@@ -3609,7 +3609,7 @@ export function createUnread({
             priority: "background",
           })
           .catch((cause) => {
-            if (!page.signal.aborted) throw cause;
+            if (!page.signal.aborted && generation === epoch) throw cause;
           });
         if (!found || closed || owing || generation !== epoch) {
           for (const id of ids) if (events.has(id)) unedited.add(id);

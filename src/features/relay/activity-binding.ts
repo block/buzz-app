@@ -62,17 +62,17 @@ function liveObserver(
   };
 }
 
-/** Takes deleted messages' text off the rows that preview them. The relay
- * checked who may delete. */
-function deletionObserver(store: ActivityStore) {
-  return (events: readonly RelayEvent[]) => {
-    for (const { kind, tags } of events) {
-      if (kind !== 5 && kind !== 9005) continue;
-      const channelId = tags.find(([name]) => name === "h")?.[1];
-      for (const [name, id] of tags)
-        if (name === "e" && id) store.retract(id, channelId);
-    }
-  };
+/** The messages these events delete, with their channels. The relay checked
+ * who may delete. */
+function deletions(events: readonly RelayEvent[]) {
+  const deleted = new Map<string, string | undefined>();
+  for (const { kind, tags } of events) {
+    if (kind !== 5 && kind !== 9005) continue;
+    const channelId = tags.find(([name]) => name === "h")?.[1];
+    for (const [name, id] of tags)
+      if (name === "e" && id) deleted.set(id, channelId);
+  }
+  return deleted;
 }
 
 /** Calls `joined` when the member channels gain one. */
@@ -131,7 +131,14 @@ export function bindRelayActivity({
       void carryover.run().then(checkMutesReady);
     });
   };
-  const joined = joinWatcher(source, sync);
+  const joined = joinWatcher(source, () => store.joined());
+  const reconnect = () => {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = undefined;
+      sync();
+    }, random() * RECONNECT_JITTER_MS);
+  };
   const stops = [
     store.subscribe(() => {
       if (!store.isCarried) carry();
@@ -158,16 +165,18 @@ export function bindRelayActivity({
   return {
     /** New live events only, never replay or history. */
     live: liveObserver(store, source.viewer, sentHere),
-    /** Deletions as they arrive, replayed ones too: `live` leaves out one
-     * whose message is not held here. */
-    deleted: deletionObserver(store),
+    /** Takes deleted messages' text off the rows that preview them, replayed
+     * deletions too: `live` leaves out one whose message is not held here.
+     * What a replay changes is read with the reconnect's read. */
+    deleted(events: readonly RelayEvent[], phase: "live" | "replay") {
+      const live = phase === "live";
+      if (store.retract(deletions(events), live) && !live && !reconnectTimer)
+        reconnect();
+    },
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>
       mutes.request(channelId, muted ? "muted" : "default"),
-    reconnect() {
-      clearTimeout(reconnectTimer);
-      reconnectTimer = setTimeout(sync, random() * RECONNECT_JITTER_MS);
-    },
+    reconnect,
     dispose() {
       closed = true;
       clearTimeout(reconnectTimer);

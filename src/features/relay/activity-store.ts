@@ -1990,16 +1990,21 @@ export class ActivityStore {
       this.scheduleCheck();
   }
 
-  /** Drops the text of a listed message the relay deleted, here and on disk,
-   * then asks what its row shows now. */
-  retract(id: string, channelId: string | undefined) {
-    if (this.closed) return;
+  /** Drops the text of listed messages the relay deleted, here and on disk,
+   * then, unless `read` is false, asks what their rows show now. Returns
+   * whether any was listed. */
+  retract(deleted: Deleted, read = true) {
+    if (this.closed || !deleted.size) return false;
     this.losses++;
-    this.deleted.delete(id);
-    this.deleted.set(id, channelId);
-    if (this.deleted.size > DELETED_LIMIT)
-      this.deleted.delete(this.deleted.keys().next().value as string);
-    this.lost(this.list.retract(new Map([[id, channelId]])));
+    for (const [id, channelId] of deleted) {
+      this.deleted.delete(id);
+      this.deleted.set(id, channelId);
+      if (this.deleted.size > DELETED_LIMIT)
+        this.deleted.delete(this.deleted.keys().next().value as string);
+    }
+    const changed = this.list.retract(deleted);
+    this.changed(changed, changed && read);
+    return changed;
   }
 
   /** Hides the rows of channels the viewer can no longer read, and takes them
@@ -2007,14 +2012,22 @@ export class ActivityStore {
   revoke() {
     if (this.closed) return;
     this.losses++;
-    this.lost(this.hideLost());
+    const changed = this.hideLost();
+    this.changed(changed, changed);
   }
 
-  private lost(changed: boolean) {
-    if (!changed) return;
-    this.saveOrClear();
-    this.emit();
-    void this.sync();
+  /** Shows the rows kept for channels the viewer can read again, then reads
+   * what changed. */
+  joined() {
+    if (!this.closed) this.changed(this.hideLost(), true);
+  }
+
+  private changed(changed: boolean, read: boolean) {
+    if (changed) {
+      this.saveOrClear();
+      this.emit();
+    }
+    if (read) void this.sync();
   }
 
   /** Rechecks which listed channels to hide; whether that changed. */

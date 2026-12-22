@@ -709,6 +709,8 @@ export function createUnread({
   /** The relay rows the last projection read, and the items it made of them. */
   let inboxRows: readonly ActivityRow[] = noRows;
   let rowsByChannel: ReadonlyMap<string, readonly ListedRow[]> = new Map();
+  /** The threads those rows list, by `conversationKey`. */
+  let listedThreads: ReadonlySet<string> = new Set();
   let listedChannels: ReadonlyMap<string, ChannelListed> = new Map();
   // Pending coalesced recompute for live evidence; see publish().
   let inboxTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2718,18 +2720,25 @@ export function createUnread({
     // With the thread's root missing, only replies that need you are in its
     // local item, and only the relay can read it.
     const rootless = !!thread && !!known?.rootUnknown;
+    // A thread reply also sent to a DM's main chat is the preview of both rows.
+    // It counts once, by the unread row if only one is.
+    const main = dm ? rows.find((row) => !listedRoot(row)) : undefined;
+    const twin = rows.find(
+      (row) => row !== main && row.preview.id === main?.preview.id,
+    );
+    const copy = twin?.unread && !main?.unread ? main : twin;
     // Rows whose message the local item lacks. The relay goes by arrival, so
     // an unread one counts even if its author's clock makes it older.
-    const missing = known
-      ? rows.filter(
-          (row) =>
-            !(rootless
-              ? known.messageIds.includes(row.preview.id)
-              : byId.has(row.preview.id)) &&
+    const missing = rows.filter(
+      (row) =>
+        row !== copy &&
+        (!known ||
+          (!(rootless
+            ? known.messageIds.includes(row.preview.id)
+            : byId.has(row.preview.id)) &&
             row.preview.pubkey !== viewer &&
-            (row.unread || newer(row)),
-        )
-      : rows;
+            (row.unread || newer(row)))),
+    );
     const unread = missing.filter((row) => row.unread);
     if (!known && !unread.length && !last) return;
     const shown = missing.find(newer);
@@ -2877,12 +2886,16 @@ export function createUnread({
     inboxDirty = false;
     if (inboxRows !== rows) {
       const next = new Map<string, ListedRow[]>();
+      const threads = new Set<string>();
       for (const row of rows as readonly ListedRow[]) {
+        const root = listedRoot(row);
+        if (root) threads.add(conversationKey(row.channelId, root));
         const group = next.get(row.channelId);
         if (group) group.push(row);
         else next.set(row.channelId, [row]);
       }
       rowsByChannel = next;
+      listedThreads = threads;
     }
     inboxRows = rows;
     indexEvidence();
@@ -2904,9 +2917,7 @@ export function createUnread({
         visited.add(channel.id);
         const previous = inboxChannels.get(channel.id);
         const isListed = (root: string) =>
-          !!rowsByChannel
-            .get(channel.id)
-            ?.some((row) => listedRoot(row) === root);
+          listedThreads.has(conversationKey(channel.id, root));
         if (
           previous &&
           !rebuildAll &&

@@ -1438,7 +1438,7 @@ export function createRelaySession(
             if (incomingPhase === "live") relayBinding?.live(visible);
             // Replay too: a message can be deleted while this device is offline.
             if (incomingPhase && activityMode === "on")
-              relayBinding?.deleted(events);
+              relayBinding?.deleted(events, incomingPhase);
             const writesFrame = runtimePerformance.begin(
               "events.reconcile.acceptors.writes",
             );

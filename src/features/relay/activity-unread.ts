@@ -258,9 +258,15 @@ const locallyUnread = (item: InboxItem) =>
 
 /** A DM item shown unread once the relay lists its row (or a DM thread row) as
  * unread, as when another device flagged it: local evidence alone has it read.
- * Only a DM item targets its channel. */
+ * Only a DM item targets its channel. So is a thread whose root is missing:
+ * only the relay can mark it unread. */
 function relayUnread(item: InboxItem, index: RowIndex): InboxItem {
-  if (item.target.kind !== "channel" || locallyUnread(item)) return item;
+  if (locallyUnread(item)) return item;
+  if (item.target.kind === "thread")
+    return item.rootUnknown && index.thread.get(item.target.rootId)?.unread
+      ? Object.freeze({ ...item, unreadCount: 1 })
+      : item;
+  if (item.target.kind !== "channel") return item;
   const conversation = index.conversation.get(item.channelId);
   const unread =
     conversation?.unread ||
@@ -841,12 +847,14 @@ class UnreadMarks {
   }
 }
 
-/** Sends marks no local read state shows, and fails unless the relay applied
- * them. Run again, it sends none that was applied or is still waiting. */
+/** Sends marks together, and fails unless the relay applied the `needed`
+ * ones, which no local read state shows. Run again, it sends none that was
+ * applied or is still waiting. */
 function relaySave(
   store: ActivityStore,
   sent: readonly ReadIntent[],
   captured: ReadonlyMap<ReadIntent, CapturedRowPreview>,
+  needed: readonly ReadIntent[],
 ) {
   let marks = sent;
   return async () => {
@@ -859,7 +867,12 @@ function relaySave(
     });
     await store.send(fresh, captured);
     await store.whenFlushed();
-    if (!marks.every((mark) => store.wasApplied(mark)))
+    if (
+      !sent.every(
+        (mark, at) =>
+          !needed.includes(mark) || store.wasApplied(marks[at] as ReadIntent),
+      )
+    )
       throw new Error("The relay hasn't saved this yet. Try again.");
   };
 }
@@ -876,9 +889,10 @@ function relayOnlyMark(
   marked: UnreadMarks,
   channelId: string,
   sent: readonly ReadIntent[],
+  needed = sent,
 ) {
   base.prepareChannelRead?.(channelId);
-  const save = relaySave(store, sent, captureRowPreviews(rows, sent));
+  const save = relaySave(store, sent, captureRowPreviews(rows, sent), needed);
   const before = sent.map(({ target }) => marked.of(target));
   return async (): Promise<ReadMutationResult> => {
     base.prepareChannelRead?.(channelId);
@@ -1036,9 +1050,11 @@ function rowMarks(
       return result;
     };
   };
-  /** `after`, but done only once the relay applied the marks for messages not
-   * held here, which the local save says nothing about. */
+  /** `after`, but when it marks messages not held here, which the local save
+   * says nothing about, the relay must apply those first. A refusal then
+   * leaves nothing saved here, so the same read can be retried. */
   const afterRelay = (
+    channelId: string,
     run: () => Promise<ReadMutationResult>,
     sent: readonly ReadIntent[],
   ) => {
@@ -1046,17 +1062,20 @@ function rowMarks(
       display === "relay" && rows.loaded()
         ? sent.filter((mark) => "messageId" in mark && !event(mark.messageId))
         : [];
-    const local = after(
-      run,
-      sent.filter((mark) => !unheld.includes(mark)),
+    if (!unheld.length) return after(run, sent);
+    const save = relayOnlyMark(
+      base,
+      rows,
+      store,
+      marked,
+      channelId,
+      sent,
+      unheld,
     );
-    if (!unheld.length) return local;
-    const save = relaySave(store, unheld, captureRowPreviews(rows, unheld));
     return async () => {
-      for (const { target } of unheld) touchScope(target);
-      const result = await local();
+      for (const { target } of sent) touchScope(target);
       await save();
-      return result;
+      return run();
     };
   };
   const relayOnlyThread = (channelId: string, rootId: string) => {
@@ -1079,6 +1098,7 @@ function rowMarks(
       )(),
     prepareChannelRead: (channelId: string, rootId?: string) =>
       afterRelay(
+        channelId,
         base.prepareChannelRead(channelId, rootId),
         rootId
           ? intents.throughRow({ kind: "thread", channelId, rootId })

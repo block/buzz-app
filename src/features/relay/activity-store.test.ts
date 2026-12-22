@@ -2747,7 +2747,7 @@ test.each(["send", "carry"] as const)(
     relay.write(applied(1, rows));
     const sending = store[writer]([{ type: "mark_unread", target }]);
     await vi.waitFor(() => expect(held.waiting()).toBe(true));
-    store.retract(hex("1"), CHANNEL);
+    store.retract(new Map([[hex("1"), CHANNEL]]));
     lost.add(DM);
     store.revoke();
     const saves = vi.spyOn(storage, "save");
@@ -2776,7 +2776,7 @@ test("a message deleted from a saved list without a marker leaves the disk", () 
     totals: totals(),
   });
   const store = createTestStore({ host: scriptedRelay().host, storage });
-  store.retract(hex("1"), DM);
+  store.retract(new Map([[hex("1"), DM]]));
   expect(JSON.stringify(storage.value ?? null)).not.toContain("deleted");
 });
 
@@ -2841,7 +2841,7 @@ test.each([
     // Answered before the relay deleted it; the read after that fails.
     relay.read({ rows: [row], totals: totals({ dm: 1 }), marker: "6" });
     const reading = store.sync();
-    store.retract(hex("1"), DM);
+    store.retract(new Map([[hex("1"), DM]]));
     await reading;
     expect(relay.reads()).toHaveLength(2);
     expect(JSON.stringify([...store.snapshot().rows])).not.toContain("deleted");
@@ -2859,7 +2859,7 @@ test("a message deleted from a channel sends no read and saves nothing", async (
   relay.read({ rows: [row], totals: totals({ channel: 1 }), marker: "5" });
   await store.sync();
   const saved = saves.mock.calls.length;
-  store.retract(hex("1"), CHANNEL);
+  store.retract(new Map([[hex("1"), CHANNEL]]));
   await new Promise((resolve) => setTimeout(resolve));
   expect(relay.reads()).toHaveLength(1);
   expect(saves).toHaveBeenCalledTimes(saved);
@@ -2883,7 +2883,7 @@ test("a message deleted while the saved list loads is not shown or kept", async 
     host: relay.host,
     storage: { ...storage, load: async () => loaded },
   });
-  store.retract(hex("1"), DM);
+  store.retract(new Map([[hex("1"), DM]]));
   await store.whenHydrated();
   expect(store.snapshot().rows.size).toBe(1);
   expect(JSON.stringify([...store.snapshot().rows])).not.toContain("deleted");

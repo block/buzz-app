@@ -24252,6 +24252,7 @@ it("fails an agent's attention write that agent storage could not save, and keep
  * community holds its attention channel, with the records `seed` puts there. */
 async function relayAttentionSetup(
   options: {
+    rejectOwnerWrite?: number;
     synced?: boolean;
     enabled?: boolean;
     /** Continues the device record and progress saved there, its attention
@@ -24328,6 +24329,13 @@ async function relayAttentionSetup(
           sign: async (template: object) =>
             signedBy(generateSecretKey())(template),
           publish: async (event: RelayEvent) => {
+            if (options.rejectOwnerWrite === ownerWrites.length + 1) {
+              delete options.rejectOwnerWrite;
+              throw new PublishRejected(
+                "conflict",
+                "conflict: interrupted publication",
+              );
+            }
             ownerWrites.push(event);
             try {
               accept(event);
@@ -36521,7 +36529,7 @@ it("derives RegisteredAgentType.agentEnv only from an issued pluginOwner grant",
   expect(byKey.get("example.forged/custom")?.agentEnv).toBeUndefined();
 });
 
-it("saves one Attention card, delivers its current instructions and safely retries a partial batch", async () => {
+it("saves one Attention card and delivers its current instructions", async () => {
   const { service, storage } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });
   const timer = {
@@ -36588,20 +36596,71 @@ it("saves one Attention card, delivers its current instructions and safely retri
     expect(text).toContain(t.prompt);
   }
   await expect(service.save(bot, batch)).rejects.toThrow(/changed/);
-  const retry = {
-    ...batch,
-    retryAttention: true,
-    attentionExpected: { ...batch.attentionExpected, "watch/last": null },
-    attention: { ...batch.attention, "watch/last": added },
-  };
-  await service.save(bot, retry);
-  const after = readRecords(storage)[bot]?.attention;
-  expect(after?.["watch/add"]).toEqual(saved?.["watch/add"]);
-  expect(after?.["watch/last"]?.value).toEqual(added);
   await service.save(bot, {
-    attention: { "watch/add": null, "watch/move": null, "watch/last": null },
+    attention: { "watch/add": null, "watch/move": null },
   });
   expect(
     readRecords(storage)[bot]?.attention["interest/default"]?.value,
   ).toEqual(updated);
+});
+
+it("retries the fourth relay publication without losing timer activity or publishing a record twice", async () => {
+  const f = await relayAttentionSetup({ rejectOwnerWrite: 4 });
+  const timer = {
+    type: "timer" as const,
+    interest_id: "release",
+    prompt: "Check",
+    enabled: true,
+    armed_at: nowSeconds(),
+    interval_secs: 1800,
+    max_occurrences: null,
+    expires_at: null,
+  };
+  const card = { type: "interest" as const, instructions: "Check releases" };
+  await f.seed("interest/release", card);
+  for (const slug of ["watch/move", "watch/remove", "watch/sibling"])
+    await f.seed(slug, timer);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/sibling"]).toBeDefined(),
+  );
+  const records = (
+    f.service as unknown as { records: Record<string, AgentRecord> }
+  ).records;
+  const record = records[bot];
+  if (!record) throw new Error("Missing relay record");
+  const history = { "watch/move": { lastWokeAt: nowSeconds() - 1 } };
+  records[bot] = { ...record, attentionHistory: history };
+  const batch = {
+    attentionExpected: { ...record.attention, "watch/znew": null },
+    attention: {
+      "watch/remove": null,
+      "interest/release": { ...card, instructions: "Report failures" },
+      "watch/move": { ...timer, interval_secs: 3600 },
+      "watch/znew": timer,
+    },
+  };
+  await expect(f.service.save(bot, batch)).rejects.toThrow();
+  expect(f.ownerWrites).toHaveLength(3);
+  await vi.waitFor(() =>
+    expect(f.service.find(bot)?.attention["watch/move"]?.value).toEqual(
+      batch.attention["watch/move"],
+    ),
+  );
+  expect(f.service.find(bot)?.attentionHistory).toEqual(history);
+  await f.service.save(bot, { ...batch, retryAttention: true });
+  expect(f.ownerWrites).toHaveLength(4);
+  expect(
+    new Set(
+      f.ownerWrites.map(
+        (event) => event.tags.find((tag) => tag[0] === "d")?.[1],
+      ),
+    ).size,
+  ).toBe(4);
+  const result = f.service.find(bot);
+  expect(result?.attentionHistory).toEqual(history);
+  expect(result?.attention["watch/znew"]?.value).toEqual(timer);
+  expect(result?.attention["watch/sibling"]).toEqual(
+    record.attention["watch/sibling"],
+  );
+  expect(result?.timers["watch/move"]).toEqual(record.timers?.["watch/move"]);
 });

@@ -108,8 +108,6 @@ export function describe(
       .join(" · ");
     return {
       title: metadata ? `${cadence} · ${metadata}` : cadence,
-      cadence,
-      metadata,
       spent,
     };
   }

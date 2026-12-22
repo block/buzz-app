@@ -346,7 +346,7 @@ export function AttentionEditor({
   Object.assign(rows, edits);
   let conflict = false;
   let count = 0;
-  const scheduleRows = Object.entries(rows).map(([key, row]) => {
+  const scheduleRows = Object.entries(rows).map(([key, row], index) => {
     const { object, removed } = row;
     const prior = object?.value.type === "timer" ? object.value : undefined;
     const timer = prior ? row.timer : { ...row.timer, armed_at: now };
@@ -404,7 +404,7 @@ export function AttentionEditor({
                 type="button"
                 className="attention-heading"
                 aria-expanded={open}
-                aria-label={`Schedule ${title}`}
+                aria-label={`Schedule ${title}, row ${index + 1}`}
                 onClick={() => expand(open ? undefined : key)}
               >
                 <CaretRightIcon
@@ -419,7 +419,7 @@ export function AttentionEditor({
               <Button
                 size="sm"
                 variant="ghost"
-                aria-label={`${removed ? "Undo removal of" : "Remove"} ${title}`}
+                aria-label={`${removed ? "Undo removal of" : "Remove"} ${title}, row ${index + 1}`}
                 onClick={() => {
                   update(
                     prior && (!removed || edits[key]?.timer !== prior)

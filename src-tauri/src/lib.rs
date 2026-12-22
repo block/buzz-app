@@ -89,7 +89,7 @@ mod microphone;
 mod mouse_nav;
 #[cfg(target_os = "macos")]
 mod reshow;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 mod tray;
 #[cfg(any(target_os = "macos", test))]
 mod webkit_reaper;
@@ -1322,9 +1322,9 @@ pub fn run() {
             reshow::install(app.handle());
             // Before any close hides the window: the icon is the way back.
             // Without it, closing quits as before (see the close handler).
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             if let Err(error) = tray::install(app.handle()) {
-                eprintln!("Could not add Buzz to the notification area: {error}");
+                eprintln!("Could not add the Buzz tray icon: {error}");
             }
             #[cfg(target_os = "macos")]
             webkit_reaper::install(app.handle());
@@ -1656,18 +1656,21 @@ pub fn run() {
                     return;
                 }
             }
-            // As on macOS; the notification-area icon reopens and quits Buzz.
-            // Hide only when that icon exists, or the window could not come back.
-            #[cfg(windows)]
-            if window.label() == "main" && tray::installed(window.app_handle()) {
+            // As on macOS; the tray icon reopens and quits Buzz. Hide only
+            // when that icon is showing, or the window could not come back.
+            #[cfg(any(windows, target_os = "linux"))]
+            if window.label() == "main" {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    if let Err(error) = window.hide() {
-                        eprintln!("Could not close Buzz window: {error}");
-                    } else {
-                        tray::hint_first_close(window.app_handle());
+                    if tray::installed(window.app_handle()) {
+                        api.prevent_close();
+                        if let Err(error) = window.hide() {
+                            eprintln!("Could not close Buzz window: {error}");
+                        } else {
+                            #[cfg(windows)]
+                            tray::hint_first_close(window.app_handle());
+                        }
+                        return;
                     }
-                    return;
                 }
             }
             browser::window_event(window, event);

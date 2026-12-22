@@ -598,12 +598,8 @@ it("lists saved conversations and shows one's transcript, or that it is gone", a
       index
     ] as HTMLElement;
   await user.click(viewButton(0));
-  expect(
-    await screen.findByText("what changed?", { selector: "summary span" }),
-  ).toBeVisible();
-  expect(
-    screen.getByText("Two files.", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("what changed?")).toBeVisible();
+  expect(screen.getByText("Two files.")).toBeVisible();
   expect(
     screen.queryByRole("button", { name: /earlier activity/i }),
   ).toBeNull();
@@ -613,9 +609,7 @@ it("lists saved conversations and shows one's transcript, or that it is gone", a
       screen.getByRole("button", { name: "Refresh transcript" }),
     ).not.toHaveAttribute("data-loading"),
   );
-  expect(
-    screen.getByText("Two files.", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(screen.getByText("Two files.")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Back to profile" }));
   await user.click(viewButton(1));
   expect(
@@ -711,21 +705,20 @@ it("keeps an untouched tail on working changes until earlier activity is request
   render(<Activity agent={agent()} save={vi.fn()} />);
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /^View transcript/ }));
-  const summary = { selector: "summary span" };
-  await screen.findByText("newest", summary);
+  await screen.findByText("newest");
   const before = fileReads().length;
   appendFileSync(path, `\n${gap}\n${sessionPrompt("while working")}`);
   const finish = startCompaction();
   try {
-    await screen.findByText("while working", summary);
-    expect(screen.queryByText("earlier", summary)).toBeNull();
+    await screen.findByText("while working");
+    expect(screen.queryByText("earlier")).toBeNull();
     expect(fileReads().slice(before)).toEqual(["read-page"]);
     appendFileSync(path, `\n${sessionPrompt("after working")}`);
   } finally {
     await act(finish);
   }
-  await screen.findByText("after working", summary);
-  expect(screen.queryByText("earlier", summary)).toBeNull();
+  await screen.findByText("after working");
+  expect(screen.queryByText("earlier")).toBeNull();
   expect(screen.getByText("Earlier activity is not loaded.")).toBeVisible();
   expect(fileReads().slice(before)).toEqual(["read-page", "read-page"]);
   const load = screen.getByRole("button", { name: /load earlier activity/i });
@@ -735,11 +728,11 @@ it("keeps an untouched tail on working changes until earlier activity is request
   expect(await screen.findByRole("alert")).toHaveTextContent(
     /permission denied/i,
   );
-  expect(screen.getByText("while working", summary)).toBeVisible();
+  expect(screen.getByText("while working")).toBeVisible();
   expect(document.activeElement).toBe(load);
   chmodSync(path, 0o600);
   await user.keyboard("{Enter}");
-  expect(await screen.findByText("earlier", summary)).toBeVisible();
+  expect(await screen.findByText("earlier")).toBeVisible();
   expect(load).not.toBeInTheDocument();
   expect(document.activeElement).toBe(
     screen.getByRole("button", { name: "Refresh transcript" }),
@@ -757,9 +750,7 @@ it("loads the missing history when a working session grows past the held tail", 
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const finish = startCompaction();
   try {
-    await vi.waitFor(() =>
-      screen.getByText("while working", { selector: "summary span" }),
-    );
+    await vi.waitFor(() => screen.getByText("while working"));
     const before = fileReads().length;
     chmodSync(path, 0);
     await act(async () => {
@@ -774,12 +765,8 @@ it("loads the missing history when a working session grows past the held tail", 
       await vi.advanceTimersByTimeAsync(LIVE_READ_MS);
     });
     vi.useRealTimers();
-    expect(
-      await screen.findByText("after the gap", { selector: "summary span" }),
-    ).toBeVisible();
-    expect(
-      screen.getByText("earlier", { selector: "summary span" }),
-    ).toBeVisible();
+    expect(await screen.findByText("after the gap")).toBeVisible();
+    expect(screen.getByText("earlier")).toBeVisible();
     expect(screen.queryByText("Earlier activity is not loaded.")).toBeNull();
   } finally {
     vi.useRealTimers();
@@ -802,17 +789,15 @@ async function openLongTranscript() {
   const load = await screen.findByRole("button", {
     name: /load earlier activity/i,
   });
-  const summary = (text: string) =>
-    screen.findByText(text, { selector: "summary span" });
+  const summary = (text: string) => screen.findByText(text);
   return { ...fixture, load, summary };
 }
 
-const transcriptSummary = { selector: "summary span" };
 const partialHistory = "Earlier activity is not loaded.";
 
 async function expectFullPreviewHistory(first = "earlier") {
-  expect(await screen.findByText(first, transcriptSummary)).toBeVisible();
-  expect(screen.getByText("newest", transcriptSummary)).toBeVisible();
+  expect(await screen.findByText(first)).toBeVisible();
+  expect(screen.getByText("newest")).toBeVisible();
   expect(screen.queryByText(partialHistory)).toBeNull();
 }
 
@@ -874,9 +859,9 @@ it("reads canonical history when a 51st turn first appears at stop", async () =>
   }
   expectTurnStatus(await summary("reply to the new request"), "Completed");
   await expectFullPreviewHistory("older turn 2");
-  expect(screen.getByText("working request", transcriptSummary)).toBeVisible();
-  expect(screen.getByText("request at stop", transcriptSummary)).toBeVisible();
-  expect(screen.queryByText("older turn 1", transcriptSummary)).toBeNull();
+  expect(screen.getByText("working request")).toBeVisible();
+  expect(screen.getByText("request at stop")).toBeVisible();
+  expect(screen.queryByText("older turn 1")).toBeNull();
   expect(screen.getAllByRole("article")).toHaveLength(50);
   expect(screen.getByText(latestWindow)).toBeVisible();
   expect(fileReads().slice(before)).toEqual(["read", "read-page", "read"]);
@@ -927,13 +912,10 @@ it("updates a tool outside the working tail and resumes polling after a late sen
   const finish = startCompaction();
   try {
     await vi.waitFor(() =>
-      expectTurnStatus(
-        screen.getByText("draft reply", transcriptSummary),
-        "Working",
-      ),
+      expectTurnStatus(screen.getByText("draft reply"), "Working"),
     );
     const tool = document.querySelector<HTMLDetailsElement>(
-      '[data-entry="item:calls:0"] details',
+      'details[data-entry="item:calls:0"]',
     );
     if (!tool) throw new Error("Missing original tool row");
     expect(tool).toHaveAttribute("data-status", "in_progress");
@@ -965,10 +947,7 @@ it("updates a tool outside the working tail and resumes polling after a late sen
     appendFileSync(path, `${sessionReply("after the late result")}\n`);
     await poll();
     await vi.waitFor(() =>
-      expectTurnStatus(
-        screen.getByText("after the late result", transcriptSummary),
-        "Working",
-      ),
+      expectTurnStatus(screen.getByText("after the late result"), "Working"),
     );
     expect(fileReads().slice(afterFallback)).not.toContain("read");
     appendFileSync(path, `${sessionReply("final oversized reply")}\n`);
@@ -995,7 +974,7 @@ it("marks a prior-batch send as posted when its full read returns", async () => 
   const finish = startCompaction();
   try {
     const report = () =>
-      screen.getByText("Sample report", transcriptSummary).closest("summary");
+      screen.getByText("Sample report").closest('[data-type="message"]');
     await vi.waitFor(() => expect(report()).toBeVisible());
     const read = holdNextFileProcess("read");
     try {
@@ -1009,10 +988,7 @@ it("marks a prior-batch send as posted when its full read returns", async () => 
       read.release();
     }
     await vi.waitFor(() => expect(report()).toHaveTextContent("Posted"));
-    expectTurnStatus(
-      screen.getByText("Sample report", transcriptSummary),
-      "Working",
-    );
+    expectTurnStatus(screen.getByText("Sample report"), "Working");
   } finally {
     vi.useRealTimers();
     await act(finish);
@@ -1037,9 +1013,7 @@ it("reads corrected earlier history when work stops with Refresh queued behind a
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
   const finish = startCompaction();
   try {
-    await vi.waitFor(() =>
-      screen.getByText("working request", transcriptSummary),
-    );
+    await vi.waitFor(() => screen.getByText("working request"));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LIVE_READ_MS);
     });
@@ -1065,7 +1039,7 @@ it("reads corrected earlier history when work stops with Refresh queued behind a
   }
   expect(await summary("reply at stop")).toBeVisible();
   await expectFullPreviewHistory("corrected earlier");
-  expect(screen.queryByText("earlier", transcriptSummary)).toBeNull();
+  expect(screen.queryByText("earlier")).toBeNull();
   expect(fileReads().slice(before)).toEqual(["read", "read-page", "read"]);
 });
 
@@ -1084,14 +1058,16 @@ it.each([
     const user = userEvent.setup();
     const control = screen.getByRole("button", { name: action });
     const refresh = screen.getByRole("button", { name: "Refresh transcript" });
-    const expectedFocus = tabAway ? newest.closest("summary") : refresh;
+    const back = screen.getByRole("button", { name: "Back to profile" });
+    const expectedFocus = tabAway ? back : refresh;
     try {
       control.focus();
       await user.keyboard("{Enter}");
       await expansion.started;
       expect(document.activeElement).toBe(control);
       if (tabAway) {
-        await user.tab();
+        await user.tab({ shift: true });
+        await user.tab({ shift: true });
         expect(document.activeElement).toBe(expectedFocus);
       }
       expect(newest).toBeVisible();
@@ -1112,7 +1088,7 @@ it("expands a Claude preview when Refresh queues during its initial read", async
     await showLongTranscript(Activity);
     expect(await opening.started).toBe("read-page");
     fireEvent.click(screen.getByRole("button", { name: "Refresh transcript" }));
-    expect(screen.queryByText("newest", transcriptSummary)).toBeNull();
+    expect(screen.queryByText("newest")).toBeNull();
     expect(fileReads()).toEqual(["read-page"]);
   } finally {
     await act(async () => opening.release());
@@ -1195,15 +1171,15 @@ it("advances the 50-turn window on a working poll", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const finish = startCompaction();
   try {
-    await vi.waitFor(() => screen.getByText("during", transcriptSummary));
+    await vi.waitFor(() => screen.getByText("during"));
     appendFileSync(path, `\n${sessionPrompt("polled")}`);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(LIVE_READ_MS);
     });
     vi.useRealTimers();
     await summary("polled");
-    expect(screen.queryByText("turn 0", transcriptSummary)).toBeNull();
-    expect(screen.getByText("turn 1", transcriptSummary)).toBeVisible();
+    expect(screen.queryByText("turn 0")).toBeNull();
+    expect(screen.getByText("turn 1")).toBeVisible();
     expect(document.querySelectorAll("[data-transcript] article")).toHaveLength(
       50,
     );
@@ -1258,10 +1234,8 @@ it("retries each focused opening once after Load earlier fails", async () => {
     rerender(page({ ...focus }));
     await waitFor(() => expect(focus.done).toHaveBeenCalled());
     expect(
-      screen
-        .getByText("earlier", { selector: "summary span" })
-        .closest("details"),
-    ).toHaveProperty("open", true);
+      screen.getByText("earlier").closest("[data-arrival-surface]"),
+    ).toHaveAttribute("data-arrived");
   } finally {
     Reflect.deleteProperty(Element.prototype, "scrollIntoView");
   }
@@ -1291,10 +1265,7 @@ it("retries a missing transcript on focus and reuses successfully loaded history
   await expectFullPreviewHistory();
   appendFileSync(path, `\n${sessionPrompt("working request")}`);
   const finish = startCompaction();
-  expectTurnStatus(
-    await screen.findByText("working request", transcriptSummary),
-    "Working",
-  );
+  expectTurnStatus(await screen.findByText("working request"), "Working");
   appendFileSync(path, `\n${sessionPrompt("new turn at stop")}`);
   const tail = holdNextFileProcess("read-page");
   await act(finish);
@@ -1309,9 +1280,7 @@ it("retries a missing transcript on focus and reuses successfully loaded history
   Element.prototype.scrollIntoView = () => {};
   try {
     rerender(page(focus));
-    const row = await screen.findByText("restored", {
-      selector: "summary span",
-    });
+    const row = await screen.findByText("restored");
     await waitFor(() => expect(focus.done).toHaveBeenCalled());
     const before = fileReads().length;
     const second = { ...focus, done: vi.fn() };
@@ -1357,9 +1326,7 @@ it("opens the replacement session's preview when its first turn starts while hid
   try {
     await summary("replacement tail");
     expect(screen.getByText("Earlier activity is not loaded.")).toBeVisible();
-    expect(
-      screen.queryByText("replacement history", { selector: "summary span" }),
-    ).toBeNull();
+    expect(screen.queryByText("replacement history")).toBeNull();
   } finally {
     await act(finish);
   }
@@ -1387,15 +1354,13 @@ it.each(["on open", "after preview"])(
       );
       if (when === "after preview") {
         await screen.findByText("Earlier activity is not loaded.");
-        expect(
-          screen.queryByText("earlier", { selector: "summary span" }),
-        ).toBeNull();
+        expect(screen.queryByText("earlier")).toBeNull();
         rerender(page(true));
       }
-      const earlier = await screen.findByText("earlier", {
-        selector: "summary span",
-      });
-      expect(earlier.closest("details")).toHaveProperty("open", true);
+      const earlier = await screen.findByText("earlier");
+      expect(earlier.closest("[data-arrival-surface]")).toHaveAttribute(
+        "data-arrived",
+      );
       expect(focus.done).toHaveBeenCalled();
     } finally {
       Reflect.deleteProperty(Element.prototype, "scrollIntoView");
@@ -1435,17 +1400,13 @@ it("reads an open transcript again in place when its conversation's session chan
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: /^View transcript/ }));
-  const older = await screen.findByText("older ask", {
-    selector: "summary span",
-  });
+  const older = await screen.findByText("older ask");
   saved("second");
   view.rerender(<Activity agent={agent()} save={vi.fn()} />);
   // The view isn't cleared while the new session reads.
   expect(screen.queryByText("Reading the Claude session…")).toBeNull();
   expect(older).toBeInTheDocument();
-  expect(
-    await screen.findByText("newer ask", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("newer ask")).toBeVisible();
 });
 
 it("opens the conversation's transcript when opened from its activity, once", async () => {
@@ -1476,18 +1437,14 @@ it("opens the conversation's transcript when opened from its activity, once", as
     />,
   );
   const user = userEvent.setup();
-  expect(
-    await screen.findByText("Two files.", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("Two files.")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Back to profile" }));
   expect(
     screen.getByRole("button", {
       name: "View transcript: channel",
     }),
   ).toBeVisible();
-  expect(
-    screen.queryByText("Two files.", { selector: "summary span" }),
-  ).toBeNull();
+  expect(screen.queryByText("Two files.")).toBeNull();
   unmount();
   // Opened from the profile itself, it lists conversations instead.
   render(
@@ -1498,9 +1455,7 @@ it("opens the conversation's transcript when opened from its activity, once", as
       name: "View transcript: channel",
     }),
   ).toBeVisible();
-  expect(
-    screen.queryByText("Two files.", { selector: "summary span" }),
-  ).toBeNull();
+  expect(screen.queryByText("Two files.")).toBeNull();
 });
 
 it("opens a channel's session transcript when opened from one of its threads' activity", async () => {
@@ -1531,9 +1486,7 @@ it("opens a channel's session transcript when opened from one of its threads' ac
       initialTranscript={{ opening: 1, done }}
     />,
   );
-  expect(
-    await screen.findByText("Two files.", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("Two files.")).toBeVisible();
   expect(done).toHaveBeenCalledTimes(1);
 });
 
@@ -1572,9 +1525,7 @@ it("shows the transcript and that sessions may be missing when some history cann
       name: /^View transcript/,
     })[0] as HTMLElement,
   );
-  expect(
-    await screen.findByText("what changed?", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("what changed?")).toBeVisible();
   expect(
     screen.getByText(/sessions may be missing\. Refresh to try again\./),
   ).toHaveTextContent(/unreadable\.jsonl/);
@@ -1671,9 +1622,7 @@ it("finds the thread's Claude session another build started", async () => {
     fireEvent.click(
       await within(opened).findByRole("button", { name: /^View transcript/ }),
     );
-    expect(
-      await screen.findByText("what changed?", { selector: "summary span" }),
-    ).toBeVisible();
+    expect(await screen.findByText("what changed?")).toBeVisible();
     view.unmount();
   };
   const searches = () => calls.filter((id) => id === "starts").length;

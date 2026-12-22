@@ -139,8 +139,6 @@ async function observe(screenName: string, element: ReactElement) {
   const { container } = render(element, { wrapper: ToastProvider });
   if (screenName === "memory")
     fireEvent.click(await screen.findByRole("button", { name: "core" }));
-  if (screenName === "transcript")
-    fireEvent.click(screen.getByText("Ada", { selector: "summary span" }));
   const selector = BODIES[screenName];
   const root = selector
     ? await waitFor(() => {

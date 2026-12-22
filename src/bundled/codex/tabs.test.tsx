@@ -419,21 +419,15 @@ it("lists saved conversations and shows one's Codex thread, or that Codex no lon
     ] as HTMLElement;
   expect(await screen.findByTitle("general · thread eeeeeeee")).toBeVisible();
   fireEvent.click(viewButton(0));
-  expect(
-    await screen.findByText("what changed?", { selector: "summary span" }),
-  ).toBeVisible();
-  expect(
-    screen.getByText("Two files.", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("what changed?")).toBeVisible();
+  expect(screen.getByText("Two files.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Refresh transcript" }));
   await waitFor(() =>
     expect(
       screen.getByRole("button", { name: "Refresh transcript" }),
     ).not.toHaveAttribute("data-loading"),
   );
-  expect(
-    screen.getByText("Two files.", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(screen.getByText("Two files.")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Back to profile" }));
   fireEvent.click(viewButton(1));
   expect(
@@ -518,7 +512,7 @@ it("expands the clipped session opener without rereading it, and Refresh reads n
   expect(f.spawn.mock.calls).toHaveLength(reads);
   count++;
   fireEvent.click(screen.getByRole("button", { name: "Refresh transcript" }));
-  await screen.findByText("Message first-130", { selector: "summary span" });
+  await screen.findByText("Message first-130");
   expect(f.spawn.mock.calls.filter(([id]) => id === "app-server")).toHaveLength(
     2,
   );
@@ -559,7 +553,7 @@ it("keeps the first preview row when a send starts a new Codex thread for the sa
   await started.promise;
   const whileReading = loadedEntries();
   await act(async () => pending.resolve({ result: { data: [live] } }));
-  await screen.findByText("Message live-2", { selector: "summary span" });
+  await screen.findByText("Message live-2");
   expect.soft(whileReading).toEqual(prior);
   expect(loadedEntries()).toEqual([
     ...prior,
@@ -614,7 +608,7 @@ it.each(["Load earlier activity", "Refresh transcript", "linked message"])(
       { key: savedKey, status: "Working", detail: "" },
     ]);
     mounted.rerender(panel());
-    await screen.findByText("Message live-134", { selector: "summary span" });
+    await screen.findByText("Message live-134");
     expect(loadedEntries()).toEqual([
       ...prior,
       ...live.items.map((item) => `item:${item.id}`),
@@ -660,7 +654,7 @@ it.each(["Load earlier activity", "Refresh transcript", "linked message"])(
         screen.getByRole("button", { name: "Refresh transcript" }),
       );
     }
-    await screen.findByText("Message live-135", { selector: "summary span" });
+    await screen.findByText("Message live-135");
     expect(loadedEntries()).toHaveLength(266);
     expect(
       screen.queryByRole("button", { name: "Load earlier activity" }),
@@ -692,7 +686,7 @@ it.each(["linked message", "unavailable tools", "working turn"])(
     fireEvent.click(
       await screen.findByRole("button", { name: /^View transcript/ }),
     );
-    await screen.findByText("Message latest-129", { selector: "summary span" });
+    await screen.findByText("Message latest-129");
     expect(loadedEntries()).toContain("item:latest-0");
     if (mode === "working turn") {
       expect(loadedEntries()).not.toContain("item:old-0");
@@ -836,9 +830,7 @@ it("opens a channel's thread transcript when opened from one of its threads' act
       initialTranscript={{ opening: 1, done }}
     />,
   );
-  expect(
-    await screen.findByText("Two files.", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("Two files.")).toBeVisible();
   expect(done).toHaveBeenCalledTimes(1);
 });
 
@@ -992,9 +984,7 @@ it("finds the thread's Codex session another build started", async () => {
   fireEvent.click(
     await within(opened).findByRole("button", { name: /^View transcript/ }),
   );
-  expect(
-    await screen.findByText("what changed?", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("what changed?")).toBeVisible();
 });
 
 it("shows the channel's current kind for a session another build started", async () => {

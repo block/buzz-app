@@ -280,7 +280,7 @@ it("discloses tool arguments and results without raw details, including a posted
   expect(screen.getByText("buzz.read", { selector: "pre" })).toBeVisible();
   expect(screen.getByText('{ "limit": 2 }')).toBeVisible();
   expect(screen.getByText("two messages")).toBeVisible();
-  expect(screen.getByText("Done", { selector: "summary span" })).toBeVisible();
+  expect(screen.getByText("Done")).toBeVisible();
   expect(screen.queryByText("Raw details")).not.toBeInTheDocument();
 });
 
@@ -318,15 +318,22 @@ it("renders thought formatting and keeps entry times available, except the promp
     "STRONG",
   );
   expect(container.querySelectorAll("time")).toHaveLength(3);
-  for (const text of ["Inspecting the bootstrap script", "done"]) {
-    expect(
-      screen
-        .getByText(text, { selector: "summary span" })
-        .closest("details")
-        ?.querySelector("time")
-        ?.getAttribute("title"),
-    ).toContain("2026");
-  }
+  expect(
+    screen
+      .getByText("Inspecting the bootstrap script", {
+        selector: "summary span",
+      })
+      .closest("details")
+      ?.querySelector("time")
+      ?.getAttribute("title"),
+  ).toContain("2026");
+  expect(
+    screen
+      .getByText("done")
+      .closest('[data-type="message"]')
+      ?.querySelector("time")
+      ?.getAttribute("title"),
+  ).toContain("2026");
 });
 
 it("updates mounted transcript clocks while keeping elapsed time and navigation", () => {
@@ -418,7 +425,7 @@ it("shows no time for an entry with a zero, non-finite or invalid time", async (
     />,
   );
   await userEvent.click(screen.getByText("exec", { exact: true }));
-  expect(screen.getByText("d", { selector: "summary span" })).toBeVisible();
+  expect(screen.getByText("d")).toBeVisible();
   expect(container.querySelectorAll("time")).toHaveLength(0);
 });
 
@@ -455,8 +462,8 @@ it.each([
       />,
     );
     if (label === "Working") {
-      expect(container.querySelector("header")).toBeNull();
       expect(screen.getAllByText("Working")).toHaveLength(1);
+      expect(container.querySelector("header time")).toBeNull();
     } else {
       expect(screen.queryByText("Working")).not.toBeInTheDocument();
       expect(container.querySelector("header")).toHaveTextContent(label);
@@ -645,7 +652,9 @@ it.each([
 
       rerender(show(true));
       expect(view.scrollTop).toBe(expectedTop);
-      expect(screen.getByText("Middle")).toBe(summary);
+      expect(screen.getByText("Middle", { selector: "summary span" })).toBe(
+        summary,
+      );
       expect(screen.getByText("Details")).toBeVisible();
       if (!fits) {
         view.dispatchEvent(new Event("scroll"));
@@ -823,19 +832,17 @@ it("shows the turn a message began, its prompt open, instead of the latest, once
     ).toBe("");
     expect(done).toHaveBeenCalledOnce();
     const prompt = screen.getByText("Prompt 2", { selector: "p" });
-    expect(prompt.closest("details")).toHaveAttribute("open");
-    // Its text is marked, not its title.
-    expect(prompt).toHaveAttribute("data-arrived");
+    const promptSurface = prompt.closest<HTMLElement>("[data-arrival-surface]");
+    if (!promptSurface) throw new Error("Missing promptSurface");
+    expect(promptSurface).toHaveAttribute("data-arrived");
     expect(view.querySelectorAll("[data-arrived]")).toHaveLength(1);
     // Keyboard focus follows it, after the panel's own handoff.
     await act(() => new Promise(requestAnimationFrame));
-    expect(
-      prompt.closest("details")?.querySelector(":scope > summary"),
-    ).toHaveFocus();
+    expect(prompt.closest('[data-entry="item:p2"]')).toHaveFocus();
     trigger.remove();
     // Once shown, the mark is gone, so the transcript shown again (a hidden
     // pane reopened) does not replay it.
-    fireEvent.animationEnd(prompt);
+    fireEvent.animationEnd(promptSurface);
     expect(view.querySelectorAll("[data-arrived]")).toHaveLength(0);
     // New turns no longer pull it to the latest.
     view.scrollTop = 0;
@@ -926,7 +933,7 @@ it("shows the turn a message began, its prompt open, instead of the latest, once
     );
     expect(shown.at(-1)).toBe("item:x7");
     // The call itself is marked, not the reply recorded inside it.
-    const call = view.querySelector('[data-entry="item:x7"] > details');
+    const call = view.querySelector('details[data-entry="item:x7"]');
     expect(call).toHaveProperty("open", true);
     expect(call?.querySelector(":scope > summary")).toHaveAttribute(
       "data-arrived",
@@ -1034,12 +1041,8 @@ it("keeps the conversation readable while disclosing work and showing the curren
       state={() => "working"}
     />,
   );
-  expect(
-    screen.getByText("Fix the preview", { selector: "summary span" }),
-  ).toBeVisible();
-  expect(
-    screen.getByText("Found the layout problem", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(screen.getByText("Fix the preview")).toBeVisible();
+  expect(screen.getByText("Found the layout problem")).toBeVisible();
   expect(
     screen
       .getAllByText("Applying the fix")
@@ -1106,7 +1109,9 @@ it("keeps an expanded thought open at turn end without rereading earlier activit
   if (!disclosure) throw new Error("Missing thought disclosure");
   await user.click(disclosure);
   expect(screen.getByText("formatting")).toBeVisible();
-  expect(screen.getAllByText("Checking the view")).toHaveLength(1);
+  expect(
+    screen.getByText("Checking the view", { selector: "strong" }),
+  ).toBeVisible();
   expect(screen.getByText("Previous activity")).toBeVisible();
   const readsBeforeStop = earlierReads;
   rerender(
@@ -1354,47 +1359,370 @@ it("shows an over-budget agent reply as its exact source instead of Markdown", a
   expect(container.querySelector("table")).toBeNull();
 });
 
-it("labels write diffs neutrally and omits phantom added lines on pure deletions", async () => {
-  const at = Date.UTC(2026, 9, 20, 20, 1, 28);
-  const { container } = render(
+it("folds routine tool runs, surfaces inline failure reasons and diffs, and supports filter + density switches", async () => {
+  const at = Date.UTC(2026, 10, 5, 16, 0, 0);
+  const turn: TranscriptTurn = {
+    turnId: "t-hybrid",
+    channelId: "ch",
+    threadRootId: null,
+    triggeringEventIds: [],
+    newSession: true,
+    config: ["Claude Sonnet"],
+    context: { used: 50_000, size: 200_000 },
+    startedAt: at,
+    endedAt: at + 30_000,
+    outcome: "ended",
+    partial: false,
+    items: [
+      {
+        id: "p",
+        at,
+        type: "prompt",
+        author: "Elena",
+        text: "Fix the **race** in [#99](https://example.org/99)",
+        sections: [],
+        steer: false,
+      },
+      {
+        id: "c1",
+        at: at + 1000,
+        completedAt: at + 1500,
+        type: "tool",
+        toolCallId: "c1",
+        title: "zsh -lc 'cd /Users/dev/REPOS/demo && git status'",
+        kind: "execute",
+        status: "completed",
+        input: "{}",
+        output: "clean",
+        diffs: [],
+        paths: [],
+        truncated: false,
+      },
+      {
+        id: "r1",
+        at: at + 2000,
+        completedAt: at + 2300,
+        type: "tool",
+        toolCallId: "r1",
+        title: "Read /Users/dev/REPOS/demo/src/outbox.ts",
+        kind: "read",
+        status: "completed",
+        input: "{}",
+        output: "code",
+        diffs: [],
+        paths: ["/Users/dev/REPOS/demo/src/outbox.ts"],
+        truncated: false,
+      },
+      {
+        id: "s1",
+        at: at + 2500,
+        completedAt: at + 2900,
+        type: "tool",
+        toolCallId: "s1",
+        title: "Search compactOutbox",
+        kind: "search",
+        status: "completed",
+        input: "{}",
+        output: "match",
+        diffs: [],
+        paths: [],
+        truncated: false,
+      },
+      {
+        id: "fail",
+        at: at + 4000,
+        completedAt: at + 6000,
+        type: "tool",
+        toolCallId: "fail",
+        title: "zsh -lc 'cd /Users/dev/REPOS/demo && pnpm test'",
+        kind: "execute",
+        status: "failed",
+        input: '{"command":"pnpm test"}',
+        output: "FAIL src/outbox.test.ts\nCommand exited with code 1",
+        diffs: [],
+        paths: [],
+        truncated: false,
+      },
+      {
+        id: "edit",
+        at: at + 8000,
+        completedAt: at + 9000,
+        type: "tool",
+        toolCallId: "edit",
+        title: "Edit /Users/dev/REPOS/demo/src/outbox.ts",
+        kind: "edit",
+        status: "completed",
+        input: "{}",
+        output: "ok",
+        diffs: [
+          {
+            path: "/Users/dev/REPOS/demo/src/outbox.ts",
+            oldText: "old line",
+            newText: "new line 1\nnew line 2",
+          },
+        ],
+        paths: ["/Users/dev/REPOS/demo/src/outbox.ts"],
+        truncated: false,
+      },
+      {
+        id: "ans",
+        at: at + 15_000,
+        type: "message",
+        text: "Patched `outbox.ts`.",
+        posted: true,
+      },
+    ],
+  };
+
+  const user = userEvent.setup();
+  render(
+    <ActivityTranscript
+      transcript={{ turns: [turn] }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+
+  // Routine run is folded; failure reason & exit code and file pill are visible immediately
+  expect(screen.getByText("1 read · 1 search · 1 command")).toBeVisible();
+  expect(screen.queryByText("git status")).not.toBeInTheDocument();
+  expect(screen.getByText("exit 1")).toBeVisible();
+  expect(screen.getByText("FAIL src/outbox.test.ts")).toBeVisible();
+  expect(screen.getByText("Claude Sonnet")).toBeVisible();
+  expect(screen.getByText("50k / 200k")).toBeVisible();
+
+  // Detailed density opens the folded cluster and reveals unwrapped commands
+  await user.click(screen.getByRole("button", { name: "Detailed" }));
+  expect(screen.getByText("git status")).toBeVisible();
+
+  // Opening the failed command exposes full raw command & output
+  await user.click(screen.getByText("pnpm test"));
+  expect(
+    screen.getByText("zsh -lc 'cd /Users/dev/REPOS/demo && pnpm test'", {
+      selector: "pre",
+    }),
+  ).toBeVisible();
+
+  // Filtering to Failures hides non-failure rows while keeping the failure visible
+  await user.click(screen.getByRole("button", { name: "Failures (1)" }));
+  expect(screen.getByText("FAIL src/outbox.test.ts")).toBeVisible();
+  expect(screen.queryByText("Patched")).not.toBeInTheDocument();
+
+  // Returning to All restores the posted answer
+  await user.click(screen.getByRole("button", { name: "All (1 turn)" }));
+  expect(screen.getByText("outbox.ts", { selector: "code" })).toBeVisible();
+});
+
+it("preserves full thought text, literal prompt text, and reader-opened disclosures across live updates and filter focus", async () => {
+  const at = Date.UTC(2026, 10, 5, 17, 0, 0);
+  const longFirstLine = `${"Checking ".repeat(20)}ENDMARKER`;
+  const mkTool = (id: string, status = "completed", output = `out-${id}`) => ({
+    id,
+    at,
+    type: "tool" as const,
+    toolCallId: id,
+    title: `cmd ${id}`,
+    kind: "execute",
+    status,
+    input: "",
+    output,
+    diffs: [],
+    paths: [],
+    truncated: false,
+  });
+  const baseTurn = (
+    items: TranscriptTurn["items"],
+    extra: Partial<TranscriptTurn> = {},
+  ): TranscriptTurn => ({
+    turnId: "t1",
+    channelId: "ch",
+    threadRootId: null,
+    triggeringEventIds: [],
+    newSession: false,
+    config: [],
+    startedAt: at,
+    partial: false,
+    items,
+    ...extra,
+  });
+
+  const user = userEvent.setup();
+  const { container, rerender } = render(
+    <ActivityTranscript
+      transcript={{
+        turns: [
+          baseTurn([
+            {
+              id: "p",
+              at,
+              type: "prompt",
+              author: "Elena",
+              text: "Keep `<context>` literal\nContent: keep line",
+              sections: [],
+              steer: false,
+            },
+            {
+              id: "th",
+              at,
+              type: "thought",
+              text: `${longFirstLine}\n\nsecond paragraph`,
+            },
+            mkTool("a", "in_progress"),
+          ]),
+        ],
+      }}
+      agentName="Atlas"
+      state={() => "working"}
+    />,
+  );
+
+  // Literal prompt text and single line breaks stay intact
+  expect(container.textContent).toContain("<context>");
+  expect(container.textContent).toContain("Content: keep line");
+
+  // Long first line of multi-paragraph thought is readable in full when opened
+  const thoughtDetails = container.querySelector<HTMLDetailsElement>(
+    '[data-entry="item:th"]',
+  );
+  if (!thoughtDetails) throw new Error("Missing thought details");
+  const thoughtSummary = thoughtDetails.querySelector("summary");
+  if (!thoughtSummary) throw new Error("Missing thought summary");
+  await user.click(thoughtSummary);
+  expect(thoughtDetails.textContent).toContain("ENDMARKER");
+  expect(thoughtDetails.textContent).toContain("second paragraph");
+
+  // Opening a running row survives both failing and a 3rd sibling folding into a cluster
+  const rowA = container.querySelector<HTMLDetailsElement>(
+    '[data-entry="item:a"]',
+  );
+  const rowASummary = rowA?.querySelector("summary");
+  if (!rowASummary) throw new Error("Missing tool a summary");
+  await user.click(rowASummary);
+  expect(screen.getByText("out-a")).toBeVisible();
+
+  rerender(
+    <ActivityTranscript
+      transcript={{
+        turns: [baseTurn([mkTool("a", "failed"), mkTool("b"), mkTool("c")])],
+      }}
+      agentName="Atlas"
+      state={() => "working"}
+    />,
+  );
+  expect(
+    container.querySelector<HTMLDetailsElement>('[data-entry="item:a"]')?.open,
+  ).toBe(true);
+
+  // Focus arriving while filtered clears the filter and marks the target
+  const done = vi.fn();
+  const focusedTurns = [
+    baseTurn([mkTool("f", "failed")], {
+      turnId: "t-fail",
+      endedAt: at + 5000,
+    }),
+    baseTurn(
+      [
+        {
+          id: "p2",
+          at: at + 6000,
+          type: "prompt",
+          author: "Elena",
+          text: "Target turn",
+          sections: [],
+          steer: false,
+        },
+      ],
+      { turnId: "t-ok", triggeringEventIds: ["ev-target"], endedAt: at + 7000 },
+    ),
+  ];
+  rerender(
+    <ActivityTranscript
+      transcript={{ turns: focusedTurns }}
+      agentName="Atlas"
+      state={() => "ended"}
+    />,
+  );
+  await user.click(screen.getByRole("button", { name: /Failures/ }));
+  expect(screen.queryByText("Target turn")).not.toBeInTheDocument();
+
+  Element.prototype.scrollIntoView = () => {};
+  rerender(
+    <TranscriptFocus.Provider
+      value={{ events: ["ev-target"], inputs: 0, done }}
+    >
+      <ActivityTranscript
+        transcript={{ turns: focusedTurns }}
+        agentName="Atlas"
+        state={() => "ended"}
+      />
+    </TranscriptFocus.Provider>,
+  );
+  expect(done).toHaveBeenCalledOnce();
+  expect(screen.getByText("Target turn")).toBeVisible();
+});
+
+it("keeps cluster open/closed state under live updates when reader toggles nested rows or the cluster", () => {
+  const at = Date.UTC(2026, 10, 5, 18, 0, 0);
+  const mkTool = (id: string) => ({
+    id,
+    at,
+    type: "tool" as const,
+    toolCallId: id,
+    title: `cmd ${id}`,
+    kind: "execute",
+    status: "completed",
+    input: "",
+    output: `out-${id}`,
+    diffs: [],
+    paths: [],
+    truncated: false,
+  });
+  const wrap = (ids: string[]) => (
     <ActivityTranscript
       transcript={{
         turns: [
           {
-            turnId: "t-diff",
-            startedAt: at,
-            endedAt: at + 1000,
+            turnId: "t-cluster",
+            channelId: "ch",
             threadRootId: null,
+            triggeringEventIds: [],
+            newSession: false,
             config: [],
-            items: [
-              {
-                id: "w1",
-                toolCallId: "w1",
-                at: at + 100,
-                type: "tool",
-                title: "Write src/a.ts",
-                kind: "edit",
-                status: "completed",
-                input: "{}",
-                output: "",
-                paths: ["src/a.ts"],
-                diffs: [
-                  { path: "src/a.ts", newText: "hello\n" },
-                  { path: "src/b.ts", oldText: "drop me\n", newText: "" },
-                ],
-                truncated: false,
-              },
-            ],
-          } as never,
+            startedAt: at,
+            partial: false,
+            items: ids.map(mkTool),
+          },
         ],
       }}
-      agentName="Sol"
-      state={() => "ended"}
-    />,
+      agentName="Atlas"
+      state={() => "working"}
+    />
   );
-  await userEvent.click(screen.getByText("Write src/a.ts"));
-  expect(screen.getByText("Wrote src/a.ts")).toBeVisible();
-  expect(screen.getByText("Changed src/b.ts")).toBeVisible();
-  const secondDiff = container.querySelectorAll("figure")[1];
-  expect(secondDiff?.querySelector("pre")?.textContent).toBe("- drop me\n");
+  const toggle = (el: HTMLDetailsElement, open: boolean) => {
+    act(() => {
+      el.open = open;
+      fireEvent(el, new Event("toggle"));
+    });
+  };
+
+  // Case 1: open cluster and child row, then close child row -> cluster stays open on next update
+  const { container, rerender } = render(wrap(["a", "b", "c"]));
+  const details = () => [...container.querySelectorAll("details")];
+  const cluster1 = details()[0];
+  if (!cluster1) throw new Error("Missing cluster");
+  toggle(cluster1, true);
+  const row1 = details()[1];
+  if (!row1) throw new Error("Missing nested row");
+  toggle(row1, true);
+  rerender(wrap(["a", "b", "c", "x"]));
+  expect(details()[0]?.open).toBe(true);
+  toggle(details()[1] as HTMLDetailsElement, false);
+  rerender(wrap(["a", "b", "c", "x", "y"]));
+  expect(details()[0]?.open).toBe(true);
+
+  // Case 2: open child row, then close cluster -> cluster stays closed on next update
+  toggle(details()[1] as HTMLDetailsElement, true);
+  toggle(details()[0] as HTMLDetailsElement, false);
+  rerender(wrap(["a", "b", "c", "x", "y", "z"]));
+  expect(details()[0]?.open).toBe(false);
 });

@@ -775,9 +775,7 @@ it("settles a transcript request without opening it once Pi's late listing arriv
     within(here).getByRole("button", { name: /^View transcript/ }),
   ).toBeVisible();
   expect(runtime.transcript).not.toHaveBeenCalled();
-  expect(
-    screen.queryByText("Hello from chan/root", { selector: "summary span" }),
-  ).toBeNull();
+  expect(screen.queryByText("Hello from chan/root")).toBeNull();
 });
 
 it("shows a channel's lock as soon as the community makes it private, without reading Pi again", async () => {
@@ -853,14 +851,8 @@ it("lists Pi's conversations in the Activity tab, and shows a transcript", async
   await user.click(
     within(here).getByRole("button", { name: /^View transcript/ }),
   );
-  expect(
-    await screen.findByText("Hello from chan/root", {
-      selector: "summary span",
-    }),
-  ).toBeVisible();
-  expect(
-    screen.getByText("Hi there", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("Hello from chan/root")).toBeVisible();
+  expect(screen.getByText("Hi there")).toBeVisible();
   expect(runtime.transcript).toHaveBeenLastCalledWith(
     "c".repeat(64),
     expect.objectContaining({ conversation: 1 }),
@@ -873,9 +865,7 @@ it("lists Pi's conversations in the Activity tab, and shows a transcript", async
       name: "View transcript: other · channel",
     }),
   );
-  expect(
-    await screen.findByText("Hello from other", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(await screen.findByText("Hello from other")).toBeVisible();
 
   // A refresh that fails says so, and keeps the transcript it has.
   runtime.transcript.mockRejectedValueOnce(new Error("Pi stopped"));
@@ -883,9 +873,7 @@ it("lists Pi's conversations in the Activity tab, and shows a transcript", async
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "Could not read the Pi conversation: Pi stopped",
   );
-  expect(
-    screen.getByText("Hello from other", { selector: "summary span" }),
-  ).toBeVisible();
+  expect(screen.getByText("Hello from other")).toBeVisible();
 });
 
 it("retries a stopped Pi's transcript read only once the window shows", async () => {
@@ -902,7 +890,7 @@ it("retries a stopped Pi's transcript read only once the window shows", async ()
   await user.click(
     within(here).getByRole("button", { name: /^View transcript/ }),
   );
-  await screen.findByText("Hello from chan/root", { selector: "summary span" });
+  await screen.findByText("Hello from chan/root");
   const reads = runtime.transcript.mock.calls.length;
   runtime.transcript.mockRejectedValueOnce(new PiStopped("Pi stopped"));
   const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);

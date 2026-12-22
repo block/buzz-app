@@ -115,11 +115,10 @@ it("loads full Claude history when work stops after a poll observes invalid over
   const view = () => <ActivityTab agent={agent} />;
   const { rerender } = render(view());
   const load = "Load earlier activity";
-  const summary = { selector: "summary span" };
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: /^View transcript/ }));
   });
-  expect(screen.getByText("Previewed activity", summary)).toBeVisible();
+  expect(screen.getByText("Previewed activity")).toBeVisible();
   expect(screen.getByRole("button", { name: load })).toBeVisible();
 
   act(() => vi.advanceTimersByTime(LIVE_READ_MS));
@@ -136,7 +135,7 @@ it("loads full Claude history when work stops after a poll observes invalid over
     await act(async () => finish.resolve());
   }
 
-  expect(screen.getByText("Latest after the stop", summary)).toBeVisible();
-  expect(screen.getByText("Earlier history", summary)).toBeVisible();
+  expect(screen.getByText("Latest after the stop")).toBeVisible();
+  expect(screen.getByText("Earlier history")).toBeVisible();
   expect(screen.queryByRole("button", { name: load })).toBeNull();
 });

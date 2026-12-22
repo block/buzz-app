@@ -1031,10 +1031,7 @@ it("lists the agent's saved conversations and reads one's transcript by id, with
       name: "View transcript: chan · thread 11111111",
     }),
   );
-  expect(
-    await screen.findByText("Hi from goose", { selector: "summary span" }),
-  ).toBeInTheDocument();
-  await user.click(screen.getByText("Request", { selector: "summary span" }));
+  expect(await screen.findByText("Hi from goose")).toBeInTheDocument();
   expect(
     await screen.findByText(/@Gander what's up\?/, { selector: "p" }),
   ).toBeVisible();
@@ -1088,9 +1085,7 @@ it("finds a conversation with no saved session by its goose tags", async () => {
     conversation: { channelId: "chan", rootId: ROOT },
     initialTranscript: { opening: 1, done },
   });
-  expect(
-    await screen.findByText("Hi from goose", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from goose")).toBeInTheDocument();
   expect(done).toHaveBeenCalledTimes(1);
   expect(listings(fake).map((message) => message.params)).toEqual([
     {
@@ -1182,9 +1177,7 @@ it("lists conversations by channel name, with running and standalone sessions, o
   await userEvent
     .setup()
     .click(screen.getByRole("button", { name: "View transcript: timer/t" }));
-  expect(
-    await screen.findByText("Hi from timer", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from timer")).toBeInTheDocument();
   expect(listings(fake)).toEqual([]);
 });
 
@@ -1225,9 +1218,7 @@ it("shows a standalone watch or timer run's transcript, which is the owner's own
     .click(
       await screen.findByRole("button", { name: "View transcript: timer/t" }),
     );
-  expect(
-    await screen.findByText("Hi from timer", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from timer")).toBeInTheDocument();
   expect(readableTurns).not.toHaveBeenCalled();
 });
 
@@ -1265,13 +1256,9 @@ it("follows the open conversation's newest session on Refresh", async () => {
       name: "View transcript: chan · thread 11111111",
     }),
   );
-  expect(
-    await screen.findByText("Hi from goose", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from goose")).toBeInTheDocument();
   change({ saved: [{ key: `chan/${ROOT}`, at: 2, sessions: ["s2", "s1"] }] });
-  expect(
-    await screen.findByText("Hi from s2", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from s2")).toBeInTheDocument();
   expect(listings(fake)).toEqual([]);
 });
 
@@ -1286,9 +1273,7 @@ it("finds a thread's conversation in its channel's saved session", async () => {
       initialTranscript: { opening: 1, done: vi.fn() },
     },
   );
-  expect(
-    await screen.findByText("Hi from goose", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from goose")).toBeInTheDocument();
   expect(listings(fake)).toEqual([]);
 });
 
@@ -1308,9 +1293,7 @@ it("opens a channel-scoped agent's channel from a thread, following its first sa
     await screen.findByText(/goose has no session for this conversation/),
   ).toBeInTheDocument();
   change({ saved: [{ key: "chan", at: 1, sessions: ["s1"] }] });
-  expect(
-    await screen.findByText("Hi from goose", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from goose")).toBeInTheDocument();
 });
 
 it("finds a thread-scoped agent's thread past an empty saved channel record", async () => {
@@ -1319,9 +1302,7 @@ it("finds a thread-scoped agent's thread past an empty saved channel record", as
     conversation: { channelId: "chan", rootId: ROOT },
     initialTranscript: { opening: 1, done: vi.fn() },
   });
-  expect(
-    await screen.findByText("Hi from goose", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from goose")).toBeInTheDocument();
 });
 
 it("keeps a standalone run listed past a full page of saved conversations", () => {
@@ -2232,9 +2213,7 @@ it("keeps an old community transcript out of ordinary Activity selection", async
       initialTranscript: { opening: 1, done: vi.fn() },
     },
   );
-  expect(
-    await screen.findByText("Hi from goose", { selector: "summary span" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("Hi from goose")).toBeInTheDocument();
 });
 
 it("blocks an unsupported proposal effort and lets the owner clear it", async () => {

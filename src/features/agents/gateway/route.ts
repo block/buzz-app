@@ -280,7 +280,8 @@ export class GatewayRoutes {
   }
 
   /** Records `member`'s current state. Any change to what decides its route
-   * returns it to pending and probes it again. */
+   * returns it to pending and probes it again, except that an eligible route
+   * holds through a reload in place (`survivesReload`). */
   setMembership(member: GatewayMembership) {
     const prior = this.members.get(member.key);
     if (

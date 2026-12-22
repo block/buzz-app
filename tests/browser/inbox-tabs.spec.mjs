@@ -794,7 +794,11 @@ test("virtualized Activity restores scroll position, anchors live arrivals, and 
   await threadTab.click();
   await expect(activityTab).toHaveAttribute("aria-selected", "false");
   seed(64, 4, true);
+  // Arrivals must land while the list is still covered.
+  await expect(inbox.locator("li[data-inbox-row]").first()).toHaveAttribute(
+    "aria-setsize",
+    "71",
+  );
   await activityTab.click();
-  await expect(rows.first()).toHaveAttribute("aria-setsize", "71");
   await expect.poll(topRowText).toBe(topBeforeCover);
 });

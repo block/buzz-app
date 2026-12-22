@@ -38,7 +38,6 @@ import { eventVisibility } from "./event-access";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
 import { reactionTarget } from "./reaction-target";
 import { compareIds, eventMs } from "./message-order";
-import { eventVisibility } from "./event-access";
 import { threadReference } from "./thread-reference";
 import {
   memoryThreadFollows,
@@ -3615,8 +3614,8 @@ export function createUnread({
           for (const id of ids) if (events.has(id)) unedited.add(id);
           continue;
         }
-        const edits = found.filter(
-          eventVisibility(allowed, (id) => events.get(id)),
+        const edits = withDeletions(
+          found.filter(eventVisibility(allowed, (id) => events.get(id))),
         );
         if (
           events.size + edits.length > EVIDENCE_EVENTS ||
@@ -3967,9 +3966,8 @@ export function createUnread({
       }
     }
   }
-  /** `added` collects the messages this adds. */
-  function accept(received: readonly RelayEvent[], added?: Set<string>) {
-    if (closed) return false;
+  /** `received` and the remembered deletions of its events. */
+  function withDeletions(received: readonly RelayEvent[]) {
     const incoming = new Map(received.map((event) => [event.id, event]));
     const visible = eventVisibility(
       allowed,
@@ -3978,9 +3976,15 @@ export function createUnread({
     for (const { id } of received)
       for (const deletion of deletionsByTarget.get(id) ?? [])
         if (visible(deletion)) incoming.set(deletion.id, deletion);
-    const batch = [...incoming.values()];
+    return [...incoming.values()];
+  }
+  /** `added` collects the messages this adds. */
+  function accept(received: readonly RelayEvent[], added?: Set<string>) {
+    if (closed) return false;
+    const batch = withDeletions(received);
     retract(batch);
     const changed = new Set<string>();
+    const incoming = new Map(batch.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
     let evicted = false;
     // Roots of this batch's replies, resolved before an eviction can drop

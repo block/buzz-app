@@ -1401,6 +1401,8 @@ test("chat status offers keyboard pause only for overflowing text", async ({
       await expect(ticker).toBeFocused();
       await page.keyboard.press(tab);
       await expect(view).toBeFocused();
+      await expect(view).toHaveCSS("outline-style", "solid");
+      await expect(view).toHaveCSS("outline-offset", "-2px");
       await page.keyboard.press(tab);
       await expect(ticker).not.toBeFocused();
     }

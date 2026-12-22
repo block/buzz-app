@@ -108,7 +108,6 @@
   border-radius: inherit;
   background: transparent;
   cursor: pointer;
-}
-.openProfile:focus-visible {
+  /* The lockup clips the shared ring outside the portrait button. */
   outline-offset: -2px;
 }

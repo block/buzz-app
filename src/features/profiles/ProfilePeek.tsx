@@ -1,3 +1,4 @@
+import { SurfaceButton } from "../../shared/design-system/ui/SurfaceButton";
 import { Button } from "../../shared/design-system/ui/Button";
 import { ChatCircleIcon, RobotIcon } from "../../shared/design-system/icons";
 import { useProfileMessage } from "./useProfileMessage";
@@ -178,7 +179,7 @@ function ProfilePeekContent({
             <ProfileStatusBubble session={session} pubkey={pubkey} compact />
           )}
         </div>
-        <button
+        <SurfaceButton
           ref={profileButton}
           type="button"
           className={styles.openProfile}
@@ -220,7 +221,7 @@ function ProfilePeekContent({
               <ProfileHeaderTime showZone session={session} pubkey={pubkey} />
             )}
           </div>
-        </button>
+        </SurfaceButton>
       </div>
       {message.available && (
         <div className={styles.actions}>

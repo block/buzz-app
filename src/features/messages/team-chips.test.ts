@@ -76,6 +76,40 @@ it("prefers the larger team, and gives two teams of the same people a run each",
   ]);
 });
 
+it("shows teams that share members as the chips they were sent from", () => {
+  const duo = { name: "Duo", members: [bo, mic] };
+  const all = { name: "All", members: [bo, mic, ada] };
+  const twin = { name: "Twin", members: [mic, ada] };
+  expect(
+    shown("@Mic @Ada @Bo @Mic then @Bo @Mic @Ada", {
+      teamMentions: [crew, duo, all],
+    }),
+  ).toEqual(["Crew", "Duo", "All"]);
+  expect(
+    shown("@Mic @Ada @Bo @Mic @Ada", { teamMentions: [crew, all] }),
+  ).toEqual(["Crew", "All"]);
+  // A person picked right after a team isn't pulled into a larger one.
+  expect(
+    shown("@Bo @Mic @Ada then @Bo @Mic @Ada", { teamMentions: [duo, all] }),
+  ).toEqual(["Duo", "@Ada", "All"]);
+  expect(shown("@Mic @Ada @Mic @Ada", { teamMentions: [crew, twin] })).toEqual([
+    "Crew",
+    "Twin",
+  ]);
+});
+
+it("takes members in another order only from names no team has", () => {
+  const duo = { name: "Duo", members: [bo, ada] };
+  expect(shown("@Mic @Ada @Bo", { teamMentions: [duo, crew] })).toEqual([
+    "Crew",
+    "@Bo",
+  ]);
+  expect(shown("@Mic @Ada, @Ada @Bo", { teamMentions: [duo, crew] })).toEqual([
+    "Crew",
+    "Duo",
+  ]);
+});
+
 it("changes nothing in a message without a team", () => {
   const parts = [{ text: "@Mic", target: profileTarget(mic) }];
   expect(collapseTeams(parts, {})).toBe(parts);

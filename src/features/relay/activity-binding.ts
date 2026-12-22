@@ -62,19 +62,6 @@ function liveObserver(
   };
 }
 
-/** The messages these events delete, with their channels. The relay checked
- * who may delete. */
-function deletions(events: readonly RelayEvent[]) {
-  const deleted = new Map<string, string | undefined>();
-  for (const { kind, tags } of events) {
-    if (kind !== 5 && kind !== 9005) continue;
-    const channelId = tags.find(([name]) => name === "h")?.[1];
-    for (const [name, id] of tags)
-      if (name === "e" && id) deleted.set(id, channelId);
-  }
-  return deleted;
-}
-
 /** Calls `joined` when the member channels gain one. */
 function joinWatcher(source: CarryoverSource, joined: () => void) {
   const ids = () => new Set(source.channels().map((channel) => channel.id));
@@ -131,14 +118,7 @@ export function bindRelayActivity({
       void carryover.run().then(checkMutesReady);
     });
   };
-  const joined = joinWatcher(source, () => store.joined());
-  const reconnect = () => {
-    clearTimeout(reconnectTimer);
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = undefined;
-      sync();
-    }, random() * RECONNECT_JITTER_MS);
-  };
+  const joined = joinWatcher(source, sync);
   const stops = [
     store.subscribe(() => {
       if (!store.isCarried) carry();
@@ -165,19 +145,13 @@ export function bindRelayActivity({
   return {
     /** New live events only, never replay or history. */
     live: liveObserver(store, source.viewer, sentHere),
-    /** Takes deleted messages' text off the rows that preview them, replayed
-     * deletions too: `live` leaves out one whose message is not held here.
-     * What a replay changes is read with the reconnect's read, also while
-     * that read is running. */
-    deleted(events: readonly RelayEvent[], phase: "live" | "replay") {
-      const live = phase === "live";
-      if (store.retract(deletions(events), live) && !live && !reconnectTimer)
-        reconnect();
-    },
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>
       mutes.request(channelId, muted ? "muted" : "default"),
-    reconnect,
+    reconnect() {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(sync, random() * RECONNECT_JITTER_MS);
+    },
     dispose() {
       closed = true;
       clearTimeout(reconnectTimer);

@@ -36,15 +36,6 @@ import type { PagesReader, RegisteredPage } from "../../features/pages/service";
 import { inboxRouteTarget, inboxTarget, type InboxRoute } from "./route";
 import type { ReadFilter, RelayEvent } from "../../features/relay/events";
 import { matchesEvent } from "../../features/relay/projection";
-import type { ActivityApiHost } from "../../features/relay/activity-api";
-import {
-  applied,
-  conversationRow,
-  hex,
-  memoryStorage,
-  totals,
-} from "../../features/relay/activity-relay-fixture";
-import type { ActivityStorage } from "../../features/relay/activity-storage";
 import {
   readJournal,
   newReadJournal,
@@ -1319,8 +1310,6 @@ function fixture(
     missingRoot?: boolean;
     /** No host tab workspace, so rows open through navigation. */
     noTabs?: boolean;
-    /** The relay's own read state, and the list it was saved with. */
-    activity?: { api: ActivityApiHost; storage: ActivityStorage };
   } = {},
 ) {
   const viewer = keypair(),
@@ -1514,7 +1503,6 @@ function fixture(
       viewer: viewer.pubkey,
       relayAuthor: relayKey.pubkey,
       scope: "https://relay.test",
-      ...(options.activity ? { activityApi: options.activity.api } : {}),
       ...(options.withMutes
         ? {
             decodeSidebarPreferences: async () => ({
@@ -1636,12 +1624,6 @@ function fixture(
     },
     {
       readStateFloor: () => 0,
-      ...(options.activity
-        ? {
-            activityMode: "on" as const,
-            activityStorage: options.activity.storage,
-          }
-        : {}),
       outboxStorage: { load: () => [], save: () => {} },
       readStateStorage: {
         capture: async () => structuredClone(journal),
@@ -2907,54 +2889,6 @@ it("a failed Mark as read keeps the row unread until Retry reads it", async () =
   );
   expect(rows()).toEqual([row]);
   expect(screen.queryByRole("alert")).toBeNull();
-});
-
-it("Retry sends a DM's mark again after the relay refused it", async () => {
-  const dm = (unread: boolean) =>
-    conversationRow("dm-room", {
-      kind: "dm",
-      preview: hex("1"),
-      text: "Sent while away",
-      unread,
-    });
-  let refuses = true;
-  const marks: unknown[] = [];
-  const h = fixture({
-    withDm: true,
-    activity: {
-      api: {
-        async request(_path, body) {
-          if (body === undefined)
-            return Response.json({ rows: [], totals: null, marker: "100.6" });
-          const { intents } = body as {
-            intents: { target: { channel_id: string }; message_id?: string }[];
-          };
-          marks.push(...intents.map(({ message_id }) => message_id));
-          return Response.json(
-            refuses
-              ? { outcomes: intents.map(() => "blocked"), rows: [] }
-              : applied(intents.length, [dm(false)]),
-          );
-        },
-      },
-      storage: memoryStorage(
-        { v: 1, marker: "100.5", rows: [dm(true)], totals: totals() },
-        { v: 1, carried: true, mutesMoved: true } as const,
-      ),
-    },
-  });
-  render(h.view);
-  const row = (await screen.findByText("Sent while away")).closest("li");
-  if (!row) throw new Error("Missing inbox row");
-  fireEvent.click(within(row).getByRole("button", { name: /^Mark as read / }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("hasn't saved");
-  expect(within(row).getByRole("img", { name: "Unread" })).toBeInTheDocument();
-  refuses = false;
-  const before = marks.length;
-  fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
-  await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
-  expect(marks.slice(before)).toContain(hex("1"));
-  expect(within(row).queryByRole("img", { name: "Unread" })).toBeNull();
 });
 
 it.each(["button", "menu"] as const)(

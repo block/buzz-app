@@ -102,7 +102,6 @@ import {
   browserActivityStorage,
   type ActivityStorage,
 } from "./activity-storage";
-import type { ActivityRow } from "./activity-api";
 import { createActivityUnread, indexRows } from "./activity-unread";
 import { bindRelayActivity } from "./activity-binding";
 import { nipRsSettled } from "./activity-carryover";
@@ -927,7 +926,6 @@ export function createRelaySession(
       unread.purge();
       localEpoch++;
       inboxFeed.purge();
-      revokeListed?.();
     });
   }
   function abandonAccess(commit: () => void) {
@@ -1436,9 +1434,6 @@ export function createRelaySession(
             }
             localEpoch++;
             if (incomingPhase === "live") relayBinding?.live(visible);
-            // Replay too: a message can be deleted while this device is offline.
-            if (incomingPhase && activityMode === "on")
-              relayBinding?.deleted(events, incomingPhase);
             const writesFrame = runtimePerformance.begin(
               "events.reconcile.acceptors.writes",
             );
@@ -2239,10 +2234,6 @@ export function createRelaySession(
       : undefined,
   });
   void reads.ready.then(() => threadFollows.refresh());
-  /** The relay rows Activity shows. Set once the relay's list exists, below. */
-  let listedRows: (() => readonly ActivityRow[]) | undefined;
-  let revokeListed: (() => void) | undefined;
-  const noListedRows: readonly ActivityRow[] = [];
   const unread = createUnread({
     profiles: profiles.queries,
     ...(quietAgents ? { quietAgents } : {}),
@@ -2260,7 +2251,6 @@ export function createRelaySession(
     notify,
     follows: threadFollows,
     foldTiming,
-    listed: () => listedRows?.() ?? noListedRows,
   });
   threadRoot = unread.threadRoot;
   retainedQuiet = unread.agentQuiet;
@@ -2297,9 +2287,6 @@ export function createRelaySession(
       ? createActivityStore({
           host: transport.activityApi,
           storage: options.activityStorage ?? browserActivityStorage(readScope),
-          // Only Activity's relay rows show it.
-          saveText: activityMode === "on",
-          canRead: (id) => canAccess(id),
         })
       : undefined;
   if (relayActivity) {
@@ -2322,14 +2309,29 @@ export function createRelaySession(
       })
     : unread.capability;
   if (relayActivity && activityMode === "on") {
-    revokeListed = () => relayActivity.revoke();
-    listedRows = () => {
-      const { status, rows } = relayActivity.snapshot();
-      return relayActivity.isCarried &&
-        (status === "ready" || status === "stale")
-        ? indexRows(rows).listed
-        : noListedRows;
+    // Activity lists conversations from their messages, and a repair reads only
+    // the newest across many channels. Read what the relay's other unread DM,
+    // Solo and thread rows show; a thread also needs its root to open. Once per
+    // list read or repair, so a failed read or an evicted message is asked for
+    // again then, and other traffic asks for nothing.
+    let retained = "";
+    const retainListed = () => {
+      if (!relayActivity.isCarried || !relayActivity.isRefreshed) return;
+      const key = `${relayActivity.listReads}:${unread.repairs()}`;
+      if (key === retained) return;
+      retained = key;
+      void unread.retain(
+        [...relayActivity.snapshot().rows.values()].flatMap((row) =>
+          row.unread && row.kind !== "channel" && row.preview
+            ? [row.preview.id, ...(row.kind === "thread" ? [row.id] : [])].map(
+                (messageId) => ({ channelId: row.channelId, messageId }),
+              )
+            : [],
+        ),
+      );
     };
+    relayActivity.subscribe(retainListed);
+    unread.subscribeEvidence(retainListed);
   }
   /** Set once sidebar preferences exist, below. */
   let relayBinding: ReturnType<typeof bindRelayActivity> | undefined;

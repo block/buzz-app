@@ -5,24 +5,17 @@ import type { LiveCallbacks, LiveProvenance } from "./live";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
 import { hasUnread } from "./inbox";
-import { plainText } from "../markdown/plain-text";
 import type { ReadStateSigning } from "./read-state-host";
-import { memoryThreadFollows } from "./thread-follows";
 import { rowUnread } from "./unread";
 import {
   applied,
   conversationRow,
   hex,
   memoryStorage,
-  OTHER,
   scriptedRelay,
   threadRow,
   totals,
 } from "./activity-relay-fixture";
-import {
-  createQuietAgentRegistry,
-  type QuietAgentRegistry,
-} from "./quiet-agents";
 import { createShadowReportRegistry } from "./activity-shadow";
 import { keypair, message, metadata, roster, signed } from "./testing";
 import {
@@ -56,11 +49,9 @@ function setup(
   viewer = keypair(),
   relayHost: {
     activityApi?: ActivityApiHost;
-    scope?: string;
     query?: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
   } = {},
   preferredMutes?: string[],
-  quietAgents?: QuietAgentRegistry,
 ) {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", flag);
   const relayKey = keypair();
@@ -69,8 +60,6 @@ function setup(
     events: readonly RelayEvent[],
     provenance?: LiveProvenance,
   ) => void = () => {};
-  /** The rosters and metadata sent live, which a discovery read returns too. */
-  const discovery: RelayEvent[] = [];
   let established: LiveCallbacks["established"] = () => {};
   let state: LiveCallbacks["state"] = () => {};
   let journal: ReadJournal | undefined;
@@ -79,6 +68,7 @@ function setup(
     {
       viewer: viewer.pubkey,
       relayAuthor: relayKey.pubkey,
+      query: async () => [],
       media: () => undefined,
       activityApi: relay.host,
       ...(preferredMutes
@@ -98,12 +88,6 @@ function setup(
         },
       },
       ...relayHost,
-      query: async (filters) => [
-        ...discovery.filter((event) =>
-          filters.some(({ kinds }) => kinds?.includes(event.kind)),
-        ),
-        ...((await relayHost.query?.(filters)) ?? []),
-      ],
       readState: {
         decode: async (events: readonly RelayEvent[]) =>
           decodeReadState(events, viewer.secret),
@@ -112,12 +96,7 @@ function setup(
         publish: async () => {},
       },
       subscribe(callbacks) {
-        receive = (events, provenance) => {
-          discovery.push(
-            ...events.filter(({ kind }) => kind === 39000 || kind === 39002),
-          );
-          callbacks.receive(events, provenance);
-        };
+        receive = callbacks.receive;
         established = callbacks.established;
         state = callbacks.state;
         return { update() {}, retry() {}, dispose() {} };
@@ -126,9 +105,7 @@ function setup(
     {
       readStateFloor: () => 0,
       activityStorage: storage,
-      threadFollows: memoryThreadFollows(),
       outboxStorage: { load: () => [], save() {} },
-      ...(quietAgents ? { quietAgents } : {}),
       ...(flag === "1" || flag === "on" ? { activityMode: "on" as const } : {}),
       readPublisherLock: async (_signal, work) => work(),
       readStateStorage: {
@@ -190,10 +167,6 @@ it("the relay's mutes decide once read this session, and not before carryover or
     {},
     [listed, CHANNEL],
   );
-  h.receive([
-    roster(h.relayKey, listed, [h.viewer.pubkey], 10),
-    metadata(h.relayKey, listed, listed, 10),
-  ]);
   await h.session.sidebarPreferences.ensure();
   // Saved rows can predate an unmute made elsewhere while the app was closed.
   expect(muted(h)).toBeUndefined();
@@ -1094,144 +1067,116 @@ it.each(["after a reconnect", "on the same connection"] as const)(
   },
 );
 
-const ROOT = hex("c");
-/** A saved list of conversations whose messages no local read returned, on a
- * relay that applies every mark. */
-function unheld(
-  rows: ReturnType<typeof conversationRow>[],
-  quietAgents?: QuietAgentRegistry,
-  viewer = keypair(),
-) {
-  const query = vi.fn(async (_filters: readonly ReadFilter[]) => []);
-  type Mark = {
-    type: string;
-    target: { channel_id: string; root_id?: string };
-    message_id?: string;
-  };
-  const marks: Mark[] = [];
-  const relay = {
-    /** Every mark, or those for one message. */
-    refuses: false as boolean | string,
-    fails: false,
-    offline: false,
-    /** Holds a list read until it resolves with the rows to answer. */
-    page: undefined as Promise<typeof rows> | undefined,
-  };
-  const requests = { read: 0, write: 0 };
-  const activityApi: ActivityApiHost = {
-    async request(_path, body) {
-      requests[body === undefined ? "read" : "write"]++;
-      if (relay.offline) return new Response(null, { status: 503 });
-      if (body === undefined)
+/** A relay that lists unread conversations whose messages only a read by id
+ * returns, as when busier channels fill the newest sample. */
+function behindBusyChannels(flags?: unknown) {
+  const peer = keypair();
+  const viewer = keypair();
+  const root = message(peer, CHANNEL, "a question", 10);
+  const own = message(viewer, CHANNEL, "my answer", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const reply = message(peer, CHANNEL, "quiet answer", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const dm = message(peer, DM, "quiet hello", 13);
+  const solo = message(peer, "chat", "quiet result", 14);
+  const read = message(peer, "read-dm", "already read", 15);
+  let channels: RelayEvent[] = [];
+  const byId: string[][] = [];
+  const relay = { fails: false };
+  const marks: unknown[] = [];
+  const host = {
+    query: async (filters: readonly ReadFilter[]) =>
+      filters.flatMap((filter) => {
+        if (filter.authors?.includes(viewer.pubkey) && filter["#e"])
+          return [own];
+        if (filter.kinds?.some((kind) => kind === 39000 || kind === 39002))
+          return channels;
+        if (!filter.ids) return [];
+        byId.push([...filter.ids]);
+        if (relay.fails) throw new Error("unavailable");
+        return [root, reply, dm, solo, read].filter((event) =>
+          filter.ids?.includes(event.id),
+        );
+      }),
+    activityApi: {
+      async request(_path: string, body?: unknown) {
+        if (body !== undefined) {
+          const { intents } = body as { intents: unknown[] };
+          marks.push(...intents);
+          return Response.json(applied(intents.length));
+        }
         return Response.json({
-          rows: (await relay.page) ?? [],
-          totals: null,
+          rows: [
+            conversationRow(DM, { kind: "dm", preview: dm.id }),
+            conversationRow("chat", { kind: "solo", preview: solo.id }),
+            conversationRow("read-dm", {
+              kind: "dm",
+              unread: false,
+              preview: read.id,
+            }),
+            threadRow(root.id, CHANNEL, { preview: reply.id }),
+          ],
+          totals: totals({ dm: 1, solo: 1, thread: 1 }),
           marker: "100.6",
         });
-      const { intents } = body as { intents: Mark[] };
-      marks.push(...intents);
-      if (relay.fails) return new Response(null, { status: 503 });
-      const refused = ({ message_id }: Mark) =>
-        relay.refuses === true || relay.refuses === message_id;
-      const kept = intents.filter((intent) => !refused(intent));
-      const echoed = kept.flatMap(({ type, target, message_id }) =>
-        rows
-          .filter(({ id }) => id === (target.root_id ?? target.channel_id))
-          .map((row) => ({
-            ...row,
-            // Reading one message, or up to an older one, leaves its row as
-            // it was.
-            unread:
-              type === "mark_read" ||
-              (type === "mark_through" &&
-                message_id !== (row.preview as { id: string }).id)
-                ? row.unread
-                : type === "mark_unread",
-          })),
-      );
-      return Response.json({
-        outcomes: intents.map((intent) =>
-          refused(intent) ? "blocked" : "applied",
-        ),
-        rows: echoed,
-      });
+      },
     },
   };
-  const storage = memoryStorage(
-    { v: 1, marker: "100.5", rows, totals: totals() },
-    CARRIED_FLAGS,
-  );
-  const h = setup(
-    storage,
-    "on",
-    keypair(),
-    viewer,
-    {
-      query,
-      activityApi,
-      ...(quietAgents ? { scope: "https://relay.test" } : {}),
-    },
-    undefined,
-    quietAgents,
-  );
-  for (const [id, ...types] of [
-    [DM, "dm"],
-    ["read-dm", "dm"],
-    ["chat", "stream", "buzz.solo"],
-  ] as const)
-    h.receive([
-      roster(h.relayKey, id, [h.viewer.pubkey], 10),
-      metadata(
-        h.relayKey,
-        id,
-        id,
-        10,
-        types.map((type) => ["t", type]),
-      ),
-    ]);
-  const items = () => h.session.unread.inbox().items;
-  const saved = () => JSON.stringify(storage.value ?? null);
-  return { ...h, query, marks, relay, requests, items, saved };
+  const storage = memoryStorage(undefined, flags);
+  const h = setup(storage, "on", peer, viewer, host, []);
+  channels = Object.entries<string[]>({
+    [CHANNEL]: [],
+    [DM]: ["dm"],
+    "read-dm": ["dm"],
+    chat: ["stream", "buzz.solo"],
+  }).flatMap(([id, types]) => [
+    roster(h.relayKey, id, [viewer.pubkey], 10),
+    metadata(
+      h.relayKey,
+      id,
+      id,
+      10,
+      types.map((type) => ["t", type]),
+    ),
+  ]);
+  h.receive(channels);
+  return {
+    ...h,
+    ...{ root, reply, dm, solo, byId, marks, upstream: relay },
+    unread: () => h.session.unread.inbox().items.filter(hasUnread),
+  };
 }
 
-it("Activity lists the relay's unread conversations whose messages are not held, and reads them there", async () => {
-  const h = unheld([
-    conversationRow(DM, {
-      kind: "dm",
-      preview: hex("1"),
-      text: "quiet hello",
-      createdAt: 14,
-    }),
-    conversationRow("read-dm", { kind: "dm", unread: false, text: "read" }),
-    conversationRow("chat", {
-      kind: "solo",
-      preview: hex("2"),
-      text: "quiet result",
-      createdAt: 13,
-    }),
-    threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "quiet answer" }),
-  ]);
+it("Activity lists unread conversations whose messages the newest sample missed, and reads them", async () => {
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  const thread = { kind: "thread", channelId: CHANNEL, rootId: h.root.id };
   await h.session.unread.ensure();
-  const thread = { kind: "thread", channelId: CHANNEL, rootId: ROOT };
-  expect(h.items()).toMatchObject([
-    { target: thread, preview: "quiet answer", unreadCount: 1 },
-    { channelId: DM, preview: "quiet hello", unreadCount: 1 },
-    { channelId: "chat", preview: "quiet result", timeline: true },
-  ]);
-  expect(h.items()).toBe(h.items());
+  await vi.waitFor(() =>
+    expect(h.unread()).toMatchObject([
+      { channelId: "chat", preview: "quiet result" },
+      { channelId: DM, preview: "quiet hello" },
+      { target: thread, preview: "quiet answer" },
+    ]),
+  );
+  // One read, and nothing for the row the relay lists read.
+  const missed = [h.root, h.reply, h.dm, h.solo].map(({ id }) => id).sort();
+  expect(h.byId.map((ids) => [...ids].sort())).toEqual([missed]);
 
-  const [reply, , chat] = h.items();
-  if (!reply || !chat) throw new Error("not listed");
+  const [chat, , reply] = h.unread();
+  if (!chat || !reply) throw new Error("not listed");
   await h.session.unread.markReadThrough(reply.readThrough);
   await h.session.unread.markTimelineRead("chat", chat.messageIds);
   await h.session.unread.prepareChannelRead(DM)();
+  expect(h.unread()).toEqual([]);
   await vi.waitFor(() =>
     expect(h.marks).toEqual(
       expect.arrayContaining(
         [
-          [{ channel_id: CHANNEL, root_id: ROOT }, hex("3")],
-          [{ channel_id: "chat" }, hex("2")],
-          [{ channel_id: DM }, hex("1")],
+          [{ channel_id: CHANNEL, root_id: h.root.id }, h.reply.id],
+          [{ channel_id: "chat" }, h.solo.id],
+          [{ channel_id: DM }, h.dm.id],
         ].map(([target, message_id]) => ({
           type: "mark_through",
           target,
@@ -1240,656 +1185,33 @@ it("Activity lists the relay's unread conversations whose messages are not held,
       ),
     ),
   );
-  // They stay in place once read, like other read conversations.
-  expect(h.items().map(hasUnread)).toEqual([false, false, false]);
-  await h.session.unread.markUnreadLocal(chat.target);
-  await h.session.unread.markUnreadLocal(reply.target);
-  expect(h.items().map(hasUnread)).toEqual([true, false, true]);
-  expect(h.query.mock.calls.flat(2).filter(({ ids }) => ids)).toEqual([]);
 });
 
-it("Activity shows the relay's newer message on a conversation held only in part", async () => {
-  const h = unheld([
-    conversationRow(DM, {
-      kind: "dm",
-      preview: hex("1"),
-      text: "missed while asleep",
-      createdAt: 30,
-    }),
-  ]);
-  const held = message(h.peer, DM, "held", 20);
-  h.receive([held]);
-  await h.session.unread.ensure();
-  expect(h.items()).toMatchObject([
-    {
-      preview: "missed while asleep",
-      messageId: held.id,
-      messageIds: [held.id, hex("1")],
-      unreadCount: 2,
-      moreUnread: { count: 1, senders: [{ authorId: h.peer.pubkey }] },
-    },
-  ]);
-  // Once the message itself arrives, it is counted once.
-  h.receive([message(h.peer, DM, "newer still", 31)], {
-    phase: "live",
-    channelId: DM,
-  });
-  expect(h.items()).toMatchObject([{ preview: "newer still", unreadCount: 2 }]);
-});
-
-it.each([
-  ["in a row of its own", true],
-  ["in the relay's row", false],
-])(
-  "Activity shows a held reply whose thread's first message is missing once, %s, and reads it",
-  async (_, tagged) => {
-    const viewer = keypair();
-    const reply = message(keypair(), CHANNEL, "answer", 20, [
-      ["e", ROOT, "", "reply"],
-      ...(tagged ? [["p", viewer.pubkey]] : []),
-    ]);
-    const row = threadRow(ROOT, CHANNEL, { preview: reply.id, text: "answer" });
-    // The channel's own row is read: only the thread's says it is unread.
-    const read = conversationRow(CHANNEL, { unread: false });
-    const h = unheld([read, row], undefined, viewer);
-    h.receive([reply]);
-    await h.session.unread.ensure();
-    const [item, ...others] = h.items();
-    expect(item).toMatchObject({ preview: "answer", messageId: reply.id });
-    expect(h.items().map(hasUnread)).toEqual([true]);
-    expect(others).toEqual([]);
-    await h.session.unread.markReadThrough(item?.readThrough ?? []);
-    await vi.waitFor(() =>
-      expect(h.marks.at(-1)).toMatchObject({
-        type: "mark_through",
-        target: { root_id: ROOT },
-        message_id: reply.id,
-      }),
-    );
-    expect(h.items().map(hasUnread)).toEqual([false]);
-    // Undo and Mark as unread go to the relay alone, and show here.
-    if (!item) throw new Error("not listed");
-    await h.session.unread.markUnreadLocal(item.target);
-    await vi.waitFor(() => expect(h.items().map(hasUnread)).toEqual([true]));
-    // So does a read the relay refuses.
-    h.relay.refuses = true;
-    const again = () =>
-      h.session.unread.markReadThrough(h.items()[0]?.readThrough ?? []);
-    await expect(again()).rejects.toThrow("hasn't saved");
-    expect(h.items().map(hasUnread)).toEqual([true]);
-    h.relay.refuses = false;
-    await again();
-    expect(h.items().map(hasUnread)).toEqual([false]);
-  },
-);
-
-it("a mention whose thread's first message is missing keeps its own read state, and one mark reads the thread up to it", async () => {
-  const viewer = keypair();
-  const peer = keypair();
-  const root = message(peer, CHANNEL, "first", 10);
-  const tagged = message(peer, CHANNEL, "tagged", 20, [
-    ["e", root.id, "", "reply"],
-    ["p", viewer.pubkey],
-  ]);
-  // Someone's newer reply is unread behind the viewer's own latest one.
-  const row = threadRow(root.id, CHANNEL, { preview: hex("3"), text: "mine" });
-  Object.assign(row.preview as object, { pubkey: viewer.pubkey });
-  const h = unheld(
-    [conversationRow(CHANNEL, { unread: false }), row],
-    undefined,
-    viewer,
-  );
-  h.receive([tagged]);
-  await h.session.unread.ensure();
-  const mention = () => {
-    const found = h.items()[0]?.mention;
-    if (!found) throw new Error("no mention");
-    return found;
-  };
-  const read = () => h.session.unread.markReadThrough(mention().readThrough);
-  expect(hasUnread(mention())).toBe(true);
-  await read();
-  expect(h.marks).toEqual([
-    {
-      type: "mark_through",
-      target: { channel_id: CHANNEL, root_id: root.id },
-      message_id: tagged.id,
-    },
-  ]);
-  expect(h.items().map(hasUnread)).toEqual([true]);
-  expect(hasUnread(mention())).toBe(false);
-
-  await h.session.unread.markUnreadLocal(mention().target);
-  expect(hasUnread(mention())).toBe(true);
-  expect(h.items()).toMatchObject([{ rootUnknown: true }]);
-  await read();
-  expect(hasUnread(mention())).toBe(false);
-  await h.session.unread.markUnreadLocal(mention().target);
-  h.receive([root]);
-  expect(hasUnread(mention())).toBe(true);
-});
-
-it("Activity shows a thread whose first message is missing once when the relay previews another reply", async () => {
-  const viewer = keypair();
-  const h = unheld(
-    [threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "newer" })],
-    undefined,
-    viewer,
-  );
-  h.receive([
-    message(h.peer, CHANNEL, "tagged", 20, [
-      ["e", ROOT, "", "reply"],
-      ["p", viewer.pubkey],
-    ]),
-  ]);
-  await h.session.unread.ensure();
-  const [item, ...others] = h.items();
-  expect(item).toMatchObject({ preview: "newer", unreadCount: 2 });
-  expect(others).toEqual([]);
-  await h.session.unread.markReadThrough(item?.readThrough ?? []);
-  expect(h.items().map(hasUnread)).toEqual([false]);
-});
-
-it("Activity shows one item for a thread whose first message is missing, with every held reply, until the relay reads it", async () => {
-  const viewer = keypair();
-  const peer = keypair();
-  const reply = (text: string, at: number, tagged: boolean) =>
-    message(peer, CHANNEL, text, at, [
-      ["e", ROOT, "", "reply"],
-      ...(tagged ? [["p", viewer.pubkey]] : []),
-    ]);
-  const replies = [
-    reply("first", 20, true),
-    reply("second", 21, true),
-    reply("third", 22, false),
-  ];
-  const latest = replies[2]?.id as string;
-  const h = unheld(
-    [
-      conversationRow(CHANNEL, { unread: false }),
-      threadRow(ROOT, CHANNEL, { preview: latest, text: "third" }),
-    ],
-    undefined,
-    viewer,
-  );
-  h.receive(replies);
-  await h.session.unread.ensure();
-  expect(h.items()).toMatchObject([
-    {
-      target: { kind: "thread", rootId: ROOT },
-      preview: "third",
-      messageId: replies[0]?.id,
-      messageIds: replies.map(({ id }) => id),
-      unreadCount: 3,
-      mention: { unreadCount: 2 },
-    },
-  ]);
-  await h.session.unread.markReadThrough(h.items()[0]?.readThrough ?? []);
-  expect(h.marks.at(-1)).toMatchObject({
-    type: "mark_through",
-    message_id: latest,
-  });
-  expect(h.items().map(hasUnread)).toEqual([false]);
-});
-
-it("Activity keeps one item for a held reply when the relay lists its thread later", async () => {
-  const viewer = keypair();
-  const rows: ReturnType<typeof threadRow>[] = [];
-  const h = unheld(rows, undefined, viewer);
-  h.receive([
-    message(h.peer, CHANNEL, "tagged", 20, [
-      ["e", ROOT, "", "reply"],
-      ["p", viewer.pubkey],
-    ]),
-  ]);
-  await h.session.unread.ensure();
-  const [held] = h.items();
-  expect(held).toMatchObject({ preview: "tagged" });
-  rows.push(threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "newer" }));
-  await h.session.unread.markReadThrough(held?.readThrough ?? []);
-  await vi.waitFor(() =>
-    expect(h.items()).toMatchObject([{ preview: "newer" }]),
-  );
-});
-
-it("reading a DM whose message is not held fails unless the relay applies it, and sends its marks together", async () => {
-  const viewer = keypair();
-  const root = message(viewer, DM, "mine", 12);
-  const reply = message(keypair(), DM, "held", 20, [
-    ["e", root.id, "", "reply"],
-  ]);
-  const h = unheld(
-    [
-      conversationRow(DM, { kind: "dm", preview: hex("1"), text: "hello" }),
-      threadRow(root.id, DM, { preview: reply.id, text: "held" }),
-    ],
-    undefined,
-    viewer,
-  );
-  h.receive([root, reply]);
-  await h.session.unread.ensure();
-  h.relay.refuses = true;
-  const read = h.session.unread.prepareChannelRead(DM);
-  await expect(read()).rejects.toThrow("hasn't saved");
-  expect(h.items().map(hasUnread)).toEqual([true]);
-  // The held reply is read here whatever the relay says of its mark.
-  h.relay.refuses = reply.id;
-  h.marks.length = h.requests.write = 0;
-  await read();
-  expect(h.marks.map(({ message_id }) => message_id)).toEqual(
-    expect.arrayContaining([hex("1"), reply.id]),
-  );
-  expect(h.requests.write).toBe(1);
-});
-
-it("a DM read the relay takes only on a later try leaves its messages read", async () => {
-  const h = unheld([
-    conversationRow(DM, { kind: "dm", preview: hex("1"), text: "hello" }),
-  ]);
-  h.receive([message(h.peer, DM, "held", 20)]);
-  await h.session.unread.ensure();
-  expect(h.items()).toMatchObject([{ unreadCount: 2 }]);
+it("missed messages are read once carryover finishes, and again only after a list read or repair", async () => {
   vi.useFakeTimers();
-  h.relay.fails = true;
-  await expect(h.session.unread.prepareChannelRead(DM)()).rejects.toThrow(
-    "hasn't saved",
-  );
-  h.relay.fails = false;
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(h.items().map(hasUnread)).toEqual([false]);
-  const at = Math.floor(Date.now() / 1000) + 1;
-  h.receive([message(h.peer, DM, "next", at)], {
-    phase: "live",
-    channelId: DM,
-  });
-  expect(h.items()).toMatchObject([{ preview: "next", unreadCount: 1 }]);
-});
-
-it("repeating a mark that is still waiting sends it once", async () => {
-  const h = unheld([
-    threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "answer" }),
-  ]);
+  const h = behindBusyChannels();
+  h.upstream.fails = true;
   await h.session.unread.ensure();
-  const read = () =>
-    h.session.unread.markReadThrough(h.items()[0]?.readThrough ?? []);
-  vi.useFakeTimers();
-  h.relay.fails = true;
-  await expect(read()).rejects.toThrow("hasn't saved");
-  await expect(read()).rejects.toThrow("hasn't saved");
-  expect(h.marks).toHaveLength(1);
-  h.relay.fails = false;
-  await vi.advanceTimersByTimeAsync(2_000);
-  expect(h.marks).toHaveLength(2);
-  expect(h.items().map(hasUnread)).toEqual([false]);
-});
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.byId).toHaveLength(0);
+  // Carryover waits for these, and has nothing to carry.
+  h.session.channels.ensureList();
+  await h.session.sidebarPreferences.ensure();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.byId).toHaveLength(1);
 
-it("Activity shows a thread unread for a late reply its author's clock made older", async () => {
-  const viewer = keypair();
-  const root = message(viewer, CHANNEL, "mine", 12);
-  const row = threadRow(root.id, CHANNEL, { preview: hex("3"), text: "late" });
-  Object.assign(row.preview as object, { created_at: 5 });
-  const h = unheld([row], undefined, viewer);
-  const reply = message(h.peer, CHANNEL, "read here", 20, [
-    ["e", root.id, "", "reply"],
-  ]);
-  h.receive([root, reply]);
-  await h.session.unread.ensure();
-  const target = {
-    kind: "thread" as const,
-    channelId: CHANNEL,
-    rootId: root.id,
-  };
-  h.relay.refuses = true;
-  await h.session.unread.markThrough(target, reply.id);
-  await vi.waitFor(() =>
-    expect(h.items()).toMatchObject([{ preview: "read here", unreadCount: 1 }]),
-  );
-  h.relay.refuses = false;
-  const [item] = h.items();
-  // Reading it covers the late reply, which arrived last.
-  await h.session.unread.markReadThrough(item?.readThrough ?? []);
-  expect(h.marks.at(-1)).toMatchObject({ message_id: hex("3") });
-  expect(h.items().map(hasUnread)).toEqual([false]);
-});
-
-it("Activity leaves out a relay thread the viewer unfollowed", async () => {
-  const h = unheld([
-    threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "unfollowed" }),
-    conversationRow(DM, { kind: "dm", preview: hex("1"), text: "hi" }),
-  ]);
-  await h.session.unread.ensure();
-  expect(h.items()).toHaveLength(2);
-  // Listed by the relay, it is followed though nothing of it is held here.
-  expect(h.session.unread.following(CHANNEL, ROOT)).toBe(true);
-  expect(h.session.unread.following(CHANNEL, hex("9"))).toBe(false);
-  await h.session.unread.follow(CHANNEL, ROOT, false);
-  expect(h.session.unread.following(CHANNEL, ROOT)).toBe(false);
-  expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
-});
-
-it.each([
-  ["hi ||", "hi [Spoiler]"],
-  ["Use `a || b`, secret: ||", "Use a || b, secret: [Spoiler]"],
-  ["Type \\|| then ||", "Type || then [Spoiler]"],
-  ["`a || b` or `c || d`, ||", "a || b or c || d, [Spoiler]"],
-])("Activity never shows a spoiler the relay cut: %s", async (start, shown) => {
-  const text = start.padEnd(256, "s");
-  const h = unheld([
-    conversationRow(DM, { kind: "dm", preview: hex("1"), text }),
-  ]);
-  await h.session.unread.ensure();
-  expect(
-    h
-      .items()
-      .map(({ preview, previewCut }) =>
-        plainText(preview, { truncated: !!previewCut }),
-      ),
-  ).toEqual([shown]);
-});
-
-it("Activity shows a listed row's newer message once the relay sends it", async () => {
-  const rows = [threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "first" })];
-  const h = unheld(rows);
-  await h.session.unread.ensure();
-  expect(h.items()).toMatchObject([{ preview: "first" }]);
-  rows[0] = threadRow(ROOT, CHANNEL, { preview: hex("4"), text: "second" });
-  await h.session.unread.markUnreadLocal({
-    kind: "thread",
-    channelId: CHANNEL,
-    rootId: ROOT,
-  });
-  await vi.waitFor(() =>
-    expect(h.items()).toMatchObject([{ preview: "second" }]),
-  );
-});
-
-it("Activity leaves out a quiet agent's listed thread, also after its channel leaves the quiet list or its message loads", async () => {
-  const agent = keypair();
-  const built = message(agent, CHANNEL, "built", 20, [
-    ["e", ROOT, "", "reply"],
-  ]);
-  const row = threadRow(ROOT, CHANNEL, { preview: built.id, text: "built" });
-  let conversations = [{ channelId: CHANNEL }];
-  let listChanged = () => {};
-  const quiet = createQuietAgentRegistry({
-    snapshot: () => [
-      Object.freeze({
-        id: "conversations",
-        key: "ci/conversations",
-        pluginId: "ci",
-        revision: "1",
-        conversations: () => conversations,
-        mentionsOfMe: () => "quiet" as const,
-        subscribe: (listener: () => void) => {
-          listChanged = listener;
-          return () => {};
-        },
-      }),
-    ],
-    subscribe: () => () => {},
-  });
-  onTestFinished(() => quiet.dispose());
-  Object.assign(row.preview as object, { pubkey: agent.pubkey });
-  const h = unheld([row], quiet);
-  h.receive([metadata(h.relayKey, CHANNEL, "ci", 11, [["t", "stream"]])]);
-  await h.session.unread.ensure();
-  expect(h.items()).toMatchObject([{ preview: "built" }]);
+  h.upstream.fails = false;
+  // A reply's thread lookup is evidence too, but not a repair.
   h.receive([
-    signed(agent, {
-      kind: 0,
-      created_at: 5,
-      content: JSON.stringify({ name: "Builder", is_agent: true }),
-      tags: [],
-    }),
+    message(h.peer, CHANNEL, "live", 20, [["e", hex("d"), "", "reply"]]),
   ]);
-  // A message in another conversation is enough to look again.
-  h.receive([message(h.peer, DM, "hi", 20)]);
-  expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
-  conversations = [];
-  listChanged();
-  h.receive([message(h.peer, CHANNEL, "chatter", 21)]);
-  expect(h.items().map(({ preview }) => preview)).toEqual(["hi"]);
-  // Losing another channel indexes every message again.
-  h.receive([roster(h.relayKey, DM, [h.peer.pubkey], 50)]);
-  expect(h.items()).toEqual([]);
-  h.receive([built]);
-  expect(h.items()).toEqual([]);
-});
+  h.unread();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.byId.filter((ids) => ids.includes(h.dm.id))).toHaveLength(1);
+  expect(h.unread()).toEqual([]);
 
-it("Activity shows a DM's unread main chat and thread as one row that counts both", async () => {
-  const rows = [
-    threadRow(ROOT, DM, { preview: hex("3"), text: "in the thread" }),
-    conversationRow(DM, {
-      kind: "dm",
-      preview: hex("1"),
-      text: "in the chat",
-      createdAt: 14,
-    }),
-  ];
-  const h = unheld(rows);
-  await h.session.unread.ensure();
-  expect(h.items()).toMatchObject([
-    {
-      preview: "in the thread",
-      messageId: hex("1"),
-      messageIds: [hex("1"), hex("3")],
-      unreadCount: 2,
-      moreUnread: { count: 1, senders: [{ authorId: OTHER }] },
-    },
-  ]);
-  expect(h.items()[0]).not.toHaveProperty("threadOnly");
-});
-
-it.each([
-  ["both rows are", true],
-  ["only its thread is", false],
-])(
-  "Activity counts a DM thread reply also sent to the main chat once when %s unread, and reads it",
-  async (_, unread) => {
-    const reply = { preview: hex("3"), text: "in both" };
-    const h = unheld([
-      conversationRow(DM, { kind: "dm", unread, createdAt: 13, ...reply }),
-      threadRow(ROOT, DM, reply),
-    ]);
-    await h.session.unread.ensure();
-    const [item] = h.items();
-    expect(item).toMatchObject({ messageIds: [hex("3")], unreadCount: 1 });
-    expect(item).not.toHaveProperty("moreUnread");
-    expect(!!item?.threadOnly).toBe(!unread);
-    expect(item?.thread).toBe(true);
-    await h.session.unread.prepareChannelRead(DM)();
-    expect(h.items().map(hasUnread)).toEqual([false]);
-    expect(h.marks.some(({ target }) => target.root_id === ROOT)).toBe(true);
-  },
-);
-
-it("Activity opens a DM's main chat when only its unread thread reply is held", async () => {
-  const h = unheld([
-    conversationRow(DM, {
-      kind: "dm",
-      preview: hex("1"),
-      text: "in the chat",
-      createdAt: 14,
-    }),
-  ]);
-  const root = message(h.viewer, DM, "mine", 12);
-  const reply = message(h.peer, DM, "in the thread", 20, [
-    ["e", root.id, "", "root"],
-    ["e", root.id, "", "reply"],
-  ]);
-  h.receive([root, reply]);
-  await h.session.unread.ensure();
-  expect(h.items()).toMatchObject([
-    {
-      preview: "in the thread",
-      messageId: reply.id,
-      unreadCount: 2,
-      moreUnread: { count: 1, senders: [{ authorId: OTHER }] },
-    },
-  ]);
-  expect(h.items()[0]).not.toHaveProperty("threadOnly");
-});
-
-it.each(["live", "replay"] as const)(
-  "Activity forgets a listed message's text once a %s deletion arrives or its channel is lost, and lists the channel again when it is back",
-  async (phase) => {
-    const h = unheld([
-      threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "deleted text" }),
-      conversationRow(DM, { kind: "dm", preview: hex("1"), text: "lost text" }),
-      conversationRow("chat", {
-        kind: "solo",
-        preview: hex("2"),
-        text: "kept",
-      }),
-    ]);
-    await h.session.unread.ensure();
-    expect(h.items()).toHaveLength(3);
-    h.receive(
-      [
-        signed(h.peer, {
-          kind: 5,
-          created_at: 40,
-          content: "",
-          tags: [
-            ["h", CHANNEL],
-            ["e", hex("3")],
-            ["k", "9"],
-          ],
-        }),
-      ],
-      { phase, channelId: CHANNEL },
-    );
-    expect(h.items().map(({ preview }) => preview)).not.toContain(
-      "deleted text",
-    );
-    expect(h.saved()).toContain("lost text");
-    expect(h.saved()).not.toContain("deleted text");
-
-    // Lets the read in flight finish.
-    await new Promise((done) => setTimeout(done));
-    h.relay.offline = true;
-    h.receive([roster(h.relayKey, DM, [h.peer.pubkey], 50)]);
-    expect(h.items().map(({ preview }) => preview)).toEqual(["kept"]);
-    expect(h.saved()).not.toContain("lost text");
-
-    // It is back before any read succeeds.
-    h.receive([roster(h.relayKey, DM, [h.viewer.pubkey, h.peer.pubkey], 60)]);
-    await vi.waitFor(() =>
-      expect(h.items().map(({ preview }) => preview)).toContain("lost text"),
-    );
-  },
-);
-
-it("a reconnect that replays deletions of listed messages reads the list once", async () => {
-  const h = unheld([
-    conversationRow(DM, { kind: "dm", preview: hex("1"), text: "one" }),
-    threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "two" }),
-  ]);
-  await h.session.unread.ensure();
-  vi.useFakeTimers();
-  await vi.advanceTimersByTimeAsync(0);
-  h.requests.read = 0;
-  h.receive(
-    [
-      [DM, hex("1")],
-      [CHANNEL, hex("3")],
-    ].map(([channelId = "", id = ""]) =>
-      signed(h.peer, {
-        kind: 5,
-        created_at: 40,
-        content: "",
-        tags: [
-          ["h", channelId],
-          ["e", id],
-        ],
-      }),
-    ),
-    { phase: "replay", channelId: CHANNEL },
-  );
+  h.state({ status: "connected", routes: [] });
   h.establish(undefined, { route: "membership", continuous: true });
-  await vi.advanceTimersByTimeAsync(10_000);
-  expect(h.saved()).not.toMatch(/"(one|two)"/);
-  expect(h.requests.read).toBe(1);
-});
-
-it.each([
-  ["replaces its preview", { preview: hex("2"), text: "next" }, 1],
-  ["still previews it", { preview: hex("1"), text: "one" }, 2],
-  ["leaves its row out", undefined, 2],
-])(
-  "a deletion replayed during the reconnect's read is read again only if needed: the answer %s",
-  async (_, answer, reads) => {
-    const h = unheld([
-      conversationRow(DM, { kind: "dm", preview: hex("1"), text: "one" }),
-    ]);
-    await h.session.unread.ensure();
-    vi.useFakeTimers();
-    await vi.advanceTimersByTimeAsync(0);
-    /** The reads made when `id`'s deletion is replayed during a reconnect's. */
-    const readsFor = async (id: string, rows: typeof listed) => {
-      h.requests.read = 0;
-      let respond = () => {};
-      h.relay.page = new Promise((resolve) => {
-        respond = () => resolve(rows);
-      });
-      h.establish(undefined, { route: "membership", continuous: false });
-      await vi.advanceTimersByTimeAsync(10_000);
-      expect(h.requests.read).toBe(1);
-      h.relay.page = undefined;
-      h.receive(
-        [
-          signed(h.peer, {
-            kind: 5,
-            created_at: 40,
-            content: id,
-            tags: [
-              ["h", DM],
-              ["e", id],
-            ],
-          }),
-        ],
-        { phase: "replay", channelId: DM },
-      );
-      expect(h.saved()).not.toContain('"one"');
-      respond();
-      await vi.advanceTimersByTimeAsync(20_000);
-      expect(h.saved()).not.toContain('"one"');
-      return h.requests.read;
-    };
-    const listed = answer
-      ? [conversationRow(DM, { kind: "dm", ...answer })]
-      : [];
-    expect(await readsFor(hex("1"), listed)).toBe(reads);
-    // The row may still name the deleted message: another's deletion is not
-    // a reason to ask again.
-    expect(await readsFor(hex("9"), [])).toBe(1);
-  },
-);
-
-it("a relay-only read fails unless the relay applies it, and is refused after a newer Mark as unread, a lost channel or a thread listed elsewhere", async () => {
-  const h = unheld([
-    threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "answer" }),
-  ]);
-  await h.session.unread.ensure();
-  const { unread } = h.session;
-  const step = (channelId: string) => ({
-    target: { kind: "thread" as const, channelId, rootId: ROOT },
-    messageId: hex("3"),
-  });
-  expect(() => unread.prepareReadThrough([step(DM)])).toThrow();
-
-  h.relay.refuses = true;
-  await expect(unread.markReadThrough([step(CHANNEL)])).rejects.toThrow(
-    "hasn't saved",
-  );
-  h.relay.refuses = false;
-  h.marks.length = 0;
-
-  const [older] = unread.prepareReadThrough([step(CHANNEL)]);
-  await unread.markUnreadLocal(step(CHANNEL).target);
-  await expect(older?.()).rejects.toThrow("Marked unread");
-  const [newer] = unread.prepareReadThrough([step(CHANNEL)]);
-  h.receive([roster(h.relayKey, CHANNEL, [h.peer.pubkey], 50)]);
-  await expect(newer?.()).rejects.toThrow();
-  expect(h.marks.map(({ type }) => type)).toEqual(["mark_unread"]);
+  await vi.advanceTimersByTimeAsync(15_000);
+  await vi.waitFor(() => expect(h.unread()).toHaveLength(3));
 });

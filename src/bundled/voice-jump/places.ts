@@ -12,7 +12,6 @@ import type {
 } from "../../features/relay/contracts";
 import type { InboxItem } from "../../features/relay/inbox";
 import { messagePreviewText } from "../../features/conversation/message-preview-text";
-import { messagePreview } from "../../features/notifications/content";
 import { nameWords, soundsLike } from "./sounds-like";
 
 /** Goes to the likeliest place at or above this probability. */
@@ -188,7 +187,7 @@ export function jumpPlaces(sources: JumpSources): JumpPlace[] {
       channelId: item.channelId,
       rootId: item.rootId,
       name: item.preview.trim()
-        ? `Latest reply, ${sources.author(item.workflowOwnerId ?? item.authorId, channel)}: ${clip(messagePreview(item.preview, { truncated: !!item.previewCut }))}`
+        ? `Latest reply, ${sources.author(item.workflowOwnerId ?? item.authorId, channel)}: ${clip(item.preview)}`
         : "A thread",
       in: sources.name(channel),
       at: item.createdAt,

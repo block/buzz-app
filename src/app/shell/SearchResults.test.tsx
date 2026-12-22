@@ -10098,26 +10098,8 @@ it("keeps an unread DM with an archived person marked Archived beside its previe
     },
   );
   const known = { status: "ready" as const, archived: [gone.pubkey] };
-  // As when the relay cut each message inside a spoiler.
-  const inbox = owner.session.unread.inbox;
-  let whole = inbox();
-  let cut = whole;
   const session = {
     ...owner.session,
-    unread: {
-      ...owner.session.unread,
-      inbox: () => {
-        if (whole !== inbox()) {
-          whole = inbox();
-          const items = whole.items.map((item) => ({
-            ...item,
-            previewCut: true as const,
-          }));
-          cut = { ...whole, items };
-        }
-        return cut;
-      },
-    },
     archives: { ...owner.session.archives, snapshot: () => known },
   } as typeof owner.session;
   const props = {
@@ -10136,7 +10118,7 @@ it("keeps an unread DM with an archived person marked Archived beside its previe
     const root = message(viewer, "threaded", "Old question", 10);
     act(() =>
       live?.receive([
-        message(gone, "pair", "Late ping ||surprise", 20),
+        message(gone, "pair", "Late ping", 20),
         root,
         message(gone, "threaded", "Thread answer", 15, [
           ["e", root.id, "", "reply"],
@@ -10145,16 +10127,14 @@ it("keeps an unread DM with an archived person marked Archived beside its previe
     );
     await waitFor(() =>
       expect(rowsOf("Unread").map((row) => row.textContent)).toEqual([
-        expect.stringContaining("Archived · Late ping [Spoiler]"),
+        expect.stringContaining("Archived · Late ping"),
         // Unread only through a thread, it keeps the mark too.
         expect.stringContaining("Archived · Sam Gone: Thread answer"),
       ]),
     );
     mounted.rerender(<SearchResults {...props} query="sam" />);
     await waitFor(() =>
-      expect(rowsOf("People")[0]).toHaveTextContent(
-        "Archived · Late ping [Spoiler]",
-      ),
+      expect(rowsOf("People")[0]).toHaveTextContent("Archived · Late ping"),
     );
   } finally {
     cleanup();

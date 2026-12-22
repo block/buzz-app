@@ -783,7 +783,6 @@ test("markAllChannelsRead captures previews at click time so a message arriving 
     id: msgB.id,
     pubkey: peer.pubkey,
     createdAt: 20,
-    text: "",
     own: false,
     broadcast: false,
     agents: false,

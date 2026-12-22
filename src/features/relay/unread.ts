@@ -1,13 +1,11 @@
 import {
   isValidActivityChannelId,
-  PREVIEW_CHARS,
   type ActivityRow,
   type ActivityTarget,
 } from "./activity-api";
 import { cachedByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
-import type { ChannelSummary } from "./contracts";
 import { workflowOwner } from "./workflow-attribution";
 import { agentAudience, detailsBrief, messageAudience } from "./audience";
 import {
@@ -502,9 +500,6 @@ type InboxChannel = {
   count: number;
   floorFrom: number;
   floorBefore: number;
-  /** The roots its replies name but that are missing here, with whether the
-   * relay listed the thread. */
-  orphans: ReadonlyMap<string, boolean>;
   items: readonly InboxItem[];
 };
 const sameItems = (a: readonly InboxItem[], b: readonly InboxItem[]) =>
@@ -605,33 +600,6 @@ function channelOwnership(find: (id: string) => RelayEvent | undefined) {
 const FOLLOWS_INCOMPLETE =
   "Some follow choices from your other devices can't be read here, so their replies may not count as unread";
 
-const noRows: readonly ActivityRow[] = Object.freeze([]);
-/** A relay row with the message it previews. */
-type ListedRow = ActivityRow & {
-  preview: NonNullable<ActivityRow["preview"]>;
-};
-const listedRoot = (row: ActivityRow) =>
-  row.kind === "thread" ? row.id : undefined;
-/** An item `addListed` made, with everything it was made from. */
-type ListedItem = Readonly<{
-  item: InboxItem;
-  known: InboxItem | undefined;
-  unread: readonly ListedRow[];
-  shown: ListedRow | undefined;
-  /** The shown message, if it is held here. */
-  held: RelayEvent | undefined;
-  threadOnly: boolean;
-  readTo: ListedRow | undefined;
-}>;
-/** One channel's `ListedItem`s by id, with the rows they were made from. */
-type ChannelListed = Readonly<{
-  dm: boolean;
-  generation: number;
-  count: number;
-  rows: readonly ListedRow[];
-  made: ReadonlyMap<string, ListedItem>;
-}>;
-
 /** Bounded verified evidence and one projection; no sidebar counters, sockets or implicit reads. */
 export function createUnread({
   reads,
@@ -647,7 +615,6 @@ export function createUnread({
   follows = memoryThreadFollows(),
   incrementalInbox = true,
   foldTiming,
-  listed = () => noRows,
 }: {
   reads: ReturnType<typeof createReadState>;
   channels: ChannelQueries;
@@ -665,9 +632,6 @@ export function createUnread({
   incrementalInbox?: boolean;
   /** Durations of uncached channel folds, for shadow diagnostics. */
   foldTiming?: TimingSamples | undefined;
-  /** The relay's rows the Inbox shows, unread first and then newest (see
-   * `indexRows`). The same array until they change. */
-  listed?: () => readonly ActivityRow[];
 }) {
   let closed = false,
     epoch = 0;
@@ -706,12 +670,6 @@ export function createUnread({
   const inboxListeners = new Set<() => void>();
   let inboxSnapshot: InboxSnapshot | undefined;
   let inboxDirty = true;
-  /** The relay rows the last projection read, and the items it made of them. */
-  let inboxRows: readonly ActivityRow[] = noRows;
-  let rowsByChannel: ReadonlyMap<string, readonly ListedRow[]> = new Map();
-  /** The threads those rows list, by `conversationKey`. */
-  let listedThreads: ReadonlySet<string> = new Set();
-  let listedChannels: ReadonlyMap<string, ChannelListed> = new Map();
   // Pending coalesced recompute for live evidence; see publish().
   let inboxTimer: ReturnType<typeof setTimeout> | undefined;
   // Snapshot listeners last saw: a direct inbox() read must not hide the change.
@@ -740,6 +698,8 @@ export function createUnread({
    * only what channel windows and live traffic delivered. A later repair only
    * adds evidence, so this stays set while it runs. */
   let sampled = false;
+  /** Repairs that finished, so evidence listeners can tell one from a lookup. */
+  let repairs = 0;
   /** Channels whose last repair batch filled its limit, with the oldest
    * message that batch returned: older rows of each may be missing. */
   const capped = new Map<string, number>();
@@ -1334,11 +1294,8 @@ export function createUnread({
     pruneRoots();
     for (const event of events.values())
       if (contentKind(event) && !tombstones.has(event.id)) indexContent(event);
-    if (quietAgentIds.size) {
-      const previewed = new Set(listed().map((row) => row.preview?.id));
-      for (const id of [...quietAgentIds.keys()])
-        if (!events.has(id) && !previewed.has(id)) quietAgentIds.delete(id);
-    }
+    for (const id of [...quietAgentIds.keys()])
+      if (!events.has(id)) quietAgentIds.delete(id);
     for (const { channelId, evidence } of lookups.values()) {
       const event =
         evidence === undefined ? undefined : witnesses.get(evidence);
@@ -2594,334 +2551,9 @@ export function createUnread({
     }
     return changed;
   }
-  const inInbox = (channel: ChannelSummary) =>
-    !channel.huddle &&
-    !channel.metadataPending &&
-    !channel.cached &&
-    !channel.archived &&
-    viewerMember(channel, viewer);
-  /** Whether Activity leaves out a relay row outside a DM: its thread is
-   * unfollowed, or its message is a quiet agent's. */
-  function omitted({ channelId, preview, ...row }: ListedRow) {
-    const rootId = row.kind === "thread" ? row.id : undefined;
-    if (rootId && choices().get(conversationKey(channelId, rootId)) === false)
-      return true;
-    const entry = byId.get(preview.id);
-    return entry
-      ? entry.quiet || quietAgentRow(preview.id)
-      : quietPreview({ channelId, preview, ...row });
-  }
-  /** Whether a listed message not held here is a quiet agent's. Remembered,
-   * as a held one is, so it stays quiet once its conversation leaves the
-   * list or it is held. */
-  function quietPreview({ channelId, preview, ...row }: ListedRow) {
-    if (quietAgentIds.has(preview.id)) return true;
-    const match = quietAgents?.match(
-      channelId,
-      row.kind === "thread" ? row.id : preview.id,
-    );
-    if (!match || !profiles?.snapshot().get(preview.pubkey)?.isAgent)
-      return false;
-    quietAgentIds.set(preview.id, match.mentions);
-    return true;
-  }
-  /** Whether the viewer follows a thread as far as this device can tell. */
-  function followedHere(channelId: string, rootId: string) {
-    const key = conversationKey(channelId, rootId);
-    const explicit = choices().get(key);
-    if (explicit !== undefined) return explicit;
-    indexEvidence();
-    // The reference's automatic follow, which `conversation` applies to
-    // every reply under the root: the viewer wrote or replied in the thread.
-    return ownThreads.has(key) || undefined;
-  }
-  /** Adds the relay's rows to `items`. Local evidence is a sample, so it can
-   * lack an unread conversation, or its newest message; the relay's preview
-   * then stands in until the conversation is opened. A row stays once it is
-   * read, as other read conversations do. A channel whose rows are the same
-   * and whose evidence did not change keeps its items. */
-  function addListed(
-    items: InboxItem[],
-    changed: (channelId: string) => boolean,
-  ) {
-    const before = listedChannels;
-    const next = new Map<string, ChannelListed>();
-    listedChannels = next;
-    if (!inboxRows.length) return;
-    const places = new Map(items.map((item, index) => [item.id, index]));
-    for (const channel of channels.list().channels) {
-      const rows = rowsByChannel.get(channel.id);
-      if (!rows || !inInbox(channel)) continue;
-      const dm = channel.channelType === "dm";
-      const count = byChannel.get(channel.id)?.length ?? 0;
-      const last = before.get(channel.id);
-      const made =
-        last?.dm === dm &&
-        last.generation === indexGeneration &&
-        last.count === count &&
-        !changed(channel.id) &&
-        last.rows.length === rows.length &&
-        last.rows.every((row, index) => row === rows[index])
-          ? last.made
-          : channelListed(rows, dm, last?.made, (id) => {
-              const place = places.get(id);
-              return place === undefined ? undefined : items[place];
-            });
-      next.set(channel.id, {
-        dm,
-        generation: indexGeneration,
-        count,
-        rows,
-        made,
-      });
-      for (const [id, { item }] of made) {
-        const place = places.get(id);
-        if (place === undefined) items.push(item);
-        else items[place] = item;
-      }
-    }
-  }
-  /** The items one channel's rows make. */
-  function channelListed(
-    rows: readonly ListedRow[],
-    dm: boolean,
-    last: ChannelListed["made"] | undefined,
-    known: (id: string) => InboxItem | undefined,
-  ) {
-    // A DM is one item, whichever of its rows are listed.
-    const groups = new Map<string, [ListedRow, ...ListedRow[]]>();
-    for (const row of rows) {
-      if (tombstones.has(row.preview.id) || (!dm && omitted(row))) continue;
-      const root = dm ? undefined : listedRoot(row);
-      const id = `${row.channelId}:${root ?? row.channelId}`;
-      const group = groups.get(id);
-      if (group) group.push(row);
-      else groups.set(id, [row]);
-    }
-    const made = new Map<string, ListedItem>();
-    for (const [id, group] of groups) {
-      const item = listedItem(id, group, dm, known(id), last?.get(id));
-      if (item) made.set(id, item);
-    }
-    return made;
-  }
-  /** One conversation's item from its relay rows, over its local item if
-   * `known`, or undefined when the rows add nothing. */
-  function listedItem(
-    id: string,
-    rows: readonly [ListedRow, ...ListedRow[]],
-    dm: boolean,
-    known: InboxItem | undefined,
-    last: ListedItem | undefined,
-  ): ListedItem | undefined {
-    const newer = ({ preview }: ListedRow) =>
-      !known || preview.createdAt >= known.createdAt;
-    const thread = dm ? undefined : listedRoot(rows[0]);
-    // With the thread's root missing, only replies that need you are in its
-    // local item, and only the relay can read it.
-    const rootless = !!thread && !!known?.rootUnknown;
-    // A thread reply also sent to a DM's main chat is the preview of both rows.
-    // It counts once, by the unread row if only one is.
-    const main = dm ? rows.find((row) => !listedRoot(row)) : undefined;
-    const twin = rows.find(
-      (row) => row !== main && row.preview.id === main?.preview.id,
-    );
-    const copy = twin?.unread && !main?.unread ? main : twin;
-    // Rows whose message the local item lacks. The relay goes by arrival, so
-    // an unread one counts even if its author's clock makes it older.
-    const missing = rows.filter(
-      (row) =>
-        row !== copy &&
-        (!known ||
-          (!(rootless
-            ? known.messageIds.includes(row.preview.id)
-            : byId.has(row.preview.id)) &&
-            row.preview.pubkey !== viewer &&
-            (row.unread || newer(row)))),
-    );
-    const unread = missing.filter((row) => row.unread);
-    if (!known && !unread.length && !last) return;
-    const shown = missing.find(newer);
-    const resumes = !!known && (known.unreadCount > 0 || known.manual);
-    // Opens at the oldest unread message.
-    const opened = resumes
-      ? undefined
-      : ([...unread].sort(
-          (a, b) => a.preview.createdAt - b.preview.createdAt,
-        )[0] ?? shown);
-    const root = opened ? listedRoot(opened) : known?.rootId;
-    const threadOnly =
-      (opened ? dm && !!root : !!known?.threadOnly) &&
-      !rows.some((row) => row.unread && listedRoot(row) !== root);
-    if (
-      !rootless &&
-      !shown &&
-      !unread.length &&
-      threadOnly === !!known?.threadOnly
-    )
-      return;
-    const readTo = shown ?? unread[0] ?? (rootless ? rows[0] : undefined);
-    const held = shown && byId.get(shown.preview.id)?.event;
-    const inThread =
-      !!known?.thread ||
-      [shown, copy, ...unread].some((row) => row && listedRoot(row));
-    if (
-      last &&
-      last.known === known &&
-      last.item.thread === inThread &&
-      last.shown === shown &&
-      last.held === held &&
-      last.threadOnly === threadOnly &&
-      last.readTo === readTo &&
-      last.unread.length === unread.length &&
-      last.unread.every((row, index) => row === unread[index])
-    )
-      return last;
-    const {
-      rootId: _rootId,
-      rootUnknown,
-      threadOnly: _threadOnly,
-      moreUnread,
-      ...rest
-    } = known ?? {};
-    const text = shown?.preview.text ?? "";
-    const face = shown
-      ? {
-          ...(held
-            ? inboxSender(held)
-            : { authorId: shown.preview.pubkey, workflowOwnerId: undefined }),
-          latestMessageId: shown.preview.id,
-          preview: text,
-          ...(Array.from(text).length >= PREVIEW_CHARS
-            ? { previewCut: true as const }
-            : {}),
-          previewMessageId: shown.preview.id,
-          previewMentions: noMentions,
-          createdAt: shown.preview.createdAt,
-        }
-      : (rest as InboxItem);
-    const others = unread.filter((row) => row !== shown);
-    const more =
-      (!resumes
-        ? 0
-        : shown
-          ? Math.max(1, known.unreadCount)
-          : (moreUnread?.count ?? 0)) + others.length;
-    const senders = new Map<string, InboxSender>();
-    for (const { authorId, workflowOwnerId } of [
-      ...(resumes && shown ? [known] : []),
-      ...(moreUnread?.senders ?? []),
-      ...others.map(({ preview }) => {
-        const event = byId.get(preview.id)?.event;
-        return event ? inboxSender(event) : { authorId: preview.pubkey };
-      }),
-    ]) {
-      const sender = Object.freeze({ authorId, workflowOwnerId });
-      senders.set(senderKey(sender), sender);
-    }
-    const [{ channelId }] = rows;
-    const target: ReadTarget = dm
-      ? { kind: "channel", channelId }
-      : thread
-        ? { kind: "thread", channelId, rootId: thread }
-        : // A Solo timeline's own message can also be marked on this device.
-          (known?.target ?? {
-            kind: "message",
-            channelId,
-            messageId: face.latestMessageId,
-          });
-    const through = (
-      steps: InboxItem["readThrough"] = [],
-      messageId: string | undefined,
-    ) =>
-      freezeArray(
-        messageId
-          ? [
-              ...steps,
-              Object.freeze({ target: Object.freeze(target), messageId }),
-            ]
-          : [...steps],
-      );
-    const item: InboxItem = Object.freeze({
-      mentioned: false,
-      messages: freezeArray([]),
-      manual: false,
-      ...(!dm && !thread ? { timeline: true as const } : {}),
-      ...rest,
-      ...face,
-      id,
-      channelId,
-      target: Object.freeze(target),
-      messageId: (opened?.preview.id ?? known?.messageId) as string,
-      messageIds: freezeArray([
-        ...(known?.messageIds ?? []),
-        ...[...others, ...(shown ? [shown] : [])].map((row) => row.preview.id),
-      ]),
-      ...(root ? { rootId: root } : {}),
-      ...(!opened && rootUnknown ? { rootUnknown } : {}),
-      ...(threadOnly ? { threadOnly: true as const } : {}),
-      ...(more && (unread.length || !shown)
-        ? {
-            moreUnread: Object.freeze({
-              count: more,
-              senders: freezeArray([...senders.values()]),
-            }),
-          }
-        : {}),
-      thread: inThread,
-      unreadCount: (known?.unreadCount ?? 0) + unread.length,
-      readThrough: through(
-        known?.readThrough,
-        thread ? readTo?.preview.id : undefined,
-      ),
-      ...(rootless && known.mention
-        ? {
-            mention: Object.freeze({
-              ...known.mention,
-              // Marked unread on this device, as only its message is held.
-              target: Object.freeze({
-                kind: "message" as const,
-                channelId,
-                messageId: known.mention.latestMessageId,
-              }),
-              readThrough: through(
-                known.mention.readThrough,
-                known.mention.latestMessageId,
-              ),
-            }),
-          }
-        : {}),
-    });
-    const same = last && inboxJson(last.item) === JSON.stringify(item);
-    return {
-      item: same ? last.item : item,
-      known,
-      unread,
-      shown,
-      held,
-      threadOnly,
-      readTo,
-    };
-  }
   function inbox(): InboxSnapshot {
-    const rows = closed ? noRows : listed();
-    if (inboxSnapshot && !inboxDirty && inboxRows === rows)
-      return inboxSnapshot;
+    if (inboxSnapshot && !inboxDirty) return inboxSnapshot;
     inboxDirty = false;
-    if (inboxRows !== rows) {
-      const next = new Map<string, ListedRow[]>();
-      const threads = new Set<string>();
-      for (const row of rows as readonly ListedRow[]) {
-        const root = listedRoot(row);
-        if (root) threads.add(conversationKey(row.channelId, root));
-        const group = next.get(row.channelId);
-        if (group) group.push(row);
-        else next.set(row.channelId, [row]);
-      }
-      rowsByChannel = next;
-      listedThreads = threads;
-    }
-    inboxRows = rows;
     indexEvidence();
     const state = reads.state();
     const stale = inboxStale;
@@ -2932,16 +2564,20 @@ export function createUnread({
     const floor = reads.floor();
     const visited = new Set<string>();
     const items: InboxItem[] = [];
-    const rebuilt = new Set<string>();
     if (!closed)
       for (const channel of channels.list().channels) {
-        if (!inInbox(channel)) continue;
+        if (
+          channel.huddle ||
+          channel.metadataPending ||
+          channel.cached ||
+          channel.archived ||
+          !viewerMember(channel, viewer)
+        )
+          continue;
         const channelEvidence = byChannel.get(channel.id);
         if (!channelEvidence?.length) continue;
         visited.add(channel.id);
         const previous = inboxChannels.get(channel.id);
-        const isListed = (root: string) =>
-          listedThreads.has(conversationKey(channel.id, root));
         if (
           previous &&
           !rebuildAll &&
@@ -2951,15 +2587,12 @@ export function createUnread({
           previous.type === channel.channelType &&
           previous.count === channelEvidence.length &&
           previous.floorFrom <= floor &&
-          floor < previous.floorBefore &&
-          [...previous.orphans].every(([root, was]) => isListed(root) === was)
+          floor < previous.floorBefore
         ) {
           items.push(...previous.items);
           continue;
         }
-        rebuilt.add(channel.id);
         const contribution: InboxItem[] = [];
-        const orphans = new Map<string, boolean>();
         const settle = () => {
           let floorFrom = -Infinity,
             floorBefore = Infinity;
@@ -2982,7 +2615,6 @@ export function createUnread({
             count: channelEvidence.length,
             floorFrom,
             floorBefore,
-            orphans,
             items: stable,
           });
           items.push(...stable);
@@ -3002,21 +2634,11 @@ export function createUnread({
         const roots = new Set(evidence.map((entry) => entry.rootId));
         const groups = new Map<string, Evidence[]>();
         const elsewhere = new Set<string>();
-        // Replies whose thread's root is missing are apart, unless the relay
-        // lists their thread.
-        const listedOrphan = ({ event, parentId, rootId }: Evidence) => {
-          const root =
-            !dm && parentId && !rootId && threadReference(event)?.rootId;
-          if (!root) return;
-          const known = orphans.get(root) ?? isListed(root);
-          orphans.set(root, known);
-          return known ? root : undefined;
-        };
         for (const entry of evidence) {
           const id =
             dm || (session && !entry.parentId && !roots.has(entry.event.id))
               ? channel.id
-              : (entry.rootId ?? listedOrphan(entry) ?? entry.event.id);
+              : (entry.rootId ?? entry.event.id);
           if (id !== channel.id) elsewhere.add(id);
           const group = groups.get(id) ?? [];
           group.push(entry);
@@ -3094,13 +2716,11 @@ export function createUnread({
                     channelId: channel.id,
                     rootId: lastReply.rootId,
                   }
-                : orphans.get(id)
-                  ? { kind: "thread", channelId: channel.id, rootId: id }
-                  : {
-                      kind: "message",
-                      channelId: channel.id,
-                      messageId: latest.event.id,
-                    };
+                : {
+                    kind: "message",
+                    channelId: channel.id,
+                    messageId: latest.event.id,
+                  };
             // A DM reads its channel, and a session's top-level timeline reads
             // with one catch-up (`markTimelineRead`), not a step per message.
             const readThrough: { target: ReadTarget; messageId: string }[] =
@@ -3226,11 +2846,6 @@ export function createUnread({
       }
     for (const id of inboxChannels.keys())
       if (!visited.has(id)) inboxChannels.delete(id);
-    addListed(
-      items,
-      (id) =>
-        rebuildAll || rebuilt.has(id) || stale.has(id) || readStale.has(id),
-    );
     items.sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id));
     const next: InboxSnapshot = Object.freeze({
       status: error
@@ -3432,15 +3047,6 @@ export function createUnread({
    * published too, since whether those count follows the current list. */
   function reclassifyQuietAgents(listChanged: boolean) {
     if (closed || !quietAgents) return;
-    const changed = new Set<string>();
-    for (const row of listed() as readonly ListedRow[])
-      if (
-        quietAgents.names(row.channelId) &&
-        !quietAgentIds.has(row.preview.id) &&
-        !byId.has(row.preview.id) &&
-        quietPreview(row)
-      )
-        changed.add(row.channelId);
     // A stale index reclassifies everything when next read; cached
     // projections must not outlive that.
     if (!indexed) {
@@ -3457,12 +3063,14 @@ export function createUnread({
         }
         publish();
       } else {
-        for (const id of byChannel.keys())
-          if (quietAgents.names(id)) changed.add(id);
-        if (changed.size) publish(changed);
+        const named = new Set(
+          [...byChannel.keys()].filter((id) => quietAgents.names(id)),
+        );
+        if (named.size) publish(named);
       }
       return;
     }
+    const changed = new Set<string>();
     for (const [channelId, rows] of byChannel) {
       const named = quietAgents.names(channelId);
       if (!named && !listChanged) continue;
@@ -4030,6 +3638,7 @@ export function createUnread({
         owing = false;
         error = undefined;
         sampled = true;
+        repairs++;
         publish();
         notifyEvidence();
         void findHomes(generation);
@@ -4552,14 +4161,13 @@ export function createUnread({
     following(channelId, rootId) {
       if (closed || !allowed(channelId)) return false;
       const id = rootId.toLowerCase();
-      // The relay lists the threads the viewer is part of, held here or not.
-      return (
-        followedHere(channelId, id) ??
-        listed().some(
-          (row) =>
-            listedRoot(row) === id && row.channelId === channelId && !row.muted,
-        )
-      );
+      const key = conversationKey(channelId, id);
+      const explicit = choices().get(key);
+      if (explicit !== undefined) return explicit;
+      indexEvidence();
+      // The reference's automatic follow, which `conversation` applies to
+      // every reply under the root: the viewer wrote or replied in the thread.
+      return ownThreads.has(key);
     },
     async follow(channelId, rootId, following) {
       if (closed || !allowed(channelId) || !/^[0-9a-f]{64}$/i.test(rootId))
@@ -5332,7 +4940,7 @@ export function createUnread({
         root &&
         !isDm(target.channelId) &&
         !(rootEvent && agentAudience(rootEvent)) &&
-        !followedHere(target.channelId, root)
+        !capability.following(target.channelId, root)
       )
         // The mark is saved; a follow that fails to save leaves it standing.
         void capability
@@ -5608,6 +5216,19 @@ export function createUnread({
       onBatch(fetched, batch);
     }
     return true;
+  }
+  /** Reads messages the repair's newest sample missed into evidence. Does
+   * nothing until that sample is in. */
+  async function retain(
+    targets: readonly Readonly<{ channelId: string; messageId: string }>[],
+  ): Promise<void> {
+    if (closed || !sampled) return;
+    const ids = new Set(
+      targets.flatMap(({ channelId, messageId }) =>
+        allowed(channelId) && !events.has(messageId) ? [messageId] : [],
+      ),
+    );
+    await readIdsInBatches([...ids], contentKinds, true, accept);
   }
   async function resolvePreviewsForCarryover(
     targets: readonly Readonly<{
@@ -6446,6 +6067,8 @@ export function createUnread({
       });
     },
     accept,
+    retain,
+    repairs: () => repairs,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state
      * resumes from it instead of reading its snapshot again. */

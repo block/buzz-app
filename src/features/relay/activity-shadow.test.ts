@@ -663,7 +663,6 @@ describe("createShadowComparer", () => {
         id: `${i}`.padStart(64, "a"),
         pubkey: "b".repeat(64),
         createdAt: 100 + i,
-        text: "",
         broadcast: false,
         agents: false,
         own: false,

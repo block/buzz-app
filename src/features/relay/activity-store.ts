@@ -12,7 +12,6 @@ import {
   ACTIVITY_PAGE_LIMIT,
   activityQuery,
   activityRowWire,
-  inActivity,
   intentWire,
   isActivityChannelUuid,
   parseActivityPage,
@@ -116,17 +115,12 @@ function retryAfter(response: Response, now: number) {
 }
 
 /** Parse a loaded storage record as a relay page, or undefined when missing or
- * unreadable (the next start reads page one). A list saved before
- * Activity's text was (when `needsText`), or without a lost channel's rows,
- * still shows, but loses its marker, so page one replaces it. */
-function parseSavedPage(
-  rawValue: unknown,
-  needsText: boolean,
-): ActivityPage | undefined {
+ * unreadable (the next start reads page one). */
+function parseSavedPage(rawValue: unknown): ActivityPage | undefined {
   try {
     const raw = rawValue as Record<string, unknown> | undefined;
     if (raw?.v !== 1 || typeof raw.marker !== "string") return;
-    const page = parseActivityPage(
+    return parseActivityPage(
       {
         rows: raw.rows,
         totals: raw.totals,
@@ -134,13 +128,6 @@ function parseSavedPage(
       },
       LIST_MAX_ROWS,
     );
-    return raw.partial === true ||
-      (needsText &&
-        page.rows.some(
-          (row) => inActivity(row) && row.preview?.text === undefined,
-        ))
-      ? { ...page, marker: null }
-      : page;
   } catch {
     return;
   }
@@ -217,10 +204,6 @@ export type ActivityStoreOptions = Readonly<{
   /** Debounce delay before the post-write `since` read refreshes totals
    * (default `POST_WRITE_SYNC_DEBOUNCE_MS`; 0 reads immediately). */
   postWriteSyncDebounceMs?: number;
-  /** Whether the saved list keeps the text Activity shows (default `true`). */
-  saveText?: boolean;
-  /** Whether the viewer may read a channel; asked once one may be lost. */
-  canRead?: (channelId: string) => boolean;
 }>;
 
 /** A live message as the contract's client rule reads it. */
@@ -229,8 +212,6 @@ export type LiveActivityMessage = Readonly<{
   id: string;
   pubkey: string;
   createdAt: number;
-  /** Its preview text, cut as the relay cuts it. */
-  text: string;
   rootId?: string | undefined;
   broadcast: boolean;
   agents: boolean;
@@ -294,34 +275,6 @@ type AppliedState = {
   /** A read showed the row otherwise. */
   rewound?: boolean;
 };
-
-type Deleted = ReadonlyMap<string, string | undefined>;
-/** Deleted messages remembered, so no later answer brings their text back. */
-const DELETED_LIMIT = 4096;
-
-/** Whether two lists hold the same rows, in the same order. A held mark makes
- * its row anew for each snapshot, so rows compare by what they show. */
-function sameRows(
-  a: ReadonlyMap<string, ActivityRow>,
-  b: ReadonlyMap<string, ActivityRow>,
-) {
-  if (a.size !== b.size) return false;
-  const other = b.entries();
-  for (const [key, row] of a) {
-    const [otherKey, next] = other.next().value as [string, ActivityRow];
-    if (key !== otherKey) return false;
-    if (
-      row !== next &&
-      (row.at !== next.at ||
-        row.preview !== next.preview ||
-        row.unread !== next.unread ||
-        row.muted !== next.muted ||
-        row.channelId !== next.channelId)
-    )
-      return false;
-  }
-  return true;
-}
 
 /** The rows and totals in memory, and every local change to them. Totals
  * move with a row's unread between relay reads; the next read's totals
@@ -499,47 +452,18 @@ class ActivityList {
   touch(key: string | undefined, message: LiveActivityMessage, at: number) {
     const row = key ? this.rows.get(key) : undefined;
     if (!row || row.channelId !== message.channelId) return;
-    const { id, pubkey, createdAt, text } = message;
+    const { id, pubkey, createdAt } = message;
     const unread = message.own
       ? row.unread && !message.sentHere
       : row.unread || !row.muted;
-    const preview = { id, pubkey, createdAt, text };
-    const next = { ...row, at, preview, unread };
+    const next = { ...row, at, preview: { id, pubkey, createdAt }, unread };
     this.put(next, true);
     return next;
   }
 
-  /** Takes the text off rows that preview a message in `deleted` (ids with
-   * their channels); whether any did. A channel's text is never shown or
-   * saved, and every member holds its row: one deletion must not make them
-   * all read. */
-  retract(deleted: Deleted) {
-    let changed = false;
-    if (!deleted.size) return changed;
-    for (const [key, row] of this.rows) {
-      if (!row.preview || row.preview.text === undefined) continue;
-      if (!previewsDeleted(row, deleted)) continue;
-      const { text: _, ...preview } = row.preview;
-      this.rows.set(key, { ...row, preview });
-      changed = true;
-    }
-    return changed;
+  wire() {
+    return [...this.rows.values()].map(activityRowWire);
   }
-
-  /** Whether a row still previews one of these messages, with text or not. */
-  previews(deleted: Deleted) {
-    return (
-      deleted.size > 0 &&
-      [...this.rows.values()].some((row) => previewsDeleted(row, deleted))
-    );
-  }
-}
-
-function previewsDeleted(row: ActivityRow, deleted: Deleted) {
-  if (row.kind === "channel" || !row.preview || !deleted.has(row.preview.id))
-    return false;
-  const channelId = deleted.get(row.preview.id);
-  return !channelId || channelId === row.channelId;
 }
 
 /** When a failed read may run again: exponential backoff with jitter, or
@@ -565,7 +489,6 @@ type LiveRowUpdate = {
     id: string;
     pubkey: string;
     createdAt: number;
-    text: string;
     at: number;
   }>;
   /** Latest definite read/unread live message (`sentHere` -> `"read"`, someone
@@ -582,8 +505,6 @@ export class ActivityStore {
   private readonly now: () => number;
   private readonly random: () => number;
   private readonly postWriteSyncDebounceMs: number;
-  private readonly saveText: boolean;
-  private readonly canRead: (channelId: string) => boolean;
   private list: ActivityList;
   private status: ActivityStatus;
   private failures = 0;
@@ -640,19 +561,6 @@ export class ActivityStore {
    * read is in flight, merged on top of the response before trimming so newer
    * previews and totals are preserved. */
   private liveDuringRead: Map<string, LiveRowUpdate> | undefined;
-  /** Messages the relay deleted, with their channels: an answer to an older
-   * request can still hold their text. */
-  private readonly deleted = new Map<string, string | undefined>();
-  /** The ones deleted since the running read started. */
-  private readonly deletedSince = new Map<string, string | undefined>();
-  /** Listed channels the viewer can't read here: their rows are neither shown
-   * nor saved. They stay in `list` until the relay removes them, because
-   * `since` doesn't send them again when only this device lost sight of the
-   * channel. */
-  private hidden: ReadonlySet<string> = new Set();
-  /** Counts deletions and lost channels, so a load can tell whether what it
-   * read may be from before one. */
-  private losses = 0;
   private staleSyncTimer: ReturnType<typeof setTimeout> | undefined;
   private staleSyncAt = 0;
   private flushingHeld = false;
@@ -666,11 +574,8 @@ export class ActivityStore {
   /** Latest `readSeq` (`since` or `fill`) that updated each row key, preventing
    * a slower POST's echoed rows from overwriting a newer `since` read. */
   private readonly rowReadSeq = new Map<string, number>();
-  /** `readSeq` of the latest `fill`, which answers for every row, listed or
-   * not. */
-  private fillReadSeq = 0;
-  // Only callers retain the marks whose outcomes they need.
-  private readonly applied = new WeakSet<ReadIntent>();
+  // Only the reading handle retains the marks whose outcomes it needs.
+  private readonly appliedThrough = new WeakSet<ReadIntent>();
 
   private readonly inFlight = new Set<ReadIntent>();
   /** Intents already counted once toward `writeOutcomes.unknown` so backoff
@@ -701,7 +606,6 @@ export class ActivityStore {
   private writing: Promise<unknown> = Promise.resolve();
   private hydrated: Promise<void> | undefined;
   private state: ActivityState | undefined;
-  private shownRows: ReadonlyMap<string, ActivityRow> | undefined;
   private readonly lifetime = new AbortController();
   private readonly listeners = new Set<() => void>();
 
@@ -713,16 +617,12 @@ export class ActivityStore {
     carried,
     nipRsSettled = false,
     postWriteSyncDebounceMs = POST_WRITE_SYNC_DEBOUNCE_MS,
-    saveText = true,
-    canRead = () => true,
   }: ActivityStoreOptions) {
     this.host = host;
     this.storage = storage;
     this.now = now ?? Date.now;
     this.random = random ?? Math.random;
     this.postWriteSyncDebounceMs = Math.max(0, postWriteSyncDebounceMs);
-    this.saveText = saveText;
-    this.canRead = canRead;
     const flags = loadFlags(storage.flags);
     this.carried = carried ?? flags.carried;
     this.mutesMoved = flags.mutesMoved;
@@ -742,14 +642,10 @@ export class ActivityStore {
       this.hydrated = Promise.resolve(rawSaved)
         .then((loaded) => {
           if (this.closed || epoch !== this.epoch || this.refreshed) return;
-          const saved = parseSavedPage(loaded, saveText);
+          const saved = parseSavedPage(loaded);
           if (!saved || this.list.marker !== null) return;
           this.list = new ActivityList(saved);
           this.status = "ready";
-          if (this.losses) {
-            const retracted = this.list.retract(this.deleted);
-            if (this.hideLost() || retracted) this.saveOrClear();
-          }
           this.emit();
         })
         .catch(() => {})
@@ -757,7 +653,7 @@ export class ActivityStore {
           this.hydrated = undefined;
         });
     } else {
-      const saved = parseSavedPage(rawSaved, saveText);
+      const saved = parseSavedPage(rawSaved);
       this.list = new ActivityList(saved);
       this.status = saved ? "ready" : "empty";
     }
@@ -771,9 +667,8 @@ export class ActivityStore {
     return this.refreshed;
   }
 
-  /** Whether the relay applied a mark sent here. */
-  wasApplied(intent: ReadIntent) {
-    return this.applied.has(intent);
+  throughApplied(intent: ReadIntent) {
+    return this.appliedThrough.has(intent);
   }
 
   /** Whether a list read, or a write echo of `row`, landed within the last
@@ -931,6 +826,12 @@ export class ActivityStore {
     });
   }
 
+  /** List reads that succeeded. Unlike `healthVersion`, writes and failed reads
+   * leave it alone. */
+  get listReads() {
+    return this.readCounts.since + this.readCounts.fill;
+  }
+
   get sinceReadStarted() {
     return this.sinceStarted;
   }
@@ -995,25 +896,17 @@ export class ActivityStore {
     this.emit();
   }
 
-  /** A copy per change, so a consumer can compare snapshots by identity;
-   * `rows` stays the same map while no row changes. Held intents are overlaid
-   * here only, never written into `this.list`. */
+  /** A copy per change, so a consumer can compare snapshots by identity.
+   * Held intents are overlaid here only, never written into `this.list`. */
   snapshot = (): ActivityState => {
     if (!this.state) {
       const overlaid =
         this.heldInFlight.length || this.held.length
           ? this.list.withHeld([...this.heldInFlight, ...this.held])
           : undefined;
-      let { rows } = overlaid ?? this.list;
-      if (this.hidden.size)
-        rows = new Map(
-          [...rows].filter(([, row]) => !this.hidden.has(row.channelId)),
-        );
-      if (!this.shownRows || !sameRows(this.shownRows, rows))
-        this.shownRows = overlaid ? rows : new Map(rows);
       this.state = Object.freeze({
         status: this.status,
-        rows: this.shownRows,
+        rows: overlaid ? overlaid.rows : new Map(this.list.rows),
         totals: (overlaid ?? this.list).totals,
       });
     }
@@ -1099,10 +992,7 @@ export class ActivityStore {
       this.storage.save({
         v: 1,
         marker: this.list.marker,
-        rows: [...this.list.rows.values()]
-          .filter((row) => !this.hidden.has(row.channelId))
-          .map((row) => activityRowWire(row, this.saveText)),
-        ...(this.hidden.size ? { partial: true } : {}),
+        rows: this.list.wire(),
         totals: this.list.totals,
       }),
     ).catch(() => false);
@@ -1144,7 +1034,7 @@ export class ActivityStore {
 
   private mergeRow(pageRow: ActivityRow, update: LiveRowUpdate): ActivityRow {
     if (pageRow.preview?.id === update.preview.id) return pageRow;
-    const { at, ...preview } = update.preview;
+    const { id, pubkey, createdAt, at } = update.preview;
     let unread = pageRow.muted ? false : pageRow.unread;
     if (update.definite?.state === "read") {
       unread = false;
@@ -1154,7 +1044,7 @@ export class ActivityStore {
     ) {
       unread = !pageRow.muted;
     }
-    return { ...pageRow, preview, at, unread };
+    return { ...pageRow, preview: { id, pubkey, createdAt }, at, unread };
   }
 
   /** Applies a `since` page beneath any fixed-size per-row live updates
@@ -1286,7 +1176,6 @@ export class ActivityStore {
       return;
     }
     const writeSeqAtStart = this.writeSeq;
-    this.deletedSince.clear();
     try {
       const { list, sinceSeq, readSeq, page, dropped } = await this.readOnce(
         this.list,
@@ -1312,21 +1201,15 @@ export class ActivityStore {
         if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
         else this.restate(applied);
       this.holdMarker();
-      this.list.retract(this.deleted);
-      const accessChanged = this.hideLost();
-      // Answered from before a deletion: ask what is there now.
-      if (this.list.previews(this.deletedSince)) this.again = true;
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
         for (const row of [...page.rows, ...page.removed])
           this.rowReadSeq.set(activityRowKey(row), readSeq);
-        // A conversation's threads leave with it.
-        for (const { kind, id } of page.removed)
-          if (kind !== "thread") this.rowReadSeq.set(`left:${id}`, readSeq);
       } else {
         this.rowReadSeq.clear();
-        this.fillReadSeq = readSeq;
+        for (const row of this.list.rows.values())
+          this.rowReadSeq.set(activityRowKey(row), readSeq);
       }
       this.readCounts[page ? "since" : "fill"]++;
       this.healthSeq++;
@@ -1339,7 +1222,6 @@ export class ActivityStore {
       this.status = "ready";
       this.persist(
         !page ||
-          accessChanged ||
           page.rows.length > 0 ||
           page.removed.length > 0 ||
           page.totals !== null,
@@ -1600,23 +1482,6 @@ export class ActivityStore {
     }
   }
 
-  private readSeqOf(key: string) {
-    return Math.max(this.fillReadSeq, this.rowReadSeq.get(key) ?? 0);
-  }
-
-  /** The mark still waiting that `intent` repeats, unless a later one for the
-   * same row follows it. */
-  waiting(intent: ReadIntent): ReadIntent | undefined {
-    const scope = scopeKeyOf(intent.target);
-    const last = [...this.heldInFlight, ...this.held]
-      .filter((entry) => scopeKeyOf(entry.intent.target) === scope)
-      .at(-1)?.intent;
-    return last &&
-      JSON.stringify(intentWire(last)) === JSON.stringify(intentWire(intent))
-      ? last
-      : undefined;
-  }
-
   /** Resolves once every dispatched write currently in flight has settled. */
   whenFlushed = (): Promise<void> => this.writing.then(() => {});
 
@@ -1629,11 +1494,8 @@ export class ActivityStore {
     const applied: ActivityRow[] = [];
     for (const row of rows) {
       const key = activityRowKey(row);
-      const lastSeq = Math.max(
-        this.readSeqOf(key),
-        this.rowReadSeq.get(`left:${row.channelId}`) ?? 0,
-      );
-      if (lastSeq > readSeqAtDispatch || !this.canRead(row.channelId)) continue;
+      const lastSeq = this.rowReadSeq.get(key) ?? 0;
+      if (lastSeq > readSeqAtDispatch) continue;
       this.list.put(row, true);
       // Writes can keep deferring the list read that clears these timestamps.
       this.echoedAt.delete(key);
@@ -1642,7 +1504,6 @@ export class ActivityStore {
         this.echoedAt.delete(this.echoedAt.keys().next().value as string);
       applied.push(row);
     }
-    this.list.retract(this.deleted);
     return applied;
   }
 
@@ -1704,11 +1565,13 @@ export class ActivityStore {
               return;
             }
             if (outcome !== "applied") return;
-            this.applied.add(entry.intent);
+            if (entry.intent.type === "mark_through")
+              this.appliedThrough.add(entry.intent);
             const row = this.list.rowFor(entry.intent);
             const newerRead =
               row !== undefined &&
-              this.readSeqOf(activityRowKey(row)) > readSeqAtDispatch;
+              (this.rowReadSeq.get(activityRowKey(row)) ?? 0) >
+                readSeqAtDispatch;
             if (newerRead || !this.list.matches(entry)) return;
             if (
               entry.intent.type === "mark_unread" &&
@@ -1976,7 +1839,6 @@ export class ActivityStore {
         id: message.id,
         pubkey: message.pubkey,
         createdAt: message.createdAt,
-        text: message.text,
         at,
       };
       for (const key of this.list.targets(message)) {
@@ -2005,66 +1867,6 @@ export class ActivityStore {
       this.scheduleCheck();
   }
 
-  /** Drops the text of listed messages the relay deleted, here and on disk,
-   * then, unless `read` is false, asks what their rows show now. Returns
-   * whether any was listed and no read is running: one that is reads again by
-   * itself if its answer leaves a deleted message on a row. */
-  retract(deleted: Deleted, read = true) {
-    if (this.closed || !deleted.size) return false;
-    this.losses++;
-    for (const [id, channelId] of deleted) {
-      this.deleted.delete(id);
-      this.deleted.set(id, channelId);
-      if (this.reading) this.deletedSince.set(id, channelId);
-      if (this.deleted.size > DELETED_LIMIT)
-        this.deleted.delete(this.deleted.keys().next().value as string);
-    }
-    const changed = this.list.retract(deleted);
-    this.changed(changed, changed && read);
-    return changed && !this.reading;
-  }
-
-  /** Hides the rows of channels the viewer can no longer read, and takes them
-   * off disk. */
-  revoke() {
-    if (this.closed) return;
-    this.losses++;
-    const changed = this.hideLost();
-    this.changed(changed, changed);
-  }
-
-  /** Shows the rows kept for channels the viewer can read again, then reads
-   * what changed. */
-  joined() {
-    if (!this.closed) this.changed(this.hideLost(), true);
-  }
-
-  private changed(changed: boolean, read: boolean) {
-    if (changed) {
-      this.saveOrClear();
-      this.emit();
-    }
-    if (read) void this.sync();
-  }
-
-  /** Rechecks which listed channels to hide; whether that changed. */
-  private hideLost() {
-    const before = this.hidden;
-    const hidden = new Set<string>();
-    for (const { channelId } of this.list.rows.values()) hidden.add(channelId);
-    for (const id of hidden) if (this.canRead(id)) hidden.delete(id);
-    this.hidden = hidden;
-    return (
-      hidden.size !== before.size || [...hidden].some((id) => !before.has(id))
-    );
-  }
-
-  /** A list without a marker is not saved, so what is saved goes instead. */
-  private saveOrClear() {
-    if (this.list.marker !== null) this.persist();
-    else void Promise.resolve(this.storage.clear()).catch(() => {});
-  }
-
   private stopTimers() {
     for (const timer of [
       this.retryTimer,
@@ -2089,9 +1891,6 @@ export class ActivityStore {
     this.appliedStates.clear();
     this.rewoundMarker = undefined;
     this.liveDuringRead = undefined;
-    this.deleted.clear();
-    this.hidden = new Set();
-    this.losses = 0;
     this.refreshed = false;
     this.lastReadSuccessAt = 0;
     this.echoedAt.clear();

@@ -1016,7 +1016,9 @@ export function segmentTurn(
         isToolOwnFailure(item) ||
         isToolRunning(item) ||
         pinnedIds?.has(item.id) ||
-        countFailedChildren(item) > 0
+        item.kind === "edit" ||
+        countFailedChildren(item) > 0 ||
+        hasNestedReplyOrEdit(item)
       ) {
         flushWork();
         segments.push({
@@ -1026,11 +1028,6 @@ export function segmentTurn(
           clustered: false,
           ...summarizeWorkGroup([item]),
         });
-        return;
-      }
-      if (item.kind === "edit" || hasNestedReplyOrEdit(item)) {
-        flushWork();
-        segments.push({ kind: "item", id: item.id, item });
         return;
       }
       pendingWork.push(item);

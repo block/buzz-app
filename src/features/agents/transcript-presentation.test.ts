@@ -275,7 +275,7 @@ describe("transcript-presentation", () => {
       segmented.segments.map((s) =>
         s.kind === "work-group" ? (s.clustered ? "cluster" : "flat") : "item",
       ),
-    ).toEqual(["cluster", "flat", "item", "item"]);
+    ).toEqual(["cluster", "flat", "flat", "item"]);
 
     const partial = segmentTurn(
       turn(

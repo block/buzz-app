@@ -151,6 +151,7 @@ function setup(
     reader?: RelayReader;
     lock?: ReturnType<typeof mutex>;
     broadcastName?: string;
+    showRelay?: boolean;
   } = {},
 ) {
   const storage = options.storage ?? memoryStorage().storage;
@@ -188,6 +189,7 @@ function setup(
     debounceMs: 60_000,
     ...(options.capacity ? { capacity: options.capacity } : {}),
     ...(options.broadcastName ? { broadcastName: options.broadcastName } : {}),
+    showRelay: options.showRelay ?? true,
   });
 }
 /** A fresh device reads the relay. */
@@ -1197,21 +1199,24 @@ it("a follow commit reloads the other window's owner, without an echo", async ()
   b.dispose();
 });
 
-it("a choice wins over the relay's newer one it replaces, and keeps its time", async () => {
-  const r = relay();
-  const sync = setup(r, { now: 1000 });
-  await sync.refresh();
-  sync.setRelay(new Map([[K, { follow: true, at: 1040 }]]));
-  expect(sync.read().get(K)).toBe(true);
-  // The relay's copy is not a choice of this device's own.
-  expect(sync.entries().size).toBe(0);
-  await sync.set(K, false);
-  expect(sync.read().get(K)).toBe(false);
-  expect(sync.entries().get(K)).toMatchObject({ follow: false, at: 1041 });
-  await sync.set(K, true);
-  expect(sync.entries().get(K)).toMatchObject({ follow: true, at: 1042 });
-  // The event itself is still stamped by the clock.
-  await sync.flush();
-  expect(r.published[0]?.created_at).toBeLessThan(1040);
-  expect(await fresh(r)).toBe(true);
-});
+it.each([true, false])(
+  "a choice wins over the relay's newer one it replaces, and keeps its time (shown: %s)",
+  async (showRelay) => {
+    const r = relay();
+    const sync = setup(r, { now: 1000 }, { showRelay });
+    await sync.refresh();
+    sync.setRelay(new Map([[K, { follow: true, at: 1040 }]]));
+    expect(sync.read().get(K)).toBe(showRelay ? true : undefined);
+    // The relay's copy is not a choice of this device's own.
+    expect(sync.entries().size).toBe(0);
+    await sync.set(K, false);
+    expect(sync.read().get(K)).toBe(false);
+    expect(sync.entries().get(K)).toMatchObject({ follow: false, at: 1041 });
+    await sync.set(K, true);
+    expect(sync.entries().get(K)).toMatchObject({ follow: true, at: 1042 });
+    // The event itself is still stamped by the clock.
+    await sync.flush();
+    expect(r.published[0]?.created_at).toBeLessThan(1040);
+    expect(await fresh(r)).toBe(true);
+  },
+);

@@ -218,6 +218,7 @@ export function createThreadFollowSync({
   notify = (listener) => listener(),
   capacity,
   broadcastName,
+  showRelay = true,
 }: {
   viewer: string;
   reader: RelayReader;
@@ -242,6 +243,9 @@ export function createThreadFollowSync({
   /** The read-state journal's cross-window channel: follow commits are
    * announced on it so other owners reload the shared journal. */
   broadcastName?: string | undefined;
+  /** Whether the relay's own choices show. In shadow mode they only date a
+   * new choice, so its comparison sees NIP-RS alone. */
+  showRelay?: boolean;
 }) {
   const synced =
     !!host?.decodeFollows && !!host.signFollows && !!host.publishFollows;
@@ -451,11 +455,13 @@ export function createThreadFollowSync({
         );
     return sources;
   }
-  /** Merged choices of every coordinate and the relay (rules: greater `at`,
-   * unfollow ties). */
+  /** Merged choices of every coordinate, and of the relay when shown (rules:
+   * greater `at`, unfollow ties). */
   function choices(): ThreadFollows {
     if (merged) return merged;
-    const out = mergeFollows([...coordinates(), relayEntries]);
+    const out = mergeFollows(
+      showRelay ? [...coordinates(), relayEntries] : coordinates(),
+    );
     // Before the first complete load, device-local choices still apply.
     if (!stored.imported)
       for (const [key, follow] of legacy.read())

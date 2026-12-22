@@ -2232,6 +2232,7 @@ export function createRelaySession(
     broadcastName: transport?.readState
       ? `buzz-read-state:${readScope}`
       : undefined,
+    showRelay: activityMode === "on",
   });
   void reads.ready.then(() => threadFollows.refresh());
   const unread = createUnread({

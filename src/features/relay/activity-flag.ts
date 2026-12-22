@@ -2,8 +2,7 @@
  * How this build uses the relay's `/buzz/v1` activity list:
  * - `"off"`: NIP-RS alone; no `/buzz/v1` requests, no shadow comparison.
  * - `"shadow"`: reads and writes `/buzz/v1` in the background while keeping
- *   NIP-RS on screen and comparing the two. Thread follows are the exception:
- *   both modes merge the relay's copy with the NIP-RS one, newest choice first.
+ *   NIP-RS on screen and comparing the two.
  * - `"on"`: displays `/buzz/v1` rows and badge totals.
  *
  * A `localStorage` override (`buzz-relay-v1-unread-mode`) applies only when

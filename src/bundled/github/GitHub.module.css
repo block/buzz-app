@@ -497,14 +497,17 @@
   top: 0;
   z-index: 1;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: flex-end;
+  column-gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
   background: var(--surface-inset);
 }
 .fileChangeName {
   display: flex;
-  flex: 1;
+  /* Let the review controls wrap before the filename becomes a narrow column. */
+  flex: 1 1 12ch;
   min-width: 0;
   font-family: var(--font-mono);
   font-size: var(--text-mono);
@@ -528,10 +531,13 @@
   word-break: break-all;
   font-weight: var(--type-weight-medium);
 }
-.fileChangeCounts,
-.fileChangeType,
-.fileChangeViewed {
-  flex-shrink: 0;
+.fileReview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.fileReview:empty {
+  display: none;
 }
 .fileChangeType {
   color: var(--text-subtle);

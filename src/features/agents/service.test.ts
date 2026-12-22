@@ -34269,6 +34269,27 @@ describe("gateway routing", () => {
     await vi.waitFor(() => expect(fed().at(-1)?.community).toBeUndefined());
   });
 
+  it("marks a reload in place until its new session is live, and not once it is refused", async () => {
+    const f = await setup();
+    f.readsCommunity(COMMUNITY);
+    f.connect(true);
+    await f.service.create({ type: "example/echo", name: "Echo" });
+    await vi.waitFor(() => expect(fed().at(-1)?.community?.id).toBe(COMMUNITY));
+    set.mockClear();
+    f.reload();
+    f.reload({ retrying: true });
+    f.connect(true);
+    await vi.waitFor(() => expect(fed().at(-1)?.community?.id).toBe(COMMUNITY));
+    // Never fed as gone in between, which would end its running turns.
+    expect(fed().filter((m) => !m.community && !m.reloading)).toEqual([]);
+    expect(fed().filter((m) => m.reloading)).not.toEqual([]);
+    expect(fed().at(-1)?.reloading).toBeUndefined();
+    f.reload();
+    f.reload({ denied: true });
+    await vi.waitFor(() => expect(fed().at(-1)?.community).toBeUndefined());
+    expect(fed().at(-1)?.reloading).toBeUndefined();
+  });
+
   it("feeds no ID when the replaced session has none, never the old one", async () => {
     const f = await setup();
     f.readsCommunity(COMMUNITY);

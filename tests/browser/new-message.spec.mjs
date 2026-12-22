@@ -1113,10 +1113,15 @@ test("a To chip previews its person on hover and opens their profile over the pa
   await expect(recipients).toHaveAttribute("aria-expanded", "true");
   const chip = page.getByRole("button", { name: "Avery Chen", exact: true });
   await chip.hover();
-  await expect(
-    page.getByRole("dialog", { name: "Avery Chen profile preview" }),
-  ).toBeVisible();
+  const preview = page.getByRole("dialog", {
+    name: "Avery Chen profile preview",
+  });
+  await expect(preview).toBeVisible();
   await expect(recipients).toHaveAttribute("aria-expanded", "true");
+  // Below the chip, clear of the chips after it.
+  const chipBox = await chip.boundingBox();
+  const previewBox = await preview.boundingBox();
+  expect(previewBox.y).toBeGreaterThanOrEqual(chipBox.y + chipBox.height);
   await chip.click();
   const profile = page.getByRole("dialog", { name: "Profile", exact: true });
   await expect(profile).toBeVisible();

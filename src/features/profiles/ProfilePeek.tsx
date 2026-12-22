@@ -56,6 +56,9 @@ type ProfilePeekProps = {
   /** A popup beside the trigger, such as its field's suggestions, that the
    * preview shows over. */
   ownPopup?: string;
+  /** Where the card opens; beside the trigger unless that would cover what
+   * follows it. */
+  side?: "right" | "bottom";
 };
 
 /** The verified name this reader does not go by. Mounted only in an open
@@ -318,6 +321,7 @@ export function ProfilePeek({
   viewer,
   onFocusChange,
   ownPopup,
+  side = "right",
 }: ProfilePeekProps) {
   const [open, setOpen] = useState(false);
   const compact = useMessageDensity() === "compact";
@@ -459,7 +463,7 @@ export function ProfilePeek({
         }
         setOpen(next);
       }}
-      side="right"
+      side={side}
       className={[styles.card, handedOff && styles.handedOff]
         .filter(Boolean)
         .join(" ")}

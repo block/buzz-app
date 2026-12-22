@@ -634,6 +634,8 @@ export function RecipientPicker({
                   // The list stays open for the next person; a chip's card
                   // shows over it.
                   ownPopup={highlight.listId}
+                  // Beside the chip, the card would cover the next one.
+                  side="bottom"
                   target={
                     profileTarget(person.pubkey, {
                       agent: !!person.isAgent,

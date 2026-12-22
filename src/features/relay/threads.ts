@@ -678,23 +678,32 @@ export function createThreadView({
         const newest = [...served].sort(
           (a, b) => b.created_at - a.created_at || (a.id < b.id ? -1 : 1),
         );
-        for (const event of visible(newest)) {
+        const direct = visible(newest).filter((event) => {
           const reference = threadReference(event);
-          if (
-            !isThreadContent(event) ||
-            !inChannel(event, channelId) ||
-            reference?.rootId !== root ||
-            reference.parentId !== level
-          )
-            continue;
-          const overlays = await targetReader.read(
-            [{ kinds: [5, 9005, 40003], "#e": [event.id], limit: 500 }],
-            { signal },
+          return (
+            isThreadContent(event) &&
+            inChannel(event, channelId) &&
+            reference?.rootId === root &&
+            reference.parentId === level
           );
-          if (signal.aborted) return;
+        });
+        const overlays = direct.length
+          ? await targetReader.read(
+              [
+                {
+                  kinds: [5, 9005, 40003],
+                  "#e": direct.map((event) => event.id),
+                  limit: 500,
+                },
+              ],
+              { signal },
+            )
+          : [];
+        if (signal.aborted) return;
+        for (const event of direct) {
           own = [event, ...overlays];
           publish();
-          if (snapshot.earlierOwn !== "pending") {
+          if (typeof snapshot.earlierOwn !== "string") {
             ownSettled = true;
             return;
           }
@@ -710,7 +719,8 @@ export function createThreadView({
       }
     } catch (error) {
       if (signal.aborted) return;
-      // A read the session cancelled never ran; the next refresh asks again.
+      // A read the session cancelled never ran. The loaded messages stand in,
+      // as after any failure, until the next refresh asks again.
       if (readErrorKind(error) === "cancelled") ownLookup = undefined;
     }
     ownSettled = true;
@@ -1552,7 +1562,7 @@ export function createThreadView({
       staged.find((event) => event.id === id) ??
       selectionStaged.find((event) => event.id === id) ??
       ownEvents().find((event) => event.id === id),
-    events: () => [...remote, ...staged, ...selectionStaged, ...ownEvents()],
+    events: () => [...remote, ...staged, ...selectionStaged],
     /** Changes whenever `event` or `events` may answer differently: the view
      * replaces these arrays and never edits one in place. */
     revision() {
@@ -1644,6 +1654,8 @@ export function createThreadView({
       verifiedRootId ??= retainedProof;
       if (snapshot.root && snapshot.root.id === verifiedRootId)
         publishStatus({ rootVerified: true });
+      // No refresh follows to ask again for a lookup the drop cut short.
+      void lookUpOwn();
       return Promise.resolve();
     },
     localChanged() {

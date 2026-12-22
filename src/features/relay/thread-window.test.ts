@@ -2721,11 +2721,48 @@ it("finds the viewer's latest message beyond the loaded replies once, with its e
   expect(view.snapshot().replies.map((row) => row.id)).not.toContain(latest.id);
   await view.refresh();
   expect(lookups(h.requests)).toBe(1);
+  // One read finds it, and one gets its edits.
+  expect(
+    h.requests.filter(([f]) => f?.kinds?.includes(40003) && f["#e"]),
+  ).toHaveLength(1);
   // Deleted while open: no longer known, and never asked again.
   h.traffic.receive([overlay(5, latest.id)]);
   expect(view.snapshot().earlierOwn).toBe("unknown");
   await view.refresh();
   expect(lookups(h.requests)).toBe(1);
+});
+
+it("shows the found message once when the pages reach it", async () => {
+  const latest = mine("latest", 3);
+  const h = await longThread([latest]);
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+  );
+  while (view.snapshot().canLoadMore) await view.loadMore();
+  expect(view.snapshot().earlierOwn).toBeUndefined();
+  expect(
+    view.snapshot().replies.filter((row) => row.id === latest.id),
+  ).toHaveLength(1);
+});
+
+it("asks again on the next refresh when the session cancelled the lookup", async () => {
+  const latest = mine("latest", 3);
+  let cancelled = false;
+  const h = await longThread([latest], async (found) => {
+    if (cancelled) return found;
+    cancelled = true;
+    throw new DOMException("Stream dropped", "AbortError");
+  });
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  await vi.waitFor(() => expect(view.snapshot().earlierOwn).toBe("unknown"));
+  await view.refresh();
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({ id: latest.id }),
+  );
+  expect(lookups(h.requests)).toBe(2);
 });
 
 it("tells a thread the viewer never posted in from a failed lookup", async () => {

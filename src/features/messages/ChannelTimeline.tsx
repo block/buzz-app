@@ -226,21 +226,32 @@ function afterIdle(callback: () => void) {
  * learns the actual median as soon as it has a screen of measurements. */
 function openingEstimate(
   rows: readonly TimelineRow[],
+  folded: ReadonlySet<string>,
 ): VirtualizerHandle["cache"] {
   const sample = rows.slice(-12);
+  if (!sample.length) return [[], 40];
   let pixels = 0;
   for (const row of sample) {
-    // Approximate wraps and explicit line breaks without parsing Markdown.
-    const text = row.content.slice(0, 1600);
+    // Folded rows still occupy a slot, but add no height. Most details
+    // show only a brief. Approximate its first block and four-line cap
+    // without parsing Markdown on the switch.
+    if (folded.has(row.id)) continue;
+    const details = row.audience === "details";
+    const text = details
+      ? (row.content.slice(0, 320).split(/\r?\n[ \t]*\r?\n/, 1)[0] ?? "")
+      : row.content.slice(0, 1600);
     const extraLines =
       Math.floor(text.length / 80) + text.split("\n", 12).length - 1;
-    pixels += 40 + extraLines * 20;
+    pixels += 40 + (details ? Math.min(extraLines, 3) : extraLines) * 20;
+    // A clipped brief also has a Show more control and padding.
+    if (details && (text.length < row.content.length || extraLines > 3))
+      pixels += 60;
     if (row.attachments.length) pixels += 160;
     if (row.reactions.length) pixels += 32;
   }
   // Virtua fills an empty size list with unmeasured entries. Using
   // itemSize here would disable its automatic estimation for this visit.
-  return [[], sample.length ? Math.round(pixels / sample.length) : 40];
+  return [[], Math.max(40, Math.round(pixels / sample.length))];
 }
 
 /** With restored geometry, Virtua already knows which rows fill the
@@ -250,13 +261,17 @@ function openingEstimate(
  * fire before the opening click paints. */
 function DeferredVirtualizer({
   startAtBottom,
+  foldedActivity,
   ...props
 }: Omit<VirtualizerProps<TimelineRow>, "bufferSize"> & {
   data: readonly TimelineRow[];
   ref: RefObject<VirtualizerHandle | null>;
   startAtBottom: boolean;
+  foldedActivity: ReadonlySet<string>;
 }) {
-  const [cache] = useState(() => props.cache ?? openingEstimate(props.data));
+  const [cache] = useState(
+    () => props.cache ?? openingEstimate(props.data, foldedActivity),
+  );
   const openingBuffer = props.cache ? 0 : OPEN_BUFFER_PX;
   const { scrollRef, ref } = props;
   // A switch inside a frame can let the first viewport measurement paint
@@ -1782,8 +1797,11 @@ function Timeline({
     [rows, noticeIds],
   );
   const updateJumpToLatest = useCallback(
-    (element: HTMLElement) => {
+    (element: HTMLElement, followingLayout = false) => {
       const bottom = nearBottom(element);
+      // A layout gap must not dismiss a live gutter preview while following.
+      // Reaching the bottom still clears arrivals, including after a send.
+      if (!bottom && followingLayout) return;
       setShowJumpToLatest(!bottom);
       if (bottom) setNewMessageCount(0);
       else dismissGutterArrival();
@@ -3336,9 +3354,7 @@ function Timeline({
         ) {
           const adjusting = layoutCorrection.current && !pointerHeld.current;
           recordPosition(element, adjusting);
-          // Rows can grow before the pending scroll catches up. A gap
-          // during that adjustment must not dismiss a live gutter preview.
-          if (!adjusting || !follow.current) updateJumpToLatest(element);
+          updateJumpToLatest(element, adjusting && follow.current);
         }
         if (upwardGesture.current)
           observePace(pace.current, element.scrollTop, performance.now());
@@ -3386,6 +3402,7 @@ function Timeline({
       />
       {width > 0 && (
         <DeferredVirtualizer
+          foldedActivity={foldedActivity}
           startAtBottom={
             rows.length > 0 &&
             size.height > 0 &&

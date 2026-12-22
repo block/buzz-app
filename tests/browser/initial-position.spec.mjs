@@ -257,7 +257,7 @@ activityHead(
       app.append(
         "primary",
         "alpha",
-        `Agent update ${i + 1}`,
+        `Agent update ${i + 1}\n${"Long progress report.\n".repeat(80)}`,
         false,
         true,
         undefined,

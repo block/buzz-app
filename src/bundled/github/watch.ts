@@ -291,16 +291,23 @@ function failuresTold(prior: Watch, { head, settled, failed }: PullSnapshot) {
   const told = prior.reported?.startsWith(`${head}:`)
     ? (prior.failing ?? [])
     : undefined;
-  // One that is no longer failed is told again if it fails again.
-  const failing = told?.filter((name) => failed.includes(name));
+  // One that is no longer failed is told again if it fails again. Workflows
+  // can share a check name, so each one told accounts for one failure.
+  const unheard = [...failed];
+  const failing = told?.filter((name) => {
+    const at = unheard.indexOf(name);
+    if (at >= 0) unheard.splice(at, 1);
+    return at >= 0;
+  });
   return {
     failing: failing ?? prior.failing,
-    unheard: failed.some((name) => !failing?.includes(name)),
+    unheard: unheard.length > 0,
     /** One it was told of is being run again. */
     rerun:
       !settled &&
       prior.reported === `${head}:failed` &&
-      !!told?.some((name) => !failed.includes(name)),
+      !!told &&
+      told.length > (failing?.length ?? 0),
   };
 }
 

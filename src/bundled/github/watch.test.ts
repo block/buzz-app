@@ -104,6 +104,14 @@ describe("step", () => {
     // So does the same check failing again after a rerun.
     const rerun = step(failed.watch, snap({ running: true }), 2 * T);
     expect(news(step(rerun.watch, early, 3 * T).wake)).toMatch(/> unit/);
+    // Or another workflow's check of the same name, told once and then rerun.
+    const both = { ...early, failed: ["unit", "unit"] };
+    const second = step(failed.watch, both, 2 * T);
+    expect(news(second.wake)).toMatch(/: 2 checks failed, .*\n> unit\n> unit/);
+    expect(step(second.watch, both, 3 * T).wake).toBeUndefined();
+    const one = step(second.watch, early, 3 * T);
+    expect(one.wake).toBeUndefined();
+    expect(news(step(one.watch, both, 4 * T).wake)).toMatch(/: 2 checks/);
   });
 
   it("takes CI as finished while only a person's check is pending, but not as ready to merge", () => {

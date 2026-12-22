@@ -208,18 +208,12 @@ export function describePromptOrigin(
     };
   }
 
-  if (item.author) {
-    return {
-      kind: "person",
-      label: item.author,
-      preview: previewText(trimmed, 140) || item.author,
-    };
-  }
-
+  // An author's name can load after the prompt first shows.
+  const label = item.author ?? "Request";
   return {
-    kind: "request",
-    label: "Request",
-    preview: previewText(trimmed, 140) || "Request",
+    kind: item.author || item.authorPubkey ? "person" : "request",
+    label,
+    preview: previewText(trimmed, 140) || label,
   };
 }
 

@@ -236,4 +236,19 @@ describe("transcript-presentation", () => {
       preview: "Continue verifying PR #42",
     });
   });
+
+  it("reads a prompt as a person's before their name has loaded", () => {
+    const prompt = {
+      id: "p",
+      at: 1,
+      type: "prompt" as const,
+      text: "Fix the race",
+      sections: [],
+      steer: false,
+    };
+    expect(
+      describePromptOrigin({ ...prompt, authorPubkey: "a".repeat(64) }),
+    ).toEqual({ kind: "person", label: "Request", preview: "Fix the race" });
+    expect(describePromptOrigin(prompt).kind).toBe("request");
+  });
 });

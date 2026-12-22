@@ -301,6 +301,12 @@ if that desktop app is up and running.
   them, and a copied name that wasn't notified pastes back as `@.Name`.
   Copies from other apps that contain handles inside code, quotes or links may
   keep all handles literal. Use Paste as plain text to keep all pasted handles literal.
+  A reply box can start with agents already mentioned. Choosing **Reply** on
+  a message from one of your agents mentions that agent. Otherwise a thread
+  starts with the agents your last message there mentioned or, before you've
+  written in it, your agent that started the thread. Replying to someone
+  else's message mentions no one. Remove the mention to drop it, or turn
+  this off with **Remember mentioned agents** in Settings.
 - **Pasted tables.** A table of up to 1,000 cells copied on its own from a web
   page, spreadsheet or chat app pastes as a Markdown table, keeping bold,
   italics, code and links. Its header cells are bold. Larger tables, and Paste
@@ -469,6 +475,12 @@ if that desktop app is up and running.
   only). To have **New channel** start with Private on, turn on **Start new
   channels as private** in **Settings → Appearance**. The member avatars in the header manage members, access and roles.
   Archived channels are read-only, and owners and admins can unarchive them.
+- **Managed membership.** Some channels have a membership manager. It decides
+  who joins, leaves, changes role or is removed. There, **Join**, **Leave** or a
+  member change can come back as **Requested**: **Requested** means the request
+  was sent. The manager decides whether to apply the change. Membership stays
+  as it was until then. The receipt lasts while the channel stays open;
+  reopening it offers **Join** again.
 - **Workspaces.** Drag conversations in, or use **Move to**: it lists
   Favorites, then your workspaces in sidebar order, with the current place
   filled, and **Remove from** sends a conversation back. A workspace can
@@ -531,7 +543,9 @@ if that desktop app is up and running.
   **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
   preview cards on this device; links stay clickable.
 
-- **Video speed.** The speed control opens a menu of playback speeds.
+- **Video playback.** You can play a video while other previews are still loading.
+  A spinner appears if playback has to wait for data, both in a message and in
+  the fullscreen viewer. The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the
   menu: 2x from normal speed, or back to 1x from any other speed. An Option-click
   closes the menu if it was showing, and resting the pointer on the control
@@ -578,7 +592,14 @@ if that desktop app is up and running.
 - **An agent's page** has its identity and instructions, settings, **Memory**,
   **Activity** (its past sessions) and plugin tabs such as **Attention**.
   Local Claude and Codex transcripts can open on recent activity. Choose
-  **Load earlier activity** to see more history.
+  **Load earlier activity** to see more history. People's prompts and
+  replies posted to Buzz read in full in the three newest turns that have one, and
+  in turns that arrive while you watch; everything else starts collapsed, with
+  edited-file summaries, origin badges (**Timer**, **Watch**, **Handoff**,
+  **Wake**, **Compaction**) and inline failure excerpts. Open any row to inspect
+  its full details, or fold a prompt or reply you've read. In a
+  transcript's header, **Show all replies** opens every loaded prompt and reply,
+  and **Fold replies** closes them.
 - **Harness** in an agent's settings moves a local agent to another harness
   when you save. Saving stops whatever it is working on, in every community,
   and Buzz asks whether to resume the requests it stopped: **Resume** gives each
@@ -723,7 +744,8 @@ if that desktop app is up and running.
   interrupted agents automatically** (off by default, this device) resumes them
   without asking and shows which did. It still asks about a request older than
   a day, one from someone who can no longer direct the agent, and one it
-  already resumed this way that was interrupted again. Turning it on does not
+  already resumed this way that was interrupted again; the agent's other
+  requests still resume. Turning it on does not
   answer a question Buzz is already asking.
 - When a Claude Code agent's request fails because Claude is signed out,
   Buzz keeps it and asks whether to resume it, the same way, once Claude
@@ -732,6 +754,12 @@ if that desktop app is up and running.
   itself. If you quit Buzz first, it is treated like any request the app
   stopped when you open Buzz again, so with that setting on Buzz tries it
   once, even if you are still signed out.
+- When an agent's request fails within two minutes of Buzz losing its
+  connection or getting it back, or while it is down, Buzz keeps it and asks
+  whether to resume it once the connection has held for a while. With that
+  setting on it resumes it by itself, once. If it fails again, or a newer
+  request in the same conversation has started since, Buzz asks. A request you
+  stopped never comes back.
 - **Settings → Agent setup → Base instructions** shows the instructions Buzz
   gives agents on this device. Open a section to read it. For editable
   sections, use **Save** or **Cancel**. **Options** lets you disable or enable
@@ -1044,7 +1072,7 @@ Usage is a bundled plugin, off by default. Turn it on in **Settings → Plugins 
 Manage plugins**. **Settings → Plugins → Usage** estimates what your agents on
 this computer cost, at published API prices unless a harness records its own
 cost. It is an estimate, not your bill. While Usage is on, today's total shows
-beside Send and updates every 10 seconds while an agent works; select it
+beside Send and climbs as an agent works, settling when its turn ends; select it
 to see each agent's share, and **Open Usage** for sessions, models and dates.
 Hosted agents and agents on other devices are not counted. Only you see it.
 

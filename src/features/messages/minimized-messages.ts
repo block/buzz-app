@@ -15,6 +15,7 @@ import type {
 } from "../conversation/contracts";
 import { findMessageRenderer } from "../conversation/MessageBody";
 import type { ChannelMessage } from "../relay/contracts";
+import { withoutRelayNotice } from "../relay/relayed-from";
 import { isAttachmentOnly } from "./message-grouping";
 import type { GutterRun } from "./message-grouping";
 import { gutterRunRowSide, isVerifiedRelay } from "./activity-groups";
@@ -68,7 +69,10 @@ function minimizedTitle(renderer: MessageRenderer, row: ChannelMessage) {
   } catch {
     // A broken title still leaves the message accessible.
   }
-  return threadTitleText(row.content, row.attachments);
+  const content = row.relayedFrom?.verified
+    ? withoutRelayNotice(row.content, row.relayedFrom.notice)
+    : row.content;
+  return threadTitleText(content, row.attachments);
 }
 
 const none: readonly never[] = [];

@@ -189,6 +189,7 @@ function makeWindow(
 function HarnessView({
   session,
   rows,
+  revealMessageId,
   winOverrides,
   additions,
   startsThreads,
@@ -197,6 +198,7 @@ function HarnessView({
 }: {
   session: ReturnType<typeof createRelaySession>["session"];
   rows: readonly ChannelMessage[];
+  revealMessageId?: string | undefined;
   winOverrides?: Partial<ChannelWindow> | undefined;
   additions?: Partial<ConversationExtensions> | undefined;
   startsThreads?: boolean;
@@ -241,6 +243,7 @@ function HarnessView({
       {opened && <output aria-label="Opened destination">{opened}</output>}
       <ChannelTimeline
         transient
+        revealMessageId={revealMessageId}
         channelId={CHANNEL}
         scope={SCOPE}
         viewer={session.viewer || VIEWER}
@@ -261,6 +264,7 @@ function HarnessView({
 
 function createHarness(options?: {
   initialRows?: ChannelMessage[];
+  revealMessageId?: string;
   gutterMode?: boolean;
   viewer?: string;
   sourceChat?: boolean;
@@ -313,6 +317,7 @@ function createHarness(options?: {
     <HarnessView
       session={session}
       rows={rows}
+      revealMessageId={options?.revealMessageId}
       winOverrides={winOverrides}
       additions={options?.additions}
       startsThreads={options?.startsThreads ?? true}
@@ -424,7 +429,7 @@ it("opens a multiline renderer inline without threads and refreshes its title an
   let refresh = () => {};
   let handled = true;
   createHarness({
-    initialRows: [update],
+    initialRows: [{ ...update, edited: true }],
     startsThreads: false,
     gutterMode: false,
     additions: {
@@ -445,6 +450,7 @@ it("opens a multiline renderer inline without threads and refreshes its title an
   });
   expect(screen.getByText("update badge")).toBeVisible();
   const line = screen.getByRole("button", { name: /Rain tomorrow/ });
+  expect(line).toHaveAccessibleName(/Rain tomorrow \(edited\)/);
   fireEvent.click(line);
   expect(line).toHaveAttribute("aria-expanded", "false");
   handled = false;
@@ -518,6 +524,7 @@ it.each(["rows", "gutter"] as const)(
             mode === "gutter"
               ? "2 updates"
               : /Weather by agent-nova: Rain tomorrow/,
+          expanded: false,
         }),
       ).toBeVisible();
       if (mode === "rows")
@@ -528,7 +535,7 @@ it.each(["rows", "gutter"] as const)(
     const other = createHarness({ ...options, viewer: PEER_TWO });
     minimized();
     other.view.unmount();
-    const current = createHarness(options);
+    const current = createHarness({ ...options, revealMessageId: update.id });
     expect(screen.getByText("Detailed forecast")).toBeVisible();
     if (mode === "rows") {
       // Policy-only expansion must survive eviction without pinning the card.
@@ -558,6 +565,7 @@ it.each(["rows", "gutter"] as const)(
     let pending = true;
     let refresh = () => {};
     const message = makeMessage("b".repeat(64), {
+      reactions: [{ content: "👍", events: [{ id: "r1", authorId: PEER }] }],
       ...(mode === "rows" && {
         audience: "agents",
         relayedFrom: {
@@ -610,9 +618,10 @@ it.each(["rows", "gutter"] as const)(
     expect(
       screen.getByRole("button", { name: /Saturday picnic/ }),
     ).toHaveFocus();
-    expect(screen.queryByText("Accepted")).toBeNull();
     vi.useRealTimers();
     if (mode === "gutter") {
+      expect(screen.queryByText("Accepted")).toBeNull();
+      expect(screen.queryByText("👍")).toBeNull();
       await userEvent
         .setup()
         .hover(screen.getByRole("button", { name: /Saturday picnic/ }));
@@ -627,16 +636,21 @@ it.each(["rows", "gutter"] as const)(
     });
     if (mode === "rows") {
       expect(line).toHaveAccessibleName(/agent-iris/);
+      expect(screen.getByText("Accepted")).toBeVisible();
+      expect(screen.getByText("👍")).toBeVisible();
       fireEvent.click(line);
     }
     expect(line).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("Accepted")).toBeVisible();
+    expect(screen.getByText("👍")).toBeVisible();
     expect(screen.getAllByText("Saturday picnic")).toHaveLength(2);
     expect(
       screen.queryByRole("button", { name: /^(Reply|View thread)/ }),
     ).toBeNull();
     fireEvent.click(line);
     expect(line).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByText("Accepted")).toBeVisible();
+    expect(screen.getByText("👍")).toBeVisible();
     expect(
       screen.queryByRole("status", { name: "Opened destination" }),
     ).toBeNull();
@@ -701,7 +715,15 @@ it("leaves an ineligible card full size and falls back through a failed title, b
   vi.spyOn(console, "warn").mockImplementation(() => {});
   createHarness({
     initialRows: [
-      update,
+      {
+        ...update,
+        content: `Relayed for Nova\n\n${update.content}`,
+        relayedFrom: {
+          agent: "agent-nova",
+          verified: true,
+          notice: "Relayed for Nova",
+        },
+      },
       { ...update, id: "other" },
       {
         ...update,
@@ -741,7 +763,9 @@ it("leaves an ineligible card full size and falls back through a failed title, b
   });
   expect(screen.getByText("Detailed forecast")).toBeVisible();
   expect(
-    screen.getByRole("button", { name: /Plain text Additional information/ }),
+    screen.getByRole("button", {
+      name: /agent-nova: Plain text Additional information/,
+    }),
   ).toBeVisible();
   expect(screen.getByText("Flag update")).toBeVisible();
   expect(screen.getByText("notes.txt")).toBeVisible();

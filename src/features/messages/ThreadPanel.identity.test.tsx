@@ -606,10 +606,12 @@ it("minimizes only direct leaf replies of a titled root and opens them inline", 
       ).toBeNull();
       screen.getByRole("button", { name: "Vote" }).focus();
       await user.keyboard("{Enter}");
-      const trigger = screen.getByRole("button", { name: /Results for leaf/ });
+      const trigger =
+        mode === "gutter"
+          ? screen.getByRole("button", { name: /Poll: Results for leaf/ })
+          : line();
       expect(trigger).toHaveAttribute("aria-expanded", "false");
       expect(trigger).toHaveFocus();
-      view.rerender(panel("root"));
     }
   } finally {
     HTMLElement.prototype.scrollIntoView = scroll;

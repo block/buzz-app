@@ -1132,7 +1132,10 @@ function Timeline({
       : { id: initialPosition.anchor.id, intent: 0 },
   );
   if (activityRestore) {
-    if (intent.current !== activityRestore.intent)
+    if (
+      intent.current !== activityRestore.intent ||
+      kept.has(activityRestore.id)
+    )
       setActivityRestore(undefined);
     else if (
       noticeIds.has(activityRestore.id) ||
@@ -1879,7 +1882,8 @@ function Timeline({
     // A target that joins a group later, as a relay does once its owner
     // verifies, opens that group. One that stays in a group stays as the
     // reader left it, even when paging or the unread line reshapes the group.
-    const visit = [request, !!older];
+    // A policy already showed the target. Let it fold when the policy clears.
+    const visit = [request, !!older || kept.has(id)];
     if (!visit.every((part, index) => part === activityReveal.current[index])) {
       activityReveal.current = visit;
       if (

@@ -1456,11 +1456,12 @@ function ThreadMessages({
     const restored = restoredRow.current;
     if (!restored || restored.signal !== navigation?.signal) return;
     const group = foldedGroupOf(restored.id);
-    if (!!group === restored.grouped) return;
-    restored.grouped = !!group;
+    const grouped = !!group || kept.has(restored.id);
+    if (grouped === restored.grouped) return;
+    restored.grouped = grouped;
     if (group)
       setExpandedActivity((current) => new Set([...current, ...group]));
-  }, [navigation?.signal, foldedGroupOf]);
+  }, [navigation?.signal, foldedGroupOf, kept]);
   const topLevelGutterRuns = useMemo(
     () =>
       titlePresentation === "gutter"
@@ -1539,7 +1540,13 @@ function ThreadMessages({
     // A target that joins a group later, as a relay does once its owner
     // verifies, opens that group. One that stays in a group stays as the
     // reader left it, even when paging or the unread line reshapes the group.
-    const request = [messageId, navigation?.signal, revealRequest, !!group];
+    // A policy already showed the target. Let it fold when the policy clears.
+    const request = [
+      messageId,
+      navigation?.signal,
+      revealRequest,
+      !!group || kept.has(messageId),
+    ];
     if (
       !request.every((part, index) => part === activityVisit.current[index])
     ) {
@@ -1578,7 +1585,6 @@ function ThreadMessages({
     navigation?.signal,
     revealRequest,
     snapshot.replies,
-    tree,
     foldedGroupOf,
   ]);
   // The rows this thread mounts, from top to bottom, as `renderItemContent` draws
@@ -2482,7 +2488,7 @@ function ThreadMessages({
         restoredRow.current = {
           signal: navigation.signal,
           id: restoredId,
-          grouped: !!foldedGroupOf(restoredId),
+          grouped: !!foldedGroupOf(restoredId) || kept.has(restoredId),
         };
       } else {
         restoredVisit.current = navigation.signal;
@@ -2569,6 +2575,7 @@ function ThreadMessages({
     revealed,
     tree,
     foldedGroupOf,
+    kept,
     expanded,
     expandedActivity,
     boundary,

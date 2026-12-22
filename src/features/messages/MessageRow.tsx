@@ -489,6 +489,7 @@ function PresenceAvatarButton({
 function MessageRowContent({
   localOnly,
   row,
+  minimized,
   broadcastRoot,
   broadcastExcerpt,
   actionHeaderRef,
@@ -1985,6 +1986,8 @@ function MessageRowContent({
       </div>
     )
   );
+  // Inline titles keep reactions and responses mounted below the disclosure.
+  const bodyReactions = !withoutReactions && !minimized && reactionContent;
   // A title line uses the summary, actions and reactions alone. Build the
   // full message and its own summary only when the renderer includes it.
   const messageContent = () => (
@@ -2256,7 +2259,7 @@ function MessageRowContent({
                     body
                   )}
                   {editedInBubble && shown.edited && <EditedMarker />}
-                  {reactionsInBubble && !withoutReactions && reactionContent}
+                  {reactionsInBubble && bodyReactions}
                 </div>
               )}
               {attachmentContent()}
@@ -2277,7 +2280,7 @@ function MessageRowContent({
               )}
             </MessageTimestampHint>
           </div>
-          {!reactionsInBubble && !withoutReactions && reactionContent}
+          {!reactionsInBubble && bodyReactions}
           <DeliveryNotice row={row} retry={retry} />
           {session && scope && (
             <AgentDeclineNotes
@@ -2291,7 +2294,7 @@ function MessageRowContent({
         </div>
       </div>
       {branchSummary}
-      {responseContent()}
+      {!minimized && responseContent()}
     </div>
   );
   return renderMessage ? (
@@ -2492,6 +2495,13 @@ function sameRowProps(
     const before = previous[key];
     const after = next[key];
     if (Object.is(before, after)) return true;
+    if (key === "minimized")
+      return (
+        !!previous.minimized &&
+        !!next.minimized &&
+        previous.minimized.renderer === next.minimized.renderer &&
+        previous.minimized.title === next.minimized.title
+      );
     if (key === "participantProfiles") {
       const prevProfiles = previous.participantProfiles;
       const nextProfiles = next.participantProfiles;
@@ -3195,7 +3205,7 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
                   ref={trigger}
                   data-buzz-ui=""
                   className={styles.relayedTrigger}
-                  aria-label={`${minimized.renderer?.title ?? mark?.title ?? "Message"} by ${name}${chatLabel ? ` from ${chatLabel}` : ""}: ${title}${attachmentNotice}, ${formatFullTimestamp(row.createdAt)}`}
+                  aria-label={`${minimized.renderer?.title ?? mark?.title ?? "Message"} by ${name}${chatLabel ? ` from ${chatLabel}` : ""}: ${title}${attachmentNotice}${row.edited ? " (edited)" : ""}, ${formatFullTimestamp(row.createdAt)}`}
                 />
               ) : (
                 <button
@@ -3286,7 +3296,7 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
               )}
               {toolbar}
             </div>
-            {minimized ? (
+            {minimized && (
               <Collapsible.Panel
                 className={styles.relayedPanel}
                 inert={!expanded || undefined}
@@ -3297,13 +3307,12 @@ function ThreadTitleRow(props: InternalMessageRowProps) {
                   {footer}
                 </div>
               </Collapsible.Panel>
-            ) : (
-              (reactions || response) && (
-                <div className={styles.threadTitleBelow}>
-                  {reactions}
-                  {response}
-                </div>
-              )
+            )}
+            {(reactions || response) && (
+              <div className={styles.threadTitleBelow}>
+                {reactions}
+                {response}
+              </div>
             )}
           </Entry>
         </div>

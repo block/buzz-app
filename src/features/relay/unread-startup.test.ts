@@ -318,8 +318,11 @@ it("a full early batch does not starve later channels, and later failure retains
   );
   let fail = true;
   const batches: string[][] = [];
+  const editReads: number[] = [];
   h.query.mockImplementation(async (filters) => {
     const filter = filters[0];
+    if (filter?.kinds?.includes(40003))
+      editReads.push(filter["#e"]?.length ?? 0);
     if (!filter?.kinds?.includes(9)) return [];
     const ids = filter["#h"] ?? [];
     batches.push([...ids]);
@@ -337,9 +340,12 @@ it("a full early batch does not starve later channels, and later failure retains
   });
   await h.session.unread.ensure();
   expect(batches).toHaveLength(2); // No automatic retry loop.
+  expect(editReads).toEqual([]);
   fail = false;
   await h.session.unread.refresh();
   expect(batches).toHaveLength(4);
+  // The first, failed pass added the 500 rows; their edits waited for this one.
+  await vi.waitFor(() => expect(editReads[0]).toBe(500));
   expect(h.snapshot()).toMatchObject({
     observedCount: 500,
     freshness: "observed",

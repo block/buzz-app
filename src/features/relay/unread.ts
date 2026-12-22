@@ -3,7 +3,7 @@ import {
   type ActivityRow,
   type ActivityTarget,
 } from "./activity-api";
-import { cachedByteSize } from "./budget";
+import { cachedByteSize, listByteSize } from "./budget";
 import { channelRowChannel, channelRowKind, viewerMember } from "./membership";
 import type { ProfileQueries } from "./profile-directory";
 import { workflowOwner } from "./workflow-attribution";
@@ -3569,27 +3569,39 @@ export function createUnread({
       resolving = false;
     }
   }
-  /** Accepts up to 500 messages a read found, then fetches the new ones' edits
-   * in the background: the relay honors `include_aux` only on window and thread
-   * reads. A failure there only leaves the original text. */
-  function acceptWithEdits(found: readonly RelayEvent[]) {
-    const added = found
-      .filter((event) => contentKind(event) && !events.has(event.id))
-      .map((event) => event.id);
-    const accepted = accept(found);
-    if (accepted && added.length)
-      void reader
-        .read([{ kinds: [40003], "#e": added, limit: 500 }], {
-          signal: lookupSignal(),
-          priority: "background",
-        })
-        .then((edits) => {
-          // Drops edits of messages cleared or revoked during the read.
-          const visible = eventVisibility(allowed, (id) => events.get(id));
-          accept(edits.filter(visible));
-        })
-        .catch(() => {});
-    return accepted;
+  /** Held messages a repair or `retain` added, until their edits are read. */
+  const unedited = new Set<string>();
+  /** Counts evictions. After a pass that evicted, edits wait for one that does
+   * not, so a full window does not fetch the same ones every time. */
+  let evictions = 0;
+  /** Reads their edits: the relay honors `include_aux` only on window and
+   * thread reads. Runs after the messages, one read at a time. The original
+   * text stays if a read fails, or if its edits would push messages out of a
+   * full window. */
+  async function readEdits() {
+    // After a failed repair, edits would mark its partial sample as observed.
+    if (owing) return;
+    const generation = epoch;
+    const ids = [...unedited].filter((id) => events.has(id));
+    unedited.clear();
+    try {
+      for (let at = 0; at < ids.length; at += 500) {
+        const found = await reader.read(
+          [{ kinds: [40003], "#e": ids.slice(at, at + 500), limit: 500 }],
+          { signal: lookupSignal(), priority: "background" },
+        );
+        if (closed || owing || generation !== epoch) return;
+        const edits = found.filter(
+          eventVisibility(allowed, (id) => events.get(id)),
+        );
+        if (
+          events.size + edits.length > EVIDENCE_EVENTS ||
+          bytes + listByteSize(edits) > EVIDENCE_BYTES
+        )
+          return;
+        accept(edits);
+      }
+    } catch {}
   }
   async function repair(priority: Priority = "foreground") {
     requested = true;
@@ -3599,6 +3611,7 @@ export function createUnread({
     inboxLoading = true;
     const generation = epoch;
     const reset = resets;
+    const evictedBefore = evictions;
     const current = () => !closed && generation === epoch && reset === resets;
     refresh = (async () => {
       await reads.ensure();
@@ -3664,7 +3677,7 @@ export function createUnread({
             else capped.set(id, cut);
           // Accepting notifies subscribers (the Inbox after its window), and one
           // may refresh from there.
-          if (!acceptWithEdits(result) || !current()) return;
+          if (!accept(result, unedited) || !current()) return;
           // The mark is anchored on what the relay returned, not the clock: a
           // skewed clock or a future-dated event cannot move the window past
           // unseen history. Only a read that returned fewer than its limit saw
@@ -3690,6 +3703,7 @@ export function createUnread({
         publish();
         notifyEvidence();
         void findHomes(generation);
+        if (evictions === evictedBefore) void readEdits();
       } catch (cause) {
         if (!current()) return;
         freshness = "stale";
@@ -3837,6 +3851,7 @@ export function createUnread({
       events.size < EVIDENCE_LOW_EVENTS && bytes + size <= EVIDENCE_LOW_BYTES;
     const drop = (event: RelayEvent) => {
       if (!events.delete(event.id)) return;
+      unedited.delete(event.id);
       bytes -= eventBytes(event);
       if (contentKind(event)) {
         const channel = channelOf(event);
@@ -3923,7 +3938,8 @@ export function createUnread({
       }
     }
   }
-  function accept(received: readonly RelayEvent[]) {
+  /** `added` collects the messages this adds. */
+  function accept(received: readonly RelayEvent[], added?: Set<string>) {
     if (closed) return false;
     const incoming = new Map(received.map((event) => [event.id, event]));
     const visible = eventVisibility(
@@ -3974,9 +3990,11 @@ export function createUnread({
             pendingRoots.set(pending.id, found);
         }
         evictOldest(size);
+        evictions++;
         evicted = true;
       }
       events.set(event.id, event);
+      if (contentKind(event)) added?.add(event.id);
       const pendingRoot = pendingRoots.get(event.id);
       if (pendingRoot !== undefined) recordRoot(event, pendingRoot);
       bytes += size;
@@ -5334,6 +5352,7 @@ export function createUnread({
     toRetain = targets;
     if (retaining) return;
     retaining = true;
+    const evictedBefore = evictions;
     try {
       while (toRetain) {
         const ids = new Set(
@@ -5347,11 +5366,8 @@ export function createUnread({
         );
         const repair = repairs;
         if (
-          (await readIdsInBatches(
-            missing,
-            contentKinds,
-            true,
-            acceptWithEdits,
+          (await readIdsInBatches(missing, contentKinds, true, (found) =>
+            accept(found, unedited),
           )) &&
           repair === repairs
         )
@@ -5359,6 +5375,7 @@ export function createUnread({
       }
     } finally {
       retaining = false;
+      if (evictions === evictedBefore) void readEdits();
     }
   }
   async function resolvePreviewsForCarryover(

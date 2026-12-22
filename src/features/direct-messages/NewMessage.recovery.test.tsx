@@ -618,6 +618,17 @@ it("keeps an edit to a message too old to retry as it was left", async () => {
   expect(screen.getByRole("textbox")).toHaveTextContent(/^Rewritten$/);
 });
 
+it("never brings back text deleted from a message too old to retry", async () => {
+  const t = setup();
+  await refusedAsTooOld(t);
+  await t.user.clear(screen.getByRole("textbox"));
+  await t.user.click(screen.getByRole("button", { name: "Remove Avery" }));
+  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+  await screen.findByRole("button", { name: "Remove Zoe" });
+  expect(screen.getByRole("textbox").textContent?.trim()).toBe("");
+  expect(send()).toBeDisabled();
+});
+
 it("removing a failed operation in Diagnostics unlocks the preserved draft on reopening", async () => {
   const t = setup();
   t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
@@ -1661,6 +1672,11 @@ it("keeps the files of a message too old to retry when they were never saved", a
   writeView(scope, `direct-message:draft:${other.pubkey}`, null);
   writeView(scope, "direct-message:stale-kept", null);
   f.view.unmount();
+  const unlocked = t.mount(f.owner);
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+  unlocked.unmount();
   const page = t.mount(f.owner, undefined, undefined, { to: [], at: later });
   await waitFor(() =>
     expect(
@@ -1675,6 +1691,11 @@ it("keeps the files of a message too old to retry when they were never saved", a
   expect(
     await screen.findByRole("button", { name: "Remove photo.png" }),
   ).toBeVisible();
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.publish.mock.lastCall?.[0].tags).toContainEqual(
+    expect.arrayContaining(["imeta", `x ${photo.sha256}`]),
+  );
 });
 
 it("keeps files alone as a waiting draft for whom they were", async () => {

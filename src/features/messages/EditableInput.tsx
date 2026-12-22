@@ -1282,6 +1282,14 @@ export function EditableInput({
             tr.mapping.map(token.to),
             composerSchema.text(" ", token.node.marks),
           );
+        // Links kept as source after a chip move along with its new space.
+        if (joined.length)
+          plain.current = plain.current.map((range) => {
+            const shift = joined.filter(
+              (token) => token.end <= range.start,
+            ).length;
+            return { start: range.start + shift, end: range.end + shift };
+          });
         // Backspace over the space leaves the caret at the chip's edge. It
         // stays before the restored space, so the next Backspace reaches the
         // chip; a forward Delete there moves on past the space instead.

@@ -4391,6 +4391,20 @@ it("keeps a recipient when a word is typed or inserted right after its chip, sep
   await c.user.keyboard("hi");
   expect(c.markdown()).toMatch(/ `hi`$/);
   expect(c.draft().recipients).toEqual([{ ...honey, start: 0, end: 6 }]);
+  // A link opened as source later in the draft keeps its place, so replacing
+  // all of it still makes a chip.
+  const link = "[docs](https://example.com/docs)";
+  const k = mount("", { links: true });
+  act(() => k.input.insertText("", honey));
+  act(() => k.input.insertText(`see ${link}`));
+  await k.user.keyboard("{ArrowLeft}");
+  expect(k.input.querySelector("[data-link]")).toBeNull();
+  act(() => k.input.setSelectionRange(6, 7));
+  await k.user.keyboard("h");
+  expect(k.input).toHaveValue(`@Honey hsee ${link}`);
+  act(() => k.input.setSelectionRange(12, 12 + link.length));
+  await k.user.keyboard("https://example.org/ ");
+  expect(k.input.querySelector("[data-link]")).not.toBeNull();
   // With no room left for the space, the word joins the name as before.
   const l = mount("", { maxLength: 7 });
   act(() => l.input.insertText("", honey));

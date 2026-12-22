@@ -1142,7 +1142,12 @@ it("formats added and deleted Codex file changes as unified hunks even when cont
               {
                 path: "mod.ts",
                 kind: { type: "update" },
-                diff: "@@ -1 +1 @@\n-a\n+b",
+                diff: "@@ -1 +1 @@\n-a\n+b\n",
+              },
+              {
+                path: "old.ts",
+                kind: { type: "update", move_path: "new.ts" },
+                diff: "@@ -1 +1 @@\n-x\n+y\n\nMoved to: new.ts\n",
               },
             ],
           },
@@ -1176,6 +1181,12 @@ it("formats added and deleted Codex file changes as unified hunks even when cont
       "@@ -1 +1 @@",
       "-a",
       "+b",
+      "diff --git a/old.ts b/new.ts",
+      "--- a/old.ts",
+      "+++ b/new.ts",
+      "@@ -1 +1 @@",
+      "-x",
+      "+y",
     ].join("\n"),
   );
 });

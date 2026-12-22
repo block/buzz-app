@@ -175,6 +175,10 @@ function item(
               : kindVal && typeof kindVal === "object"
                 ? str((kindVal as Json).type)
                 : "";
+          const movePath =
+            kindVal && typeof kindVal === "object"
+              ? str((kindVal as Json).move_path)
+              : "";
           if (kindType === "add" || kindType === "delete") {
             const body = diff ? diff.replace(/\n$/, "").split("\n") : [];
             if (kindType === "add") {
@@ -184,12 +188,16 @@ function item(
             const prefixed = body.map((l) => `-${l}`).join("\n");
             return `diff --git a/${filePath} b/${filePath}\ndeleted file mode 100644\n--- a/${filePath}\n+++ /dev/null\n@@ -1,${body.length} +0,0 @@\n${prefixed}`;
           }
+          const cleaned = diff
+            .replace(/\n\nMoved to: [^\n]*\n?$/, "")
+            .replace(/\n$/, "");
+          const targetPath = movePath || filePath;
           if (
             filePath &&
-            /^@@\s+-\d+/m.test(diff) &&
-            !diff.startsWith("diff --git ")
+            /^@@\s+-\d+/m.test(cleaned) &&
+            !cleaned.startsWith("diff --git ")
           ) {
-            return `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ b/${filePath}\n${diff}`;
+            return `diff --git a/${filePath} b/${targetPath}\n--- a/${filePath}\n+++ b/${targetPath}\n${cleaned}`;
           }
           return diff;
         })

@@ -10,13 +10,7 @@ import { clearView, readView, writeView } from "../../shared/view-state";
 import type { RelaySession } from "../relay/session";
 import type { ComposerRecipientSet } from "../conversation/contracts";
 import { followUpQueue } from "./follow-up-queue";
-import { draftHasContent } from "./draft-content";
-import { composerMarkdown } from "./composer-markdown";
-import {
-  distinctTokens,
-  draftTokens,
-  messageTokenTags,
-} from "./message-tokens";
+import { chipsFit, draftHasContent } from "./draft-content";
 import {
   composerSchema,
   projectComposerDocument,
@@ -25,7 +19,6 @@ import {
   splitTeams,
 } from "./composer-document";
 import {
-  draftTeams,
   MAX_DRAFT_GIFS,
   draftAgentsKey,
   authoredDraft,
@@ -351,14 +344,5 @@ function append(
   // more chips than the tag holds or fits beside the text.
   const ids = chips.map((chip) => JSON.stringify([chip.owner, chip.id]));
   if (new Set(ids).size !== ids.length) return undefined;
-  try {
-    messageTokenTags(
-      distinctTokens(draftTokens(merged)),
-      composerMarkdown(merged),
-      draftTeams(merged),
-    );
-  } catch {
-    return undefined;
-  }
-  return merged;
+  return chipsFit(merged) ? merged : undefined;
 }

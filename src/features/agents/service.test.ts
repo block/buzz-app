@@ -14869,8 +14869,14 @@ describe("a turn closing or reloading the app stopped", () => {
     });
 
     it.each([
-      ["resumes a turn that failed a minute", 60_000, {}, 2],
-      ["leaves a turn that failed three minutes", 3 * 60_000, {}, 1],
+      ["resumes a turn that failed just under two minutes", 119_000, {}, 2],
+      ["leaves a turn that failed just over two minutes", 121_000, {}, 1],
+      [
+        "leaves a turn its owner stopped a minute",
+        60_000,
+        { stopped: true },
+        1,
+      ],
       [
         "leaves a turn whose folder can't be used, that failed a minute",
         60_000,

@@ -107,6 +107,15 @@ describe("step", () => {
     // So does the same check failing again after a rerun.
     const rerun = step(failed.watch, snap({ running: true }), 2 * T);
     expect(news(step(rerun.watch, early, 3 * T).wake)).toMatch(/> unit/);
+    // GitHub can keep the old failure listed beside the new run, which failed
+    // only if it is listed as failed too.
+    const beside = step(failed.watch, replaced, 2 * T);
+    expect(beside.wake).toBeUndefined();
+    expect(step(beside.watch, settled, 3 * T).wake).toBeUndefined();
+    const twice = snap({ settled: true, failed: ["unit", "unit"] });
+    const again = step(beside.watch, twice, 3 * T);
+    expect(news(again.wake)).toMatch(/^CI failed .* 1 check failed.*\n> unit$/);
+    expect(step(again.watch, twice, 4 * T).wake).toBeUndefined();
   });
 
   it("takes CI as finished while only a person's check is pending, but not as ready to merge", () => {

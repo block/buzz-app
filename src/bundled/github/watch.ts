@@ -289,15 +289,20 @@ function failuresTold(
   const told = prior.reported?.startsWith(`${head}:`)
     ? (prior.failing ?? [])
     : undefined;
-  // One that is no longer failed is told again if it fails again.
-  const failing = told?.filter((name) => failed.includes(name));
+  // One that is no longer failed is told again if it fails again. GitHub can
+  // keep a failed run listed beside its rerun, so each told failure accounts
+  // for one listed, and a rerun that also fails is left over.
+  const untold = [...failed];
+  const failing = told?.filter((name) => {
+    const at = untold.indexOf(name);
+    if (at >= 0) untold.splice(at, 1);
+    return at >= 0;
+  });
   return {
     failing: failing ?? prior.failing,
     /** GitHub can list a check's cancelled run beside the run that replaced
      * it, so one also pending has not failed yet. */
-    unheard: failed.some(
-      (name) => !failing?.includes(name) && !pending.includes(name),
-    ),
+    unheard: untold.some((name) => !pending.includes(name)),
     /** One it was told of is being run again. */
     rerun:
       !settled &&
@@ -376,10 +381,11 @@ function ciText(
   { head, failed, waiting, settled, pending }: PullSnapshot,
 ) {
   const sha = onHead(head);
-  const lines = failed.length
+  const names = [...new Set(failed)];
+  const lines = names.length
     ? [
-        `CI failed ${sha}for ${url}: ${plural(failed.length, "check", "checks")} failed, as GitHub names them:`,
-        ...quoteNames(failed),
+        `CI failed ${sha}for ${url}: ${plural(names.length, "check", "checks")} failed, as GitHub names them:`,
+        ...quoteNames(names),
       ]
     : [`CI passed ${sha}for ${url}.`];
   if (!settled)

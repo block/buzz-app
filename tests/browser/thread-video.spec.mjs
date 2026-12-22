@@ -119,6 +119,9 @@ test("plays past stalled previews through the last clip of a gallery", async ({
       exact: true,
     });
     const more = thread.getByRole("link", { name: /^View all 6/ });
+    // The reply button can end up over a tile when the drawer opens.
+    // A hovered video requests playback separately from speculative reads.
+    await page.mouse.move(0, 0);
     await more.scrollIntoViewIfNeeded();
     await expect.poll(() => reads.size).toBeGreaterThan(0);
     // Virtualization can cancel a read to make room for another as we

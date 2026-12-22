@@ -293,6 +293,7 @@ function createAttentionComponents({
           <ul className="attention-list" aria-label={`${label} watches`}>
             {subscriptions.map((object) => (
               <Subscription
+                interestLabel={label}
                 edit={edit}
                 key={object.slug}
                 agent={agent}

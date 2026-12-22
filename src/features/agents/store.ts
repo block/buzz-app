@@ -1,5 +1,4 @@
 import { sourceCompleted, sourceSignature } from "./attention";
-import { sameSchedule } from "./calendar";
 // Device-local settings for agents: the attention objects of each agent's
 // membership in a community, in the `agent-attention/v1` shape, with its
 // timers' run state, and one JSON blob the agent's plugin type owns. Which
@@ -8,13 +7,11 @@ import { sameSchedule } from "./calendar";
 // relay-backed store can replace this later without changing the record shape.
 import {
   OBJECT_LIMIT,
-  nextOccurrence,
-  timerState,
+  editedTimerState,
   validateObject,
   type AttentionObject,
   type AttentionValue,
   type TimerState,
-  type TimerWatch,
 } from "./attention";
 import { AGENT_KEY, type AgentKey } from "./membership";
 import { loadedRoute, savedRoute } from "./synced-route";
@@ -743,10 +740,13 @@ export function setAttention(
     value.type === "timer"
       ? {
           ...timers,
-          [slug]:
-            state && prior?.type === "timer"
-              ? rearmed(value, state, now, schedule, prior)
-              : timerState(value, undefined, now),
+          [slug]: editedTimerState(
+            value,
+            state,
+            now,
+            prior?.type === "timer" ? prior : undefined,
+            schedule,
+          ),
         }
       : timers;
   return {
@@ -1181,35 +1181,6 @@ export function writeUnfinished(
   agents: readonly Unfinished[],
 ) {
   return storage.set(UNFINISHED_KEY, JSON.stringify({ version: 1, agents }));
-}
-
-/** `state` for the edited `timer`: unchanged unless it was rearmed, or its
- * calendar schedule changed, which moves the next run to the new schedule's
- * first time after `now`, or after a future `armed_at`, and keeps the
- * occurrences already used. */
-function rearmed(
-  timer: TimerWatch,
-  state: TimerState,
-  now: number,
-  schedule?: "rearm" | "restart",
-  prior?: TimerWatch,
-): TimerState {
-  if (
-    !schedule &&
-    state.armedAt === timer.armed_at &&
-    prior &&
-    !sameSchedule(prior.schedule, timer.schedule)
-  )
-    return {
-      ...state,
-      nextDue: nextOccurrence(timer, Math.max(now, timer.armed_at)),
-    };
-  if (!schedule && state.armedAt === timer.armed_at) return state;
-  return {
-    armedAt: timer.armed_at,
-    nextDue: nextOccurrence(timer, timer.armed_at),
-    used: schedule === "restart" ? 0 : state.used,
-  };
 }
 
 /** Agent memberships, by key, imported or added to their community where its

@@ -7,13 +7,17 @@ import {
   type TimerWatch,
   validateObject,
   zoneProblem,
+  editedTimerState,
+  interval,
+  plural,
+  UNITS,
   timerSpent,
   timerState,
 } from "../../features/agents/attention";
 import {
   WEEKDAYS,
   describeCalendar,
-  nextCalendarOccurrence,
+  type CalendarSchedule,
   sameSchedule,
 } from "../../features/agents/calendar";
 import { useAgentSaveState } from "../../features/agents/AgentSaveButton";
@@ -25,7 +29,7 @@ import { Input } from "../../shared/design-system/ui/Input";
 import { Select } from "../../shared/design-system/ui/Select";
 import { Textarea } from "../../shared/design-system/ui/Textarea";
 import { problem, useAction } from "./actions";
-import { recurrence } from "./presentation";
+import { recurrence, scheduledWake } from "./presentation";
 import type { Agent } from "./model";
 
 export type EditTarget = {
@@ -33,59 +37,14 @@ export type EditTarget = {
   trigger: HTMLElement | null;
   label: string;
 };
-const units = [
-  { label: "Days", value: "86400" },
-  { label: "Hours", value: "3600" },
-  { label: "Minutes", value: "60" },
-  { label: "Seconds", value: "1" },
-];
-
-function Interval({
-  timer,
-  change,
-}: {
-  timer: TimerWatch;
-  change(timer: TimerWatch): void;
-}) {
-  const seconds = timer.interval_secs ?? 0;
-  const [choices] = React.useState(() =>
-    seconds % 60 === 0 ? units.slice(0, -1) : units,
-  );
-  const [unit, setUnit] = React.useState(
-    () => units.find((u) => seconds % Number(u.value) === 0)?.value ?? "1",
-  );
-  const [amount, setAmount] = React.useState(String(seconds / Number(unit)));
-  if (timer.schedule) return null;
-  function update(value: string, multiplier: string) {
-    setAmount(value);
-    setUnit(multiplier);
-    if (!timer.schedule)
-      change({
-        ...timer,
-        interval_secs: /^\d+$/.test(value)
-          ? Number(value) * Number(multiplier)
-          : 0,
-      });
-  }
-  return (
-    <div className="flex items-end gap-2">
-      <Field label="Every">
-        <Input
-          autoFocus
-          inputMode="numeric"
-          value={amount}
-          onChange={(e) => update(e.target.value, unit)}
-        />
-      </Field>
-      <Select
-        label="Unit"
-        variant="field"
-        groups={[{ label: "Units", options: choices }]}
-        value={unit}
-        onValueChange={(value) => update(amount, value)}
-      />
-    </div>
-  );
+function withTiming(
+  timer: TimerWatch,
+  timing: CalendarSchedule | number,
+): TimerWatch {
+  const { schedule: _schedule, interval_secs: _seconds, ...rest } = timer;
+  return typeof timing === "number"
+    ? { ...rest, interval_secs: timing }
+    : { ...rest, schedule: timing };
 }
 
 function Schedule({
@@ -95,18 +54,118 @@ function Schedule({
   timer: TimerWatch;
   change(timer: TimerWatch): void;
 }) {
-  const [daily, setDaily] = React.useState(
-    !timer.schedule?.days || timer.schedule.days.length === 7,
+  const [calendar, setCalendar] = React.useState<CalendarSchedule>(
+    () =>
+      timer.schedule ?? {
+        time: "09:00",
+        time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+      },
   );
-  if (!timer.schedule) return <Interval timer={timer} change={change} />;
+  const [selected, setSelected] = React.useState<CalendarSchedule | undefined>(
+    timer.schedule?.days ? timer.schedule : undefined,
+  );
+  const [duration, setDuration] = React.useState(() => {
+    const { count, size } = interval(timer.interval_secs ?? 3600);
+    return { amount: String(count), unit: String(size) };
+  });
+  const [switched, setSwitched] = React.useState(false);
+  const [mode, setMode] = React.useState(
+    !timer.schedule
+      ? "interval"
+      : calendar.days && calendar.days.length < 7
+        ? "some"
+        : "all",
+  );
+  function updateInterval(amount: string, unit: string) {
+    setDuration({ amount, unit });
+    change(
+      withTiming(
+        timer,
+        /^\d+$/.test(amount) ? Number(amount) * Number(unit) : 0,
+      ),
+    );
+  }
+  function switchMode(next: string) {
+    setSwitched(true);
+    if (timer.schedule) {
+      if (mode === "some") setSelected(timer.schedule);
+      else setCalendar(timer.schedule);
+    }
+    setMode(next);
+    if (next === "interval")
+      return updateInterval(duration.amount, duration.unit);
+    const { time, time_zone } = calendar;
+    const schedule =
+      next === "some"
+        ? (selected ?? timer.schedule ?? calendar)
+        : { time, time_zone };
+    change(
+      withTiming(
+        timer,
+        schedule.days?.length === 7
+          ? { time: schedule.time, time_zone: schedule.time_zone }
+          : schedule,
+      ),
+    );
+  }
+  const repeats = (
+    <Select
+      label="Repeats"
+      variant="field"
+      groups={[
+        {
+          label: "Repeats",
+          options: [
+            { value: "all", label: "Every day" },
+            { value: "some", label: "Selected days" },
+            { value: "interval", label: "At an interval" },
+          ],
+        },
+      ]}
+      value={mode}
+      onValueChange={switchMode}
+    />
+  );
+  if (!timer.schedule)
+    return (
+      <>
+        {repeats}
+        <div className="flex items-end gap-2">
+          <Field label="Every">
+            <Input
+              autoFocus={!switched}
+              inputMode="numeric"
+              value={duration.amount}
+              onChange={(e) => updateInterval(e.target.value, duration.unit)}
+            />
+          </Field>
+          <Select
+            label="Unit"
+            variant="field"
+            groups={[
+              {
+                label: "Units",
+                options: UNITS.map(([name, size]) => ({
+                  label: `${name[0]?.toUpperCase()}${name.slice(1)}s`,
+                  value: String(size),
+                })),
+              },
+            ]}
+            value={duration.unit}
+            onValueChange={(unit) => updateInterval(duration.amount, unit)}
+          />
+        </div>
+      </>
+    );
   const { schedule } = timer;
   const days = schedule.days ?? WEEKDAYS;
   return (
     <>
+      {repeats}
       <div className="flex flex-wrap gap-3">
         <Field label="Time">
           <Input
-            autoFocus
+            autoFocus={!switched}
             type="time"
             value={schedule.time}
             onChange={(e) =>
@@ -126,29 +185,7 @@ function Schedule({
           />
         </div>
       </div>
-      <Select
-        label="Repeats"
-        variant="field"
-        groups={[
-          {
-            label: "Repeats",
-            options: [
-              { value: "all", label: "Every day" },
-              { value: "some", label: "Selected days" },
-            ],
-          },
-        ]}
-        value={daily ? "all" : "some"}
-        onValueChange={(option) => {
-          setDaily(option === "all");
-          if (option === "all")
-            change({
-              ...timer,
-              schedule: { time: schedule.time, time_zone: schedule.time_zone },
-            });
-        }}
-      />
-      {!daily && (
+      {mode === "some" && (
         <fieldset className="grid gap-2">
           <legend>Repeat on</legend>
           <div className="flex flex-wrap gap-3">
@@ -192,36 +229,51 @@ function Schedule({
 
 function preview(
   timer: TimerWatch,
+  prior: TimerWatch,
   agent: Agent,
   slug: string,
-  changed: boolean,
+  now: number,
 ) {
-  const now = Date.now() / 1000;
-
+  const state = agent.timers[slug];
+  if (state?.delivery === "handing-off")
+    return "A wake is already in progress. Saving won’t cancel it.";
   const interest = agent.attention[`interest/${timer.interest_id}`]?.value;
   if (!timer.enabled) return "This timer will stay off.";
   if (interest?.type === "interest" && interest.paused)
     return "This Interest is paused.";
   if (!agent.attentionEnabled) return "Attention is off.";
-  const next =
-    timer.schedule && changed
-      ? nextCalendarOccurrence(timer.schedule, Math.max(now, timer.armed_at))
-      : timerState(timer, agent.timers[slug], now).nextDue;
+  const result = editedTimerState(timer, state, now, prior);
+  const next = result.nextDue;
   if (timer.expires_at !== null && next >= timer.expires_at)
-    return "This timer expires before its next run.";
-  if (next <= now && timer.schedule) return "The current run is overdue.";
+    return "This timer expires before its next wake.";
+  if (timerSpent(timer, result, now)) return "No wakes remain on this timer.";
+  const keepsWake =
+    !timer.schedule &&
+    !prior.schedule &&
+    (!state || state.armedAt === timer.armed_at);
   if (next <= now)
-    return "The next run is overdue. The new interval starts after it runs.";
-  const date = new Date(next * 1000).toLocaleString(undefined, {
-    dateStyle: "medium",
-    timeStyle: "short",
-    timeZone: timer.schedule?.time_zone,
-  });
-  return timer.schedule
-    ? `Next scheduled run: ${date} (${timer.schedule.time_zone})`
-    : "The next run stays at " +
-        date +
-        ". The new interval starts after that run.";
+    return keepsWake
+      ? "The next wake is overdue. The new interval starts after that wake."
+      : "The next wake is overdue.";
+  if (
+    !timer.schedule &&
+    prior.schedule &&
+    next === now + timer.interval_secs &&
+    timer.armed_at <= now
+  ) {
+    const { count, unit } = interval(timer.interval_secs);
+    return `Next scheduled wake: ${plural(count, unit)} after saving.`;
+  }
+  const zone =
+    timer.schedule?.time_zone ??
+    Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const date = new Date(next * 1000);
+  if (!Number.isFinite(date.getTime()))
+    return "The next wake is outside the supported date range.";
+  const when = scheduledWake(next, zone);
+  return keepsWake && timer.interval_secs !== prior.interval_secs
+    ? `Next wake stays at ${when}. The new interval starts after that wake.`
+    : `Next scheduled wake: ${when}.`;
 }
 
 export function AttentionEditor({
@@ -245,19 +297,24 @@ export function AttentionEditor({
   const action = useAction();
   const current = agent.attention[slug];
   const conflict = JSON.stringify(current) !== JSON.stringify(object);
+  const now = Math.floor(Date.now() / 1000);
   const latest = current?.value;
   const rebased =
     latest?.type === "interest" && draft.type === "interest"
       ? { ...latest, instructions: draft.instructions }
       : latest?.type === "timer" &&
           draft.type === "timer" &&
+          value.type === "timer" &&
+          latest.armed_at === value.armed_at &&
           latest.max_occurrences !== 1 &&
+          agent.timers[slug]?.delivery !== "uncertain" &&
+          !timerSpent(
+            latest,
+            timerState(latest, agent.timers[slug], now),
+            now,
+          ) &&
           latest.interest_id === draft.interest_id
-        ? latest.schedule && draft.schedule
-          ? { ...latest, schedule: draft.schedule }
-          : !latest.schedule && !draft.schedule
-            ? { ...latest, interval_secs: draft.interval_secs }
-            : undefined
+        ? withTiming(latest, draft.schedule ?? draft.interval_secs)
         : undefined;
   const dirty =
     draft.type === "timer" && value.type === "timer"
@@ -269,7 +326,6 @@ export function AttentionEditor({
     setObject(current);
     setDraft(current.value);
   }
-  const now = Date.now() / 1000;
   const unavailable =
     value.type === "timer" &&
     (agent.timers[slug]?.delivery === "uncertain" ||
@@ -365,11 +421,14 @@ export function AttentionEditor({
                 timer={draft}
                 change={setDraft}
               />
-              {!error && !unavailable && (
-                <p className="text-subtle" role="status">
-                  {preview(draft, agent, slug, dirty)}
-                </p>
-              )}
+              {!error &&
+                !unavailable &&
+                !conflict &&
+                value.type === "timer" && (
+                  <p className="text-subtle" role="status">
+                    {preview(draft, value, agent, slug, now)}
+                  </p>
+                )}
             </>
           )}
         </fieldset>
@@ -407,7 +466,11 @@ export function AttentionEditor({
           </div>
         )}
         {unavailable &&
-          problem("This timer can no longer be rescheduled here.")}
+          problem(
+            agent.timers[slug]?.delivery === "uncertain"
+              ? "Delivery is uncertain. This timer can’t be rescheduled."
+              : "This timer has expired or has no wakes left.",
+          )}
         {problem(action.error)}
       </div>
     </Dialog>

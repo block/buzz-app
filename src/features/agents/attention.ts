@@ -10,6 +10,7 @@ import {
   type CalendarSchedule,
   describeCalendar,
   nextCalendarOccurrence,
+  sameSchedule,
   validTime,
   ianaTimeZone,
   validTimeZone,
@@ -531,6 +532,41 @@ export function timerState(
   }
   return { armedAt: timer.armed_at, nextDue, used };
 }
+/** `state` for the edited `timer`: unchanged unless it was rearmed, or its
+ * calendar schedule changed, which moves the next run to the new schedule's
+ * first time after `now`, or after a future `armed_at`, and keeps the
+ * occurrences already used. */
+export function editedTimerState(
+  timer: TimerWatch,
+  state: TimerState | undefined,
+  now: number,
+  prior: TimerWatch | undefined,
+  schedule?: "rearm" | "restart",
+): TimerState {
+  if (!prior) return timerState(timer, undefined, now);
+  // A missing cache describes the old cadence until this edit takes effect.
+  if (!state) {
+    if (schedule || prior.armed_at !== timer.armed_at)
+      return timerState(timer, undefined, now);
+    state = timerState(prior, undefined, now);
+  }
+  if (
+    !schedule &&
+    state.armedAt === timer.armed_at &&
+    !sameSchedule(prior.schedule, timer.schedule)
+  )
+    return {
+      ...state,
+      nextDue: nextOccurrence(timer, Math.max(now, timer.armed_at)),
+    };
+  if (!schedule && state.armedAt === timer.armed_at) return state;
+  return {
+    armedAt: timer.armed_at,
+    nextDue: nextOccurrence(timer, timer.armed_at),
+    used: schedule === "restart" ? 0 : state.used,
+  };
+}
+
 export function timerSpent(timer: TimerWatch, state: TimerState, now: number) {
   return (
     (timer.expires_at !== null && now >= timer.expires_at) ||

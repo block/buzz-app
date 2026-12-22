@@ -1009,8 +1009,11 @@ Ask an agent to keep an eye on something, such as "tell me when CI finishes on
 this PR." The agent's **Attention** tab lists what it's following, and you can
 pause or delete each item there. For local agents, choose **Edit** beside
 Instructions to update an Interest’s Markdown or **Edit** on a recurring
-timer’s row to change its schedule. Calendar changes move the next run. Interval
-changes take effect after the pending run. Neither resets the run count.
+timer’s row. Choose **Every day**, **Selected days**, or **At an interval**.
+You can switch from every 30 minutes to 9 AM daily and back. Changing an
+existing interval keeps the pending wake. Switching to an interval starts a
+new countdown. Check the preview before saving. Your edits keep the timer’s
+pause state, run count, and activity history.
 Every wake-up costs model tokens. Agents see how often each watch woke them in
 the last 7 days, and, while **Usage** is on, the cost of the turns it ran on
 its own.

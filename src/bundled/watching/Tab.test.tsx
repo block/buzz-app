@@ -10,6 +10,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { agentAvatars } from "../../features/agents/avatar-packs";
 import { stubAnimationPlays } from "../../features/profiles/avatar-animation-testing";
@@ -2215,7 +2216,7 @@ it("hides a hosted agent's tab once its provider stops showing its attention", a
   }
 });
 
-function editingTab(paused = true) {
+function editingTab(paused = true, expires: number | null = null) {
   const interest = {
     slug: "interest/release",
     modifiedAt: 1,
@@ -2239,7 +2240,7 @@ function editingTab(paused = true) {
       armed_at: Math.floor(Date.now() / 1000),
       schedule: { time: "17:00", time_zone: "America/New_York" },
       max_occurrences: null,
-      expires_at: null,
+      expires_at: expires,
     },
   };
   const morning = {
@@ -2306,13 +2307,42 @@ function editingTab(paused = true) {
   };
 }
 
+it("converts a calendar timer without saving its former schedule or promising a wake after expiry", async () => {
+  const user = userEvent.setup();
+  const { timer, save } = editingTab(
+    false,
+    Math.floor(Date.now() / 1000) + 1800,
+  );
+  await user.click(
+    screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
+  );
+  await user.click(screen.getByLabelText("Repeats"));
+  await user.click(
+    await screen.findByRole("option", { name: "At an interval" }),
+  );
+  expect(screen.getByText(/expires before/)).toBeTruthy();
+  const every = screen.getByLabelText("Every");
+  expect((every as HTMLInputElement).value).toBe("1");
+  await user.click(screen.getByLabelText("Unit"));
+  await user.click(await screen.findByRole("option", { name: "Minutes" }));
+  expect(screen.getByText(/1 minute after saving/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Save schedule/ }));
+  const { schedule: _, ...base } = timer.value;
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith("local", {
+      attentionExpected: { [timer.slug]: timer },
+      attention: { [timer.slug]: { ...base, interval_secs: 60 } },
+    }),
+  );
+});
+
 it("previews an existing short interval before validating changes", () => {
   editingTab(false);
   fireEvent.click(
     screen.getByRole("button", { name: /Edit schedule for .*30s/ }),
   );
   const dialog = within(screen.getByRole("dialog"));
-  expect(dialog.getByText(/next run stays/)).toBeTruthy();
+  expect(dialog.getByText(/Next scheduled wake:/)).toBeTruthy();
   fireEvent.change(dialog.getByLabelText("Every"), { target: { value: "20" } });
   expect(dialog.getByText(/one minute/)).toBeTruthy();
   expect(
@@ -2372,6 +2402,7 @@ it("edits only the selected calendar timer and rejects an empty time", async () 
   fireEvent.click(
     screen.getByRole("button", { name: /Edit schedule for .*17:00/ }),
   );
+  expect(screen.getByText(/This Interest is paused/)).toBeTruthy();
   const time = screen.getByLabelText(/^Time$/);
   const submit = screen.getByRole("button", { name: /^Save/ });
   fireEvent.change(time, { target: { value: "" } });

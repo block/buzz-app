@@ -44,6 +44,18 @@ export function recurrence(watch: Extract<Watch, { type: "timer" }>) {
   if (seconds % 60 === 0) return `Every ${seconds / 60}m`;
   return `Every ${seconds}s`;
 }
+export function scheduledWake(at: number, zone: string) {
+  const when = new Date(at * 1000).toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: zone,
+  });
+  return `${when} (${zone})`;
+}
+
 export function describe(
   watch: Watch,
   now = Date.now() / 1000,
@@ -63,7 +75,9 @@ export function describe(
     const when = (at: number) =>
       Number.isNaN(new Date(at * 1000).getTime())
         ? undefined
-        : formatItemTimestamp(at, { withTime: true, nowSeconds: now });
+        : watch.schedule
+          ? scheduledWake(at, watch.schedule.time_zone)
+          : formatItemTimestamp(at, { withTime: true, nowSeconds: now });
     // A run due at or after the deadline never starts; nor does a paused one.
     const fires = watch.expires_at === null || state.nextDue < watch.expires_at;
     const runnable = watch.enabled && !paused && !spent && fires;

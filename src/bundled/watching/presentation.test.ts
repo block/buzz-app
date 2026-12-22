@@ -25,6 +25,22 @@ const timer = (
   ...more,
 });
 
+it("shows the next selected weekday in the calendar's own zone", () => {
+  const now = Date.UTC(2026, 0, 6, 14) / 1000; // Tuesday at 9 AM in New York
+  const { interval_secs: _, ...base } = timer(now, 60);
+  const watch = {
+    ...base,
+    schedule: {
+      time: "09:00",
+      time_zone: "America/New_York",
+      days: ["tue", "thu"],
+    },
+  } as const;
+  expect(describe(watch, now).title).toMatch(
+    /next Thu, Jan 8.*9:00 AM .America\/New_York/,
+  );
+});
+
 it("tells timers on one interval apart by when each runs next", () => {
   const morning = timer(at(10, 1, 8), DAY);
   const evening = timer(at(10, 1, 22), DAY);

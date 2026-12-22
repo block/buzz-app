@@ -38,6 +38,7 @@ import { ActivityExpansion } from "../../features/messages/ActivityExpansion";
 import {
   title,
   heading,
+  recurrence,
   describe,
   channelIcon,
   type Channel,
@@ -54,6 +55,7 @@ export function createWatchComponents({
   const { Destination, WatchActivity } = activity;
   function Subscription({
     edit,
+    interestLabel,
     agent,
     slug,
     watch,
@@ -65,6 +67,7 @@ export function createWatchComponents({
     readOnly = false,
   }: {
     edit(target: EditTarget): void;
+    interestLabel: string;
     agent: Agent;
     slug: string;
     watch: Watch;
@@ -121,6 +124,15 @@ export function createWatchComponents({
       watch.type === "timer"
         ? `${label.text}, ${description.title}`
         : label.text;
+    const cadence =
+      !readOnly &&
+      watch.type === "timer" &&
+      watch.max_occurrences !== 1 &&
+      !description.spent &&
+      !uncertain
+        ? recurrence(watch)
+        : undefined;
+    const metadata = cadence && description.title.slice(cadence.length);
     const completed = sourceCompleted(agent.sourceRuns, agent.attention[slug]);
     // Nothing runs while relay attention is still being read or can't be,
     // as the tab's status line says.
@@ -224,32 +236,33 @@ export function createWatchComponents({
                 className="attention-title text-body-sm text-primary"
                 title={watch.type === "timer" ? description.title : label.text}
               >
-                {watch.type === "timer" ? description.title : label.text}
+                {watch.type === "timer"
+                  ? (cadence ?? description.title)
+                  : label.text}
               </span>
             </button>
-            {!readOnly &&
-              watch.type === "timer" &&
-              watch.max_occurrences !== 1 &&
-              !description.spent &&
-              !uncertain && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`Edit schedule for ${rowName}`}
-                  disabled={action.pending}
-                  onClick={(event) => {
-                    const object = agent.attention[slug];
-                    if (object)
-                      edit({
-                        object,
-                        trigger: event.currentTarget,
-                        label: label.text,
-                      });
-                  }}
-                >
-                  Edit
-                </Button>
-              )}
+            {cadence && (
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`Edit schedule for ${rowName}`}
+                disabled={action.pending}
+                onClick={(event) => {
+                  const object = agent.attention[slug];
+                  if (object)
+                    edit({
+                      object,
+                      trigger: event.currentTarget,
+                      label: interestLabel,
+                    });
+                }}
+              >
+                Edit
+              </Button>
+            )}
+            {metadata && (
+              <span className="text-caption text-subtle">{metadata}</span>
+            )}
           </div>
           {watch.type !== "timer" && (
             <div className="attention-reference">

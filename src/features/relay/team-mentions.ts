@@ -1,8 +1,9 @@
 import { chipLabel } from "../messages/composer-token";
 
-/** One chip that tags a saved team: the body says `@name`, and the message
- * tags each member as usual. Teams are private to their owner, so the tag
- * carries the name and who was tagged at send time, never a team id. */
+/** A saved team tagged as one chip: the body names each member and the message
+ * tags them as usual, so a reader without this tag still shows who is
+ * mentioned. Teams are private to their owner, so the tag carries the name and
+ * who was tagged at send time, never a team id. */
 export const TEAM_MENTION_TAG = "buzz:team";
 
 export type TeamMention = Readonly<{

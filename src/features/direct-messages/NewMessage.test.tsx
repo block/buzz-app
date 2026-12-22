@@ -1276,7 +1276,7 @@ it("sends someone named outside the new DM, or after @., as a reference", async 
   expect(references).toEqual([third.pubkey, fifth.pubkey]);
 });
 
-it("sends a team picked in New message as one tag", async () => {
+it("sends a team picked in New message as its members' names and one tag", async () => {
   const t = setup();
   const [first, , third] = people;
   if (!first || !third) throw new Error("No people");
@@ -1304,6 +1304,9 @@ it("sends a team picked in New message as one tag", async () => {
   );
   await t.user.click(send());
   await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.messages.send.mock.calls[0]?.[1]).toBe(
+    `@${first.name} @${third.name} hello`,
+  );
   expect(signed).toEqual([["buzz:team", "Crew", first.pubkey, third.pubkey]]);
 });
 

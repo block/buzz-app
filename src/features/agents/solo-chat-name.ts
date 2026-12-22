@@ -1,7 +1,6 @@
 import type { RelayData } from "../relay/service";
 import type { RelayEvent } from "../relay/events";
 import { threadReference } from "../relay/thread-reference";
-import { readTeamMentions } from "../relay/team-mentions";
 import { canonicalDetailsName } from "../relay/channel-details-protocol";
 import { profileMentionParts } from "../messages/profile-mentions";
 import { profileKey } from "../profiles/target";
@@ -107,7 +106,6 @@ export async function nameSoloChat(
       mentions: original.tags
         .filter(([key]) => key === "p")
         .map((tag) => tag[1] ?? ""),
-      teamMentions: readTeamMentions(original.tags),
     },
     session.profiles.snapshot(),
     session.agentChoices.snapshot().identities,

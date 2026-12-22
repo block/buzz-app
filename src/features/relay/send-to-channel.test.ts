@@ -2,7 +2,9 @@ import { assert, expect, it, vi } from "vitest";
 import {
   namedWithoutNotifying,
   profileMentionParts,
+  renderedProfileMentionParts,
 } from "../messages/profile-mentions";
+import { collapseTeams } from "../messages/team-chips";
 import { createMessages } from "./messages";
 import {
   messageTokenTags,
@@ -78,7 +80,7 @@ it("signs a fresh top-level message and folds its provenance, emoji, attachment 
 it("keeps a tagged team whole without notifying its members again", async () => {
   const mate = keypair();
   const members = [other.pubkey, mate.pubkey];
-  const tagged = message(author, "channel", "@Ops Crew look", 2, [
+  const tagged = message(author, "channel", "@Ada @Mate look", 2, [
     ["e", root.id, "", "reply"],
     ["p", other.pubkey],
     ["mention", mate.pubkey],
@@ -96,9 +98,15 @@ it("keeps a tagged team whole without notifying its members again", async () => 
   expect(event.tags.some(([name]) => name === "p")).toBe(false);
   const shared = foldMessages("channel", other.pubkey, [event])[0];
   assert.exists(shared);
-  expect(profileMentionParts(shared, undefined)).toContainEqual(
+  const profiles = new Map([
+    [other.pubkey, { name: "Ada" }],
+    [mate.pubkey, { name: "Mate" }],
+  ]);
+  expect(
+    collapseTeams(renderedProfileMentionParts(shared, profiles), shared),
+  ).toContainEqual(
     expect.objectContaining({
-      text: "@Ops Crew",
+      text: "@Ada @Mate",
       team: { name: "Ops Crew", members },
     }),
   );

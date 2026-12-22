@@ -15,7 +15,6 @@ import { avatarMedia } from "../../shared/avatar-source";
 import type { RelaySession } from "../relay/session";
 import type { ComposerSession } from "./composer-session";
 import type { ChannelList, ChannelSummary, Profile } from "../relay/contracts";
-import type { TeamMention } from "../relay/team-mentions";
 import { mentionedChannels, messageReferences } from "./message-references";
 import { MessageLink } from "../conversation/MessageLink";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -189,34 +188,34 @@ export function ProfileMention({
   );
 }
 /** A tagged team's chip, as messages show it: the team's name as sent, with
- * an agent mention's look. `team.members` are the keys the message tagged,
- * in tag order. A button with no action of its own, so a peek can take it as
+ * an agent mention's look. It stands for its members' names in the text;
+ * `copied` is what a copy of it keeps of them. A button with no action of its own, so a peek can take it as
  * its trigger: extra props and `ref` go to the button. Inert previews draw a
  * span. A `reference` is a team whose message notified none of its members. */
 export function TeamMentionChip({
-  text,
-  team,
+  name,
+  copied,
   reference = false,
   interactive = true,
   ...rest
 }: {
-  text: string;
-  team: TeamMention;
+  name: string;
+  copied: string;
   reference?: boolean;
   interactive?: boolean;
 } & Omit<ComponentPropsWithRef<"button">, "children">) {
   const chip = {
     className: styles.link,
     "data-mention-kind": "agent",
-    "data-team-mention": team.name,
+    "data-buzz-team": copied,
     "data-mention-reference": reference ? "" : undefined,
-    title: reference ? `${team.name} wasn't notified` : undefined,
+    title: reference ? `${name} wasn't notified` : undefined,
     // Selection copy reads the label as the text it shows.
-    "data-mention-name": team.name,
+    "data-mention-name": name,
   };
-  const label = <MentionLabel agent label={text.slice(1)} />;
+  const label = <MentionLabel agent label={name} />;
   return interactive ? (
-    <button type="button" aria-label={`Team ${team.name}`} {...rest} {...chip}>
+    <button type="button" aria-label={`Team ${name}`} {...rest} {...chip}>
       {label}
     </button>
   ) : (

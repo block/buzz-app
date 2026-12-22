@@ -204,9 +204,7 @@ import styles from "./Messages.module.css";
 import { messageViewKey } from "./view-key";
 import { isEmojiOnly, usesLargeEmojiPresentation } from "./emoji-size";
 import {
-  draftRevision,
   draftTeams,
-  savedDraft,
   withoutSpans,
   legacyFollowupDraft,
   MAX_DRAFT_GIFS,
@@ -1011,7 +1009,7 @@ function Composer({
         pending.draft === draftAtRevision.current
           ? revision.current
           : undefined;
-      const raw = saved ?? draftRevision(pending.draft);
+      const raw = saved ?? JSON.stringify(pending.draft);
       const cursor =
         saved == null
           ? draftRetirementCursor(scope, draftKey)
@@ -1039,7 +1037,7 @@ function Composer({
     operation: Parameters<typeof traceDraft>[2],
     expected: string | null | undefined,
     current: string | null | undefined,
-    next = draftRevision(valueRef.current),
+    next = JSON.stringify(valueRef.current),
   ) {
     traceDraft(scope, draftKey, operation, diagnosticEditor, {
       expected,
@@ -1075,7 +1073,7 @@ function Composer({
     if (
       !conflictDraft.current &&
       (viewRevision(scope, draftKey) !== null ||
-        draftRevision(draft) !== revision.current)
+        JSON.stringify(draft) !== revision.current)
     ) {
       conflictDraft.current = { draft };
       flushConflict();
@@ -1717,7 +1715,7 @@ function Composer({
     if (submission) {
       // Submission recovery checks the durable prompt before restoring a
       // rejected send. It must see newer edits made in another window.
-      unsavedDraft.current = !writeView(scope, draftKey, savedDraft(stored));
+      unsavedDraft.current = !writeView(scope, draftKey, stored);
       setSubmissionUnsaved(unsavedDraft.current);
       submission.unsaved?.(
         unsavedDraft.current || unsavedPicks.current.size > 0,
@@ -1747,7 +1745,7 @@ function Composer({
     const currentPurgeToken = viewScopePurgeToken(scope);
     if (currentPurgeToken !== undefined && currentPurgeToken !== purgeToken)
       return "changed";
-    const serialized = draftRevision(next);
+    const serialized = JSON.stringify(next);
     const current = viewRevision(scope, draftKey);
     diagnose("persist", expected, current, serialized);
     if (acceptedDraft?.retiredByOwner && current === undefined) {
@@ -2465,7 +2463,7 @@ function Composer({
         if (current !== undefined) {
           setAccepted(undefined);
           loadSaved(current);
-          if (!stickyPicks && restored && current === draftRevision(restored))
+          if (!stickyPicks && restored && current === JSON.stringify(restored))
             setPicks(recoveredPicks ?? {});
         }
         return;
@@ -2477,7 +2475,7 @@ function Composer({
         return;
       }
       diagnose("reconcile", revision.current, current);
-      const recovering = !!restored && current === draftRevision(restored);
+      const recovering = !!restored && current === JSON.stringify(restored);
       if (current === revision.current) {
         // The storage listener usually loads the recovered revision before
         // its notification arrives.
@@ -2511,7 +2509,7 @@ function Composer({
       ) {
         const pending = cancelDraftSave();
         // Two windows can independently arrive at the same draft before saving.
-        if (pending && current === draftRevision(pending.draft)) {
+        if (pending && current === JSON.stringify(pending.draft)) {
           revision.current = current;
           draftAtRevision.current = pending.draft;
           savedCursor.current = draftRetirementCursor(scope, draftKey);
@@ -2581,7 +2579,7 @@ function Composer({
     // to a replacement written while the composer was away.
     const missed = missedRecovery.get(session)?.get(recoveryKey);
     if (missed) {
-      if (viewRevision(scope, draftKey) === draftRevision(missed.draft))
+      if (viewRevision(scope, draftKey) === JSON.stringify(missed.draft))
         receiveRecovery(missed);
       else takeMissedRecovery(session, recoveryKey);
     }
@@ -4584,7 +4582,7 @@ function Composer({
           );
         if (!tokens.length && !teams.length) return publish();
         // A detached window's relay connection would drop the chips. A team
-        // chip there goes out as its text, still tagging every member.
+        // sent there reads as its members' own mentions.
         const main = fullSession(sender);
         if (!main && tokens.length)
           throw new Error("Send chips from the main window.");
@@ -4916,7 +4914,7 @@ function Composer({
             // restored. A later edit belongs to its author, not this job.
             if (!flushPendingDraft(scope, draftKey)) return "conflict";
             const current = viewRevision(scope, draftKey);
-            const capturedRevision = draftRevision(captured);
+            const capturedRevision = JSON.stringify(captured);
             const cleared = (raw: string | null | undefined) => {
               if (!raw) return false;
               try {
@@ -4943,7 +4941,7 @@ function Composer({
                   JSON.stringify(next.forward) ||
                 JSON.stringify(valueRef.current.gifs ?? []) !==
                   JSON.stringify(next.gifs ?? [])) &&
-              draftRevision(valueRef.current) !== capturedRevision
+              JSON.stringify(valueRef.current) !== capturedRevision
             )
               return "conflict";
             if (
@@ -4956,7 +4954,7 @@ function Composer({
               ) &&
               !(
                 live.current &&
-                current === draftRevision(valueRef.current) &&
+                current === JSON.stringify(valueRef.current) &&
                 valueRef.current.text === next.text &&
                 JSON.stringify(valueRef.current.recipients) ===
                   JSON.stringify(next.recipients) &&
@@ -4979,8 +4977,7 @@ function Composer({
             if (target.snapshot().length) return "conflict";
             if (
               current !== capturedRevision &&
-              replaceView(scope, draftKey, current, savedDraft(captured)) !==
-                "saved"
+              replaceView(scope, draftKey, current, captured) !== "saved"
             )
               return false;
             if (!target.adopt(files)) return false;

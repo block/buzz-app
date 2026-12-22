@@ -33,12 +33,12 @@
 
   .inline-chip[data-kind="person"],
   .inline-chip[data-kind="agent"],
-  .inline-chip[data-kind="team"] {
+  .inline-chip[data-kind="group"] {
     border-radius: var(--mention-radius, var(--radius-pill));
   }
 
   .inline-chip[data-kind="agent"],
-  .inline-chip[data-kind="team"],
+  .inline-chip[data-kind="group"],
   [data-mention-kind="agent"] {
     --mention-radius: 0.4em;
     @supports (corner-shape: squircle) {
@@ -51,7 +51,7 @@
     .inline-chip:is(
       [data-kind="person"],
       [data-kind="agent"],
-      [data-kind="team"]
+      [data-kind="group"]
     ) {
     padding-inline-start: var(--space-half);
   }
@@ -172,9 +172,9 @@
     background-color: var(--affordance-mention);
   }
 
-  /* A team never has a picture to bring them, so it takes a pictured
+  /* A group never has a picture to bring them, so it takes a pictured
      mention's fill and weight itself, to read like the agents beside it. */
-  .inline-chip[data-kind="team"]:where(:not([data-muted])) {
+  .inline-chip[data-kind="group"]:where(:not([data-muted])) {
     background-color: var(--affordance-mention);
   }
 
@@ -200,7 +200,7 @@
     white-space: nowrap;
   }
 
-  .inline-chip[data-kind="team"] .inline-chip-label {
+  .inline-chip[data-kind="group"] .inline-chip-label {
     letter-spacing: var(--text-message--letter-spacing);
     font-weight: var(--type-weight-medium);
   }

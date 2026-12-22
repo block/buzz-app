@@ -60,7 +60,6 @@ import {
 } from "../markdown/parse-cost";
 import { InlineText } from "../conversation/InlineText";
 import type { ChannelMessage, Profile } from "../relay/contracts";
-import type { TeamMention } from "../relay/team-mentions";
 import {
   emojiMatches,
   isNumericTimeShortcode,
@@ -88,6 +87,7 @@ import {
   recentResults,
   type PreparedMarkdown,
 } from "./markdown-preparation";
+import { collapseTeams, copiedTeam, type TeamPart } from "./team-chips";
 import type { MediaSize } from "../relay/transport";
 
 type MarkdownNode = {
@@ -106,12 +106,7 @@ type MarkdownNode = {
   };
 };
 
-type InlinePart = {
-  text: string;
-  target?: string | undefined;
-  team?: TeamMention | undefined;
-  literal?: boolean;
-};
+type InlinePart = TeamPart & { literal?: boolean };
 export type ProtectedContent = {
   content: string;
   prefix: string;
@@ -190,7 +185,10 @@ export function protectInlineContent(
     return `${start}${parts.length - 1}${end}`;
   };
   let offset = 0;
-  const content = renderedProfileMentionParts(row, profiles, agents, prepared)
+  const content = collapseTeams(
+    renderedProfileMentionParts(row, profiles, agents, prepared),
+    row,
+  )
     .map((segment) => {
       const start = offset;
       offset += segment.text.length;
@@ -508,7 +506,18 @@ function remarkInlineContent(protectedContent: ProtectedContent) {
               "data-inline-text": part.text,
               ...(part.literal ? { "data-literal-text": "true" } : {}),
               ...(part.target ? { "data-profile-target": part.target } : {}),
-              ...(part.team ? { "data-team-mention": part.team.name } : {}),
+              ...(part.team
+                ? {
+                    "data-team-mention": part.team.name,
+                    "data-buzz-team": copiedTeam(
+                      part.team.members.map((pubkey) => ({
+                        pubkey,
+                        name: part.names?.get(pubkey) ?? "",
+                      })),
+                      part.team.name,
+                    ),
+                  }
+                : {}),
             },
           },
         }));
@@ -871,18 +880,20 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
           "data-inline-text": text,
           "data-profile-target": target,
           "data-team-mention": teamName,
+          "data-buzz-team": copied,
           "data-literal-text": literalText,
         } = props as typeof props & {
           "data-inline-text"?: unknown;
           "data-profile-target"?: unknown;
           "data-team-mention"?: unknown;
+          "data-buzz-team"?: unknown;
           "data-literal-text"?: unknown;
         };
         const team =
           typeof teamName === "string"
             ? row.teamMentions?.find((item) => item.name === teamName)
             : undefined;
-        if (team && typeof text === "string") {
+        if (team && typeof copied === "string") {
           const unnotified = team.members.filter((key) =>
             namedWithoutNotifying(row, key),
           );
@@ -892,8 +903,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
               key={`${scope}:${session?.viewer}`}
               trigger={
                 <TeamMentionChip
-                  text={text}
-                  team={team}
+                  name={team.name}
+                  copied={copied}
                   reference={reference}
                 />
               }
@@ -910,8 +921,8 @@ const PreparedMessageMarkdown = memo(function PreparedMessageMarkdown({
             />
           ) : (
             <TeamMentionChip
-              text={text}
-              team={team}
+              name={team.name}
+              copied={copied}
               reference={reference}
               interactive={false}
             />

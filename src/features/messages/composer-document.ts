@@ -330,6 +330,15 @@ export function composerTeam(value: unknown, source: unknown) {
     return null;
   return value as ComposerTeam;
 }
+/** The team a copied chip says it is; anyone can write one, so paste vets it. */
+export function readCopiedTeam(copied: string | null) {
+  try {
+    const team = JSON.parse(copied ?? "");
+    return composerTeam(team, `@${team?.name}`);
+  } catch {
+    return null;
+  }
+}
 /** `team` with only the members `keep` admits: itself when it loses none,
  * `null` when none are left. */
 export function teamKeeping(
@@ -1026,8 +1035,7 @@ function read(
           return;
       }
     }
-    // A saved team is its members' chips; the limit applies once regrouped.
-    if (length > limit * 2) return;
+    if (length > limit) return;
     if (node.content !== undefined) {
       if (!Array.isArray(node.content)) return;
       for (const child of node.content)
@@ -1038,11 +1046,7 @@ function read(
     const doc = regroupTeams(composerSchema.nodeFromJSON(value.content));
     if (doc.type !== composerSchema.nodes.doc) return;
     doc.check();
-    let size = 0;
-    doc.descendants((node) => {
-      size += (node.text ?? node.attrs.source ?? "").length;
-    });
-    return size > limit ? undefined : doc;
+    return doc;
   } catch {
     return;
   }

@@ -4,7 +4,6 @@ import {
 } from "./markdown-preparation";
 import type { AgentLibrary } from "../agents/library";
 import type { ChannelMessage, Profile } from "../relay/contracts";
-import type { TeamMention } from "../relay/team-mentions";
 import { profileTarget } from "../profiles/target";
 
 /** The username the relay verified for `profile` on a completed check. A
@@ -60,16 +59,8 @@ export const bindsProfileMentions = (
   !row.edited &&
   (row.mentions.length > 0 || (row.mentionReferences?.length ?? 0) > 0);
 
-type Part = {
-  text: string;
-  target?: string | undefined;
-  /** A saved team's `@name`, tagged as one chip. */
-  team?: TeamMention | undefined;
-};
+type Part = { text: string; target?: string | undefined };
 /** Display only: signed recipients bound by an unedited body's exact known names.
- * A person's qualified `@Name (<hex>)` binds first, then the longest name of a
- * tagged team or person. A team wins a tie: sends qualify a person who shares
- * its name.
  * This does not infer notification intent or resolve a name against a directory. */
 export function profileMentionParts(
   row: Pick<
@@ -80,8 +71,7 @@ export function profileMentionParts(
     | "mentions"
     | "mentionReferences"
     | "mentionLabels"
-  > &
-    Partial<Pick<ChannelMessage, "teamMentions">>,
+  >,
   profiles: ReadonlyMap<string, Profile> | undefined,
   agents: AgentLibrary["identities"] = [],
 ): Part[] {
@@ -141,9 +131,6 @@ export function profileMentionParts(
   }
   // Ambiguous long names must still consume their span, never fall back to a prefix.
   const candidates = [...names].sort(([a], [b]) => b.length - a.length);
-  const teams = [...(row.teamMentions ?? [])].sort(
-    (a, b) => b.name.length - a.name.length,
-  );
   const parts: Part[] = [];
   const linkEnd = linkEnds(text);
   let plain = 0;
@@ -182,13 +169,6 @@ export function profileMentionParts(
       plain = i = bound.end;
       continue;
     }
-    const team = teams.find(
-      ({ name }) =>
-        text.startsWith(name, i + 1) &&
-        !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
-        !QUALIFIER.test(text.slice(i + 1 + name.length)) &&
-        !spansSeam(i, i + 1 + name.length),
-    );
     const fits = (name: string) =>
       !/[\p{L}\p{N}_]/u.test(text[i + 1 + name.length] ?? "") &&
       !(
@@ -243,14 +223,6 @@ export function profileMentionParts(
             handles.get(handle) as ReadonlySet<string>,
           ]
         : named;
-    // The longest name wins across teams and people, and a team wins a tie.
-    if (team && (candidate?.[0].length ?? 0) <= team.name.length) {
-      const end = i + 1 + team.name.length;
-      if (i > plain) parts.push({ text: text.slice(plain, i) });
-      parts.push({ text: text.slice(i, end), team });
-      plain = i = end;
-      continue;
-    }
     if (!candidate) {
       i++;
       continue;
@@ -298,7 +270,7 @@ export function renderedProfileMentionParts(
     offset += part.text.length;
     while ((prepared.literalRanges[rangeIndex]?.end ?? Infinity) <= start)
       rangeIndex++;
-    return (part.target || part.team) &&
+    return part.target &&
       (prepared.literalRanges[rangeIndex]?.start ?? Infinity) < offset
       ? { text: part.text }
       : part;

@@ -44,10 +44,10 @@ function chatTitle(
   for (const recipient of [...draft.recipients].sort(
     (a, b) => a.start - b.start,
   )) {
-    // A team chip is not one agent's name.
-    if (recipient.team !== undefined) break;
+    // A team's members share its span, and each is named in the text.
+    const named = recipient.team !== undefined && recipient.end === draftStart;
     if (
-      recipient.start < draftStart ||
+      (recipient.start < draftStart && !named) ||
       draft.text.slice(draftStart, recipient.start).trim()
     )
       break;

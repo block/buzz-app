@@ -75,7 +75,7 @@ it("drops leading namesake tags with their full-key qualifiers", () => {
   expect(startingChatTitle(draft)).toBe("fix the build");
 });
 
-it("keeps a leading team tag, so Solo naming matches the sent text", () => {
+it("drops a leading team tag, which the sent text spells as its members' names", () => {
   const member = (pubkey: string, name: string, team: string) => ({
     pubkey: pubkey.repeat(64),
     name,
@@ -92,14 +92,8 @@ it("keeps a leading team tag, so Solo naming matches the sent text", () => {
         }),
       ),
     );
-  expect(title("@crew do X", "crew")).toBe("@crew do X");
-  expect(
-    isStartingChatTitle(title("@crew do X", "crew"), {
-      text: "@crew do X",
-      recipients: [],
-    }),
-  ).toBe(true);
-  expect(title("@Ann's team do X", "Ann's team")).toBe("@Ann's team do X");
+  expect(title("@crew do X", "crew")).toBe("do X");
+  expect(title("@Ann's team do X", "Ann's team")).toBe("do X");
 });
 
 it("strips leading same-community HTTPS /open/ links from titles while keeping other origins and matching legacy defaults", () => {

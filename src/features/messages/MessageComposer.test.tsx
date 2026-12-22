@@ -305,7 +305,7 @@ let composerStrictMode = true;
 
 const hiddenDms = Object.freeze({ status: "idle", hidden: [] });
 
-it("a team pick is one chip even when a member's name starts it, and the sent message tags the team", async () => {
+it("a team pick is one chip even when a member's name starts it, and the sent message names each member and tags the team", async () => {
   const publishes: ComposerCompletionProps["publish"][] = [];
   function Completion({ publish }: ComposerCompletionProps) {
     useLayoutEffect(() => {
@@ -361,7 +361,9 @@ it("a team pick is one chip even when a member's name starts it, and the sent me
   });
   h.submit();
   await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
-  expect(h.messages.send.mock.calls[0]?.[1]).toBe("Hi @Honey Crew ");
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe(
+    `Hi @Honey (${first.pubkey}) @Honey (${second.pubkey}) `,
+  );
   expect(h.messages.send.mock.calls[0]?.[2]).toEqual([
     first.pubkey,
     second.pubkey,
@@ -19977,40 +19979,6 @@ it("counts a team chip once when deciding whether a draft has prose to keep", ()
     expect(h.commands().replaceRecipientsIfEmpty?.([second])).toBe(false),
   );
   expect(h.input()).toHaveValue(text);
-});
-
-it("saves a long team draft for builds without teams and reopens it as one chip", () => {
-  const prose = "x".repeat(15_900);
-  writeView("scope", "draft:channel", {
-    text: `@Honey Crew ${prose}`,
-    recipients: Array.from({ length: 12 }, (_, i) => ({
-      pubkey: i.toString(16).padStart(64, "0"),
-      name: `Agent number ${i}`,
-      team: "Honey Crew",
-      start: 0,
-      end: 11,
-    })),
-  });
-  const h = mount();
-  act(() => h.commands().insertMention(first));
-  const shown = h.input().value;
-  h.unmount();
-  const stored = readView<ReturnType<typeof mentionDraft>>(
-    "scope",
-    "draft:channel",
-    {
-      text: "",
-      recipients: [],
-    },
-  );
-  // What a build that refuses the longer document reads instead.
-  expect(stored.text).toMatch(/^@Honey @Agent number 0 @Agent number 1 /);
-  const { document: _document, ...rest } = stored;
-  expect(mentionDraft(rest).recipients).toHaveLength(13);
-  const again = mount();
-  expect(again.input()).toHaveValue(shown);
-  expect(shown).toMatch(/^@Honey @Honey Crew x/);
-  expect(again.queryByRole("button", { name: /use saved/i })).toBeNull();
 });
 
 function folderChips() {

@@ -11,7 +11,7 @@ import { profileKey, profileTarget } from "../profiles/target";
 import { safeLinkUrl } from "../relay/message-content";
 import {
   composerSchema,
-  composerTeam,
+  readCopiedTeam,
   projectComposerDocument,
 } from "./composer-document";
 import {
@@ -195,18 +195,17 @@ function serialize(
     return format === "html"
       ? `<span data-spoiler="">${spoilerDelimiter}${inner}${spoilerDelimiter}</span>`
       : `||${inner}||`;
-  // The composer's own team chip keeps its members for this app's paste.
+  // A team chip copies as its members' names, and keeps who they are for this
+  // app's paste.
   const copied = node.getAttribute("data-buzz-team");
-  if (copied !== null)
-    return whole(node, range)
-      ? format === "html"
-        ? `<span data-buzz-team="${escapeHtml(copied)}">${escapeHtml(node.textContent ?? "")}</span>`
-        : text(node.textContent ?? "", format)
-      : inner;
-  // A team chip copies as the `@name` it was sent as; it pastes as text.
-  const team = node.getAttribute("data-team-mention");
-  if (team !== null)
-    return whole(node, range) ? text(`@${team}`, format) : inner;
+  const team = readCopiedTeam(copied);
+  if (copied !== null && team) {
+    if (!whole(node, range)) return inner;
+    const names = team.members.map(({ name }) => `@${name}`).join(" ");
+    return format === "html"
+      ? `<span data-buzz-team="${escapeHtml(copied)}">${escapeHtml(names)}</span>`
+      : text(names, format);
+  }
   const target = node.getAttribute("data-profile-target");
   if (target !== null)
     return whole(node, range) && profileKey(target)
@@ -511,16 +510,8 @@ export function copyDocument(
       tag: "span[data-buzz-team]",
       node: "token",
       getAttrs: (element) => {
-        try {
-          const source = element.textContent ?? "";
-          const team = composerTeam(
-            JSON.parse(element.getAttribute("data-buzz-team") ?? ""),
-            source,
-          );
-          return team ? { source, team } : false;
-        } catch {
-          return false;
-        }
+        const team = readCopiedTeam(element.getAttribute("data-buzz-team"));
+        return team ? { source: `@${team.name}`, team } : false;
       },
     },
     {

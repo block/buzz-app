@@ -5,9 +5,7 @@ import {
   legacyFollowupDraft,
   mentionDraft,
   followupDraft,
-  draftRevision,
   draftTeams,
-  savedDraft,
 } from "./mention-draft";
 import { typedDraft } from "./composer-testing";
 import { composerMarkdown } from "./composer-markdown";
@@ -304,75 +302,4 @@ it("a team chip saves each member once, restores as one chip, and an older build
     members.map(({ pubkey, name }) => [pubkey, name]),
   );
   expect(read.recipients.every((person) => person.explicit)).toBe(true);
-});
-
-it("a team draft its member chips take past the limit keeps every member in an older build", () => {
-  const mic = "d".repeat(64),
-    ada = "e".repeat(64),
-    bob = "f".repeat(64);
-  const team = { team: "Crew", explicit: true as const };
-  const draft = (prose: string) => {
-    const text = `@Bob @Crew and @Crew @Bob ${prose}`;
-    return typedDraft({
-      text,
-      recipients: [
-        { pubkey: bob, name: "Bob", start: 0, end: 4 },
-        { ...team, pubkey: mic, name: "Mic", start: 5, end: 10 },
-        { ...team, pubkey: ada, name: "Ada", start: 5, end: 10 },
-        { ...team, pubkey: mic, name: "Mic", start: 15, end: 20 },
-        { ...team, pubkey: ada, name: "Ada", start: 15, end: 20 },
-        { pubkey: bob, name: "Bob", start: 21, end: 25 },
-      ],
-    });
-  };
-  const short = draft("hi");
-  expect(savedDraft(short)).toBe(short);
-  const long = draft("x".repeat(16000 - 26));
-  expect(long.text).toHaveLength(16000);
-  const stored = JSON.parse(draftRevision(long));
-  // This build reads the document, so the teams are still one chip each.
-  expect(mentionDraft(stored).text).toBe(long.text);
-  expect(draftTeams(mentionDraft(stored))).toEqual([
-    { name: "Crew", members: [mic, ada] },
-  ]);
-  // An older build refuses the longer document and reads the rest.
-  const { document: _document, ...rest } = stored;
-  const older = mentionDraft(rest);
-  expect(older.text.slice(0, 40)).toBe(
-    "@Bob @Mic @Ada and @Mic @Ada @Bob xxxxxx",
-  );
-  expect(
-    older.recipients
-      .map(({ pubkey, start, end, explicit, team }) => [
-        pubkey,
-        older.text.slice(start, end),
-        explicit,
-        team,
-      ])
-      .sort(),
-  ).toEqual(
-    [
-      [bob, "@Bob", undefined, undefined],
-      [bob, "@Bob", undefined, undefined],
-      [mic, "@Mic", true, undefined],
-      [mic, "@Mic", true, undefined],
-      [ada, "@Ada", true, undefined],
-      [ada, "@Ada", true, undefined],
-    ].sort(),
-  );
-});
-
-it("qualifies a person who shares a tagged team's name, in any case, and nobody else", () => {
-  const mic = "d".repeat(64),
-    crew = "e".repeat(64),
-    lead = "f".repeat(64);
-  const draft = typedDraft({
-    text: "@Crew @crew @Crew Lead",
-    recipients: [
-      { pubkey: mic, name: "Mic", team: "Crew", start: 0, end: 5 },
-      { pubkey: crew, name: "crew", start: 6, end: 11 },
-      { pubkey: lead, name: "Crew Lead", start: 12, end: 22 },
-    ],
-  });
-  expect(composerMarkdown(draft)).toBe(`@Crew @crew (${crew}) @Crew Lead`);
 });

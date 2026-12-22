@@ -5,6 +5,7 @@
 //   ?theme=dark
 import { createRoot } from "react-dom/client";
 import { MessageMarkdown } from "../../src/features/messages/MessageMarkdown";
+import { emptyReferenceDirectory } from "../../src/features/messages/ReferenceText";
 import type { RelaySession } from "../../src/features/relay/session";
 import "../../src/shared/styles/globals.css";
 
@@ -63,6 +64,16 @@ const profiles = new Map(
         ],
   ),
 );
+// As a send writes them; the third is bound by a name the agent library has.
+const written = (pubkey: string, index: number) =>
+  `@${profiles.get(pubkey)?.name ?? names[index]}`;
+const directory = {
+  ...emptyReferenceDirectory,
+  agents: members.slice(2, 3).map((pubkey) => ({
+    pubkey,
+    name: names[2] as string,
+  })),
+};
 const statuses = ["online", "away", "offline", "unknown"] as const;
 const none = () => () => {};
 const session = {
@@ -100,7 +111,7 @@ if (root)
             authorId: key(40),
             createdAt: 0,
             channelId: "fixture",
-            content: "Could @Spy Kids take a look at the launch plan?",
+            content: `Could ${members.map(written).join(" ")} take a look at the launch plan?`,
             mentions: members.slice(0, notified),
             mentionReferences: members.slice(notified),
             teamMentions: [{ name: "Spy Kids", members }],
@@ -111,6 +122,7 @@ if (root)
             replyCount: 0,
           }}
           session={session}
+          directory={directory}
           participantProfiles={profiles}
           canOpenLink={() => true}
           onOpenLink={(target) => {

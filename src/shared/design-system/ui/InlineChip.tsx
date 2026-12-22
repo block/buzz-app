@@ -19,7 +19,7 @@ import { Avatar } from "./Avatar";
 import { PreviewCard } from "./PreviewCard";
 
 /**
- * A reference to a person, agent, team, channel, message, or link, shown inline in a
+ * A reference to a person, agent, group, channel, message, or link, shown inline in a
  * sentence. A resolved chip composes PreviewCard; `onActivate` is reserved for
  * a surface that owns an explicit persistent view.
  */
@@ -69,7 +69,7 @@ export function InlineChip({
   onActivate?: (address: ChipAddress) => void;
   /**
    * An editable surface's remove action for a resolved, inert person, agent
-   * or team chip. Pointing at the chip swaps its leading artwork for an X; the X is
+   * or group chip. Pointing at the chip swaps its leading artwork for an X; the X is
    * pointer-only, since the surface's own keys (Backspace) already remove it.
    */
   onRemove?: ((address: ChipAddress) => void) | undefined;
@@ -177,7 +177,7 @@ export function InlineChip({
       !face.loading &&
       (address.kind === "person" ||
         address.kind === "agent" ||
-        address.kind === "team");
+        address.kind === "group");
     if (!removable) return chip;
     // The chip itself stays exactly as above: WebKit's native word motion
     // stops at a chip with any other role. The X is its sibling, laid over
@@ -238,6 +238,6 @@ function accessibleKind(kind: ChipKind): string {
   if (kind === "agent") return "Agent";
   if (kind === "message") return "Message";
   if (kind === "link") return "Link";
-  if (kind === "team") return "Team";
+  if (kind === "group") return "Team";
   return "Person";
 }

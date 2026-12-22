@@ -120,32 +120,6 @@ it("recognizes a clean starting title from signed recipient tags without strippi
   expect(save).toHaveBeenCalledOnce();
 });
 
-it("recognizes a starting title that opens with a team whose name starts with a member's", async () => {
-  const sent = {
-    ...event,
-    content: "@Agent Crew fix login",
-    tags: [...event.tags, ["buzz:team", "Agent Crew", first, second]],
-  };
-  const save = vi.fn();
-  const relay = connection(() => ({
-    status: "ready",
-    viewer: owner,
-    session: {
-      channels: soloChannels,
-      read: async () => [sent],
-      profiles: { snapshot: () => new Map([[first, { name: "Agent" }]]) },
-      agentChoices: { snapshot: () => ({ identities: [] }) },
-      channelDetails: {
-        available: true,
-        load: async () => ({ name: "@Agent Crew fix login", canEdit: true }),
-        save,
-      },
-    },
-  }));
-  await nameSoloChat(relay, owner, first, sent, "Useful title");
-  expect(save).toHaveBeenCalledOnce();
-});
-
 it.each(["bold", "bullet_list"])(
   "a %s first draft and its sent message agree on the starting title",
   async (format) => {

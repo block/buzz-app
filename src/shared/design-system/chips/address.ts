@@ -20,8 +20,8 @@
  * The design draws the first five. Version 1's picker only *offers* the
  * first three — a message or link chip arrives by another route (referencing a
  * message, pasting a URL) rather than by typing a trigger, so those kinds
- * render before they are authorable. A team chip names a saved team of agents
- * in the composer; it looks like an agent's.
+ * render before they are authorable. A group chip stands for several people
+ * at once, such as a saved team of agents; it looks like an agent's.
  */
 export const CHIP_KINDS = [
   "person",
@@ -29,7 +29,7 @@ export const CHIP_KINDS = [
   "channel",
   "message",
   "link",
-  "team",
+  "group",
 ] as const;
 
 export type ChipKind = (typeof CHIP_KINDS)[number];
@@ -38,8 +38,8 @@ export type ChipAddress = {
   kind: ChipKind;
   /**
    * Pubkey for a person or agent, channel id for a channel, event id for a
-   * message, URL for a link, name for a team (teams are private to their
-   * owner, so a team has no id a reader could look up).
+   * message, URL for a link, name for a group (a saved team is private to
+   * its owner, so it has no id a reader could look up).
    */
   id: string;
 };

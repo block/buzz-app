@@ -845,7 +845,7 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
     const inner = signAs(authorSk, {
       kind: 9,
       created_at: nowSec() + 3600,
-      content: "@Crew helo",
+      content: "@Mic @Ada helo",
       tags: [["h", "c1"], ...tagged],
     });
     h.storedInstructions.set(id, makeInstruction(authorSk, id, 1, inner));
@@ -853,13 +853,13 @@ describe("NIP-SL status trust, NIP-11 refresh, live delivery & refusals", () => 
 
     await h.client.edit(id, {
       kind: 9,
-      content: "@Crew hello",
+      content: "@Mic @Ada hello",
       tags: [["h", "c1"]],
     });
     const edited = h.published.at(-1);
     if (!edited) throw new Error("Expected edited instruction");
     const message = openScheduledInstruction(edited, authorPk)?.message;
-    expect(message?.content).toBe("@Crew hello");
+    expect(message?.content).toBe("@Mic @Ada hello");
     expect(message?.tags).toEqual(expect.arrayContaining(tagged));
   });
 

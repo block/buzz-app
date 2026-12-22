@@ -804,7 +804,7 @@ export function createMessages(
               ? []
               : [...row.mentions, ...(row.mentionReferences ?? [])],
           ),
-          // Its members are references above, so a team's name still reads as one chip.
+          // Its members are references above, so a team's names still read as one chip.
           ...(row.edited ? [] : teamMentionTags(row.teamMentions ?? [])),
           ...(row.emoji ?? []).map((emoji) => [
             "emoji",

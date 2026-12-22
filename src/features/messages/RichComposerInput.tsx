@@ -173,7 +173,7 @@ const TeamChip = memo(function TeamChip({
       trigger={
         <span>
           <InlineChip
-            address={{ kind: "team", id: name }}
+            address={{ kind: "group", id: name }}
             face={{ label: name, loading: false, resolved: true }}
             qualifier={{
               accessibleLabel: `includes ${new Intl.ListFormat(undefined, {

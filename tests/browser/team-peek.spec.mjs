@@ -45,7 +45,7 @@ test("a team's tag and its preview say who the message didn't notify", async ({
   }
 });
 
-test("a team stays one chip in the composer, previews on hover and sends as one tag", async ({
+test("a team stays one chip in the composer, previews on hover and sends each member's name with one tag", async ({
   page,
 }, testInfo) => {
   await page.goto("/tests/fixtures/mentions.html?teams");
@@ -83,7 +83,9 @@ test("a team stays one chip in the composer, previews on hover and sends as one 
     });
   await expect.poll(sent).toBeTruthy();
   const event = await sent();
-  expect(event.content).toBe("@The Honey Team hello");
+  expect(event.content).toBe(
+    `${event.members.map((key) => `@Honey (${key})`).join(" ")} hello`,
+  );
   expect(event.team).toEqual([
     ["buzz:team", "The Honey Team", ...event.members],
   ]);
@@ -105,7 +107,7 @@ test("a team's chip looks like the agent's beside it while typing", async ({
       weight: getComputedStyle(element.querySelector(".inline-chip-label"))
         .fontWeight,
     }));
-  const team = input.locator('[data-kind="team"]');
+  const team = input.locator('[data-kind="group"]');
   const agent = input.locator('[data-kind="agent"]');
   await expect(agent.locator(".inline-chip-avatar")).toHaveCount(1);
   await page.mouse.move(2, 2);

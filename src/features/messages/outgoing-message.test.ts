@@ -6,7 +6,7 @@ import { publishOutgoing, type OutgoingMessage } from "./outgoing-message";
 const mic = "a".repeat(64);
 const held = (teams: readonly unknown[]): OutgoingMessage => ({
   channelId: "channel",
-  text: "@Crew hi",
+  text: "@Mic hi",
   recipients: [mic],
   references: [],
   attachments: [],

@@ -6695,7 +6695,7 @@ describe("team chips", () => {
     expect(h.input.value).not.toContain("@Crew");
   });
 
-  it("sends someone else with a member's name by their key, since the team tags both", () => {
+  it("sends a member who shares a name with someone else by key, as single mentions do", () => {
     const h = mount();
     const otherMic = { pubkey: "d".repeat(64), name: "Mic" };
     act(() => {
@@ -6703,7 +6703,7 @@ describe("team chips", () => {
       h.input.insertText("", otherMic);
     });
     expect(composerMarkdown(h.draft()).trim()).toBe(
-      `@Crew @Mic (${otherMic.pubkey})`,
+      `@Mic (${mic.pubkey}) @Ada @Mic (${otherMic.pubkey})`,
     );
   });
 
@@ -6731,7 +6731,8 @@ describe("team chips", () => {
 
   it("copies as one team chip that pastes back whole", () => {
     const copied = copiedCrew();
-    expect(copied.text).toBe("@Crew hi");
+    expect(copied.text).toBe("@Mic @Ada hi");
+    expect(copied.html).toContain(">@Mic @Ada</span>");
     const h = receiver([mic, ada, other]);
     paste(h.input, copied.text, copied.html);
     expect(h.input.value).toMatch(/^@Crew hi/);
@@ -6793,6 +6794,21 @@ describe("team chips", () => {
     paste(h.input, text, html);
     expect(h.input.value).toMatch(/^@Crew hi/);
     expect(h.draft().recipients).toEqual([]);
+  });
+
+  it("counts its members' names, not its own, toward the length limit", () => {
+    const room = "@Mic @Ada ".length;
+    for (const [limit, fits] of [
+      [room, true],
+      [room - 1, false],
+    ] as const) {
+      const h = mount("", { maxLength: limit });
+      act(() => {
+        expect(h.input.insertText("", crew)).toBe(fits);
+      });
+      expect(h.draft().recipients).toHaveLength(fits ? 2 : 0);
+      cleanup();
+    }
   });
 
   it("turns back into text when typing extends its name, so no chip stays that tags no one", async () => {
@@ -6874,13 +6890,13 @@ describe("team chips", () => {
     }
   });
 
-  it("in italics writes the delimiter a reader still binds the team beside", () => {
+  it("in italics sends its members' names in one run", () => {
     const h = mount();
     act(() => {
       h.input.insertText("", crew);
       h.input.setSelectionRange(0, 5);
       h.input.toggleFormat("italic");
     });
-    expect(h.markdown()).toBe("*@Crew* ");
+    expect(h.markdown()).toBe("*@Mic @Ada* ");
   });
 });

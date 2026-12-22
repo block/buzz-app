@@ -284,6 +284,8 @@ if that desktop app is up and running.
   A dashed outline means the person won't be notified, in the draft and in
   the sent message.
   Mentioning a team adds one tag with the team's name and notifies each member.
+  The message itself names each member, so copying it, editing it or reading it on
+  a phone shows their names, and those names count toward its length.
   Inside code, a team's name is plain text and notifies no one.
   Hover the tag to see which agents it tagged, and any it didn't notify; that list
   stays as it was when the message was sent, and everyone who can read the message

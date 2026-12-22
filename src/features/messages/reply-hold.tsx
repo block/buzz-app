@@ -16,7 +16,6 @@ import {
 import {
   MAX_DRAFT_GIFS,
   mentionDraft,
-  savedDraft,
   type MentionDraft,
 } from "./mention-draft";
 
@@ -203,13 +202,7 @@ export function carryHeldDraft(scope: string, from: string, to: string) {
   const held = mentionDraft(stored);
   if (!untouched(held)) {
     const saved = mentionDraft(readView<unknown>(scope, to, ""));
-    if (
-      !writeView(
-        scope,
-        to,
-        untouched(saved) ? stored : savedDraft(append(saved, held)),
-      )
-    )
+    if (!writeView(scope, to, untouched(saved) ? stored : append(saved, held)))
       return false;
   }
   try {

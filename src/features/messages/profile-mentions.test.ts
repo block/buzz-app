@@ -36,44 +36,6 @@ it("binds only tagged exact names, longest first, and preserves every byte", () 
   ]);
   expect(result.map((part) => part.text).join("")).toBe(content);
 });
-it("a tagged team's name binds as one span over a member name inside it, and an edit binds none", () => {
-  const team = { name: "Mic Crew", members: [mic] };
-  const content = "@Mic Crew, @Mic and @Mic Crews";
-  const result = parts(content, { teamMentions: [team] });
-  expect(result.filter((part) => part.target || part.team)).toEqual([
-    { text: "@Mic Crew", team },
-    { text: "@Mic", target: profileTarget(mic) },
-    { text: "@Mic", target: profileTarget(mic) },
-  ]);
-  expect(result.map((part) => part.text).join("")).toBe(content);
-  expect(parts(content, { teamMentions: [team], edited: true })).toEqual([
-    { text: content },
-  ]);
-});
-it("the longest name wins across teams and people, a team wins a tie, and a qualified name beats a team", () => {
-  const people = new Map([
-    [alice, { name: "Ops Lead" }],
-    [mic, { name: "Ops" }],
-  ]);
-  const team = { name: "Ops", members: [alice] };
-  const longTeam = { name: "Ops Lead Crew", members: [alice] };
-  const bound = (content: string) =>
-    profileMentionParts(
-      { ...row, content, teamMentions: [team, longTeam] },
-      people,
-    ).filter((part) => part.target || part.team);
-  expect(
-    bound(
-      `@Ops Lead @Ops @Ops Lead Crew @Ops (${mic}) @Ops Lead (${alice}) @Ops (${other})`,
-    ),
-  ).toEqual([
-    { text: "@Ops Lead", target: profileTarget(alice) },
-    { text: "@Ops", team },
-    { text: "@Ops Lead Crew", team: longTeam },
-    { text: `@Ops (${mic})`, target: profileTarget(mic) },
-    { text: `@Ops Lead (${alice})`, target: profileTarget(alice) },
-  ]);
-});
 it.each([
   "`https://example.test @Mic`",
   "`` a ` @Mic ``",
@@ -267,7 +229,7 @@ it("uses normalized Markdown offsets and suppresses bindings across stale seams"
   ).toBe(false);
 });
 it("does not freeze bindings when Markdown falls back to plain text", () => {
-  const content = `${"> ".repeat(20000)}@Mic`;
+  const content = "> ".repeat(20000) + "@Mic";
   expect(renderedProfileMentionParts({ ...row, content }, profiles)).toEqual([
     { text: content },
   ]);

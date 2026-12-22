@@ -67,10 +67,8 @@ import { composerMarkdown } from "../messages/composer-markdown";
 import { draftTokens, signMessageTokens } from "../messages/message-tokens";
 import {
   addressingOnly,
-  draftRevision,
   followupDraft,
   mentionDraft,
-  savedDraft,
   type MentionDraft,
   type MentionRecipient,
 } from "../messages/mention-draft";
@@ -752,7 +750,7 @@ function SoloDraftEditor({
       } catch (reason) {
         // The chat still starts; its own composer keeps the message to send.
         console.warn("Solo first message waits in its chat", reason);
-        writeView(scope, `draft:${channelId}`, savedDraft(draft));
+        writeView(scope, `draft:${channelId}`, draft);
         transferAttachmentDraft(
           files,
           attachmentDraft(
@@ -902,8 +900,7 @@ function SoloDraftEditor({
               // The text first: when it can't be saved, an open New chat may hold
               // unsaved text of its own, so nothing else is given back.
               const returned =
-                blank &&
-                writeView(scope, `${draftKey}:new-draft`, savedDraft(draft));
+                blank && writeView(scope, `${draftKey}:new-draft`, draft);
               if (blank && !returned) {
                 await undoPrepared();
                 failedPromptWrite = true;
@@ -916,7 +913,7 @@ function SoloDraftEditor({
               const missing: string[] = [];
               const returnedTo = `${scope}\n${draftKey}`;
               if (returned) {
-                restoredPrompts.set(returnedTo, draftRevision(draft));
+                restoredPrompts.set(returnedTo, JSON.stringify(draft));
                 if (source && !writeView(scope, draftKey, source))
                   missing.push("link");
                 if (!writeView(scope, `${draftKey}:settings`, draftSettings))

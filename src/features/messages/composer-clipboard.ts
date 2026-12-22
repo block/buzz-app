@@ -10,6 +10,7 @@ import { foldName } from "../search/person-match";
 import type { MentionRecipient } from "./mention-draft";
 import { pastedHandles } from "./pasted-handles";
 import { unmentionableRanges } from "./pasted-mentions";
+import { copiedTeam } from "./team-chips";
 import {
   composerSchema,
   composerTeam,
@@ -124,15 +125,9 @@ const serializer = new DOMSerializer(
         return [
           "span",
           {
-            "data-buzz-team": JSON.stringify({
-              name: team.name,
-              members: team.members.map(({ pubkey, name }) => ({
-                pubkey,
-                name,
-              })),
-            }),
+            "data-buzz-team": copiedTeam(team.members, team.name),
           },
-          node.attrs.source,
+          team.members.map(({ name }) => `@${name}`).join(" "),
         ];
       // A quiet name keeps its identity for this app's paste, which restores
       // it as a quiet name rather than promoting the link to a recipient.

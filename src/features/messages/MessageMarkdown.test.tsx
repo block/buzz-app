@@ -38,7 +38,11 @@ import {
 } from "./MessageMarkdown";
 import { plainText } from "../markdown/plain-text";
 import { detailsBrief } from "../relay/audience";
-import { serializeSelection } from "./selection-copy";
+import {
+  copyDocument,
+  serializeNode,
+  serializeSelection,
+} from "./selection-copy";
 import { messageCopyText } from "./message-copy";
 import { messageEditText } from "./message-edit";
 import { buzzCopyDocument } from "./composer-clipboard";
@@ -1669,38 +1673,58 @@ it("renders tagged agent library names and profile names with the same agent ico
   ).not.toContain("data-mention-kind=");
 });
 
-it("renders a tagged team as one agent chip with its name, holding a member's name inside it", () => {
-  const directory = {
-    profiles: new Map([[mic, { name: "Fizz" }]]),
-    channels: [],
-    named: [],
-    agents: [],
-  };
+it("shows a run of exactly a tagged team's members as one agent chip, which copies as their names", () => {
+  const names = new Map([
+    [mic, { name: "Mic" }],
+    [other, { name: "Fizz" }],
+  ]);
   const options = {
-    directory,
-    participantProfiles: directory.profiles,
+    participantProfiles: names,
     patch: {
-      mentions: [mic],
-      teamMentions: [{ name: "Fizz Crew", members: [mic] }],
+      mentions: [mic, other],
+      teamMentions: [{ name: "Crew", members: [mic, other] }],
     },
   };
   const view = renderDom(
-    <MessageMarkdown {...props("Hi **@Fizz Crew** and @Fizz", options)} />,
+    <MessageMarkdown
+      {...props(
+        `Hi **@Mic @Fizz** and @Fizz (${other}) \`@Mic @Fizz\``,
+        options,
+      )}
+    />,
   );
-  const team = view.container.querySelector("[data-team-mention]");
+  const team = view.container.querySelector("[data-buzz-team]");
   expect(team).toHaveAttribute("data-mention-kind", "agent");
-  expect(team?.textContent).toBe("Fizz Crew");
+  expect(team?.textContent).toBe("Crew");
   expect(team?.closest("strong")).not.toBeNull();
   expect(view.container.querySelectorAll("[data-profile-target]")).toHaveLength(
     1,
   );
+  expect(view.container.querySelector("code")).toHaveTextContent("@Mic @Fizz");
+  const copied = view.container.querySelector("p");
+  if (!copied) throw new Error("No message text");
+  expect(serializeNode(copied, "text")).toContain("Hi @Mic @Fizz and @Fizz");
+  const pasted = copyDocument(copied);
+  const chips: unknown[] = [];
+  pasted?.descendants((node) => {
+    if (node.attrs.team) chips.push(node.attrs.team);
+  });
+  expect(chips).toEqual([
+    {
+      name: "Crew",
+      members: [
+        { pubkey: mic, name: "Mic" },
+        { pubkey: other, name: "Fizz" },
+      ],
+    },
+  ]);
   // An edited body binds no one, so its team is text too.
   expect(
-    render("@Fizz Crew", {
+    render("@Mic @Fizz", {
       ...options,
       patch: { ...options.patch, edited: true },
     }),
-  ).not.toContain("data-team-mention");
+  ).not.toContain("data-buzz-team");
 });
 
 it.each([
@@ -1714,7 +1738,11 @@ it.each([
     const members = [mic, other];
     renderDom(
       <MessageMarkdown
-        {...props("Hi @Crew", {
+        {...props("Hi @Mic @Fizz", {
+          participantProfiles: new Map([
+            [mic, { name: "Mic" }],
+            [other, { name: "Fizz" }],
+          ]),
           patch: {
             mentions,
             mentionReferences: members.filter((key) => !mentions.includes(key)),

@@ -443,7 +443,7 @@ it.each([
       }),
       members.slice(0, muted).map(({ pubkey }) => pubkey),
     );
-    const team = h.input.querySelector<HTMLElement>('[data-kind="team"]');
+    const team = h.input.querySelector<HTMLElement>('[data-kind="group"]');
     if (!team) throw new Error("No team chip");
     expect(team.hasAttribute("data-muted")).toBe(chip);
     const user = userEvent.setup();

@@ -152,5 +152,5 @@ export const CHIP_KIND_TRIGGER: Record<ChipKind, string> = {
   channel: "#",
   message: "",
   link: "",
-  team: "@",
+  group: "@",
 };

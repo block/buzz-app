@@ -22,6 +22,7 @@ import {
   longRichDraft,
   pasteRichDraft,
   placeholderPeople,
+  readByEarlierBuild,
   typedDraft,
 } from "./composer-testing";
 import { bindNames } from "../identity-names/service";
@@ -125,6 +126,7 @@ import {
   metadata,
   roster,
   signed,
+  profile,
   threadWindowQuery,
 } from "../relay/testing";
 import type { EventTemplate } from "nostr-tools";
@@ -146,6 +148,8 @@ import {
 import { clearDraft } from "../drafts-sent/drafts";
 import {
   followupDraft,
+  savedDraft,
+  authoredDraft,
   hasDraftContent,
   mentionDraft,
   withHumanMentionSelection,
@@ -20896,8 +20900,143 @@ async function mountGifComposer() {
   };
   await enable(true);
   const h = mount({ extensions: service });
-  return { h, enable };
+  return { h, enable, service };
 }
+
+it("saves a GIF added right after a send without its suggested tag notifying in an earlier build", async () => {
+  const { h, service } = await mountGifComposer();
+  let gifs: ComposerToolProps | undefined;
+  const probe: Contribution<ComposerTool> = {
+    id: "probe",
+    key: "test/probe",
+    pluginId: "test",
+    revision: "1",
+    title: "Probe",
+    component: (props) => {
+      gifs = props;
+      return null;
+    },
+  };
+  const tools = [...service.tools.snapshot(), probe];
+  h.retarget({
+    extensions: {
+      tools: { snapshot: () => tools, subscribe: () => () => {} },
+      inline: service.inline,
+    },
+  });
+  h.setProfiles(new Map([[first.pubkey, { name: "Ada", isAgent: true }]]));
+  h.setWorkspaceDefault([first.pubkey]);
+  expect(h.input()).toHaveValue("@Ada ");
+  act(() => {
+    h.input().focus();
+    h.input().setSelectionRange(5, 5);
+  });
+  await h.user.keyboard("hello");
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  await waitFor(() => expect(h.input()).toHaveValue("@Ada "));
+  const stored = () => readView("scope", "draft:channel", null);
+  act(() => gifs?.insertText("![Party](https://emoji.test/party.gif)"));
+  expect(mentionDraft(stored())).toMatchObject({
+    text: "@Ada ",
+    recipients: [{ pubkey: first.pubkey, automatic: true }],
+    gifs: ["![Party](https://emoji.test/party.gif)"],
+  });
+  expect(readByEarlierBuild(stored())).toMatchObject({
+    text: "@Ada ",
+    recipients: [],
+    gifs: ["![Party](https://emoji.test/party.gif)"],
+  });
+  h.remount();
+  expect(h.input()).toHaveValue("@Ada ");
+  expect(gifs?.recipients.map(({ pubkey }) => pubkey)).toEqual([first.pubkey]);
+  expect(screen.queryByText(/changed elsewhere/)).toBeNull();
+  await h.user.click(screen.getByRole("button", { name: /Remove Party/ }));
+  expect(authoredDraft(stored())).toBe(false);
+  expect(mentionDraft(stored())).toMatchObject({ text: "", recipients: [] });
+  expect(h.input()).toHaveValue("@Ada ");
+  expect(screen.queryByText(/changed elsewhere/)).toBeNull();
+});
+
+it("reopens a suggested tag beside a forward, and leaves nothing once that is removed", async () => {
+  const forward = {
+    version: 1 as const,
+    origin: "https://another.example",
+    channelId: "private",
+    id: "c".repeat(64),
+  };
+  writeView(
+    "scope",
+    "draft:channel",
+    savedDraft({
+      ...followupDraft([
+        { pubkey: first.pubkey, name: "Ada", automatic: true },
+      ]),
+      forward,
+    }),
+  );
+  const h = mount();
+  h.setProfiles(new Map([[first.pubkey, { name: "Ada", isAgent: true }]]));
+  h.setWorkspaceDefault([first.pubkey]);
+  expect(h.input()).toHaveValue("@Ada ");
+  expect(h.commands().recipients.map(({ pubkey }) => pubkey)).toEqual([
+    first.pubkey,
+  ]);
+  await h.user.click(
+    screen.getByRole("button", { name: "Remove forwarded message" }),
+  );
+  const stored = readView("scope", "draft:channel", null);
+  expect(readByEarlierBuild(stored)).toMatchObject({
+    text: "",
+    recipients: [],
+  });
+  expect(screen.queryByText(/changed elsewhere/)).toBeNull();
+});
+
+it.each(["typed while an upload sends", "put back when its upload fails"])(
+  "keeps a suggested tag from notifying in an earlier build in a draft %s",
+  async (when) => {
+    const agent = keypair();
+    const defaults = pluginDefault([agent.pubkey]);
+    const h = await mountUploadComposer({
+      members: [agent.pubkey],
+      profiles: [profile(agent, { name: "Ada", is_agent: true })],
+      extensions: defaults.extensions,
+    });
+    await act(() => h.owner.session.profiles.ensure([agent.pubkey]));
+    await waitFor(() => expect(h.input()).toHaveValue("@Ada "));
+    act(() => {
+      h.input().focus();
+      h.input().setSelectionRange(5, 5);
+    });
+    await userEvent.keyboard("First");
+    attachByPaste(h.input());
+    await waitFor(() => expect(h.uploadCalls).toHaveLength(1));
+    fireEvent.click(h.send());
+    await waitFor(() => expect(h.input()).toHaveValue("@Ada "));
+    const stored = () => {
+      saveInFocus(h.input());
+      return readView(h.scope, "draft:channel", null);
+    };
+    let text = "@Ada First";
+    if (when === "typed while an upload sends") {
+      text = "@Ada Next";
+      await userEvent.keyboard("Next");
+    } else
+      await act(async () =>
+        h.uploadCalls[0]?.result.reject(new Error("offline")),
+      );
+    await waitFor(() => expect(h.input()).toHaveValue(text));
+    expect(readByEarlierBuild(stored())).toMatchObject({
+      text,
+      recipients: [],
+    });
+    expect(mentionDraft(stored()).recipients).toMatchObject([
+      { pubkey: agent.pubkey, automatic: true },
+    ]);
+    expect(screen.queryByText(/changed elsewhere/)).toBeNull();
+  },
+);
 
 it("re-renders a composer accessory when panel availability changes", () => {
   function Accessory({ canOpen }: ComposerAccessoryProps) {

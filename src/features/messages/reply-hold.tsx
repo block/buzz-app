@@ -20,6 +20,7 @@ import {
   draftAgentsKey,
   authoredDraft,
   mentionDraft,
+  savedDraft,
   type MentionDraft,
   type MentionRecipient,
 } from "./mention-draft";
@@ -256,7 +257,7 @@ export function carryHeldDraft(
       !writeView(
         scope,
         to,
-        untouched(previous) ? incoming : append(previous, incoming),
+        savedDraft(untouched(previous) ? incoming : append(previous, incoming)),
       )
     )
       return false;

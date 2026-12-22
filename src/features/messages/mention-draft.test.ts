@@ -1,13 +1,15 @@
 import { expect, it } from "vitest";
 import {
   addressingOnly,
+  authoredDraft,
   hasDraftContent,
   legacyFollowupDraft,
   mentionDraft,
+  savedDraft,
   followupDraft,
   draftTeams,
 } from "./mention-draft";
-import { typedDraft } from "./composer-testing";
+import { readByEarlierBuild, typedDraft } from "./composer-testing";
 import { composerMarkdown } from "./composer-markdown";
 import {
   composerSchema as schema,
@@ -330,4 +332,62 @@ it("a team chip saves each member once, restores as one chip, and an older build
     members.map(({ pubkey, name }) => [pubkey, name]),
   );
   expect(read.recipients.every((person) => person.explicit)).toBe(true);
+});
+
+const reread = (saved: unknown) =>
+  mentionDraft(JSON.parse(JSON.stringify(saved)));
+it.each([
+  ["a GIF", { gifs: ["![A](https://gif.test/a.gif)"] }],
+  ["a chat", { chatCards: ["[Chat: Plans](buzz://channel/plans)"] }],
+  [
+    "a forward",
+    {
+      forward: {
+        version: 1 as const,
+        origin: "https://another.example",
+        channelId: "private",
+        id: "c".repeat(64),
+      },
+    },
+  ],
+])(
+  "saves the suggested tag left after a send beside %s so only this build notifies it",
+  (_kind, added) => {
+    const left = followupDraft([{ ...first, automatic: true }]);
+    const draft = mentionDraft({ ...left, ...added });
+    expect(draft).toMatchObject(added);
+    expect(draft.document).toBeUndefined();
+    const saved = savedDraft(draft);
+    expect(reread(saved)).toEqual(draft);
+    const earlier = readByEarlierBuild(saved);
+    expect(earlier).toMatchObject({
+      text: draft.text,
+      recipients: [],
+      ...added,
+    });
+    // The saved document doesn't make a set's own tag the viewer's draft.
+    const {
+      gifs: _gifs,
+      chatCards: _cards,
+      forward: _forward,
+      ...rest
+    } = reread(saved);
+    expect(rest).toEqual(left);
+    expect(authoredDraft(rest)).toBe(false);
+    expect(savedDraft(rest)).toEqual({ text: "", recipients: [] });
+  },
+);
+it("saves tags from the viewer or the history as they are, beside a suggested one", () => {
+  const gifs = ["![A](https://gif.test/a.gif)"];
+  const chosen = { ...followupDraft([first]), gifs };
+  expect(savedDraft(chosen)).toBe(chosen);
+  const bea = { pubkey: "c".repeat(64), name: "Bea" };
+  const both = {
+    ...followupDraft([{ ...first, automatic: true }, bea]),
+    gifs,
+  };
+  expect(reread(savedDraft(both))).toEqual(both);
+  expect(
+    readByEarlierBuild(savedDraft(both)).recipients.map(({ name }) => name),
+  ).toEqual(["Bea"]);
 });

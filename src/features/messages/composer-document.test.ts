@@ -8,12 +8,9 @@ import {
 import { composerMarkdown } from "./composer-markdown";
 import { profileMentionParts } from "./profile-mentions";
 import { profileTarget } from "../profiles/target";
-import {
-  mentionDraft,
-  type MentionDraft,
-  type MentionRecipient,
-} from "./mention-draft";
+import { mentionDraft, type MentionRecipient } from "./mention-draft";
 import type { Node as EditorNode } from "prosemirror-model";
+import { readByEarlierBuild } from "./composer-testing";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
@@ -884,14 +881,6 @@ describe("a tag a set suggested", () => {
         ),
       ),
     ).draft;
-  /** What a build that drops attributes it doesn't know reads. */
-  const earlierBuild = (draft: MentionDraft) =>
-    mentionDraft(
-      JSON.parse(JSON.stringify(draft), (key, value) =>
-        key === "suggestion" || key === "automatic" ? undefined : value,
-      ),
-    );
-
   it.each<[string, (string | EditorNode)[]]>([
     ["before the words", [chip({ ...ada, automatic: true }), " please look"]],
     [
@@ -907,7 +896,7 @@ describe("a tag a set suggested", () => {
       expect(reopened.text).toBe(draft.text);
       expect(reopened.recipients).toEqual(draft.recipients);
       expect(reopened.recipients[0]?.automatic).toBe(true);
-      const earlier = earlierBuild(draft);
+      const earlier = readByEarlierBuild(draft);
       expect(earlier.text).toBe(draft.text);
       expect(earlier.recipients).toEqual([]);
     },
@@ -918,7 +907,7 @@ describe("a tag a set suggested", () => {
     const edited = draftOf("ask ", schema.text("@Ad", [mark]), " about it");
     for (const draft of [
       mentionDraft(JSON.parse(JSON.stringify(edited))),
-      earlierBuild(edited),
+      readByEarlierBuild(edited),
     ]) {
       expect(draft.text).toBe("ask @Ad about it");
       expect(draft.recipients).toEqual([]);
@@ -931,9 +920,9 @@ describe("a tag a set suggested", () => {
       " and ",
       chip(bea),
     );
-    expect(earlierBuild(draft).recipients.map(({ pubkey }) => pubkey)).toEqual([
-      bea.pubkey,
-    ]);
+    expect(
+      readByEarlierBuild(draft).recipients.map(({ pubkey }) => pubkey),
+    ).toEqual([bea.pubkey]);
     expect(
       mentionDraft(JSON.parse(JSON.stringify(draft))).recipients.map(
         ({ pubkey, automatic }) => [pubkey, !!automatic],

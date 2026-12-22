@@ -4,6 +4,7 @@ import { chipLabel } from "./composer-token";
 import type { TeamMention } from "../relay/team-mentions";
 import {
   projectComposerDocument,
+  readComposerDocument,
   readComposerSnapshot,
 } from "./composer-document";
 
@@ -193,7 +194,10 @@ export function mentionDraft(value: unknown): MentionDraft {
           ),
         }
       : {}),
-    ...(doc ? { document: document as ComposerSnapshot } : {}),
+    // See `savedDraft`: a generated document only carries the suggestions.
+    ...(doc && record.generated !== true
+      ? { document: document as ComposerSnapshot }
+      : {}),
     recipients: safe
       .slice(0, 32)
       .map(
@@ -243,6 +247,28 @@ export function legacyFollowupDraft(value: MentionDraft): boolean {
 }
 /** Where a draft keeps the agents the viewer picked in its Solo toolbar. */
 export const draftAgentsKey = (draftKey: string) => `${draftKey}:agents`;
+/** `draft` as every save writes it: whom a set suggested is only in the
+ * document, where an earlier build doesn't look, never in `recipients`. A draft
+ * the editor never wrote, as a send leaves, gets a document for this alone,
+ * marked `generated` so reading it back doesn't make the draft the viewer's.
+ * Suggested tags alone are not a draft: the set gives them again. */
+export function savedDraft(
+  draft: MentionDraft,
+): MentionDraft & { generated?: true } {
+  const recipients = draft.recipients.filter((person) => !person.automatic);
+  if (recipients.length === draft.recipients.length) return draft;
+  if (draft.document) return { ...draft, recipients };
+  if (!recipients.length && addressingOnly(draft))
+    return { ...draft, text: "", recipients };
+  const { document } = projectComposerDocument(
+    readComposerDocument(draft, [...draft.recipients, ...(draft.quiet ?? [])]),
+  ).draft;
+  return { ...draft, recipients, document, generated: true };
+}
+/** What storage holds once `draft` is saved. Compare storage with this, never
+ * with the open draft, which keeps its suggestions among its recipients. */
+export const draftRevision = (draft: MentionDraft) =>
+  JSON.stringify(savedDraft(draft));
 /** Whether a saved draft is the viewer's, even emptied by hand: the editor
  * saves its document snapshot. What a send leaves behind has none, and nor
  * does a follow-up an earlier release saved. Pass null for nothing saved. */

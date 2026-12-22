@@ -8,6 +8,7 @@ import {
   promptMessage,
   promptSections,
   STEER,
+  textToolDiff,
   type ToolItem,
   type Transcript,
   type TranscriptItem,
@@ -307,42 +308,18 @@ export function piTurns(
             return;
           }
           const path = str(input.path);
-          const diffs = (() => {
-            if (!path) return [];
-            if (name === "edit") {
-              if (Array.isArray(input.edits)) {
-                return input.edits.flatMap((entry) => {
-                  if (!entry || typeof entry !== "object") return [];
-                  const e = entry as Record<string, unknown>;
-                  if (typeof e.newText !== "string") return [];
-                  return [
-                    {
-                      path,
-                      ...(typeof e.oldText === "string"
-                        ? { oldText: e.oldText }
-                        : {}),
-                      newText: e.newText,
-                    },
-                  ];
-                });
-              }
-              if (typeof input.newText === "string") {
-                return [
-                  {
-                    path,
-                    ...(typeof input.oldText === "string"
-                      ? { oldText: input.oldText }
-                      : {}),
-                    newText: input.newText,
-                  },
-                ];
-              }
-            }
-            if (name === "write" && typeof input.content === "string") {
-              return [{ path, newText: input.content }];
-            }
-            return [];
-          })();
+          const diffs =
+            name === "edit"
+              ? Array.isArray(input.edits)
+                ? input.edits.flatMap((entry) => {
+                    if (!entry || typeof entry !== "object") return [];
+                    const e = entry as Record<string, unknown>;
+                    return textToolDiff(path, e.newText, e.oldText);
+                  })
+                : textToolDiff(path, input.newText, input.oldText)
+              : name === "write"
+                ? textToolDiff(path, input.content)
+                : [];
           const tool: ToolItem = {
             id: key,
             at,

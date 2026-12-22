@@ -164,7 +164,6 @@ function item(
       const changes = (
         Array.isArray(value.changes) ? value.changes : []
       ) as Json[];
-      const multi = changes.length > 1;
       const output = changes
         .map((change) => {
           const filePath = str(change.path);
@@ -180,14 +179,19 @@ function item(
             const body = diff ? diff.replace(/\n$/, "").split("\n") : [];
             if (kindType === "add") {
               const prefixed = body.map((l) => `+${l}`).join("\n");
-              return `--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${body.length} @@\n${prefixed}`;
+              return `diff --git a/${filePath} b/${filePath}\nnew file mode 100644\n--- /dev/null\n+++ b/${filePath}\n@@ -0,0 +1,${body.length} @@\n${prefixed}`;
             }
             const prefixed = body.map((l) => `-${l}`).join("\n");
-            return `--- a/${filePath}\n+++ /dev/null\n@@ -1,${body.length} +0,0 @@\n${prefixed}`;
+            return `diff --git a/${filePath} b/${filePath}\ndeleted file mode 100644\n--- a/${filePath}\n+++ /dev/null\n@@ -1,${body.length} +0,0 @@\n${prefixed}`;
           }
-          return multi && filePath
-            ? `--- a/${filePath}\n+++ b/${filePath}\n${diff}`
-            : diff;
+          if (
+            filePath &&
+            /^@@\s+-\d+/m.test(diff) &&
+            !diff.startsWith("diff --git ")
+          ) {
+            return `diff --git a/${filePath} b/${filePath}\n--- a/${filePath}\n+++ b/${filePath}\n${diff}`;
+          }
+          return diff;
         })
         .join("\n");
       return tool({

@@ -1156,16 +1156,21 @@ it("formats added and deleted Codex file changes as unified hunks even when cont
   if (tool?.type !== "tool") return;
   expect(tool.output).toBe(
     [
+      "diff --git a/fix.patch b/fix.patch",
+      "new file mode 100644",
       "--- /dev/null",
       "+++ b/fix.patch",
       "@@ -0,0 +1,3 @@",
       "+@@ -1 +1 @@",
       "+-old",
       "++new",
+      "diff --git a/gone.ts b/gone.ts",
+      "deleted file mode 100644",
       "--- a/gone.ts",
       "+++ /dev/null",
       "@@ -1,1 +0,0 @@",
       "-export const gone = true;",
+      "diff --git a/mod.ts b/mod.ts",
       "--- a/mod.ts",
       "+++ b/mod.ts",
       "@@ -1 +1 @@",

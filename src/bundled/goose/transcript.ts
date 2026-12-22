@@ -8,6 +8,7 @@ import {
   promptMessage,
   promptSections,
   STEER,
+  textToolDiff,
   type ToolDiff,
   type ToolItem,
   type Transcript,
@@ -81,19 +82,8 @@ const KINDS: Record<string, string> = {
 };
 
 function toolDiffs(name: string, input: Json, path: string): ToolDiff[] {
-  if (!path) return [];
-  if (name === "edit" && typeof input.after === "string") {
-    return [
-      {
-        path,
-        ...(typeof input.before === "string" ? { oldText: input.before } : {}),
-        newText: input.after,
-      },
-    ];
-  }
-  if (name === "write" && typeof input.content === "string") {
-    return [{ path, newText: input.content }];
-  }
+  if (name === "edit") return textToolDiff(path, input.after, input.before);
+  if (name === "write") return textToolDiff(path, input.content);
   return [];
 }
 

@@ -1233,23 +1233,24 @@ function WorkCluster({
       bulkOpen={bulkOpen}
       onOpenChange={(open) => trackClusterOpen(segment.id, open)}
       summary={
-        <>
-          <CaretRightIcon
-            size={14}
-            className={styles.caret}
-            aria-hidden="true"
-          />
-          <span className={`text-primary ${styles.clusterText}`}>
-            {segment.summary}
-          </span>
-          {segment.hasFailure && <Badge tone="danger">Failed</Badge>}
-          {segment.hasRunning && <Badge tone="neutral">Running</Badge>}
-          {segment.durationMs !== undefined && segment.durationMs > 0 && (
-            <span className={`text-caption ${styles.stepMeta}`}>
-              {duration(segment.durationMs)}
+        segment.clustered ? (
+          <>
+            <CaretRightIcon
+              size={14}
+              className={styles.caret}
+              aria-hidden="true"
+            />
+            <span className={`text-primary ${styles.clusterText}`}>
+              {segment.summary}
             </span>
-          )}
-        </>
+            {segment.hasFailure && <Badge tone="danger">Failed</Badge>}
+            {segment.durationMs !== undefined && segment.durationMs > 0 && (
+              <span className={`text-caption ${styles.stepMeta}`}>
+                {duration(segment.durationMs)}
+              </span>
+            )}
+          </>
+        ) : null
       }
     >
       {segment.items.map((item) => (

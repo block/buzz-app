@@ -1601,6 +1601,7 @@ it("preserves full thought text, literal prompt text, and reader-opened disclosu
   const rowASummary = rowA?.querySelector("summary");
   if (!rowASummary) throw new Error("Missing tool a summary");
   await user.click(rowASummary);
+  rowASummary.focus();
   expect(screen.getByText("out-a")).toBeVisible();
 
   rerender(
@@ -1612,9 +1613,12 @@ it("preserves full thought text, literal prompt text, and reader-opened disclosu
       state={() => "working"}
     />,
   );
-  expect(
-    container.querySelector<HTMLDetailsElement>('[data-entry="item:a"]')?.open,
-  ).toBe(true);
+  const rowAAfter = container.querySelector<HTMLDetailsElement>(
+    '[data-entry="item:a"]',
+  );
+  expect(rowAAfter).toBe(rowA);
+  expect(rowAAfter?.open).toBe(true);
+  expect(rowASummary).toHaveFocus();
 
   // Focus arriving while filtered clears the filter and marks the target
   const done = vi.fn();
@@ -1817,7 +1821,11 @@ it("preserves DOM identity, focus, and scroll when a 3rd sibling folds, and keep
   );
   const clusters = [
     ...splitBox.querySelectorAll<HTMLDetailsElement>("details"),
-  ].filter((d) => !d.dataset.entry);
+  ].filter(
+    (d) =>
+      !d.dataset.entry &&
+      !d.querySelector(":scope > summary")?.hasAttribute("aria-hidden"),
+  );
   expect(clusters).toHaveLength(2);
   expect(clusters[0]?.open).toBe(true);
   expect(clusters[1]?.open).toBe(true);

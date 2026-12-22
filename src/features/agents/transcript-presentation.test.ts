@@ -271,12 +271,11 @@ describe("transcript-presentation", () => {
       ]),
     );
     expect(segmented.headerPrompt?.id).toBe("p1");
-    expect(segmented.segments.map((s) => s.kind)).toEqual([
-      "work-group",
-      "item",
-      "item",
-      "item",
-    ]);
+    expect(
+      segmented.segments.map((s) =>
+        s.kind === "work-group" ? (s.clustered ? "cluster" : "flat") : "item",
+      ),
+    ).toEqual(["cluster", "flat", "item", "item"]);
 
     const partial = segmentTurn(
       turn(

@@ -84,7 +84,6 @@ export type TurnSegment =
       clustered: boolean;
       summary: string;
       durationMs?: number;
-      hasRunning: boolean;
       hasFailure: boolean;
     };
 
@@ -868,7 +867,6 @@ export function summarizeEditedFiles(
 function summarizeWorkGroup(items: readonly TranscriptItem[]): {
   summary: string;
   durationMs?: number;
-  hasRunning: boolean;
   hasFailure: boolean;
 } {
   let commands = 0;
@@ -878,7 +876,6 @@ function summarizeWorkGroup(items: readonly TranscriptItem[]): {
   let tools = 0;
   let thoughts = 0;
   let failed = 0;
-  let running = 0;
   let minAt = Number.POSITIVE_INFINITY;
   let maxEnd = 0;
 
@@ -889,7 +886,6 @@ function summarizeWorkGroup(items: readonly TranscriptItem[]): {
       if (entry.at > 0) maxEnd = Math.max(maxEnd, entry.at);
     } else if (entry.type === "tool") {
       if (isToolOwnFailure(entry) || countFailedChildren(entry) > 0) failed++;
-      if (isToolRunning(entry)) running++;
       const end = entry.completedAt ?? entry.at;
       if (end > 0) maxEnd = Math.max(maxEnd, end);
       const cat = humanizeTool(entry).category;
@@ -918,7 +914,6 @@ function summarizeWorkGroup(items: readonly TranscriptItem[]): {
   return {
     summary: parts.length ? parts.join(" · ") : "Activity",
     ...(durationMs !== undefined ? { durationMs } : {}),
-    hasRunning: running > 0,
     hasFailure: failed > 0,
   };
 }
@@ -990,10 +985,20 @@ export function segmentTurn(turn: TranscriptTurn): {
     if (item.type === "tool") {
       if (
         isToolOwnFailure(item) ||
-        item.kind === "edit" ||
-        countFailedChildren(item) > 0 ||
-        hasNestedReplyOrEdit(item)
+        isToolRunning(item) ||
+        countFailedChildren(item) > 0
       ) {
+        flushWork();
+        segments.push({
+          kind: "work-group",
+          id: `work:${item.id}`,
+          items: [item],
+          clustered: false,
+          ...summarizeWorkGroup([item]),
+        });
+        return;
+      }
+      if (item.kind === "edit" || hasNestedReplyOrEdit(item)) {
         flushWork();
         segments.push({ kind: "item", id: item.id, item });
         return;

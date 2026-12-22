@@ -350,4 +350,80 @@ test.describe("In a thread", () => {
     ).toBeInViewport();
     await expect(shown.getByText("Thread ending")).not.toBeInViewport();
   });
+
+  test("your agent's tall nested reply is read from its start while an older reply far below it stays unread", async ({
+    page,
+    app,
+  }) => {
+    await open(page, app);
+    const history = app.histories.get("primary/alpha");
+    const root = history.find(({ content }) => content === "Thread root 0");
+    const parent = history.find(({ content }) => content === "Broadcast reply");
+    const rootRow = row(page, root);
+    await rootRow.hover();
+    await rootRow.getByRole("button", { name: /^View thread:/ }).click();
+    const pane = page.getByRole("region", {
+      name: "Thread messages",
+      exact: true,
+    });
+    const reply = (event) => pane.locator(`[data-message-id="${event.id}"]`);
+    await pane
+      .locator(`li:has([data-message-id="${parent.id}"])`)
+      .locator('button[aria-expanded="false"]')
+      .first()
+      .click();
+    await expect(
+      pane.getByText("Broadcast descendant", { exact: true }),
+    ).toBeVisible();
+    // The reader looks away while both replies arrive.
+    await page.evaluate(() => {
+      document.hasFocus = () => false;
+      window.dispatchEvent(new Event("blur"));
+    });
+    const below = app.signPeer({
+      kind: 9,
+      content: "Older reply below",
+      created_at: ++clock,
+      tags: [
+        ["h", "alpha"],
+        ["e", root.id, "", "reply"],
+      ],
+    });
+    app.relay.publish("primary", below);
+    const tall = post(
+      app,
+      `Tall brief\n\n${`${filler}\n\n`.repeat(60)}Tall ending`,
+      [
+        ["e", root.id, "", "root"],
+        ["e", parent.id, "", "reply"],
+      ],
+    );
+    const unread = (event) =>
+      page.evaluate(
+        (id) =>
+          window.fixtureRelay.snapshot().session.unread.attention("alpha", id)
+            .unread,
+        event.id,
+      );
+    await expect(reply(tall)).toBeAttached();
+    await expect.poll(() => unread(tall)).toBe(true);
+    await expect.poll(() => unread(below)).toBe(true);
+    // The thread mounts only the replies near the view, so nothing on the page
+    // shows that one is left below.
+    await expect(async () => {
+      await reply(tall).evaluate((element) =>
+        element.scrollIntoView({ block: "start" }),
+      );
+      await expect(reply(below)).toHaveCount(0, { timeout: 500 });
+    }).toPass();
+    await page
+      .getByRole("textbox", { name: "Reply to thread", exact: true })
+      .focus();
+    await page.evaluate(() => {
+      delete document.hasFocus;
+      window.dispatchEvent(new Event("focus"));
+    });
+    await expect.poll(() => unread(tall)).toBe(false);
+    expect(await unread(below)).toBe(true);
+  });
 });

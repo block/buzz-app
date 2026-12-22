@@ -54,9 +54,9 @@ type Reading = {
   startMessageId?: string | undefined;
   /** Whether a row is for agents only, so nothing is left to read in it. */
   agentsOnly?: ((id: string) => boolean) | undefined;
-  /** Whether a message people see is below this row but not mounted, for a list
-   * that mounts only the rows near the view and doesn't show them in order of
-   * time. */
+  /** Whether a message people see is below this row but not mounted. For a list
+   * that mounts only the rows near the view, where a row further down can be an
+   * older message. */
   unmountedBelow?: ((id: string) => boolean) | undefined;
   /** The thread this list shows: its bottom catches up that thread, and its
    * DM reads stop before unread messages it does not show. */

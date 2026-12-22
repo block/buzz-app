@@ -27,7 +27,7 @@ type InterruptedEntry =
       /** A change of harness stopped it, so any harness takes it again. */
       switched?: true;
       /** Its conversation went on without it after a lost connection stopped
-       * it, so it asks. An older client ignores this. */
+       * it, so it asks. */
       superseded?: true;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
@@ -99,13 +99,18 @@ export function supersededEntry(
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;
 
-/** A switch-stopped turn is saved wrapped, without a top-level channel, so a
- * client that predates it skips the turn rather than taking it for one Buzz
- * closing stopped, which it may resume without asking. */
+/** A switch-stopped or superseded turn is saved wrapped, without a top-level
+ * channel, so a client that predates it skips the turn rather than taking it
+ * for one Buzz closing stopped, which it may resume without asking. */
 function savedEntry(entry: InterruptedEntry) {
-  if (!interruptedBySwitch(entry) || typeof entry !== "object") return entry;
-  const { switched: _, ...turn } = entry;
-  return { switched: turn };
+  if (typeof entry !== "object") return entry;
+  if (interruptedBySwitch(entry)) {
+    const { switched: _, ...turn } = entry;
+    return { switched: turn };
+  }
+  return interruptedSuperseded(entry)
+    ? { superseded: supersededEntry(entry, false) }
+    : entry;
 }
 function readEntry(value: unknown): InterruptedEntry | undefined {
   if (
@@ -120,6 +125,16 @@ function readEntry(value: unknown): InterruptedEntry | undefined {
       ? switchedEntry(turn)
       : undefined;
   }
+  if (
+    value &&
+    typeof value === "object" &&
+    "superseded" in value &&
+    value.superseded &&
+    typeof value.superseded === "object"
+  )
+    return interruptedEntry(value.superseded)
+      ? supersededEntry(value.superseded, true)
+      : undefined;
   return interruptedEntry(value) ? value : undefined;
 }
 

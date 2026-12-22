@@ -15153,6 +15153,14 @@ describe("a turn closing or reloading the app stopped", () => {
         app.run.mockImplementation(done);
         await ask("Echo, do not deploy", bot, corrected ? first.id : undefined);
         app.connect(false);
+        // A client that predates this takes a top-level channel for a turn it
+        // may resume without asking.
+        const saved = JSON.parse(
+          app.storage.get(`${INTERRUPTED_PREFIX}${bot}`) ?? "{}",
+        )[first.id];
+        expect(typeof saved === "string" || "channel" in saved).toBe(
+          !corrected,
+        );
         const next = await setup({
           storage: reopen(app.storage),
           identities: [echo],

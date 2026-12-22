@@ -38,6 +38,7 @@ import { eventVisibility } from "./event-access";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
 import { reactionTarget } from "./reaction-target";
 import { compareIds, eventMs } from "./message-order";
+import { eventVisibility } from "./event-access";
 import { threadReference } from "./thread-reference";
 import {
   memoryThreadFollows,
@@ -3568,6 +3569,28 @@ export function createUnread({
       resolving = false;
     }
   }
+  /** Accepts up to 500 messages a read found, then fetches the new ones' edits
+   * in the background: the relay honors `include_aux` only on window and thread
+   * reads. A failure there only leaves the original text. */
+  function acceptWithEdits(found: readonly RelayEvent[]) {
+    const added = found
+      .filter((event) => contentKind(event) && !events.has(event.id))
+      .map((event) => event.id);
+    const accepted = accept(found);
+    if (accepted && added.length)
+      void reader
+        .read([{ kinds: [40003], "#e": added, limit: 500 }], {
+          signal: lookupSignal(),
+          priority: "background",
+        })
+        .then((edits) => {
+          // Drops edits of messages cleared or revoked during the read.
+          const visible = eventVisibility(allowed, (id) => events.get(id));
+          accept(edits.filter(visible));
+        })
+        .catch(() => {});
+    return accepted;
+  }
   async function repair(priority: Priority = "foreground") {
     requested = true;
     if (closed) return;
@@ -3596,7 +3619,7 @@ export function createUnread({
         return;
       }
       try {
-        // The relay caps aggregate explicit #h values at 128 per request.
+        // The relay caps #h values at 2048 per request; each batch asks for 128.
         // Keep roster scope: an unscoped read also includes unjoined open channels.
         // Each bounded batch owns its queue-inclusive deadline after marker sync;
         // optional profiles must not block the initial user-visible observation.
@@ -3641,7 +3664,7 @@ export function createUnread({
             else capped.set(id, cut);
           // Accepting notifies subscribers (the Inbox after its window), and one
           // may refresh from there.
-          if (!accept(result) || !current()) return;
+          if (!acceptWithEdits(result) || !current()) return;
           // The mark is anchored on what the relay returned, not the clock: a
           // skewed clock or a future-dated event cannot move the window past
           // unseen history. Only a read that returned fewer than its limit saw
@@ -5324,7 +5347,12 @@ export function createUnread({
         );
         const repair = repairs;
         if (
-          (await readIdsInBatches(missing, contentKinds, true, accept)) &&
+          (await readIdsInBatches(
+            missing,
+            contentKinds,
+            true,
+            acceptWithEdits,
+          )) &&
           repair === repairs
         )
           retained = ids;

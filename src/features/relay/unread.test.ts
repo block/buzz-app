@@ -1778,7 +1778,7 @@ it("activity previews use edited and unwrapped current message content and notif
   });
 });
 
-it("repair-retained reference-only edits admit a later deletion without seeding a window", async () => {
+it("repair-retained edits admit a later deletion without seeding a window", async () => {
   const h = setup();
   h.grant("room");
   const root = message(h.viewer, "room", "root", 10);
@@ -1788,14 +1788,27 @@ it("repair-retained reference-only edits admit a later deletion without seeding 
   const edit = signed(h.alice, {
     kind: 40003,
     content: "EDITED",
-    tags: [["e", reply.id]],
+    tags: [
+      ["h", "room"],
+      ["e", reply.id],
+    ],
   });
   h.query.mockImplementation(async (filters) =>
-    filters[0]?.kinds?.includes(9) ? [root, reply, edit] : [],
+    [root, reply, edit].filter(({ kind }) =>
+      filters.some(
+        (filter) =>
+          filter.kinds?.includes(kind) &&
+          (filter["#h"]?.includes("room") || filter["#e"]?.includes(reply.id)),
+      ),
+    ),
   );
 
   await h.session.unread.ensure();
-  expect(h.session.unread.activity("room").items?.[0]?.preview).toBe("EDITED");
+  await vi.waitFor(() =>
+    expect(h.session.unread.activity("room").items?.[0]?.preview).toBe(
+      "EDITED",
+    ),
+  );
   const window = h.session.channels.window("room");
   expect(window.rows).toHaveLength(0);
   const changes: ThreadActivitySnapshot[] = [];

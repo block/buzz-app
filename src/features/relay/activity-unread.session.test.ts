@@ -1079,7 +1079,15 @@ function behindBusyChannels(flags?: unknown) {
   const reply = message(peer, CHANNEL, "quiet answer", 12, [
     ["e", root.id, "", "reply"],
   ]);
-  const dm = message(peer, DM, "quiet hello", 13);
+  const dm = message(peer, DM, "quiet helo", 13);
+  const edit = signed(peer, {
+    kind: 40003,
+    content: "quiet hello",
+    tags: [
+      ["h", DM],
+      ["e", dm.id],
+    ],
+  });
   const solo = message(peer, "chat", "quiet result", 14);
   const read = message(peer, "read-dm", "already read", 15);
   let channels: RelayEvent[] = [];
@@ -1110,6 +1118,8 @@ function behindBusyChannels(flags?: unknown) {
       return filters.flatMap((filter) => {
         if (filter.authors?.includes(viewer.pubkey) && filter["#e"])
           return [own];
+        if (filter["#e"]?.includes(dm.id) && filter.kinds?.includes(40003))
+          return [edit];
         if (filter.kinds?.some((kind) => kind === 39000 || kind === 39002))
           return channels;
         if (!filter.ids) return [];

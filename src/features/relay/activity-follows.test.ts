@@ -248,13 +248,22 @@ it("reads every page, keeps its position over a failure, and starts over on rese
   h.relay.read(page([wire("followed", 2, hex("1"))], 9));
   await vi.advanceTimersByTimeAsync(5_000);
   expect(Object.keys(h.known())).toHaveLength(2);
+  // Later too: the retry has nothing new, but the first page still counts.
+  h.relay.read(page([wire("unfollowed", 3)], 12, { more: true }));
+  h.relay.read({}, { status: 500 });
+  await h.follows.read();
+  h.relay.read(page([], 12));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.known()[KEY]).toEqual({ follow: false, at: 3 });
   h.relay.read(page([], 0, { reset: true }));
-  h.relay.read(page([wire("unfollowed", 3)], 2));
+  h.relay.read(page([wire("followed", 4)], 2));
   await h.follows.read();
   expect(h.paths()).toEqual(
-    [0, 5, 5, 9, 0].map((after) => `/me/follows?after=${after}&limit=500`),
+    [0, 5, 5, 9, 12, 12, 12, 0].map(
+      (after) => `/me/follows?after=${after}&limit=500`,
+    ),
   );
-  expect(h.known()).toEqual({ [KEY]: { follow: false, at: 3 } });
+  expect(h.known()).toEqual({ [KEY]: { follow: true, at: 4 } });
 });
 
 it("a join during a read is followed by one from the start", async () => {

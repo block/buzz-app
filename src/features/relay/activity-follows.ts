@@ -76,6 +76,8 @@ export function createFollowRelay({
   let after = 0;
   let restart = false;
   let loaded = false;
+  /** `known` holds something not yet published, maybe from a read cut short. */
+  let changed = true;
   let readAt = Number.NEGATIVE_INFINITY;
   let reading: Promise<void> | undefined;
   let again = false;
@@ -94,7 +96,8 @@ export function createFollowRelay({
   };
 
   /** `auto` is no choice, but keeps older ones from being sent over it. */
-  const publish = () =>
+  const publish = () => {
+    changed = false;
     choices.setRelay(
       new Map(
         [...known].flatMap(([key, { follow, at }]) =>
@@ -104,6 +107,7 @@ export function createFollowRelay({
         ),
       ),
     );
+  };
   /** One timer for both directions: a retry reads, then sends. A refusal for
    * good sends nothing more until a later trigger reads. */
   const retry = (retryAfterMs: number, error?: unknown) => {
@@ -189,7 +193,6 @@ export function createFollowRelay({
   async function pages() {
     if (restart) after = 0;
     restart = false;
-    let changed = !loaded;
     for (let page = 0; page < READ_PAGES; page++) {
       const read = await store.readFollows(after);
       if (closed) return;

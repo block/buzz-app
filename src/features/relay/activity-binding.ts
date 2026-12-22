@@ -64,20 +64,22 @@ function liveObserver(
   };
 }
 
-/** Calls `joined` when the member channels gain one, `first` when there were
- * none: the list has loaded. */
+/** Calls `gained` with the member channels just added, `loading` until the
+ * list was once complete: these are not joins. */
 function joinWatcher(
   source: CarryoverSource,
-  joined: (first: boolean) => void,
+  gained: (ids: ReadonlySet<string>, loading: boolean) => void,
 ) {
   const ids = () => new Set(source.channels().map((channel) => channel.id));
   let members = ids();
+  let loading = !source.confirmed();
   return () => {
     const next = ids();
-    const grew = [...next].some((id) => !members.has(id));
-    const first = !members.size;
+    const added = new Set([...next].filter((id) => !members.has(id)));
+    const wasLoading = loading;
+    if (loading) loading = !source.confirmed();
     members = next;
-    if (grew) joined(first);
+    if (added.size) gained(added, wasLoading);
   };
 }
 
@@ -145,10 +147,9 @@ export function bindRelayActivity({
       void carryover.run().then(checkMutesReady);
     });
   };
-  const joined = joinWatcher(source, (first) => {
+  const joined = joinWatcher(source, (ids, loading) => {
     sync();
-    if (first) void followRelay.send();
-    else followRelay.joined();
+    followRelay.gained(ids, loading);
   });
   const stops = [
     store.subscribe(() => {

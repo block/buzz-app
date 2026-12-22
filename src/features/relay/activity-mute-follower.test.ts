@@ -541,6 +541,7 @@ it("bindRelayActivity sends a confirmed mute after a failed preferences refresh"
     source,
     follows: {
       entries: () => new Map(),
+      own: () => new Map(),
       setRelay: () => {},
       subscribe: () => () => {},
     },

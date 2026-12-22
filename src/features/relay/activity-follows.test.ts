@@ -14,7 +14,11 @@ import {
   ROOT,
   scriptedRelay,
 } from "./activity-relay-fixture";
-import type { FollowEntry } from "./follow-sync";
+import {
+  relayChoices,
+  type FollowEntry,
+  type RelayFollows,
+} from "./follow-sync";
 import type { UnreadCapability } from "./unread";
 
 beforeEach(() => vi.useFakeTimers());
@@ -56,12 +60,14 @@ function harness(
   const notify = () => {
     for (const listener of listeners) listener();
   };
-  const seen: ReadonlyMap<string, FollowEntry>[] = [];
+  const own = new Map<string, FollowEntry>();
+  const seen: RelayFollows[] = [];
   const channels = [{ id: CHANNEL, dm: false }];
   const follows = createFollowRelay({
     store,
     choices: {
       entries: () => entries,
+      own: () => own,
       setRelay: (next) => {
         seen.push(next);
         notify();
@@ -78,8 +84,26 @@ function harness(
     relay,
     follows,
     channels,
-    known: () => Object.fromEntries(seen.at(-1) ?? []),
+    published: () => seen.length,
+    known: () =>
+      Object.fromEntries(
+        [...(seen.at(-1)?.follows ?? [])].map(([key, { follow, at }]) => [
+          key,
+          { follow, at },
+        ]),
+      ),
+    /** What the app shows. */
+    shown: () =>
+      Object.fromEntries(
+        relayChoices(seen.at(-1) ?? { follows: new Map() }, entries, own),
+      ),
     choose(key: string, entry: FollowEntry) {
+      own.set(key, entry);
+      entries.set(key, entry);
+      notify();
+    },
+    /** A choice from another device arrives over NIP-RS. */
+    peer(key: string, entry: FollowEntry) {
       entries.set(key, entry);
       notify();
     },
@@ -108,13 +132,13 @@ it("imports each choice the relay lacks or has older, with its own time", async 
     [`${CHANNEL}:${newer}`]: { follow: false, at: 50 },
     [`${CHANNEL}:${same}`]: { follow: true, at: 50 },
     [`${CHANNEL}:${tied}`]: { follow: false, at: 50 },
-    // Not a member, not a relay channel, and an unfollow a DM never takes.
+    // Not a member, not a relay channel, and a DM's, which stay on NIP-RS.
     [`${hex("9").slice(0, 8)}-1111-4111-8111-111111111111:${ROOT}`]: {
       follow: true,
       at: 9,
     },
     [`room:${ROOT}`]: { follow: true, at: 9 },
-    [`${DM}:${dm}`]: { follow: false, at: 9 },
+    [`${DM}:${dm}`]: { follow: true, at: 9 },
   });
   h.channels.push({ id: DM, dm: true });
   h.relay.read(
@@ -134,9 +158,10 @@ it("imports each choice the relay lacks or has older, with its own time", async 
     [intent("followed", 0), intent("unfollowed", 50, tied)],
   ]);
   expect(h.known()).toEqual({
-    [KEY]: { follow: true, at: 0 },
-    [`${CHANNEL}:${newer}`]: { follow: true, at: 60 },
-    [`${CHANNEL}:${tied}`]: { follow: false, at: 50 },
+    [KEY]: { follow: "followed", at: 0 },
+    [`${CHANNEL}:${newer}`]: { follow: "followed", at: 60 },
+    [`${CHANNEL}:${same}`]: { follow: "auto", at: 50 },
+    [`${CHANNEL}:${tied}`]: { follow: "unfollowed", at: 50 },
   });
 });
 
@@ -154,7 +179,7 @@ it("sends a live choice once, and takes the newer one the relay kept", async () 
   h.choose(KEY, { follow: true, at: 80 });
   await h.settle();
   expect(h.sent()).toEqual([[intent("followed", 80)]]);
-  expect(h.known()).toEqual({ [KEY]: { follow: false, at: 90 } });
+  expect(h.known()).toEqual({ [KEY]: { follow: "unfollowed", at: 90 } });
 });
 
 it.each([80, 90])(
@@ -174,7 +199,7 @@ it.each([80, 90])(
     });
     held.release();
     await h.settle();
-    expect(h.known()).toEqual({ [KEY]: { follow: false, at } });
+    expect(h.known()).toEqual({ [KEY]: { follow: "unfollowed", at } });
     expect(h.sent()).toHaveLength(1);
   },
 );
@@ -240,7 +265,7 @@ it("retries an unknown outcome with the same time, after reading what changed", 
     "/me/follows?after=3&limit=500",
   ]);
   expect(h.sent()).toHaveLength(1);
-  expect(h.known()).toEqual({ [KEY]: { follow: false, at: 90 } });
+  expect(h.known()).toEqual({ [KEY]: { follow: "unfollowed", at: 90 } });
 });
 
 it("does not repeat a refused choice until the channel is joined again", async () => {
@@ -249,13 +274,13 @@ it("does not repeat a refused choice until the channel is joined again", async (
   h.relay.write({ outcomes: ["blocked"], rows: [] });
   await h.follows.read();
   await h.settle();
-  h.follows.send();
+  h.choose(KEY, { follow: true, at: 80 });
   await h.settle();
   expect(h.sent()).toHaveLength(1);
   expect(h.known()).toEqual({});
   h.relay.read(page([], 3));
   h.relay.write({ outcomes: ["applied"], rows: [] });
-  h.follows.joined();
+  h.follows.gained(new Set([CHANNEL]), false);
   await h.settle();
   expect(h.paths().at(-1)).toBe("/me/follows?after=0&limit=500");
   expect(h.sent()).toHaveLength(2);
@@ -277,7 +302,7 @@ it("reads every page, keeps its position over a failure, and starts over on rese
   await h.follows.read();
   h.relay.read(page([], 12));
   await vi.advanceTimersByTimeAsync(5_000);
-  expect(h.known()[KEY]).toEqual({ follow: false, at: 3 });
+  expect(h.known()[KEY]).toEqual({ follow: "unfollowed", at: 3 });
   h.relay.read(page([], 0, { reset: true }));
   h.relay.read(page([wire("followed", 4)], 2));
   await h.follows.read();
@@ -286,7 +311,7 @@ it("reads every page, keeps its position over a failure, and starts over on rese
       (after) => `/me/follows?after=${after}&limit=500`,
     ),
   );
-  expect(h.known()).toEqual({ [KEY]: { follow: true, at: 4 } });
+  expect(h.known()).toEqual({ [KEY]: { follow: "followed", at: 4 } });
 });
 
 it("a join during a read is followed by one from the start", async () => {
@@ -294,19 +319,19 @@ it("a join during a read is followed by one from the start", async () => {
   h.relay.read(page([], 5));
   h.relay.read(page([wire("followed", 1)], 5));
   const reading = h.follows.read();
-  h.follows.joined();
+  h.follows.gained(new Set([CHANNEL]), false);
   await reading;
   expect(h.paths()).toEqual(
     [0, 0].map((after) => `/me/follows?after=${after}&limit=500`),
   );
-  expect(h.known()).toEqual({ [KEY]: { follow: true, at: 1 } });
+  expect(h.known()).toEqual({ [KEY]: { follow: "followed", at: 1 } });
 });
 
 it("sends nothing to a relay that does not sync follows", async () => {
   const h = harness({ [KEY]: { follow: true, at: 1 } }, {});
   h.relay.read(firstPage([]));
   await h.follows.read();
-  h.follows.joined();
+  h.follows.gained(new Set([CHANNEL]), false);
   await h.settle();
   expect(h.relay.sent).toEqual([]);
 });
@@ -327,7 +352,7 @@ it("ignores only the choices dated more than a day ahead, and sends none", async
   await h.follows.read();
   await h.settle();
   expect(h.known()).toEqual({
-    [`${CHANNEL}:${hex("2")}`]: { follow: true, at: now + 80_000 },
+    [`${CHANNEL}:${hex("2")}`]: { follow: "followed", at: now + 80_000 },
   });
   expect(h.sent()).toEqual([]);
 });
@@ -337,9 +362,9 @@ it("a join reads again after a refusal for good", async () => {
   h.relay.read({}, { status: 403 });
   await h.follows.read();
   h.relay.read(page([wire("followed", 1)], 5));
-  h.follows.joined();
+  h.follows.gained(new Set([CHANNEL]), false);
   await h.settle();
-  expect(h.known()).toEqual({ [KEY]: { follow: true, at: 1 } });
+  expect(h.known()).toEqual({ [KEY]: { follow: "followed", at: 1 } });
 });
 
 it("reads follows after a working list read, on each reconnect and join, and on focus at most once a minute", async () => {
@@ -374,9 +399,15 @@ it("reads follows after a working list read, on each reconnect and join, and on 
       planCarryover: async () => ({ kind: "waiting" }),
       subscribeEvidence: never,
       channels: () => channels,
+      confirmed: () => channels.length > 0,
       muted: () => undefined,
     } as unknown as CarryoverSource,
-    follows: { entries: () => new Map(), setRelay: () => {}, subscribe: never },
+    follows: {
+      entries: () => new Map(),
+      own: () => new Map(),
+      setRelay: () => {},
+      subscribe: never,
+    },
     sentHere: () => false,
     subscribeRoster: (listener) => {
       roster = listener;
@@ -415,4 +446,86 @@ it("reads follows after a working list read, on each reconnect and join, and on 
   await settle();
   expect(reads()).toEqual(["0", "3", "0", "3"]);
   bound.dispose();
+});
+
+it("shows synced choices until the import is done, then the relay's and this device's own", async () => {
+  const [other, dm] = ["1", "2"].map(hex) as [string, string];
+  const OTHER = `${CHANNEL}:${other}`;
+  const h = harness({ [KEY]: { follow: true, at: 10 } });
+  h.channels.push({ id: DM, dm: true });
+  expect(h.shown()).toEqual({ [KEY]: true });
+  const held = holdWrites(h.relay);
+  h.relay.read(page([wire("followed", 20, other)], 3));
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  await h.follows.read();
+  await held.arrived();
+  // Read, but not imported yet.
+  expect(h.shown()).toEqual({ [KEY]: true, [OTHER]: true });
+  held.release();
+  await h.settle();
+  expect(h.shown()).toEqual({ [KEY]: true, [OTHER]: true });
+
+  // A reset on the relay is not undone by the older synced choice.
+  h.relay.read(page([wire("auto", 30)], 5));
+  await h.follows.read();
+  expect(h.shown()).toEqual({ [OTHER]: true });
+
+  // Shown before the relay answers, and a DM's though the relay has none.
+  h.relay.write({}, { status: 503 });
+  h.choose(OTHER, { follow: false, at: 40 });
+  h.peer(`${DM}:${dm}`, { follow: true, at: 40 });
+  await h.settle();
+  expect(h.shown()).toEqual({ [OTHER]: false, [`${DM}:${dm}`]: true });
+});
+
+it("reads for a choice from another device, and sends it only if the relay lacks it", async () => {
+  const h = harness();
+  h.relay.read(page([], 3));
+  await h.follows.read();
+  await h.settle();
+  h.relay.read(page([wire("followed", 50)], 5));
+  h.peer(KEY, { follow: true, at: 50 });
+  await h.settle();
+  expect(h.paths()).toHaveLength(2);
+  expect(h.sent()).toEqual([]);
+  expect(h.shown()).toEqual({ [KEY]: true });
+
+  h.relay.read(page([], 5));
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  h.peer(KEY, { follow: false, at: 60 });
+  await h.settle();
+  expect(h.sent()).toEqual([[intent("unfollowed", 60)]]);
+  expect(h.shown()).toEqual({ [KEY]: false });
+});
+
+it("does not publish a read that brings nothing new", async () => {
+  const h = harness();
+  h.relay.read(page([wire("followed", 1)], 3));
+  await h.follows.read();
+  await h.settle();
+  const published = h.published();
+  h.relay.read(page([wire("followed", 1)], 4));
+  await h.follows.read();
+  await h.settle();
+  expect(h.published()).toBe(published);
+});
+
+it("a join does not resend another channel's refusal, nor an invalid choice", async () => {
+  const h = harness({
+    [KEY]: { follow: true, at: 80 },
+    [`${CHANNEL}:${hex("1")}`]: { follow: true, at: 80 },
+  });
+  h.relay.read(page([], 3));
+  h.relay.write({ outcomes: ["blocked", "invalid"], rows: [] });
+  await h.follows.read();
+  await h.settle();
+  h.relay.read(page([], 3));
+  h.follows.gained(new Set([DM]), false);
+  await h.settle();
+  expect(h.sent()).toHaveLength(1);
+  h.relay.read(page([], 3));
+  h.relay.write({ outcomes: ["applied"], rows: [] });
+  h.follows.gained(new Set([CHANNEL]), false);
+  await h.settle();
+  expect(h.sent().slice(1)).toEqual([[intent("followed", 80)]]);
 });

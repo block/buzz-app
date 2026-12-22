@@ -1205,7 +1205,12 @@ it.each([true, false])(
     const r = relay();
     const sync = setup(r, { now: 1000 }, { showRelay });
     await sync.refresh();
-    sync.setRelay(new Map([[K, { follow: true, at: 1040 }]]));
+    const [channelId = "", rootId = ""] = K.split(":");
+    sync.setRelay({
+      follows: new Map([
+        [K, { channelId, rootId, follow: "followed", at: 1040 }],
+      ]),
+    });
     expect(sync.read().get(K)).toBe(showRelay ? true : undefined);
     // The relay's copy is not a choice of this device's own.
     expect(sync.entries().size).toBe(0);

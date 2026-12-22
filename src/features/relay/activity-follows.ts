@@ -1,10 +1,11 @@
 /**
- * Keeps the viewer's thread follows and the relay's copy of them the same,
- * per `docs/buzz-v1-activity.md` "What a client does" in block/buzz. The
- * synced NIP-RS choices stay the durable record: each one the relay lacks, or
- * holds an older choice for, is sent as a `set_follow` with its own time. So a
- * follow made now, one made offline, a retry and the first import are the
- * same step, and none can undo a newer choice made elsewhere.
+ * Sends the viewer's thread follows to the relay and keeps a copy of what it
+ * holds, per `docs/buzz-v1-activity.md` "What a client does" in block/buzz.
+ * One way: the synced NIP-RS choices stay the durable record, and nothing read
+ * from the relay is written to them. Each one the relay lacks, or holds an
+ * older choice for, is sent as a `set_follow` with its own time, so none can
+ * undo a newer choice made elsewhere. One made on this device goes at once.
+ * One from another device waits for a read, as the relay usually has it.
  */
 
 import {
@@ -15,12 +16,12 @@ import {
 } from "./activity-api";
 import { carryBackoff } from "./activity-carryover";
 import { ActivityReadError, type ActivityStore } from "./activity-store";
-import type { FollowEntry } from "./follow-sync";
+import { outdates, type FollowEntry, type RelayFollows } from "./follow-sync";
 
 /** Pages one read takes at most; the next read continues from there. */
 const READ_PAGES = 20;
-/** A focus this soon after the last read only sends: a follow made on another
- * device also arrives live, in its synced NIP-RS choices. */
+/** A focus this soon after the last read does not read again: a follow made on
+ * another device also arrives live over NIP-RS, and is read for then. */
 export const FOLLOWS_READ_FLOOR_MS = 60_000;
 /** A choice dated further ahead than this is ignored: the next one, stamped
  * later still, could reach the top of the range, where none can replace it.
@@ -30,7 +31,9 @@ const AHEAD_SECONDS = 86_400;
 export type FollowChoices = Readonly<{
   /** Synced choices by `channel:root`, without the relay's. */
   entries(): ReadonlyMap<string, FollowEntry>;
-  setRelay(entries: ReadonlyMap<string, FollowEntry>): void;
+  /** The ones made on this device. */
+  own(): ReadonlyMap<string, FollowEntry>;
+  setRelay(relay: RelayFollows): void;
   subscribe(listener: () => void): () => void;
 }>;
 type Channel = Readonly<{ id: string; dm: boolean }>;
@@ -41,12 +44,7 @@ type FollowStore = Pick<
 
 const keyOf = (follow: Pick<RelayFollow, "channelId" | "rootId">) =>
   `${follow.channelId}:${follow.rootId}`;
-
-/** Whether the relay would take this choice over the one it has. */
-const outdates = (entry: FollowEntry, relay: RelayFollow | undefined) =>
-  !relay ||
-  entry.at > relay.at ||
-  (entry.at === relay.at && !entry.follow && relay.follow !== "unfollowed");
+const channelOf = (key: string) => key.slice(0, key.indexOf(":"));
 
 /** Whether a failure may clear by itself. The relay's other refusals won't. */
 const transient = (error: unknown) =>
@@ -70,14 +68,17 @@ export function createFollowRelay({
   now?: () => number;
 }) {
   const known = new Map<string, RelayFollow>();
-  /** The time of each choice the relay refused: not sent again this session.
-   * One an older replica refused mid-rollout goes out with the next. */
-  const refused = new Map<string, number>();
+  /** Each choice the relay refused: not sent again this session, but for a
+   * `blocked` one once its channel is joined. One an older replica called
+   * `invalid` mid-rollout goes out with the next session. */
+  const refused = new Map<string, { at: number; blocked: boolean }>();
   let after = 0;
   let restart = false;
   let loaded = false;
-  /** `known` holds something not yet published, maybe from a read cut short. */
-  let changed = true;
+  /** Something learned is not published yet, maybe from a read cut short. */
+  let changed = false;
+  /** The relay has been read and lacks nothing it could hold. */
+  let settled = false;
   let readAt = Number.NEGATIVE_INFINITY;
   let reading: Promise<void> | undefined;
   let again = false;
@@ -87,30 +88,46 @@ export function createFollowRelay({
   let closed = false;
 
   const dated = (at: number) => at <= now() / 1000 + AHEAD_SECONDS;
+  /** Keeps the newer choice: a read and a write's answer can cross. */
   const learn = (follow: RelayFollow) => {
-    if (dated(follow.at)) known.set(keyOf(follow), follow);
-  };
-  /** From a write's answer, which a read made meanwhile may have passed. */
-  const settle = (follow: RelayFollow) => {
-    const have = known.get(keyOf(follow));
+    const key = keyOf(follow);
+    const have = known.get(key);
     const stands =
       have &&
-      outdates({ follow: have.follow !== "unfollowed", at: have.at }, follow);
-    if (!stands) learn(follow);
+      (have.at > follow.at ||
+        (have.at === follow.at &&
+          (have.follow === follow.follow || have.follow === "unfollowed")));
+    if (stands || !dated(follow.at)) return;
+    known.set(key, follow);
+    changed = true;
+  };
+  /** Whether the relay can hold this choice: in a channel the viewer is in,
+   * and not a DM, where it takes no unfollow. */
+  const holder = () => {
+    const dm = new Map(channels().map((channel) => [channel.id, channel.dm]));
+    return (key: string, entry: FollowEntry) => {
+      const channelId = channelOf(key);
+      return (
+        dm.get(channelId) === false &&
+        isActivityChannelUuid(channelId) &&
+        dated(entry.at) &&
+        refused.get(key)?.at !== entry.at
+      );
+    };
   };
 
-  /** `auto` is no choice, but keeps older ones from being sent over it. */
   const publish = () => {
+    if (!changed) return;
     changed = false;
-    choices.setRelay(
-      new Map(
-        [...known].flatMap(([key, { follow, at }]) =>
-          follow === "auto"
-            ? []
-            : [[key, { follow: follow === "followed", at }]],
-        ),
-      ),
-    );
+    choices.setRelay({
+      follows: new Map(known),
+      ...(settled ? { holds: holder() } : {}),
+    });
+  };
+  const settle = (next: boolean) => {
+    if (settled === next) return;
+    settled = next;
+    changed = true;
   };
   /** One timer for both directions: a retry reads, then sends. A refusal for
    * good sends nothing more until a later trigger reads. */
@@ -131,21 +148,16 @@ export function createFollowRelay({
     );
   };
 
-  function due() {
-    const candidates = [...choices.entries()].filter(
-      ([key, entry]) =>
-        dated(entry.at) &&
-        outdates(entry, known.get(key)) &&
-        refused.get(key) !== entry.at,
+  /** The choices among `entries` that the relay could hold and lacks. */
+  function due(entries: ReadonlyMap<string, FollowEntry>) {
+    const candidates = [...entries].filter(([key, entry]) =>
+      outdates(entry, known.get(key)),
     );
     if (!candidates.length) return [];
-    const member = new Map(channels().map((channel) => [channel.id, channel]));
+    const holds = holder();
     return candidates.flatMap(([key, entry]) => {
+      if (!holds(key, entry)) return [];
       const [channelId = "", rootId = ""] = key.split(":");
-      const channel = member.get(channelId);
-      // An unfollow does not quiet a DM, so the relay takes none there.
-      if (!channel || !isActivityChannelUuid(channelId)) return [];
-      if (channel.dm && !entry.follow) return [];
       const intent = {
         type: "set_follow",
         target: { channelId, rootId },
@@ -156,42 +168,55 @@ export function createFollowRelay({
     });
   }
 
-  /** Sends what the relay lacks, once its own copy has been read. */
-  async function send() {
+  /** Sends what the relay lacks of `entries`, once its own copy is read. */
+  async function send(entries: FollowChoices["entries"]) {
     if (closed || !loaded || sending || timer) return;
     sending = true;
-    let sent = false;
     // One list read after the last batch, not one per batch.
     const deferred: { refresh?: () => void } = {};
     try {
-      for (let batch = due(); batch.length && !closed; batch = due()) {
+      for (let batch = due(entries()); batch.length; batch = due(entries())) {
         batch = batch.slice(0, ACTIVITY_MAX_INTENTS);
         const result = await store.carry(
           batch.map(({ intent }) => intent),
           deferred,
         );
         if (closed) return;
-        sent = true;
         let unknown = false;
         batch.forEach(({ key, intent }, index) => {
           const outcome = result.outcomes[index] ?? "unknown";
           if (outcome === "unknown") unknown = true;
           else if (outcome === "applied")
-            settle({ ...intent.target, follow: intent.follow, at: intent.at });
-          else refused.set(key, intent.at);
+            learn({ ...intent.target, follow: intent.follow, at: intent.at });
+          else {
+            refused.set(key, { at: intent.at, blocked: outcome === "blocked" });
+            changed = true;
+          }
         });
         // A newer choice made elsewhere may have stood instead.
-        result.follows.forEach(settle);
+        result.follows.forEach(learn);
         if (result.failed || unknown)
           return retry(result.retryAfterMs, result.error);
       }
       // Only here: a read that works says nothing about a write that fails.
       failures = 0;
+      if (entries === choices.entries) settle(true);
     } finally {
       sending = false;
-      if (sent && !closed) publish();
+      if (!closed) publish();
       deferred.refresh?.();
+      // What came from another device meanwhile.
+      check();
     }
+  }
+
+  /** The synced choices changed. */
+  function check() {
+    // A read sends what it finds missing; a send ends here again.
+    if (closed || !loaded || reading || sending || timer) return;
+    if (due(choices.own()).length) void send(choices.own);
+    else if (!settled) void send(choices.entries);
+    else if (due(choices.entries()).length) void read();
   }
 
   async function pages() {
@@ -204,18 +229,17 @@ export function createFollowRelay({
         if (after === 0) break;
         after = 0;
         known.clear();
-        refused.clear();
         changed = true;
+        settle(false);
         continue;
       }
       read.follows.forEach(learn);
-      if (read.follows.length) changed = true;
       after = read.next;
       if (!read.more) break;
     }
     loaded = true;
     readAt = now();
-    if (changed) publish();
+    publish();
   }
 
   /** Reads what changed since the last read, or everything the first time,
@@ -232,7 +256,7 @@ export function createFollowRelay({
           again = false;
           await pages();
         } while (again && !closed);
-        void send();
+        void send(choices.entries);
       } catch (error) {
         retry(
           error instanceof ActivityReadError ? error.retryAfterMs : 0,
@@ -246,18 +270,21 @@ export function createFollowRelay({
     return reading;
   }
 
-  const stop = choices.subscribe(() => void send());
+  const stop = choices.subscribe(check);
   return {
     read,
-    send,
-    /** Reads, or only sends right after another read. */
+    /** Reads, unless another read just did. */
     readIfStale: () =>
-      now() - readAt < FOLLOWS_READ_FLOOR_MS ? send() : read(),
-    /** The viewer joined a channel. Its earlier choices are behind the
-     * position already read, so this reads from the start. */
-    joined() {
+      now() - readAt < FOLLOWS_READ_FLOOR_MS ? check() : void read(),
+    /** The channel list gained these. While it is still loading they are no
+     * joins: the first read covers them. Earlier choices in one just joined
+     * are behind the position already read, so this reads from the start. */
+    gained(channelIds: ReadonlySet<string>, loading: boolean) {
+      settle(false);
+      if (loading) return check();
+      for (const [key, { blocked }] of refused)
+        if (blocked && channelIds.has(channelOf(key))) refused.delete(key);
       restart = true;
-      refused.clear();
       // Not before the first read, but also after one refused for good.
       if (Number.isFinite(readAt) || reading) void read();
     },

@@ -165,7 +165,9 @@ export const panelContentTarget = (entry: PanelOpening) =>
     ? (entry.target.split("#")[0] as string)
     : entry.target;
 export const panelTabId = (entry: PanelOpening) =>
-  `${entry.panel.key}:${panelContentTarget(entry)}`;
+  entry.instanceId
+    ? `${entry.panel.key}:${panelContentTarget(entry)}:${entry.instanceId}`
+    : `${entry.panel.key}:${panelContentTarget(entry)}`;
 /** Which pane a panel tab is in, given its state's main-pane ids. */
 export const entryPane = (
   mainEntries: readonly string[] | undefined,
@@ -1576,6 +1578,13 @@ export function useChannelTabState(
     () => selectionOf(snapshot()[key] ?? empty),
     [key, snapshot],
   );
+  const hasEntry = useCallback(
+    (id: string) =>
+      (snapshot()[key]?.entries ?? []).some(
+        (entry) => panelTabId(entry) === id,
+      ),
+    [key, snapshot],
+  );
   // Workspace callbacks list this object as a dependency; a fresh object per
   // render would recreate them and re-render every memoized message row.
   return useMemo(
@@ -1588,6 +1597,7 @@ export function useChannelTabState(
       getSelected,
       getMainSelected,
       getSelection,
+      hasEntry,
       threadVisits,
       detailVisits,
       setEntries,
@@ -1617,6 +1627,7 @@ export function useChannelTabState(
       getSelected,
       getMainSelected,
       getSelection,
+      hasEntry,
       threadVisits,
       detailVisits,
       setEntries,

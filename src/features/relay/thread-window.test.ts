@@ -2790,6 +2790,44 @@ it.each([
   },
 );
 
+it("keeps an edit and a deletion that arrive while the found messages' own are read", async () => {
+  const older = mine("older", 2);
+  const latest = mine("latest", 3);
+  let answer!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
+  const held = [
+    older,
+    latest,
+    ...Array.from({ length: 30 }, (_, n) => reply(n)),
+  ];
+  let reading = false;
+  const h = await setup(async (f) => {
+    if (f.ids || f.thread_window) return serving(held)(f);
+    if (f.authors) return [latest, older];
+    // Answered from before the live events, and delivered after them.
+    reading = true;
+    await waiting;
+    return [];
+  });
+  const view = h.session.thread(channel, root.id, lookingUp);
+  await view.refresh();
+  await vi.waitFor(() => expect(reading).toBe(true));
+  h.traffic.receive([
+    overlay(5, latest.id),
+    overlay(40003, older.id, "edited while reading"),
+  ]);
+  expect(view.snapshot().earlierOwn).toBe("pending");
+  answer();
+  await vi.waitFor(() =>
+    expect(view.snapshot().earlierOwn).toMatchObject({
+      id: older.id,
+      content: "edited while reading",
+    }),
+  );
+});
+
 it("tells a thread the viewer never posted in from a failed lookup", async () => {
   const none = await longThread([mine("nested", 4, reply(0).id)]);
   const empty = none.session.thread(channel, root.id, lookingUp);

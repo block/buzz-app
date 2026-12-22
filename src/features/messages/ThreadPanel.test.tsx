@@ -2450,6 +2450,12 @@ it("seeds from the viewer's latest message beyond the loaded replies, and no one
   };
   h.render();
   expect(composerSeed()).toBe("f".repeat(64));
+  // Nothing on screen names that agent, so its profile is asked for here.
+  expect(h.ensure).toHaveBeenLastCalledWith(
+    expect.arrayContaining(["f".repeat(64)]),
+    "background",
+    { withStatuses: true },
+  );
   // No reply of theirs, or no way to tell: the message they started the
   // thread with is the latest one known.
   for (const answer of ["none", "unknown"] as const) {

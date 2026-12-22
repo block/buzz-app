@@ -347,6 +347,9 @@ export function createThreadView({
   let ownLookup: AbortController | undefined;
   /** The lookup ended, with or without an answer. */
   let ownSettled = false;
+  /** Replies whose edits and deletions are being read. Held so live ones find
+   * their target meanwhile; never shown or answered with. */
+  let ownStaged: readonly RelayEvent[] = [];
   const ownEvents = () => (own === "none" ? [] : (own ?? []));
   let snapshot: ThreadSnapshot = Object.freeze({
     status: "idle",
@@ -384,6 +387,7 @@ export function createThreadView({
         ...staged,
         ...selectionStaged,
         ...ownEvents(),
+        ...ownStaged,
         ...rows,
       ].map((event) => event.id),
     ]);
@@ -690,6 +694,7 @@ export function createThreadView({
         // The newest is nearly always the answer, and its edits must not share
         // a read's limit with other messages'. The rest only matter if it was
         // deleted since the relay answered.
+        ownStaged = direct;
         for (const events of [direct.slice(0, 1), direct.slice(1)]) {
           if (!events.length) break;
           const overlays = await targetReader.read(
@@ -725,6 +730,8 @@ export function createThreadView({
       // A read the session cancelled never ran. The loaded messages stand in,
       // as after any failure, until the next refresh asks again.
       if (readErrorKind(error) === "cancelled") ownLookup = undefined;
+    } finally {
+      if (!signal.aborted) ownStaged = [];
     }
     ownSettled = true;
     publish();
@@ -891,6 +898,7 @@ export function createThreadView({
     }
     // An unanswered lookup was cut short: the next refresh asks again.
     ownLookup?.abort();
+    ownStaged = [];
     if (!own) {
       ownLookup = undefined;
       ownSettled = false;
@@ -1556,6 +1564,7 @@ export function createThreadView({
   let revisionCount = 0;
   let revisionSeen: readonly (readonly RelayEvent[])[] = [];
   let ownSeen: typeof own;
+  let ownStagedSeen = ownStaged;
   return {
     channelId,
     // Staged verified IDs allow immediate live delete-of-overlay access checks,
@@ -1564,7 +1573,8 @@ export function createThreadView({
       remote.find((event) => event.id === id) ??
       staged.find((event) => event.id === id) ??
       selectionStaged.find((event) => event.id === id) ??
-      ownEvents().find((event) => event.id === id),
+      ownEvents().find((event) => event.id === id) ??
+      ownStaged.find((event) => event.id === id),
     events: () => [...remote, ...staged, ...selectionStaged],
     /** Changes whenever `event` or `events` may answer differently: the view
      * replaces these arrays and never edits one in place. */
@@ -1573,10 +1583,12 @@ export function createThreadView({
         revisionSeen[0] !== remote ||
         revisionSeen[1] !== staged ||
         revisionSeen[2] !== selectionStaged ||
-        ownSeen !== own
+        ownSeen !== own ||
+        ownStagedSeen !== ownStaged
       ) {
         revisionSeen = [remote, staged, selectionStaged];
         ownSeen = own;
+        ownStagedSeen = ownStaged;
         revisionCount++;
       }
       return revisionCount;

@@ -1145,7 +1145,15 @@ function ThreadMessages({
     session.viewer,
     agentChoices,
   ]);
-  const authors = [...new Set(rows.flatMap(rowProfileIds))].sort().join(":");
+  // The reply box needs the names of everyone its seed tags, shown or not.
+  const authors = [
+    ...new Set([
+      ...rows.flatMap(rowProfileIds),
+      ...(threadSeed?.mentions ?? []),
+    ]),
+  ]
+    .sort()
+    .join(":");
   const profileGeneration = useProfileGeneration(session.profiles);
   useEffect(() => {
     void profileGeneration;

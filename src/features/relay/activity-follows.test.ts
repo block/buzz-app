@@ -279,11 +279,35 @@ it("sends nothing to a relay that does not sync follows", async () => {
   expect(h.relay.sent).toEqual([]);
 });
 
-it("a follow time at the top of the range is not taken", async () => {
-  const h = harness();
-  h.relay.read(page([wire("unfollowed", 0xffffffff)], 5));
+it("ignores only the choices dated more than a day ahead, and sends none", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  const h = harness({ [KEY]: { follow: false, at: 0xffffffff } });
+  h.relay.read(
+    page(
+      [
+        wire("followed", 0xfffffffe),
+        wire("followed", now + 90_000, hex("1")),
+        wire("followed", now + 80_000, hex("2")),
+      ],
+      5,
+    ),
+  );
   await h.follows.read();
-  expect(h.known()).toEqual({});
+  await h.settle();
+  expect(h.known()).toEqual({
+    [`${CHANNEL}:${hex("2")}`]: { follow: true, at: now + 80_000 },
+  });
+  expect(h.sent()).toEqual([]);
+});
+
+it("a join reads again after a refusal for good", async () => {
+  const h = harness();
+  h.relay.read({}, { status: 403 });
+  await h.follows.read();
+  h.relay.read(page([wire("followed", 1)], 5));
+  h.follows.joined();
+  await h.settle();
+  expect(h.known()).toEqual({ [KEY]: { follow: true, at: 1 } });
 });
 
 it("reads follows after a working list read, on each reconnect and join, and on focus at most once a minute", async () => {

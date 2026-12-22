@@ -22,6 +22,10 @@ const READ_PAGES = 20;
 /** A focus this soon after the last read only sends: a follow made on another
  * device also arrives live, in its synced NIP-RS choices. */
 export const FOLLOWS_READ_FLOOR_MS = 60_000;
+/** A choice dated further ahead than this is ignored: the next one, stamped
+ * later still, could reach the top of the range, where none can replace it.
+ * A day leaves room for a slow clock here. */
+const AHEAD_SECONDS = 86_400;
 
 export type FollowChoices = Readonly<{
   /** Synced choices by `channel:root`, without the relay's. */
@@ -80,6 +84,15 @@ export function createFollowRelay({
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
+  const dated = (at: number) => at <= now() / 1000 + AHEAD_SECONDS;
+  const learn = (follow: RelayFollow) => {
+    if (dated(follow.at)) known.set(keyOf(follow), follow);
+  };
+  /** From a write's answer, which a read made meanwhile may have passed. */
+  const settle = (follow: RelayFollow) => {
+    if ((known.get(keyOf(follow))?.at ?? 0) <= follow.at) learn(follow);
+  };
+
   /** `auto` is no choice, but keeps older ones from being sent over it. */
   const publish = () =>
     choices.setRelay(
@@ -113,7 +126,9 @@ export function createFollowRelay({
   function due() {
     const candidates = [...choices.entries()].filter(
       ([key, entry]) =>
-        outdates(entry, known.get(key)) && refused.get(key) !== entry.at,
+        dated(entry.at) &&
+        outdates(entry, known.get(key)) &&
+        refused.get(key) !== entry.at,
     );
     if (!candidates.length) return [];
     const member = new Map(channels().map((channel) => [channel.id, channel]));
@@ -154,15 +169,11 @@ export function createFollowRelay({
           const outcome = result.outcomes[index] ?? "unknown";
           if (outcome === "unknown") unknown = true;
           else if (outcome === "applied")
-            known.set(key, {
-              ...intent.target,
-              follow: intent.follow,
-              at: intent.at,
-            });
+            settle({ ...intent.target, follow: intent.follow, at: intent.at });
           else refused.set(key, intent.at);
         });
         // A newer choice made elsewhere may have stood instead.
-        for (const follow of result.follows) known.set(keyOf(follow), follow);
+        result.follows.forEach(settle);
         if (result.failed || unknown)
           return retry(result.retryAfterMs, result.error);
       }
@@ -190,7 +201,7 @@ export function createFollowRelay({
         changed = true;
         continue;
       }
-      for (const follow of read.follows) known.set(keyOf(follow), follow);
+      read.follows.forEach(learn);
       if (read.follows.length) changed = true;
       after = read.next;
       if (!read.more) break;
@@ -240,7 +251,8 @@ export function createFollowRelay({
     joined() {
       restart = true;
       refused.clear();
-      if (loaded || reading) void read();
+      // Not before the first read, but also after one refused for good.
+      if (Number.isFinite(readAt) || reading) void read();
     },
     dispose() {
       closed = true;

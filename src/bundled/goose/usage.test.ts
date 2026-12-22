@@ -1163,6 +1163,22 @@ it("exports a long history from several goose processes, each session once, and 
   await vi.waitFor(() =>
     expect(hung.geese.every(({ killed }) => killed)).toBe(true),
   );
+
+  const crashed = fakeSpawn({
+    home: "/home/test",
+    history,
+    page: 30,
+    silent: [export_],
+  });
+  const failed = read(crashed, new AbortController().signal);
+  await vi.waitFor(() =>
+    expect(exports(crashed).filter(Boolean).length).toBeGreaterThan(1),
+  );
+  crashed.geese[0]?.exit(1);
+  await expect(failed).rejects.toThrow();
+  await vi.waitFor(() =>
+    expect(crashed.geese.slice(1).every(({ killed }) => killed)).toBe(true),
+  );
 });
 
 /** `count` sessions in `cwd`, each with one reply. */

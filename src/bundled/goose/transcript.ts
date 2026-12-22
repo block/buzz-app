@@ -478,6 +478,9 @@ export class GooseHistory {
     read: (row: GooseSessionRow, messages: Message[]) => Promise<void>,
     signal: AbortSignal,
   ) {
+    // Stops the processes that joined, once the read ends or fails.
+    const ended = new AbortController();
+    const reading = AbortSignal.any([signal, ended.signal]);
     return this.with(signal, async (goose, { resolveDirectory }) => {
       // By id: two of them may name one folder.
       const seen = new Set<string>();
@@ -485,8 +488,9 @@ export class GooseHistory {
       const exports: Promise<void>[] = [];
       const exportFrom = async (from: GooseProcess) => {
         for (let row = waiting.shift(); row; row = waiting.shift()) {
-          signal.throwIfAborted();
-          await read(row, await listed(from, row.sessionId));
+          const messages = await listed(from, row.sessionId);
+          reading.throwIfAborted();
+          await read(row, messages);
         }
       };
       const run = (exporting: Promise<void>) => {
@@ -497,7 +501,7 @@ export class GooseHistory {
       };
       const help = () => {
         this.helpers -= 1;
-        this.with(signal, (from) => run(exportFrom(from)))
+        this.with(reading, (from) => run(exportFrom(from)))
           .catch(() => {})
           .finally(() => {
             this.helpers += 1;
@@ -531,8 +535,7 @@ export class GooseHistory {
           await Promise.all(exports);
         }
       } finally {
-        // A failed read exports no more.
-        waiting.length = 0;
+        ended.abort();
       }
     });
   }

@@ -12332,6 +12332,20 @@ it("seeds when the thread finishes loading after the composer mounted", () => {
   expect(viewRevision("scope", "draft:channel:thread:root")).toBeNull();
 });
 
+it("fills a latest-message set once the viewer's thread message is found, unless they typed first", () => {
+  const h = mount({ threadRootId: "root" });
+  h.setProfiles(honeyAgent);
+  h.setWorkspaceDefault({ source: "latest-message" });
+  expect(h.input()).toHaveValue("");
+  h.retarget({ threadSeed: startedSeed([first.pubkey]) });
+  expect(h.input()).toHaveValue("@Honey ");
+  h.fill("Typed first");
+  h.retarget({
+    threadSeed: { ...startedSeed([second.pubkey]), id: "f".repeat(64) },
+  });
+  expect(h.input()).toHaveValue("Typed first");
+});
+
 it("leaves a reply typed before the viewer's latest message is known, and sends it to no one else", async () => {
   const h = mount({ threadRootId: "root" });
   h.setProfiles(honeyAgent);

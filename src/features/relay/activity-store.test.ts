@@ -2578,7 +2578,7 @@ test("a failed IndexedDB open keeps the legacy list and retries, and a purge rem
   expect(ls.has(`buzz-activity-flags-v1:${scope}`)).toBe(false);
 });
 
-test("drops a lost channel's rows from memory and disk, even ones a running read brings back, and keeps its marker", async () => {
+test("hides a lost channel's rows and takes them off disk, even ones a running read brings back, and keeps its marker", async () => {
   const relay = scriptedRelay();
   const rows = [
     conversationRow(CHANNEL),
@@ -2617,6 +2617,48 @@ test("drops a lost channel's rows from memory and disk, even ones a running read
     expect.stringContaining("since=5"),
     expect.stringContaining("since=6"),
   ]);
+});
+
+test("a channel lost only here stays hidden and unsaved, and is back once it can be read, also after a restart", async () => {
+  const relay = scriptedRelay();
+  const lost = conversationRow(DM, { kind: "dm", text: "lost" });
+  const rows = [conversationRow(CHANNEL), lost];
+  const storage = memoryStorage({ v: 1, marker: "5", rows, totals: totals() });
+  let readable = false;
+  const options = {
+    host: relay.host,
+    storage,
+    canRead: (id: string) => readable || id !== DM,
+  };
+  const store = createTestStore(options);
+  const shown = (of: typeof store) => [...of.snapshot().rows.keys()];
+  // To the relay nothing changed: it lists the row again, then sends nothing.
+  relay.read({ rows: [lost], totals: null, marker: "6" });
+  relay.read({ rows: [lost], totals: null, marker: "7" });
+  store.revoke();
+  await store.sync();
+  expect(shown(store)).toEqual([`channel:${CHANNEL}`]);
+  expect(storage.value).toMatchObject({ marker: "7" });
+  expect(JSON.stringify(storage.value)).not.toContain("lost");
+  const whileLost = structuredClone(storage.value);
+
+  readable = true;
+  relay.read({ rows: [], totals: null, marker: "8" });
+  await store.sync();
+  expect(shown(store)).toEqual([`channel:${CHANNEL}`, `dm:${DM}`]);
+  expect(JSON.stringify(storage.value)).toContain("lost");
+  await createTestStore(options).sync();
+  expect(relay.reads().at(-1)?.path).toContain("since=8");
+
+  const restarted = createTestStore({
+    ...options,
+    storage: memoryStorage(whileLost),
+  });
+  expect(shown(restarted)).toEqual([`channel:${CHANNEL}`]);
+  relay.read({ rows, totals: totals(), marker: "9" });
+  await restarted.sync();
+  expect(relay.reads().at(-1)?.path).not.toContain("since");
+  expect(shown(restarted)).toContain(`dm:${DM}`);
 });
 
 test.each(["send", "carry"] as const)(

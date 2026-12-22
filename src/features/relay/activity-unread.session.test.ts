@@ -1485,37 +1485,52 @@ it("Activity opens a DM's main chat when only its unread thread reply is held", 
   expect(h.items()[0]).not.toHaveProperty("threadOnly");
 });
 
-it("Activity forgets a listed message's text once it is deleted, or its channel is lost", async () => {
-  const h = unheld([
-    threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "deleted text" }),
-    conversationRow(DM, { kind: "dm", preview: hex("1"), text: "lost text" }),
-    conversationRow("chat", { kind: "solo", preview: hex("2"), text: "kept" }),
-  ]);
-  await h.session.unread.ensure();
-  expect(h.items()).toHaveLength(3);
-  h.receive(
-    [
-      signed(h.peer, {
-        kind: 5,
-        created_at: 40,
-        content: "",
-        tags: [
-          ["h", CHANNEL],
-          ["e", hex("3")],
-          ["k", "9"],
-        ],
+it.each(["live", "replay"] as const)(
+  "Activity forgets a listed message's text once a %s deletion arrives or its channel is lost, and lists the channel again when it is back",
+  async (phase) => {
+    const h = unheld([
+      threadRow(ROOT, CHANNEL, { preview: hex("3"), text: "deleted text" }),
+      conversationRow(DM, { kind: "dm", preview: hex("1"), text: "lost text" }),
+      conversationRow("chat", {
+        kind: "solo",
+        preview: hex("2"),
+        text: "kept",
       }),
-    ],
-    { phase: "live", channelId: CHANNEL },
-  );
-  expect(h.items().map(({ preview }) => preview)).not.toContain("deleted text");
-  expect(h.saved()).toContain("lost text");
-  expect(h.saved()).not.toContain("deleted text");
+    ]);
+    await h.session.unread.ensure();
+    expect(h.items()).toHaveLength(3);
+    h.receive(
+      [
+        signed(h.peer, {
+          kind: 5,
+          created_at: 40,
+          content: "",
+          tags: [
+            ["h", CHANNEL],
+            ["e", hex("3")],
+            ["k", "9"],
+          ],
+        }),
+      ],
+      { phase, channelId: CHANNEL },
+    );
+    expect(h.items().map(({ preview }) => preview)).not.toContain(
+      "deleted text",
+    );
+    expect(h.saved()).toContain("lost text");
+    expect(h.saved()).not.toContain("deleted text");
 
-  h.receive([roster(h.relayKey, DM, [h.peer.pubkey], 50)]);
-  expect(h.items().map(({ preview }) => preview)).toEqual(["kept"]);
-  expect(h.saved()).not.toContain("lost text");
-});
+    h.receive([roster(h.relayKey, DM, [h.peer.pubkey], 50)]);
+    expect(h.items().map(({ preview }) => preview)).toEqual(["kept"]);
+    expect(h.saved()).not.toContain("lost text");
+
+    // Nothing changed there for the relay, so its next answer has no rows.
+    h.receive([roster(h.relayKey, DM, [h.viewer.pubkey, h.peer.pubkey], 60)]);
+    await vi.waitFor(() =>
+      expect(h.items().map(({ preview }) => preview)).toContain("lost text"),
+    );
+  },
+);
 
 it("a relay-only read fails unless the relay applies it, and is refused after a newer Mark as unread, a lost channel or a thread listed elsewhere", async () => {
   const h = unheld([

@@ -117,8 +117,8 @@ function retryAfter(response: Response, now: number) {
 
 /** Parse a loaded storage record as a relay page, or undefined when missing or
  * unreadable (the next start reads page one). A list saved before
- * Activity's text was still shows, but loses its marker, so page one replaces
- * it when `needsText`. */
+ * Activity's text was (when `needsText`), or without a lost channel's rows,
+ * still shows, but loses its marker, so page one replaces it. */
 function parseSavedPage(
   rawValue: unknown,
   needsText: boolean,
@@ -134,10 +134,11 @@ function parseSavedPage(
       },
       LIST_MAX_ROWS,
     );
-    return needsText &&
-      page.rows.some(
-        (row) => inActivity(row) && row.preview?.text === undefined,
-      )
+    return raw.partial === true ||
+      (needsText &&
+        page.rows.some(
+          (row) => inActivity(row) && row.preview?.text === undefined,
+        ))
       ? { ...page, marker: null }
       : page;
   } catch {
@@ -526,18 +527,6 @@ class ActivityList {
     }
     return changed;
   }
-
-  /** Drops the rows of channels the viewer can't read; whether any was. */
-  keep(canRead: (channelId: string) => boolean) {
-    const before = this.rows.size;
-    for (const [key, row] of this.rows)
-      if (!canRead(row.channelId)) this.rows.delete(key);
-    return this.rows.size !== before;
-  }
-
-  wire(text: boolean) {
-    return [...this.rows.values()].map((row) => activityRowWire(row, text));
-  }
 }
 
 /** When a failed read may run again: exponential backoff with jitter, or
@@ -641,6 +630,11 @@ export class ActivityStore {
   /** Messages the relay deleted, with their channels: an answer to an older
    * request can still hold their text. */
   private readonly deleted = new Map<string, string | undefined>();
+  /** Listed channels the viewer can't read here: their rows are neither shown
+   * nor saved. They stay in `list` until the relay removes them, because
+   * `since` doesn't send them again when only this device lost sight of the
+   * channel. */
+  private hidden: ReadonlySet<string> = new Set();
   /** Counts deletions and lost channels, so a load or read can tell whether
    * its answer may be from before one. */
   private losses = 0;
@@ -734,7 +728,10 @@ export class ActivityStore {
           if (!saved || this.list.marker !== null) return;
           this.list = new ActivityList(saved);
           this.status = "ready";
-          if (this.losses && this.dropLost()) this.saveOrClear();
+          if (this.losses) {
+            const retracted = this.list.retract(this.deleted);
+            if (this.hideLost() || retracted) this.saveOrClear();
+          }
           this.emit();
         })
         .catch(() => {})
@@ -989,7 +986,11 @@ export class ActivityStore {
         this.heldInFlight.length || this.held.length
           ? this.list.withHeld([...this.heldInFlight, ...this.held])
           : undefined;
-      const { rows } = overlaid ?? this.list;
+      let { rows } = overlaid ?? this.list;
+      if (this.hidden.size)
+        rows = new Map(
+          [...rows].filter(([, row]) => !this.hidden.has(row.channelId)),
+        );
       if (!this.shownRows || !sameRows(this.shownRows, rows))
         this.shownRows = overlaid ? rows : new Map(rows);
       this.state = Object.freeze({
@@ -1080,7 +1081,10 @@ export class ActivityStore {
       this.storage.save({
         v: 1,
         marker: this.list.marker,
-        rows: this.list.wire(this.saveText),
+        rows: [...this.list.rows.values()]
+          .filter((row) => !this.hidden.has(row.channelId))
+          .map((row) => activityRowWire(row, this.saveText)),
+        ...(this.hidden.size ? { partial: true } : {}),
         totals: this.list.totals,
       }),
     ).catch(() => false);
@@ -1290,9 +1294,11 @@ export class ActivityStore {
         if (readSeq > applied.readSeq) this.appliedStates.delete(channelId);
         else this.restate(applied);
       this.holdMarker();
-      if (losses === this.losses) this.list.retract(this.deleted);
+      const retracted = this.list.retract(this.deleted);
+      const accessChanged = this.hideLost();
       // Answered from before the loss: ask what is there now.
-      else if (this.dropLost()) this.again = true;
+      if (losses !== this.losses && (retracted || this.hidden.size))
+        this.again = true;
       if (page) {
         // Removed keys keep their `readSeq` too, so a slower POST echo cannot
         // re-insert a row this read removed.
@@ -1314,6 +1320,7 @@ export class ActivityStore {
       this.status = "ready";
       this.persist(
         !page ||
+          accessChanged ||
           page.rows.length > 0 ||
           page.removed.length > 0 ||
           page.totals !== null,
@@ -1972,12 +1979,12 @@ export class ActivityStore {
     this.lost(this.list.retract(new Map([[id, channelId]])));
   }
 
-  /** Drops the rows of channels the viewer can no longer read, here and on
-   * disk. The marker stays: `since` returns a channel whose access came back. */
+  /** Hides the rows of channels the viewer can no longer read, and takes them
+   * off disk. */
   revoke() {
     if (this.closed) return;
     this.losses++;
-    this.lost(this.list.keep(this.canRead));
+    this.lost(this.hideLost());
   }
 
   private lost(changed: boolean) {
@@ -1987,10 +1994,16 @@ export class ActivityStore {
     void this.sync();
   }
 
-  /** Drops what a load or read brought back; whether it did. */
-  private dropLost() {
-    const dropped = this.list.keep(this.canRead);
-    return this.list.retract(this.deleted) || dropped;
+  /** Rechecks which listed channels to hide; whether that changed. */
+  private hideLost() {
+    const before = this.hidden;
+    const hidden = new Set<string>();
+    for (const { channelId } of this.list.rows.values()) hidden.add(channelId);
+    for (const id of hidden) if (this.canRead(id)) hidden.delete(id);
+    this.hidden = hidden;
+    return (
+      hidden.size !== before.size || [...hidden].some((id) => !before.has(id))
+    );
   }
 
   /** A list without a marker is not saved, so what is saved goes instead. */
@@ -2024,6 +2037,7 @@ export class ActivityStore {
     this.rewoundMarker = undefined;
     this.liveDuringRead = undefined;
     this.deleted.clear();
+    this.hidden = new Set();
     this.losses = 0;
     this.refreshed = false;
     this.lastReadSuccessAt = 0;

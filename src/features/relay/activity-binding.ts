@@ -158,8 +158,8 @@ export function bindRelayActivity({
   return {
     /** New live events only, never replay or history. */
     live: liveObserver(store, source.viewer, sentHere),
-    /** Deletions as they arrive: `live` leaves out one whose message is not
-     * held here. */
+    /** Deletions as they arrive, replayed ones too: `live` leaves out one
+     * whose message is not held here. */
     deleted: deletionObserver(store),
     /** `set_state` for a mute the preferences already show, with its outcome. */
     mute: (channelId: string, muted: boolean) =>

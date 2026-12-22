@@ -877,12 +877,15 @@ function ChannelWorkspace({
       ? joinedVisit
       : undefined;
   if (removed && !removed.shown) setJoinedVisit({ ...removed, shown: true });
-  // Sidebar routing can update the same mounted page. Keep its saved default
-  // aligned with the resolved conversation, not only page-local clicks.
+  // A routed switch also changes the fallback for an unaddressed visit.
+  // Remember it alongside the joined visit so an effect doesn't render the
+  // whole workspace again after the switch.
+  const routedId =
+    navigation?.target.kind === "conversation" ? current?.id : undefined;
+  if (routedId && selected !== routedId) setSelected(routedId);
   useEffect(() => {
-    if (navigation?.target.kind !== "conversation" || !current) return;
-    setSelected(current.id);
-    writeView(scope, "selected-channel", current.id);
+    if (navigation?.target.kind === "conversation" && current)
+      writeView(scope, "selected-channel", current.id);
   }, [navigation?.target, current, scope]);
   useEffect(() => {
     if (!joiningChannel || !current) return;
@@ -1538,15 +1541,14 @@ function ChannelWorkspace({
   // The channel whose list has shown since it opened. Hold only until then,
   // so the list mounts once, at the root; a later attempt, as when Members
   // closes, seeks with the list in place and reveals the root there.
-  const [listed, setListed] = useState<string>();
+  const listed = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (listed.current !== currentId) listed.current = undefined;
+  }, [currentId]);
   const contextHolding =
-    !!contextRoot && contextInTimeline === undefined && listed !== current?.id;
-  const listing =
-    listed === current?.id ||
-    (!contextHolding && contentReadyChannel === current?.id)
-      ? current?.id
-      : undefined;
-  if (listing !== listed) setListed(listing);
+    !!contextRoot &&
+    contextInTimeline === undefined &&
+    listed.current !== currentId;
   const conversationIcon = (item: (typeof channels)[number]) => {
     const person = item.participants?.[0];
     return (
@@ -3503,6 +3505,18 @@ function ChannelWorkspace({
     (current.archived ||
       (current.readOnly &&
         (!current.cached || current.viewerRole === "guest")));
+  // For members, showing the first rows only matters to a future seek.
+  // A join notice and guest focus need a render as soon as content arrives.
+  const needsReady = channelNotice || current?.viewerRole === "guest";
+  if (contentReadyChannel && contentReadyChannel !== currentId)
+    setContentReadyChannel(undefined);
+  const onContentReady = useCallback(
+    (channelId: string) => {
+      if (!contextHolding) listed.current = channelId;
+      if (needsReady) setContentReadyChannel(channelId);
+    },
+    [contextHolding, needsReady],
+  );
   const archivedMessage =
     current?.readOnly && !current.cached && current.viewerRole !== "guest"
       ? "This channel is archived and read-only."
@@ -3655,7 +3669,7 @@ function ChannelWorkspace({
       >
         {current ? (
           <ChannelBody
-            onContentReady={setContentReadyChannel}
+            onContentReady={onContentReady}
             offerMessageLinks={
               solo || secondary.selectedMain === "conversation"
             }

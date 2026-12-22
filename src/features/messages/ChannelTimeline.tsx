@@ -46,6 +46,7 @@ import type {
 import type { RelaySession } from "../relay/session";
 import type { MessageAttention } from "../relay/unread";
 import {
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -56,7 +57,7 @@ import {
   Fragment,
   type KeyboardEvent,
   type ReactNode,
-  type Ref,
+  type RefObject,
 } from "react";
 import {
   Virtualizer,
@@ -204,9 +205,8 @@ function subscribeDocumentActive(listener: () => void) {
   };
 }
 const TIMELINE_PLACE = "timeline";
-// Rows Virtua keeps mounted beyond the viewport, in pixels. A visit first
-// mounts only Virtua's default margin, so opening a conversation renders the
-// rows in view; the scroll buffer follows once the main thread is idle.
+// Pixels beyond the viewport. Keep Virtua's default margin while finding
+// the opening position with estimated heights.
 const OPEN_BUFFER_PX = 200;
 const SCROLL_BUFFER_PX = 1600;
 /** Run `callback` once the main thread is idle: within 500ms, or after 50ms
@@ -220,21 +220,68 @@ function afterIdle(callback: () => void) {
   return () => clearTimeout(id);
 }
 
-/** Opens with Virtua's default overscan so switching paints visible rows
- * first, then raises the scroll buffer once idle without re-rendering
- * Timeline or its positioning effects. Waits one animation frame before
- * scheduling idle work so WebKit's timeout fallback cannot fire before the
- * opening click paints. */
-function DeferredVirtualizer<T>(
-  props: Omit<VirtualizerProps<T>, "bufferSize"> & {
-    ref?: Ref<VirtualizerHandle>;
-  },
-) {
+/** Virtua starts with 40px per row, so a viewport of tall messages mounts
+ * most of a page only to discard it after measuring. Seed the default with a
+ * bounded sample of recent rows. Leave every row unmeasured so Virtua still
+ * learns the actual median as soon as it has a screen of measurements. */
+function openingEstimate(
+  rows: readonly TimelineRow[],
+): VirtualizerHandle["cache"] {
+  const sample = rows.slice(-12);
+  let pixels = 0;
+  for (const row of sample) {
+    // Approximate wraps and explicit line breaks without parsing Markdown.
+    const text = row.content.slice(0, 1600);
+    const extraLines =
+      Math.floor(text.length / 80) + text.split("\n", 12).length - 1;
+    pixels += 40 + extraLines * 20;
+    if (row.attachments.length) pixels += 160;
+    if (row.reactions.length) pixels += 32;
+  }
+  // Virtua fills an empty size list with unmeasured entries. Using
+  // itemSize here would disable its automatic estimation for this visit.
+  return [[], sample.length ? Math.round(pixels / sample.length) : 40];
+}
+
+/** With restored geometry, Virtua already knows which rows fill the
+ * viewport. Mount only those first. Let the next click interrupt rendering
+ * the offscreen buffer without re-running Timeline's positioning effects.
+ * Schedule idle work after a frame so WebKit's timeout fallback cannot
+ * fire before the opening click paints. */
+function DeferredVirtualizer({
+  startAtBottom,
+  ...props
+}: Omit<VirtualizerProps<TimelineRow>, "bufferSize"> & {
+  data: readonly TimelineRow[];
+  ref: RefObject<VirtualizerHandle | null>;
+  startAtBottom: boolean;
+}) {
+  const [cache] = useState(() => props.cache ?? openingEstimate(props.data));
+  const openingBuffer = props.cache ? 0 : OPEN_BUFFER_PX;
+  const { scrollRef, ref } = props;
+  // A switch inside a frame can let the first viewport measurement paint
+  // older messages before the usual positioning frame. Scroll once Virtua
+  // has attached, while its viewport is still unmeasured. Leave saved reading
+  // positions and explicit jumps to the ordinary positioning logic.
+  useLayoutEffect(() => {
+    if (!startAtBottom || ref.current?.viewportSize !== 0) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      const scroller = scrollRef?.current;
+      if (!cancelled && scroller && ref.current?.viewportSize === 0)
+        followLayout(scroller, latestScrollTop(scroller));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [startAtBottom, scrollRef, ref]);
   const [buffered, setBuffered] = useState(false);
   useEffect(() => {
     let cancelIdle: (() => void) | undefined;
     const frame = requestAnimationFrame(() => {
-      cancelIdle = afterIdle(() => setBuffered(true));
+      cancelIdle = afterIdle(() => {
+        startTransition(() => setBuffered(true));
+      });
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -244,7 +291,8 @@ function DeferredVirtualizer<T>(
   return (
     <Virtualizer
       {...props}
-      bufferSize={buffered ? SCROLL_BUFFER_PX : OPEN_BUFFER_PX}
+      cache={cache}
+      bufferSize={buffered ? SCROLL_BUFFER_PX : openingBuffer}
     />
   );
 }
@@ -3338,6 +3386,16 @@ function Timeline({
       />
       {width > 0 && (
         <DeferredVirtualizer
+          startAtBottom={
+            rows.length > 0 &&
+            size.height > 0 &&
+            (initialPosition?.bottom || !initialPosition?.anchor) &&
+            !targetId &&
+            !returning &&
+            !revealMessageId &&
+            !window.hasNewer &&
+            !intent.current
+          }
           ref={handle}
           scrollRef={scroller}
           // Before Virtua measures its viewport there is no reading position

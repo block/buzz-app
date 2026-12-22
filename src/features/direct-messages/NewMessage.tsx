@@ -1,3 +1,4 @@
+import { MAX_QUIET, QUIET_LIMIT } from "../messages/quiet-mentions";
 import { hostComposerProvenance } from "../messages/mention-draft";
 import { sendWithOwnerMentions } from "../relay/owner-mentions";
 import { AvatarStack } from "../../shared/design-system/ui/AvatarStack";
@@ -22,7 +23,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { attachmentMessage, imetaAttachments } from "../relay/attachments";
+import { attachmentMessage } from "../relay/attachments";
 import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -36,9 +37,9 @@ import {
   type AttachmentDraft,
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
-import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
-import { writeClipboardText } from "../../shared/clipboard";
+import { signMessageTokens } from "../messages/message-tokens";
 import {
+  draftTeams,
   hasDraftContent,
   mentionDraft,
   type MentionDraft,
@@ -277,7 +278,12 @@ export function NewMessage({
     [recipients, verified, profiles, session.profiles],
   );
   const recipientNames = named.map((person) => person.name).join(", ");
-  const roster = useMemo(() => ({ recipients }), [recipients]);
+  // One person in To starts a one-to-one DM with them.
+  const partner = recipients.length === 1 ? recipients[0]?.pubkey : undefined;
+  const roster = useMemo(
+    () => ({ recipients, ...(partner ? { partner } : {}) }),
+    [recipients, partner],
+  );
   // Text still in the To field may be a recipient not chosen yet, so Send
   // waits for it to become one or be cleared.
   const [typed, setTyped] = useState(false);
@@ -300,8 +306,6 @@ export function NewMessage({
   const retiring = useRef<string | undefined>(undefined);
   const [busy, setBusy] = useState<"uploading" | "sending" | undefined>();
   const [error, setError] = useState("");
-  // The send whose Discard keeps a different saved draft once asked again.
-  const [conflict, setConflict] = useState<string>();
   const [uploadFailed, setUploadFailed] = useState(false);
   const [draftChannel] = useState(() => crypto.randomUUID());
   // Mentions follow the DM this message starts, from its first render.
@@ -332,13 +336,6 @@ export function NewMessage({
   const failed =
     pending && session.directMessages.delivery(pending.id) === "failed";
   const locked = !ready || !!busy || (!!pending && !failed);
-  // Past the relay's age limit an unconfirmed send can be neither confirmed
-  // nor resent, so Retry would refuse it forever; only removing it is left.
-  const record =
-    pending && operations.find((item) => item.event.id === pending.id);
-  const stale =
-    record?.delivery === "unknown" &&
-    tooOldToRetry({ delivery: record.delivery, deliveryError: record.error });
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
   // Drafts & sent would not list the draft.
@@ -600,6 +597,24 @@ export function NewMessage({
       }
       if (!current) {
         validateAgents();
+        // Anyone named outside the DM is a reference, as in a DM.
+        const members = new Set([
+          session.viewer,
+          ...recipients.map((person) => person.pubkey),
+        ]);
+        const tagged = draft.recipients.map((person) => person.pubkey);
+        const mentions = tagged.filter((key) => members.has(key));
+        // Names typed with `@.` are references too, unless also tagged.
+        const references = [
+          ...new Set([
+            ...tagged.filter((key) => !members.has(key)),
+            ...(draft.quiet ?? [])
+              .map((person) => person.pubkey)
+              .filter((key) => !mentions.includes(key)),
+          ]),
+        ];
+        // Before the DM is opened, so a refused send leaves nothing behind.
+        if (references.length > MAX_QUIET) throw new Error(QUIET_LIMIT);
         onPreparing?.(recipients.map((person) => person.pubkey));
         // The relay picks the DM of these people, which can differ from the
         // one shown, and named agents join it with its history. The message
@@ -612,32 +627,30 @@ export function NewMessage({
         );
         controller.signal.throwIfAborted();
         validateAgents();
-        // Anyone named outside the DM is a reference, as in a DM.
-        const members = new Set([
-          session.viewer,
-          ...recipients.map((person) => person.pubkey),
-        ]);
-        const tagged = draft.recipients.map((person) => person.pubkey);
-        const mentions = tagged.filter((key) => members.has(key));
         const messageId = sendWithOwnerMentions(
           session,
           explicitRecipientIds?.filter((key) => members.has(key)),
           () =>
-            session.messages.send(
-              id,
-              content,
-              mentions,
-              uploaded,
-              {
-                key: recoveryKey,
-                value: JSON.stringify({
-                  people: recipients.map(recipientView),
-                  draft,
-                  ...(workspace ? { workspace } : {}),
-                  ...(starred ? { starred } : {}),
-                }),
-              },
-              tagged.filter((key) => !members.has(key)),
+            signMessageTokens(
+              [],
+              () =>
+                session.messages.send(
+                  id,
+                  content,
+                  mentions,
+                  uploaded,
+                  {
+                    key: recoveryKey,
+                    value: JSON.stringify({
+                      people: recipients.map(recipientView),
+                      draft,
+                      ...(workspace ? { workspace } : {}),
+                      ...(starred ? { starred } : {}),
+                    }),
+                  },
+                  references,
+                ),
+              draftTeams(draft),
             ),
         );
         current = {
@@ -695,52 +708,6 @@ export function NewMessage({
       if (!controller.signal.aborted) setBusy(undefined);
       if (attempt.current === controller) attempt.current = null;
     }
-  }
-  async function discard() {
-    if (!pending || !record?.recovery) return;
-    // Only the send goes, never the only copy of its text or files: they
-    // become the draft to these people, and a different saved draft replaces it only
-    // once asked again.
-    const own = draftKeyFor(pending.people);
-    const saved = mentionDraft(readView<unknown>(scope, own, null) ?? "");
-    const files = keptFiles(keeping, own);
-    if (!files.snapshot().length)
-      for (const upload of imetaAttachments(pending.attachments))
-        files.addUploaded(upload);
-    if (!hasDraftContent(saved)) {
-      if (!writeView(scope, own, pending.draft)) {
-        setError("Your draft couldn’t be kept. Try again.");
-        return;
-      }
-    } else if (
-      conflict !== pending.id &&
-      JSON.stringify(mentionDraft(restoreChatLinks(saved))) !==
-        JSON.stringify(mentionDraft(restoreChatLinks(pending.draft)))
-    ) {
-      setError("");
-      setConflict(pending.id);
-      return;
-    }
-    try {
-      await outbox?.dismiss(pending.id, record.recovery);
-    } catch (reason) {
-      setError(
-        reason instanceof Error
-          ? reason.message
-          : "Could not discard the message. Try again.",
-      );
-      return;
-    }
-    setError("");
-    if (own !== draftKey) return;
-    writeView(
-      scope,
-      "direct-message:recipients",
-      recipients.map(recipientView),
-    );
-    writeView(scope, NEW_MESSAGE_DRAFT_FOR, draftFor.map(recipientView));
-    setRestoredDraft(undefined);
-    setDraftRevision((revision) => revision + 1);
   }
   const existing = useMemo(() => {
     if (!recipients.length || !session.viewer) return undefined;
@@ -861,14 +828,7 @@ export function NewMessage({
             Starting direct messages is unavailable on this connection.
           </p>
         )}
-        {stale && !busy && !error && (
-          <p role="status">
-            {conflict === pending?.id
-              ? "A different draft to these people is saved. Copy this message if you need it, then Discard again to keep the saved draft."
-              : TOO_OLD_TO_RETRY}
-          </p>
-        )}
-        {pending && !failed && !stale && !busy && !error && (
+        {pending && !failed && !busy && !error && (
           <Button
             type="button"
             onClick={() => pending && void send(pending.draft)}
@@ -879,7 +839,7 @@ export function NewMessage({
         {error && (
           <div role="alert">
             <p>{error}</p>
-            {pending && !failed && !stale && (
+            {pending && !failed && (
               <Button
                 type="button"
                 disabled={!!busy}
@@ -889,23 +849,6 @@ export function NewMessage({
               </Button>
             )}
           </div>
-        )}
-        {pending && stale && !busy && conflict === pending.id && (
-          <Button
-            type="button"
-            onClick={() =>
-              void writeClipboardText(composerMarkdown(pending.draft)).catch(
-                () => setError("Couldn’t copy the message. Try again."),
-              )
-            }
-          >
-            Copy message
-          </Button>
-        )}
-        {stale && !busy && (
-          <Button type="button" onClick={() => void discard()}>
-            Discard
-          </Button>
         )}
       </div>
       <DraftMentionRoster.Provider value={roster}>
@@ -933,7 +876,6 @@ export function NewMessage({
               !!busy ||
               !recipients.length ||
               typed ||
-              stale ||
               !session.directMessages.available,
             submit: (
               draft,

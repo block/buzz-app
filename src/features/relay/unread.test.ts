@@ -439,15 +439,21 @@ it.each([5, 9005])(
         content: "",
         tags: [["h", "room"], ...ids.map((id) => ["e", id])],
       });
+    let reads = 0;
     h.query.mockImplementation(async (filters) => {
       if (!filters[0]?.kinds?.includes(9)) return [];
-      const valid = deletion(h.alice, [deletedMidRead.id]);
-      const invalid = deletion(h.viewer, [deletedMidRead.id]);
-      h.emit(kind === 5 ? [valid, invalid] : [invalid, valid]);
+      if (reads++ === 0) {
+        const valid = deletion(h.alice, [deletedMidRead.id]);
+        const invalid = deletion(h.viewer, [deletedMidRead.id]);
+        h.emit(kind === 5 ? [valid, invalid] : [invalid, valid]);
+        // Joining a channel abandons this read; the next one still returns it.
+        h.grant("other");
+      }
       return [row, deletedMidRead];
     });
     await h.session.unread.ensure();
-    expect(h.snapshot().observedCount).toBe(1);
+    await vi.waitFor(() => expect(h.snapshot().observedCount).toBe(1));
+    expect(reads).toBeGreaterThan(1);
     const window = h.session.channels.window("room");
     expect(window.rows).toHaveLength(0);
     h.emit([deletion(h.viewer)]);

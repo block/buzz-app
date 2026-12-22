@@ -3134,7 +3134,6 @@ export function createUnread({
     // A revoke/regrant must not revive a transaction accepted under the old access epoch.
     epoch++;
     forget();
-    forgetDeletions();
     for (const channelId of channelReadGenerations.keys())
       if (!allowed(channelId)) channelReadGenerations.delete(channelId);
     for (const [key, lookup] of lookups)
@@ -3143,6 +3142,8 @@ export function createUnread({
       if (!allowed(channelOf(event) ?? "")) lookupEvents.delete(id);
     for (const [id, event] of previewEvents)
       if (!allowed(channelOf(event) ?? "")) previewEvents.delete(id);
+    for (const [id, event] of sentDeletions)
+      if (!allowed(channelOf(event) ?? "")) forgetDeletion(id);
     for (const [id, ch] of receiptHomes)
       if (!allowed(ch)) receiptHomes.delete(id);
     emptyPreviews.clear();
@@ -3867,11 +3868,13 @@ export function createUnread({
   function rememberDeletions(sent: readonly RelayEvent[]) {
     for (const event of sent) {
       if (event.kind !== 5 && event.kind !== 9005) continue;
+      const targets = deletionTargets(event);
+      if (!targets.length) continue;
       // One sent again becomes the newest.
       forgetDeletion(event.id);
       sentDeletions.set(event.id, event);
       deletionBytes += eventBytes(event);
-      for (const target of deletionTargets(event)) {
+      for (const target of targets) {
         const held = deletionsByTarget.get(target) ?? new Set();
         deletionsByTarget.set(target, held.add(event));
       }

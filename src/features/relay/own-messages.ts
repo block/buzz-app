@@ -164,10 +164,12 @@ export function createOwnMessages({
     const held = loaded(channelId);
     const found = entries.get(channelId)?.answer ?? "pending";
     if (held === undefined) return found;
-    // Loaded messages can be an older stretch of history than the one found.
-    return typeof held === "object" &&
-      typeof found === "object" &&
-      compareMessages(found, held) > 0
+    // A message found stands while history loads again or fails to, and loaded
+    // messages can be an older stretch of history than it.
+    return typeof found === "object" &&
+      (held === "pending" ||
+        held === "unknown" ||
+        (typeof held === "object" && compareMessages(found, held) > 0))
       ? found
       : held;
   }
@@ -185,11 +187,7 @@ export function createOwnMessages({
     entry.lookup = owned;
     entry.stale = false;
     entry.readAt = now();
-    const ask: Read = async (filters) => {
-      const events = await read(channelId, filters, signal);
-      signal.throwIfAborted();
-      return events;
-    };
+    const ask: Read = (filters) => read(channelId, filters, signal);
     let answer: LatestOwn = "unknown";
     try {
       const page = await readOwnPage(
@@ -207,6 +205,7 @@ export function createOwnMessages({
               !threadReference(event),
           ),
       );
+      if (signal.aborted) return;
       if (!page.next) answer = "none";
       // The newest is nearly always the answer, and its edits must not share
       // a read's limit with other messages'. The rest only matter if it was
@@ -217,6 +216,7 @@ export function createOwnMessages({
         // Live edits and deletions find their target while these are read.
         hold(entry, { staged: events });
         const overlays = await readOverlays(ask, events);
+        if (signal.aborted) return;
         for (const event of events) {
           kept = [
             event,
@@ -250,7 +250,7 @@ export function createOwnMessages({
     entry.lookup?.abort();
     if (!entry.lookup) return;
     entry.lookup = undefined;
-    entry.staged = [];
+    hold(entry, { staged: [] });
     // Cut short, not failed: whatever asks next starts it again.
     entry.stale = true;
     entry.readAt = -Infinity;
@@ -307,6 +307,18 @@ export function createOwnMessages({
       }
     },
     receive(events: readonly RelayEvent[]) {
+      // A message the viewer sent since, here or on another device: the answer
+      // is asked again once no loaded message settles it.
+      for (const event of events) {
+        const entry =
+          event.pubkey === viewer &&
+          isThreadContent(event) &&
+          !threadReference(event) &&
+          entries.get(threadChannel(event) ?? "");
+        if (!entry || entry.lookup) continue;
+        entry.stale = true;
+        entry.readAt = -Infinity;
+      }
       const overlays = events.filter(({ kind }) =>
         OVERLAY_KINDS.includes(kind),
       );

@@ -148,11 +148,49 @@ it("finds the viewer's latest top-level message once, past their thread replies,
   expect(h.latest()).toMatchObject({ id: sent.id });
   h.live.receive([overlay(5, sent.id)]);
   expect(h.latest()).toMatchObject({ id: latest.id });
+  await vi.waitFor(() => expect(h.lookups).toHaveLength(2));
+  await flush();
   // Deleted while a message box is open: no longer known, and not asked again.
   h.live.receive([overlay(5, latest.id)]);
   expect(h.latest()).toBe("unknown");
   await flush();
-  expect(h.lookups).toHaveLength(1);
+  expect(h.lookups).toHaveLength(2);
+});
+
+it("asks again when a message box opens after the viewer posted elsewhere", async () => {
+  const latest = mine("latest", 3);
+  const elsewhere = mine("from another device", 900);
+  let found = [latest];
+  const h = await open([latest], async () => found);
+  h.subscribe()();
+  const stop = h.subscribe();
+  await vi.waitFor(() => expect(h.latest()).toMatchObject({ id: latest.id }));
+  stop();
+  found = [elsewhere, latest];
+  // Older than the loaded messages, so none of those settles it.
+  h.live.receive([elsewhere]);
+  h.subscribe();
+  await vi.waitFor(() =>
+    expect(h.latest()).toMatchObject({ id: elsewhere.id }),
+  );
+});
+
+it("drops a lookup whose message box closed as its answer arrived", async () => {
+  const answers: ((found: RelayEvent[]) => void)[] = [];
+  const h = await open(
+    [],
+    () => new Promise((resolve) => answers.push(resolve)),
+  );
+  const stop = h.subscribe();
+  await vi.waitFor(() => expect(answers).toHaveLength(1));
+  stop();
+  h.subscribe();
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  answers[0]?.([mine("dropped", 3)]);
+  await flush();
+  expect(h.latest()).toBe("pending");
+  answers[1]?.([]);
+  await vi.waitFor(() => expect(h.latest()).toBe("none"));
 });
 
 it("reads one page, and tells a page of thread replies from never having posted", async () => {

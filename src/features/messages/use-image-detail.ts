@@ -58,13 +58,21 @@ export function useImageDetail(
   const last = levels.length - 1;
   const [detail, setDetail] = useState(() => fresh(key, zoom));
   const opened = forImage(detail, key, zoom);
-  const target = targetLevel(opened, zoom, last, dimensions);
-  // The original goes straight onto the stage: browsers keep drawing the
-  // current file until a new src has loaded, and a separate preload would
-  // download an original too big for the desktop media cache twice.
+  const zoomed = zoom > 1 && !opened.inherited;
+  const target = targetLevel(opened, zoomed, last, dimensions);
+  // The original, and any file a zoom asks for, goes straight onto the stage:
+  // browsers keep drawing the current file until a new src has loaded, a
+  // separate preload would download a file too big for the desktop media cache
+  // twice, and only a file on stage falls back when it fails.
   const current =
-    target === last && opened.shown < last
-      ? { ...opened, shown: last, upscaled: false, fallback: opened.shown }
+    (zoomed || target === last) && opened.shown < target
+      ? {
+          ...opened,
+          shown: target,
+          upscaled: false,
+          complete: undefined,
+          fallback: opened.shown,
+        }
       : opened;
   if (detail !== current) setDetail(current);
   usePreload(target > current.shown ? levels[target] : undefined, () =>
@@ -158,13 +166,12 @@ function usePreload(url: string | undefined, loaded: () => void) {
  * the first level that holds every pixel of an original of `dimensions`. */
 function targetLevel(
   detail: Detail,
-  zoom: number,
+  zoomed: boolean,
   last: number,
   dimensions: StagedImage["dimensions"],
 ): number {
   // Until the file on stage is measured, it may already be the original.
   if (detail.complete !== false || detail.failed) return detail.shown;
-  const zoomed = zoom > 1 && !detail.inherited;
   const wanted = zoomed ? last : detail.shown + Number(detail.upscaled);
   const edge = dimensions
     ? Math.max(dimensions.width, dimensions.height)

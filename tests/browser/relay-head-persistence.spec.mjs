@@ -383,27 +383,54 @@ test("a head saved days ago stays on disk and one past a week is dropped", async
     route.fulfill({ contentType: "text/html", body: "<!doctype html>" }),
   );
   await page.goto(url);
-  const kept = await page.evaluate(async () => {
+  const result = await page.evaluate(async () => {
     const { createHeadPersistence } = await import(
       "/src/features/relay/persistence.ts"
     );
     const day = 24 * 60 * 60 * 1000;
+    let now = Date.now();
+    Date.now = () => now;
     const cache = createHeadPersistence("viewer-a", "https://example.org");
     const head = (channelId, age) => ({
       channelId,
       events: [{ content: channelId }],
       profiles: [],
-      savedAt: Date.now() - age,
+      savedAt: now - age,
     });
+    const read = async () => (await cache.read()).map((row) => row.channelId);
     await cache.write(head("recent", 3 * day));
-    await cache.write(head("expired", 8 * day));
+    await cache.write(head("expired", 7 * day));
     // A later write prunes by age; the three-day head must survive it.
     await cache.write(head("fresh", 0));
-    const rows = await cache.read();
+    const kept = await read();
+    const stored = await new Promise((resolve, reject) => {
+      const request = indexedDB.open("buzz-channel-heads-v1", 2);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const keys = request.result
+          .transaction("heads")
+          .objectStore("heads")
+          .getAllKeys();
+        keys.onerror = () => reject(keys.error);
+        keys.onsuccess = () => {
+          request.result.close();
+          resolve(keys.result);
+        };
+      };
+    });
+    // With no write to prune it, a head that reaches a week is still not read.
+    now += 4 * day;
+    const later = await read();
     cache.close();
-    return rows.map((row) => row.channelId);
+    return { kept, stored, later };
   });
-  expect(kept).toEqual(["fresh", "recent"]);
+  const key = (channelId) => `viewer-a:https://example.org:${channelId}`;
+  expect(result).toEqual({
+    kept: ["fresh", "recent"],
+    // Each head's history, then its metadata: neither for the expired head.
+    stored: [key("fresh"), key("recent"), [key("fresh")], [key("recent")]],
+    later: ["fresh"],
+  });
 });
 
 test("cached heads preserve the budget through an aborted save and version 2 cleanup", async ({

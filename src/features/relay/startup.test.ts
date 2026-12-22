@@ -1274,6 +1274,38 @@ describe("device-local startup", () => {
       expect(channels.window("alpha").rows).toEqual([]);
     },
   );
+  it("restores the heads a paged scan confirms with one more disk read", async () => {
+    const storage = disk();
+    const last = tag(pagedRosters.at(-1) as RelayEvent, "d") as string;
+    const beta = roster(relay, "beta", [viewer.pubkey]);
+    storage.seedRoster([beta]);
+    storage.seedHeads(
+      ["alpha", last].map((channelId) => ({
+        channelId,
+        savedAt: Date.now() - 3 * 24 * 60 * 60 * 1000,
+        events: [
+          message(viewer, channelId, "saved", 20),
+          bounds(relay, channelId, "head", {
+            has_more: false,
+            next_cursor: null,
+          }),
+        ],
+        profiles: [],
+      })),
+    );
+    const { owner, channels, query } = setup(storage);
+    query.mockImplementation(async ([filter]) => {
+      if (!filter?.kinds?.includes(39002)) return [];
+      if (filter["#d"]) return [beta];
+      return filter.before_id
+        ? pagedRosters.slice(500)
+        : pagedRosters.slice(0, 500);
+    });
+    await owner.restore();
+    channels.ensureList();
+    await vi.waitFor(() => expect(owner.diagnostics().heads.entries).toBe(2));
+    expect(storage.read).toHaveBeenCalledTimes(2);
+  });
   it("restores a days-old head when the relay's roster lands while a newer head is still verifying", async () => {
     const storage = disk();
     const beta = [

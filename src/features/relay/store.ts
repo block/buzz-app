@@ -6342,6 +6342,9 @@ export function createChannelStore(
           if (retained.snapshot.loadingOlder) retained.controller?.abort();
           retained.floor = undefined;
           retained.atHead = true;
+          // The reads below can wait: rows show, and paging continues, from
+          // the head meanwhile.
+          moveCursor(retained, head.cursor);
           setWindow(retained, { historyLimited: false, loadingOlder: false });
           retained.events = retained.events.filter((event) =>
             delivered.has(event.id),

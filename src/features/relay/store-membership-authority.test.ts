@@ -1481,7 +1481,12 @@ it.each([
       },
     ];
     let served: RelayEvent[] = verifying ? [list, decided] : [];
-    const answer = readerOf(() => served);
+    let publish!: () => void;
+    let published: Promise<void> | undefined;
+    const answer = readerOf(
+      () => served,
+      () => published,
+    );
     const owner = createRelaySession(
       {
         viewer: viewer.pubkey,
@@ -1537,8 +1542,11 @@ it.each([
       channels.ensure(channel);
       if (verifying) {
         await vi.waitFor(() => expect(reached).toBe(true));
-        // The relay names the next authority but serves none of its lists yet.
-        served = [];
+        // The relay names the next authority but hasn't answered the read that
+        // follows it.
+        published = new Promise<void>((resolve) => {
+          publish = resolve;
+        });
         live.receive([naming(next, 1_700_000_300)]);
         await flush();
         release();
@@ -1554,7 +1562,9 @@ it.each([
         }),
         stepped(next, 1_700_000_400, member ? {} : { members: [] }),
       ];
-      channels.refreshList?.();
+      // That read alone settles the channel: no later scan restores its head.
+      if (verifying) publish();
+      else channels.refreshList?.();
       if (member) {
         await vi.waitFor(() =>
           expect(channels.window(channel)).toMatchObject({

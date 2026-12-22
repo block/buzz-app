@@ -63,10 +63,13 @@ test("the verified owner confirms a NIP-09 delete for an agent message", async (
   // The actual recovery control must retain eligibility after its dialog closes;
   // role/ownership revocation matrices stay in the session/component tests.
   let rejected;
+  // A refusal that beats the dialog's close keeps it open with Retry instead.
+  const closed = Promise.withResolvers();
   await page.route("**/api/relay/**/publish", async (route) => {
     const event = route.request().postDataJSON();
     if (event.kind !== 5 || rejected) return route.continue();
     rejected = event;
+    await closed.promise;
     await route.fulfill({
       json: {
         accepted: false,
@@ -80,6 +83,7 @@ test("the verified owner confirms a NIP-09 delete for an agent message", async (
     .click();
   // The dialog closes on submit; the refusal is reported outside it.
   await expect(confirmation).toHaveCount(0);
+  closed.resolve();
   await expect(
     page.getByText("Message deletion: Fixture deletion refusal"),
   ).toBeVisible();

@@ -116,3 +116,4 @@ should include a screenshot, and bigger behavioral changes a video!
 - [Browser testing](docs/browser-testing.md)
 - [Plugins](docs/plugins.md)
 - [Desktop releases](docs/releases.md)
+- [Experimental Nix package](docs/nix.md)

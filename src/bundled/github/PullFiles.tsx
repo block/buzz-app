@@ -15,6 +15,7 @@ import { Button } from "../../shared/design-system/ui/Button";
 import { Checkbox } from "../../shared/design-system/ui/Checkbox";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import { LoadingRegion } from "../../shared/design-system/ui/LoadingRegion";
+import { Tooltip } from "../../shared/design-system/ui/Tooltip";
 import {
   LazyDiffViewer as DiffViewer,
   scrollParent,
@@ -123,6 +124,28 @@ function toSelectedLines(lines: DiffLines | undefined) {
   };
 }
 
+function FileName({ name, path }: { name: string; path: string | undefined }) {
+  // A rename label includes the old path. Keep the destination visible first.
+  const destination = path ?? name;
+  const basename = destination.slice(destination.lastIndexOf("/") + 1);
+  const start = name.length - basename.length;
+  const dot = name.lastIndexOf(".");
+  const end = dot > start ? dot : name.length;
+  return (
+    <Tooltip content={name}>
+      <span className={styles.fileChangeName}>
+        <span className={styles.directory}>
+          <bdi dir="ltr">{name.slice(0, start)}</bdi>
+        </span>
+        <span className={styles.basename}>
+          <span className={styles.stem}>{name.slice(start, end)}</span>
+          {name.slice(end)}
+        </span>
+      </span>
+    </Tooltip>
+  );
+}
+
 function PullFile({
   file,
   viewed,
@@ -174,9 +197,7 @@ function PullFile({
           aria-controls={bodyId}
           onClick={() => setExpanded(!open)}
         />
-        <span className={styles.fileChangeName} title={file.name}>
-          {file.name}
-        </span>
+        <FileName name={file.name} path={file.path} />
         {file.change && (
           <span className={styles.fileChangeType}>{file.change}</span>
         )}

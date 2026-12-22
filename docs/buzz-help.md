@@ -461,7 +461,8 @@ if that desktop app is up and running.
 - **A PR's conversation.** A PR's GitHub panel shows its conversation below
   the description, and you can post a top-level comment from it.
 - **Review a PR’s files.** In the GitHub panel’s **Changes** tab, use a file’s
-  chevron to collapse or expand it. **Viewed** saves your review progress to
+  chevron to collapse or expand it. Hover over a shortened path or focus the
+  chevron to see the full path. **Viewed** saves your review progress to
   GitHub and collapses the file. If a push changes the file, it opens for
   review again. With `gh` signed in, a link to a file or lines in a PR’s diff
   opens straight to that file on **Changes** and highlights the linked lines.

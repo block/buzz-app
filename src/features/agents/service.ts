@@ -524,6 +524,13 @@ function changed(record: AgentRecord, change: AgentChange): AgentRecord {
   }
   let next = record;
   if (change.config !== undefined) next = { ...next, config: change.config };
+  if (change.direction !== undefined) {
+    const { direction: _, ...rest } = next;
+    const direction = change.direction && directionOf(change.direction);
+    if (change.direction && !direction)
+      throw new Error("Choose which of your agents may direct this one");
+    next = direction ? { ...rest, direction } : rest;
+  }
   if (change.attentionEnabled !== undefined) {
     const { attentionEnabled: _, ...rest } = next;
     next = change.attentionEnabled ? { ...rest, attentionEnabled: true } : rest;
@@ -659,6 +666,7 @@ export function teamPrompt(
     .join("\n\n");
 }
 export { fromOwner, mentionAuthority } from "./owner-attestation";
+import { directionOf } from "./owner-attestation";
 import { freezeArray } from "../../shared/freeze-array.ts";
 import { clearMcpFailures, type McpList, mcpStatus } from "./mcp-servers";
 
@@ -5441,9 +5449,19 @@ export class AgentsService extends Service implements Agents {
       await this.change(pubkey, (saved) =>
         changed(saved ?? this.settingsOf(identity), { config: change.config }),
       );
-    const own = home ? change : { ...change, config: undefined };
+    // Who directs it is the agent's too, wherever it is changed.
+    if (!home && change.direction !== undefined)
+      await this.change(pubkey, (saved) =>
+        changed(saved ?? this.settingsOf(identity), {
+          direction: change.direction,
+        }),
+      );
+    const own = home
+      ? change
+      : { ...change, config: undefined, direction: undefined };
     if (
       own.config !== undefined ||
+      own.direction !== undefined ||
       own.attention ||
       own.watchEnabled ||
       own.attentionEnabled !== undefined
@@ -5563,6 +5581,7 @@ export class AgentsService extends Service implements Agents {
       change.config !== undefined ||
       change.attention ||
       change.watchEnabled ||
+      change.direction !== undefined ||
       change.attentionEnabled !== undefined
     )
       throw new Error("A hosted agent's settings save through its provider");
@@ -9283,7 +9302,11 @@ export class AgentsService extends Service implements Agents {
     const settings = this.settingsOf(member);
     if (member.key === member.pubkey) return settings;
     const own = this.records[member.key] ?? blank(member.key);
-    return { ...own, config: settings.config };
+    return {
+      ...own,
+      config: settings.config,
+      ...(settings.direction && { direction: settings.direction }),
+    };
   }
   private retypePlan(
     identity: AgentIdentity,
@@ -9379,6 +9402,7 @@ export class AgentsService extends Service implements Agents {
         attentionPending: true,
       }),
       ...(attentionProblem && { attentionProblem }),
+      ...(record.direction && { direction: record.direction }),
       config: editor?.config ?? record.config,
       sharedChannels: this.sharedChannelsFor(identity),
       ...(editor && { configBase: editor.base }),
@@ -10375,6 +10399,8 @@ export class AgentsService extends Service implements Agents {
           prior.sourceRuns === record.sourceRuns &&
           prior.attentionHistory === record.attentionHistory &&
           prior.attentionEnabled === this.attentionRuns(identity.key, record) &&
+          JSON.stringify(prior.direction) ===
+            JSON.stringify(record.direction) &&
           !!prior.attentionPending ===
             this.attentionPending(identity.key, record) &&
           prior.attentionProblem ===

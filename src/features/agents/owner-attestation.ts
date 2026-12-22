@@ -116,6 +116,20 @@ function satisfied(
 
 type Tagged = Readonly<{ tags: readonly (readonly string[])[] }>;
 
+/** Who directs an agent whose owner narrowed it: the owner, and those of the
+ * owner's other agents named in `agents`. Without one, every agent and
+ * workflow of the owner directs it. It only ever narrows: a named key still
+ * has to be the owner's agent. */
+export type Direction = Readonly<{ agents: readonly string[] }>;
+
+/** The direction `value` holds, or undefined when it isn't one. */
+export function directionOf(value: unknown): Direction | undefined {
+  const agents = (value as { agents?: unknown } | null | undefined)?.agents;
+  if (!Array.isArray(agents) || !agents.every((key) => KEY.test(key)))
+    return undefined;
+  return { agents: [...new Set(agents as string[])].sort() };
+}
+
 /** Whether `tags` carry exactly one `auth` tag, naming `owner`; its signature
  * and clauses are not checked. */
 function claimsOwnerAuth(tags: Tagged["tags"], owner: string) {
@@ -132,6 +146,8 @@ function claimsOwnerAuth(tags: Tagged["tags"], owner: string) {
  * for a workflow the owner or a sibling created, passes it, so a tagged event
  * that doesn't is heard as if it were untagged: watches may take it, as
  * information, with no more authority than the same message untagged.
+ * Under a `direction`, only the owner's own key and a named agent's with an
+ * `auth` tag naming the owner pass, and no workflow does.
  * `mentionAuthority` still decides what passes. Change both together. */
 export function mayDirect(
   event: Pick<EventData, "pubkey"> & Tagged,
@@ -142,8 +158,15 @@ export function mayDirect(
   ) =>
     | (Pick<EventData, "pubkey"> & Partial<Pick<EventData, "kind">> & Tagged)
     | undefined,
+  direction?: Direction,
 ): boolean {
-  if (event.pubkey === owner || claimsOwnerAuth(event.tags, owner)) return true;
+  if (event.pubkey === owner) return true;
+  if (direction)
+    return (
+      direction.agents.includes(event.pubkey) &&
+      claimsOwnerAuth(event.tags, owner)
+    );
+  if (claimsOwnerAuth(event.tags, owner)) return true;
   if (
     !event.tags.some(
       ([name, value]) => name === "buzz:workflow" && value === "true",
@@ -204,13 +227,17 @@ export function workflowOf(
 export type MentionRefusal = "workflow";
 
 /** Owner prompts, attested siblings, and verified relay workflow mentions
- * delegated by the owner or a profile-verified sibling to this particular agent. */
+ * delegated by the owner or a profile-verified sibling to this particular agent.
+ * Under a `direction`, owner prompts and its named attested siblings only. */
 export async function fromOwner(
   event: EventData,
   owner: string,
   workflow?: WorkflowCheck,
+  direction?: Direction,
 ) {
-  return (await mentionAuthority(event, owner, workflow)) === "owner";
+  return (
+    (await mentionAuthority(event, owner, workflow, direction)) === "owner"
+  );
 }
 
 /** `fromOwner`'s verdict with its reason. `undefined` refuses without one:
@@ -219,9 +246,16 @@ export async function mentionAuthority(
   event: EventData,
   owner: string,
   workflow?: WorkflowCheck,
+  direction?: Direction,
 ): Promise<"owner" | MentionRefusal | undefined> {
-  if (event.pubkey === owner || (await attestedOwner(event)) === owner)
-    return "owner";
+  if (event.pubkey === owner) return "owner";
+  // Narrowed: a workflow's text can come from anyone, so none directs it.
+  if (direction)
+    return direction.agents.includes(event.pubkey) &&
+      (await attestedOwner(event)) === owner
+      ? "owner"
+      : undefined;
+  if ((await attestedOwner(event)) === owner) return "owner";
   const creator = workflow && workflowOwner(event, workflow.authority);
   if (!creator) return undefined;
   // Only a mention that names this agent reads profiles; the reason for

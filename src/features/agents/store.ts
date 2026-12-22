@@ -17,6 +17,7 @@ import {
   type TimerWatch,
 } from "./attention";
 import { AGENT_KEY, type AgentKey } from "./membership";
+import { directionOf, type Direction } from "./owner-attestation";
 import { loadedRoute, savedRoute } from "./synced-route";
 
 /** Agent state as every program that runs this machine's agents shares it.
@@ -230,6 +231,10 @@ export type AgentRecord = Readonly<{
    * tools. Absent means off, so an agent has no attention until its owner
    * turns it on. */
   attentionEnabled?: boolean;
+  /** Set when the owner narrowed who directs the agent. Like `config`, the
+   * agent's in every community, so only the home record keeps it; it never
+   * leaves the device. */
+  direction?: Direction;
   /** Run state of its timers, by slug. Not config, so it never leaves the device;
    * kept here so removing a timer or the agent removes its state with it. */
   timers?: Readonly<Record<string, TimerState>>;
@@ -454,6 +459,11 @@ function readRecord(
         state.delivery === "handing-off" && !live
           ? { ...state, delivery: "uncertain" }
           : state;
+  // One that can't be read leaves only the owner, never everyone again.
+  const direction =
+    record.direction === undefined
+      ? undefined
+      : (directionOf(record.direction) ?? { agents: [] });
   return {
     pubkey: key,
     attention,
@@ -517,6 +527,7 @@ function readRecord(
         }
       : {}),
     timers,
+    ...(direction && { direction }),
     ...(record.attentionEnabled === true ? { attentionEnabled: true } : {}),
     ...(record.attentionStorage === "relay"
       ? { attentionStorage: "relay" as const }

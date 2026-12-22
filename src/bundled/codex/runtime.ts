@@ -3015,6 +3015,7 @@ export class CodexRuntime {
         trigger.event,
         agent.owner,
         workflowOf(reads, agent.pubkey),
+        agent.direction,
       );
       if (authority !== "owner") return delivery.ignored?.(authority);
     }

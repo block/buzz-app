@@ -3805,7 +3805,7 @@ export class AgentRunners {
                   (!!agent &&
                     !!this.readAddressable.get(event) &&
                     (this.takesAsMention(agent, event) ||
-                      (event.kind === 9 && this.host.dm(agent, event))))),
+                      this.takesDm(agent, event)))),
             );
             let skipped = window.skipped;
             for (let index = 0; index < events.length; ) {
@@ -4494,9 +4494,8 @@ export class AgentRunners {
     // mention.
     if (
       addressable &&
-      event.kind === 9 &&
       event.pubkey !== agent.pubkey &&
-      this.host.dm(agent, event)
+      this.takesDm(agent, event)
     )
       return { triggers: [{ type: "mention", event }] };
     // An addressed event the owner's app hears for the owner never reaches a
@@ -4578,12 +4577,28 @@ export class AgentRunners {
   }
   /** Whether a tagged chat event goes to the agent's mention path: one that
    * may be its owner's (`mayDirect`), or in a DM its owner can't read, which
-   * no watch hears. */
+   * no watch hears. An agent whose owner narrowed who directs it takes only
+   * theirs, wherever it is. */
   private takesAsMention(agent: Agent, event: RelayEvent) {
     return (
-      mayDirect(event, agent.owner, agent.pubkey, (pubkey) =>
-        this.host.profile?.(agent, pubkey),
-      ) || !!this.host.ownerHidden?.(agent, event)
+      mayDirect(
+        event,
+        agent.owner,
+        agent.pubkey,
+        (pubkey) => this.host.profile?.(agent, pubkey),
+        agent.direction,
+      ) ||
+      (!agent.direction && !!this.host.ownerHidden?.(agent, event))
+    );
+  }
+  /** Whether a message in a one-to-one DM starts a turn: anyone's, which the
+   * harness then checks, but for an agent whose owner narrowed who directs
+   * it, only theirs. */
+  private takesDm(agent: Agent, event: RelayEvent) {
+    return (
+      event.kind === 9 &&
+      this.host.dm(agent, event) &&
+      (!agent.direction || this.takesAsMention(agent, event))
     );
   }
   /** The job as it should run now, or undefined when it should not run: a

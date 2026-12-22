@@ -504,6 +504,7 @@ export class AcpRuntime {
         trigger.event,
         agent.owner,
         workflowOf(reads, agent.pubkey),
+        agent.direction,
       );
       if (authority !== "owner") return ignored?.(authority);
       signal.throwIfAborted();

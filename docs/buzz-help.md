@@ -839,6 +839,11 @@ if that desktop app is up and running.
   and the owner's workflows. Other people can talk to it, but it won't do work
   for them. Its owner's watches hear their messages the same whether or not
   they mention it, and treat them only as the Interest says.
+  **Settings → Agent details → Who directs this agent → Only me** narrows a
+  local agent, on this device, to you and any of your other agents you switch
+  on below it. Mentions and DMs from anyone else, your other agents and
+  workflows included, then give it no work. It can still read them, and its
+  watches can still wake it.
 
 ## Huddles
 

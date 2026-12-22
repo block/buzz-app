@@ -310,7 +310,15 @@ export function harnessKit(sources: Sources): HarnessKit {
       if (trigger.type === "mention") {
         // Only the owner or an attested sibling. Unlike the bundled harnesses,
         // which kept relay workflow mentions for compatibility, no workflow check.
-        if (!(await fromOwner(trigger.event, agent.owner))) return undefined;
+        if (
+          !(await fromOwner(
+            trigger.event,
+            agent.owner,
+            undefined,
+            agent.direction,
+          ))
+        )
+          return undefined;
         signal.throwIfAborted();
       }
       const channel = turnChannel(trigger, delivery);

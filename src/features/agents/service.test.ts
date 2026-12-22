@@ -1655,6 +1655,52 @@ it("hears someone else's mention as its watches hear their untagged message, and
   );
 });
 
+it("starts a narrowed agent's turn only for its owner and the agents they name", async () => {
+  const { service, run, emit } = await setup();
+  await service.create({ type: "example/echo", name: "Echo" });
+  const unnamed = "9".repeat(64);
+  await service.save(bot, { direction: { agents: [sibling] } });
+  expect(service.find(bot)?.direction).toEqual({ agents: [sibling] });
+  const tagged = (id: string, pubkey: string, tags: string[][] = []) =>
+    event(id, { pubkey, tags: [["h", channel], ["p", bot], ...tags] });
+  const auth = ["auth", viewer, "", "f".repeat(128)];
+  emit({
+    events: [
+      tagged("named", sibling, [auth]),
+      tagged("unnamed", unnamed, [auth]),
+      tagged("stranger", other),
+      tagged("workflow", other, [
+        ["buzz:workflow", "true"],
+        ["buzz:workflow-owner", viewer],
+        ["buzz:workflow-mention", bot],
+      ]),
+      // A one-to-one DM needs no mention, but still its owner.
+      event("dm", { pubkey: other, tags: [["h", dm]] }),
+      tagged("mine", viewer),
+    ],
+    channelId: channel,
+  });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+  await settle();
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(
+    run.mock.calls.map(([{ trigger, agent }]) => [
+      trigger.type,
+      trigger.type === "mention" && trigger.event.id.replace(/0+$/, ""),
+      agent.direction,
+    ]),
+  ).toEqual(
+    expect.arrayContaining([
+      ["mention", "named", { agents: [sibling] }],
+      ["mention", "mine", { agents: [sibling] }],
+    ]),
+  );
+  // Widened again, the owner's other agents direct it as before.
+  await service.save(bot, { direction: null });
+  emit({ events: [tagged("later", unnamed, [auth])], channelId: channel });
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(3));
+});
+
 it("records an event wake without a body in place of the history a watch kept before", async () => {
   const { service, emit } = await setup();
   await service.create({ type: "example/echo", name: "Echo" });

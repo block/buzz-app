@@ -84,6 +84,7 @@ import type { HistoryPresentation } from "../../features/agents/history-presenta
 import { AgentConfigHistoryRow } from "../../features/agents/AgentConfigHistoryRow";
 import { useAgentSettingsHost } from "./AgentSettingsHost";
 import { AgentEnvironment } from "./AgentEnvironment";
+import { AgentDirection } from "./AgentDirection";
 import { AgentSharedChannels } from "./SharedChannels";
 import { AgentMcpServers } from "./AgentMcpServers";
 import styles from "./AgentsPage.module.css";
@@ -675,6 +676,9 @@ export function AgentDetails({
                     <p role="alert" className="mt-2 text-body-sm text-danger">
                       {copyError}
                     </p>
+                  )}
+                  {agent.place === "here" && (
+                    <AgentDirection agents={agents} agent={agent} />
                   )}
                   {agent.place === "here" &&
                     !agent.protection &&

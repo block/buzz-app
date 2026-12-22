@@ -510,6 +510,19 @@ it("does not publish a read that brings nothing new", async () => {
   expect(h.published()).toBe(published);
 });
 
+it("never sends a choice made here that a newer one replaced, so two refusals can't alternate", async () => {
+  const h = harness();
+  h.choose(KEY, { follow: true, at: 10 });
+  h.peer(KEY, { follow: false, at: 20 });
+  h.relay.read(page([], 3));
+  h.relay.write({ outcomes: ["invalid"], rows: [] });
+  await h.follows.read();
+  await h.settle();
+  expect(h.sent()).toEqual([[intent("unfollowed", 20)]]);
+  expect(h.paths()).toHaveLength(1);
+  expect(h.shown()).toEqual({ [KEY]: false });
+});
+
 it("a join does not resend another channel's refusal, nor an invalid choice", async () => {
   const h = harness({
     [KEY]: { follow: true, at: 80 },

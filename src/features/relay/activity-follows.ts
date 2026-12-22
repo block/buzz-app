@@ -210,11 +210,20 @@ export function createFollowRelay({
     }
   }
 
+  /** The choices made here that no newer one has replaced. Sending a replaced
+   * one too could alternate forever with the newer, if the relay refuses both. */
+  const mine = () => {
+    const synced = choices.entries();
+    return new Map(
+      [...choices.own()].filter(([key, { at }]) => synced.get(key)?.at === at),
+    );
+  };
+
   /** The synced choices changed. */
   function check() {
     // A read sends what it finds missing; a send ends here again.
     if (closed || !loaded || reading || sending || timer) return;
-    if (due(choices.own()).length) void send(choices.own);
+    if (due(mine()).length) void send(mine);
     else if (!settled) void send(choices.entries);
     else if (due(choices.entries()).length) void read();
   }

@@ -518,6 +518,58 @@ it("opens a new message past a first send too old to retry, and keeps its draft"
   );
 });
 
+it("keeps a message too old to retry for its recipients when its draft was never saved, before a send to someone else replaces it", async () => {
+  const t = setup();
+  const setItem = Storage.prototype.setItem;
+  const full = vi
+    .spyOn(Storage.prototype, "setItem")
+    .mockImplementation(function (this: Storage, key, value) {
+      if (key.includes("direct-message:draft:"))
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      setItem.call(this, key, value);
+    });
+  const { owner, page } = await refusedAsTooOld(t);
+  page.unmount();
+  const open = (at: number, to: string[] = []) =>
+    t.mount(owner, undefined, undefined, { to, at });
+  // Still nowhere to keep it, so the page stays on it.
+  const stuck = open(Date.now());
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Your draft couldn’t be kept",
+  );
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
+  stuck.unmount();
+  full.mockImplementation(setItem);
+  const moved = open(Date.now() + 1);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  moved.unmount();
+  const sent = t.mount(owner);
+  await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+  expect(screen.getByRole("textbox")).not.toHaveTextContent(/Durable/);
+  await t.user.click(await screen.findByRole("option", { name: "Zoe" }));
+  expect(screen.getByRole("textbox")).not.toHaveTextContent(/Durable/);
+  await t.user.type(screen.getByRole("textbox"), "Hello Zoe");
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  expect(t.publish.mock.lastCall?.[0].content).toBe("Hello Zoe");
+  expect(t.records().some((item) => item.recovery)).toBe(false);
+  sent.unmount();
+  open(Date.now() + 2, [other.pubkey]);
+  expect(
+    await screen.findByRole("button", { name: "Remove Avery" }),
+  ).toBeEnabled();
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
+});
+
 it("removing a failed operation in Diagnostics unlocks the preserved draft on reopening", async () => {
   const t = setup();
   t.publish.mockRejectedValueOnce(new PublishRejected("Not sent"));
@@ -1541,6 +1593,40 @@ it.each(["", "See attached"])(
     expect(send()).toBeDisabled();
   },
 );
+
+it("keeps the files of a message too old to retry when they were never saved", async () => {
+  const t = setup();
+  const f = attachable(t);
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  await f.attach();
+  await waitFor(() => expect(f.files.snapshot()[0]?.status).toBe("ready"));
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  const later = Date.now() + 60 * 60 * 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => later);
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  await t.user.click(screen.getByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  // As after a restart, when neither the draft nor its files were saved.
+  f.files.clear();
+  writeView(scope, `direct-message:draft:${other.pubkey}`, null);
+  f.view.unmount();
+  const page = t.mount(f.owner, undefined, undefined, { to: [], at: later });
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  page.unmount();
+  t.mount(f.owner, undefined, undefined, {
+    to: [other.pubkey],
+    at: later + 1,
+  });
+  expect(
+    await screen.findByRole("button", { name: "Remove photo.png" }),
+  ).toBeVisible();
+});
 
 it("keeps files alone as a waiting draft for whom they were", async () => {
   const t = setup();

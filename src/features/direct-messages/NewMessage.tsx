@@ -23,7 +23,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { attachmentMessage } from "../relay/attachments";
+import { attachmentMessage, imetaAttachments } from "../relay/attachments";
 import type { OutgoingEvent } from "../relay/outbox";
 import type { RelaySession } from "../relay/session";
 import type { ConversationExtensions } from "../conversation/contracts";
@@ -425,11 +425,11 @@ export function NewMessage({
           recovered(outbox?.snapshot() ?? [], session.viewer) ??
           initialLegacy.current;
         if (saved) {
+          const stale = refused(
+            outbox?.snapshot().find((item) => item.event.id === saved.id),
+          );
           const failed =
-            session.directMessages.delivery(saved.id) === "failed" ||
-            refused(
-              outbox?.snapshot().find((item) => item.event.id === saved.id),
-            );
+            stale || session.directMessages.delivery(saved.id) === "failed";
           const people = failed
             ? validRecipients(
                 readView(scope, "direct-message:recipients", saved.people),
@@ -444,9 +444,13 @@ export function NewMessage({
               );
           setRecipients(people);
           setDraftFor(owner);
+          // Once the page has moved on from a stale send, its message is the
+          // draft to its own recipients, never to whoever is in To now.
+          const unsaved =
+            stale && keyFor(owner) !== saved.recipients ? "" : saved.draft;
           setRestoredDraft(
             failed
-              ? mentionDraft(readView(scope, draftKeyFor(owner), saved.draft))
+              ? mentionDraft(readView(scope, draftKeyFor(owner), unsaved))
               : saved.draft,
           );
         }
@@ -486,6 +490,20 @@ export function NewMessage({
         "A selected agent is no longer available. Remove it or refresh its details and try again.",
       );
   }
+  // A send too old to retry may hold the only copy of its message, if the
+  // draft was never saved. Sending to other people releases it, so before the
+  // page moves on, the message is kept as the draft to its own recipients.
+  function keepStale() {
+    if (!stale || !pending || draftKey !== draftKeyFor(pending.people)) return;
+    // Attaching saves an empty draft, which holds no more than none does.
+    if (hasDraftContent(mentionDraft(readView(scope, draftKey, "")))) return;
+    const files = keptFiles(keeping, draftKey);
+    if (!files.snapshot().length)
+      for (const upload of imetaAttachments(pending.attachments))
+        files.addUploaded(upload);
+    if (!writeView(scope, draftKey, pending.draft))
+      throw new Error("Draft not saved");
+  }
   // Each draft is kept under its recipients, listed in Drafts & sent, and the
   // page shows the one to the people in To. Choosing someone to message, or
   // to start a new message, shows their draft, or an empty one. Editing To
@@ -500,6 +518,7 @@ export function NewMessage({
     const to = draftKeyFor(next);
     if (to !== draftKey) {
       try {
+        keepStale();
         if (!written(keeping, to) && (!chosen || !draftFor.length))
           moveDraft(keeping, draftKey, to);
       } catch {

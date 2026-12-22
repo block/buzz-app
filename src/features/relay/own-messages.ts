@@ -286,7 +286,11 @@ export function createOwnMessages({
         // lookup is not repeated for every new message.
         if (entry.readAt === -Infinity) void lookUp(channelId, entry);
       });
-      if (!entry.lookup && now() - entry.readAt > maxAge) entry.stale = true;
+      // Due now, or once the channel's history has loaded.
+      if (!entry.lookup && (entry.stale || now() - entry.readAt > maxAge)) {
+        entry.stale = true;
+        entry.readAt = -Infinity;
+      }
       void lookUp(channelId, entry);
       return () => {
         entry.listeners.delete(listener);

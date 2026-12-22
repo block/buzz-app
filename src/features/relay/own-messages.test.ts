@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+import type { ChannelMessage, ChannelWindow } from "./contracts";
+import { createOwnMessages } from "./own-messages";
 import { createRelaySession } from "./session";
 import {
   bounds,
@@ -260,3 +262,52 @@ it("forgets the message when the viewer loses the channel", async () => {
   h.live.receive([roster(relay, channel, [author.pubkey], 1_700_000_100)]);
   await vi.waitFor(() => expect(typeof h.latest()).toBe("string"));
 });
+
+it.each(["expired", "failed"])(
+  "asks again once history loads in a channel reopened after its answer %s",
+  async (kind) => {
+    let time = 0;
+    let status: ChannelWindow["status"] = "ready";
+    let answer: () => Promise<RelayEvent[]> = async () => {
+      if (kind === "failed") throw new Error("Refused");
+      return [mine("old", 3)];
+    };
+    const windowListeners = new Set<() => void>();
+    const own = createOwnMessages({
+      viewer: viewer.pubkey,
+      window: () => ({ status, rows: [], hasMore: true }) as never,
+      subscribeWindow(_id, listener) {
+        windowListeners.add(listener);
+        return () => windowListeners.delete(listener);
+      },
+      read: async (_id, [filter]) => (filter?.authors ? answer() : []),
+      canRead: () => true,
+      canAccess: () => true,
+      visible: (events) => events,
+      fold: (_id, events) =>
+        events.map(
+          ({ id, pubkey, created_at }) =>
+            ({ id, authorId: pubkey, createdAt: created_at }) as ChannelMessage,
+        ),
+      maxAge: 1000,
+      now: () => time,
+      notify: (listener) => listener(),
+      changed: () => {},
+    });
+    cleanup.push(own.dispose);
+    const stop = own.subscribe(channel, () => {});
+    await vi.waitFor(() => expect(own.snapshot(channel)).not.toBe("pending"));
+    stop();
+    if (kind === "expired") time = 2000;
+    const newer = mine("newer", 4);
+    answer = async () => [newer];
+    status = "loading";
+    own.subscribe(channel, () => {});
+    await flush();
+    status = "ready";
+    for (const listener of windowListeners) listener();
+    await vi.waitFor(() =>
+      expect(own.snapshot(channel)).toMatchObject({ id: newer.id }),
+    );
+  },
+);

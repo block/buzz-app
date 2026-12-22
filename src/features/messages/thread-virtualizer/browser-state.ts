@@ -287,12 +287,14 @@ export function createBrowserHoldCollector(
     if (range.intersectsNode(list)) return range;
   };
   // Dragging past the pane's edge ends outside the rows, where scrolling would
-  // change what the selection covers. End it on the row shown at that edge.
+  // change what the selection covers. End it on the message shown at that edge.
+  let originalEnd: Node | null = null;
   const endOnRow = () => {
     const selection = doc.getSelection();
     const range = selectedRange();
     if (!selection || !range) return;
     const { anchorNode, anchorOffset, focusNode } = selection;
+    if (focusNode !== originalEnd) originalEnd = null;
     if (list.contains(focusNode)) return;
     if (!list.contains(anchorNode) && !inThreadRoot(anchorNode)) return;
     const view = pane.getBoundingClientRect();
@@ -300,14 +302,25 @@ export function createBrowserHoldCollector(
       const box = element.getBoundingClientRect();
       return box.bottom > view.top && box.top < view.bottom;
     };
+    const message = pane.querySelector(
+      "[data-thread-root] > [data-message-id]",
+    );
+    const original = threadRootOf(message) && message;
     // WebKit also ends in the original when it is scrolled far out of view.
-    const root = threadRootOf(focusNode);
-    if (root && shown(root)) return;
-    const rows = Array.from(list.children).filter(shown);
+    // An end chosen while the original was in view stays there.
+    if (original?.contains(focusNode) && (originalEnd || shown(original))) {
+      originalEnd = focusNode;
+      return;
+    }
+    const ends = [...(original ? [original] : []), ...list.children].filter(
+      shown,
+    );
     const down =
       range.startContainer === anchorNode && range.startOffset === anchorOffset;
-    const row = down ? rows.at(-1) : rows[0];
-    if (row) selection.extend(row, down ? row.childNodes.length : 0);
+    const end = down ? ends.at(-1) : ends[0];
+    if (!end) return;
+    if (end === original) originalEnd = original;
+    selection.extend(end, down ? end.childNodes.length : 0);
   };
   let hadSelection = false;
   doc.addEventListener(

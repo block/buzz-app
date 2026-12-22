@@ -114,8 +114,8 @@ async function jumpToBottom(page, scroller, latestId) {
   await settle(page, scroller);
 }
 
-// Drags a selection from the first whole paragraph shown to `y`, outside the pane.
-async function dragSelectionTo(page, scroller, y) {
+// Drags a selection from the first whole paragraph shown to `y`, or `x` and `y`.
+async function dragSelectionTo(page, scroller, y, x) {
   const row = await scroller.evaluate((el) => {
     // A press on selected text would drag that text instead.
     getSelection().removeAllRanges();
@@ -129,7 +129,7 @@ async function dragSelectionTo(page, scroller, y) {
   });
   await page.mouse.move(row.x, row.y);
   await page.mouse.down();
-  await page.mouse.move(row.x + 60, y, { steps: 8 });
+  await page.mouse.move(x ?? row.x + 60, y, { steps: 8 });
   await page.mouse.up();
   await settle(page, scroller);
   expect(await page.evaluate(() => getSelection().isCollapsed)).toBe(false);
@@ -977,8 +977,24 @@ test("a selection dragged past overscan keeps and copies every reply it covers",
     .toBeLessThan(MAX_BOUNDED_TOP_LEVEL / 2);
 
   // Releasing outside the pane must not select replies never scrolled to.
-  for (const y of [pane.y - 30, pane.y + pane.height + 40]) {
-    await dragSelectionTo(page, scroller, y);
+  // The original message is in view for the last two drags, so they reach it.
+  const outside = await page
+    .locator("section[data-channel-timeline] [data-message-id] p")
+    .boundingBox();
+  for (const [original, y, x] of [
+    [false, pane.y - 30],
+    [false, pane.y + pane.height + 40],
+    [true, outside.y + 8, outside.x + 30],
+    [true, pane.y + 56],
+  ]) {
+    await dragSelectionTo(page, scroller, y, x);
+    expect(
+      await scroller.evaluate((el) =>
+        el
+          .querySelector("[data-thread-root]")
+          .contains(getSelection().focusNode),
+      ),
+    ).toBe(original);
     const selected = await page.evaluate(() => getSelection().toString());
     // Scrolling after the release must not change what is selected.
     for (const end of [true, false]) {

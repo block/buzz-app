@@ -1013,12 +1013,13 @@ export function createThreadView({
     let nextPages = replace ? 0 : pages;
     let span = 1;
     /** A frontier before the root needs every reply, so a page toward it asks
-     * for twice as many. It counts as two, so a refresh re-reads that range. */
+     * for twice as many, unless it retries a failure the size may have caused.
+     * It counts as two, so a refresh re-reads that range. */
     const pageLimit = () => {
       if (nextPages === 0) return INITIAL_WINDOW_SIZE;
       const root = remote.find((event) => event.id === rootId);
       const whole = !!root && !!through && through() < root.created_at;
-      span = whole && nextPages + 1 < MAX_PAGES ? 2 : 1;
+      span = whole && !wasFailed && nextPages + 1 < MAX_PAGES ? 2 : 1;
       return PAGE_SIZE * span;
     };
     let fetched: readonly RelayEvent[] = [];
@@ -1272,7 +1273,9 @@ export function createThreadView({
         for (const event of replies)
           oldest = Math.min(oldest, event.created_at);
         nextCursor = next ?? undefined;
-        nextPages += span;
+        // A last page that fits in one counts as one, or a refresh would read
+        // on for it once a newer reply arrives.
+        nextPages += !next && replies.length <= PAGE_SIZE ? 1 : span;
         fetched = union(fetched, related(events));
         if (!retain(fetched, false)) return;
         // Only the signed bounds prove exhaustion, never a short page.

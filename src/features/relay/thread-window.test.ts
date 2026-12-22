@@ -298,6 +298,19 @@ it("reads larger pages only while the frontier is before the root, and refreshes
     10, 50, 50, 50, 50, 50, 50,
   ]);
 });
+it("counts a last larger page that fits in one as one, so a newer reply adds no read to a refresh", async () => {
+  const rows = Array.from({ length: 60 }, (_, n) => reply(n));
+  const h = await setup((f) => serving(rows)(f));
+  await h.view.refresh();
+  let before = h.requests.length;
+  await h.view.loadMore(() => 0);
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([100]);
+  rows.push(reply(60));
+  before = h.requests.length;
+  await h.view.refresh();
+  expect(h.requests.slice(before + 1).map(([f]) => f?.limit)).toEqual([10, 50]);
+  expect(h.view.snapshot().replies).toHaveLength(61);
+});
 it("keeps larger pages within the page limit", async () => {
   // One reply per window, so the limit is reached without 2,500 replies.
   const h = await setup((f) => {
@@ -1982,6 +1995,36 @@ it.each([
       }),
     );
     expect(view.snapshot().replies).toHaveLength(70);
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    view.dispose();
+  }
+});
+
+it("recovers a failed larger page with smaller ones", async () => {
+  const rows = Array.from({ length: 170 }, (_, n) => filler(n));
+  const h = await setup((f) => {
+    if (f.limit === 100) throw new TypeError("timed out");
+    return serving(rows)(f);
+  });
+  h.traffic.state({ status: "connected", routes: [] });
+  const view = h.session.thread(channel, root.id, { reading: true });
+  await view.refresh();
+  vi.spyOn(Math, "random").mockReturnValue(1);
+  vi.useFakeTimers();
+  try {
+    void view.loadMore(() => 0);
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(view.snapshot()).toMatchObject({ recovering: true });
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.waitFor(() =>
+      expect(view.snapshot()).toMatchObject({
+        status: "ready",
+        canLoadMore: false,
+      }),
+    );
+    expect(view.snapshot().replies).toHaveLength(170);
   } finally {
     vi.useRealTimers();
     vi.restoreAllMocks();

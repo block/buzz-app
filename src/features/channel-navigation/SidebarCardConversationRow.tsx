@@ -980,7 +980,15 @@ export function SidebarCardConversationRow({
         }
         badge={
           <>
-            <span className={styles.indicatorStack} data-channel-indicators="">
+            <span className={styles.indicatorRow} data-channel-indicators="">
+              {!isThreadRow && (
+                <WorkingAgentsBadge
+                  agents={agents}
+                  profiles={agentProfiles}
+                  channelName={channel.name}
+                  waiting={waiting}
+                />
+              )}
               <span className={styles.indicatorLayer}>
                 {solo ? (
                   <UnreadBadge
@@ -998,14 +1006,6 @@ export function SidebarCardConversationRow({
                   />
                 )}
               </span>
-              {!isThreadRow && (
-                <WorkingAgentsBadge
-                  agents={agents}
-                  profiles={agentProfiles}
-                  channelName={channel.name}
-                  waiting={waiting}
-                />
-              )}
             </span>
             {trimmedTrailing && (
               <span

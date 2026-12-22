@@ -5304,6 +5304,18 @@ it("pastes this app's HTML as identity Markdown and other HTML as its text/plain
   );
 });
 
+it("promotes an encoded identity link in a long paste", () => {
+  const h = mount("", {
+    links: true,
+    acceptRecipient: (pubkey) => ({ pubkey, name: "Mic Current" }),
+    onPasteTooLong: vi.fn(),
+  });
+  const text = "a".repeat(1000);
+  paste(h.input, `${text} ${micLink.replace("nostr:", "&#110;ostr:")} `);
+  expect(h.markdown()).toBe(`${text} @Mic Current `);
+  expect(h.draft().recipients).toMatchObject([{ pubkey: mic }]);
+});
+
 it("promotes pasted identity links the host accepts and keeps the rest as display chips", () => {
   const accept = vi.fn((pubkey: string) =>
     pubkey === mic ? { pubkey, name: "Mic Current" } : null,

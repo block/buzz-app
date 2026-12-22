@@ -974,13 +974,20 @@ export function EditableInput({
         }))
         .filter(({ from, to }) => from < to);
     };
+    const caretInView = () => {
+      const caret = editor.coordsAtPos(editor.state.selection.head, 1);
+      const box = editor.dom.getBoundingClientRect();
+      return caret.bottom > box.top && caret.top < box.bottom;
+    };
     const flushTokens = () => {
       if (released || editor.composing || !pendingTokens.length) return;
+      // Someone who scrolled away since the paste keeps their place.
+      const scroll = editor.hasFocus() && caretInView();
       pendingTokens = [];
       const tr = editor.state.tr
         .setMeta("composer-decorations", true)
         .setMeta("addToHistory", false);
-      editor.dispatch(editor.hasFocus() ? tr.scrollIntoView() : tr);
+      editor.dispatch(scroll ? tr.scrollIntoView() : tr);
       // This transaction only requests a scroll; the normalizer appends the
       // chip edits. WebKit won't anchor that scroll when React fills the
       // empty hosts and lines wrap. Recheck after commit there only: reading
@@ -1530,7 +1537,7 @@ export function EditableInput({
       if (
         onTooLong &&
         text.length >= deferredPasteLength &&
-        !text.includes("nostr:")
+        !mayHaveIdentityLink(text)
       )
         tr.setMeta("composer-defer-tokens", { from, to: from + text.length });
       const unconverted = editor.state;
@@ -3512,7 +3519,8 @@ export function EditableInput({
             return false;
           },
           mousedown() {
-            flushTokens();
+            // Leave a pending paste's chips for later: rendering them now
+            // would move other text under the pointer before the click lands.
             replacedCaret = undefined;
             plainPaste = false;
             return false;

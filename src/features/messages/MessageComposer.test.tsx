@@ -11756,6 +11756,23 @@ it("leaves a latest-message set empty in a thread only an agent wrote in, where 
   expect(h.input()).toHaveValue("@Ada ");
 });
 
+it("drops the last target's agent when the thread's seed arrives only after the viewer typed", async () => {
+  const h = mount({
+    threadRootId: "root",
+    replyParentId: "honey",
+    threadSeed: { id: "root:honey", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  expect(h.input()).toHaveValue("@Honey ");
+  // The target is dropped while the thread is loading, so nothing says yet
+  // whom the thread itself tags.
+  h.retarget({ replyParentId: undefined, threadSeed: undefined });
+  await h.user.type(h.input(), "thanks");
+  h.retarget({ threadSeed: { id: "root:", mentions: [] } });
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({ text: "thanks", mentions: [] });
+});
+
 it("withdraws the agent Buzz tagged from a typed draft when the reply moves to someone else's message while a set is on", async () => {
   const h = mount({
     threadRootId: "root",

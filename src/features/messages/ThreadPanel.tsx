@@ -1155,11 +1155,14 @@ function ThreadMessages({
   // seed the root's agent. That seed is keyed by
   // the root, so the agent's next reply doesn't bring back a tag the viewer
   // removed. A level that tags no one says so with an empty seed, not none,
-  // so a dropped target's tag is withdrawn too. Undefined until the first
-  // page lands: the seeded root is not yet the thread.
+  // so a dropped target's tag is withdrawn too. With no
+  // target, undefined until the first page lands: the seeded root is not yet
+  // the thread. A target still decides while older replies load or a read
+  // fails, since its row can be on screen then.
   const threadSeed = useMemo((): ComposerSeed | undefined => {
     const root = snapshot.root;
-    if (snapshot.status !== "ready" || !root) return undefined;
+    if (!root || (snapshot.status !== "ready" && !replyParent))
+      return undefined;
     const ownAgent = (pubkey: string) =>
       agentChoices.identities.some(
         (choice) => choice.pubkey === pubkey && !choice.deleting,

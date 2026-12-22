@@ -4017,7 +4017,9 @@ function Composer({
       }
       return;
     }
-    seedTarget.current = replyParentId;
+    // With no seed yet, the box may still hold the last target's tag, so text
+    // typed before the seed arrives must not settle this target.
+    if (seedSource) seedTarget.current = replyParentId;
     if (
       seedClosed.current ||
       !seedSource ||

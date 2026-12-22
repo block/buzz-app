@@ -2629,6 +2629,36 @@ it("tags the agent that started a partly loaded thread only once the viewer is k
     expect(composerSeed()).toBe(seed);
   }
 });
+it.each(["loading", "error"] as const)(
+  "tags no one for a reply to someone else's message chosen while the thread is %s",
+  (status) => {
+    const h = messagesHarness();
+    h.agents.snapshot = readyAgentChoices([
+      { pubkey: row.authorId, name: "Agent" },
+    ]);
+    h.snapshot.replies = [
+      {
+        ...row,
+        id: "bob",
+        content: "bob asks",
+        createdAt: 2,
+        authorId: "e".repeat(64),
+      },
+    ];
+    h.render();
+    expect(composerSeed()).toBe(row.authorId);
+    h.snapshot.status = status;
+    h.render();
+    fireEvent.click(screen.getByRole("button", { name: "Reply to bob asks" }));
+    // An empty seed, not a missing one, is what withdraws the agent.
+    expect(composerSeed()).toBeNull();
+    expect(
+      screen
+        .getByRole("region", { name: "Composer" })
+        .getAttribute("data-seed-id"),
+    ).toContain("bob");
+  },
+);
 it("passes no seed until the first page lands", () => {
   const h = messagesHarness();
   h.snapshot.status = "loading";

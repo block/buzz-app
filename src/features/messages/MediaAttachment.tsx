@@ -9,6 +9,7 @@ import {
 } from "../../shared/design-system/ui/PanelHeader";
 import { IconButton } from "../../shared/design-system/ui/IconButton";
 import {
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -44,6 +45,15 @@ import {
   useBorrowedMedia,
   useLiveMediaOwner,
 } from "./live-media";
+import {
+  useNearScreen,
+  usePreviewTurn,
+  useReleasedVideo,
+  useUnloadedVideo,
+} from "./use-video-loading";
+
+/** Where a preview without a poster takes its picture. */
+const OPENING_SECONDS = 0.1;
 
 export type MediaPlayback = Readonly<{
   attachmentUrl: string;
@@ -129,11 +139,24 @@ export function MediaAttachment({
 }: MediaAttachmentProps) {
   const active = useConversationPresentation();
   const corners = useMediaCorners();
+  const [near, watchNear] = useNearScreen();
+  const frame = useCallback(
+    (element: HTMLElement | null) => {
+      const stopCorners = corners(element);
+      const stopNear = watchNear(element);
+      return () => {
+        stopCorners?.();
+        stopNear?.();
+      };
+    },
+    [corners, watchNear],
+  );
   const source = media(attachment.url);
   const preview = attachment.previewUrl
     ? media(attachment.previewUrl)
     : undefined;
   const video = useRef<HTMLVideoElement>(null);
+  const videoRef = useReleasedVideo(video);
   const expandedVideo = useRef<HTMLVideoElement>(null);
   const [viewerOpen, setViewerOpen] = useState(false);
   if (!active && viewerOpen) setViewerOpen(false);
@@ -141,6 +164,8 @@ export function MediaAttachment({
   const [playing, setPlaying] = useState(false);
   const [started, setStarted] = useState(false);
   const [frameReady, setFrameReady] = useState(false);
+  const [engaged, setEngaged] = useState(false);
+  const [requested, setRequested] = useState(false);
   const still = useRef<HTMLSpanElement>(null);
   const home = useRef<HTMLSpanElement>(null);
   const slot = useRef<HTMLSpanElement>(null);
@@ -164,11 +189,6 @@ export function MediaAttachment({
   const element = useMediaElementSource(
     attachment.kind === "video" ? source : undefined,
   );
-  const videoSource = element.src;
-  const { recover: recoverMedia } = useMediaReadRecovery(
-    active ? videoSource : undefined,
-    () => setFailed(true),
-  );
   const live =
     handoff &&
     attachment.kind === "video" &&
@@ -185,6 +205,33 @@ export function MediaAttachment({
     onLent,
   });
   const borrowed = useBorrowedMedia(brief ? undefined : live, slot);
+  // Each loading video takes a connection and a decoder. A preview needs only
+  // its picture and shape, so those near the screen load in turn, then hold
+  // nothing until they are about to play. One with a position keeps its video.
+  const wanted =
+    requested ||
+    preload !== "auto" ||
+    started ||
+    lent ||
+    seekTo !== undefined ||
+    currentTime > OPENING_SECONDS ||
+    (near && engaged);
+  const turn = usePreviewTurn(
+    attachment.kind === "video" &&
+      active &&
+      !!element.src &&
+      !borrowed &&
+      near &&
+      !wanted &&
+      !failed &&
+      (!visiblePreview || !dimensions),
+  );
+  const videoSource = wanted || turn ? element.src : undefined;
+  useUnloadedVideo(video, videoSource);
+  const { recover: recoverMedia } = useMediaReadRecovery(
+    active ? videoSource : undefined,
+    () => setFailed(true),
+  );
   // React sends the events of the brief's video to the brief, which drew it,
   // so a right-click on it here would open no menu. It opens the reader's.
   useLayoutEffect(() => {
@@ -381,10 +428,25 @@ export function MediaAttachment({
       });
   };
 
+  // WebKit draws no native poster on a video without a source, and with
+  // preload="metadata" drops it after play before the first frame decodes.
+  const posterImage =
+    (!isStarted || !isFrameReady) &&
+    (preview ? (
+      <img
+        className={styles.mediaPoster}
+        src={preview}
+        alt=""
+        aria-hidden="true"
+      />
+    ) : (
+      capturedPreview && <CapturedPoster frame={capturedPreview} />
+    ));
+
   const videoElement = (
     // biome-ignore lint/a11y/useMediaCaption: signed attachment metadata has no caption track URL.
     <video
-      ref={video}
+      ref={videoRef}
       className={styles.mediaVideo}
       // The native listener is another origin; without CORS its frames taint
       // the canvas, so no opening frame is captured and every remount starts
@@ -394,11 +456,9 @@ export function MediaAttachment({
       }
       src={videoSource}
       poster={visiblePreview}
-      // A poster already shows the opening frame; "auto" would download the
-      // whole file for every video row the timeline mounts.
-      preload={
-        preload === "auto" && (compact || visiblePreview) ? "metadata" : preload
-      }
+      // Only "auto" makes WebKit load the opening frame a missing poster is
+      // drawn from. Once there is one, "auto" would download the whole file.
+      preload={preload === "auto" && visiblePreview ? "metadata" : preload}
       playsInline
       style={previewStyle}
       // With preload="metadata", WebKit may load no frame until playback, so
@@ -408,10 +468,20 @@ export function MediaAttachment({
         const element = event.currentTarget;
         measureVideo(element);
         setFrameReady(true);
-        if (!preview && !capturedPreview && element.currentTime === 0) {
+        if (
+          !preview &&
+          !capturedPreview &&
+          !started &&
+          element.paused &&
+          seekTo === undefined &&
+          element.currentTime === 0
+        ) {
           // WebKit often paints no frame at exactly zero. Seeking after actual
           // frame data arrives forces a decodable opening frame.
-          const time = Math.min(0.1, element.duration || 0.1);
+          const time = Math.min(
+            OPENING_SECONDS,
+            element.duration || OPENING_SECONDS,
+          );
           openingSeek.current = { time, capture: openingFrameCapture() };
           element.currentTime = time;
           return;
@@ -487,6 +557,7 @@ export function MediaAttachment({
       onError={(event) => {
         if (!recoverMedia(event.currentTarget)) setFailed(true);
       }}
+      onEmptied={() => setFrameReady(false)}
       onPause={() => setPlaying(false)}
       onPlay={(event) => {
         setStarted(true);
@@ -519,7 +590,7 @@ export function MediaAttachment({
         onView={() => viewMedia(0)}
       >
         <a
-          ref={corners}
+          ref={frame}
           className={styles.attachmentImage}
           style={
             fill
@@ -542,7 +613,12 @@ export function MediaAttachment({
           }}
         >
           <span className={styles.attachmentImagePixels}>
-            {source && !failed && !element.unavailable ? videoElement : null}
+            {source && !failed && !element.unavailable ? (
+              <>
+                {videoElement}
+                {posterImage}
+              </>
+            ) : null}
             <span className={styles.mediaGridBadge} aria-hidden="true">
               <PlayIcon size={24} />
             </span>
@@ -572,33 +648,28 @@ export function MediaAttachment({
         name={attachment.name}
         onView={() => viewMedia(currentTime)}
       >
+        {/* biome-ignore lint/a11y/noStaticElementInteractions: loads ahead of the controls inside, which do the work. */}
         <div
-          ref={corners}
+          ref={frame}
           className={`${styles.mediaPreview} ${mode === "thread" ? styles.mediaPreviewThread : ""}`}
           data-video-preview=""
           data-media-preview=""
           data-started={isStarted || undefined}
           data-playing={playing ? "true" : undefined}
+          onPointerEnter={() => setEngaged(true)}
+          onPointerLeave={() => setEngaged(false)}
+          onFocus={() => setEngaged(true)}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget))
+              setEngaged(false);
+          }}
           style={fill ? filled : previewStyle}
         >
           <div
             className={`${styles.mediaPreviewPixels} dark`}
             data-color-mode="dark"
           >
-            {/* Keep the poster up while buffering after play: with
-                preload="metadata", WebKit drops the native poster before the
-                first video frame decodes. */}
-            {(!isStarted || !isFrameReady) &&
-              (preview ? (
-                <img
-                  className={styles.mediaPoster}
-                  src={preview}
-                  alt=""
-                  aria-hidden="true"
-                />
-              ) : (
-                capturedPreview && <CapturedPoster frame={capturedPreview} />
-              ))}
+            {posterImage}
             {borrowed ? (
               <span ref={slot} style={{ display: "contents" }} />
             ) : host && live ? (
@@ -612,7 +683,15 @@ export function MediaAttachment({
             {brief && (
               <span ref={still} className={styles.mediaStill} aria-hidden />
             )}
-            {active && !lent && <VideoControls videoRef={controlled} inline />}
+            {active && !lent && (
+              <VideoControls
+                videoRef={controlled}
+                inline
+                preparePlay={
+                  borrowed || wanted ? undefined : () => setRequested(true)
+                }
+              />
+            )}
             <span className={styles.mediaExpand}>
               <IconButton
                 size="compact"

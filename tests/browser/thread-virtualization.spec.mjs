@@ -467,6 +467,8 @@ test("offscreen playing inline video holds its row mounted until paused", async 
   const videoRow = scroller.locator(`[data-message-id="${videoReply.id}"]`);
   const video = videoRow.locator("video");
   await expect(video).toBeVisible();
+  // Hover loads the player again after it has captured its poster.
+  await videoRow.locator("[data-video-preview]").hover();
   await expect
     .poll(() => video.evaluate((el) => el.readyState))
     .toBeGreaterThanOrEqual(1);

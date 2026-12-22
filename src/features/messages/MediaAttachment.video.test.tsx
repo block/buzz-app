@@ -72,11 +72,6 @@ it.each([true, false])(
     });
     expect(link).toHaveTextContent("+3");
     expect(view.queryByRole("button", { name: "Play video" })).toBeNull();
-    if (available)
-      expect(view.container.querySelector("video")).toHaveAttribute(
-        "preload",
-        "metadata",
-      );
     fireEvent.click(link);
     expect(open).toHaveBeenCalledWith(videoAttachment, 0);
   },
@@ -84,6 +79,7 @@ it.each([true, false])(
 
 it.each([
   [undefined, undefined, false, "auto"],
+  [undefined, undefined, true, "auto"],
   ["https://fixture.test/poster.jpg", undefined, false, "metadata"],
   ["https://fixture.test/poster.jpg", "none", false, "none"],
   [undefined, "none", true, "none"],
@@ -183,6 +179,54 @@ it("tracks received video play, pause, time updates, and review handoff", () => 
     screen.getByRole("button", { name: "Play video" }),
   ).toBeInTheDocument();
   expect(preview).not.toHaveAttribute("data-playing");
+});
+
+it("shows that a video is loading until it can play, and pausing it is no failure", async () => {
+  vi.useFakeTimers();
+  try {
+    const { container } = render(
+      <MediaAttachment attachment={videoAttachment} media={media} />,
+    );
+    const video = container.querySelector("video");
+    if (!video) throw new Error("Missing video element");
+    const playback = mockPlayback(video);
+    let reject: ((reason: unknown) => void) | undefined;
+    playback.play.mockImplementationOnce(() => {
+      Object.defineProperty(video, "paused", {
+        configurable: true,
+        value: false,
+      });
+      video.dispatchEvent(new Event("play"));
+      return new Promise<void>((_, fail) => {
+        reject = fail;
+      });
+    });
+    const readyState = (value: number) =>
+      Object.defineProperty(video, "readyState", {
+        configurable: true,
+        value,
+      });
+
+    readyState(HTMLMediaElement.HAVE_METADATA);
+    fireEvent.click(screen.getByRole("button", { name: "Play video" }));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.getByRole("status")).toHaveTextContent("Loading video");
+
+    // Still offers pause, which rejects the pending play.
+    fireEvent.click(screen.getByRole("button", { name: "Pause video" }));
+    await act(async () => reject?.(new DOMException("", "AbortError")));
+    expect(screen.queryByText("Loading video")).toBeNull();
+    expect(screen.queryByText(/Playback paused/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Play video" }));
+    act(() => vi.advanceTimersByTime(1000));
+    expect(screen.getByText("Loading video")).toBeInTheDocument();
+    readyState(HTMLMediaElement.HAVE_ENOUGH_DATA);
+    fireEvent.canPlay(video);
+    expect(screen.queryByText("Loading video")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("replays an explicit seek request for a received video", () => {
@@ -804,6 +848,13 @@ it("reuses a captured opening frame when a virtualized preview remounts", async 
   expect(second.video.style.getPropertyValue("--media-ratio")).toBe(
     "1280 / 720",
   );
+  // A tap can precede hover or focus. The user gesture must start
+  // playback even though the preview holds only a poster.
+  expect(second.video).not.toHaveAttribute("src");
+  const playback = mockPlayback(second.video);
+  fireEvent.click(screen.getByRole("button", { name: "Play video" }));
+  expect(second.video).toHaveAttribute("src", media(url));
+  expect(playback.play).toHaveBeenCalledTimes(1);
   fireEvent.loadedData(second.video);
   fireEvent.seeked(second.video);
   expect(second.seek).not.toHaveBeenCalled();

@@ -524,7 +524,9 @@ if that desktop app is up and running.
   **Settings → Plugins → GitHub → Links → Show GitHub cards** to hide those
   preview cards on this device; links stay clickable.
 
-- **Video speed.** The speed control opens a menu of playback speeds.
+- **Video playback.** You can play a video while other previews are still loading.
+  A spinner appears if playback has to wait for data, both in a message and in
+  the fullscreen viewer. The speed control opens a menu of playback speeds.
   Option-click (Alt-click) it to toggle the speed instead of picking from the
   menu: 2x from normal speed, or back to 1x from any other speed. An Option-click
   closes the menu if it was showing, and resting the pointer on the control

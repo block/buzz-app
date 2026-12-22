@@ -9,6 +9,7 @@ import {
   DM,
   firstPage,
   hex,
+  holdWrites,
   memoryStorage,
   ROOT,
   scriptedRelay,
@@ -155,6 +156,28 @@ it("sends a live choice once, and takes the newer one the relay kept", async () 
   expect(h.sent()).toEqual([[intent("followed", 80)]]);
   expect(h.known()).toEqual({ [KEY]: { follow: false, at: 90 } });
 });
+
+it.each([80, 90])(
+  "a write's older answer does not undo an unfollow read meanwhile (at %i)",
+  async (at) => {
+    const h = harness({ [KEY]: { follow: true, at: 80 } });
+    const held = holdWrites(h.relay);
+    h.relay.read(page([], 3));
+    await h.follows.read();
+    await held.arrived();
+    h.relay.read(page([wire("unfollowed", at)], 5));
+    await h.follows.read();
+    h.relay.write({
+      outcomes: ["applied"],
+      rows: [],
+      follows: [wire("followed", 80)],
+    });
+    held.release();
+    await h.settle();
+    expect(h.known()).toEqual({ [KEY]: { follow: false, at } });
+    expect(h.sent()).toHaveLength(1);
+  },
+);
 
 it("sends an unfollow made in the same second as a follow already sent", async () => {
   const h = harness({ [KEY]: { follow: true, at: 80 } });

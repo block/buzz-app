@@ -92,7 +92,11 @@ export function createFollowRelay({
   };
   /** From a write's answer, which a read made meanwhile may have passed. */
   const settle = (follow: RelayFollow) => {
-    if ((known.get(keyOf(follow))?.at ?? 0) <= follow.at) learn(follow);
+    const have = known.get(keyOf(follow));
+    const stands =
+      have &&
+      outdates({ follow: have.follow !== "unfollowed", at: have.at }, follow);
+    if (!stands) learn(follow);
   };
 
   /** `auto` is no choice, but keeps older ones from being sent over it. */

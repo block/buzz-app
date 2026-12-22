@@ -1,7 +1,12 @@
 import { finalizeEvent, generateSecretKey } from "nostr-tools";
 import { test, expect } from "./fixture.mjs";
 import { open } from "./timeline.mjs";
-import { activate, activityRow, openPage } from "./navigation.mjs";
+import {
+  activate,
+  activityRow,
+  openPage,
+  selectCommunity,
+} from "./navigation.mjs";
 
 test.use({
   productionBroker: true,
@@ -121,12 +126,55 @@ test("Inbox rows open their conversation in one side tab beside the list", async
   await expect(dm.getByRole("textbox", { name: /^Message / })).toBeVisible();
   await expectList();
 
-  // Reopening the first thread restores its retained draft in a fresh tab.
+  // A second click on the DM keeps the same visit. Traverse the real shell
+  // history across the page boundary and back to the same three previews.
   await rows
-    .filter({ hasText: "Unread reply 1" })
+    .filter({ hasText: "Inbox DM fixture reply" })
     .getByRole("button", { name: /^Open / })
     .click();
-  await expect(side.getByRole("tab")).toHaveText(["Thread root 1"]);
+  const step = async (direction, title) => {
+    await page.getByRole("button", { name: direction, exact: true }).click();
+    await expect(side.getByRole("tab")).toHaveText([title]);
+  };
+  await step("Go back", "Thread root 0");
+  await expect(other).toHaveAttribute("data-selected");
+  await step("Go back", "Thread root 1");
+  await expect(reply).toHaveText("Thread root 1 draft");
+  await page.getByRole("button", { name: "Go back", exact: true }).click();
+  await expect(inbox).toHaveCount(0);
+  await step("Go forward", "Thread root 1");
+  await step("Go forward", "Thread root 0");
+  await step("Go forward", "Alice Fixture");
+
+  // The item belongs to the community where it was opened.
+  await selectCommunity(page, "Secondary");
+  await expect(
+    page.getByRole("button", { name: "Community switcher: Secondary" }),
+  ).toBeVisible();
+  await step("Go back", "Alice Fixture");
+  await expect(
+    page.getByRole("button", { name: "Community switcher: Primary" }),
+  ).toBeVisible();
+
+  // Forward to a closed preview restores the list on its own.
+  await inbox
+    .getByRole("button", { name: "Close Alice Fixture tab", exact: true })
+    .click();
+  await expect(side).toHaveCount(0);
+  await step("Go back", "Thread root 0");
+  await expect(reply).toBeFocused();
+  await side.getByRole("tab").focus();
+  await page.keyboard.press("Alt+Shift+ArrowLeft");
+  await expect(main.getByRole("tab")).toHaveText(["Activity", "Thread root 0"]);
+  await page.getByRole("button", { name: "Go forward", exact: true }).click();
+  await expect(list).toBeVisible();
+  await expect(side).toHaveCount(0);
+  // Forward leaves the moved tab alone. Closing that inactive tab also
+  // retires its history, so Back skips it.
+  await main.getByRole("button", { name: "Close Thread root 0 tab" }).click();
+  await expectList();
+  await step("Go back", "Thread root 1");
+
   await expect(reply).toHaveText("Thread root 1 draft");
 });
 

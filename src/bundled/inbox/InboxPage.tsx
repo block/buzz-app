@@ -4,6 +4,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useMemo,
@@ -29,7 +30,7 @@ import {
   useRosterSource,
 } from "./ActivityLoadStatus";
 import { reactionRows } from "./reaction-rows";
-import { routeOf } from "./route";
+import { inboxItemTarget, routeOf } from "./route";
 import {
   hasUnread,
   InboxRowButton,
@@ -214,12 +215,16 @@ type Selection = {
   rootId?: string;
   reaction?: string;
 };
+type ItemVisit = { tab: PageTabTarget; selection: Selection };
+const itemVisits = new WeakMap<RelaySession, Map<string, ItemVisit>>();
+
 // The row a tab opened and the list's offset, kept as long as the session's
 // tabs so returning to Activity still selects the conversation it restores,
 // at the place it left. A relaunch starts at the top.
 const selections = new WeakMap<
   RelaySession,
   {
+    entryId?: string | undefined;
     opened?: PageTabTarget | undefined;
     target?: Selection | undefined;
     scrollTop?: number | undefined;
@@ -320,6 +325,25 @@ type InboxViewProps = {
   threads?: ThreadClaims | undefined;
 };
 
+function dismissVisits(
+  session: RelaySession,
+  navigator: Navigation,
+  scope: NavigationScope,
+  closed: (target: PageTabTarget) => boolean,
+) {
+  const visits = itemVisits.get(session);
+  if (!visits) return;
+  const ids: string[] = [];
+  for (const [id, visit] of visits) {
+    if (!closed(visit.tab)) continue;
+    ids.push(id);
+    visits.delete(id);
+  }
+  // Give the remaining list a distinct address, even if the previous
+  // item occupied the original, plain Activity visit.
+  if (ids.length) navigator.dismiss(ids, inboxItemTarget(scope));
+}
+
 const never = () => false;
 
 /** A row's stable click, which runs the latest committed render's handler.
@@ -335,7 +359,16 @@ export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
     open: (target: PageTabTarget) => boolean,
     close: (target: PageTabTarget) => boolean,
     isOpen: (target: PageTabTarget) => boolean,
-  ) => <InboxList {...props} open={open} close={close} isOpen={isOpen} />;
+    showPage?: () => void,
+  ) => (
+    <InboxList
+      {...props}
+      open={open}
+      close={close}
+      isOpen={isOpen}
+      showPage={showPage}
+    />
+  );
   // Without the host tab workspace, rows have nowhere to open.
   if (!Tabs) return list(never, never, never);
   return (
@@ -348,6 +381,10 @@ export function InboxView({ tabs: Tabs, ...props }: InboxViewProps) {
       navigation={props.navigation}
       // Opening reveals a conversation; reading is earned as it is seen.
       visits={false}
+      dismissArchivedPreview
+      onDismissTabs={(closed) =>
+        dismissVisits(props.session, props.navigator, props.scope, closed)
+      }
     >
       {list}
     </Tabs>
@@ -363,10 +400,12 @@ function InboxList({
   open: openTab,
   close: closeTab,
   isOpen,
+  showPage,
 }: InboxViewProps & {
   open(target: PageTabTarget): boolean;
   close(target: PageTabTarget): boolean;
   isOpen(target: PageTabTarget): boolean;
+  showPage: (() => void) | undefined;
 }) {
   const previewId = useId();
   const list = useChannelRoster(session.channels, { asOf: true });
@@ -453,6 +492,32 @@ function InboxList({
   // The tab a row opened, kept even after its row regroups.
   // Selection lasts as long as that tab.
   const [opened, setOpened] = useState(() => selections.get(session)?.opened);
+  // The first selection fills the Activity visit. Only moving to another
+  // item pushes a visit, so Back never stops on an empty Activity page.
+  function remember(tab: PageTabTarget, selection: Selection) {
+    if (!navigation) return;
+    const visits = itemVisits.get(session) ?? new Map<string, ItemVisit>();
+    itemVisits.set(session, visits);
+    if (
+      !visits.has(navigation.entryId) &&
+      showing &&
+      selectedTarget &&
+      opened
+    ) {
+      // Activity may have been reopened with its last preview still in place.
+      visits.set(navigation.entryId, {
+        tab: opened,
+        selection: selectedTarget,
+      });
+    }
+    // A reaction can disappear from the feed while its visit remains open.
+    if (visits.has(navigation.entryId))
+      void navigator.open(inboxItemTarget(scope));
+    const { entry, retainedVisits } = navigator.snapshot();
+    for (const id of visits.keys())
+      if (!retainedVisits?.includes(id)) visits.delete(id);
+    visits.set(entry.id, { tab, selection });
+  }
   const openRow = (
     item: InboxItem,
     channel?: { channelType?: string },
@@ -473,6 +538,7 @@ function InboxList({
           }
         : target;
     const shown = openTab(tab);
+    if (shown && selectedId !== item.id) remember(tab, targetOf(item));
     setOpened(shown ? tab : undefined);
     return shown;
   };
@@ -601,13 +667,6 @@ function InboxList({
   const [selectedTarget, setSelectedTarget] = useState(
     () => selections.get(session)?.target,
   );
-  useEffect(() => {
-    selections.set(session, {
-      ...selections.get(session),
-      opened,
-      target: selectedTarget,
-    });
-  }, [session, opened, selectedTarget]);
   const fallbackControl = useRef<HTMLButtonElement | null>(null);
   const focusToolbar = useCallback(
     () => fallbackControl.current?.focus({ preventScroll: true }),
@@ -657,6 +716,54 @@ function InboxList({
     failedMutation.current = undefined;
     setError(undefined);
   }
+  useEffect(() => {
+    // An archive leaves a list visit. Dismissing the visit would also
+    // discard a Join draft reachable through Forward.
+    const visits = itemVisits.get(session);
+    if (!visits) return;
+    for (const [id, visit] of visits) {
+      if (channelById.get(visit.tab.channelId)?.archived) visits.delete(id);
+    }
+  }, [channelById, session]);
+  function retired(channelId: string) {
+    const channel = channelById.get(channelId);
+    return (
+      !!channel &&
+      (channel.archived || channel.huddle || channel.metadataPending)
+    );
+  }
+  const restore = useEffectEvent((visit: ItemVisit | undefined) => {
+    // Returning to this visit preserves the workspace even if its row vanished.
+    if (navigation?.entryId === selections.get(session)?.entryId) return;
+    cancelRetry();
+    if (visit && !retired(visit.tab.channelId)) {
+      // Exact reveals and unread cutoffs belong to the original click.
+      const { channelId, threadId } = visit.tab;
+      const target = threadId ? { channelId, threadId } : { channelId };
+      if (openTab(target)) {
+        setOpened(target);
+        setSelectedTarget(visit.selection);
+        return;
+      }
+    }
+    if (!showPage) return;
+    showPage();
+    setOpened(undefined);
+    setSelectedTarget(undefined);
+  });
+  useEffect(() => {
+    if (!navigation?.traversal) return;
+    restore(itemVisits.get(session)?.get(navigation.entryId));
+  }, [navigation, session]);
+  useEffect(() => {
+    selections.set(session, {
+      ...selections.get(session),
+      // The workspace mounts before the host supplies its navigation.
+      ...(navigation?.entryId && { entryId: navigation.entryId }),
+      opened,
+      target: selectedTarget,
+    });
+  }, [navigation?.entryId, session, opened, selectedTarget]);
   useEffect(() => {
     active.current = true;
     return () => {
@@ -715,13 +822,7 @@ function InboxList({
   const selectedId =
     selected?.id ?? (selectedReaction ? selectedTarget?.reaction : undefined);
   // A room reclassified as a Huddle belongs to its Huddle composer, not Inbox.
-  const selectedChannel =
-    selectedTarget && channelById.get(selectedTarget.channelId);
-  const selectedRetired =
-    !!selectedChannel &&
-    (selectedChannel.archived ||
-      selectedChannel.huddle ||
-      selectedChannel.metadataPending);
+  const selectedRetired = !!selectedTarget && retired(selectedTarget.channelId);
   useEffect(() => {
     if (
       selectedTarget &&
@@ -1517,11 +1618,14 @@ function InboxList({
                               const shown = openTab(target);
                               setOpened(shown ? target : undefined);
                               cancelRetry();
-                              setSelectedTarget({
+                              const selection = {
                                 channelId: item.channelId,
                                 messageId: item.message.id,
                                 reaction: item.id,
-                              });
+                              };
+                              if (shown && selectedId !== item.id)
+                                remember(target, selection);
+                              setSelectedTarget(selection);
                               if (!shown)
                                 void navigator.open({
                                   version: 1,

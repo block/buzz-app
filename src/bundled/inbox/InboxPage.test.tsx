@@ -654,7 +654,7 @@ it("previews recent conversations and opens a row directly", async () => {
   });
   fireEvent.click(screen.getByRole("button", { name: "Open Activity" }));
   expect(close).toHaveBeenCalledTimes(2);
-  expect(h.open).toHaveBeenLastCalledWith(inboxTarget);
+  expect(h.open).toHaveBeenLastCalledWith({ ...inboxTarget, scope: h.scope });
 });
 
 it("dates activity from another year with its year, on the card and the page", async () => {
@@ -1310,6 +1310,7 @@ function fixture(
     missingRoot?: boolean;
     /** No host tab workspace, so rows open through navigation. */
     noTabs?: boolean;
+    legacyTabs?: boolean;
   } = {},
 ) {
   const viewer = keypair(),
@@ -1734,7 +1735,11 @@ function fixture(
   const open = vi.fn<Navigation["open"]>(async () => ({ status: "opened" }));
   const navigator = {
     open,
-    snapshot: () => ({ entry: { id: "activity" } }),
+    dismiss: vi.fn(),
+    snapshot: () => ({
+      entry: { id: "activity" },
+      retainedVisits: ["entry", "activity"],
+    }),
   } as unknown as Navigation;
   const focus = createConversationFocus();
   const host = {
@@ -1921,7 +1926,12 @@ function fixture(
             options.noTabs
               ? undefined
               : (props) => (
-                  <PageTabs {...props} host={host} focus={focus.publish} />
+                  <PageTabs {...props} host={host} focus={focus.publish}>
+                    {options.legacyTabs
+                      ? (open, close, isOpen) =>
+                          props.children(open, close, isOpen)
+                      : props.children}
+                  </PageTabs>
                 )
           }
           relay={relay}
@@ -4832,6 +4842,37 @@ it("preserves a failed captured read across verified root regrouping", async () 
     expect(h.journal()?.state.frontiers[`msg:${orphan.id}`]).toBe(30),
   );
   expect(h.readSteps.map((step) => step.id)).toEqual([orphan.id, orphan.id]);
+});
+
+it.each([true, false])(
+  "Back to the list keeps the preview only on an older tab host (legacy=%s)",
+  async (legacyTabs) => {
+    const h = fixture({ legacyTabs });
+    const view = render(viewAt(h, visit()));
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    openRow("A thread update");
+    await waitFor(() => expect(sideTabs()).toEqual(["Thread · Design"]));
+    view.rerender(viewAt(h, { ...visit(), entryId: "list", traversal: true }));
+    expect(sideTabs()).toEqual(legacyTabs ? ["Thread · Design"] : []);
+  },
+);
+
+it("Back to a thread clears the failed DM read retry", async () => {
+  const h = fixture({ withDm: true });
+  const view = render(viewAt(h, visit()));
+  await waitFor(() => expect(rows()).toHaveLength(3));
+  openRow("A thread update");
+  await waitFor(() => expect(h.focus.snapshot()?.threadId).toBe(h.root?.id));
+  h.failSave();
+  openRow("A direct reply");
+  expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
+  view.rerender(viewAt(h, { ...visit(), entryId: "activity" }));
+  view.rerender(viewAt(h, { ...visit(), traversal: true }));
+  await waitFor(() => expect(h.focus.snapshot()?.threadId).toBe(h.root?.id));
+  // The sync error still offers Retry. It should refresh Activity instead
+  // of replaying the DM's mark-read operation.
+  fireEvent.click(screen.getByRole("button", { name: "Retry activity" }));
+  await waitFor(() => expect(h.retrySync).toHaveBeenCalledOnce());
 });
 
 it("DM read Retry retains the original cutoff and survives re-click of the selected row", async () => {

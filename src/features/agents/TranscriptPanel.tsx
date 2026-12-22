@@ -430,11 +430,11 @@ export function TranscriptPanel<T extends Transcript>({
           transcript === undefined ? "visible" : "screen-reader"
         }
         feedback={
-          error !== undefined && (
+          error !== undefined ? (
             <p role="alert" className="m-0">
               {failed}: {error}
             </p>
-          )
+          ) : undefined
         }
       >
         {transcript ? (

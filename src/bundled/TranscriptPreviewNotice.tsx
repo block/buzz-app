@@ -1,6 +1,6 @@
 import { Component, createRef } from "react";
-import { ClockUpIcon } from "../shared/design-system/icons";
-import { IconButton } from "../shared/design-system/ui/IconButton";
+import { ArrowUpIcon } from "../shared/design-system/icons";
+import { Button } from "../shared/design-system/ui/Button";
 
 type FocusTarget = { refresh: HTMLButtonElement; focusVisible: boolean };
 
@@ -52,17 +52,16 @@ export class TranscriptPreviewNotice extends Component<{
     return (
       <div className="flex items-center justify-center">
         <span className="sr-only">Earlier activity is not loaded.</span>
-        <IconButton
+        <Button
           ref={this.load}
           variant="outline-subtle"
           size="xs"
-          hint="familiar"
-          aria-label="Load earlier activity"
-          title="Earlier activity is not loaded — load earlier activity"
           loading={this.props.loading ?? false}
           onClick={this.props.onLoad}
-          icon={<ClockUpIcon size="0.875rem" aria-hidden="true" />}
-        />
+        >
+          <ArrowUpIcon size={12} aria-hidden="true" />
+          Load earlier activity
+        </Button>
       </div>
     );
   }

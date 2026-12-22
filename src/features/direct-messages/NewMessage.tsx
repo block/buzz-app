@@ -37,6 +37,7 @@ import {
   type AttachmentDraft,
 } from "../messages/attachment-draft";
 import { MessageComposer } from "../messages/MessageComposer";
+import { TOO_OLD_TO_RETRY, tooOldToRetry } from "../messages/delivery";
 import { signMessageTokens } from "../messages/message-tokens";
 import {
   draftTeams,
@@ -189,6 +190,11 @@ function recovered(operations: readonly OutgoingEvent[], viewer?: string) {
   };
 }
 
+/** Whether every retry of `item` is refused because it is too old. */
+const refused = (item: OutgoingEvent | undefined) =>
+  !!item &&
+  tooOldToRetry({ delivery: item.delivery, deliveryError: item.error });
+
 /** Recipient-first conversation that can open directly or send through the durable outbox. */
 export function NewMessage({
   session,
@@ -321,6 +327,11 @@ export function NewMessage({
   }, [draftChannel]);
   const attempt = useRef<AbortController | null>(null);
   const outbox = session.outbox;
+  const sendRecord = (id: string | undefined) =>
+    outbox?.snapshot().find((item) => item.event.id === id);
+  /** Whether a held send can be edited, and replaced once it is. */
+  const editable = (id: string) =>
+    session.directMessages.delivery(id) === "failed" || refused(sendRecord(id));
   const operations = useSyncExternalStore(
     outbox?.subscribe ?? noSubscribe,
     outbox?.snapshot ?? emptySnapshot,
@@ -333,8 +344,11 @@ export function NewMessage({
     /* Readiness presents invalid recovery. */
   }
   held.current = !!pending;
-  const failed =
-    pending && session.directMessages.delivery(pending.id) === "failed";
+  const record = sendRecord(pending?.id);
+  // Every retry of this send is refused, so it is edited like a failed one
+  // and Send replaces it instead of retrying it.
+  const stale = refused(record);
+  const failed = pending && editable(pending.id);
   const locked = !ready || !!busy || (!!pending && !failed);
   const keeping = { session, scope, channel: draftChannel };
   // Attaching saves no text, so files alone get a record of their own, or
@@ -411,9 +425,12 @@ export function NewMessage({
           recovered(outbox?.snapshot() ?? [], session.viewer) ??
           initialLegacy.current;
         if (saved) {
-          const editable =
-            session.directMessages.delivery(saved.id) === "failed";
-          const people = editable
+          const failed =
+            session.directMessages.delivery(saved.id) === "failed" ||
+            refused(
+              outbox?.snapshot().find((item) => item.event.id === saved.id),
+            );
+          const people = failed
             ? validRecipients(
                 readView(scope, "direct-message:recipients", saved.people),
                 session.viewer,
@@ -428,7 +445,7 @@ export function NewMessage({
           setRecipients(people);
           setDraftFor(owner);
           setRestoredDraft(
-            editable
+            failed
               ? mentionDraft(readView(scope, draftKeyFor(owner), saved.draft))
               : saved.draft,
           );
@@ -507,8 +524,9 @@ export function NewMessage({
   // it, so returning to a visit (Back, reload, closing Settings) keeps the
   // recipients chosen since, and choosing someone again addresses it anew. A
   // message held for delivery, even a failed one, keeps its recipients, so a
-  // retry never reaches someone new. A choice made while a send is under way
-  // waits for it, so the send keeps its recipients and the choice is not lost.
+  // retry never reaches someone new; one too old to retry does not. A choice
+  // made while a send is under way waits for it, so the send keeps its
+  // recipients and the choice is not lost.
   // With To already filled, the caret starts in the message.
   // biome-ignore lint/correctness/useExhaustiveDependencies: Each choice addresses the draft once, after its restore and any send under way.
   useEffect(() => {
@@ -516,7 +534,7 @@ export function NewMessage({
     writeView(scope, "direct-message:addressed-at", intent.at);
     const to = intent.to.filter((key) => key !== session.viewer);
     // A new message is a choice of nobody yet; only yourself is no choice.
-    if (pending || (intent.to.length && !to.length)) return;
+    if ((pending && !stale) || (intent.to.length && !to.length)) return;
     const profiles = session.profiles.snapshot();
     void session.profiles.ensure(to).catch(() => {});
     change(
@@ -573,23 +591,27 @@ export function NewMessage({
         uploaded,
         uploaded[0]?.url,
       ).tags;
-      if (current && session.directMessages.delivery(current.id) === "failed")
-        validateAgents();
+      const record = sendRecord(current?.id);
+      if (current && editable(current.id)) validateAgents();
       if (
         current &&
-        (current.recipients !== key ||
+        (refused(record) ||
+          current.recipients !== key ||
           JSON.stringify(mentionDraft(restoreChatLinks(current.draft))) !==
             JSON.stringify(mentionDraft(restoreChatLinks(draft))) ||
           (files &&
             JSON.stringify(current.attachments) !==
               JSON.stringify(attachments)))
       ) {
-        if (session.directMessages.delivery(current.id) !== "failed")
+        if (!editable(current.id))
           throw new Error(
             "Retry the earlier message to confirm its delivery before editing.",
           );
         validateAgents();
-        await outbox?.dismiss(current.id);
+        await outbox?.dismiss(
+          current.id,
+          record?.recovery?.key === recoveryKey ? record.recovery : undefined,
+        );
         controller.signal.throwIfAborted();
         current = undefined;
         setLegacy(undefined);
@@ -836,7 +858,10 @@ export function NewMessage({
             Retry send
           </Button>
         )}
-        {error && (
+        {stale && !busy && pending?.recipients === keyFor(recipients) && (
+          <p role="status">{TOO_OLD_TO_RETRY}</p>
+        )}
+        {error && !(stale && error === record?.error) && (
           <div role="alert">
             <p>{error}</p>
             {pending && !failed && (

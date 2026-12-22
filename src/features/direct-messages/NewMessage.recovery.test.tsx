@@ -22,6 +22,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import userEvent from "@testing-library/user-event";
 import { useChannelList } from "../relay/react";
 import { createRelaySession } from "../relay/session";
@@ -34,6 +35,7 @@ import {
   bounds,
 } from "../relay/testing";
 import {
+  OLD_EVENT_NOT_FOUND,
   PublishRejected,
   type OutboxStorage,
   type OutgoingEvent,
@@ -232,10 +234,12 @@ function setup(
     owner,
     extensions,
     visit,
+    intent,
   }: {
     owner: ReturnType<typeof create>;
     extensions?: ConversationExtensions | undefined;
     visit?: PageNavigation | undefined;
+    intent?: ComponentProps<typeof NewMessage>["intent"];
   }) {
     const { channels } = useChannelList(owner.session.channels);
     return (
@@ -264,6 +268,7 @@ function setup(
         onStarted={onStarted}
         extensions={extensions}
         visit={visit}
+        intent={intent}
       />
     );
   }
@@ -271,7 +276,16 @@ function setup(
     owner: ReturnType<typeof create>,
     extensions?: ConversationExtensions,
     visit?: PageNavigation,
-  ) => render(<Draft owner={owner} extensions={extensions} visit={visit} />);
+    intent?: ComponentProps<typeof NewMessage>["intent"],
+  ) =>
+    render(
+      <Draft
+        owner={owner}
+        extensions={extensions}
+        visit={visit}
+        intent={intent}
+      />,
+    );
   const user = userEvent.setup();
   const compose = async () => {
     await user.click(await screen.findByRole("option", { name: "Avery" }));
@@ -439,6 +453,69 @@ it("recovers an uncertain first send after localStorage failure and session rest
     screen.queryByRole("button", { name: "Remove Avery" }),
   ).not.toBeInTheDocument();
   expect(send()).toBeDisabled();
+});
+
+/** Leaves an unconfirmed first send that the desktop host refuses to resend,
+ * being past the relay's age limit and not found when read back. */
+async function refusedAsTooOld(t: ReturnType<typeof setup>) {
+  t.publish.mockRejectedValueOnce(new Error("Receipt lost"));
+  const first = t.create();
+  const page = t.mount(first);
+  await t.compose();
+  await t.user.click(send());
+  await screen.findByRole("alert");
+  await waitFor(() =>
+    expect(t.records().find((item) => item.recovery)?.delivery).toBe("unknown"),
+  );
+  page.unmount();
+  first.dispose();
+  const later = Date.now() + 60 * 60 * 1000;
+  vi.spyOn(Date, "now").mockImplementation(() => later);
+  t.publish.mockRejectedValueOnce(new PublishRejected(OLD_EVENT_NOT_FOUND));
+  const second = t.create();
+  const resumed = t.mount(second);
+  await t.user.click(await screen.findByRole("button", { name: "Retry send" }));
+  expect(await screen.findByText(/too old to retry/)).toBeVisible();
+  const [original] = t.publish.mock.calls[0] ?? [];
+  assert.exists(original);
+  return { owner: second, page: resumed, original };
+}
+
+it("unlocks a first send too old to retry, which Send replaces", async () => {
+  const t = setup();
+  const { original } = await refusedAsTooOld(t);
+  expect(
+    screen.queryByRole("button", { name: "Retry send" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Remove Avery" })).toBeEnabled();
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
+  await t.user.click(send());
+  await waitFor(() => expect(t.onStarted).toHaveBeenCalledOnce());
+  const [replacement] = t.publish.mock.calls.at(-1) ?? [];
+  expect(replacement?.content).toBe("Durable first message");
+  expect(replacement?.id).not.toBe(original.id);
+  expect(t.records().some((item) => item.recovery)).toBe(false);
+});
+
+it("opens a new message past a first send too old to retry, and keeps its draft", async () => {
+  const t = setup();
+  const { owner, page } = await refusedAsTooOld(t);
+  page.unmount();
+  owner.dispose();
+  t.mount(t.create(), undefined, undefined, { to: [], at: Date.now() });
+  await waitFor(() => expect(screen.getByRole("combobox")).toBeEnabled());
+  await waitFor(() =>
+    expect(
+      screen.queryByRole("button", { name: "Remove Avery" }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.queryByText(/too old to retry/)).not.toBeInTheDocument();
+  await t.user.click(await screen.findByRole("option", { name: "Avery" }));
+  expect(screen.getByRole("textbox")).toHaveTextContent(
+    "Durable first message",
+  );
 });
 
 it("removing a failed operation in Diagnostics unlocks the preserved draft on reopening", async () => {

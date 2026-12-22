@@ -26,16 +26,9 @@ type InterruptedEntry =
       mention?: InterruptedMention;
       /** A change of harness stopped it, so any harness takes it again. */
       switched?: true;
-      /** Its conversation went on without it after a lost connection stopped
-       * it, so it asks. */
-      superseded?: true;
       /** A lost connection stopped it, in this conversation
        * (`RunnerHost.conversation`) when it was known. */
-      cutOff?: Readonly<{
-        conversation?: string;
-        /** Given again, it failed once more, so it asks. */
-        again?: true;
-      }>;
+      cutOff?: Readonly<{ conversation?: string }>;
     }>;
 export type InterruptedTurns = Readonly<Record<string, InterruptedEntry>>;
 export type Interrupted = Readonly<Record<string, InterruptedTurns>>;
@@ -45,8 +38,7 @@ const ID = /^[0-9a-f]{64}$/;
 const cutOffMark = (value: unknown) =>
   !!value &&
   typeof value === "object" &&
-  (!("conversation" in value) || typeof value.conversation === "string") &&
-  (!("again" in value) || value.again === true);
+  (!("conversation" in value) || typeof value.conversation === "string");
 
 function interruptedMention(value: unknown): value is InterruptedMention {
   if (!value || typeof value !== "object") return false;
@@ -75,7 +67,6 @@ function interruptedEntry(value: unknown): value is InterruptedEntry {
       typeof value.channel === "string" &&
       (!("placement" in value) || value.placement === "pending") &&
       (!("switched" in value) || value.switched === true) &&
-      (!("superseded" in value) || value.superseded === true) &&
       (!("cutOff" in value) || cutOffMark(value.cutOff)) &&
       (!("mention" in value) || interruptedMention(value.mention)))
   );
@@ -92,23 +83,6 @@ export const switchedEntry = (entry: InterruptedEntry): InterruptedEntry =>
   typeof entry === "string"
     ? { channel: entry, switched: true }
     : { ...entry, switched: true };
-/** Whether its conversation went on without the turn. */
-export const interruptedSuperseded = (entry: InterruptedEntry | undefined) =>
-  typeof entry === "object" && entry.superseded === true;
-/** The entry, marked so or not. */
-export function supersededEntry(
-  entry: InterruptedEntry,
-  superseded: boolean,
-): InterruptedEntry {
-  if (interruptedSuperseded(entry) === superseded) return entry;
-  if (superseded)
-    return typeof entry === "string"
-      ? { channel: entry, superseded }
-      : { ...entry, superseded };
-  if (typeof entry === "string") return entry;
-  const { superseded: _, ...rest } = entry;
-  return rest;
-}
 /** How a lost connection stopped the turn, if one did. */
 export const interruptedCutOff = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.cutOff : undefined;
@@ -116,30 +90,21 @@ export const interruptedCutOff = (entry: InterruptedEntry | undefined) =>
 export const cutOffEntry = (
   entry: InterruptedEntry,
   conversation: string | undefined,
-  again = false,
 ): InterruptedEntry => ({
   ...(typeof entry === "string" ? { channel: entry } : entry),
-  cutOff: {
-    ...(conversation === undefined ? {} : { conversation }),
-    ...(again ? { again } : {}),
-  },
+  cutOff: conversation === undefined ? {} : { conversation },
 });
 /** What a plugin gave the mention's turn, when anything. */
 export const interruptedMentionOf = (entry: InterruptedEntry | undefined) =>
   typeof entry === "object" ? entry.mention : undefined;
 
-/** A switch-stopped turn, or a cut off one that asks, is saved wrapped,
- * without a top-level channel, so a client that predates it skips the turn rather than taking it
- * for one Buzz closing stopped, which it may resume without asking. */
+/** A switch-stopped turn is saved wrapped, without a top-level channel, so a
+ * client that predates it skips the turn rather than taking it for one Buzz
+ * closing stopped, which it may resume without asking. */
 function savedEntry(entry: InterruptedEntry) {
-  if (typeof entry !== "object") return entry;
-  if (interruptedBySwitch(entry)) {
-    const { switched: _, ...turn } = entry;
-    return { switched: turn };
-  }
-  return interruptedSuperseded(entry) || entry.cutOff?.again
-    ? { asks: entry }
-    : entry;
+  if (!interruptedBySwitch(entry) || typeof entry !== "object") return entry;
+  const { switched: _, ...turn } = entry;
+  return { switched: turn };
 }
 function readEntry(value: unknown): InterruptedEntry | undefined {
   if (
@@ -154,14 +119,6 @@ function readEntry(value: unknown): InterruptedEntry | undefined {
       ? switchedEntry(turn)
       : undefined;
   }
-  if (
-    value &&
-    typeof value === "object" &&
-    "asks" in value &&
-    value.asks &&
-    typeof value.asks === "object"
-  )
-    return interruptedEntry(value.asks) ? value.asks : undefined;
   return interruptedEntry(value) ? value : undefined;
 }
 

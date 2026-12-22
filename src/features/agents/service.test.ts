@@ -134,10 +134,13 @@ import { attentionWakes } from "./attention-spend";
 import {
   INTERRUPTED_PREFIX,
   readInterrupted,
-  supersededEntry,
   writeInterrupted,
 } from "./interrupted";
-import { AUTO_RESUME_KEY, AUTO_RESUMED_PREFIX } from "./auto-resume";
+import {
+  AUTO_RESUME_KEY,
+  AUTO_RESUMED_PREFIX,
+  saveAutoResumed,
+} from "./auto-resume";
 import {
   RELAY_STEADY_MS,
   RESUME_SPREAD_MS,
@@ -14934,13 +14937,13 @@ describe("a turn closing or reloading the app stopped", () => {
       app.live({ status: "retrying" });
       app.live({ status: "connected" });
       const first = await ask("Echo, deploy");
-      // Cut off by the same drop, in the same thread.
-      await ask("Echo, and check it", bot, first.id);
+      // Cut off by the same drop, in the same thread and the same second.
+      const more = ["check it", "tag it", "announce it", "tidy up"];
+      for (const text of more) await ask(`Echo, ${text}`, bot, first.id);
       await vi.advanceTimersByTimeAsync(STEADY + 1_000);
-      expect(resumedOf(app.run).slice(2).sort()).toEqual([
-        "Echo, and check it (resumed)",
-        "Echo, deploy (resumed)",
-      ]);
+      expect(resumedOf(app.run).slice(1 + more.length)).toEqual(
+        ["deploy", ...more].map((text) => `Echo, ${text} (resumed)`),
+      );
       app.service.dismissInterrupted();
 
       app.live({ status: "retrying" });
@@ -15086,6 +15089,8 @@ describe("a turn closing or reloading the app stopped", () => {
       };
       const runs = (app: Awaited<ReturnType<typeof setup>>) =>
         resumedOf(app.run);
+      const held = (storage: AgentStore): string[] =>
+        JSON.parse(storage.get(`${AUTO_RESUMED_PREFIX}${bot}`) ?? "[]");
 
       it("asks when the newer request began before it failed", async () => {
         const { app, ask, offered } = await open(true);
@@ -15160,14 +15165,13 @@ describe("a turn closing or reloading the app stopped", () => {
         await ask("Echo, do not deploy", bot, corrected ? first.id : undefined);
         expect(app.run).toHaveBeenCalledTimes(2);
         app.connect(false);
-        // A client that predates this takes a top-level channel for a turn it
-        // may resume without asking.
+        // Kept in a form a client that predates this keeps too, and in the
+        // list of turns that client asks about.
         const saved = JSON.parse(
           app.storage.get(`${INTERRUPTED_PREFIX}${bot}`) ?? "{}",
         )[first.id];
-        expect(typeof saved === "string" || "channel" in saved).toBe(
-          !corrected,
-        );
+        expect(saved).toMatchObject({ channel });
+        expect(held(app.storage).includes(first.id)).toBe(!!corrected);
         const next = await setup({
           storage: reopen(app.storage),
           identities: [echo],
@@ -15243,7 +15247,6 @@ describe("a turn closing or reloading the app stopped", () => {
         const first = await ask("Echo, deploy");
         app.connect(false);
         const storage = reopen(app.storage);
-        const saved = readInterrupted(storage)[bot] ?? {};
         // This copy starts while the other still holds the agent.
         const next = await setup({
           storage,
@@ -15254,11 +15257,7 @@ describe("a turn closing or reloading the app stopped", () => {
           extend: ({ native }) => void native.claim.mockResolvedValue(false),
         });
         await vi.advanceTimersByTimeAsync(60_000);
-        const entry = saved[first.id];
-        if (entry === undefined) throw new Error("The turn was not saved");
-        await writeInterrupted(storage, bot, {
-          [first.id]: supersededEntry(entry, newer),
-        });
+        if (newer) await saveAutoResumed(storage, bot, [first.id]);
         next.native.claim.mockResolvedValue(true);
         await vi.advanceTimersByTimeAsync(2 * 60_000);
         expect(resumedOf(next.run)).toEqual(
@@ -15267,6 +15266,87 @@ describe("a turn closing or reloading the app stopped", () => {
         expect(names(next.service.snapshot().interrupted)).toEqual(
           newer ? ["Echo"] : [],
         );
+      });
+
+      it("asks when the newer request ran in between two restarts", async () => {
+        const { app, ask } = await open(false);
+        flap(app);
+        const first = await ask("Echo, deploy");
+        const restart = async (from: typeof app, auto: boolean) => {
+          from.connect(false);
+          const storage = reopen(from.storage);
+          if (auto) storage.setItem(AUTO_RESUME_KEY, "on");
+          const next = await setup({
+            storage,
+            identities: [echo],
+            resumes: true,
+            history: app.history,
+            answer: done,
+          });
+          await vi.advanceTimersByTimeAsync(5_000);
+          return next;
+        };
+        const second = await restart(app, false);
+        const newer = ownerMessage(
+          channel,
+          "Echo, do not deploy",
+          nowSeconds(),
+          [
+            ["p", bot],
+            ["e", first.id, "", "reply"],
+          ],
+        );
+        app.history.push(newer);
+        second.emit({ events: [newer], channelId: channel });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(resumedOf(second.run)).toEqual(["Echo, do not deploy"]);
+        const third = await restart(second, true);
+        await vi.advanceTimersByTimeAsync(STEADY);
+        expect(resumedOf(third.run)).not.toContain("Echo, deploy (resumed)");
+        expect(names(third.service.snapshot().interrupted)).toEqual(["Echo"]);
+      });
+
+      it("asks when the newer request came as its resume was tried again, beside another's", async () => {
+        let renew = () => {};
+        const { app, ask, offered } = await open(true, {
+          credentialsRenewed: (listener) => {
+            renew = listener;
+            return () => {};
+          },
+        });
+        flap(app);
+        const cut = await ask("Echo, deploy");
+        app.run.mockImplementation(done);
+        app.run.mockImplementationOnce(({ workingUntil }) =>
+          workingUntil(
+            Promise.resolve({ ok: false, error: "Out", signedOut: true }),
+          ),
+        );
+        const other = await ask("Echo, elsewhere");
+        const gates = new Map<string, (found: boolean) => void>();
+        const read = vi.mocked(app.session.readRemote);
+        const found = read.getMockImplementation();
+        read.mockImplementation(async (...args) => {
+          for (const { id } of [cut, other])
+            if (args[0].some(({ ids }) => ids?.includes(id)) && !gates.has(id))
+              if (!(await new Promise<boolean>((go) => gates.set(id, go))))
+                throw new Error("The relay did not answer");
+          return (await found?.(...args)) ?? [];
+        });
+        // Both are read at once: one as its harness signs in, one as the
+        // connection holds.
+        await vi.advanceTimersByTimeAsync(RELAY_STEADY_MS - 1_000);
+        renew();
+        await vi.advanceTimersByTimeAsync(RESUME_SPREAD_MS + 2_000);
+        expect([...gates.keys()].sort()).toEqual([cut.id, other.id].sort());
+        gates.get(other.id)?.(true);
+        await vi.advanceTimersByTimeAsync(100);
+        expect(runs(app).at(-1)).toBe("Echo, elsewhere (resumed)");
+        await ask("Echo, do not deploy", bot, cut.id);
+        gates.get(cut.id)?.(false);
+        await vi.advanceTimersByTimeAsync(5 * 60_000);
+        expect(runs(app)).not.toContain("Echo, deploy (resumed)");
+        expect(offered()).toEqual(["Echo"]);
       });
 
       it("asks when the newer request was itself given again", async () => {
@@ -15463,14 +15543,15 @@ describe("a turn closing or reloading the app stopped", () => {
         expect(resumedOf(from.run).at(-1)).toBe("Echo, go on (resumed)");
         expect(names(from.service.snapshot().interrupted)).toEqual(["Echo"]);
         from.connect(false);
-        // A client that predates this must not resume it either.
+        // A client that predates this keeps it, and asks too.
         expect(
           Object.values(
             JSON.parse(from.storage.get(`${INTERRUPTED_PREFIX}${bot}`) ?? "{}"),
-          ).some(
-            (saved) => typeof saved === "string" || "channel" in Object(saved),
           ),
-        ).toBe(false);
+        ).toEqual([expect.objectContaining({ channel })]);
+        expect(
+          JSON.parse(from.storage.get(`${AUTO_RESUMED_PREFIX}${bot}`) ?? "[]"),
+        ).toHaveLength(1);
         const next = await restart(from.storage, true);
         await vi.advanceTimersByTimeAsync(STEADY + 60_000);
         expect(next.run).not.toHaveBeenCalled();

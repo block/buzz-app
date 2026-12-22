@@ -1065,6 +1065,10 @@ export class AgentsService extends Service implements Agents {
   /** Agents held with stopped turns on this page. Each is considered once,
    * when this copy first holds it; what still waits is the notice's to ask. */
   private readonly autoTried = new Set<AgentKey>();
+  /** Each agent's changes to the turns saved as asking
+   * (`readAutoResumed`), one after another, and those added as asking only. */
+  private readonly askingChanges = new Map<AgentKey, Promise<void>>();
+  private readonly askingAdded = new Set<string>();
   /** Of those to consider again, the only turns to. */
   private readonly autoOnly = new Map<AgentKey, ReadonlySet<string>>();
   /** Those waiting for the device to check and save the try, kept out of the
@@ -1597,6 +1601,21 @@ export class AgentsService extends Service implements Agents {
         // A harness signed in again, or the relay is back: its agents' turns
         // that failed meanwhile are considered for resuming without asking,
         // as at start.
+        asks: (key, id, asks) => {
+          const at = `${key}:${id}`;
+          void this.changeAsking(key, (before) => {
+            if (asks) {
+              if (!before.has(id)) this.askingAdded.add(at);
+              return [...before, id];
+            }
+            // One resumed without asking before still asks.
+            return this.askingAdded.delete(at)
+              ? [...before].filter((other) => other !== id)
+              : [...before];
+          }).catch((error) =>
+            console.warn("Whether an agent turn asks was not saved", error),
+          );
+        },
         renewed: (offered) => {
           for (const [key, ids] of offered) {
             // Turns the notice already asks about keep asking.
@@ -3913,7 +3932,10 @@ export class AgentsService extends Service implements Agents {
         readAutoResumes(this.storage),
         readSavedInterrupted(this.storage),
         Promise.all(
-          fresh.map((agent) => readAutoResumed(this.storage, agent.key)),
+          fresh.map(async ({ key }) => {
+            await this.askingChanges.get(key);
+            return readAutoResumed(this.storage, key);
+          }),
         ),
       ]);
       if (!on) return { on, resuming: new Map<AgentKey, string[]>() };
@@ -3930,12 +3952,18 @@ export class AgentsService extends Service implements Agents {
       // Saved before any turn starts, so a turn that stops the app again is
       // known next time. Earlier tries still saved as stopped keep asking.
       await Promise.all(
-        fresh.flatMap(({ key }, index) => {
+        fresh.flatMap(({ key }) => {
           const next = resuming.get(key);
           if (!next) return [];
           const still = saved[key] ?? {};
-          const before = [...(tried[index] ?? [])].filter((id) => id in still);
-          return [saveAutoResumed(this.storage, key, [...before, ...next])];
+          return [
+            this.changeAsking(key, (before) => [
+              ...[...before].filter(
+                (id) => id in still || this.askingAdded.has(`${key}:${id}`),
+              ),
+              ...next,
+            ]),
+          ];
         }),
       );
       return { on, resuming };
@@ -3998,6 +4026,23 @@ export class AgentsService extends Service implements Agents {
       console.warn("Stopped turns were not resumed automatically", error);
       done({ on: false, resuming: new Map() });
     });
+  }
+  private changeAsking(
+    key: AgentKey,
+    change: (before: ReadonlySet<string>) => readonly string[],
+  ) {
+    const last = this.askingChanges.get(key) ?? Promise.resolve();
+    const next = last.then(async () => {
+      const before = await readAutoResumed(this.storage, key);
+      const after = [...new Set(change(before))];
+      if (after.length !== before.size || after.some((id) => !before.has(id)))
+        await saveAutoResumed(this.storage, key, after);
+    });
+    this.askingChanges.set(
+      key,
+      next.catch(() => {}),
+    );
+    return next;
   }
   // Shown to the owner, so only what the owner's own session knows.
   interruptedTurns = (agent: Agent) =>

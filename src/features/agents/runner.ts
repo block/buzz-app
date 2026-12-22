@@ -139,8 +139,6 @@ import {
   cutOffEntry,
   interruptedCutOff,
   interruptedNative,
-  interruptedSuperseded,
-  supersededEntry,
   switchedEntry,
 } from "./interrupted";
 import {
@@ -849,6 +847,9 @@ export type RunnerHost = RunnerHandleHost & {
     changed(): void;
     /** Turns of the agent resumed without asking. */
     resumed?(key: AgentKey): void;
+    /** Saves whether a turn asks its owner rather than resuming without, as
+     * one resumed that way before does, in this version and older ones. */
+    asks?(key: AgentKey, id: string, asks: boolean): void;
     /** These turns failed signed out or as the connection was lost, and are
      * offered now: they may resume without asking. */
     renewed?(turns: ReadonlyMap<AgentKey, readonly string[]>): void;
@@ -1208,9 +1209,17 @@ export class AgentRunners {
   private readonly failedTurns = new Map<string, FailedTurn>();
   /** By agent and message, while an older request may still resume. */
   private readonly requests = new Map<string, Request>();
+  /** Turns saved as asking, and of those the ones that do whatever happens
+   * next in their conversation, as they failed again. */
+  private readonly asking = new Set<string>();
+  private readonly failedAgain = new Set<string>();
   /** Resumes still reading their turns from the relay, each with the turns
    * the owner retried meanwhile. */
-  private readonly reads = new Set<{ key: AgentKey; retried: Set<string> }>();
+  private readonly reads = new Set<{
+    key: AgentKey;
+    ids: readonly string[];
+    retried: Set<string>;
+  }>();
   /** The `turnCount` at the owner's last Stop, by what it covers: a thread, a
    * whole channel, or everywhere the agent works (`stopKey`). */
   private readonly stops = new Map<string, number>();
@@ -3076,7 +3085,7 @@ export class AgentRunners {
         off: false,
       };
     };
-    const reading = { key: runner.key, retried: new Set<string>() };
+    const reading = { key: runner.key, ids, retried: new Set<string>() };
     this.reads.add(reading);
     // One its owner retried meanwhile runs already.
     const dropRetried = () => {
@@ -3084,6 +3093,19 @@ export class AgentRunners {
       const waits = ([id]: [string, unknown]) => !reading.retried.has(id);
       left = Object.fromEntries(Object.entries(left).filter(waits));
       channels = Object.fromEntries(Object.entries(channels).filter(waits));
+    };
+    // Another read of this agent may have settled, or its owner resumed other
+    // turns, meanwhile: these still resume without a click of their own.
+    const tryLater = () => {
+      if (!automatic) return;
+      this.resuming.add(runner.key);
+      this.automatic.set(
+        runner.key,
+        new Set([
+          ...(this.automatic.get(runner.key) ?? []),
+          ...ids.filter((id) => !reading.retried.has(id)),
+        ]),
+      );
     };
     void read().then(
       ({ events, retry: unread, off }) => {
@@ -3095,6 +3117,7 @@ export class AgentRunners {
         // Custody is unknown, as when a claim failed: as after a failed read,
         // the turns wait, held, for the next try once this copy holds it.
         if (!lost && !this.runs(runner.key) && runner.custodyUnknown) {
+          tryLater();
           this.restoreInterrupted(runner.key, left);
           return;
         }
@@ -3120,6 +3143,7 @@ export class AgentRunners {
         // Turns a failed read left back off until a try finds them all.
         if (settled) this.resumeRetries.delete(runner.key);
         else {
+          tryLater();
           const delay = Math.min(
             (this.resumeRetries.get(runner.key)?.delay ??
               CATCH_UP_RETRY_MS / 2) * 2,
@@ -3152,7 +3176,6 @@ export class AgentRunners {
                     (event) =>
                       channels[event.id] !== undefined &&
                       (!this.autoResumable(agent, event) ||
-                        interruptedCutOff(left[event.id])?.again ||
                         // Its conversation went on without it.
                         this.superseded(runner, event.id, left[event.id])),
                   )
@@ -3178,9 +3201,19 @@ export class AgentRunners {
               agent,
               Object.fromEntries(back.map((id) => [id, channels[id] ?? ""])),
             );
-          this.automatic.delete(runner.key);
+          // Turns another read still has, or waits to try again, go on.
+          const others = [...(this.automatic.get(runner.key) ?? [])].filter(
+            (id) =>
+              !ids.includes(id) &&
+              (this.left[runner.key]?.[id] !== undefined ||
+                [...this.reads].some(
+                  (other) => other.key === runner.key && other.ids.includes(id),
+                )),
+          );
+          if (others.length) this.automatic.set(runner.key, new Set(others));
+          else this.automatic.delete(runner.key);
           if (waits) {
-            this.resuming.delete(runner.key);
+            if (!others.length) this.resuming.delete(runner.key);
             this.host.interrupted.changed();
           }
         }
@@ -3228,6 +3261,7 @@ export class AgentRunners {
       },
       (error) => {
         dropRetried();
+        tryLater();
         this.restoreInterrupted(runner.key, left);
         if (!community.controller.signal.aborted)
           console.warn(`Agent ${agent.name} could not resume its turns`, error);
@@ -3382,28 +3416,19 @@ export class AgentRunners {
     key: AgentKey,
     id: string,
     conversation: string | undefined,
-    again = false,
   ) {
     const entry = this.turns[key]?.[id];
     if (entry !== undefined)
-      void this.mark(key, id, cutOffEntry(entry, conversation, again));
+      void this.mark(key, id, cutOffEntry(entry, conversation));
   }
-  /** Takes on what another copy that held the agent since this one read its
-   * turns found out about them. */
+  /** Takes on where another copy that held the agent since this one read its
+   * turns found them cut off. */
   adoptSaved(key: AgentKey, saved: InterruptedTurns) {
     const adopt = (turns: InterruptedTurns) =>
       Object.fromEntries(
         Object.entries(turns).map(([id, entry]) => {
           const cut = interruptedCutOff(saved[id]);
-          const next = cut
-            ? cutOffEntry(entry, cut.conversation, cut.again)
-            : entry;
-          return [
-            id,
-            interruptedSuperseded(saved[id])
-              ? supersededEntry(next, true)
-              : next,
-          ];
+          return [id, cut ? cutOffEntry(entry, cut.conversation) : entry];
         }),
       );
     const { [key]: left } = this.left;
@@ -3430,8 +3455,7 @@ export class AgentRunners {
     const { key } = runner;
     const request = this.requests.get(`${key}:${id}`);
     // Without a request it was cut off before this start, or in another copy:
-    // anything begun here is newer.
-    if (!request && interruptedSuperseded(entry)) return true;
+    // anything begun here is newer. What came before is saved (`asks`).
     const cut = interruptedCutOff(entry);
     if (
       request
@@ -3468,16 +3492,20 @@ export class AgentRunners {
     );
   }
   /** Saves which of `key`'s cut off turns their conversation went on without,
-   * so they still ask if the app restarts before they are offered. */
+   * also ones from before this start, so they still ask after the next. */
   private noteSuperseded(key: AgentKey) {
     const runner = this.runners.get(key);
     if (!runner || !this.runs(key)) return;
-    for (const { id, key: owner, kept } of this.failedTurns.values()) {
-      const entry = this.turns[key]?.[id];
-      if (owner !== key || !kept || entry === undefined) continue;
-      const next = supersededEntry(entry, this.superseded(runner, id, entry));
-      if (next !== entry) void this.mark(key, id, next);
-    }
+    for (const [id, entry] of Object.entries(this.turns[key] ?? {}))
+      if (interruptedCutOff(entry) && !this.failedAgain.has(`${key}:${id}`))
+        this.setAsks(key, id, this.superseded(runner, id, entry));
+  }
+  private setAsks(key: AgentKey, id: string, asks: boolean) {
+    const at = `${key}:${id}`;
+    if (this.asking.has(at) === asks) return;
+    if (asks) this.asking.add(at);
+    else this.asking.delete(at);
+    this.host.interrupted.asks?.(key, id, asks);
   }
   /** Forgets requests no older one that may still resume is compared with. */
   private pruneRequests(key: AgentKey) {
@@ -3548,15 +3576,15 @@ export class AgentRunners {
     kept.wait = { timer, connection };
   }
   /** Asks the owner about a turn that failed again once it was given back
-   * after a lost connection: it never comes back twice by itself. */
-  private askAgain(key: AgentKey, id: string, again = true) {
-    // Saved so, whoever gave it again: it asks after a restart too.
-    this.markCutOff(
-      key,
-      id,
-      this.requests.get(`${key}:${id}`)?.conversation,
-      again,
-    );
+   * after a lost connection, whoever resumed it: it never comes back twice by
+   * itself, nor after a restart. */
+  private askAgain(key: AgentKey, id: string) {
+    this.markCutOff(key, id, this.requests.get(`${key}:${id}`)?.conversation);
+    this.failedAgain.add(`${key}:${id}`);
+    this.setAsks(key, id, true);
+    this.offerAgain(key, id);
+  }
+  private offerAgain(key: AgentKey, id: string) {
     const entry = this.turns[key]?.[id];
     if (entry === undefined) return;
     this.left = { ...this.left, [key]: { ...this.left[key], [id]: entry } };
@@ -3567,6 +3595,8 @@ export class AgentRunners {
     for (const id of ids) {
       this.offeredReconnected.delete(`${key}:${id}`);
       this.failedTurns.delete(`${key}:${id}`);
+      this.failedAgain.delete(`${key}:${id}`);
+      this.setAsks(key, id, false);
     }
     this.dropCutOff(key, ids);
     const waiting = this.signedOut.get(key);
@@ -3603,6 +3633,8 @@ export class AgentRunners {
     for (const read of this.reads) if (read.key === key) read.retried.add(id);
     this.dropCutOff(key, [id]);
     this.failedTurns.delete(`${key}:${id}`);
+    this.failedAgain.delete(`${key}:${id}`);
+    this.setAsks(key, id, false);
     const waiting = this.signedOut.get(key);
     if (waiting?.ids.delete(id) && !waiting.ids.size) {
       this.signedOut.delete(key);
@@ -5697,8 +5729,8 @@ export class AgentRunners {
       return false;
     job.work?.remove();
     this.host.abandonFollowUps?.(agent, interruptedChannels({ [id]: entry }));
-    void this.mark(key, id, supersededEntry(entry, true));
-    this.askAgain(key, id, false);
+    this.setAsks(key, id, true);
+    this.offerAgain(key, id);
     return true;
   }
   /** The membership's gateway route, this turn's context and its harness's

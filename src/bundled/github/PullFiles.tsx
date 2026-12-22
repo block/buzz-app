@@ -129,18 +129,13 @@ function FileName({ name, path }: { name: string; path: string | undefined }) {
   const destination = path ?? name;
   const basename = destination.slice(destination.lastIndexOf("/") + 1);
   const start = name.length - basename.length;
-  const dot = name.lastIndexOf(".");
-  const end = dot > start ? dot : name.length;
   return (
     <Tooltip content={name}>
       <span className={styles.fileChangeName}>
         <span className={styles.directory}>
           <bdi dir="ltr">{name.slice(0, start)}</bdi>
         </span>
-        <span className={styles.basename}>
-          <span className={styles.stem}>{name.slice(start, end)}</span>
-          {name.slice(end)}
-        </span>
+        <span className={styles.basename}>{basename}</span>
       </span>
     </Tooltip>
   );

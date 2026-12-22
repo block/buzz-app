@@ -47,7 +47,7 @@ test.describe("GitHub file review in an inline sheet", () => {
 
     await sheet
       .locator("figcaption")
-      .getByText(/channel-commands/)
+      .getByText("channel-commands.mjs", { exact: true })
       .hover();
     await expect(page.getByRole("tooltip")).toHaveText(path);
     await page.mouse.move(0, 0);

@@ -506,29 +506,26 @@
   display: flex;
   flex: 1;
   min-width: 0;
-  white-space: nowrap;
   font-family: var(--font-mono);
   font-size: var(--text-mono);
   line-height: var(--text-mono--line-height);
   letter-spacing: var(--text-mono--letter-spacing);
   font-weight: var(--text-mono--font-weight);
 }
-.directory,
-.stem {
+.directory {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.directory {
   white-space: pre;
   /* Clip the leading directories while the isolated path keeps its order. */
   direction: rtl;
   color: var(--text-subtle);
 }
 .basename {
-  display: flex;
-  flex-shrink: 0;
+  flex: none;
   max-width: 100%;
-  overflow: hidden;
+  white-space: pre-wrap;
+  text-wrap: balance;
+  word-break: break-all;
   font-weight: var(--type-weight-medium);
 }
 .fileChangeCounts,

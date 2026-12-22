@@ -126,6 +126,7 @@ vi.mock("./MessageComposer", () => ({
 }));
 afterEach(() => {
   cleanup();
+  localStorage.clear();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
@@ -1354,6 +1355,7 @@ it("decides the line once a hidden reader is shown, and again for each ordinary 
   expect(h.element.scrollTop).toBe(300);
 });
 it("keeps the day divider above a relayed group that starts a day, open or closed", () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   const h = messagesHarness();
   const { reply } = unreadReplies(h);
   const later = row.createdAt + 2 * 86_400;
@@ -1379,6 +1381,7 @@ it("keeps the day divider above a relayed group that starts a day, open or close
   expect(dividers()).toEqual(closed);
 });
 it("a kept line still splits relayed replies while a late navigation decides it again", () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   const h = messagesHarness();
   const { reply, unread } = unreadReplies(h);
   const relayed = ["a", "b", "c", "d"].map((name, index) => ({
@@ -1408,7 +1411,49 @@ it("a kept line still splits relayed replies while a late navigation decides it 
   ]);
   expect(groups()).toHaveLength(2);
 });
+it("reveals a linked relay folded below the unread line when a relay above has a child", async () => {
+  const h = messagesHarness(ordinaryNavigation());
+  h.props.scope = "relay-unread-link";
+  setThreadTitlePresentation(h.props.scope, h.props.channelId, "rows");
+  Object.assign(h.props, { retainThread: true });
+  const { reply, unread } = unreadReplies(h);
+  const relay = (name: string, time: number) => ({
+    ...reply(name, time),
+    authorId: viewer,
+    relayedFrom: { agent: "zerk", verified: true },
+  });
+  const parent = relay("read relay", 2);
+  const first = relay("first unread relay", 3);
+  const target = relay("linked relay", 4);
+  unread.add(first.id).add(target.id);
+  h.snapshot.direction = "older";
+  h.snapshot.replies = [
+    parent,
+    first,
+    target,
+    // The nested reply is loaded before its parent's reply count arrives.
+    { ...reply("nested", 5), replyParentId: parent.id },
+  ];
+  h.render();
+  const line = screen.getByRole("separator", { name: "New messages" });
+  expect(
+    screen.getByRole("button", { name: /^Show 2 messages by zerk\./ }),
+  ).toBeVisible();
+  const replyAction = () =>
+    screen.queryByRole("button", { name: "Reply to linked relay" });
+  expect(replyAction()).toBeNull();
+
+  h.snapshot.target = target;
+  h.snapshot.targetStatus = "ready";
+  h.render();
+  h.props.messageId = target.id;
+  h.props.navigation = visitPlaces().linked("exact", undefined, target.id);
+  await act(async () => h.rerenderProps());
+  expect(line).toBeVisible();
+  expect(replyAction()).toBeVisible();
+});
 it("an opening's line keeps its place when relayed replies around it fold later", () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   const h = messagesHarness(ordinaryNavigation());
   const { reply, unread } = unreadReplies(h);
   const relayed = (verified: boolean) =>
@@ -2859,6 +2904,7 @@ it("never reads a held root in view, and reads it once the oldest reply shows it
 });
 
 it("a closed relayed group at the bottom catches up through its latest reply, same-second ties included", async () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   vi.useFakeTimers();
   const h = messagesHarness();
   // Sent in the same second, so the id breaks the tie as the rows are shown.
@@ -3455,6 +3501,7 @@ it("a retained reader reveals its exact selected message, again for each new req
 });
 
 it("an open relayed group stays open when paging adds an earlier member", async () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   const h = messagesHarness();
   const relayed = ["d", "e", "f"].map((id, index) => ({
     ...row,
@@ -3656,6 +3703,7 @@ it.each([
 });
 
 it("Back to a place inside a folded relayed group reopens that group at it", () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   const { places, visit } = visitPlaces();
   const relayed = ["d", "e", "f"].map((id, index) => ({
     ...threadReply(id, row.id),
@@ -3683,6 +3731,7 @@ it("Back to a place inside a folded relayed group reopens that group at it", () 
 });
 
 it("Back keeps a restored reply shown when it joins a relayed group later", () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   const { places, visit } = visitPlaces();
   const relayed = (verified: boolean) =>
     ["d", "e", "f"].map((id, index) => ({
@@ -3780,6 +3829,7 @@ it("Back keeps a restored reply's place when its group opens around it later", (
 });
 
 it("Back shows a reply saved as a tall row that is a group's line by now", () => {
+  setThreadTitlePresentation("scope", "channel", "rows");
   const { places, visit } = visitPlaces();
   const relayed = ["d", "e", "f"].map((id, index) => ({
     ...threadReply(id, row.id),
@@ -4158,8 +4208,8 @@ it("a covered reader reads no layout for live replies and is shown again at its 
   h.snapshot.replies = replies;
   h.render();
   expect(
-    h.element.querySelector(`[data-message-id="${replies[2]?.id}"]`),
-  ).not.toBeNull();
+    screen.getByRole("button", { name: "2 new messages" }),
+  ).toBeInTheDocument();
   expect(reads()).toEqual([]);
 
   // WebKit drops the covered reader's scroll offset.
@@ -4168,6 +4218,9 @@ it("a covered reader reads no layout for live replies and is shown again at its 
   h.props.active = true;
   h.rerenderProps();
   expect(h.element.scrollTop).toBe(1000);
+  expect(
+    h.element.querySelector(`[data-message-id="${replies[2]?.id}"]`),
+  ).not.toBeNull();
 });
 
 it("a reader first shown while its route retargets stays hidden until the route restores its place", async () => {
@@ -4320,12 +4373,37 @@ it("reveals a completed step selected by an exact thread link", async () => {
     ...row,
     id: "d".repeat(64),
     content: "Completed tool result",
+    request: row.id,
+    authorId: "9".repeat(64),
     audience: "agents" as const,
     threadRootId: row.id,
     replyParentId: row.id,
     createdAt: 2,
   };
+  // The adjacent step belongs to a different request and has a nested
+  // reply. Its visible branch must not prevent revealing the folded target.
+  const request = {
+    ...row,
+    id: "1".repeat(64),
+    content: "Another request",
+    threadRootId: row.id,
+    replyParentId: row.id,
+  };
+  const step = {
+    ...target,
+    id: "2".repeat(64),
+    content: "First step",
+    request: request.id,
+  };
   h.snapshot.replies = [
+    request,
+    step,
+    {
+      ...request,
+      id: "3".repeat(64),
+      content: "Nested reply",
+      replyParentId: step.id,
+    },
     target,
     {
       ...row,

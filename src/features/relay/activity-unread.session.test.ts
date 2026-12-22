@@ -1,6 +1,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { ActivityApiHost } from "./activity-api";
-import type { RelayEvent } from "./events";
+import type { ReadFilter, RelayEvent } from "./events";
 import type { LiveCallbacks, LiveProvenance } from "./live";
 import { readJournal, type ReadJournal } from "./read-state-storage";
 import { createRelaySession } from "./session";
@@ -49,8 +49,9 @@ function setup(
   viewer = keypair(),
   relayHost: {
     activityApi?: ActivityApiHost;
-    query?: () => Promise<RelayEvent[]>;
+    query?: (filters: readonly ReadFilter[]) => Promise<RelayEvent[]>;
   } = {},
+  preferredMutes?: string[],
 ) {
   vi.stubEnv("VITE_BUZZ_RELAY_V1_UNREAD", flag);
   const relayKey = keypair();
@@ -62,6 +63,7 @@ function setup(
   let established: LiveCallbacks["established"] = () => {};
   let state: LiveCallbacks["state"] = () => {};
   let journal: ReadJournal | undefined;
+  const published: RelayEvent[] = [];
   const owner = createRelaySession(
     {
       viewer: viewer.pubkey,
@@ -69,6 +71,22 @@ function setup(
       query: async () => [],
       media: () => undefined,
       activityApi: relay.host,
+      ...(preferredMutes
+        ? {
+            decodeSidebarPreferences: async () => ({
+              sections: [],
+              assignments: {},
+              starred: [],
+              muted: preferredMutes,
+            }),
+          }
+        : {}),
+      writer: {
+        sign: async (template) => signed(viewer, template),
+        publish: async (event) => {
+          published.push(event);
+        },
+      },
       ...relayHost,
       readState: {
         decode: async (events: readonly RelayEvent[]) =>
@@ -87,6 +105,7 @@ function setup(
     {
       readStateFloor: () => 0,
       activityStorage: storage,
+      outboxStorage: { load: () => [], save() {} },
       ...(flag === "1" || flag === "on" ? { activityMode: "on" as const } : {}),
       readPublisherLock: async (_signal, work) => work(),
       readStateStorage: {
@@ -112,6 +131,7 @@ function setup(
     peer,
     viewer,
     relayKey,
+    published,
     receive,
     snapshot,
     establish: (...args: Parameters<LiveCallbacks["established"]>) =>
@@ -126,6 +146,45 @@ it("a cold start shows the saved relay row before any read", () => {
   // evidence at all.
   expect(rowUnread(h.snapshot(), false, false)).toBe(true);
   expect(h.session.relayActivity?.snapshot().totals?.channel).toBe(1);
+});
+
+it("the relay's mutes decide once read this session, and not before carryover or in shadow mode", async () => {
+  vi.useFakeTimers();
+  const listed = "a5f83450-f4a9-41a6-8190-73d99d534a8e";
+  const list = {
+    ...saved(false),
+    rows: [conversationRow(listed, { unread: false, muted: false })],
+  };
+  const muted = (h: ReturnType<typeof setup>) =>
+    h.session.relayActivity?.muted();
+  // Both muted in preferences; the relay unmuted `listed` elsewhere and does
+  // not list CHANNEL.
+  const h = setup(
+    memoryStorage(list, CARRIED_FLAGS),
+    "1",
+    keypair(),
+    keypair(),
+    {},
+    [listed, CHANNEL],
+  );
+  await h.session.sidebarPreferences.ensure();
+  // Saved rows can predate an unmute made elsewhere while the app was closed.
+  expect(muted(h)).toBeUndefined();
+  for (let read = 0; read < 8; read++)
+    h.relay.read({ rows: [], totals: null, marker: "100.6" });
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: false });
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(muted(h)).toEqual([CHANNEL]);
+  // A mute counts before the relay answers.
+  h.relay.write({ outcomes: ["unknown"], rows: [] });
+  void h.session.relayActivity?.mute(listed, true);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(muted(h)).toEqual([listed, CHANNEL]);
+  expect(muted(setup(memoryStorage(list)))).toBeUndefined();
+  expect(
+    muted(setup(memoryStorage(list, CARRIED_FLAGS), "shadow")),
+  ).toBeUndefined();
 });
 
 it("a saved read row stays read whatever local evidence says", () => {
@@ -638,6 +697,19 @@ it("a live message from someone else makes the saved read row unread", () => {
   ).toBe(true);
 });
 
+it("your own live message reads its row at once only when you sent it here", async () => {
+  const h = setup();
+  const live = (event: RelayEvent) =>
+    h.receive([event], { phase: "live", channelId: CHANNEL });
+  // The relay sent this one at the time you had scheduled, on any device.
+  live(message(h.viewer, CHANNEL, "scheduled", 20));
+  expect(rowUnread(h.snapshot(), false, false)).toBe(true);
+  h.session.messages.send(CHANNEL, "back now");
+  await vi.waitFor(() => expect(h.published).toHaveLength(1));
+  for (const event of h.published) live(event);
+  expect(rowUnread(h.snapshot(), false, false)).toBe(false);
+});
+
 // The roster reloads after a clear, and a joined channel reads the list.
 it("clearing the cache reads the relay list from page one again", async () => {
   vi.useFakeTimers();
@@ -994,3 +1066,209 @@ it.each(["after a reconnect", "on the same connection"] as const)(
     expect(h.relayUnread()).toBe(false);
   },
 );
+
+/** A relay that lists unread conversations whose messages only a read by id
+ * returns, as when busier channels fill the newest sample. */
+function behindBusyChannels(flags?: unknown) {
+  const peer = keypair();
+  const viewer = keypair();
+  const root = message(peer, CHANNEL, "a question", 10);
+  const own = message(viewer, CHANNEL, "my answer", 11, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const reply = message(peer, CHANNEL, "quiet answer", 12, [
+    ["e", root.id, "", "reply"],
+  ]);
+  const dm = message(peer, DM, "quiet hello", 13);
+  const solo = message(peer, "chat", "quiet result", 14);
+  const read = message(peer, "read-dm", "already read", 15);
+  let channels: RelayEvent[] = [];
+  const byId: string[][] = [];
+  const relay = {
+    fails: false,
+    /** Holds each read by id until it resolves. */
+    held: undefined as Promise<void> | undefined,
+    rows: [
+      conversationRow(DM, { kind: "dm", preview: dm.id }),
+      conversationRow("chat", { kind: "solo", preview: solo.id }),
+      conversationRow("read-dm", {
+        kind: "dm",
+        unread: false,
+        preview: read.id,
+      }),
+      threadRow(root.id, CHANNEL, { preview: reply.id }),
+    ],
+  };
+  const marks: unknown[] = [];
+  const host = {
+    query: async (filters: readonly ReadFilter[]) => {
+      const named = filters.flatMap((filter) =>
+        filter.ids ? [[...filter.ids]] : [],
+      );
+      byId.push(...named);
+      if (named.length) await relay.held;
+      return filters.flatMap((filter) => {
+        if (filter.authors?.includes(viewer.pubkey) && filter["#e"])
+          return [own];
+        if (filter.kinds?.some((kind) => kind === 39000 || kind === 39002))
+          return channels;
+        if (!filter.ids) return [];
+        if (relay.fails) throw new Error("unavailable");
+        return [root, reply, dm, solo, read].filter((event) =>
+          filter.ids?.includes(event.id),
+        );
+      });
+    },
+    activityApi: {
+      async request(_path: string, body?: unknown) {
+        if (body !== undefined) {
+          const { intents } = body as { intents: unknown[] };
+          marks.push(...intents);
+          return Response.json(applied(intents.length));
+        }
+        return Response.json({
+          rows: relay.rows,
+          totals: totals({ dm: 1, solo: 1, thread: 1 }),
+          marker: "100.6",
+        });
+      },
+    },
+  };
+  const storage = memoryStorage(undefined, flags);
+  const h = setup(storage, "on", peer, viewer, host, []);
+  channels = Object.entries<string[]>({
+    [CHANNEL]: [],
+    [DM]: ["dm"],
+    "read-dm": ["dm"],
+    chat: ["stream", "buzz.solo"],
+  }).flatMap(([id, types]) => [
+    roster(h.relayKey, id, [viewer.pubkey], 10),
+    metadata(
+      h.relayKey,
+      id,
+      id,
+      10,
+      types.map((type) => ["t", type]),
+    ),
+  ]);
+  h.receive(channels);
+  return {
+    ...h,
+    ...{ root, reply, dm, solo, byId, marks, upstream: relay },
+    unread: () => h.session.unread.inbox().items.filter(hasUnread),
+  };
+}
+
+it("Activity lists unread conversations whose messages the newest sample missed, and reads them", async () => {
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  const thread = { kind: "thread", channelId: CHANNEL, rootId: h.root.id };
+  await h.session.unread.ensure();
+  await vi.waitFor(() =>
+    expect(h.unread()).toMatchObject([
+      { channelId: "chat", preview: "quiet result" },
+      { channelId: DM, preview: "quiet hello" },
+      { target: thread, preview: "quiet answer" },
+    ]),
+  );
+  // One read, and nothing for the row the relay lists read.
+  const missed = [h.root, h.reply, h.dm, h.solo].map(({ id }) => id).sort();
+  expect(h.byId.map((ids) => [...ids].sort())).toEqual([missed]);
+
+  const [chat, , reply] = h.unread();
+  if (!chat || !reply) throw new Error("not listed");
+  await h.session.unread.markReadThrough(reply.readThrough);
+  await h.session.unread.markTimelineRead("chat", chat.messageIds);
+  await h.session.unread.prepareChannelRead(DM)();
+  expect(h.unread()).toEqual([]);
+  await vi.waitFor(() =>
+    expect(h.marks).toEqual(
+      expect.arrayContaining(
+        [
+          [{ channel_id: CHANNEL, root_id: h.root.id }, h.reply.id],
+          [{ channel_id: "chat" }, h.solo.id],
+          [{ channel_id: DM }, h.dm.id],
+        ].map(([target, message_id]) => ({
+          type: "mark_through",
+          target,
+          message_id,
+        })),
+      ),
+    ),
+  );
+});
+
+it("missed messages are read once carryover finishes, and again only after a list read or repair", async () => {
+  vi.useFakeTimers();
+  const h = behindBusyChannels();
+  h.upstream.fails = true;
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.byId).toHaveLength(0);
+  // Carryover waits for these, and has nothing to carry.
+  h.session.channels.ensureList();
+  await h.session.sidebarPreferences.ensure();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.byId).toHaveLength(1);
+
+  h.upstream.fails = false;
+  // A reply's thread lookup is evidence too, but not a repair.
+  h.receive([
+    message(h.peer, CHANNEL, "live", 20, [["e", hex("d"), "", "reply"]]),
+  ]);
+  h.unread();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.byId.filter((ids) => ids.includes(h.dm.id))).toHaveLength(1);
+  expect(h.unread()).toEqual([]);
+
+  h.state({ status: "connected", routes: [] });
+  h.establish(undefined, { route: "membership", continuous: true });
+  await vi.advanceTimersByTimeAsync(15_000);
+  await vi.waitFor(() => expect(h.unread()).toHaveLength(3));
+});
+
+it("missed messages are read one pass at a time, and only new ones until the next repair", async () => {
+  vi.useFakeTimers();
+  const h = behindBusyChannels(CARRIED_FLAGS);
+  // Your message from another device, in an unread conversation, has the list
+  // read again.
+  const listRead = async (at: number) => {
+    h.receive([message(h.viewer, "chat", "sent elsewhere", at)], {
+      phase: "live",
+      channelId: "chat",
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+  };
+  let release = () => {};
+  const hold = () => {
+    h.upstream.held = new Promise((resolve) => {
+      release = resolve;
+    });
+  };
+  hold();
+  await h.session.unread.ensure();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(h.byId).toHaveLength(1);
+
+  // The relay lists a thread whose root it no longer has.
+  const gone = hex("e");
+  h.upstream.rows.push(threadRow(gone, CHANNEL, { preview: h.reply.id }));
+  await listRead(20);
+  expect(h.byId).toHaveLength(1);
+  release();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(1)).toEqual([[gone]]);
+  await listRead(21);
+  expect(h.byId).toHaveLength(2);
+
+  hold();
+  await h.session.unread.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(2)).toEqual([[gone]]);
+  // A repair during a read asks again after it.
+  await h.session.unread.refresh();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId).toHaveLength(3);
+  release();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(h.byId.slice(3)).toEqual([[gone]]);
+});

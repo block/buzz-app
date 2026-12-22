@@ -427,24 +427,38 @@ it("owner deletion reconciles agent message unread evidence but keeps agent reac
 });
 
 it.each([5, 9005])(
-  "later kind-%s deletions resolve repair-only evidence without seeding a window",
+  "kind-%s deletions during or after a repair resolve its evidence without seeding a window",
   async (kind) => {
     const h = setup();
     h.grant("room");
     const row = message(h.alice, "room", "repair only", 11);
-    h.query.mockImplementation(async (filters) =>
-      filters[0]?.kinds?.includes(9) ? [row] : [],
-    );
-    await h.session.unread.ensure();
-    expect(h.snapshot().observedCount).toBe(1);
-    const window = h.session.channels.window("room");
-    expect(window.rows).toHaveLength(0);
-    const deletion = (author: typeof h.alice, ids = [row.id]) =>
+    const deletedMidRead = message(h.alice, "room", "deleted mid-read", 12);
+    const deletion = (author: typeof h.alice, ids = [row.id], scoped = true) =>
       signed(author, {
         kind,
         content: "",
-        tags: [["h", "room"], ...ids.map((id) => ["e", id])],
+        tags: [
+          ...(scoped ? [["h", "room"]] : []),
+          ...ids.map((id) => ["e", id]),
+        ],
       });
+    let reads = 0;
+    h.query.mockImplementation(async (filters) => {
+      if (!filters[0]?.kinds?.includes(9)) return [];
+      if (reads++ === 0) {
+        const valid = deletion(h.alice, [deletedMidRead.id], kind !== 5);
+        const invalid = deletion(h.viewer, [deletedMidRead.id], kind !== 5);
+        h.emit(kind === 5 ? [valid, invalid] : [invalid, valid]);
+        // Joining a channel abandons this read; the next one still returns it.
+        h.grant("other");
+      }
+      return [row, deletedMidRead];
+    });
+    await h.session.unread.ensure();
+    await vi.waitFor(() => expect(h.snapshot().observedCount).toBe(1));
+    expect(reads).toBeGreaterThan(1);
+    const window = h.session.channels.window("room");
+    expect(window.rows).toHaveLength(0);
     h.emit([deletion(h.viewer)]);
     expect(h.snapshot().observedCount).toBe(1);
     h.emit([deletion(h.alice, [row.id, "f".repeat(64)])]);
@@ -454,6 +468,35 @@ it.each([5, 9005])(
     expect(h.session.channels.window("room")).toBe(window);
   },
 );
+
+it("drops the oldest remembered deletions first and all of them on a cache clear", async () => {
+  const h = setup();
+  h.grant("room");
+  const deleted = (at: number) => {
+    const row = message(h.alice, "room", `row ${at}`, at);
+    const deletion = signed(h.alice, {
+      kind: 5,
+      content: "x".repeat(240_000),
+      tags: [
+        ["h", "room"],
+        ["e", row.id],
+      ],
+    });
+    return { row, deletion };
+  };
+  const [oldest, next, newest] = [deleted(11), deleted(12), deleted(15)];
+  // Four fit in the byte limit; a fifth does not.
+  const four = [oldest, next, deleted(13), deleted(14)];
+  for (const { deletion } of [...four, oldest, newest]) h.emit([deletion]);
+  h.emit([oldest.row]);
+  expect(h.snapshot().observedCount).toBe(0);
+  h.emit([next.row]);
+  expect(h.snapshot().observedCount).toBe(1);
+  await h.clearCache();
+  h.grant("room");
+  h.emit([newest.row]);
+  expect(h.snapshot().observedCount).toBe(1);
+});
 
 it("a deletion cannot use revoked unread evidence to delete an accessible target", async () => {
   const h = setup();
@@ -1581,13 +1624,16 @@ it.each([
   },
 );
 
-it("Inbox rows carry their preview message's signed mentions and edit state", () => {
+it("Inbox rows carry their preview message's signed mentions, custom emoji and edit state", () => {
   const h = setup();
   h.grant("room");
-  const mention = message(h.alice, "room", "@viewer look", 12, [
+  const party = { shortcode: "party", url: "https://example.org/party.png" };
+  const mention = message(h.alice, "room", "@viewer look :party:", 12, [
     ["p", h.viewer.pubkey],
     ["p", "not-a-pubkey"],
     ["mention", h.alice.pubkey],
+    ["buzz:team", "Crew", h.alice.pubkey],
+    ["emoji", party.shortcode, party.url],
   ]);
   h.emit([mention]);
   const preview = () =>
@@ -1598,6 +1644,8 @@ it("Inbox rows carry their preview message's signed mentions and edit state", ()
   expect(preview()).toMatchObject({
     mentions: [h.viewer.pubkey],
     mentionReferences: [h.alice.pubkey],
+    teamMentions: [{ name: "Crew", members: [h.alice.pubkey] }],
+    emoji: [party],
   });
   expect(preview()?.edited).toBeUndefined();
   const activity = () =>
@@ -1605,13 +1653,15 @@ it("Inbox rows carry their preview message's signed mentions and edit state", ()
   expect(activity()).toMatchObject({
     mentions: [h.viewer.pubkey],
     mentionReferences: [h.alice.pubkey],
+    teamMentions: [{ name: "Crew", members: [h.alice.pubkey] }],
+    emoji: [party],
   });
   // An edited body no longer binds its original recipients, as in a message,
   // even when its text is unchanged.
   h.emit([
     signed(h.alice, {
       kind: 40003,
-      content: "@viewer look",
+      content: "@viewer look :party:",
       tags: [["e", mention.id]],
     }),
   ]);

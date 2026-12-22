@@ -5,6 +5,8 @@ import { createShortcutBindings } from "../shortcuts/preferences";
 import { ShortcutsService } from "../shortcuts/service";
 import { registerNavigationShortcuts } from "../../app/shortcuts";
 import { MESSAGE_TOKENS_TAG, signedMessageTokenTags } from "./message-tokens";
+import { TEAM_MENTION_TAG } from "../relay/team-mentions";
+import type { HostCompletionResult } from "../conversation/completion";
 import { Context } from "@deepseek-ai/cordis";
 import { PluginRuntime } from "../../plugins/runtime";
 import { ConversationService } from "../conversation/service";
@@ -301,6 +303,76 @@ function ComposerCommit() {
 // StrictMode's simulated effect remount aborts a send made in that commit.
 let composerStrictMode = true;
 
+const hiddenDms = Object.freeze({ status: "idle", hidden: [] });
+
+it("a team pick is one chip even when a member's name starts it, and the sent message names each member and tags the team", async () => {
+  const publishes: ComposerCompletionProps["publish"][] = [];
+  function Completion({ publish }: ComposerCompletionProps) {
+    useLayoutEffect(() => {
+      publishes.push(publish);
+    }, [publish]);
+    return null;
+  }
+  const provider: Contribution<ComposerCompletion> = {
+    id: "people",
+    key: "buzz.mentions/people",
+    pluginId: "buzz.mentions",
+    endKeys: MENTION_END_KEYS,
+    style: "mention",
+    revision: "bundled",
+    title: "People",
+    match: ({ text, start }) => mentionQuery(text, start),
+    component: Completion,
+  };
+  bundledContribution(provider);
+  const providers = [provider];
+  const empty: [] = [];
+  const none = { snapshot: () => empty, subscribe: () => () => {} };
+  const h = mount();
+  h.retarget({
+    extensions: {
+      tools: none,
+      inline: none,
+      completions: { snapshot: () => providers, subscribe: () => () => {} },
+    },
+  });
+  h.fill("Hi @Hon");
+  act(() => {
+    const result: HostCompletionResult = {
+      items: [
+        {
+          id: "team",
+          label: "Honey Crew",
+          edit: { mentions: [first, second], team: "Honey Crew" },
+        },
+      ],
+    };
+    publishes.at(-1)?.(result as CompletionResult);
+  });
+  fireEvent.keyDown(h.input(), { key: "Enter" });
+  expect(h.input()).toHaveValue("Hi @Honey Crew ");
+  expect(
+    within(h.input()).getByRole("img", { name: /^Team Honey Crew, includes/ }),
+  ).toHaveTextContent(/^@Honey Crew$/);
+  let signed: string[][] = [];
+  h.messages.send.mockImplementation(() => {
+    signed = signedMessageTokenTags();
+    return "channel-id";
+  });
+  h.submit();
+  await waitFor(() => expect(h.messages.send).toHaveBeenCalledOnce());
+  expect(h.messages.send.mock.calls[0]?.[1]).toBe(
+    `Hi @Honey (${first.pubkey}) @Honey (${second.pubkey}) `,
+  );
+  expect(h.messages.send.mock.calls[0]?.[2]).toEqual([
+    first.pubkey,
+    second.pubkey,
+  ]);
+  expect(signed).toEqual([
+    [TEAM_MENTION_TAG, "Honey Crew", first.pubkey, second.pubkey],
+  ]);
+});
+
 function mount(
   options: Partial<MessageComposerProps> = {},
   control?: LocalAgents,
@@ -432,6 +504,11 @@ function mount(
     messages,
     // No DM additions unless a test grants them.
     directMessages: {},
+    channelLifecycle: {
+      snapshot: () => hiddenDms,
+      subscribe: () => () => {},
+      observeRemoval: () => () => {},
+    },
     typing: { snapshot: () => typing, subscribe: () => () => {} },
     profiles: {
       verifiedAuthority: () => undefined,
@@ -688,7 +765,7 @@ function mount(
      * `seeking` mounts it while the reader still looks for the target. */
     remount(seeking = false) {
       known = !seeking;
-      view.rerender(<></>);
+      view.rerender(null);
       view.rerender(tree());
     },
     setRows(next: readonly ChannelMessage[]) {
@@ -10914,6 +10991,37 @@ it("keeps a restored tag Buzz did not add, though the viewer's last message ment
   });
 });
 
+it("keeps a team the viewer tagged, and drops only the agent Buzz tagged, when the reply moves to someone else's message", async () => {
+  writeView("scope", "draft:channel:thread:root", {
+    text: "@Honey @Crew thanks",
+    recipients: [
+      {
+        pubkey: first.pubkey,
+        name: "Honey",
+        start: 0,
+        end: 6,
+        automatic: true,
+      },
+      { ...second, team: "Crew", start: 7, end: 12 },
+    ],
+  });
+  const h = mount({
+    threadRootId: "root",
+    threadSeed: { id: "root", mentions: [first.pubkey] },
+  });
+  h.setProfiles(honeyAgent);
+  h.retarget({
+    replyParentId: "bob",
+    threadSeed: { id: "root:bob", mentions: [] },
+  });
+  expect(h.input()).toHaveValue("@Crew thanks");
+  await h.user.click(screen.getByRole("button", { name: "Send message" }));
+  expect(sentReply(h)).toMatchObject({
+    mentions: [second.pubkey],
+    parent: "bob",
+  });
+});
+
 it("keeps the tag Buzz added once the viewer cuts and pastes it back, when the reply moves to someone else's message", async () => {
   const h = mount({
     threadRootId: "root",
@@ -20059,6 +20167,25 @@ it("guards automatic recipient changes using the current draft prose", () => {
   expect(h.input().value).toContain("Written draft");
   h.fill(" \n ");
   act(() => expect(replace?.([second])).toBe(true));
+});
+
+it("counts a team chip once when deciding whether a draft has prose to keep", () => {
+  const text = "@Honey Crew hello";
+  writeView("scope", "draft:channel", {
+    text,
+    recipients: [first, second].map((person) => ({
+      ...person,
+      team: "Honey Crew",
+      start: 0,
+      end: 11,
+    })),
+  });
+  const h = mount();
+  expect(h.input()).toHaveValue(text);
+  act(() =>
+    expect(h.commands().replaceRecipientsIfEmpty?.([second])).toBe(false),
+  );
+  expect(h.input()).toHaveValue(text);
 });
 
 function folderChips() {

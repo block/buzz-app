@@ -34,6 +34,7 @@ import type { ReadJournal } from "./read-state-storage";
 import { markMessage } from "./read-state-retention";
 import { LIVE_RESUME_LAG } from "./live";
 import type { Priority, RelayReader } from "./reader";
+import { eventVisibility } from "./event-access";
 import { foldMessages, deletionApplies, messageAuthor } from "./fold";
 import { reactionTarget } from "./reaction-target";
 import { compareIds, eventMs } from "./message-order";
@@ -55,7 +56,12 @@ import {
 } from "./quiet-agents";
 
 /** One active member channel evaluated by `unread.planCarryover`. */
-export type CarryoverChannel = Readonly<{ id: string; dm: boolean }>;
+export type CarryoverChannel = Readonly<{
+  id: string;
+  dm: boolean;
+  /** A Solo chat started here that the relay has not confirmed yet. */
+  pending?: true;
+}>;
 
 /** Engine-owned carryover plan result:
  * - `wait`: passive wait for engine signals (`subscribeEvidence`, roster, sync)
@@ -419,6 +425,8 @@ const REPAIR_OVERLAP = LIVE_RESUME_LAG;
 const REPAIR_LIMIT = 500;
 const MESSAGES_LIMIT = 200;
 const MESSAGES_MAX = 500;
+const DELETION_EVENTS = 1024;
+const DELETION_BYTES = 1024 * 1024;
 /** Retained evidence bounds. A full window drops its oldest rows down to the
  * low-water marks, so eviction runs once per quarter-window of arrivals. */
 const EVIDENCE_EVENTS = 4096;
@@ -456,9 +464,11 @@ const rowPreviewMentions = (row: ChannelMessage): PreviewMentions => ({
   ...(row.mentionReferences && !row.diff
     ? { mentionReferences: row.mentionReferences }
     : {}),
+  ...(row.teamMentions && !row.diff ? { teamMentions: row.teamMentions } : {}),
   ...(row.edited ? { edited: true as const } : {}),
   ...(row.attachmentSeams ? { attachmentSeams: row.attachmentSeams } : {}),
   ...(row.sentFromThread ? { sentFromThread: row.sentFromThread } : {}),
+  ...(row.emoji?.length && !row.diff ? { emoji: row.emoji } : {}),
 });
 const sameList = (a?: readonly unknown[], b?: readonly unknown[]) =>
   a === b ||
@@ -472,7 +482,16 @@ const samePreviewMentions = (a?: PreviewMentions, b?: PreviewMentions) =>
     a.sentFromThread === b.sentFromThread &&
     sameList(a.mentions, b.mentions) &&
     sameList(a.mentionReferences, b.mentionReferences) &&
-    sameList(a.attachmentSeams, b.attachmentSeams));
+    sameList(a.attachmentSeams, b.attachmentSeams) &&
+    // Each fold builds new entries, so compare what they map.
+    sameList(
+      a.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+      b.teamMentions?.flatMap(({ name, members }) => [name, ...members]),
+    ) &&
+    sameList(
+      a.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
+      b.emoji?.flatMap(({ shortcode, url }) => [shortcode, url]),
+    ));
 
 /** Folded Inbox preview and verified thread root for one retained message. */
 export type InboxMessageProjection = Readonly<{
@@ -698,6 +717,8 @@ export function createUnread({
    * only what channel windows and live traffic delivered. A later repair only
    * adds evidence, so this stays set while it runs. */
   let sampled = false;
+  /** Repairs that finished, so evidence listeners can tell one from a lookup. */
+  let repairs = 0;
   /** Channels whose last repair batch filled its limit, with the oldest
    * message that batch returned: older rows of each may be missing. */
   const capped = new Map<string, number>();
@@ -3131,6 +3152,10 @@ export function createUnread({
       if (!allowed(channelOf(event) ?? "")) lookupEvents.delete(id);
     for (const [id, event] of previewEvents)
       if (!allowed(channelOf(event) ?? "")) previewEvents.delete(id);
+    for (const [id, event] of sentDeletions) {
+      const channel = channelOf(event);
+      if (channel !== undefined && !allowed(channel)) forgetDeletion(id);
+    }
     for (const [id, ch] of receiptHomes)
       if (!allowed(ch)) receiptHomes.delete(id);
     emptyPreviews.clear();
@@ -3307,6 +3332,7 @@ export function createUnread({
     lookupEvents.clear();
     queued.clear();
     retracted.clear();
+    forgetDeletions();
     witnesses.clear();
     failures = 0;
     if (retry) clearTimeout(retry);
@@ -3636,6 +3662,8 @@ export function createUnread({
         owing = false;
         error = undefined;
         sampled = true;
+        repairs++;
+        retained = new Set();
         publish();
         notifyEvidence();
         void findHomes(generation);
@@ -3825,11 +3853,66 @@ export function createUnread({
         bytes -= eventBytes(event);
       }
   }
-  function accept(batch: readonly RelayEvent[]) {
+  /** Deletions as the relay sent them, by id and by target. The session drops
+   * one whose target it does not hold, but a read sent before the deletion, or
+   * answered by a lagging replica, can still return that target. */
+  const sentDeletions = new Map<string, RelayEvent>();
+  const deletionsByTarget = new Map<string, Set<RelayEvent>>();
+  let deletionBytes = 0;
+  const deletionTargets = (event: RelayEvent) =>
+    event.tags.flatMap(([name, id]) => (name === "e" && id ? [id] : []));
+  function forgetDeletion(id: string) {
+    const event = sentDeletions.get(id);
+    if (!event) return;
+    sentDeletions.delete(id);
+    deletionBytes -= eventBytes(event);
+    for (const target of deletionTargets(event)) {
+      const held = deletionsByTarget.get(target);
+      held?.delete(event);
+      if (!held?.size) deletionsByTarget.delete(target);
+    }
+  }
+  function forgetDeletions() {
+    sentDeletions.clear();
+    deletionsByTarget.clear();
+    deletionBytes = 0;
+  }
+  function rememberDeletions(sent: readonly RelayEvent[]) {
+    for (const event of sent) {
+      if (event.kind !== 5 && event.kind !== 9005) continue;
+      const targets = deletionTargets(event);
+      if (!targets.length) continue;
+      // One sent again becomes the newest.
+      forgetDeletion(event.id);
+      sentDeletions.set(event.id, event);
+      deletionBytes += eventBytes(event);
+      for (const target of targets) {
+        const held = deletionsByTarget.get(target) ?? new Set();
+        deletionsByTarget.set(target, held.add(event));
+      }
+      for (const oldest of sentDeletions.keys()) {
+        if (
+          sentDeletions.size <= DELETION_EVENTS &&
+          deletionBytes <= DELETION_BYTES
+        )
+          break;
+        forgetDeletion(oldest);
+      }
+    }
+  }
+  function accept(received: readonly RelayEvent[]) {
     if (closed) return false;
+    const incoming = new Map(received.map((event) => [event.id, event]));
+    const visible = eventVisibility(
+      allowed,
+      (id) => incoming.get(id) ?? events.get(id),
+    );
+    for (const { id } of received)
+      for (const deletion of deletionsByTarget.get(id) ?? [])
+        if (visible(deletion)) incoming.set(deletion.id, deletion);
+    const batch = [...incoming.values()];
     retract(batch);
     const changed = new Set<string>();
-    const incoming = new Map(batch.map((event) => [event.id, event]));
     const owners = channelOwnership((id) => incoming.get(id) ?? events.get(id));
     let evicted = false;
     // Roots of this batch's replies, resolved before an eviction can drop
@@ -5214,6 +5297,42 @@ export function createUnread({
     }
     return true;
   }
+  type Retained = readonly Readonly<{ channelId: string; messageId: string }>[];
+  let retaining = false;
+  /** The newest `retain` call not yet started. */
+  let toRetain: Retained | undefined;
+  /** What the last successful pass covered, found or not. */
+  let retained: ReadonlySet<string> = new Set();
+  /** Reads messages the repair's newest sample missed into evidence, one pass
+   * at a time. Until the next repair, a pass asks only for messages the last
+   * one did not cover. Does nothing until the first sample is in. */
+  async function retain(targets: Retained): Promise<void> {
+    if (closed || !sampled) return;
+    toRetain = targets;
+    if (retaining) return;
+    retaining = true;
+    try {
+      while (toRetain) {
+        const ids = new Set(
+          toRetain.flatMap(({ channelId, messageId }) =>
+            allowed(channelId) ? [messageId] : [],
+          ),
+        );
+        toRetain = undefined;
+        const missing = [...ids].filter(
+          (id) => !retained.has(id) && !events.has(id),
+        );
+        const repair = repairs;
+        if (
+          (await readIdsInBatches(missing, contentKinds, true, accept)) &&
+          repair === repairs
+        )
+          retained = ids;
+      }
+    } finally {
+      retaining = false;
+    }
+  }
   async function resolvePreviewsForCarryover(
     targets: readonly Readonly<{
       channelId: string;
@@ -6051,6 +6170,9 @@ export function createUnread({
       });
     },
     accept,
+    retain,
+    repairs: () => repairs,
+    rememberDeletions,
     purge,
     /** `covered`: the membership route's replay was continuous, so read state
      * resumes from it instead of reading its snapshot again. */
